@@ -4767,19 +4767,8 @@ const CORPUS_LANES: CorpusLane[] = [
   {
     target: 'php',
     runner: 'test/FeatureCorpusTest.php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
-    command: () => {
-      const php = toolchain('php')
-      if (null == php) return null
-      const phar = process.env.PHPUNIT
-      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
-        return { bin: php, args: [phar, '--no-configuration', 'test/FeatureCorpusTest.php'] }
-      }
-      const phpunit = toolchain('phpunit')
-      return null == phpunit
-        ? null
-        : { bin: phpunit, args: ['--no-configuration', 'test/FeatureCorpusTest.php'] }
-    },
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/FeatureCorpusTest.php']),
   },
   {
     target: 'perl',
@@ -10378,17 +10367,17 @@ const CREDNAME_LANES: CredNameLane[] = [
   },
   {
     target: 'php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     steps: [
       {
         name: 'the pipeline suite',
-        cmd: () => phpunit(['--filter', 'prepare_auth', 'test/PipelineTest.php']),
+        cmd: () => phpunitViaComposer(['--filter', 'prepare_auth', 'test/PipelineTest.php']),
         ran: /OK \([1-9]\d* tests?/,
       },
       {
         name: 'the corpus prepareAuth section',
         corpus: true,
-        cmd: () => phpunit(['--filter', 'test_prepare_auth_basic', 'test/PrimaryUtilityTest.php']),
+        cmd: () => phpunitViaComposer(['--filter', 'test_prepare_auth_basic', 'test/PrimaryUtilityTest.php']),
         // phpunit names a skip's reason only under a flag its versions spell
         // differently, so the test prints it. A primary that encodes or signs
         // the key a case sends as given skips, naming why, as ts's runner does.
@@ -10400,7 +10389,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => phpunit(['test/ConstructionTest.php']),
+        cmd: () => phpunitViaComposer(['test/ConstructionTest.php']),
         ran: KEYLESS_SENT,
       },
     ],
@@ -19142,19 +19131,8 @@ const CODEC_LANES: CodecLane[] = [
   {
     target: 'php',
     runner: 'test/CodecTest.php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
-    command: () => {
-      const php = toolchain('php')
-      if (null == php) return null
-      const phar = process.env.PHPUNIT
-      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
-        return { bin: php, args: [phar, '--no-configuration', Path.join('test', 'CodecTest.php')] }
-      }
-      const phpunit = toolchain('phpunit')
-      return null == phpunit
-        ? null
-        : { bin: phpunit, args: ['--no-configuration', Path.join('test', 'CodecTest.php')] }
-    },
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer([Path.join('test', 'CodecTest.php')]),
   },
   {
     target: 'go',
@@ -19692,20 +19670,18 @@ const FILEFLOW_LANES: FileFlowLane[] = [
   },
   {
     target: 'php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     prepare: () => null,
     command: () => {
       const php = toolchain('php')
-      if (null == php) return null
-      const phar = process.env.PHPUNIT
-      const phpunit = null != phar && '' !== phar && Fs.existsSync(phar) ? [php, phar] : [toolchain('phpunit')]
-      if (null == phpunit[0]) return null
+      const cmd = phpunitViaComposer([])
+      if (null == php || null == cmd) return null
       // A run per file: an older PHPUnit takes one test file a run.
       return {
         bin: php,
         args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
-          '" --no-configuration " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
-          phpunit.map((p) => "'" + p + "'").join(' '),
+          '" " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
+          [cmd.bin, ...cmd.args].map((p) => "'" + p + "'").join(' '),
           ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
       }
     },
@@ -20751,20 +20727,10 @@ const BINARY_LANES: BinaryLane[] = [
   {
     target: 'php',
     runner: 'test/feature/binary/BinaryTest.php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     core: /^utility\/Binary\.php$/,
     prepare: () => null,
-    command: () => {
-      const php = toolchain('php')
-      if (null == php) return null
-      const suite = Path.join('test', 'feature', 'binary', 'BinaryTest.php')
-      const phar = process.env.PHPUNIT
-      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
-        return { bin: php, args: [phar, '--no-configuration', suite] }
-      }
-      const phpunit = toolchain('phpunit')
-      return null == phpunit ? null : { bin: phpunit, args: ['--no-configuration', suite] }
-    },
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'binary', 'BinaryTest.php')]),
     probe: (sdkroot) => {
       Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
         "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))
