@@ -262,9 +262,10 @@ pub const ProjectNameSDK = struct {
         const spec = Spec.make(specmap);
         ctx.spec = spec;
 
-        // Merge user-provided headers.
+        // These replace the client's of the same name, whatever its case.
         if (h.getp(fetchargs, "headers") == .object) {
             const uh = h.getp(fetchargs, "headers");
+            utility_mod.drop_headers(spec.headers, h.keysof_vec(uh));
             var it = uh.object.iterator();
             while (it.next()) |kv| h.setp(spec.headers, kv.key_ptr.*, kv.value_ptr.*);
         }

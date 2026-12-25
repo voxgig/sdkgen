@@ -2640,7 +2640,7 @@ src/cmp/zig/Language_zig.ts 857648d8c4d9
 src/cmp/zig/MainEntity_zig.ts 6269f2d40764
 src/cmp/zig/Main_zig.ts ec4154c616ae
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
-src/cmp/zig/PrepareAuth_zig.ts c4b461bb6bb5
+src/cmp/zig/PrepareAuth_zig.ts 14bc23f5f5f9
 src/cmp/zig/ReadmeEntity_zig.ts 8c5081250a3b
 src/cmp/zig/ReadmeExamplesTest_zig.ts 6b852efb1a40
 src/cmp/zig/ReadmeExplanation_zig.ts 3bcfd192aa00
@@ -2669,7 +2669,7 @@ src/cmp/zig/fragment/EntityLoadOp.fragment.zig 55051f423b24
 src/cmp/zig/fragment/EntityPatchOp.fragment.zig d7c1b7d32878
 src/cmp/zig/fragment/EntityRemoveOp.fragment.zig 60df7a8d91b5
 src/cmp/zig/fragment/EntityUpdateOp.fragment.zig 09de061a261c
-src/cmp/zig/fragment/Main.fragment.zig 0cdd3f211e4f
+src/cmp/zig/fragment/Main.fragment.zig 5500a74c8963
 src/cmp/zig/fragment/Root.fragment.zig 11a4c8bcf9ca
 src/cmp/zig/tsconfig.json 720a3f229019
 src/cmp/zig/utility_zig.ts 2ebd2ea27c69
@@ -2687,7 +2687,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 0f2f8f5db8a9
 tm/zig/core/transfer.zig 0325dc936278
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig a38d1408c8ca
+tm/zig/core/utility.zig 7be13d562fbd
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 919de5e110f9
@@ -2712,7 +2712,7 @@ tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
 tm/zig/feature/retry.zig 7dd81b2597d2
-tm/zig/feature/secrets.zig 8738c84a21c9
+tm/zig/feature/secrets.zig 9360357b8594
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
 tm/zig/feature/secrets/plugin/config.zig 17285009af10
@@ -2780,13 +2780,13 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig 49ad07d2cc61
+tm/zig/test/feature/secrets/secrets_test.zig 1828651ae577
 tm/zig/test/feature_test.zig b3ca21b75518
 tm/zig/test/fh.zig cdfafc09e238
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig 589784e1493d
+tm/zig/test/pipeline_test.zig 2da6868dfe87
 tm/zig/test/primary_utility_test.zig f9653b699adc
 tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f

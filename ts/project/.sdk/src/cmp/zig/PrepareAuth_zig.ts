@@ -86,6 +86,7 @@ const std = @import("std");
 const h = @import("helpers.zig");
 const ctxmod = @import("context.zig");
 const spec_mod = @import("spec.zig");
+const utility = @import("utility.zig");
 const option = @import("../utility/option.zig");
 
 const Value = h.Value;
@@ -106,21 +107,6 @@ pub const Placement = struct {
     name: []const u8,
     prefix: []const u8,
 };
-
-const At = struct { where: []const u8, name: []const u8 };
-
-fn among(name: []const u8, list: []const []const u8) bool {
-    for (list) |n| {
-        if (std.mem.eql(u8, n, name)) return true;
-    }
-    return false;
-}
-
-/// The schemes of a set, none where it has no list.
-pub fn schemes_of(set: Value) []const Value {
-    const list = h.getp(set, "scheme");
-    return if (list == .array) list.array.data.items else &.{};
-}
 
 fn fold(where: []const u8, name: []const u8) []const u8 {
     if (!std.mem.eql(u8, where, "header")) return name;
@@ -152,21 +138,6 @@ pub fn placement(ctx: *Context, scheme: Value, lone: bool) Placement {
     return .{ .where = where, .declared = declared, .name = name, .prefix = prefix };
 }
 
-// The names a scheme's credential may sit under: the declared one and the
-// client's own; a signature's header, which the hmac feature writes.
-fn names(ctx: *Context, scheme: Value, lone: bool) []const At {
-    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
-        const name = h.get_str(h.getp(scheme, "hmac"), "header") orelse "";
-        if (0 == name.len) return &.{};
-        return h.A().dupe(At, &.{.{ .where = "header", .name = fold("header", name) }}) catch &.{};
-    }
-    const at = placement(ctx, scheme, lone);
-    return h.A().dupe(At, &.{
-        .{ .where = at.where, .name = at.declared },
-        .{ .where = at.where, .name = at.name },
-    }) catch &.{};
-}
-
 /// Sets the credential under a name in a spec, or with none removes it.
 pub fn place(spec: *Spec, where: []const u8, name: []const u8, value: ?[]const u8) void {
     if (std.mem.eql(u8, where, "query")) {
@@ -185,7 +156,8 @@ pub fn place(spec: *Spec, where: []const u8, name: []const u8, value: ?[]const u
         }
         return;
     }
-    if (value) |v| h.setp(spec.headers, name, h.vstr(v)) else h.del_prop(spec.headers, h.vstr(name));
+    utility.drop_headers(spec.headers, &.{name});
+    if (value) |v| h.setp(spec.headers, name, h.vstr(v));
 }
 
 fn text(v: Value) []const u8 {
@@ -218,65 +190,6 @@ fn credential(ctx: *Context, scheme: Value) []const u8 {${spec.basic ? `
     return text(option.held(ctx, option.entry(option.slot_id(scheme, null) orelse "")));
 }
 
-// A call's own header under a scheme's name is the caller's credential: each
-// is registered, since a redirect to another origin drops what the registry knows.
-fn own_headers(ctx: *Context, schemes: []const Value) []const []const u8 {
-    var named: std.ArrayList([]const u8) = .empty;
-    for (schemes) |scheme| {
-        for (names(ctx, scheme, 1 == schemes.len)) |at| {
-            if (std.mem.eql(u8, at.where, "header")) named.append(h.A(), at.name) catch {};
-        }
-    }
-    var own: std.ArrayList([]const u8) = .empty;
-    const defs: Value = h.getpath(&.{ "args", "header" }, ctx.point);
-    if (defs == .array) {
-        for (defs.array.data.items) |ad| {
-            const name = h.getp(ad, "name");
-            if (name != .string or name.string.len == 0) continue;
-            const orig = h.getp(ad, "orig");
-            const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
-            var val = h.getp(ctx.reqmatch, name.string);
-            if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
-            if (h.is_noval(val)) continue;
-            const lower = fold("header", wire);
-            if (!among(lower, named.items)) continue;
-            own.append(h.A(), lower) catch {};
-            ctx.util().clean_add(ctx, h.stringify(val));
-        }
-    }
-    const call = ctx.ctrl.headers;
-    if (call == .object) {
-        var it = call.object.iterator();
-        while (it.next()) |kv| {
-            if (h.is_noval(kv.value_ptr.*)) continue;
-            const lower = fold("header", kv.key_ptr.*);
-            if (!among(lower, named.items)) continue;
-            own.append(h.A(), lower) catch {};
-            ctx.util().clean_add(ctx, h.stringify(kv.value_ptr.*));
-        }
-    }
-    return own.items;
-}
-
-// The header names the request carries before this step places a credential:
-// a caller's header under a scheme's name in another case is not cleared, and
-// goes out.
-fn carried_headers(spec: *Spec) []const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    if (spec.headers == .object) {
-        var it = spec.headers.object.iterator();
-        while (it.next()) |kv| out.append(h.A(), fold("header", kv.key_ptr.*)) catch {};
-    }
-    return out.items;
-}
-
-fn header_among(ats: []const At, list: []const []const u8) bool {
-    for (ats) |at| {
-        if (std.mem.eql(u8, at.where, "header") and among(at.name, list)) return true;
-    }
-    return false;
-}
-
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
 // lacked. A scheme this step did not place counts as sent where the caller's
@@ -285,10 +198,10 @@ fn header_among(ats: []const At, list: []const []const u8) bool {
 // perhaps on another thread.
 fn credential_mark(ctx: *Context, set: Value, lacking: []const Value, carried: []const []const u8, feature: ?[]const u8) void {
     if (option.secrets_active(ctx)) return;
-    const lone = 1 == schemes_of(set).len;
+    const lone = 1 == utility.set_schemes(set).len;
     var missing: std.ArrayList(Value) = .empty;
     for (lacking) |scheme| {
-        if (!header_among(names(ctx, scheme, lone), carried)) missing.append(h.A(), scheme) catch {};
+        if (!utility.carries(ctx, scheme, lone, carried)) missing.append(h.A(), scheme) catch {};
     }
     if (0 == missing.items.len) {
         if (0 == lacking.len) ctx.out_set("credential", .{ .val = h.jo(&.{.{ "sent", h.vbool(true) }}) });
@@ -308,7 +221,7 @@ fn credential_mark(ctx: *Context, set: Value, lacking: []const Value, carried: [
     }
     const unset = h.olist();
     for (needs.array.data.items) |need| {
-        if (!among(need.string, theirs.items)) continue;
+        if (!utility.among(need.string, theirs.items)) continue;
         if (0 == text(option.option_at(ctx, need.string)).len) unset.array.append(need) catch {};
     }
     const mark = h.jo(&.{
@@ -325,68 +238,73 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
 
     const set = option.declared_set(ctx);
-    const schemes = schemes_of(set);
+    const schemes = utility.set_schemes(set);
     const lone = 1 == schemes.len;
     const off = auth_off(ctx);
-    const own = own_headers(ctx, schemes);
+    const own = utility.own_headers(ctx);
+    utility.register_headers(ctx);
 
-    // Every name the API's first set and this set send under is this step's,
-    // and what it does not send there goes: a credential left under one would
-    // travel beside the set's.
-    const sets = h.getp(ctx.config, "sets");
-    const first: Value = if (sets == .array and 0 < sets.array.data.items.len) sets.array.data.items[0] else h.vnull();
-    for ([_][]const Value{ schemes_of(first), schemes }, 0..) |list, i| {
+    // Every query parameter and cookie the API's first set and this set send
+    // under is this step's, and what it does not send there goes: a credential
+    // left under one would travel beside the set's.
+    for ([_][]const Value{ utility.first_schemes(ctx), schemes }, 0..) |list, i| {
         for (list) |scheme| {
-            for (names(ctx, scheme, lone and 1 == i)) |at| {
-                if (!(std.mem.eql(u8, at.where, "header") and among(at.name, own))) place(spec, at.where, at.name, null);
-            }
+            const at = placement(ctx, scheme, lone and 1 == i);
+            if (std.mem.eql(u8, at.where, "header")) continue;
+            place(spec, at.where, at.declared, null);
+            place(spec, at.where, at.name, null);
         }
     }
-
-    const carried = carried_headers(spec);
 
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
     var marked = off;
+    var signed = false;
+    const Send = struct { at: Placement, value: []const u8 };
+    var sends: std.ArrayList(Send) = .empty;
     var lacking: std.ArrayList(Value) = .empty;
     var feature: ?[]const u8 = null;
     for (schemes) |scheme| {
         // A call's own header under the scheme's name is its credential.
-        if (header_among(names(ctx, scheme, lone), own)) {
-            marked = true;
-            continue;
-        }
+        const owned = utility.carries(ctx, scheme, lone, own);
         if (off) {
-            lacking.append(h.A(), scheme) catch {};
+            if (!owned) lacking.append(h.A(), scheme) catch {};
             continue;
         }
 
         // The hmac feature writes the signature on each attempt, after this step.
-        if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
-            if (!h.veq(option.feature_option(ctx, "hmac", "active"), h.vbool(true))) {
-                marked = true;
-                lacking.append(h.A(), scheme) catch {};
-                if (null == feature) feature = "hmac";
-            }
+        const signs = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac");
+        if (signs and h.veq(option.feature_option(ctx, "hmac", "active"), h.vbool(true))) {
+            signed = true;
             continue;
         }
 
         marked = true;
-        const at = placement(ctx, scheme, lone);
-        const cred = credential(ctx, scheme);
+        if (owned) continue;
+        const cred: []const u8 = if (signs) "" else credential(ctx, scheme);
         if (0 == cred.len) {
             lacking.append(h.A(), scheme) catch {};
             // A token is bought by the secrets feature where the caller holds none.
-            if (null == feature and std.mem.eql(u8, h.get_str(scheme, "feature") orelse "", "secrets")) feature = "secrets";
-        } else {
-            // A raw credential (empty prefix, e.g. an apiKey scheme) goes in
-            // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-            const header = std.mem.eql(u8, at.where, "header");
-            place(spec, at.where, at.name, if (header and 0 < at.prefix.len) fmt("{s} {s}", .{ at.prefix, cred }) else cred);
+            const needs: []const u8 = if (signs) "hmac" else h.get_str(scheme, "feature") orelse "";
+            if (null == feature and (signs or std.mem.eql(u8, needs, "secrets"))) feature = needs;
+            continue;
         }
+        // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+        // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined. A query
+        // or a cookie takes no prefix.
+        const at = placement(ctx, scheme, lone);
+        const prefixed = std.mem.eql(u8, at.where, "header") and 0 < at.prefix.len;
+        const value = if (prefixed) fmt("{s} {s}", .{ at.prefix, cred }) else cred;
+        sends.append(h.A(), .{ .at = at, .value = value }) catch {};
     }
 
-    if (marked) credential_mark(ctx, set, lacking.items, carried, feature);
+    if (signed or 0 < sends.items.len) utility.drop_caller_headers(ctx, spec.headers, own, lacking.items);
+    // What the caller's own headers carry, read before the credentials go in.
+    var carried: std.ArrayList([]const u8) = .empty;
+    for (h.keysof_vec(spec.headers)) |key| carried.append(h.A(), fold("header", key)) catch {};
+    for (sends.items) |send| place(spec, send.at.where, send.at.name, send.value);
+
+    if (marked) credential_mark(ctx, set, lacking.items, carried.items, feature);
     return spec;
 }
 `

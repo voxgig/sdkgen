@@ -1922,7 +1922,7 @@ pub fn prepare_headers_util(ctx: *Context) Value {
         clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
         var cit = call.object.iterator();
         while (cit.next()) |kv| {
-            remove_named(out, kv.key_ptr.*);
+            drop_headers(out, &.{kv.key_ptr.*});
             if (kv.value_ptr.* != .null) h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
         }
     }
@@ -1931,9 +1931,8 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     // A header argument replaces a default of the same name, whatever its case.
     for (call_args(ctx, "header")) |arg| {
         if (h.is_noval(arg.val)) continue;
-        const key = std.ascii.allocLowerString(h.A(), arg.wire) catch arg.wire;
-        remove_named(out, key);
-        h.setp(out, key, h.vstr(h.stringify(arg.val)));
+        drop_headers(out, &.{arg.wire});
+        h.setp(out, fold(arg.wire), h.vstr(h.stringify(arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
@@ -1975,14 +1974,107 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     return out;
 }
 
-// Removes each key of a map that names the header, whatever its case.
-fn remove_named(map: Value, name: []const u8) void {
-    while (true) {
-        var kit = map.object.iterator();
-        const same: ?[]const u8 = while (kit.next()) |kv| {
-            if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name)) break kv.key_ptr.*;
-        } else null;
-        _ = map.object.fetchOrderedRemove(same orelse break);
+/// Removes the headers of these names, whatever their case.
+pub fn drop_headers(headers: Value, names: []const []const u8) void {
+    for (h.keysof_vec(headers)) |key| {
+        for (names) |name| {
+            if (std.ascii.eqlIgnoreCase(key, name)) _ = headers.object.fetchOrderedRemove(key);
+        }
+    }
+}
+
+fn fold(name: []const u8) []const u8 {
+    return std.ascii.allocLowerString(h.A(), name) catch name;
+}
+
+pub fn among(name: []const u8, names: []const []const u8) bool {
+    for (names) |one| {
+        if (std.mem.eql(u8, one, name)) return true;
+    }
+    return false;
+}
+
+/// The lower-case names of the headers a call passes itself.
+pub fn own_headers(ctx: *Context) []const []const u8 {
+    var own: std.ArrayList([]const u8) = .empty;
+    for (call_args(ctx, "header")) |arg| {
+        if (!h.is_noval(arg.val)) own.append(h.A(), fold(arg.wire)) catch {};
+    }
+    for (h.items_vec(ctx.ctrl.headers)) |kv| {
+        if (!h.is_noval(kv.v)) own.append(h.A(), fold(kv.k)) catch {};
+    }
+    return own.items;
+}
+
+/// The schemes of a set, none where it has no list.
+pub fn set_schemes(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+fn config_sets(ctx: *Context) []const Value {
+    const sets = h.getp(ctx.config, "sets");
+    return if (sets == .array) sets.array.data.items else &.{};
+}
+
+/// The schemes of the API's first set.
+pub fn first_schemes(ctx: *Context) []const Value {
+    const sets = config_sets(ctx);
+    return if (0 < sets.len) set_schemes(sets[0]) else &.{};
+}
+
+/// The lower-case names of the headers the schemes send a credential in.
+pub fn scheme_headers(ctx: *Context, schemes: []const Value, lone: bool) []const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (schemes) |scheme| {
+        const signs = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac");
+        const auth = h.getp(scheme, "auth");
+        const where = h.get_str(auth, "in") orelse "";
+        if (!signs and 0 < where.len and !std.mem.eql(u8, where, "header")) continue;
+        const given = [_]Value{
+            if (signs) h.getp(h.getp(scheme, "hmac"), "header") else h.getp(auth, "name"),
+            if (lone and !signs) option.held(ctx, option.entry("auth.name")) else h.vnull(),
+        };
+        for (given) |name| {
+            if (name == .string and 0 < name.string.len) names.append(h.A(), fold(name.string)) catch {};
+        }
+    }
+    return names.items;
+}
+
+/// Whether one of these header names is one the scheme sends its credential in.
+pub fn carries(ctx: *Context, scheme: Value, lone: bool, held: []const []const u8) bool {
+    for (scheme_headers(ctx, &.{scheme}, lone)) |name| {
+        if (among(name, held)) return true;
+    }
+    return false;
+}
+
+/// Beside a credential of the client's, a caller's header under a scheme's
+/// name stays only where the call passes it or its scheme lacks a credential.
+pub fn drop_caller_headers(ctx: *Context, headers: Value, own: []const []const u8, lacking: []const Value) void {
+    const schemes = set_schemes(option.declared_set(ctx));
+    const lone = 1 == schemes.len;
+    const kept = scheme_headers(ctx, lacking, lone);
+    const first = scheme_headers(ctx, first_schemes(ctx), false);
+    for ([_][]const []const u8{ first, scheme_headers(ctx, schemes, lone) }) |names| {
+        for (names) |name| {
+            if (!among(name, own) and !among(name, kept)) drop_headers(headers, &.{name});
+        }
+    }
+}
+
+// A redirect to another origin drops only the headers the registry knows.
+pub fn register_headers(ctx: *Context) void {
+    const spec = ctx.spec orelse return;
+    const schemes = set_schemes(option.declared_set(ctx));
+    var names: std.ArrayList([]const u8) = .empty;
+    names.appendSlice(h.A(), scheme_headers(ctx, schemes, 1 == schemes.len)) catch {};
+    for (config_sets(ctx)) |set| {
+        names.appendSlice(h.A(), scheme_headers(ctx, set_schemes(set), false)) catch {};
+    }
+    for (h.items_vec(spec.headers)) |kv| {
+        if (!h.is_noval(kv.v) and among(fold(kv.k), names.items)) clean_add_util(ctx, h.stringify(kv.v));
     }
 }
 

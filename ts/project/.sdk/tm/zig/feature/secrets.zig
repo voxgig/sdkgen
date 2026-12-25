@@ -302,7 +302,7 @@ pub const SecretsFeature = struct {
 
         st.declared = option.config_option(ctx, option.entry("auth")) == .object;
         st.set = option.declared_set(ctx);
-        const schemes = schemes_of(st.set);
+        const schemes = utility.set_schemes(st.set);
         var target: ?usize = null;
         for (schemes, 0..) |each, i| {
             if (null == target and std.mem.eql(u8, h.get_str(each, "feature") orelse "", self.name)) target = i;
@@ -504,11 +504,6 @@ pub const SecretsFeature = struct {
 };
 
 // ---- the set's records ---------------------------------------------------
-
-fn schemes_of(set: Value) []const Value {
-    const list = h.getp(set, "scheme");
-    return if (list == .array) list.array.data.items else &.{};
-}
 
 // The name the chain is asked for a record by: the caller's, for the
 // credential of a set of one scheme, else the record's id.
@@ -735,25 +730,58 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     // never an unauthenticated send.
     if (st.initerr) |message| return ctx.fail(ERRCODE, message);
 
+    const own = utility.own_headers(ctx);
+    const owned = owns(st, st.target, own);
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    if (st.lone and owned) return inner.invoke(ctx, url, fetchdef);
+
     try resolve(st, ctx);
     renew(st, ctx);
 
-    // Place each resolved credential of the set on THIS request. What
-    // prepare_auth placed came from the options; the chain-resolved values
-    // live in feature state instead, so the wrapper places them here - same
-    // construction, same suppression rules - and the shared options map
-    // stays untouched. A MISS leaves whatever prepare_auth built.
-    var sent = url;
-    for (schemes_of(st.set)) |scheme| {
-        if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) continue;
-        const id = option.slot_id(scheme, null) orelse continue;
-        const value = held_of(st, id) orelse continue;
-        if (0 < value.len) sent = reauth(st, scheme, sent, fetchdef, value);
-    }
+    const sent = place(st, own, url, fetchdef);
 
-    if (st.exchange == null) return inner.invoke(ctx, sent, fetchdef);
+    // A refusal of the call's own credential is not one of an expired token.
+    if (st.exchange == null or owned) return inner.invoke(ctx, sent, fetchdef);
 
     return with_refresh(st, ctx, sent, fetchdef, inner);
+}
+
+// Place each resolved credential of the set on THIS request. What
+// prepare_auth placed came from the options; the chain-resolved values
+// live in feature state instead, so the wrapper places them here - same
+// construction, same suppression rules - and the shared options map
+// stays untouched. A MISS leaves whatever prepare_auth built.
+fn place(st: *State, own: []const []const u8, url: []const u8, fetchdef: Value) []const u8 {
+    const ctx = st.rootctx orelse return url;
+    const signing = h.veq(option.feature_option(ctx, "hmac", "active"), h.vbool(true));
+    const Token = struct { scheme: Value, value: []const u8 };
+    var tokens: std.ArrayList(Token) = .empty;
+    var lacking: std.ArrayList(Value) = .empty;
+    for (utility.set_schemes(st.set)) |scheme| {
+        const signs = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac");
+        if ((signs and signing) or owns(st, scheme, own)) continue;
+        const id = if (signs) null else option.slot_id(scheme, null);
+        const value: []const u8 = if (id) |one| held_of(st, one) orelse "" else "";
+        if (0 < value.len) {
+            tokens.append(h.A(), .{ .scheme = scheme, .value = value }) catch {};
+        } else {
+            lacking.append(h.A(), scheme) catch {};
+        }
+    }
+
+    if (0 < tokens.items.len and auth_on(st)) {
+        utility.drop_caller_headers(ctx, h.getp(fetchdef, "headers"), own, lacking.items);
+    }
+    var sent = url;
+    for (tokens.items) |token| sent = reauth(st, token.scheme, sent, fetchdef, token.value);
+    return sent;
+}
+
+// Whether a call's own headers hold the one a scheme's credential goes in.
+fn owns(st: *State, scheme: Value, own: []const []const u8) bool {
+    const ctx = st.rootctx orelse return false;
+    return scheme == .object and utility.carries(ctx, scheme, st.lone, own);
 }
 
 // sekreto's Refuse: the guard's message for a provider's request, kept on
@@ -988,7 +1016,7 @@ fn reauth(st: *State, scheme: Value, url: []const u8, fetchdef: Value, token: []
         return url;
     }
 
-    // Suppressed auth removes it, as it removes a header.
+    // Suppressed auth removes it, as prepare_auth does.
     const value: ?[]const u8 = if (auth_on(st)) token else null;
 
     if (std.mem.eql(u8, where, "query")) return requery(url, name, value);
@@ -1043,16 +1071,12 @@ fn recookie(headers: Value, name: []const u8, token: ?[]const u8) void {
 
 fn reheader(st: *State, scheme: Value, fetchdef: Value, given: []const u8, token: []const u8) void {
     const headers = h.getp(fetchdef, "headers");
-    if (headers != .object) return;
+    // As prepare_auth has it, auth switched off leaves the headers as they are.
+    if (headers != .object or !auth_on(st)) return;
 
     // The header prepare_auth writes, lower-cased.
     const name = std.ascii.allocLowerString(h.A(), given) catch HEADER_AUTH;
-
-    // Suppressed auth means NO header, the same answer prepare_auth gives.
-    if (!auth_on(st)) {
-        h.del_prop(headers, h.vstr(name));
-        return;
-    }
+    utility.drop_headers(headers, &.{name});
 
     const value = if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) pair(st, scheme, token) else token;
 
