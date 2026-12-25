@@ -123,17 +123,23 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
   # nothing there that a rescue of StandardError sees.
   def charge(ctx, url, fetchdef, inner)
     res = nil
+    ended = false
     begin
       res, err = inner.call(ctx, url, fetchdef)
+      ended = true
+    rescue StandardError
+      ended = true
+      raise
     ensure
-      _tally(ctx, res)
+      _tally(ctx, res, ended)
     end
 
     return res, err
   end
 
   # Prices one attempt and files it. `res` is nil for one that got no answer.
-  def _tally(ctx, res)
+  # One cut off before it ended names the source only where no other did.
+  def _tally(ctx, res, ended)
     amount, source = _price(ctx, res)
 
     entry = @pending[ctx]
@@ -154,7 +160,7 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     # category would corrupt the split.
     entry["amount"] += amount
     entry[%w[header body].include?(source) ? "reported" : "estimated"] += amount
-    entry["source"] = source
+    entry["source"] = source if ended || "none" == entry["source"]
 
     cost = @client.instance_variable_get(:@_cost)
     @lock.synchronize { cost["total"]["attempts"] += 1 } unless cost.nil?
