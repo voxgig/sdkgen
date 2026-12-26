@@ -37,7 +37,7 @@ is no runtime to install and no service to call.
 | [`cost`](#cost) | Prices every call, attributes the spend, and stops on a budget | transport + hooks |
 | [`test`](#test) | An in-memory mock API served from seed data | transport (base) |
 | [`idempotency`](#idempotency) | Stamps `Idempotency-Key` on mutating calls | `PreRequest` |
-| [`paging`](#paging) | Reads and writes pagination signals for list operations | `PreRequest`, `PreResult` |
+| [`paging`](#paging) | Reads and writes pagination signals for list operations | `PreRequest`, `PreResult`, `PreDone` |
 | [`streaming`](#streaming) | Consumes list results incrementally by async iteration | `PreResult` |
 | [`rbac`](#rbac) | Denies disallowed operations before they reach the network | `PrePoint` |
 | [`telemetry`](#telemetry) | Opens a span per operation, propagates W3C trace context | `PrePoint`, `PreRequest`, `PreDone`, `PreUnexpected` |
@@ -1286,11 +1286,18 @@ Signals understood:
 - `X-Page`, `X-Total-Count`, `X-Next-Page` headers
 - `next`, `cursor`, `nextCursor`, `nextPage`, `hasMore` in the body, and
   the underscore spellings `next_cursor`, `next_page`, `has_more`; when a
-  body carries both spellings, the first form wins
+  body carries both spellings, the first form wins, and beside a
+  `nextCursor` or a `next_cursor`, even an empty one, a `cursor` is that of
+  the page at hand and is not read
 - GraphQL Relay connections, read from the `pageInfo` beside the nodes the
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
 - the places the model records for the list
+
+An empty or blank text is none of these: no cursor, no link, no page number and
+no total. A next cursor or a next page of `0` or `false` is none either, since
+some servers end a list with one. In a GraphQL answer, `endCursor` is none where
+it is empty or `null`.
 
 The model holds those places as `page` in the `transform` of the list's
 endpoint. apidef writes there each part of a page that it recognizes in the
@@ -1311,9 +1318,12 @@ guide: entity: trace: path: "/traces/query": op: list: transform: page: {
 | `total` | The number of records. An `X-Total-Count` header comes first. |
 
 A part that the model records is read at its place and nowhere else in the
-body. Each other part is read under the usual names.
+body. Each other part is read under the usual names. So where `cursor` is that
+of the page at hand, and the last answer leaves `next_cursor` out, the guide
+names the place of the next one, as ``cursor: "`body.next_cursor`"``.
 
-Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
+Normalised result:
+`{ page, totalCount, nextPage, next, cursor, foreign, hasMore, unreachable }`.
 
 The `Link` header always holds a link. A body `next` is read by the `next`
 option. Under the default, `'auto'`, a URL or a path starting with `/` is a
@@ -1328,8 +1338,9 @@ it, by the rules of RFC 3986: `?page=2` keeps that request's path,
 as a path and query.
 
 A link to another origin than the SDK's `base` is never followed: the
-record holds it as `foreign`, with `hasMore` false, so the walk ends there
-and the caller can see where the server pointed.
+record holds it as `foreign`. Where the answer gives nothing else to ask with,
+`hasMore` is false, so the walk ends there and the caller can see where the
+server pointed.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -1340,7 +1351,7 @@ After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the
 next call continues from where the last one stopped, by the first of these
-the record holds:
+that the record holds and the endpoint can be asked with:
 
 1. A `cursor` is sent under the cursor's name.
 2. A `next` link, relative or on the origin of the SDK's `base`, becomes
@@ -1348,12 +1359,30 @@ the record holds:
    and a credential sent in the query is kept.
 3. A `nextPage` is sent as the page number.
 
+A cursor or a page number whose name the endpoint does not declare comes last,
+because a server can ignore such a name and send its first page again.
+
+A walk does not repeat a request. A cursor, a link or a page number that the
+page at hand was asked for with is passed over for another part of the answer,
+and leaves the record. One case is asked for again: a cursor that comes back
+unchanged, from an endpoint that declares it, where the answer holds nothing
+new. A scroll is asked for that way, with one id until a page holds no records.
+
+Where the answer says that another page exists, as `has_more: true` does, and
+gives no cursor, no link and no page number, `nextPage` is the page after the
+one asked for, if the endpoint declares a page number.
+
+Where the answer says that another page exists and nothing new can ask for it,
+`hasMore` is false and the record holds `unreachable: true`. The walk ends, and
+the caller can tell that the server holds more. A walk that ends at a `foreign`
+link sets it as well. No other record holds the key.
+
 A call with no such record asks for the `start` page, unless its endpoint
 pages by a cursor. That is an endpoint that declares no page number, and
 either declares the cursor's name in its query or its body, or has its cursor
 recorded by the model. Such a call sends no page number.
 
-**Seam:** `PreRequest`, `PreResult`.
+**Seam:** `PreRequest`, `PreResult`, `PreDone`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import warnings
 import weakref
 
 import pytest
@@ -32,10 +33,10 @@ class FakeClient:
         return rows
 
 
-def paging(has_more=False, cursor=None, next_page=None, next_link=None):
+def paging(has_more=False, cursor=None, next_page=None, next_link=None, **more):
     return {
         "page": None, "totalCount": None, "nextPage": next_page,
-        "next": next_link, "cursor": cursor, "hasMore": has_more,
+        "next": next_link, "cursor": cursor, "hasMore": has_more, **more,
     }
 
 
@@ -65,13 +66,12 @@ class TestDrain:
         ])
         rows = drain(c.call, c, quiet=True)
         assert len(rows) == 2
-        assert c.calls[1] == {"paging": {"page": 2}}
+        assert c.calls[1] == {"paging": {"nextPage": 2}}
 
-    def test_cursor_wins_over_page_number(self):
-        # When a server offers both, the cursor is the one with consistency
-        # guarantees.
+    def test_every_part_goes_back(self):
+        # Which one to ask with is the paging feature's to say.
         nxt = _next_ctrl(paging(has_more=True, cursor="c1", next_page=5))
-        assert nxt == {"paging": {"cursor": "c1"}}
+        assert nxt == {"paging": {"cursor": "c1", "nextPage": 5}}
 
     def test_limit_truncates_and_stops_early(self):
         c = FakeClient([
@@ -100,22 +100,43 @@ class TestDrain:
 
     def test_empty_page_claiming_more_stops(self):
         c = FakeClient([
-            ([], paging(has_more=True, cursor="c1")),
+            ([], paging(has_more=True, next_page=2)),
             ([{"a": 1}], paging(has_more=False)),
         ])
         rows = drain(c.call, c, quiet=True)
         assert rows == []
         assert len(c.calls) == 1
 
-    def test_repeated_cursor_stops_and_warns(self):
-        # A server that never advances its cursor would otherwise hang the
-        # notebook cell forever.
+    def test_an_empty_page_with_a_new_cursor_goes_on(self):
+        c = FakeClient([
+            ([], paging(has_more=True, cursor="c1")),
+            ([{"a": 1}], paging(has_more=True, cursor="c2")),
+            ([], paging(has_more=True, cursor="c2", next_page=4)),
+            ([{"a": 2}], paging(has_more=False)),
+        ])
+        rows = drain(c.call, c, quiet=True)
+        assert rows == [{"a": 1}]
+        assert len(c.calls) == 3
+
+    def test_a_cursor_that_comes_back_goes_on(self):
+        # A scroll is asked for with one id until it has no more rows.
         c = FakeClient([
             ([{"a": 1}], paging(has_more=True, cursor="same")),
             ([{"a": 2}], paging(has_more=True, cursor="same")),
             ([{"a": 3}], paging(has_more=True, cursor="same")),
+            ([], paging(has_more=False)),
         ])
-        with pytest.warns(UserWarning, match="stopped advancing"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rows = drain(c.call, c, quiet=True)
+        assert rows == [{"a": 1}, {"a": 2}, {"a": 3}]
+
+    def test_rows_that_nothing_can_ask_for_warn(self):
+        c = FakeClient([
+            ([{"a": 1}], paging(has_more=True, next_page=2)),
+            ([{"a": 2}], paging(next_page=2, unreachable=True)),
+        ])
+        with pytest.warns(UserWarning, match="more rows than the 2 fetched"):
             rows = drain(c.call, c, quiet=True)
         assert len(rows) == 2
 
@@ -130,7 +151,7 @@ class TestDrain:
     def test_a_next_link_is_passed_on(self):
         # The paging feature builds the next request from the link.
         nxt = _next_ctrl(paging(has_more=True, next_link="/w?after=b3", next_page=5))
-        assert nxt == {"paging": {"next": "/w?after=b3"}}
+        assert nxt == {"paging": {"next": "/w?after=b3", "nextPage": 5}}
 
     def test_has_more_without_a_usable_token_stops(self):
         c = FakeClient([([{"a": 1}], paging(has_more=True))])

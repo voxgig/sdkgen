@@ -6,6 +6,10 @@ import { BaseFeature } from '../base/BaseFeature'
 import { OPTION, option } from '../../utility/OptionUtility'
 
 
+// What the next page can be asked for with, best first.
+const PARTS = ['cursor', 'next', 'nextPage']
+
+
 class PagingFeature extends BaseFeature {
   version = '0.0.1'
   name = 'paging'
@@ -40,18 +44,19 @@ class PagingFeature extends BaseFeature {
 
     const paging = (ctx.ctrl && ctx.ctrl.paging) || {}
 
-    // GraphQL paginates through operation VARIABLES, not the query string.
-    // This hook runs after makeSpec, so spec.body already holds the
-    // { query, variables } envelope, and before makeFetchDef serialises it.
+    // GraphQL pages through the variables, which spec.body already holds.
     const point: any = ctx.point
     if ('graphql' === (null == point ? undefined : point.kind)) {
       return this._graphqlPreRequest(ctx, paging)
     }
 
-    if (null != paging.cursor) {
+    const linked = 'string' === typeof paging.next && !this._foreign(paging.next, spec.base)
+    const part = this._order(point).find((part: string) => 'next' === part ? linked : null != paging[part])
+
+    if ('cursor' === part) {
       this._place(ctx, cursorParam)[cursorParam] = paging.cursor
     }
-    else if ('string' === typeof paging.next && !this._foreign(paging.next, spec.base)) {
+    else if ('next' === part) {
       this._follow(spec, paging.next)
     }
     else {
@@ -67,6 +72,21 @@ class PagingFeature extends BaseFeature {
 
 
   PreResult(this: any, ctx: any) {
+    this._read(ctx, false)
+  }
+
+
+  // Only now are the records of a page unwrapped, and one without any ends a
+  // scroll.
+  PreDone(this: any, ctx: any) {
+    const result = ctx.result
+    if (null != result?.paging && Array.isArray(result.resdata) && 0 === result.resdata.length) {
+      this._read(ctx, true)
+    }
+  }
+
+
+  _read(this: any, ctx: any, empty: boolean) {
     if (!this.active || !this._isList(ctx)) {
       return
     }
@@ -82,15 +102,14 @@ class PagingFeature extends BaseFeature {
     // A part of a page the model finds in the answer is read at its path alone.
     const form = this._form(point)
 
-    // Set when the response states hasMore outright, rather than leaving it
-    // to be inferred from the presence of a cursor.
+    // Set when the response states hasMore outright.
     let explicitMore = false
 
     const paging: any = {
       page: this._num(this._header(headers, 'x-page')),
       totalCount: this._num(this._header(headers, 'x-total-count')) ??
         this._num(this._mark(this._at(ctx, form.total))),
-      nextPage: this._num(this._header(headers, 'x-next-page')),
+      nextPage: this._next(this._num(this._header(headers, 'x-next-page'))),
       next: undefined,
       cursor: undefined,
       foreign: undefined,
@@ -101,12 +120,11 @@ class PagingFeature extends BaseFeature {
     if (null != link) {
       const m = /<([^>]+)>\s*;\s*rel="?next"?/i.exec(link)
       if (m) {
-        paging.next = m[1]
+        paging.next = this._mark(m[1])
       }
     }
 
-    // Relay connections carry the cursor in pageInfo, at the path the model
-    // recorded for this op.
+    // A relay connection holds its cursor at the path the model recorded.
     const page = null == point ? undefined : (point.graphql || {}).page
 
     if (null != page && body && 'object' === typeof body) {
@@ -120,19 +138,19 @@ class PagingFeature extends BaseFeature {
       const cursor = struct.getpath(conn, page.cursor)
       const more = struct.getpath(conn, page.more)
 
-      if (null != cursor) { paging.cursor = cursor }
+      if (!this._none(cursor)) { paging.cursor = cursor }
       if ('boolean' === typeof more) {
         paging.hasMore = more
         explicitMore = true
       }
     }
 
-    const next = this._mark(this._at(ctx, form.next))
+    const next = this._next(this._mark(this._at(ctx, form.next)))
     if (null != next) {
       if (this._isLink(next)) { paging.next = next }
       else { paging.cursor = next }
     }
-    if (null != form.cursor) { paging.cursor = this._mark(this._at(ctx, form.cursor)) }
+    if (null != form.cursor) { paging.cursor = this._next(this._mark(this._at(ctx, form.cursor))) }
     const more = this._at(ctx, form.more)
     if ('boolean' === typeof more) {
       paging.hasMore = more
@@ -140,19 +158,17 @@ class PagingFeature extends BaseFeature {
     }
 
     if (body && 'object' === typeof body) {
-      if (null == form.next && null != body.next) {
-        if (this._isLink(body.next)) { paging.next = paging.next || body.next }
-        else if (null == form.cursor) { paging.cursor = body.next }
+      const next = this._next(body.next)
+      if (null == form.next && null != next) {
+        if (this._isLink(next)) { paging.next = paging.next || next }
+        else if (null == form.cursor) { paging.cursor = next }
       }
       if (null == form.cursor) {
-        if (null != body.next_cursor) { paging.cursor = body.next_cursor }
-        if (null != body.cursor) { paging.cursor = body.cursor }
-        if (null != body.nextCursor) { paging.cursor = body.nextCursor }
+        // Beside a next cursor, even an empty one, `cursor` names the page at hand.
+        const named = 'nextCursor' in body || 'next_cursor' in body
+        paging.cursor = this._first(body, named ? ['nextCursor', 'next_cursor'] : ['cursor']) ?? paging.cursor
       }
-      if (null == paging.nextPage) {
-        const np = null != body.nextPage ? body.nextPage : body.next_page
-        if ('number' === typeof np || 'string' === typeof np) { paging.nextPage = np }
-      }
+      paging.nextPage = paging.nextPage ?? this._mark(this._first(body, ['nextPage', 'next_page']))
       if (null == form.more && 'boolean' === typeof body.has_more) {
         paging.hasMore = body.has_more
         explicitMore = true
@@ -173,18 +189,18 @@ class PagingFeature extends BaseFeature {
       paging.next = undefined
     }
 
-    // Cursor presence only INFERS another page. When the server stated the
-    // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
-    // that wins: a final page normally carries both an end cursor and
-    // hasNextPage false, and inferring from the cursor there would send the
-    // caller back for a page that does not exist, forever.
-    if (!explicitMore) {
-      paging.hasMore = paging.hasMore ||
-        null != paging.next || null != paging.cursor || null != paging.nextPage
+    // An unchanged cursor is no next one where no record came with it, or where
+    // the link that was followed held it.
+    if ((empty || ctx.spec?.followed) && this._same(ctx, 'cursor', paging.cursor)) {
+      paging.cursor = undefined
     }
 
-    if (null != paging.foreign && null == paging.cursor && null == paging.nextPage) {
-      paging.hasMore = false
+    // What the server states wins over what a cursor implies: a last page
+    // normally carries both an end cursor and `hasNextPage: false`.
+    const given = [...PARTS, 'foreign'].some((part) => null != paging[part])
+    if (explicitMore ? paging.hasMore : given) {
+      if (!given) { paging.nextPage = this._pageAfter(ctx) }
+      this._advance(ctx, paging)
     }
 
     result.paging = paging
@@ -211,10 +227,104 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // A cursor, a link or a count is text or a number. An empty text is none, as
-  // a last page's cursor often is.
+  // A last page often holds blank text where the others hold a cursor.
+  _none(this: any, val: any): boolean {
+    return null == val || ('string' === typeof val && '' === val.trim())
+  }
+
+
+  // A link, a page number or a count is text or a number.
   _mark(this: any, val: any): any {
-    return 'number' === typeof val || ('string' === typeof val && '' !== val) ? val : undefined
+    return ['number', 'string'].includes(typeof val) && !this._none(val) ? val : undefined
+  }
+
+
+  // What stands for a next page. A scan that is over holds 0 there, and some
+  // servers write false.
+  _next(this: any, val: any): any {
+    return this._none(val) || [0, '0', false].includes(val) ? undefined : val
+  }
+
+
+  _first(this: any, body: any, names: string[]): any {
+    return names.map((name) => this._next(body[name])).find((val) => null != val)
+  }
+
+
+  // The walk goes on with the first part that asks for something new, else with
+  // the cursor of a scroll. A part that comes before it leaves the record.
+  _advance(this: any, ctx: any, paging: any) {
+    const point = ctx.point
+    const order = this._order(point)
+    const given = order.filter((part: string) => null != paging[part])
+    const part = given.find((part: string) => !this._same(ctx, part, paging[part])) ??
+      given.find((part: string) => 'cursor' === part && this._declares(point, this._name(point, part)))
+    paging.hasMore = null != part
+    if (null == part) {
+      paging.unreachable = true
+      return
+    }
+    for (const before of order.slice(0, order.indexOf(part))) { paging[before] = undefined }
+  }
+
+
+  // The parts a route can be asked with, best first. A link holds its own
+  // request, and a server may ignore a name that its route does not declare.
+  _order(this: any, point: any): string[] {
+    const declares = (part: string) => this._declares(point, this._name(point, part))
+    if ('graphql' === point?.kind) { return ['cursor'].filter(declares) }
+    const loose = (part: string) => 'next' !== part && !declares(part)
+    return [...PARTS.filter((part) => !loose(part)), ...PARTS.filter(loose)]
+  }
+
+
+  _name(this: any, point: any, part: string): string {
+    return 'nextPage' === part ? this._options.pageParam || 'page' :
+      'graphql' === point?.kind ? this._options.afterVar || 'after' : this._options.cursorParam || 'cursor'
+  }
+
+
+  // Whether a part holds what the request just answered was asked for with.
+  _same(this: any, ctx: any, part: string, val: any): boolean {
+    if ('next' === part && null != val) { return this._repeats(ctx, val) }
+    const { stringify } = ctx.utility.struct
+    const asked = this._asked(ctx, part)
+    return null != asked && null != val && stringify(asked) === stringify(val)
+  }
+
+
+  _asked(this: any, ctx: any, part: string): any {
+    const { spec, point } = ctx
+    const name = this._name(point, part)
+    if ('graphql' === point?.kind) { return spec?.body?.variables?.[name] }
+    return (this._inBody(point, name) && 'object' === typeof spec?.body ? spec.body : spec?.query)?.[name]
+  }
+
+
+  // The page after the one asked for, on a route that takes a page number.
+  _pageAfter(this: any, ctx: any): number | undefined {
+    const point = ctx.point
+    if ('graphql' === point?.kind || !this._declares(point, this._name(point, 'nextPage'))) { return undefined }
+    const page = this._num(this._asked(ctx, 'nextPage'))
+    return null == page ? undefined : page + 1
+  }
+
+
+  // Whether following a link would send the request just answered once more,
+  // with the credential and the page size a followed link is given.
+  _repeats(this: any, ctx: any, link: string): boolean {
+    const url = ctx.spec?.url
+    if ('string' !== typeof url || '' === url) { return false }
+    const limitParam = this._options.limitParam || 'limit'
+    const [sent, next] = [url, link].map((text) => {
+      const { path, query } = this._split(text)
+      if (null != this._options.limit && !query.some(([key]: string[]) => limitParam === key)) {
+        query.push([limitParam, String(this._options.limit)])
+      }
+      const own = query.filter(([key]: string[]) => !(ctx.spec.authquery || []).includes(key))
+      return JSON.stringify([path.replace(/^\/+/, ''), ...own.map((pair: string[]) => pair.join('=')).sort()])
+    })
+    return sent === next
   }
 
 
@@ -240,7 +350,8 @@ class PagingFeature extends BaseFeature {
 
   _declares(this: any, point: any, name: string): boolean {
     const query = (point && point.args && point.args.query) || []
-    return this._inBody(point, name) ||
+    const vars = (point && point.graphql && point.graphql.vars) || []
+    return this._inBody(point, name) || vars.some((v: any) => name === v.name) ||
       query.some((arg: any) => name === arg.name || name === arg.orig)
   }
 
@@ -253,8 +364,7 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // Relay pagination: the cursor is the `after` variable (or whatever the
-  // model recorded), and the page size the `first` variable.
+  // Relay: the cursor is the `after` variable and the page size `first`.
   _graphqlPreRequest(this: any, ctx: any, paging: any) {
     const spec = ctx.spec
     const point = ctx.point
@@ -328,16 +438,12 @@ class PagingFeature extends BaseFeature {
 
   // The request goes to the link's path and query, on the SDK's own origin.
   _follow(this: any, spec: any, next: string) {
-    const link = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(next) as any
+    const link = this._split(next)
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
 
     const query: Record<string, any> = {}
-    for (const pair of (link[2] || '').split('&')) {
-      if ('' === pair) { continue }
-      const at = pair.indexOf('=')
-      const key = at < 0 ? pair : pair.slice(0, at)
-      const val = at < 0 ? '' : pair.slice(at + 1)
-      query[this._unescape(key)] = this._unescape(val)
+    for (const [key, val] of link.query) {
+      query[key] = val
     }
     for (const key of (spec.authquery || [])) {
       query[key] = spec.query[key]
@@ -345,10 +451,25 @@ class PagingFeature extends BaseFeature {
 
     spec.base = null == origin ? '' : origin[0]
     spec.prefix = ''
-    spec.path = link[1]
+    spec.path = link.path
     spec.suffix = ''
     spec.followed = true
     spec.query = query
+  }
+
+
+  // A URL's path as it is written, and the pairs of its query decoded.
+  _split(this: any, url: string): { path: string, query: string[][] } {
+    const m = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(url) as any
+    const pairs = (m[2] || '').split('&').filter((pair: string) => '' !== pair)
+    return {
+      path: m[1],
+      query: pairs.map((pair: string) => {
+        const at = pair.indexOf('=')
+        return (at < 0 ? [pair, ''] : [pair.slice(0, at), pair.slice(at + 1)])
+          .map((text) => this._unescape(text))
+      }),
+    }
   }
 
 
@@ -380,7 +501,7 @@ class PagingFeature extends BaseFeature {
 
 
   _num(this: any, v: any): number | undefined {
-    if (null == v) {
+    if (this._none(v)) {
       return undefined
     }
     const n = Number(v)

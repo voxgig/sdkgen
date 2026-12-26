@@ -81,7 +81,7 @@ An empty row means the feature works at the transport seam instead.
 | `telemetry` | `PrePoint`, `PreRequest`, `PreDone`, `PreUnexpected` |
 | `idempotency` | `PreRequest` |
 | `clienttrack` | `PostConstruct`, `PreRequest` |
-| `paging` | `PreRequest`, `PreResult` |
+| `paging` | `PreRequest`, `PreResult`, `PreDone` |
 | `streaming` | `PreResult` |
 | `debug` | `PrePoint`, `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
 | `audit` | `PreDone`, `PreUnexpected` |

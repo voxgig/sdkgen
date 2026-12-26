@@ -6796,6 +6796,34 @@ The paging cases of the shared test corpus now run on a list that is asked for
 by page number. An SDK that has none skips them, and its test output says
 `feature.paging: inert`.
 
+### Expect a page walk to end, and to ask for each page once
+
+A program that passes one control object from call to call, for as long as its
+`paging.hasMore` is true, could ask for one page without end. The `paging`
+feature now asks with something new each time, or ends the walk:
+
+- An empty cursor, next link or next page is none, and so is a next cursor or a
+  next page of `0` or `false`. `ts` and `js` read an empty `X-Next-Page` header,
+  which GitLab sends with its last page, as page 0.
+- `has_more: true` with nothing beside it asks for the page after, where the
+  endpoint declares a page number. It asked for the first page again before.
+- A link, a page number or a cursor that would repeat the request just sent is
+  passed over for another part of the answer. A scroll, which sends one cursor
+  until a page is empty, still works where the endpoint declares the cursor.
+- A page number that the endpoint declares comes before a cursor that it does
+  not declare.
+- Beside `nextCursor` or `next_cursor`, a `cursor` in the body is that of the
+  page at hand, so a last answer with `next_cursor: null` ends the walk.
+
+Where the server says that another page exists and gives nothing new to ask for
+it with, `hasMore` is false and the record holds `unreachable: true`. A link to
+another origin sets it as well. A test of yours that compares the whole record
+of such an answer needs the key added.
+
+A table that `py-data` fetches now goes on where a cursor comes back unchanged,
+and past an empty page that brings a new cursor. It stopped at both before. An
+accessor also warns where the server holds more rows than it can ask for.
+
 ### Expect a feature to keep its last 1000 records
 
 `retry`, `telemetry` and `netsim` each list what they did on the client, as

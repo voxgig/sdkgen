@@ -1229,7 +1229,8 @@ ${paging ? `- **Every page, eagerly.** Analysts want the whole table, not an ite
   and body-level \`cursor\`/\`hasMore\` signals; \`data()\` switches it on unless
   its \`${featureOption}\` option sets it, and this package drives them to exhaustion.
   \`limit=\` stops early; \`max_pages\` is a backstop against a server that
-  never stops offering more.` : `- **One page.** Each accessor fetches one page: the SDK has no paging feature.
+  never stops offering more. Where the server holds more rows and its answer
+  gives nothing that can ask for them, the accessor warns.` : `- **One page.** Each accessor fetches one page: the SDK has no paging feature.
   \`limit=\` takes a slice of it.`}
 - **Nullable dtypes.** Columns use pandas' nullable types (\`Int64\`, not
   \`int64\`). Optional fields are omitted freely by APIs, and NumPy's \`int64\`
