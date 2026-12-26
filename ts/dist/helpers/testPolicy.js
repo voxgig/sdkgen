@@ -139,13 +139,10 @@ function liveExampleIds(entity) {
     }
     return Object.keys(ids).sort().map((key) => [key, ids[key]]);
 }
-// The arguments a live call of a point passes. The client's own credential is one
-// only where the call needs it to reach that point.
-function liveArgs(point, points) {
-    const chosen = 1 < points.length ? point.q?.exist || [] : [];
-    const passed = (arg) => !(0, sentArg_1.isCredentialArg)(arg) || chosen.includes(arg.n);
+// The arguments a live call of a point passes.
+function liveArgs(point) {
     const args = (0, opShape_1.activeArgs)(point.g);
-    return Object.fromEntries(Object.keys(args).map((kind) => [kind, args[kind].filter(passed)]));
+    return Object.fromEntries(Object.keys(args).map((kind) => [kind, args[kind].filter((arg) => (0, sentArg_1.isCallerArg)(point, arg))]));
 }
 function requiredQuery(point) {
     return (point?.g?.query || []).filter((arg) => arg.r && !(0, sentArg_1.isCredentialArg)(arg));
@@ -407,7 +404,8 @@ function liveEntity(ctx$, entity) {
                         return { ...arg, ex };
                     });
                 }
-                return { ...point, g };
+                const { fact: _fact, ...rest } = point;
+                return { ...rest, q: (0, sentArg_1.pointSelect)(point), g };
             }),
         };
     }

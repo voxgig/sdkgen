@@ -1,8 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.isCallerArg = isCallerArg;
 exports.isCredentialArg = isCredentialArg;
+exports.pointSelect = pointSelect;
 exports.sentArgFacts = sentArgFacts;
 const MARKED = ['header', 'cookie', 'query'];
+const values = (map) => Object.values(map ?? {});
+const within = (names, others) => names.every((name) => others.includes(name));
+const same = (names, others) => within(names, others) && within(others, names);
 // Marks each argument the client sends by itself: a header, cookie or query one
 // that carries its credential, by any scheme the API declares, and one of the
 // model's default headers.
@@ -19,11 +24,51 @@ function sentArgFacts(kit) {
             arg.fact = { ...arg.fact, sent };
         }
     };
-    const values = (map) => Object.values(map ?? {});
-    values(kit.entity).flatMap((ent) => values(ent?.op)).flatMap((op) => values(op?.points))
-        .forEach((pt) => MARKED.forEach((kind) => values(pt?.g?.[kind]).forEach((arg) => mark(kind, arg))));
+    // The arguments of a GraphQL operation are variables of its body.
+    for (const op of values(kit.entity).flatMap((ent) => values(ent?.op))) {
+        const points = values(op?.points).filter((pt) => null != pt && 'graphql' !== pt.k);
+        points.forEach((pt) => MARKED.forEach((kind) => values(pt.g?.[kind]).forEach((arg) => mark(kind, arg))));
+        existFacts(points.filter((pt) => false !== pt.a));
+    }
+}
+// A call leaves out what its client sends. A point asks for that only where it would
+// else take the calls of another: one that asks for the same, or a later one for more.
+function existFacts(points) {
+    const asked = points.map((pt) => pt.q?.exist ?? []);
+    let exist = points.map((pt, i) => {
+        const sent = sentNames(pt);
+        return asked[i].filter((name) => !sent.includes(name));
+    });
+    const takes = (i, j) => points[i].q?.$action === points[j].q?.$action &&
+        (same(exist[i], exist[j]) ? !same(asked[i], asked[j]) :
+            i < j && within(exist[i], exist[j]) && !within(asked[i], asked[j]));
+    for (let settled = false; !settled;) {
+        const next = exist.map((names, i) => points.some((_, j) => takes(i, j)) ? asked[i] : names);
+        settled = next.every((names, i) => names === exist[i]);
+        exist = next;
+    }
+    points.forEach((pt, i) => {
+        const left = exist[i].length < asked[i].length ? exist[i] : undefined;
+        if (left !== pt.fact?.exist) {
+            pt.fact = { ...pt.fact, exist: left };
+        }
+    });
+}
+// The names of which the client sends every argument.
+function sentNames(pt) {
+    const args = values(pt.g).flatMap(values).filter((arg) => null != arg && false !== arg.a);
+    const given = args.filter((arg) => null == arg.fact?.sent).map((arg) => arg.n);
+    return args.map((arg) => arg.n).filter((name) => !given.includes(name));
+}
+function pointSelect(pt) {
+    const exist = pt?.fact?.exist;
+    return null == exist ? pt?.q : { ...pt.q, exist };
 }
 function isCredentialArg(arg) {
     return 'credential' === arg?.fact?.sent;
+}
+// The client's own credential is the caller's to give where it chooses the point.
+function isCallerArg(pt, arg) {
+    return !isCredentialArg(arg) || true === pointSelect(pt)?.exist?.includes(arg.n);
 }
 //# sourceMappingURL=sentArg.js.map

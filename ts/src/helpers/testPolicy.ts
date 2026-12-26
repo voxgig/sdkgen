@@ -6,7 +6,7 @@ import { getMatchEntries } from './getMatchEntries'
 import { pointFacts } from './resolved'
 import { activeArgs, entityRecordIdField, opReachable } from './opShape'
 import { pointParts } from './pointPath'
-import { isCredentialArg } from './sentArg'
+import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
 
 
 function liveStrict(model: any, target?: string): boolean {
@@ -144,13 +144,11 @@ function liveExampleIds(entity: any): [string, string | number | boolean][] {
 }
 
 
-// The arguments a live call of a point passes. The client's own credential is one
-// only where the call needs it to reach that point.
-function liveArgs(point: any, points: any[]): Record<string, any[]> {
-  const chosen = 1 < points.length ? point.q?.exist || [] : []
-  const passed = (arg: any) => !isCredentialArg(arg) || chosen.includes(arg.n)
+// The arguments a live call of a point passes.
+function liveArgs(point: any): Record<string, any[]> {
   const args = activeArgs(point.g)
-  return Object.fromEntries(Object.keys(args).map((kind) => [kind, args[kind].filter(passed)]))
+  return Object.fromEntries(Object.keys(args).map((kind) =>
+    [kind, args[kind].filter((arg) => isCallerArg(point, arg))]))
 }
 
 
@@ -459,7 +457,8 @@ function liveEntity(ctx$: any, entity: any): any {
             return { ...arg, ex }
           })
         }
-        return { ...point, g }
+        const { fact: _fact, ...rest } = point
+        return { ...rest, q: pointSelect(point), g }
       }),
     }
   }

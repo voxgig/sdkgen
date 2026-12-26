@@ -1343,6 +1343,21 @@ emitted broken source reached the fleet unchallenged.
   `ts/test/helpers.test.ts` fails on a direct read in `ts/src` or a bundled
   component; a pack's component reads the same way, inline while its floor
   predates the two exports.
+- **A point's `q.exist` is read through `pointSelect`, never directly.** An
+  argument the client sends by itself chooses no route: its credential, by any
+  scheme the model declares, or a header of `main.kit.config.headers`. A caller
+  may leave both out, and such a call would take another route than it asks for
+  if `exist` still held them. `sentArgFacts` (`helpers/sentArg.ts`) marks the
+  arguments (`fact.sent`) and writes what is left of `exist` as the point's
+  `fact.exist`. The SDK takes the first of the points a call satisfies equally,
+  so a point keeps its names where it would else take the calls of another of
+  its `$action`: one that then asks for the same names, or a later one that asks
+  for those and more. The generated config, the definition plan, the live
+  suite, the types and the examples all follow the fact, so one that read
+  `q.exist` would test, or show, another route than the SDK takes.
+  `isCallerArg(point, arg)` says whether an argument is the caller's to give.
+  `ts/test/sentarg.test.ts` fails on a direct read in `ts/src` or a bundled
+  component.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's

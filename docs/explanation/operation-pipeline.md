@@ -55,6 +55,13 @@ endpoint's alias for it, or the client's `params` option. Any other
 required field counts as given only in the call's argument or in what the
 entity holds for that operation.
 
+An argument that the client sends by itself is not among those fields: its
+own credential, or a header that the project gives every request. So where
+each endpoint requires the key as a parameter, `list({ author_id: 'a1' })`
+reaches `/authors/{author_id}/books` without it.
+[The model reference](../reference/model.md#api-model-attributes) gives the
+rule, and says where such an argument still chooses.
+
 Of the endpoints a call satisfies, it takes the one with the most path
 parameters that its own argument names; among equals, the endpoint
 declared first. What the entity holds and the `params` option satisfy an

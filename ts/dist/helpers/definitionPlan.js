@@ -6,6 +6,7 @@ const apidef_1 = require("@voxgig/apidef");
 const media_1 = require("./media");
 const opShape_1 = require("./opShape");
 const pointPath_1 = require("./pointPath");
+const sentArg_1 = require("./sentArg");
 const resolved_1 = require("./resolved");
 const utility_1 = require("../utility");
 // The operations every target generates a method for. The model may hold
@@ -53,8 +54,8 @@ function definitionPlan(ctx$) {
                 if ('http' !== facts?.protocol)
                     continue;
                 // Points the SDK cannot tell apart are selected by order, not input.
-                const select = point.q || {};
-                const same = points.filter((p) => JSON.stringify(p.q || {}) === JSON.stringify(select));
+                const select = (0, sentArg_1.pointSelect)(point) || {};
+                const same = points.filter((p) => JSON.stringify((0, sentArg_1.pointSelect)(p) || {}) === JSON.stringify(select));
                 if (1 !== same.length)
                     continue;
                 const params = Array.isArray(facts.parameters) ? facts.parameters : [];
@@ -104,7 +105,7 @@ function definitionPlan(ctx$) {
                 // model's spelling fails even where no point selects on it. One that
                 // another point selects on would move the SDK to that point.
                 const elsewhere = new Set(points.filter((p) => p !== point)
-                    .flatMap((p) => p.q?.exist || []));
+                    .flatMap((p) => (0, sentArg_1.pointSelect)(p)?.exist || []));
                 for (const arg of point.g?.query || []) {
                     if (false === arg.a || left.includes(arg.n) || undefined !== selected[arg.n] ||
                         elsewhere.has(arg.n))

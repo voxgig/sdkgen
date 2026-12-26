@@ -6,6 +6,7 @@ import { declaresNoBody } from './media'
 import { CANON_OP_ORDER, answersBytes, entityCollection, entitySlots } from './opShape'
 import type { BinarySlot } from './opShape'
 import { pointSegments } from './pointPath'
+import { pointSelect } from './sentArg'
 import { pointFacts } from './resolved'
 import { isAuthSuppressed, resolveAuthIn, resolveAuthName, resolveAuthScheme } from '../utility'
 
@@ -98,9 +99,9 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         if ('http' !== facts?.protocol) continue
 
         // Points the SDK cannot tell apart are selected by order, not input.
-        const select = point.q || {}
+        const select = pointSelect(point) || {}
         const same = points.filter((p: any) =>
-          JSON.stringify(p.q || {}) === JSON.stringify(select))
+          JSON.stringify(pointSelect(p) || {}) === JSON.stringify(select))
         if (1 !== same.length) continue
 
         const params: any[] = Array.isArray(facts.parameters) ? facts.parameters : []
@@ -154,7 +155,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         // model's spelling fails even where no point selects on it. One that
         // another point selects on would move the SDK to that point.
         const elsewhere = new Set(points.filter((p: any) => p !== point)
-          .flatMap((p: any) => p.q?.exist || []))
+          .flatMap((p: any) => pointSelect(p)?.exist || []))
         for (const arg of point.g?.query || []) {
           if (false === arg.a || left.includes(arg.n) || undefined !== selected[arg.n] ||
             elsewhere.has(arg.n)) continue

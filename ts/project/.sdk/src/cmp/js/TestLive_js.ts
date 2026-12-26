@@ -1,4 +1,4 @@
-import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact, liveArgs } from '@voxgig/sdkgen'
+import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact, liveArgs, pointSelect } from '@voxgig/sdkgen'
 import { KIT, nom } from '@voxgig/apidef'
 import { parsedJson } from './utility_js'
 
@@ -19,10 +19,10 @@ const TestLive = cmp(function TestLive(props: any) {
           responses: all.responses,
         }
         if (model.main.kit.info?.auth === false) facts.security = []
-        const same = operation.points.filter((p: any) => JSON.stringify(p.q || {}) === JSON.stringify(point.q || {}))
+        const same = operation.points.filter((p: any) => JSON.stringify(pointSelect(p) || {}) === JSON.stringify(pointSelect(point) || {}))
         plan.push({ entity: entity.name, accessor: nom(entity, 'Name'), op,
           id: point.co?.id || point.m + ' ' + point.o, contractVersion: 1, kind: point.k, graphql: point.gq, path: point.o, method: point.m,
-          action: point.q?.$action, rename: point.r, args: liveArgs(point, operation.points), facts, reachable: same.length === 1 })
+          action: point.q?.$action, rename: point.r, args: liveArgs(point), facts, reachable: same.length === 1 })
       }
     }
   }

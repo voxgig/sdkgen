@@ -8,7 +8,7 @@ import Path from 'node:path'
 import { transform } from 'sucrase'
 import { operationFacts } from '@voxgig/apidef'
 
-import { definitionPlan } from '../dist/sdkgen.js'
+import { applyFacts, definitionPlan } from '../dist/sdkgen.js'
 
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
@@ -551,26 +551,29 @@ describe('definitionPlan', () => {
       [['header', 'X-Key', 'x-key'], ['cookie', 'sid', 'sid'], ['query', 'api_key', 'api_key']]
 
     // Plans an API with this key, whose routes each declare it as a parameter.
-    const keyed = (place: string, name: string, required: boolean, ...routes: string[]) => {
+    const keyed = (place: string, name: string, required: boolean, ...routes: string[]) =>
+      routed(place, name, routes.map((o): [string, boolean] => [o, required]))
+    const routed = (place: string, name: string, routes: [string, boolean][]) => {
       const scheme = { type: 'apiKey', in: place, name }
       const path = (o: string) => (o.match(/\{(\w+)\}/g) || []).map((p) => p.slice(1, -1))
       const def = { ...DEF, security: [{ key: [] }], components: { securitySchemes: { key: scheme } },
-        paths: Object.fromEntries(routes.map((o) => [o, { get: {
+        paths: Object.fromEntries(routes.map(([o, required]) => [o, { get: {
           parameters: [{ in: place, name, required }, { in: 'query', name: 'page', example: 2 },
             ...path(o).map((p) => ({ in: 'path', name: p, required: true }))],
           responses: { '200': { content: { 'application/json': { example: [] } } } },
         } }])) }
-      const points = routes.map((o) => ({ m: 'GET', o,
+      const points = routes.map(([o, required]) => ({ m: 'GET', o,
         q: { exist: [...path(o), ...(required ? ['my_key'] : [])] },
         g: {
           params: path(o).map((p) => ({ n: p })),
           query: [{ n: 'page' }],
           ...{ [place]: [{ n: 'my_key', or: name, r: required }, ...('query' === place ? [{ n: 'page' }] : [])] },
         } }))
-      return definitionPlan({ model: { main: { kit: {
-        info: { security: { scheme: 'key', ...scheme } },
+      const model = applyFacts({ name: 'shop', main: { kit: {
+        info: { security: { scheme: 'key', ...scheme } }, config: {},
         entity: { book: { name: 'book', id: { field: 'id' }, op: { list: { points } } } },
-      } } }, meta: { apidef: { operation: (m: string, o: string) => operationFacts(def, { m, o }) } } })
+      } } })
+      return definitionPlan({ model, meta: { apidef: { operation: (m: string, o: string) => operationFacts(def, { m, o }) } } })
     }
     const passed = (point: any) => [...point.args, ...point.headers, ...point.cookies]
       .map((arg: any) => arg.name).concat(Object.keys(point.select))
@@ -578,22 +581,25 @@ describe('definitionPlan', () => {
     for (const [place, name, wire] of KEYS) {
       for (const required of [false, true]) {
         test('is left to the credential in a ' + place + ', ' + (required ? 'required' : 'optional'), () => {
-          const [list] = keyed(place, name, required, '/books')
-          deepStrictEqual(passed(list), ['page'])
-          deepStrictEqual(list.auth, [[{ in: place, name: wire }]])
+          for (const routes of [['/books'], ['/books', '/authors/{author_id}/books']]) {
+            const plan = keyed(place, name, required, ...routes)
+            deepStrictEqual(plan.map((point: any) => point.path), routes)
+            for (const point of plan) {
+              ok(!passed(point).includes('my_key'), JSON.stringify(point))
+              deepStrictEqual(point.auth, [[{ in: place, name: wire }]])
+            }
+          }
         })
       }
 
-      // Without it the SDK cannot tell these routes apart.
-      test('is passed in a ' + place + ' where every route requires it, and no credential is checked', () => {
-        for (const point of keyed(place, name, true, '/books', '/authors/{author_id}/books')) {
-          ok(passed(point).includes('my_key'), JSON.stringify(point))
-          strictEqual(point.auth, null)
-        }
-        for (const point of keyed(place, name, false, '/books', '/authors/{author_id}/books')) {
-          ok(!passed(point).includes('my_key'), JSON.stringify(point))
-          deepStrictEqual(point.auth, [[{ in: place, name: wire }]])
-        }
+      // Without it the SDK cannot tell the first two apart.
+      test('is passed in a ' + place + ' where only it chooses the route, and no credential is checked there', () => {
+        const plan = routed(place, name, [['/mine', true], ['/books', false], ['/authors/{author_id}/books', true]])
+        deepStrictEqual(plan.map((point: any) => [point.path, passed(point).includes('my_key'), point.auth]), [
+          ['/mine', true, null],
+          ['/books', false, [[{ in: place, name: wire }]]],
+          ['/authors/{author_id}/books', false, [[{ in: place, name: wire }]]],
+        ])
       })
     }
 

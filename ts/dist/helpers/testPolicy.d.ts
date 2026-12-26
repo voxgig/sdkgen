@@ -12,7 +12,7 @@ type LiveFlowNeeds = {
 declare function liveFlowNeeds(entity: any, flow: any): LiveFlowNeeds;
 declare function liveIdKey(entityName: string, paramName: string): string;
 declare function liveExampleIds(entity: any): [string, string | number | boolean][];
-declare function liveArgs(point: any, points: any[]): Record<string, any[]>;
+declare function liveArgs(point: any): Record<string, any[]>;
 declare function liveQueryExamples(point: any): [string, string | number | boolean][];
 declare function liveRouteExamples(entity: any, opname: string, bound: string[], pathBound?: boolean): [
     string,

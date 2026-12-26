@@ -523,18 +523,21 @@ test('a required parameter with no example takes the first value its enum allows
 test('a live call leaves the client\'s own credential to the client', () => {
   const key = (kind: string) => ({ ...arg(kind, 'my_key', true, 'EX01'), fact: { sent: 'credential' } })
   const asset = arg('query', 'asset', true, 'BTC')
-  const point = { ...route('/quote', [], [key('query'), asset]), q: { exist: ['my_key', 'asset'] } }
+  const point = { ...route('/quote', [], [key('query'), asset]),
+    q: { exist: ['my_key', 'asset'] }, fact: { exist: ['asset'] } }
   const quote = { name: 'quote', op: { list: { points: [point] } } }
   assert.deepEqual(liveQueryExamples(point), [['asset', 'BTC']])
   assert.deepEqual(liveRouteExamples(quote, 'list', []), [['asset', 'BTC']])
-  assert.deepEqual(liveEntity({}, quote).op.list.points[0].g.query, [asset])
+  assert.deepEqual(liveEntity({}, quote).op.list.points[0],
+    { ...route('/quote', [], [asset]), q: { exist: ['asset'] } })
 
   for (const kind of ['header', 'cookie', 'query']) {
     const g = { params: [arg('param', 'id', true)], header: [], cookie: [], query: [asset] }
-    const sent = { g: { ...g, [kind]: [...(g as any)[kind], key(kind)] }, q: point.q }
-    assert.deepEqual(liveArgs(sent, [sent]), g)
-    assert.deepEqual(liveArgs(sent, [sent, route('/quotes')]), sent.g)
-    assert.deepEqual(liveArgs({ ...sent, q: {} }, [sent, route('/quotes')]), g)
+    const sent = { ...point, g: { ...g, [kind]: [...(g as any)[kind], key(kind)] } }
+    assert.deepEqual(liveArgs(sent), g)
+    assert.deepEqual(liveArgs({ ...sent, q: {}, fact: {} }), g)
+    // Without the fact, the key is what chooses the point.
+    assert.deepEqual(liveArgs({ ...sent, fact: {} }), sent.g)
   }
 })
 

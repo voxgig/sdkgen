@@ -9,7 +9,7 @@ import { transform } from 'sucrase'
 
 import * as struct from '@voxgig/struct'
 
-import { configDefinition } from '../dist/sdkgen'
+import { applyFacts, configDefinition } from '../dist/sdkgen'
 
 import { jsSchema, schema } from './featureharness'
 
@@ -48,21 +48,22 @@ const PIPES: Record<string, any> = {
 }
 
 
-// Points as apidef writes them, made runtime config by configDefinition, the
-// function every generated SDK's config comes from.
-function points(entity: string, opname: string, mpoints: any[]): any[] {
-  const model = {
+// Points as apidef writes them, made runtime config by the fact pass and
+// configDefinition, as every generated SDK's config is.
+function points(entity: string, opname: string, mpoints: any[], api: any = {}): any[] {
+  const model = applyFacts({
+    name: 'umbrella',
     const: { Name: 'Umbrella' },
     main: {
       kit: {
         entity: {
           [entity]: { name: entity, fields: {}, op: { [opname]: { name: opname, points: mpoints } } },
         },
-        config: { headers: {} },
-        info: { servers: [{ url: 'https://api.test' }] },
+        config: { headers: {}, ...api.config },
+        info: { servers: [{ url: 'https://api.test' }], ...api.info },
       },
     },
-  }
+  })
   return configDefinition(model as any).def.entity[entity].op[opname].points
 }
 
@@ -140,7 +141,7 @@ function call(
 // LINK Mobility's Permission API: an optional `apiKey` on every route keeps
 // either remove route from matching unless the caller passes the deprecated
 // key, which leaves the choice to the fallback.
-const REMOVE = points('permission', 'remove', [
+const REMOVED = [
   {
     m: 'DELETE', o: '/public/database/{id}/permission/{msisdn}',
     s: seg('/public/database/{database_id}/permission/{id}'),
@@ -161,7 +162,8 @@ const REMOVE = points('permission', 'remove', [
     q: { exist: ['api_key', 'database_id', 'msisdn'] },
     t: TRANSFORM,
   },
-])
+]
+const REMOVE = points('permission', 'remove', REMOVED)
 
 
 const CREATE = points('paginated_permission_list', 'create', [
@@ -358,4 +360,90 @@ describe('routing: an argument travels where the definition puts it', () => {
       deepStrictEqual(out.body, {})
     })
   }
+})
+
+
+// An API that declares what its client sends by itself as a parameter too. A
+// call that leaves it out goes where the same call with it goes.
+describe('routing: what the client sends by itself chooses no route', () => {
+
+  const KEYS: [string, string][] = [['header', 'X-Key'], ['cookie', 'sid'], ['query', 'api_key']]
+  const keyed = (place: string, name: string) =>
+    ({ info: { security: { scheme: 'key', type: 'apiKey', in: place, name } } })
+  const VERSION = { config: { headers: { 'X-Version': '2' } } }
+
+  const route = (o: string, more: any, exist: string[]) => {
+    const params = seg(o).filter((s) => null != s.var).map((s) => arg('param', s.var, s.var))
+    return { m: 'GET', o, s: seg(o), g: { params, ...more }, q: { exist }, t: TRANSFORM }
+  }
+  const path = (lang: string, list: any[], args: any) => (call(lang, 'list', list, args) as any).path
+  const exist = (list: any[]) => list.map((pt: any) => pt.select.exist)
+
+  const SENT: [string, any, any][] = [
+    ...KEYS.map(([place, name]): [string, any, any] =>
+      ['a credential in the ' + place, { [place]: [arg(place, 'mine', name)] }, keyed(place, name)]),
+    ['a default header', { header: [arg('header', 'mine', 'X-Version')] }, VERSION],
+  ]
+
+  for (const [what, mine, api] of SENT) {
+    const nested = () => route('/authors/{author_id}/books', mine, ['author_id', 'mine'])
+
+    test(what + ' leaves the choice to the arguments of the call', () => {
+      const list = points('book', 'list', [nested(), route('/books', mine, ['mine'])], api)
+      deepStrictEqual(exist(list), [['author_id'], []])
+      for (const lang of Object.keys(PIPES)) {
+        for (const given of [{}, { mine: 'example' }]) {
+          strictEqual(path(lang, list, { author_id: 'a1', ...given }), '/authors/a1/books')
+          strictEqual(path(lang, list, { ...given }), '/books')
+        }
+      }
+    })
+
+    test(what + ' chooses where nothing else tells two routes apart', () => {
+      const list = points('book', 'list',
+        [nested(), route('/mine/books', mine, ['mine']), route('/books', {}, [])], api)
+      deepStrictEqual(exist(list), [['author_id'], ['mine'], []])
+      for (const lang of Object.keys(PIPES)) {
+        strictEqual(path(lang, list, {}), '/books')
+        strictEqual(path(lang, list, { mine: 'example' }), '/mine/books')
+        strictEqual(path(lang, list, { author_id: 'a1' }), '/authors/a1/books')
+      }
+    })
+
+    test(what + ' keeps a route from the calls of a later one', () => {
+      const isbn = route('/books/isbn', { query: [arg('query', 'isbn', 'isbn')] }, ['isbn'])
+      const list = points('book', 'list', [route('/books', mine, ['mine']), isbn], api)
+      for (const lang of Object.keys(PIPES)) {
+        strictEqual(path(lang, list, { isbn: 'i1' }), '/books/isbn')
+        strictEqual(path(lang, list, { isbn: 'i1', mine: 'example' }), '/books')
+        strictEqual(path(lang, list, { mine: 'example' }), '/books')
+        strictEqual(path(lang, list, {}), '/books')
+      }
+    })
+  }
+
+  test('the points of another action need none of it to be told apart', () => {
+    const mine = { query: [arg('query', 'mine', 'api_key')] }
+    const latest = route('/books/latest', mine, ['mine'])
+    const list = points('book', 'list', [
+      { ...latest, q: { ...latest.q, $action: 'latest' } }, route('/books', {}, []),
+    ], keyed('query', 'api_key'))
+    deepStrictEqual(exist(list), [[], []])
+    for (const lang of Object.keys(PIPES)) {
+      strictEqual(path(lang, list, { $action: 'latest' }), '/books/latest')
+      strictEqual(path(lang, list, {}), '/books')
+    }
+  })
+
+  // The optional one of LINK Mobility's, as that API's own credential.
+  test('an optional one goes too, and a call that fills no route is refused as before', () => {
+    const list = points('permission', 'remove', REMOVED, keyed('query', 'apiKey'))
+    deepStrictEqual(exist(list), [['database_id', 'id'], ['database_id', 'msisdn']])
+    for (const lang of Object.keys(PIPES)) {
+      const remove = (args: any): any => call(lang, 'remove', list, args)
+      strictEqual(remove({ database_id: 1, msisdn: '47' }).path, '/public/database/1/permission/permanent/47')
+      strictEqual(remove({ database_id: 1, id: '47' }).path, '/public/database/1/permission/47')
+      strictEqual(remove({ database_id: 1 }).code, 'point_no_match')
+    }
+  })
 })

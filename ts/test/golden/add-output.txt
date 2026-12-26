@@ -1037,7 +1037,7 @@ src/cmp/js/TestClean_js.ts c8a22c24b4a6
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
 src/cmp/js/TestEntity_js.ts 0dd8430cb9d6
-src/cmp/js/TestLive_js.ts b2a3b8de228e
+src/cmp/js/TestLive_js.ts 0cc42bb9d554
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
 src/cmp/js/Wording_js.ts 493b253afc68
@@ -2522,7 +2522,7 @@ src/cmp/ts/TestClean_ts.ts cab802bfb4f7
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
 src/cmp/ts/TestEntity_ts.ts e4796f393ab1
-src/cmp/ts/TestLive_ts.ts 532b9c3c0a90
+src/cmp/ts/TestLive_ts.ts 63546585a75c
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/Wording_ts.ts 9a3a41badc52

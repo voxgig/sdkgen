@@ -81,6 +81,19 @@ less any that the point's request transform reads. Pinned by
 `ts/test/actionstrip.test.ts`, and through every target's own SDK by the media
 probe in `ts/test/generatedcompile.test.ts`.
 
+**An argument that the client sends by itself does not choose the route.** One
+kind carries the client's own credential, by any scheme the model declares, and
+the other has the name of a header in `main.kit.config.headers`. The definition
+can require either on an endpoint, and a call reaches that endpoint without it.
+An endpoint asks for such an argument only where it would otherwise take the
+calls of another, both without an action or both with the same one: an endpoint
+that asks for the same names, or a later one that asks for those and more. A
+call then reaches the first by passing the argument. The fact pass writes what
+is left of the names in `q.exist` on the point as `fact.exist`, and leaves `q`
+as apidef wrote it. [`pointSelect`](api.md#typing-helpers) reads the two
+together, and `configDefinition` gives the result to the runtime as the point's
+`select`. Pinned by `ts/test/sentarg.test.ts` and `ts/test/routing.test.ts`.
+
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
 The key is the API's original name and the reference holds the SDK's

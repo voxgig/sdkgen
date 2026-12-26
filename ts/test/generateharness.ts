@@ -1436,6 +1436,52 @@ main: kit: flow: ${flow}: {
 }
 
 
+// An API whose key is a required parameter of each route, by the name `my_key`.
+function keyedRoutes(place: string, name: string): string {
+  const arg = (k: string, n: string, or: string) =>
+    `{ k: "${k}", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
+  const point = (m: string, o: string, more = '') => {
+    const names = [...o.matchAll(/\{(\w+)\}/g)].map((found) => found[1])
+    const segs = o.split('/').filter((s) => '' !== s)
+      .map((s) => s.startsWith('{') ? `{ var: "${s.slice(1, -1)}" }` : `{ lit: "${s}" }`)
+    return `{
+      g: { params: [ ${names.map((n) => arg('param', n, n)).join(' ')} ], ${place}: [ ${arg(place, 'my_key', name)} ] }
+      m: "${m}", o: "${o}", s: [ ${segs.join(' ')} ]${more}
+      q: { exist: ${JSON.stringify([...names, 'my_key'])} }
+      t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  }
+  const scheme = `in: "${place}", name: "${name}"`
+  return entityOnly(`
+main: kit: config: auth: { active: true, prefix: "", ${scheme} }
+main: kit: info: security: { type: "apiKey", ${scheme} }
+
+main: kit: entity: book: {
+  alias: field: {}
+  name: "book"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: true, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ ${point('POST', '/books', ', bf: ["title"]')} ] }
+    list: { name: "list", points: [ ${point('GET', '/authors/{author_id}/books')} ${point('GET', '/books')} ] }
+    load: { name: "load", points: [ ${point('GET', '/books/{id}')} ] }
+  }
+}
+
+main: kit: flow: BasicBookFlow: {
+  entity: "book", kind: "basic", name: "BasicBookFlow"
+  step: [
+    { o: "create", i: { ref: "book_ref01" } }
+    { o: "list", i: { ref: "book_ref01" } }
+    { o: "load", i: { ref: "book_ref01", srcdatavar: "book_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`)
+}
+
+
 // A list-only entity on one route whose points each require one of the given query parameters.
 function selectorList(name: string, selectors: string[]): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
@@ -3405,6 +3451,7 @@ export {
   directDiscovery,
   DISCOVERY_ENTITIES,
   listOnly,
+  keyedRoutes,
   selectorList,
   selectorLoad,
   embeddedLoad,
