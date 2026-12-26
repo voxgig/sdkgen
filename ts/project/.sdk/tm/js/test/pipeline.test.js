@@ -157,7 +157,9 @@ describe('pipeline:direct', () => {
         answer.text = async () => '{}'
       }
       const fetch = async () => answer
-      const sdk = new ProjectNameSDK(atPath({ auth: null, base: 'http://direct.test/api', system: { fetch } }))
+      const sdk = new ProjectNameSDK(atPath({
+        auth: { active: false }, base: 'http://direct.test/api', system: { fetch },
+      }))
       const res = await sdk.direct({ path: '/thing' })
       strictEqual(res.ok, true, shape + ': ' + res.err?.message)
       shapes[shape] = answer.body.released
