@@ -11823,7 +11823,7 @@ main: kit: feature: log: config: options: active: true
 // Exit zero is not enough - a suite that found no operation to drive skips,
 // and every framework reports that as a pass.
 const CLEAN_FEATURES = [
-  'test', 'log', 'debug', 'audit', 'telemetry', 'metrics', 'cost', 'clienttrack',
+  'test', 'log', 'debug', 'audit', 'telemetry', 'metrics', 'cost', 'clienttrack', 'retry',
 ]
 
 const CLEAN_LINE = /clean: swept (\d+) surface\(s\), (\d+) leak\(s\)/
@@ -14131,7 +14131,7 @@ const FEATURE_SUITE_LANES: { target: string, runner: string }[] = [
 
 // netsim too: the audit test, and the failure-path tests, skip without it.
 const FEATURE_SUITE_FEATURES = [
-  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout',
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'timeout',
 ]
 
 // The features that pass what they record through clean, and the cache, which
@@ -23573,7 +23573,7 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
 // lanes above read one line each; these read the exit of a whole suite.
 
 const NATIVE_FEATURE_SUITE_FEATURES = [
-  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout',
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'timeout',
 ]
 
 // The feature suites of the dynamic targets, beside the ts and js lane above.

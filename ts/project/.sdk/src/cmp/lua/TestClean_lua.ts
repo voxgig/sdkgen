@@ -469,8 +469,9 @@ local SCENARIOS = {
   { name = "server", respond = function()
     return response(500, { error = "boom" })
   end },
+  -- The URL of a client whose key goes in the query.
   { name = "transport", respond = function(url)
-    return nil, 'socket hang up (URL was: "' .. url .. '")'
+    return nil, 'socket hang up (URL was: "' .. url .. '?key=' .. CANARY.credential .. '")'
   end },
   { name = "notjson", respond = function()
     return {
@@ -601,6 +602,9 @@ local function diagnostics(sinks)
   end
   if has_feature("clienttrack") then
     feature.clienttrack = { active = true }
+  end
+  if has_feature("retry") then
+    feature.retry = { active = true, count = 1, delay = { min = 0 } }
   end
   return feature
 end
@@ -1093,6 +1097,7 @@ describe("clean", function()
           explains[key] = ctrl.explain
         end
         append(sinks, surfaces("sdk", client))
+        append(sinks, surfaces("retry", client._retry))
       end
     end
 
@@ -1228,6 +1233,13 @@ describe("clean", function()
     assert.are.equal(MASK, header(spec.headers, "x-custom-token"))
     assert.are.equal("denied:" .. MASK, denied.code)
     assert.are.equal(MASK, header((barerr.spec or {}).headers, "x-custom-token"))
+
+    if has_feature("retry") then
+      local retried = make_sdk(SCENARIOS[4], {})
+      drive(retried, target, {}, {})
+      local kept = retried._retry.retries[1].error
+      assert.is_truthy(string.find(kept, "?key=" .. MASK, 1, true), "the retry record reads: " .. kept)
+    end
 
     local explained = explains["ok/explain"] or {}
     assert.is_not_nil(explained.result, "the explain record should carry the result")
