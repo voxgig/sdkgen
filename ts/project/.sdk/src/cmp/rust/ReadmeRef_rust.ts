@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -180,6 +180,9 @@ escape hatch resolves to \`Ok\` even on a non-2xx response — branch on
 Prepare a fetch definition without sending. Returns the fetchdef on \`Ok\`.
 
 `)
+
+
+    ReadmeRefEvents({ target, data: '`data(None)`', direct: '`direct()`' })
 
 
     // Entity reference sections

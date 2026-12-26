@@ -6761,6 +6761,41 @@ for their accessors, and Python kept the record's alone. The table's is now
 The README and the notebook start with an entity whose list needs no argument,
 where there is one, and otherwise show the arguments the API requires.
 
+### Expect the text of an event stream where a call failed
+
+A server can answer with an event stream, a body of the type
+`text/event-stream`, where the API declares JSON. A chat API does so when a
+request sets its `stream` field, for example. Such an answer made every call
+fail with the code `response_content_type`. Where its status is below 400, the
+call now returns, and the entity's data holds the text of the whole stream
+under `$body`:
+
+```ts
+const chat = await client.Chat().create({ model: 'm1', stream: true })
+const text = (chat.data() as any).$body
+```
+
+`direct()` and `graphql()` answer with `ok: true` and the text as their `data`.
+A program that caught the error to handle such an answer must now take the text
+from what the call returns. In `go`, read it from the entity's `Data()`, because
+the struct that a `...Typed` variant returns has no field for it.
+
+A `list` still fails with that code, because a stream is no list of records,
+and so does any call whose answer is of another type that is not JSON, such as
+an HTML page. A body that is one JSON value is still read as JSON, whatever its
+type says.
+
+An operation holds the text in memory, so a stream longer than the
+`limit.buffer` option, which is 16 MiB unless the client sets it, fails it with
+the code `response_too_large`. In `ts`, `js`, `go`, `py`, `java`, `kotlin`,
+`scala`, `rust` and `c`, that bound now holds for JSON sent under this type too.
+
+A call still returns only when the server has ended the stream. What ends a call
+to a server that goes on sending depends on the target, as
+[Event streams](../reference/model.md#event-streams) says. A program that needs
+the events one by one still reads them in a transport of its own, given as
+`system.fetch`.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

@@ -1442,6 +1442,17 @@ emitted broken source reached the fleet unchallenged.
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.
+- **An event stream that answers a JSON call is its text.** An answer below
+  400 whose own type is `text/event-stream` gives the record a declared raw
+  text gives, the text under `$body`, which no response transform reads, and
+  `direct()` and `graphql()` give the text as their `data`. A `list` keeps
+  `response_content_type`, and a body that is one JSON value keeps the record
+  it always gave. The rule and the reader that holds the text to `limit.buffer`
+  stand in each target's result-body step, not in the raw codec, which an SDK
+  without a raw operation does not carry. Which transports stop at the bound,
+  and which read the answer whole first, stands under "Event streams" in
+  [reference/model](./docs/reference/model.md#event-streams). Every other type
+  that is not JSON stays an error, because a proxy's error page comes as one.
 - **An operation that declares no body sends none, and a write without a body
   states its length.** `withPointParts` gives a point with `nb` the body kind
   `none`, and each target's body step then drops a body that holds nothing

@@ -186,9 +186,40 @@ reaches the tier when it carries both.
 | `binary_source_refused` | A source outside a binary field, or a part media type with a line break. |
 | `binary_sink_required` | A plain operation on a route that answers bytes. |
 | `binary_too_large` | A binary handle read past `limit.buffer`. |
-| `response_too_large` | A raw text body past `limit.buffer`. |
+| `response_too_large` | A raw text body or an event stream past `limit.buffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### Event streams
+
+A `json` success response can arrive as an event stream instead, a body of the
+type `text/event-stream`. The SDK reads it as it reads a text body and applies
+no response transform to it, so the entity's data holds the text under `$body`.
+`direct()` and `graphql()` give the text as their `data`. A `list` fails with
+`response_content_type`, because a stream is no list of records. A body that is
+one JSON value is read as JSON, whatever its type says.
+
+The call returns when the server has ended the stream. What ends a call to a
+server that goes on sending depends on the target:
+
+| Target | What ends the call |
+| --- | --- |
+| `go`, `java`, `kotlin`, `scala` | `limit.buffer`, the `timeout` feature, or a `signal`. |
+| `ts`, `js` | `limit.buffer`, or a `signal` where the `timeout` feature is not active. |
+| `c` | `limit.buffer`, or the `timeout` feature. |
+| `py`, `rust` | `limit.buffer`. |
+| `csharp`, `swift` | The `timeout` feature, or a `signal`. |
+| `rb`, `php`, `perl`, `elixir`, `clojure` | The `timeout` feature. |
+| `lua` | Nothing. |
+| `cpp`, `zig`, `ocaml` | The function given as `system.fetch`, the only transport of these SDKs. In `cpp`, the `timeout` feature as well. |
+
+`limit.buffer` ends an operation as soon as its text passes the bound. It ends
+no `direct()` and no `graphql()`, which read a body of any length. A target
+without it in the table reads the whole answer first, then refuses a text
+longer than the bound.
+
+A program that needs the events one by one reads them in a transport of its
+own, given as `system.fetch`.
 
 ### An operation that declares no body
 
@@ -1414,7 +1445,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
 | `server.variable` | Values for the variables of a templated base URL, keyed by variable name. |
-| `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
+| `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
 `feature` holds each active feature's own options, assembled per target
