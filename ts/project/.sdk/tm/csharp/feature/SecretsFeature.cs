@@ -640,7 +640,7 @@ public class SecretsFeature : BaseFeature
     {
         // A call that passes the client's one credential itself needs nothing
         // resolved or bought for it.
-        var own = SdkUtility.OwnHeaders(ctx);
+        var own = SdkUtility.OwnNames(ctx);
         var owned = Owns(own, _target);
         if (_lone && owned && null == _initerr)
         {
@@ -791,9 +791,10 @@ public class SecretsFeature : BaseFeature
     }
 
     // Puts what the chain resolved, and the exchange bought, where PrepareAuth
-    // placed each scheme's credential: the token held for the scheme it goes
-    // to, each other scheme's record. The hmac feature reads a signing scheme's
-    // records itself, beneath this wrapper.
+    // placed each scheme's credential, over what the caller set under a scheme's
+    // name and beside what the call passes: the token held for the scheme it
+    // goes to, each other scheme's record. The hmac feature reads a signing
+    // scheme's records itself, beneath this wrapper.
     private string Place(List<string> own, string url, Dictionary<string, object?>? fetchdef)
     {
         var signing = SdkOption.FeatureOption(_rootctx, "hmac", "active") is true;
@@ -818,9 +819,14 @@ public class SecretsFeature : BaseFeature
             }
         }
 
-        if (0 < tokens.Count && AuthOn() && fetchdef?.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
+        if (0 == tokens.Count || !AuthOn())
         {
-            SdkUtility.DropCallerHeaders(_rootctx, headers, own, lacking);
+            return url;
+        }
+        var headers = fetchdef?.GetValueOrDefault("headers") as Dictionary<string, object?>;
+        foreach (var name in SdkUtility.DropCaller(_rootctx, headers ?? new Dictionary<string, object?>(), own, lacking))
+        {
+            url = Requery(url, name, null);
         }
         foreach (var (scheme, token) in tokens)
         {
@@ -829,9 +835,9 @@ public class SecretsFeature : BaseFeature
         return url;
     }
 
-    // Whether a call's own headers hold the one a scheme's credential goes in.
+    // Whether a call passes a scheme's credential itself.
     private bool Owns(List<string> own, Dictionary<string, object?>? scheme) =>
-        null != scheme && SdkUtility.SchemeHeaders(_rootctx, new[] { scheme }, _lone).Any(own.Contains);
+        null != scheme && SdkUtility.SchemeNames(_rootctx, new[] { scheme }, _lone).Any(own.Contains);
 
     // A scheme's credential where PrepareAuth places it: a header, the query of
     // the URL sent, or the cookie. A set of one scheme takes the client's
@@ -839,11 +845,6 @@ public class SecretsFeature : BaseFeature
     private string Reauth(string url, Dictionary<string, object?>? fetchdef, Dictionary<string, object?>? scheme,
         string token)
     {
-        // Auth off means NO credential, the same answer PrepareAuth gives.
-        // Reached defensively - WithRefresh does not retry at all with auth
-        // off - but this is the function that writes the credential, so it
-        // is where the rule has to hold.
-        var on = AuthOn();
         var auth = StructUtils.GetProp(scheme, "auth");
         var name = _lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string : null;
         if (string.IsNullOrEmpty(name))
@@ -856,7 +857,7 @@ public class SecretsFeature : BaseFeature
         }
         var prefix = (_lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"])
             : StructUtils.GetProp(auth, "prefix")) as string ?? "";
-        var value = !on ? null : "basic".Equals(StructUtils.GetProp(scheme, "kind")) ? Pair(scheme, token) : token;
+        var value = "basic".Equals(StructUtils.GetProp(scheme, "kind")) ? Pair(scheme, token) : token;
 
         var where = StructUtils.GetProp(auth, "in") as string;
         if ("query" == where)
@@ -869,9 +870,10 @@ public class SecretsFeature : BaseFeature
         }
         if ("cookie" == where)
         {
-            Recookie(headers, name, value);
+            SdkUtility.SetCookies(headers, SdkUtility.SentCookies(headers, new List<string> { name })
+                .Append(name + "=" + value).ToList());
         }
-        else if (null != value)
+        else
         {
             // The header PrepareAuth wrote, lower-cased.
             SdkUtility.DropHeaders(headers, new[] { name });
@@ -903,27 +905,6 @@ public class SecretsFeature : BaseFeature
             kept.Insert(first < 0 ? kept.Count : first, key + "=" + StructUtils.EscUrl(token));
         }
         return bare + (0 == kept.Count ? "" : "?" + string.Join("&", kept)) + fragment;
-    }
-
-    // The cookie header as PrepareAuth's cookie helper writes it: the other
-    // cookies kept in order, the credential's replaced, and no header when
-    // none is left.
-    private static void Recookie(Dictionary<string, object?> headers, string name, string? token)
-    {
-        var kept = SdkUtility.CookieKeep(headers.GetValueOrDefault("cookie") as string ?? "",
-            new List<string> { name });
-        if (null != token)
-        {
-            kept.Add(name + "=" + token);
-        }
-        if (0 == kept.Count)
-        {
-            headers.Remove("cookie");
-        }
-        else
-        {
-            headers["cookie"] = string.Join("; ", kept);
-        }
     }
 
     // Under Basic the token is the user half: PrepareAuth's pair.

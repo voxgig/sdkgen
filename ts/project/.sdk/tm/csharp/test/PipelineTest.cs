@@ -886,10 +886,8 @@ public class PipelineTest
         return AuthCredential.Actual(ctx.Spec!, cred);
     }
 
-    // Where no credential is placed, a header under the scheme's name is the
-    // caller's and goes out; a query or cookie credential is dropped.
-    private static object? Left(AuthCredential? cred) =>
-        cred is { Bag: "headers", Pair: "" } ? "stale" : null;
+    // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+    private static object? Left(AuthCredential? cred) => null == cred ? null : cred.Pair + "stale";
 
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
@@ -969,6 +967,53 @@ public class PipelineTest
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         Assert.Equal(Left(cred), PlacedOver(sdkopts, cred));
+    }
+
+    // A header's name has no case, the header that holds the cookies included; a
+    // cookie's and a query parameter's name has one.
+    [Fact]
+    public void PrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays()
+    {
+        if (Several()) return;
+        var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "" }));
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        if (null == cred) return;
+        var kind = "" != cred.Pair ? "cookie" : "query" == cred.Bag ? "query" : "header";
+        var name = "" == cred.Pair ? cred.Name : cred.Pair[..^1];
+        var upper = name.ToUpperInvariant();
+        if (upper == name) upper = name.ToLowerInvariant();
+        var seeded = kind switch
+        {
+            "header" => new Dictionary<string, object?> { ["x-other"] = "1", [upper] = "stale" },
+            "cookie" => new Dictionary<string, object?> { ["Cookie"] = "other=1; " + upper + "=2; " + name + "=stale" },
+            _ => new Dictionary<string, object?> { ["other"] = "1", [upper] = "2", [name] = "stale" },
+        };
+        var wanted = kind switch
+        {
+            "header" => new Dictionary<string, object?> { ["x-other"] = "1", [name] = Sent(sdkopts, "K") },
+            "cookie" => new Dictionary<string, object?> { ["cookie"] = "other=1; " + upper + "=2; " + name + "=K" },
+            _ => new Dictionary<string, object?> { ["other"] = "1", [upper] = "2", [name] = "K" },
+        };
+        foreach (var passed in new[] { false, true })
+        {
+            var (client, utility) = PlClient(sdkopts);
+            var ctx = PlCtx(client, utility, null);
+            ctx.Spec = AuthSpec(null);
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["args"] = new Dictionary<string, object?>
+                {
+                    [kind] = new List<object?> { new Dictionary<string, object?> { ["name"] = "own", ["orig"] = name } },
+                },
+            };
+            ctx.Reqmatch = new Dictionary<string, object?>();
+            if (passed) ctx.Reqmatch["own"] = "stale";
+            var bag = cred.Container(ctx.Spec);
+            foreach (var kv in seeded) bag[kv.Key] = kv.Value;
+            utility.PrepareAuth(ctx);
+            Assert.Equal(passed ? seeded : wanted, bag);
+        }
     }
 
     // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
