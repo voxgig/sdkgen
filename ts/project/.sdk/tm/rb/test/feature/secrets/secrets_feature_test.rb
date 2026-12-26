@@ -1690,10 +1690,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # -------------------------------------------------------------------
-  # The caller's own header under the credential's name. One that a call
-  # passes is kept, and one of the client's headers option gives way to a
-  # credential the client holds. A query or cookie credential has no header
-  # to set.
+  # What the caller sets under the credential's name.
 
   # A header name in lower case, and with its first letter upper case.
   def self.spellings(name)
@@ -1705,7 +1702,24 @@ class SecretsFeatureTest < Minitest::Test
     call["headers"].select { |key, _| name.casecmp?(key.to_s) }.values.map(&:to_s)
   end
 
-  OWNED = "header" == CREDIN ? spellings(CREDNAME) : []
+  def self.where_of(scheme)
+    (scheme["auth"] || {})["in"] || "header"
+  end
+
+  def self.name_of(scheme)
+    ((scheme["auth"] || {})["name"] || "Authorization").to_s
+  end
+
+  # The options that set a value under a scheme's name for every call: a header
+  # or a cookie, in each spelling of the header, or a parameter's default.
+  def self.ways(scheme, value)
+    where, name = where_of(scheme), name_of(scheme)
+    return [{ "params" => { name => value } }] if "query" == where
+    name, value = "cookie", "theme=dark; #{name}=#{value}" if "cookie" == where
+    spellings(name).map { |own| { "headers" => { own => value } } }
+  end
+
+  OWNED = { "auth" => { "in" => CREDIN, "name" => CREDNAME } }.freeze
 
   # A refused client: the key as its option with the feature off, or the feature
   # on with a chain that resolves nothing, the key, or a refresh token that buys
@@ -1727,76 +1741,84 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # A call giving the header as an argument that its operation declares.
-  def call_by_argument(client, name)
+  # An operation that declares the scheme's name as an argument, which its match
+  # gives or not, through the steps it takes to its response.
+  def operate(client, scheme, match = nil)
     utility = client.get_utility
+    where, name = SecretsFeatureTest.where_of(scheme), SecretsFeatureTest.name_of(scheme)
+    args = { "params" => [], where => [{ "name" => name, "orig" => name, "kind" => where }] }
     ctx = utility.make_context.call({
       "opname" => "load",
-      "point" => { "args" => { "header" => [{ "name" => "own", "orig" => name }] } },
-      "reqmatch" => { "own" => "OWN01" },
+      "point" => { "parts" => ["thing"], "args" => args, "params" => [], "alias" => {}, "transform" => {} },
+      "reqmatch" => match,
     }, client.get_root_ctx)
-    _, err = utility.fetcher.call(ctx, "http://secrets.test/api/thing",
-      { "method" => "GET", "headers" => { name => "OWN01" } })
-    assert_nil err
+    [utility.make_spec, utility.make_request].each do |step|
+      _, err = step.call(ctx)
+      raise err unless err.nil?
+    end
   end
 
-  def test_a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing
+  def test_what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing
     own = kept = 0
-    %w[option empty key token].product(OWNED).each do |state, name|
+    %w[option empty key token].product(SecretsFeatureTest.ways(OWNED, "OWN01")).each do |state, way|
       with_chain(state) do |wire, client|
-        client.direct({ "path" => "/thing", "ctrl" => { "headers" => { name => "OWN01" } } })
-        client.direct({ "path" => "/thing", "headers" => { name => "OWN01" } })
-        call_by_argument(client, name)
+        calls = "query" != CREDIN ? [{ "ctrl" => way }, way] :
+          [{ "query" => { CREDNAME => "OWN01" } }, { "path" => "/thing?#{CREDNAME}=OWN01" }]
+        calls.each { |call| client.direct({ "path" => "/thing" }.merge(call)) }
+        operate(client, OWNED, { CREDNAME => "OWN01" })
 
         assert_empty wire.token, "#{state}: a token was bought"
         assert_equal 3, wire.api.length, "#{state}: a refusal was retried"
         own += wire.api.length
         wire.api.each do |call|
-          assert_equal ["OWN01"], SecretsFeatureTest.values_of(call, name), "#{state}: #{name}"
+          assert_equal "OWN01", SecretsFeatureTest.carried(call, OWNED), "#{state}: #{way}"
           kept += 1
         end
       end
     end
-    puts "secrets: the call's own header kept on #{kept} of #{own} request(s)"
+    puts "secrets: the call's own #{CREDIN} kept on #{kept} of #{own} request(s)"
   end
 
-  def test_the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else
+  def test_what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else
     seen = { true => 0, false => 0 }
-    [{}, { "auth" => OFF }].product(%w[option empty key token], OWNED).each do |auth, state, name|
-      with_chain(state, auth.merge("headers" => { name => "OWN01" })) do |wire, client|
-        client.direct({ "path" => "/thing" })
+    ways = SecretsFeatureTest.ways(OWNED, "OWN01")
+    [{}, { "auth" => OFF }].product(%w[option empty key token], ways).each do |auth, state, way|
+      with_chain(state, auth.merge(way)) do |wire, client|
+        operate(client, OWNED)
 
         held = auth.empty? && "empty" != state
         refused = held && "token" == state
-        which = "#{auth} #{state}: #{name}"
+        which = "#{auth} #{state}: #{way}"
         assert_equal refused ? 2 : 0, wire.token.length, which
         assert_equal refused ? 2 : 1, wire.api.length, which
         pass = "option" == state ? "PASS01" : ""
         wire.api.each_with_index do |call, i|
           value = held ? credential(refused ? "ACCESS0#{1 + i}" : "HELDKEY01", pass) : "OWN01"
-          assert_equal [value], SecretsFeatureTest.values_of(call, name), which
+          assert_equal value, SecretsFeatureTest.carried(call, OWNED), which
           seen[held] += 1
         end
       end
     end
-    puts "secrets: the client's header sent on #{seen[false]} request(s), replaced on #{seen[true]}"
+    puts "secrets: the client's #{CREDIN} sent on #{seen[false]} request(s), replaced on #{seen[true]}"
   end
 
-  # An uncached chain that no longer has the value: the header that gave way
-  # to it goes out again.
-  def test_the_clients_header_goes_out_again_where_an_uncached_chain_stops_answering
-    OWNED.each do |name|
+  # An uncached chain that no longer has the value: what gave way to it goes
+  # out again.
+  def test_what_the_client_sets_goes_out_again_where_an_uncached_chain_stops_answering
+    SecretsFeatureTest.ways(OWNED, "OWN01").each do |way|
       value = "REVOCABLE01"
       wire = Wire.new
-      client = secrets_client(wire, "headers" => { name => "OWN01" }, "feature" => { "secrets" => {
+      client = secrets_client(wire, way.merge("feature" => { "secrets" => {
         "active" => true, "cache" => false, "providers" => [CustomProvider.new { |id| CREDID == id ? value : nil }],
-      } })
-      client.direct({ "path" => "/thing" })
+      } }))
+      operate(client, OWNED)
       value = nil
-      2.times { client.direct({ "path" => "/thing" }) }
+      2.times { operate(client, OWNED) }
 
-      assert_equal [[credential("REVOCABLE01")], ["OWN01"], ["OWN01"]],
-        wire.api.map { |call| SecretsFeatureTest.values_of(call, name) }, name
+      assert_equal [credential("REVOCABLE01"), "OWN01", "OWN01"],
+        wire.api.map { |call| SecretsFeatureTest.carried(call, OWNED) }, way.inspect
+      next if "cookie" != CREDIN
+      wire.api.each { |call| assert_includes SecretsFeatureTest.values_of(call, "cookie").join, "theme=dark", way.inspect }
     end
   end
 
@@ -1824,16 +1846,13 @@ class SecretsFeatureTest < Minitest::Test
     puts "secrets: #{SEEN["given"]} value(s) given in code reached their own scheme, " \
       "#{SEEN["scope"]} token request(s) carried their scheme's scope, and #{SEEN["again"]} " \
       "set(s) resolved in part were asked again"
-    puts "secrets: the caller's header went out beside #{SEEN["beside"]} set(s) resolved in part, " \
+    puts "secrets: the caller's credential went out beside #{SEEN["beside"]} set(s) resolved in part, " \
       "gave way to #{SEEN["gave"]} other set(s), and went out for #{SEEN["alone"]} that resolved none"
   end
 
   # What a request carries under one scheme of a set, where that scheme places it.
   def self.carried(call, scheme)
-    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
-    where = auth["in"] || "header"
-    name = (auth["name"] || "Authorization").to_s
-    headers = call["headers"].is_a?(Hash) ? call["headers"] : {}
+    where, name = where_of(scheme), name_of(scheme)
     found = []
     if "query" == where
       call["url"].to_s.partition("?")[2].split("&").each do |pair|
@@ -1841,12 +1860,12 @@ class SecretsFeatureTest < Minitest::Test
         found << URI.decode_www_form_component(val.to_s) if name == URI.decode_www_form_component(key.to_s)
       end
     elsif "cookie" == where
-      headers["cookie"].to_s.split(";").each do |piece|
+      values_of(call, "cookie").join(", ").split(";").each do |piece|
         key, val = piece.strip.split("=", 2)
         found << val.to_s if name == key
       end
-    elsif headers.key?(name.downcase)
-      found << headers[name.downcase].to_s
+    else
+      found = values_of(call, name)
     end
     found.empty? ? nil : found.join(", ")
   end
@@ -2009,13 +2028,14 @@ class SecretsFeatureTest < Minitest::Test
     [id, secret].compact.each { |rid| clearenv(SecretsFeatureTest.env_of(rid)) } unless found.nil?
   end
 
-  # As the auth step has it for the options' own credentials: the caller's
-  # header stands in for the scheme it names, and under the first set's name
+  # As the auth step has it for the options' own credentials: what the caller
+  # sets stands in for the scheme it names, and under the first set's name
   # gives way to another set the chain resolves.
-  def test_the_callers_header_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another
+  def test_what_the_caller_sets_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another
+    # Where a scheme sends, and under what name, whatever a header's case.
     named = lambda do |scheme|
-      auth = scheme["auth"] || {}
-      "hmac" != scheme["kind"] && "header" == (auth["in"] || "header") ? (auth["name"] || "Authorization").to_s : ""
+      where, name = SecretsFeatureTest.where_of(scheme), SecretsFeatureTest.name_of(scheme)
+      [where, "header" == where ? name.downcase : name]
     end
     raw = SETS.select do |s|
       ids = ProjectNameTestRunner.set_ids(s)
@@ -2023,27 +2043,27 @@ class SecretsFeatureTest < Minitest::Test
         ids.map { |id| SecretsFeatureTest.env_of(id) }.uniq.length == ids.length
     end
     several = raw.select { |s| 1 < s["scheme"].length }
-    first = (SETS.empty? ? [] : SETS[0]["scheme"]).map(&named).reject(&:empty?)
+    first = (SETS.empty? ? [] : SETS[0]["scheme"]).reject { |x| "hmac" == x["kind"] }
     others = first.empty? ? [] : raw.reject do |s|
-      s.equal?(SETS[0]) || s["scheme"].any? { |x| first.any? { |name| name.casecmp?(named.call(x)) } }
+      s.equal?(SETS[0]) || (s["scheme"].map(&named) & first.map(&named)).any?
     end
-    skip("no set of this SDK leaves a header for the caller to set") if several.empty? && others.empty?
+    skip("no set of this SDK leaves a name for the caller to set") if several.empty? && others.empty?
 
-    send = lambda do |found, own, ids|
+    send = lambda do |found, scheme, way, ids|
       ids.each { |id| setenv(SecretsFeatureTest.env_of(id), "CHAINED01") }
       wire = Wire.new
-      set_client(wire, found, "headers" => { own => "CALLER01" }, "feature" => secrets_opts).direct({ "path" => "/thing" })
+      operate(set_client(wire, found, way.merge("feature" => secrets_opts)), scheme)
       ids.each { |id| clearenv(SecretsFeatureTest.env_of(id)) }
       assert_equal 1, wire.api.length, found["name"]
       wire.api[0]
     end
 
     several.each do |found|
-      found["scheme"].reject { |x| named.call(x).empty? }.each do |scheme|
+      found["scheme"].each do |scheme|
         rest = found["scheme"].reject { |x| x.equal?(scheme) }
-        SecretsFeatureTest.spellings(named.call(scheme)).each do |own|
-          call = send.call(found, own, rest.flat_map { |x| ProjectNameTestRunner.slot_ids(x) })
-          assert_equal ["CALLER01"], SecretsFeatureTest.values_of(call, own), found["name"]
+        SecretsFeatureTest.ways(scheme, "CALLER01").each do |way|
+          call = send.call(found, scheme, way, rest.flat_map { |x| ProjectNameTestRunner.slot_ids(x) })
+          assert_equal "CALLER01", SecretsFeatureTest.carried(call, scheme), "#{found["name"]}: #{call}"
           rest.each do |x|
             assert_equal SecretsFeatureTest.formed(x, "CHAINED01"), SecretsFeatureTest.carried(call, x), x["name"]
           end
@@ -2051,11 +2071,12 @@ class SecretsFeatureTest < Minitest::Test
         end
       end
     end
-    others.product(first.flat_map { |name| SecretsFeatureTest.spellings(name) }).each do |found, own|
+    tried = first.flat_map { |scheme| SecretsFeatureTest.ways(scheme, "CALLER01").map { |way| [scheme, way] } }
+    others.product(tried).each do |found, (scheme, way)|
       ids = ProjectNameTestRunner.set_ids(found)
-      assert_empty SecretsFeatureTest.values_of(send.call(found, own, ids), own), found["name"]
+      assert_nil SecretsFeatureTest.carried(send.call(found, scheme, way, ids), scheme), "#{found["name"]}: #{way}"
       SEEN["gave"] += 1
-      assert_equal ["CALLER01"], SecretsFeatureTest.values_of(send.call(found, own, []), own), found["name"]
+      assert_equal "CALLER01", SecretsFeatureTest.carried(send.call(found, scheme, way, []), scheme), "#{found["name"]}: #{way}"
       SEEN["alone"] += 1
     end
   end

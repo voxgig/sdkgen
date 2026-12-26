@@ -77,9 +77,7 @@ require_once __DIR__ . '/PrepareHeaders.php';
 
 class ${N}PrepareAuth
 {
-${cookie ? `    private const COOKIE_HEADER = 'cookie';
-
-` : ''}    // Where a scheme sends its credential, and under what name. A set of one
+    // Where a scheme sends its credential, and under what name. A set of one
     // scheme takes the client's auth.name and auth.prefix options, beneath which
     // make_options sets the scheme's own.
     private static function placement(${N}Context $ctx, array $scheme, bool $lone): array
@@ -87,50 +85,35 @@ ${cookie ? `    private const COOKIE_HEADER = 'cookie';
         $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
         $where = (string)($auth['in'] ?? 'header');
         $fold = fn (string $name): string => 'header' === $where ? strtolower($name) : $name;
-        $declared = $fold((string)($auth['name'] ?? ''));
+        $declared = (string)($auth['name'] ?? '');
         $asked = $lone ? ${N}Option::option($ctx, ${N}Option::entry('auth.name')) : null;
         $prefix = $lone ? ${N}Option::option($ctx, ${N}Option::entry('auth.prefix')) : ($auth['prefix'] ?? null);
         return [
             'where' => $where,
-            'declared' => $declared,
-            'name' => is_string($asked) && '' !== $asked ? $fold($asked) : $declared,
+            'name' => $fold(is_string($asked) && '' !== $asked ? $asked : $declared),
             'prefix' => is_string($prefix) ? $prefix : '',
         ];
     }
 
-    // Sets the credential under a name, or with none removes it.
+    // Sets the credential under a name.
     private static function place(${N}Context $ctx, string $where, string $name, mixed $value): void
     {
         $spec = $ctx->spec;
 ${query ? `
         if ('query' === $where) {
-            if (null === $value) {
-                unset($spec->query[$name]);
-            } else {
-                $spec->query[$name] = $value;
-            }
+            $spec->query[$name] = $value;
             return;
         }
 ` : ''}${cookie ? `
         // A cookie has no header of its own: its pair sits in the cookie header.
         if ('cookie' === $where) {
-            $existing = $spec->headers[self::COOKIE_HEADER] ?? '';
-            $kept = is_string($existing) ? ${N}PrepareHeaders::cookieKeep($existing, [$name]) : [];
-            if (null !== $value) {
-                $kept[] = $name . '=' . $value;
-            }
-            if ([] === $kept) {
-                unset($spec->headers[self::COOKIE_HEADER]);
-            } else {
-                $spec->headers[self::COOKIE_HEADER] = implode('; ', $kept);
-            }
+            $kept = ${N}PrepareHeaders::sentCookies($spec->headers, [$name]);
+            ${N}PrepareHeaders::setCookies($spec->headers, [...$kept, $name . '=' . $value]);
             return;
         }
 ` : ''}
         ${N}PrepareHeaders::dropHeaders($spec->headers, [strtolower($name)]);
-        if (null !== $value) {
-            $spec->headers[$name] = $value;
-        }
+        $spec->headers[$name] = $value;
     }
 
     // What a scheme sends: the secrets feature's value for its record, else the option's.
@@ -155,16 +138,16 @@ ${spec.basic ? `        // HTTP Basic joins the user and the password, base64-en
 ` : ''}        return ${N}Option::heldOption($ctx, ${N}Option::slotId($scheme));
     }
 
-    // Whether a call's or a caller's headers hold the one a scheme sends its credential in.
+    // Whether one of these names is one the scheme sends under.
     private static function carries(${N}Context $ctx, array $scheme, bool $lone, array $names): bool
     {
-        return [] !== array_intersect(${N}PrepareHeaders::schemeHeaders($ctx, [$scheme], $lone), $names);
+        return [] !== array_intersect(${N}PrepareHeaders::schemeNames($ctx, [$scheme], $lone), $names);
     }
 
     // Whether the set's credential went onto this request, kept on the call's
     // context for the error a 401 or 403 becomes, with the feature it needed and
-    // lacked. A scheme this step did not place counts as sent where the caller's
-    // own header carries it, and with every one so carried there is no mark. None
+    // lacked. A scheme this step did not place counts as sent where what the
+    // caller set carries it, and with every one so carried there is no mark. None
     // where the secrets or station feature places the credential, later and
     // perhaps on another thread.
     private static function credentialMark(${N}Context $ctx, ?array $set, array $lacking,
@@ -210,22 +193,10 @@ ${guard}
         $schemes = ${N}PrepareHeaders::setSchemes($set);
         $lone = 1 === count($schemes);
         $off = false === ${N}Option::option($ctx, ${N}Option::entry('auth.active'));
-        $own = ${N}PrepareHeaders::ownHeaders($ctx);
-        ${N}PrepareHeaders::registerHeaders($ctx);
-${query || cookie ? `
-        // Every query parameter and cookie the API's first set and this set send
-        // under is this step's, and what it does not send there goes: a credential
-        // left under one would travel beside the set's.
-        $first = ${N}PrepareHeaders::setSchemes($ctx->config['sets'][0] ?? null);
-        foreach (array_merge($first, $schemes) as $scheme) {
-            $at = self::placement($ctx, $scheme, $lone && in_array($scheme, $schemes, true));
-            if ('header' !== $at['where']) {
-                self::place($ctx, $at['where'], $at['declared'], null);
-                self::place($ctx, $at['where'], $at['name'], null);
-            }
-        }
-` : ''}
-        // A call's own header under the scheme's name is its credential.
+        $own = ${N}PrepareHeaders::ownNames($ctx);
+        ${N}PrepareHeaders::registerCaller($ctx);
+
+        // What a call passes itself under the scheme's name is its credential.
         $ownCarries = fn (array $scheme): bool => self::carries($ctx, $scheme, $lone, $own);
 
         // A client with auth switched off sends no credential, and is marked
@@ -267,10 +238,12 @@ ${query || cookie ? `
         }
 
         if ($signed || [] !== $sends) {
-            ${N}PrepareHeaders::dropCallerHeaders($ctx, $spec->headers, $own, $lacking);
+            foreach (${N}PrepareHeaders::dropCaller($ctx, $spec->headers, $own, $lacking) as $name) {
+                unset($spec->query[$name]);
+            }
         }
-        // What the caller's own headers carry, read before the credentials go in.
-        $carried = array_map(fn ($key): string => strtolower((string)$key), array_keys($spec->headers));
+        // What the caller set carries, read before the credentials go in.
+        $carried = ${N}PrepareHeaders::sentNames($ctx);
         foreach ($sends as [$at, $value]) {
             self::place($ctx, $at['where'], $at['name'], $value);
         }

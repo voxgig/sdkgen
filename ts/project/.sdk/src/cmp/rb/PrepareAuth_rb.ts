@@ -68,9 +68,7 @@ end
 
   // The helpers share the module every utility of this SDK defines in, so
   // each name carries `auth_`, where ts's are a file's own.
-  return head + (cookie ? `  COOKIE_HEADER = "cookie"
-
-` : '') + `  # Where a scheme sends its credential, and under what name. A set of one
+  return head + `  # Where a scheme sends its credential, and under what name. A set of one
   # scheme takes the client's auth.name and auth.prefix options, beneath which
   # make_options sets the scheme's own.
   def self.auth_placement(ctx, scheme, lone)
@@ -78,42 +76,31 @@ end
     auth = {} unless auth.is_a?(Hash)
     where = auth["in"].nil? ? "header" : auth["in"]
     fold = ->(name) { "header" == where ? name.downcase : name }
-    declared = fold.(auth["name"].nil? ? "" : auth["name"].to_s)
+    declared = auth["name"].nil? ? "" : auth["name"].to_s
     asked = lone ? option(ctx, OPTION["auth.name"]) : nil
     prefix = lone ? option(ctx, OPTION["auth.prefix"]) : auth["prefix"]
-    { "where" => where, "declared" => declared,
-      "name" => asked.is_a?(String) && !asked.empty? ? fold.(asked) : declared,
+    { "where" => where,
+      "name" => fold.(asked.is_a?(String) && !asked.empty? ? asked : declared),
       "prefix" => prefix.is_a?(String) ? prefix : "" }
   end
 
-  # Sets the credential under a name, or with none removes it.
+  # Sets the credential under a name.
   def self.auth_place(ctx, where, name, value)
     spec = ctx.spec
 ` + (query ? `
     if "query" == where
-      if value.nil?
-        spec.query.delete(name)
-      else
-        spec.query[name] = value
-      end
+      spec.query[name] = value
       return
     end
 ` : '') + (cookie ? `
     # A cookie has no header of its own: its pair sits in the cookie header.
     if "cookie" == where
-      existing = spec.headers[COOKIE_HEADER]
-      kept = existing.is_a?(String) ? cookie_keep(existing, [name]) : []
-      kept << "#{name}=#{value}" unless value.nil?
-      if kept.empty?
-        spec.headers.delete(COOKIE_HEADER)
-      else
-        spec.headers[COOKIE_HEADER] = kept.join("; ")
-      end
+      set_cookies(spec.headers, sent_cookies(spec.headers, [name]) << "#{name}=#{value}")
       return
     end
 ` : '') + `
     drop_headers(spec.headers, [name.downcase])
-    spec.headers[name] = value unless value.nil?
+    spec.headers[name] = value
   end
 
   # What a scheme sends: the secrets feature's value for its record, else the option's.
@@ -139,15 +126,15 @@ end
 
   # Whether the set's credential went onto this request, kept on the call's
   # context for the error a 401 or 403 becomes, with the feature it needed and
-  # lacked. A scheme this step did not place counts as sent where the caller's
-  # own header carries it, and with every one so carried there is no mark. None
+  # lacked. A scheme this step did not place counts as sent where what the
+  # caller set carries it, and with every one so carried there is no mark. None
   # where the secrets or station feature places the credential, later and
   # perhaps on another thread.
   def self.credential_mark(ctx, set, lacking, carried, feature = nil)
     return unless ctx.respond_to?(:out) && ctx.out.is_a?(Hash)
     return if secrets_active?(ctx)
     lone = 1 == set_schemes(set).length
-    missing = lacking.reject { |scheme| (scheme_headers(ctx, [scheme], lone) & carried).any? }
+    missing = lacking.reject { |scheme| (scheme_names(ctx, [scheme], lone) & carried).any? }
     if missing.empty?
       ctx.out["credential"] = { "sent" => true } if lacking.empty?
       return
@@ -173,21 +160,11 @@ end
     schemes = set_schemes(set)
     lone = 1 == schemes.length
     off = option(ctx, OPTION["auth.active"]) == false
-    own = own_headers(ctx)
-    register_headers(ctx)
-${query || cookie ? `
-    # Every query parameter and cookie the API's first set and this set send
-    # under is this step's, and what it does not send there goes: a credential
-    # left under one would travel beside the set's.
-    (set_schemes(${N}Struct.getpath(ctx.config, "sets.0")) + schemes).each do |scheme|
-      at = auth_placement(ctx, scheme, lone && schemes.any? { |s| s.equal?(scheme) })
-      next if "header" == at["where"]
-      auth_place(ctx, at["where"], at["declared"], nil)
-      auth_place(ctx, at["where"], at["name"], nil)
-    end
-` : ''}
-    # A call's own header under the scheme's name is its credential.
-    own_carries = ->(scheme) { (scheme_headers(ctx, [scheme], lone) & own).any? }
+    own = own_names(ctx)
+    register_caller(ctx)
+
+    # What a call passes itself under the scheme's name is its credential.
+    own_carries = ->(scheme) { (scheme_names(ctx, [scheme], lone) & own).any? }
 
     # A client with auth switched off sends no credential, and is marked
     # before its set is read.
@@ -225,9 +202,11 @@ ${query || cookie ? `
       end
     end
 
-    drop_caller_headers(ctx, spec.headers, own, lacking) if signed || !sends.empty?
-    # What the caller's own headers carry, read before the credentials go in.
-    carried = spec.headers.is_a?(Hash) ? spec.headers.keys.map { |key| key.to_s.downcase } : []
+    if signed || !sends.empty?
+      drop_caller(ctx, spec.headers, own, lacking).each { |name| spec.query.delete(name) }
+    end
+    # What the caller set carries, read before the credentials go in.
+    carried = sent_names(ctx)
     sends.each { |at, value| auth_place(ctx, at["where"], at["name"], value) }
 
     credential_mark(ctx, set, lacking, carried, feature) if marked

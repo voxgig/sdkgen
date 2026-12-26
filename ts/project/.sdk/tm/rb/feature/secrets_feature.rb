@@ -355,7 +355,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   def transport(ctx, url, fetchdef, inner)
     # A call that passes the client's one credential itself needs nothing
     # resolved or bought for it.
-    own = ProjectNameUtilities.own_headers(ctx)
+    own = ProjectNameUtilities.own_names(ctx)
     owned = !@target.nil? && _owns(own, @target)
     return inner.call(ctx, url, fetchdef) if @initerr.nil? && @lone && owned
 
@@ -745,9 +745,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     slot.is_a?(Hash) ? slot : {}
   end
 
-  # Whether a call's own headers hold the one a scheme's credential goes in.
+  # Whether a call passes a scheme's credential itself.
   def _owns(own, scheme)
-    (ProjectNameUtilities.scheme_headers(@ctx, [scheme], @lone) & own).any?
+    (ProjectNameUtilities.scheme_names(@ctx, [scheme], @lone) & own).any?
   end
 
   # What a scheme's credential is formed from: the token for the scheme that
@@ -760,35 +760,44 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     value.is_a?(String) && !value.empty? ? value : nil
   end
 
-  # Each credential of the set where prepare_auth places it, over the caller's
-  # headers under a scheme's name and beside the call's own. The hmac feature
-  # writes a signature after this.
+  # Each credential of the set where prepare_auth places it, over what the
+  # caller set under a scheme's name and beside what the call passes. The hmac
+  # feature writes a signature after this.
   def _place_all(ctx, own, before, url, fetchdef)
     signing = ProjectNameUtilities.feature_option(@ctx, "hmac", "active") == true
     schemes = @schemes.reject { |scheme| ("hmac" == scheme["kind"] && signing) || _owns(own, scheme) }
     lacking = schemes.select { |scheme| _value(scheme).nil? }
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
 
-    _retract(ctx, headers, lacking & before)
+    url = _retract(ctx, url, headers, lacking & before)
     if lacking.length < schemes.length
-      ProjectNameUtilities.drop_caller_headers(@ctx, headers, own, lacking)
+      ProjectNameUtilities.drop_caller(@ctx, headers, own, lacking).each do |name|
+        url = ProjectNameSecretsFeature.requery(url, name, nil)
+      end
     end
-    schemes.each do |scheme|
-      next if "hmac" == scheme["kind"]
+    (schemes - lacking).each do |scheme|
       url = scheme.equal?(@target) ? _inject(url, fetchdef, credential) : _inject_scheme(url, fetchdef, scheme)
     end
     url
   end
 
   # Takes back what prepare_auth placed from a value the chain no longer has,
-  # and the caller's headers that gave way to it go out again.
-  def _retract(ctx, headers, schemes)
-    return if schemes.empty? || !headers.is_a?(Hash)
-    ProjectNameUtilities.drop_headers(headers, ProjectNameUtilities.scheme_headers(@ctx, schemes, @lone))
-    names = ProjectNameUtilities.set_headers(@ctx) - headers.keys.map { |name| name.to_s.downcase }
-    ctx.utility.prepare_headers.call(ctx).each do |name, val|
-      headers[name] = val if names.include?(name.to_s.downcase)
+  # and what the caller set that gave way to it goes out again.
+  def _retract(ctx, url, headers, schemes)
+    return url if schemes.empty? || !headers.is_a?(Hash)
+    util = ProjectNameUtilities
+    requery = ProjectNameSecretsFeature.method(:requery)
+    util.take_out(headers, util.scheme_names(@ctx, schemes, @lone)).each { |name| url = requery.call(url, name, nil) }
+
+    back = util.credential_names(@ctx, util.config_sets(@ctx).first(1)) - util.names_in(headers, nil, url)
+    given = ctx.utility.prepare_headers.call(ctx)
+    given.each { |name, val| headers[name] = val if back.include?(util.placed("header", name)) }
+    cookies = util.sent_cookies(given, []).select { |cookie| back.include?(util.cookie_names([cookie])[0]) }
+    util.set_cookies(headers, util.sent_cookies(headers, []) + cookies) unless cookies.empty?
+    ctx.utility.prepare_query.call(ctx).each do |name, val|
+      url = requery.call(url, name, ProjectNameStruct.stringify(val)) if back.include?(util.placed("query", name))
     end
+    url
   end
 
   # Rebuild the credential from the token where prepare_auth places it, and
@@ -796,30 +805,23 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # the cookie. A set of one scheme takes the client's auth.name and
   # auth.prefix, another its scheme's own.
   def _inject(url, fetchdef, token)
-    token = nil if !_authon || token.nil? || token.empty?
     name = _str(@lone ? _option("auth.name") : nil, @credname)
     prefix = @lone ? _option("auth.prefix") : @prefix
-    _put(url, fetchdef, @where, name, prefix, token.nil? ? nil : (@basic ? _pair(token) : token))
+    _put(url, fetchdef, @where, name, prefix, @basic ? _pair(token) : token)
   end
 
   # Another scheme of a set of several, from its own records.
   def _inject_scheme(url, fetchdef, scheme)
     auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
     where = ["query", "cookie"].include?(auth["in"]) ? auth["in"] : "header"
-    slot = scheme["slot"].is_a?(Hash) ? scheme["slot"] : {}
-    value = nil
-    if _authon && "basic" == scheme["kind"]
-      user = ProjectNameUtilities.held_option(@ctx, slot["user"])
-      value = _basic_pair(user, ProjectNameUtilities.held_option(@ctx, slot["pass"])) if user.is_a?(String) && !user.empty?
-    elsif _authon
-      value = ProjectNameUtilities.held_option(@ctx, ProjectNameUtilities.slot_id(scheme))
-      value = nil unless value.is_a?(String) && !value.empty?
+    value = _value(scheme)
+    if "basic" == scheme["kind"]
+      value = _basic_pair(value, ProjectNameUtilities.held_option(@ctx, ProjectNameStruct.getpath(scheme, "slot.pass")))
     end
     _put(url, fetchdef, where, _str(auth["name"], "Authorization"), auth["prefix"], value)
   end
 
-  # Sets a credential under a name. With none a query parameter or a cookie is
-  # removed, and the caller's headers stay.
+  # Sets a credential under a name.
   def _put(url, fetchdef, where, name, prefix, value)
     return ProjectNameSecretsFeature.requery(url, name, value) if "query" == where
 
@@ -827,19 +829,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     return url unless headers.is_a?(Hash)
 
     if "cookie" == where
-      # As prepare_auth's: another cookie the caller set survives.
-      cookie = headers["cookie"]
-      kept = cookie.is_a?(String) ? ProjectNameUtilities.cookie_keep(cookie, [name]) : []
-      kept << "#{name}=#{value}" unless value.nil?
-      if kept.empty?
-        headers.delete("cookie")
-      else
-        headers["cookie"] = kept.join("; ")
-      end
+      kept = ProjectNameUtilities.sent_cookies(headers, [name])
+      ProjectNameUtilities.set_cookies(headers, kept << "#{name}=#{value}")
       return url
     end
 
-    return url if value.nil?
     prefix = "" unless prefix.is_a?(String)
 
     # The header prepare_auth writes: its name lower-cased. An empty prefix
