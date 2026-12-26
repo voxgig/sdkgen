@@ -130,30 +130,56 @@ func TestReqdProbe(t *testing.T) {
 const RB_PROBE = String.raw`
 require_relative 'Demo_sdk'
 
-seed = { 'entity' => { 'search' => {
-  's1' => { 'engine' => 'google', 'q' => 'coffee' },
-  's2' => { 'engine' => 'google', 'q' => 'tea' },
-  's3' => { 'engine' => 'bing', 'q' => 'coffee' },
-} } }
+sdk = DemoSDK.test({ 'entity' => {
+  'search' => {
+    's1' => { 'engine' => 'google', 'q' => 'coffee' },
+    's2' => { 'engine' => 'google', 'q' => 'tea' },
+    's3' => { 'engine' => 'bing', 'q' => 'coffee' },
+  },
+  'volume' => { 'v1' => { 'shelf_id' => 'a' }, 'v2' => { 'shelf_id' => 'b' }, 'v3' => {} },
+} }, nil)
+ids = ->(listed) { listed.map { |ent| ent.data_get['id'].to_s }.sort.join(',') }
 
-listed = DemoSDK.test(seed, nil).Search(nil).list({ 'engine' => 'google', 'q' => 'coffee' }, nil)
-puts 'reqd-probe: ' + listed.map { |ent| ent.data_get['id'].to_s }.sort.join(',')
+out = [ids.(sdk.Search(nil).list({ 'engine' => 'google', 'q' => 'coffee' }, nil))]
+held = sdk.Search(nil)
+held.match_set({ 'engine' => 'google' })
+out << ids.(held.list({ 'q' => 'coffee' }, nil))
+out << ids.(sdk.Volume(nil).list({ 'shelf_id' => 'b' }, nil))
+out << ids.([sdk.Volume(nil).load({ 'shelf_id' => 'c' }, nil)])
+out << ids.([sdk.Volume(nil).update({ 'shelf_id' => 'b', 'title' => 'new' }, nil)])
+sdk.Volume(nil).remove({ 'shelf_id' => 'b' }, nil)
+out << ids.(sdk.Volume(nil).list({}, nil))
+puts 'reqd-probe: ' + out.join(' ')
 `
 
 
 const PHP_PROBE = String.raw`<?php
 require_once __DIR__ . '/demo_sdk.php';
 
-$seed = ['entity' => ['search' => [
-    's1' => ['engine' => 'google', 'q' => 'coffee'],
-    's2' => ['engine' => 'google', 'q' => 'tea'],
-    's3' => ['engine' => 'bing', 'q' => 'coffee'],
-]]];
+$sdk = DemoSDK::test(['entity' => [
+    'search' => [
+        's1' => ['engine' => 'google', 'q' => 'coffee'],
+        's2' => ['engine' => 'google', 'q' => 'tea'],
+        's3' => ['engine' => 'bing', 'q' => 'coffee'],
+    ],
+    'volume' => ['v1' => ['shelf_id' => 'a'], 'v2' => ['shelf_id' => 'b'], 'v3' => []],
+]], null);
+$ids = function (array $listed): string {
+    $found = array_map(fn($ent) => (string) $ent->data_get()['id'], $listed);
+    sort($found);
+    return implode(',', $found);
+};
 
-$listed = DemoSDK::test($seed, null)->Search(null)->list(['engine' => 'google', 'q' => 'coffee'], null);
-$out = array_map(fn($ent) => (string) $ent->data_get()['id'], $listed);
-sort($out);
-echo 'reqd-probe: ' . implode(',', $out) . "\n";
+$out = [$ids($sdk->Search(null)->list(['engine' => 'google', 'q' => 'coffee'], null))];
+$held = $sdk->Search(null);
+$held->match_set(['engine' => 'google']);
+$out[] = $ids($held->list(['q' => 'coffee'], null));
+$out[] = $ids($sdk->Volume([])->list(['shelf_id' => 'b'], null));
+$out[] = $ids([$sdk->Volume([])->load(['shelf_id' => 'c'], null)]);
+$out[] = $ids([$sdk->Volume([])->update(['shelf_id' => 'b', 'title' => 'new'], null)]);
+$sdk->Volume([])->remove(['shelf_id' => 'b'], null);
+$out[] = $ids($sdk->Volume([])->list([], null));
+echo 'reqd-probe: ' . implode(' ', $out) . "\n";
 `
 
 
@@ -163,35 +189,61 @@ use warnings;
 use lib 'lib';
 use DemoSDK;
 
-my $seed = { entity => { search => {
-  s1 => { engine => 'google', q => 'coffee' },
-  s2 => { engine => 'google', q => 'tea' },
-  s3 => { engine => 'bing', q => 'coffee' },
-} } };
+my $sdk = DemoSDK->test({ entity => {
+  search => {
+    s1 => { engine => 'google', q => 'coffee' },
+    s2 => { engine => 'google', q => 'tea' },
+    s3 => { engine => 'bing', q => 'coffee' },
+  },
+  volume => { v1 => { shelf_id => 'a' }, v2 => { shelf_id => 'b' }, v3 => {} },
+} }, undef);
+sub ids { return join(',', sort map { $_->data_get->{id} } @_) }
 
-my $listed = DemoSDK->test($seed, undef)->Search(undef)
-  ->list({ engine => 'google', q => 'coffee' }, undef);
-print 'reqd-probe: ' . join(',', sort map { $_->data_get->{id} } @$listed) . "\n";
+my @out = ids(@{ $sdk->Search(undef)->list({ engine => 'google', q => 'coffee' }, undef) });
+my $held = $sdk->Search(undef);
+$held->match_set({ engine => 'google' });
+push @out, ids(@{ $held->list({ q => 'coffee' }, undef) });
+push @out, ids(@{ $sdk->Volume(undef)->list({ shelf_id => 'b' }, undef) });
+push @out, ids($sdk->Volume(undef)->load({ shelf_id => 'c' }, undef));
+push @out, ids($sdk->Volume(undef)->update({ shelf_id => 'b', title => 'new' }, undef));
+$sdk->Volume(undef)->remove({ shelf_id => 'b' }, undef);
+push @out, ids(@{ $sdk->Volume(undef)->list({}, undef) });
+print "reqd-probe: @out\n";
 `
 
 
 const LUA_PROBE = String.raw`
-local sdk = require("demo_sdk")
+local demo = require("demo_sdk")
 
-local seed = { entity = { search = {
-  s1 = { engine = "google", q = "coffee" },
-  s2 = { engine = "google", q = "tea" },
-  s3 = { engine = "bing", q = "coffee" },
-} } }
+local sdk = demo.test({ entity = {
+  search = {
+    s1 = { engine = "google", q = "coffee" },
+    s2 = { engine = "google", q = "tea" },
+    s3 = { engine = "bing", q = "coffee" },
+  },
+  volume = { v1 = { shelf_id = "a" }, v2 = { shelf_id = "b" }, v3 = {} },
+} }, nil)
 
-local listed, err = sdk.test(seed, nil):Search(nil):list({ engine = "google", q = "coffee" }, nil)
-if err ~= nil then error(tostring(err)) end
 local out = {}
-for _, ent in ipairs(listed) do
-  table.insert(out, tostring(ent:data_get().id))
+local function add(listed)
+  local ids = {}
+  for _, ent in ipairs(listed) do
+    table.insert(ids, tostring(ent:data_get().id))
+  end
+  table.sort(ids)
+  table.insert(out, table.concat(ids, ","))
 end
-table.sort(out)
-print("reqd-probe: " .. table.concat(out, ","))
+
+add(assert(sdk:Search(nil):list({ engine = "google", q = "coffee" }, nil)))
+local held = sdk:Search(nil)
+held:match_set({ engine = "google" })
+add(assert(held:list({ q = "coffee" }, nil)))
+add(assert(sdk:Volume({}):list({ shelf_id = "b" }, nil)))
+add({ (assert(sdk:Volume({}):load({ shelf_id = "c" }, nil))) })
+add({ (assert(sdk:Volume({}):update({ shelf_id = "b", title = "new" }, nil))) })
+assert(sdk:Volume({}):remove({ shelf_id = "b" }, nil))
+add(assert(sdk:Volume({}):list({}, nil)))
+print("reqd-probe: " .. table.concat(out, " "))
 `
 
 
@@ -200,26 +252,40 @@ import java.util.*;
 import voxgig.demosdk.core.*;
 
 public class ReqdProbe {
+  static final List<String> out = new ArrayList<>();
+
   static Map<String, Object> map(Object... kv) {
     Map<String, Object> m = new LinkedHashMap<>();
     for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
     return m;
   }
 
-  @SuppressWarnings("unchecked")
-  public static void main(String[] args) {
-    Map<String, Object> seed = map("entity", map("search", map(
-        "s1", map("engine", "google", "q", "coffee"),
-        "s2", map("engine", "google", "q", "tea"),
-        "s3", map("engine", "bing", "q", "coffee"))));
-    Object listed = DemoSDK.testSDK(seed, null).search(null)
-        .list(map("engine", "google", "q", "coffee"), null);
-    List<String> out = new ArrayList<>();
-    for (Object item : (List<Object>) listed) {
-      out.add(String.valueOf(((Map<String, Object>) ((Entity) item).data()).get("id")));
+  static void add(Object found) {
+    List<String> ids = new ArrayList<>();
+    for (Object item : found instanceof List ? (List<?>) found : List.of(found)) {
+      ids.add(String.valueOf(((Map<?, ?>) ((Entity) item).data()).get("id")));
     }
-    Collections.sort(out);
-    System.out.println("reqd-probe: " + String.join(",", out));
+    Collections.sort(ids);
+    out.add(String.join(",", ids));
+  }
+
+  public static void main(String[] args) {
+    DemoSDK sdk = DemoSDK.testSDK(map("entity", map(
+        "search", map(
+            "s1", map("engine", "google", "q", "coffee"),
+            "s2", map("engine", "google", "q", "tea"),
+            "s3", map("engine", "bing", "q", "coffee")),
+        "volume", map("v1", map("shelf_id", "a"), "v2", map("shelf_id", "b"), "v3", map()))), null);
+    add(sdk.search(null).list(map("engine", "google", "q", "coffee"), null));
+    var held = sdk.search(null);
+    held.match(map("engine", "google"));
+    add(held.list(map("q", "coffee"), null));
+    add(sdk.volume(null).list(map("shelf_id", "b"), null));
+    add(sdk.volume(null).load(map("shelf_id", "c"), null));
+    add(sdk.volume(null).update(map("shelf_id", "b", "title", "new"), null));
+    sdk.volume(null).remove(map("shelf_id", "b"), null);
+    add(sdk.volume(null).list(map(), null));
+    System.out.println("reqd-probe: " + String.join(" ", out));
   }
 }
 `
@@ -233,17 +299,31 @@ import voxgig.demosdk.core.DemoSDK
 import voxgig.demosdk.core.Entity
 
 class ReqdProbe {
+  private fun map(vararg pairs: Pair<String, Any?>) = linkedMapOf<String, Any?>(*pairs)
+
+  private fun ids(found: Any?): String =
+    (found as? List<*> ?: listOf(found))
+      .map { item -> "" + ((item as Entity).data() as Map<*, *>)["id"] }.sorted().joinToString(",")
+
   @Test
   fun reqdProbe() {
-    val seed = linkedMapOf<String, Any?>("entity" to linkedMapOf<String, Any?>(
-      "search" to linkedMapOf<String, Any?>(
-        "s1" to linkedMapOf<String, Any?>("engine" to "google", "q" to "coffee"),
-        "s2" to linkedMapOf<String, Any?>("engine" to "google", "q" to "tea"),
-        "s3" to linkedMapOf<String, Any?>("engine" to "bing", "q" to "coffee"))))
-    val listed = DemoSDK.testSDK(seed, null).search(null)
-      .list(linkedMapOf<String, Any?>("engine" to "google", "q" to "coffee"), null) as List<*>
-    val out = listed.map { item -> "" + ((item as Entity).data() as Map<*, *>)["id"] }.sorted()
-    println("reqd-probe: " + out.joinToString(","))
+    val sdk = DemoSDK.testSDK(map("entity" to map(
+      "search" to map(
+        "s1" to map("engine" to "google", "q" to "coffee"),
+        "s2" to map("engine" to "google", "q" to "tea"),
+        "s3" to map("engine" to "bing", "q" to "coffee")),
+      "volume" to map("v1" to map("shelf_id" to "a"), "v2" to map("shelf_id" to "b"), "v3" to map()))), null)
+    val held = sdk.search(null)
+    held.match(map("engine" to "google"))
+    val out = mutableListOf(
+      ids(sdk.search(null).list(map("engine" to "google", "q" to "coffee"), null)),
+      ids(held.list(map("q" to "coffee"), null)),
+      ids(sdk.volume(null).list(map("shelf_id" to "b"), null)),
+      ids(sdk.volume(null).load(map("shelf_id" to "c"), null)),
+      ids(sdk.volume(null).update(map("shelf_id" to "b", "title" to "new"), null)))
+    sdk.volume(null).remove(map("shelf_id" to "b"), null)
+    out.add(ids(sdk.volume(null).list(map(), null)))
+    println("reqd-probe: " + out.joinToString(" "))
   }
 }
 `
@@ -260,20 +340,38 @@ object ReqdProbeMain {
     m
   }
 
-  def main(args: Array[String]): Unit = {
-    val seed = map("entity" -> map("search" -> map(
-      "s1" -> map("engine" -> "google", "q" -> "coffee"),
-      "s2" -> map("engine" -> "google", "q" -> "tea"),
-      "s3" -> map("engine" -> "bing", "q" -> "coffee"))))
-    val listed = DemoSDK.testSDK(seed, null).search(null)
-      .list(map("engine" -> "google", "q" -> "coffee"), null).asInstanceOf[JList[Object]]
+  private def ids(found: Any): String = {
+    val listed = found match {
+      case list: JList[_] => list.asInstanceOf[JList[Object]]
+      case one => Collections.singletonList(one.asInstanceOf[Object])
+    }
     val out = new ArrayList[String]()
     listed.forEach { item =>
       val rec = item.asInstanceOf[Entity].data().asInstanceOf[JMap[String, Object]]
       out.add(String.valueOf(rec.get("id")))
     }
     Collections.sort(out)
-    println("reqd-probe: " + String.join(",", out))
+    String.join(",", out)
+  }
+
+  def main(args: Array[String]): Unit = {
+    val sdk = DemoSDK.testSDK(map("entity" -> map(
+      "search" -> map(
+        "s1" -> map("engine" -> "google", "q" -> "coffee"),
+        "s2" -> map("engine" -> "google", "q" -> "tea"),
+        "s3" -> map("engine" -> "bing", "q" -> "coffee")),
+      "volume" -> map(
+        "v1" -> map("shelf_id" -> "a"), "v2" -> map("shelf_id" -> "b"), "v3" -> map()))), null)
+    val held = sdk.search(null)
+    held.matchArgs(map("engine" -> "google"))
+    val out = Seq(
+      ids(sdk.search(null).list(map("engine" -> "google", "q" -> "coffee"), null)),
+      ids(held.list(map("q" -> "coffee"), null)),
+      ids(sdk.volume(null).list(map("shelf_id" -> "b"), null)),
+      ids(sdk.volume(null).load(map("shelf_id" -> "c"), null)),
+      ids(sdk.volume(null).update(map("shelf_id" -> "b", "title" -> "new"), null)))
+    sdk.volume(null).remove(map("shelf_id" -> "b"), null)
+    println("reqd-probe: " + (out :+ ids(sdk.volume(null).list(map(), null))).mkString(" "))
   }
 }
 `
@@ -284,31 +382,45 @@ using DemoSdk;
 
 public static class ReqdProbe
 {
-    static Dictionary<string, object?> Rec(string engine, string q) =>
-        new Dictionary<string, object?> { ["engine"] = engine, ["q"] = q };
+    static Dictionary<string, object?> Map(params (string Key, object? Val)[] pairs)
+    {
+        var map = new Dictionary<string, object?>();
+        foreach (var (key, val) in pairs) { map[key] = val; }
+        return map;
+    }
+
+    static string Ids(object? found)
+    {
+        var ids = new List<string>();
+        foreach (var item in found as List<object?> ?? new List<object?> { found })
+        {
+            ids.Add((((IEntity)item!).Data() as Dictionary<string, object?>)?["id"] + "");
+        }
+        ids.Sort(StringComparer.Ordinal);
+        return string.Join(",", ids);
+    }
 
     public static void Main()
     {
-        var seed = new Dictionary<string, object?>
+        var sdk = DemoSDK.TestSDK(Map(("entity", Map(
+            ("search", Map(
+                ("s1", Map(("engine", "google"), ("q", "coffee"))),
+                ("s2", Map(("engine", "google"), ("q", "tea"))),
+                ("s3", Map(("engine", "bing"), ("q", "coffee"))))),
+            ("volume", Map(("v1", Map(("shelf_id", "a"))), ("v2", Map(("shelf_id", "b"))), ("v3", Map())))))), null);
+        var held = sdk.Search();
+        held.Match(Map(("engine", "google")));
+        var output = new List<string>
         {
-            ["entity"] = new Dictionary<string, object?>
-            {
-                ["search"] = new Dictionary<string, object?>
-                {
-                    ["s1"] = Rec("google", "coffee"), ["s2"] = Rec("google", "tea"), ["s3"] = Rec("bing", "coffee"),
-                },
-            },
+            Ids(sdk.Search().List(Map(("engine", "google"), ("q", "coffee")), null)),
+            Ids(held.List(Map(("q", "coffee")), null)),
+            Ids(sdk.Volume().List(Map(("shelf_id", "b")), null)),
+            Ids(sdk.Volume().Load(Map(("shelf_id", "c")), null)),
+            Ids(sdk.Volume().Update(Map(("shelf_id", "b"), ("title", "new")), null)),
         };
-        var listed = DemoSDK.TestSDK(seed, null).Search().List(Rec("google", "coffee"), null)
-            as List<object?> ?? new List<object?>();
-        var output = new List<string>();
-        foreach (var item in listed)
-        {
-            var rec = ((IEntity)item!).Data() as Dictionary<string, object?>;
-            output.Add(rec?["id"] + "");
-        }
-        output.Sort(StringComparer.Ordinal);
-        Console.WriteLine("reqd-probe: " + string.Join(",", output));
+        sdk.Volume().Remove(Map(("shelf_id", "b")), null);
+        output.Add(Ids(sdk.Volume().List(Map(), null)));
+        Console.WriteLine("reqd-probe: " + string.Join(" ", output));
     }
 }
 `
@@ -319,33 +431,52 @@ import XCTest
 @testable import DemoSdk
 
 final class ReqdProbeTest: XCTestCase {
-  func rec(_ engine: String, _ q: String) -> VMap {
+  func map(_ pairs: [(String, Value)]) -> VMap {
     let m = VMap()
-    m.entries["engine"] = .string(engine)
-    m.entries["q"] = .string(q)
+    for (key, val) in pairs { m.entries[key] = val }
     return m
   }
 
-  func testReqdProbe() throws {
-    let searches = VMap()
-    searches.entries["s1"] = .map(rec("google", "coffee"))
-    searches.entries["s2"] = .map(rec("google", "tea"))
-    searches.entries["s3"] = .map(rec("bing", "coffee"))
-    let entity = VMap()
-    entity.entries["search"] = .map(searches)
-    let seed = VMap()
-    seed.entries["entity"] = .map(entity)
+  func texts(_ pairs: [(String, String)]) -> VMap {
+    return map(pairs.map { ($0.0, Value.string($0.1)) })
+  }
 
-    let listed = try DemoSDK.testSDK(seed, nil).Search(nil).list(rec("google", "coffee"), nil)
-    var out: [String] = []
-    for item in listed.asList?.items ?? [] {
-      var record = item
+  func ids(_ listed: Value) -> String {
+    let out = (listed.asList?.items ?? []).map { (item: Value) -> String in
       if case .native(let ref) = item, let ent = ref.value as? Entity {
-        record = ent.data()
+        return gp(ent.data(), "id").asString ?? ""
       }
-      out.append(gp(record, "id").asString ?? "")
+      return gp(item, "id").asString ?? ""
     }
-    print("reqd-probe: " + out.sorted().joined(separator: ","))
+    return out.sorted().joined(separator: ",")
+  }
+
+  func testReqdProbe() throws {
+    let searches = map([
+      ("s1", .map(texts([("engine", "google"), ("q", "coffee")]))),
+      ("s2", .map(texts([("engine", "google"), ("q", "tea")]))),
+      ("s3", .map(texts([("engine", "bing"), ("q", "coffee")]))),
+    ])
+    let volumes = map([
+      ("v1", .map(texts([("shelf_id", "a")]))), ("v2", .map(texts([("shelf_id", "b")]))), ("v3", .map(VMap())),
+    ])
+    let sdk = try DemoSDK.testSDK(
+      map([("entity", .map(map([("search", .map(searches)), ("volume", .map(volumes))])))]), nil)
+
+    var out = [ids(try sdk.Search(nil).list(texts([("engine", "google"), ("q", "coffee")]), nil))]
+    let held = sdk.Search(nil)
+    held.matchv(.map(texts([("engine", "google")])))
+    out.append(ids(try held.list(texts([("q", "coffee")]), nil)))
+    out.append(ids(try sdk.Volume(nil).list(texts([("shelf_id", "b")]), nil)))
+    let loaded = sdk.Volume(nil)
+    _ = try loaded.load(texts([("shelf_id", "c")]), nil)
+    out.append(gp(loaded.data(), "id").asString ?? "")
+    let updated = sdk.Volume(nil)
+    _ = try updated.update(texts([("shelf_id", "b"), ("title", "new")]), nil)
+    out.append(gp(updated.data(), "id").asString ?? "")
+    _ = try sdk.Volume(nil).remove(texts([("shelf_id", "b")]), nil)
+    out.append(ids(try sdk.Volume(nil).list(VMap(), nil)))
+    print("reqd-probe: " + out.joined(separator: " "))
   }
 }
 `
@@ -356,19 +487,35 @@ defmodule Demo.ReqdProbeTest do
   use ExUnit.Case
 
   alias Voxgig.Struct, as: S
+  alias Demo.Entity.{Search, Volume}
+
+  defp id(ent), do: "#{S.getprop(Demo.EntityBase.data_get(ent), "id")}"
+
+  defp ids(listed) do
+    found = for i <- 0..(S.size(listed) - 1)//1, do: id(S.getelem(listed, i))
+    found |> Enum.sort() |> Enum.join(",")
+  end
 
   test "reqd probe" do
     rec = fn engine, q -> S.jm(["engine", engine, "q", q]) end
     searches = S.jm(["s1", rec.("google", "coffee"), "s2", rec.("google", "tea"), "s3", rec.("bing", "coffee")])
-    sdk = Demo.test(S.jm(["entity", S.jm(["search", searches])]), nil)
-    result = Demo.Entity.Search.list(Demo.search(sdk), rec.("google", "coffee"))
+    volumes = S.jm(["v1", S.jm(["shelf_id", "a"]), "v2", S.jm(["shelf_id", "b"]), "v3", S.jm([])])
+    sdk = Demo.test(S.jm(["entity", S.jm(["search", searches, "volume", volumes])]), nil)
 
-    listed =
-      for i <- 0..(S.size(result) - 1)//1 do
-        "#{S.getprop(Demo.EntityBase.data_get(S.getelem(result, i)), "id")}"
-      end
+    held = Demo.search(sdk)
+    Search.match_set(held, S.jm(["engine", "google"]))
 
-    IO.puts("reqd-probe: " <> (listed |> Enum.sort() |> Enum.join(",")))
+    found = [
+      ids(Search.list(Demo.search(sdk), rec.("google", "coffee"))),
+      ids(Search.list(held, S.jm(["q", "coffee"]))),
+      ids(Volume.list(Demo.volume(sdk), S.jm(["shelf_id", "b"]))),
+      id(Volume.load(Demo.volume(sdk), S.jm(["shelf_id", "c"]))),
+      id(Volume.update(Demo.volume(sdk), S.jm(["shelf_id", "b", "title", "new"])))
+    ]
+
+    Volume.remove(Demo.volume(sdk), S.jm(["shelf_id", "b"]))
+    left = ids(Volume.list(Demo.volume(sdk), S.jm([])))
+    IO.puts("reqd-probe: " <> Enum.join(found ++ [left], " "))
   end
 end
 `
@@ -378,46 +525,87 @@ const CLOJURE_PROBE = String.raw`
 (require '[sdk.api :as api]
          '[voxgig.struct :as vs]
          '[clojure.string :as cstr]
-         '[sdk.entity.search :as e-search])
+         '[sdk.entity.search :as e-search]
+         '[sdk.entity.volume :as e-volume])
 
 (defn rec [engine q] (vs/jm "engine" engine "q" q))
 
-(def sdk (api/test-sdk (vs/jm "entity" (vs/jm "search" (vs/jm "s1" (rec "google" "coffee")
-                                                                   "s2" (rec "google" "tea")
-                                                                   "s3" (rec "bing" "coffee"))))
-                       nil))
+(defn id [ent] (str (vs/getprop ((:data-get ent)) "id")))
 
-(def listed (e-search/list (api/search sdk nil) (rec "google" "coffee") nil))
+(defn ids [listed] (cstr/join "," (sort (map id listed))))
 
-(println (str "reqd-probe: "
-              (cstr/join "," (sort (map (fn [item] (str (vs/getprop ((:data-get item)) "id"))) listed)))))
+(def sdk (api/test-sdk
+          (vs/jm "entity" (vs/jm
+            "search" (vs/jm "s1" (rec "google" "coffee") "s2" (rec "google" "tea") "s3" (rec "bing" "coffee"))
+            "volume" (vs/jm "v1" (vs/jm "shelf_id" "a") "v2" (vs/jm "shelf_id" "b") "v3" (vs/jm))))
+          nil))
+
+(defn volume [] (api/volume sdk nil))
+
+(let [held (api/search sdk nil)
+      _ ((:match-set held) (vs/jm "engine" "google"))
+      found [(ids (e-search/list (api/search sdk nil) (rec "google" "coffee") nil))
+             (ids (e-search/list held (vs/jm "q" "coffee") nil))
+             (ids (e-volume/list (volume) (vs/jm "shelf_id" "b") nil))
+             (id (e-volume/load (volume) (vs/jm "shelf_id" "c") nil))
+             (id (e-volume/update (volume) (vs/jm "shelf_id" "b" "title" "new") nil))]]
+  (e-volume/remove (volume) (vs/jm "shelf_id" "b") nil)
+  (println (str "reqd-probe: " (cstr/join " " (conj found (ids (e-volume/list (volume) (vs/jm) nil)))))))
 `
 
 
 const RUST_PROBE = String.raw`
 use demo_sdk::core::helpers::{getp, jo};
 use demo_sdk::{test_sdk, DemoEntity, Entity, Value};
+use std::rc::Rc;
+
+fn id<E: Entity>(ent: &Rc<E>) -> String {
+    getp(&ent.data(None), "id").as_str().unwrap_or("").to_string()
+}
+
+fn ids<E: Entity>(listed: Vec<Rc<E>>) -> String {
+    let mut out: Vec<String> = listed.iter().map(id).collect();
+    out.sort();
+    out.join(",")
+}
+
+fn texts(pairs: &[(&str, &str)]) -> Value {
+    jo(pairs.iter().map(|(key, val)| (*key, Value::str(val))).collect())
+}
 
 #[test]
 fn reqd_probe() {
-    let rec = |engine: &str, q: &str| jo(vec![("engine", Value::str(engine)), ("q", Value::str(q))]);
-    let seed = jo(vec![("entity", jo(vec![("search", jo(vec![
-        ("s1", rec("google", "coffee")),
-        ("s2", rec("google", "tea")),
-        ("s3", rec("bing", "coffee")),
-    ]))]))]);
-    let listed = test_sdk(seed, Value::Noval).search(Value::Noval)
-        .list(rec("google", "coffee"), Value::Noval).expect("list failed");
-    let mut out: Vec<String> = listed.iter()
-        .map(|ent| getp(&ent.data(None), "id").as_str().unwrap_or("").to_string())
-        .collect();
-    out.sort();
-    println!("reqd-probe: {}", out.join(","));
+    let none = || Value::Noval;
+    let sdk = test_sdk(jo(vec![("entity", jo(vec![
+        ("search", jo(vec![
+            ("s1", texts(&[("engine", "google"), ("q", "coffee")])),
+            ("s2", texts(&[("engine", "google"), ("q", "tea")])),
+            ("s3", texts(&[("engine", "bing"), ("q", "coffee")])),
+        ])),
+        ("volume", jo(vec![
+            ("v1", texts(&[("shelf_id", "a")])),
+            ("v2", texts(&[("shelf_id", "b")])),
+            ("v3", texts(&[])),
+        ])),
+    ]))]), none());
+    let held = sdk.search(none());
+    held.matchv(Some(&texts(&[("engine", "google")])));
+    let shelf_b = texts(&[("shelf_id", "b")]);
+    let update = texts(&[("shelf_id", "b"), ("title", "new")]);
+    let mut out = vec![
+        ids(sdk.search(none()).list(texts(&[("engine", "google"), ("q", "coffee")]), none()).expect("list")),
+        ids(held.list(texts(&[("q", "coffee")]), none()).expect("held list")),
+        ids(sdk.volume(none()).list(shelf_b.clone(), none()).expect("list by shelf")),
+        id(&sdk.volume(none()).load(texts(&[("shelf_id", "c")]), none()).expect("load")),
+        id(&sdk.volume(none()).update(update, none()).expect("update")),
+    ];
+    sdk.volume(none()).remove(shelf_b, none()).expect("remove");
+    out.push(ids(sdk.volume(none()).list(texts(&[]), none()).expect("list what is left")));
+    println!("reqd-probe: {}", out.join(" "));
 }
 `
 
 
-// The list answers a NULL-terminated array of entities.
 const C_PROBE = String.raw`
 #include "sdk.h"
 #include "api.h"
@@ -429,30 +617,53 @@ static voxgig_value* rec(const char* engine, const char* q) {
   return cmap(2, "engine", v_str(engine), "q", v_str(q));
 }
 
-static int byrow(const void* a, const void* b) {
+static voxgig_value* shelf(const char* id) {
+  return cmap(1, "shelf_id", v_str(id));
+}
+
+static int byid(const void* a, const void* b) {
   return strcmp((const char*)a, (const char*)b);
 }
 
-int main(void) {
-  voxgig_value* seed = cmap(1, "entity", cmap(1, "search", cmap(3,
-    "s1", rec("google", "coffee"), "s2", rec("google", "tea"), "s3", rec("bing", "coffee"))));
-  Entity* e = demo_search(test_sdk(seed, NULL), NULL);
+static const char* id_of(Entity* e) {
+  const char* id = e ? get_str(e->vt->data(e, NULL), "id") : NULL;
+  return id ? id : "";
+}
+
+static void list(Entity* e, voxgig_value* reqmatch) {
   PNError* err = NULL;
-  Entity** items = e->vt->list(e, rec("google", "coffee"), NULL, &err);
-  if (err) {
-    printf("list failed: %s\n", pn_error_str(err));
-    return 1;
-  }
-  char out[16][128];
+  Entity** items = e->vt->list(e, reqmatch, NULL, &err);
+  char ids[16][64];
   int n = 0;
-  for (; n < 16 && items[n]; n++) {
-    const char* id = get_str(items[n]->vt->data(items[n], NULL), "id");
-    snprintf(out[n], sizeof(out[n]), "%s", id ? id : "");
-  }
-  qsort(out, n, sizeof(out[0]), byrow);
+  for (; !err && n < 16 && items[n]; n++) snprintf(ids[n], sizeof(ids[n]), "%s", id_of(items[n]));
+  qsort(ids, n, sizeof(ids[0]), byid);
+  for (int i = 0; i < n; i++) printf("%s%s", 0 < i ? "," : "", ids[i]);
+  printf("%s ", err ? pn_error_str(err) : "");
+}
+
+int main(void) {
+  voxgig_value* searches = cmap(3,
+    "s1", rec("google", "coffee"), "s2", rec("google", "tea"), "s3", rec("bing", "coffee"));
+  voxgig_value* volumes = cmap(3, "v1", shelf("a"), "v2", shelf("b"), "v3", v_map());
+  DemoSDK* sdk = test_sdk(cmap(1, "entity", cmap(2, "search", searches, "volume", volumes)), NULL);
+
   printf("reqd-probe: ");
-  for (int i = 0; i < n; i++) printf("%s%s", 0 < i ? "," : "", out[i]);
-  printf("\n");
+  list(demo_search(sdk, NULL), rec("google", "coffee"));
+  Entity* held = demo_search(sdk, NULL);
+  held->vt->matchv(held, cmap(1, "engine", v_str("google")));
+  list(held, cmap(1, "q", v_str("coffee")));
+  list(demo_volume(sdk, NULL), shelf("b"));
+
+  PNError* err = NULL;
+  Entity* e = demo_volume(sdk, NULL);
+  printf("%s ", id_of(e->vt->load(e, shelf("c"), v_map(), &err)));
+  e = demo_volume(sdk, NULL);
+  voxgig_value* change = cmap(2, "shelf_id", v_str("b"), "title", v_str("new"));
+  printf("%s ", id_of(e->vt->update(e, change, v_map(), &err)));
+  e = demo_volume(sdk, NULL);
+  e->vt->remove(e, shelf("b"), v_map(), &err);
+  list(demo_volume(sdk, NULL), v_map());
+  printf("%s\n", err ? pn_error_str(err) : "");
   return 0;
 }
 `
@@ -468,25 +679,45 @@ const CPP_PROBE = String.raw`
 
 using namespace sdk;
 
+static Value str(const std::string& text) { return Value(text); }
+
 static Value record(const std::string& engine, const std::string& q) {
-  return vmap({{"engine", Value(engine)}, {"q", Value(q)}});
+  return vmap({{"engine", str(engine)}, {"q", str(q)}});
 }
 
-int main() {
-  Value seed = vmap({{"entity", vmap({{"search", vmap({
-    {"s1", record("google", "coffee")},
-    {"s2", record("google", "tea")},
-    {"s3", record("bing", "coffee")},
-  })}})}});
-  auto client = DemoSDK::testSDK(seed, Value::undef());
+static Value shelf(const std::string& id) { return vmap({{"shelf_id", str(id)}}); }
+
+template <typename Listed>
+static std::string ids(const Listed& listed) {
   std::vector<std::string> out;
-  for (const auto& ent : client->search()->list(record("google", "coffee"), vmap())) {
-    out.push_back(as_str(getp(ent->data(), "id")));
-  }
+  for (const auto& ent : listed) out.push_back(as_str(getp(ent->data(), "id")));
   std::sort(out.begin(), out.end());
   std::string joined;
   for (size_t i = 0; i < out.size(); i++) joined += (0 < i ? "," : "") + out[i];
-  std::cout << "reqd-probe: " << joined << std::endl;
+  return joined;
+}
+
+int main() {
+  Value searches = vmap({
+    {"s1", record("google", "coffee")},
+    {"s2", record("google", "tea")},
+    {"s3", record("bing", "coffee")},
+  });
+  Value volumes = vmap({{"v1", shelf("a")}, {"v2", shelf("b")}, {"v3", vmap()}});
+  auto client = DemoSDK::testSDK(
+      vmap({{"entity", vmap({{"search", searches}, {"volume", volumes}})}}), Value::undef());
+
+  std::string out = ids(client->search()->list(record("google", "coffee"), vmap()));
+  auto held = client->search();
+  held->match(vmap({{"engine", str("google")}}));
+  out += " " + ids(held->list(vmap({{"q", str("coffee")}}), vmap()));
+  out += " " + ids(client->volume()->list(shelf("b"), vmap()));
+  out += " " + as_str(getp(client->volume()->load(shelf("c"), vmap())->data(), "id"));
+  Value change = vmap({{"shelf_id", str("b")}, {"title", str("new")}});
+  out += " " + as_str(getp(client->volume()->update(change, vmap())->data(), "id"));
+  client->volume()->remove(shelf("b"), vmap());
+  out += " " + ids(client->volume()->list(vmap(), vmap()));
+  std::cout << "reqd-probe: " << out << std::endl;
   return 0;
 }
 `
@@ -498,35 +729,64 @@ const sdk = @import("sdk");
 const h = sdk.h;
 const Value = sdk.Value;
 
+const none = Value{ .null = {} };
+
 fn record(engine: []const u8, q: []const u8) Value {
     return h.jo(&.{ .{ "engine", h.vstr(engine) }, .{ "q", h.vstr(q) } });
+}
+
+fn shelf(id: []const u8) Value {
+    return h.jo(&.{.{ "shelf_id", h.vstr(id) }});
 }
 
 fn before(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-test "reqd probe" {
-    const seed = h.jo(&.{.{ "entity", h.jo(&.{.{ "search", h.jo(&.{
-        .{ "s1", record("google", "coffee") },
-        .{ "s2", record("google", "tea") },
-        .{ "s3", record("bing", "coffee") },
-    }) }}) }});
-    const client = sdk.test_sdk(seed, Value{ .null = {} });
-    const listed = switch (client.search(Value{ .null = {} }).list(record("google", "coffee"), h.omap())) {
+fn idOf(ent: anytype) []const u8 {
+    return h.scalar_str(h.getp(ent.asEntity().data(null), "id"));
+}
+
+fn one(found: anytype) []const u8 {
+    return switch (found) {
+        .ok => |ent| idOf(ent),
+        .err => |e| e.msg,
+    };
+}
+
+fn ids(found: anytype) []const u8 {
+    const listed = switch (found) {
         .ok => |items| items,
-        .err => |e| {
-            std.debug.print("list failed: {s}\n", .{e.msg});
-            return error.ListFailed;
-        },
+        .err => |e| return e.msg,
     };
     var out: std.ArrayList([]const u8) = .empty;
     for (listed) |ent| {
-        out.append(h.A(), h.scalar_str(h.getp(ent.asEntity().data(null), "id"))) catch unreachable;
+        out.append(h.A(), idOf(ent)) catch unreachable;
     }
     std.mem.sort([]const u8, out.items, {}, before);
-    const joined = std.mem.join(h.A(), ",", out.items) catch unreachable;
-    std.debug.print("reqd-probe: {s}\n", .{joined});
+    return std.mem.join(h.A(), ",", out.items) catch unreachable;
+}
+
+test "reqd probe" {
+    const client = sdk.test_sdk(h.jo(&.{.{ "entity", h.jo(&.{
+        .{ "search", h.jo(&.{
+            .{ "s1", record("google", "coffee") },
+            .{ "s2", record("google", "tea") },
+            .{ "s3", record("bing", "coffee") },
+        }) },
+        .{ "volume", h.jo(&.{ .{ "v1", shelf("a") }, .{ "v2", shelf("b") }, .{ "v3", h.omap() } }) },
+    }) }}), none);
+    const change = h.jo(&.{ .{ "shelf_id", h.vstr("b") }, .{ "title", h.vstr("new") } });
+
+    std.debug.print("reqd-probe: {s}", .{ids(client.search(none).list(record("google", "coffee"), h.omap()))});
+    const held = client.search(none);
+    _ = held.asEntity().matchv(h.jo(&.{.{ "engine", h.vstr("google") }}));
+    std.debug.print(" {s}", .{ids(held.list(h.jo(&.{.{ "q", h.vstr("coffee") }}), h.omap()))});
+    std.debug.print(" {s}", .{ids(client.volume(none).list(shelf("b"), h.omap()))});
+    std.debug.print(" {s}", .{one(client.volume(none).load(shelf("c"), h.omap()))});
+    std.debug.print(" {s}", .{one(client.volume(none).update(change, h.omap()))});
+    _ = client.volume(none).remove(shelf("b"), h.omap());
+    std.debug.print(" {s}\n", .{ids(client.volume(none).list(h.omap(), h.omap()))});
 }
 `
 
@@ -538,15 +798,27 @@ open Sdk_helpers
 
 let record engine q = jo [("engine", Str engine); ("q", Str q)]
 
+let shelf id = jo [("shelf_id", Str id)]
+
+let id_of e = match getp (e.e_data_get ()) "id" with Str s -> s | _ -> ""
+
+let ids listed = String.concat "," (List.sort compare (List.map id_of listed))
+
 let () =
-  let seed = jo [("entity", jo [("search", jo [("s1", record "google" "coffee");
-                                               ("s2", record "google" "tea");
-                                               ("s3", record "bing" "coffee")])])] in
-  let client = Sdk_client.test_with seed Noval in
-  let listed = (Sdk_client.search client Noval).e_list (record "google" "coffee") (empty_map ()) in
-  let str v = match v with Str s -> s | _ -> "" in
-  let out = List.map (fun e -> str (getp (e.e_data_get ()) "id")) listed in
-  Printf.printf "reqd-probe: %s\n%!" (String.concat "," (List.sort compare out))
+  let searches = jo [("s1", record "google" "coffee"); ("s2", record "google" "tea"); ("s3", record "bing" "coffee")] in
+  let volumes = jo [("v1", shelf "a"); ("v2", shelf "b"); ("v3", empty_map ())] in
+  let client = Sdk_client.test_with (jo [("entity", jo [("search", searches); ("volume", volumes)])]) Noval in
+  let volume () = Sdk_client.volume client Noval in
+  let first = ids ((Sdk_client.search client Noval).e_list (record "google" "coffee") (empty_map ())) in
+  let held = Sdk_client.search client Noval in
+  held.e_match_set (jo [("engine", Str "google")]);
+  let second = ids (held.e_list (jo [("q", Str "coffee")]) (empty_map ())) in
+  let third = ids ((volume ()).e_list (shelf "b") (empty_map ())) in
+  let loaded = id_of ((volume ()).e_load (shelf "c") (empty_map ())) in
+  let updated = id_of ((volume ()).e_update (jo [("shelf_id", Str "b"); ("title", Str "new")]) (empty_map ())) in
+  ignore ((volume ()).e_remove (shelf "b") (empty_map ()));
+  let left = ids ((volume ()).e_list (empty_map ()) (empty_map ())) in
+  Printf.printf "reqd-probe: %s\n%!" (String.concat " " [first; second; third; loaded; updated; left])
 `
 
 

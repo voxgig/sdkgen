@@ -214,98 +214,16 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             $entname = $op->entity;
             $entmap = is_array($entity->data[$entname] ?? null) ? $entity->data[$entname] : [];
 
-            // PHP-portable equivalent of TS buildArgs+select: a flat-key
-            // filter that matches by exact-equality on each provided key,
-            // with alias fallback. An empty match matches every entry, as an
-            // empty `$AND` does in select; a non-empty miss matches nothing.
-            // `id.from` places a part in a nested field: an alternative to the flat key.
-            $idfrom = \Voxgig\Struct\Struct::getpath($fctx->config, ['entity', $entname, 'id', 'from']);
-            // PHP holds an array key such as '8' as an integer, so a number is compared as text.
-            $text = static fn ($v) => is_int($v) || is_float($v) ? (string)$v : $v;
-            $nested_match = function ($e, $k, $v) use ($idfrom, $text) {
-                $kf = is_array($idfrom) ? ($idfrom[$k] ?? null) : null;
-                return is_string($kf) && $kf !== $k &&
-                    $text(\Voxgig\Struct\Struct::getpath($e, explode('.', $kf))) === $text($v);
-            };
-
-            $find_first = function (array $entmap, $match, $alias) use ($nested_match, $text) {
-                if (!is_array($match) || empty($match)) {
-                    foreach ($entmap as $e) {
-                        if (is_array($e)) return $e;
-                    }
-                    return null;
-                }
-                foreach ($entmap as $e) {
-                    if (!is_array($e)) continue;
-                    $ok = true;
-                    foreach ($match as $k => $v) {
-                        if ($v === null || $v === '__UNDEFINED__') continue;
-                        $ev = $e[$k] ?? null;
-                        if ($text($ev) !== $text($v) && !$nested_match($e, $k, $v)) {
-                            // Try alias key if any
-                            $ka = is_array($alias) ? ($alias[$k] ?? null) : null;
-                            $aliased = ($ka !== null) ? ($e[$ka] ?? null) : null;
-                            if ($text($aliased) !== $text($v)) {
-                                $ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if ($ok) return $e;
-                }
-                return null;
-            };
-
-            $find_all = function (array $entmap, $match, $alias) use ($nested_match, $text) {
-                if (!is_array($match) || empty($match)) {
-                    return array_values($entmap);
-                }
-                $out = [];
-                foreach ($entmap as $e) {
-                    if (!is_array($e)) continue;
-                    $ok = true;
-                    foreach ($match as $k => $v) {
-                        if ($v === null || $v === '__UNDEFINED__') continue;
-                        $ev = $e[$k] ?? null;
-                        if ($text($ev) !== $text($v) && !$nested_match($e, $k, $v)) {
-                            $ka = is_array($alias) ? ($alias[$k] ?? null) : null;
-                            $aliased = ($ka !== null) ? ($e[$ka] ?? null) : null;
-                            if ($text($aliased) !== $text($v)) { $ok = false; break; }
-                        }
-                    }
-                    if ($ok) $out[] = $e;
-                }
-                return $out;
-            };
-
-            $alias = is_object($op) ? ($op->alias ?? null) : \Voxgig\Struct\Struct::getprop($op, 'alias');
             $slotkind = self::slotKind($fctx->point, $op->name,
                 $fctx->config['entity'][$entname]['op']['load']['points'] ?? []);
 
-            // Every op filters through buildArgs, which keeps `id` and the
-            // point's required params and drops the rest. find_first/find_all
-            // take a flat map, so take the primary key of each $OR clause;
-            // they do their own alias fallback.
-            $query_match = function ($args) use ($fctx, $op) {
-                $flat = [];
-                foreach (($this->buildArgs($fctx, $op, $args)['$AND'] ?? []) as $clause) {
-                    $ors = $clause['$OR'] ?? [];
-                    if (is_array($ors) && count($ors) > 0 && is_array($ors[0])) {
-                        foreach ($ors[0] as $lk => $lv) {
-                            $flat[$lk] = $lv;
-                        }
-                    }
-                }
-                return $flat;
-            };
-
             if ('read' === $slotkind || 'write' === $slotkind) {
-                $ent = $this->slotRecord($fctx, $entmap, $find_first, $query_match, $alias);
+                $ent = $this->slotRecord($fctx, $op, $entmap);
                 return $this->slotAnswer($fctx, $ent, $_fetchdef, $slotkind, $respond);
             }
 
             if ($op->name === 'load') {
-                $ent = $find_first($entmap, $query_match($fctx->reqmatch), $alias);
+                $ent = $this->matching($fctx, $op, $entmap, $fctx->reqmatch)[0] ?? null;
                 if ($ent === null) {
                     return $respond(404, null, ['statusText' => 'Not found']);
                 }
@@ -314,9 +232,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'list') {
-                $found = $find_all($entmap, $query_match($fctx->reqmatch), $alias);
                 $cleaned = [];
-                foreach ($found as $e) {
+                foreach ($this->matching($fctx, $op, $entmap, $fctx->reqmatch) as $e) {
                     if (is_array($e)) unset($e['$KEY']);
                     $cleaned[] = $e;
                 }
@@ -324,7 +241,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'update' || $op->name === 'patch') {
-                $ent = $find_first($entmap, $query_match(self::record($fctx->reqdata)), $alias);
+                $ent = $this->matching($fctx, $op, $entmap, self::record($fctx->reqdata))[0] ?? null;
                 if ($ent === null) {
                     // update miss: 404, never another record
                     return $respond(404, null, ['statusText' => 'Not found']);
@@ -345,7 +262,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'remove') {
-                $ent = $find_first($entmap, $query_match($fctx->reqmatch), $alias);
+                $ent = $this->matching($fctx, $op, $entmap, $fctx->reqmatch)[0] ?? null;
                 // Remove only the first matched entity. If nothing matches,
                 // succeed as a no-op rather than erroring.
                 $id = is_array($ent) ? ($ent['id'] ?? null) : null;
@@ -609,8 +526,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
 
     // The record a slot point names by its path parameters. A point with none
     // names the entity's one record: the first by key, where more are held.
-    private function slotRecord(ProjectNameContext $ctx, array $entmap, callable $findFirst,
-        callable $queryMatch, mixed $alias): ?array
+    private function slotRecord(ProjectNameContext $ctx, $op, array $entmap): ?array
     {
         $args = [];
         foreach (self::pathParams($ctx->point) as $name) {
@@ -621,7 +537,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             sort($keys, SORT_STRING);
             $ent = 0 < count($keys) ? $entmap[$keys[0]] : null;
         } else {
-            $ent = $findFirst($entmap, $queryMatch($args), $alias);
+            $ent = $this->matching($ctx, $op, $entmap, $args)[0] ?? null;
         }
         if (is_array($ent)) {
             unset($ent['$KEY']);
@@ -795,6 +711,74 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             [$res, $err] = $inner($fctx, $url, $fetchdef);
             return [$faults($fctx, $res, $fetchdef), $err];
         };
+    }
+
+    // PHP holds an array key such as '8' as an integer, so a number is compared as text.
+    private static function text(mixed $val): mixed
+    {
+        return is_int($val) || is_float($val) ? (string)$val : $val;
+    }
+
+    // The stored records a call means: those that hold what buildArgs asks
+    // for, under the name, its alias or the place `id.from` gives it. The
+    // route the call took may ask for more, or take it from the entity. Most
+    // seeds name no parent, so that rules out only another value.
+    private function matching(ProjectNameContext $ctx, $op, array $entmap, mixed $args): array
+    {
+        $alias = $op->alias ?? null;
+        $idfrom = \Voxgig\Struct\Struct::getpath($ctx->config, ['entity', $op->entity, 'id', 'from']);
+        $needs = self::needs($ctx, $args);
+        $query = [];
+        foreach ($this->buildArgs($ctx, $op, $args)['$AND'] ?? [] as $clause) {
+            $query += $clause['$OR'][0] ?? [];
+        }
+
+        $means = function (array $ent) use ($alias, $idfrom, $needs, $query): bool {
+            $held = function (string $name) use ($ent, $idfrom): array {
+                $from = is_array($idfrom) ? ($idfrom[$name] ?? null) : null;
+                $vals = [$ent[$name] ?? null,
+                    is_string($from) ? \Voxgig\Struct\Struct::getpath($ent, explode('.', $from)) : null];
+                return array_filter(array_map([self::class, 'text'], $vals), fn($val) => null !== $val);
+            };
+            foreach ($query as $name => $val) {
+                $other = is_array($alias) ? ($alias[$name] ?? null) : null;
+                $vals = [...$held((string)$name), null === $other ? null : self::text($ent[$other] ?? null)];
+                if (null !== $val && '__UNDEFINED__' !== $val && !in_array(self::text($val), $vals, true)) {
+                    return false;
+                }
+            }
+            foreach ($needs as $name => $val) {
+                $vals = array_map(['\Voxgig\Struct\Struct', 'stringify'],
+                    array_filter($held((string)$name), fn($one) => !is_array($one)));
+                if ([] !== $vals && !in_array($val, $vals, true)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        return array_values(array_filter($entmap, fn($ent) => is_array($ent) && $means($ent)));
+    }
+
+    // What the route a call took requires, as text, by name.
+    private static function needs(ProjectNameContext $ctx, mixed $args): array
+    {
+        $point = $ctx->point;
+        $needs = [];
+        if (!is_array($point) || null !== ($point['select']['$action'] ?? null)) {
+            return $needs;
+        }
+        foreach (['params', 'query'] as $kind) {
+            foreach ($point['args'][$kind] ?? [] as $arg) {
+                $name = $arg['name'] ?? 'id';
+                $val = 'query' === $kind ? (is_array($args) ? ($args[$name] ?? null) : null)
+                    : ProjectNameParam::value($ctx, $point, $name);
+                if (true === ($arg['reqd'] ?? null) && 'id' !== $name
+                    && null !== $val && '__UNDEFINED__' !== $val) {
+                    $needs[$name] = \Voxgig\Struct\Struct::stringify(self::text($val));
+                }
+            }
+        }
+        return $needs;
     }
 
     /**

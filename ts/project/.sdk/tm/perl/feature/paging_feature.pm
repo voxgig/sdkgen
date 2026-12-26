@@ -27,6 +27,18 @@ package ProjectNamePagingFeature;
 
 our @ISA = ('ProjectNameBaseFeature');
 
+# What the next page can be asked for with, best first.
+my @PARTS = qw(cursor next nextPage);
+
+# The places of a next page in a body. A body with one of them, even an empty
+# one, says there whether a page follows, and its counts are not read.
+my @PLACES = qw(next cursor nextCursor next_cursor nextPage next_page hasMore has_more);
+
+my @PAGES = qw(totalPages total_pages pageCount page_count lastPage last_page
+  numPages num_pages pages);
+
+my @SIZES = qw(pageSize page_size perPage per_page itemsPerPage items_per_page limit);
+
 sub new {
   my ($class) = @_;
   my $self = ProjectNameBaseFeature::new($class);
@@ -68,16 +80,20 @@ sub PreRequest {
   # GraphQL paginates through operation VARIABLES, not the query string.
   # This hook runs after make_spec, so spec->{body} already holds the
   # { query, variables } envelope, and before make_fetch_def serialises it.
-  if ('graphql' eq (ProjectNameHelpers::gp($ctx->{point}, 'kind') // '')) {
+  if (_graphql($ctx->{point})) {
     $self->_graphql_pre_request($ctx, $paging);
     return;
   }
 
-  if (defined $paging->{cursor}) {
+  my $linked = defined $paging->{next} && !ref $paging->{next}
+    && !_foreign($paging->{next}, $spec->{base});
+  my ($part) = grep { 'next' eq $_ ? $linked : defined $paging->{$_} } $self->_order($ctx->{point});
+  $part //= '';
+
+  if ('cursor' eq $part) {
     _place($ctx, $cursor_param)->{$cursor_param} = $paging->{cursor};
   }
-  elsif (defined $paging->{next} && !ref $paging->{next}
-    && !_foreign($paging->{next}, $spec->{base})) {
+  elsif ('next' eq $part) {
     _follow($spec, $paging->{next});
   }
   else {
@@ -134,6 +150,22 @@ sub _graphql_pre_request {
 
 sub PreResult {
   my ($self, $ctx) = @_;
+  $self->_read($ctx, 0);
+  return;
+}
+
+# Only now are the records of a page unwrapped, and one without any ends a
+# scroll.
+sub PreDone {
+  my ($self, $ctx) = @_;
+  my $result = $ctx->{result};
+  $self->_read($ctx, 1)
+    if $result && $result->{paging} && Voxgig::Struct::islist($result->{resdata}) && !@{ $result->{resdata} };
+  return;
+}
+
+sub _read {
+  my ($self, $ctx, $empty) = @_;
   return unless $self->{active};
   return unless $self->_list($ctx);
   my $result = $ctx->{result};
@@ -149,7 +181,7 @@ sub PreResult {
   my $paging = {
     'page' => $self->_num($self->_header($headers, 'x-page')),
     'totalCount' => $self->_num($self->_header($headers, 'x-total-count')),
-    'nextPage' => $self->_num($self->_header($headers, 'x-next-page')),
+    'nextPage' => _next($self->_num($self->_header($headers, 'x-next-page'))),
     'next' => undef,
     'cursor' => undef,
     'foreign' => undef,
@@ -161,13 +193,17 @@ sub PreResult {
   my $link = $self->_header($headers, 'link');
   if (defined $link) {
     if ("$link" =~ /<([^>]+)>\s*;\s*rel="?next"?/i) {
-      $paging->{next} = $1;
+      $paging->{next} = _mark($1);
     }
   }
 
-  # Set when the response states hasMore outright, rather than leaving it to
-  # be inferred from the presence of a cursor.
-  my $explicit_more = 0;
+  # Whether another page follows, where the answer states it.
+  my $explicit_more;
+  my $flag = sub {
+    my ($val) = @_;
+    $explicit_more = ProjectNameHelpers::is_true($val)
+      if ProjectNameHelpers::is_true($val) || ProjectNameHelpers::is_false($val);
+  };
 
   # Relay connections carry the cursor in pageInfo, at the path the model
   # recorded for this op.
@@ -184,58 +220,49 @@ sub PreResult {
 
     my $cursorpath = $page->{cursor};
     if (defined $cursorpath && '' ne $cursorpath) {
-      my $cursor = ProjectNameHelpers::gpath($conn, $cursorpath);
-      $paging->{cursor} = $cursor if defined $cursor;
+      $paging->{cursor} = _mark(ProjectNameHelpers::gpath($conn, $cursorpath));
     }
 
     my $morepath = $page->{more};
-    if (defined $morepath && '' ne $morepath) {
-      my $more = ProjectNameHelpers::gpath($conn, $morepath);
-      if (ProjectNameHelpers::is_true($more) || ProjectNameHelpers::is_false($more)) {
-        $paging->{hasMore} = ProjectNameHelpers::is_true($more) ? 1 : 0;
-        $explicit_more = 1;
-      }
-    }
+    $flag->(ProjectNameHelpers::gpath($conn, $morepath)) if defined $morepath && '' ne $morepath;
   }
 
-  my $mode = $self->{options}{next} // 'auto';
-  my $next = _mark(_at($result, $form->{next}));
-  $paging->{ _is_link($next, $mode) ? 'next' : 'cursor' } = $next if defined $next;
-  $paging->{cursor} = _mark(_at($result, $form->{cursor})) if defined $form->{cursor};
-  my $more = _at($result, $form->{more});
-  if (ProjectNameHelpers::is_true($more) || ProjectNameHelpers::is_false($more)) {
-    $paging->{hasMore} = ProjectNameHelpers::is_true($more) ? 1 : 0;
-    $explicit_more = 1;
+  # A `next` is a link, the number of a page, a cursor, or whether one follows.
+  my $keyed = Voxgig::Struct::ismap($body) ? $body : {};
+  my $held = defined $form->{next} ? _at($result, $form->{next}) : $keyed->{next};
+  my $next = $self->_cursor($ctx->{point}, $held);
+  my $href = $self->_link($held);
+  if (defined $href) {
+    $paging->{next} = $href if defined $form->{next} || !defined $paging->{next};
   }
+  elsif ($self->_by_number($ctx->{point}, $next)) {
+    $paging->{nextPage} //= _whole($next);
+  }
+  else {
+    $paging->{cursor} = $next // $paging->{cursor};
+  }
+  $paging->{cursor} = $self->_cursor($ctx->{point}, _at($result, $form->{cursor})) if defined $form->{cursor};
+  $flag->($held) if !defined $form->{more} && Voxgig::Struct::is_jbool($held);
+  $flag->(_at($result, $form->{more})) if defined $form->{more};
 
-  # Body-level signals; snake_case forms are read first so camelCase wins.
-  if (Voxgig::Struct::ismap($body)) {
-    my $bnext = defined $form->{next} ? undef : ProjectNameHelpers::gp($body, 'next');
-    if (defined $bnext) {
-      if (_is_link($bnext, $mode)) {
-        $paging->{next} //= $bnext;
-      }
-      elsif (!defined $form->{cursor}) {
-        $paging->{cursor} = $bnext;
-      }
+  # Body-level signals; camelCase forms win over snake_case ones.
+  unless (defined $form->{cursor}) {
+    # Beside a next cursor, even an empty one, `cursor` names the page at hand.
+    my $named = exists $keyed->{nextCursor} || exists $keyed->{next_cursor};
+    for my $name ($named ? qw(next_cursor nextCursor) : 'cursor') {
+      $paging->{cursor} = $self->_cursor($ctx->{point}, $keyed->{$name}) // $paging->{cursor};
     }
-    unless (defined $form->{cursor}) {
-      for my $name (qw(next_cursor cursor nextCursor)) {
-        $paging->{cursor} = ProjectNameHelpers::gp($body, $name) // $paging->{cursor};
-      }
-    }
-    unless (defined $paging->{nextPage}) {
-      my $np = ProjectNameHelpers::gp($body, 'nextPage');
-      $np = ProjectNameHelpers::gp($body, 'next_page') unless defined $np;
-      $paging->{nextPage} = $np if defined $np && !ref($np);
-    }
-    for my $name (defined $form->{more} ? () : qw(has_more hasMore)) {
-      my $bmore = $body->{$name};
-      if (ProjectNameHelpers::is_true($bmore) || ProjectNameHelpers::is_false($bmore)) {
-        $paging->{hasMore} = ProjectNameHelpers::is_true($bmore) ? 1 : 0;
-        $explicit_more = 1;
-      }
-    }
+  }
+  my $onward = _next($keyed->{nextPage}) // _next($keyed->{next_page});
+  $href = defined _whole($onward) ? undef : $self->_link($onward);
+  if (!defined $href) {
+    $paging->{nextPage} //= $onward;
+  }
+  elsif (!defined $form->{next}) {
+    $paging->{next} //= $href;
+  }
+  unless (defined $form->{more}) {
+    $flag->($keyed->{$_}) for qw(has_more hasMore);
   }
 
   # A link to another origin is recorded, never followed, and ends the walk.
@@ -249,19 +276,18 @@ sub PreResult {
     $paging->{next} = undef;
   }
 
-  # Cursor presence only INFERS another page. When the server stated the
-  # answer outright - relay's `hasNextPage: false`, or a body `hasMore` -
-  # that wins: a final page normally carries both an end cursor and
-  # hasNextPage false, and inferring from the cursor there would send the
-  # caller back for a page that does not exist, forever.
-  unless ($explicit_more) {
-    $paging->{hasMore} = ($paging->{hasMore}
-      || defined $paging->{next} || defined $paging->{cursor}
-      || defined $paging->{nextPage}) ? 1 : 0;
-  }
+  # An unchanged cursor is no next one where no record came with it, or where
+  # the link that was followed held it.
+  $paging->{cursor} = undef
+    if ($empty || ($ctx->{spec} && $ctx->{spec}{followed}))
+    && $self->_same($ctx, 'cursor', $paging->{cursor});
 
-  if (defined $paging->{foreign} && !defined $paging->{cursor} && !defined $paging->{nextPage}) {
-    $paging->{hasMore} = 0;
+  # What the server states wins over what a cursor implies: a last page
+  # normally carries both an end cursor and `hasNextPage: false`.
+  my $given = grep { defined $paging->{$_} } @PARTS, 'foreign';
+  if ($explicit_more // ($given || (!$empty && $self->_counts($ctx, $paging)))) {
+    $paging->{nextPage} = $self->_page_after($ctx) unless $given;
+    $self->_advance($ctx, $paging);
   }
 
   $result->{paging} = $paging;
@@ -297,11 +323,181 @@ sub _at {
     { 'headers' => $result->{headers}, 'body' => $result->{body} }, $path);
 }
 
-# A cursor, a link or a count is text or a number. An empty text is none, as a
-# last page's cursor often is.
+# A last page often holds blank text where the others hold a cursor.
+sub _none {
+  my ($val) = @_;
+  return !defined $val || (!ref $val && $val !~ /\S/) ? 1 : 0;
+}
+
+# A link, a page number or a count is text or a number.
 sub _mark {
   my ($val) = @_;
-  return defined $val && !ref $val && '' ne $val ? $val : undef;
+  return ref $val || _none($val) ? undef : $val;
+}
+
+sub _is_text {
+  my ($val) = @_;
+  return Voxgig::Struct::T_string() & Voxgig::Struct::typify($val) && !_none($val) ? 1 : 0;
+}
+
+# What stands for a next page. A scan that is over holds 0 there.
+sub _next {
+  my ($val) = @_;
+  return _mark($val) ? $val : undef;
+}
+
+# A whole number, or text of digits alone.
+sub _whole {
+  my ($val) = @_;
+  return defined _mark($val) && $val =~ /\A[0-9]+\z/ ? int $val : undef;
+}
+
+# Whether a `next` is the number of a page: the route takes one, and no cursor.
+sub _by_number {
+  my ($self, $point, $next) = @_;
+  return defined _whole($next) && 'cursor' ne ($self->{options}{next} // '')
+    && _declares($point, $self->_name($point, 'nextPage'))
+    && !_declares($point, $self->_name($point, 'cursor'));
+}
+
+# The link a value holds. HAL writes one as an object.
+sub _link {
+  my ($self, $val) = @_;
+  if (Voxgig::Struct::ismap($val)) {
+    my ($link) = grep { _is_text($_) } @{$val}{qw(href url)};
+    return $link;
+  }
+  my $next = _next($val);
+  return _is_link($next, $self->{options}{next} // 'auto') ? $next : undef;
+}
+
+# Text or a number, and an object or a list too where the body carries it.
+sub _cursor {
+  my ($self, $point, $val) = @_;
+  my $held = Voxgig::Struct::isnode($val) && !Voxgig::Struct::isempty($val)
+    && _in_body($point, $self->_name($point, 'cursor'));
+  return $held ? $val : _next($val);
+}
+
+# The walk goes on with the first part that asks for something new, else with
+# the cursor of a scroll. A part that comes before it leaves the record.
+sub _advance {
+  my ($self, $ctx, $paging) = @_;
+  my $point = $ctx->{point};
+  my @order = $self->_order($point);
+  my @given = grep { defined $paging->{$_} } @order;
+  my ($part) = grep { !$self->_same($ctx, $_, $paging->{$_}) } @given;
+  ($part) = grep { 'cursor' eq $_ && _declares($point, $self->_name($point, $_)) } @given
+    unless defined $part;
+  $paging->{hasMore} = defined $part ? 1 : 0;
+  unless (defined $part) {
+    $paging->{unreachable} = 1;
+    return;
+  }
+  for my $before (@order) {
+    last if $before eq $part;
+    $paging->{$before} = undef;
+  }
+  return;
+}
+
+# The parts a route can be asked with, best first. A link holds its own
+# request, and a server may ignore a name that its route does not declare.
+sub _order {
+  my ($self, $point) = @_;
+  my (@firm, @loose);
+  for my $part (@PARTS) {
+    my $firm = 'next' eq $part || _declares($point, $self->_name($point, $part));
+    push @{ $firm ? \@firm : \@loose }, $part;
+  }
+  return _graphql($point) ? grep { 'cursor' eq $_ } @firm : (@firm, @loose);
+}
+
+# The name a cursor or a page number travels under.
+sub _name {
+  my ($self, $point, $part) = @_;
+  my ($option, $default) = 'nextPage' eq $part ? ('pageParam', 'page')
+    : _graphql($point) ? ('afterVar', 'after') : ('cursorParam', 'cursor');
+  return $self->{options}{$option} // $default;
+}
+
+sub _graphql {
+  my ($point) = @_;
+  return 'graphql' eq (ProjectNameHelpers::gp($point, 'kind') // '');
+}
+
+# Whether a part holds what the request just answered was asked for with.
+sub _same {
+  my ($self, $ctx, $part, $val) = @_;
+  return 0 unless defined $val;
+  return $self->_repeats($ctx, $val) if 'next' eq $part;
+  my $asked = $self->_asked($ctx, $part);
+  return defined $asked && Voxgig::Struct::stringify($asked) eq Voxgig::Struct::stringify($val) ? 1 : 0;
+}
+
+sub _asked {
+  my ($self, $ctx, $part) = @_;
+  my $spec = $ctx->{spec};
+  return undef unless $spec;
+  my $name = $self->_name($ctx->{point}, $part);
+  my $body = Voxgig::Struct::ismap($spec->{body}) ? $spec->{body} : {};
+  return ($body->{variables} || {})->{$name} if _graphql($ctx->{point});
+  return (_in_body($ctx->{point}, $name) ? $body : $spec->{query} || {})->{$name};
+}
+
+# The page after the one asked for, on a route that takes a page number.
+sub _page_after {
+  my ($self, $ctx) = @_;
+  my $point = $ctx->{point};
+  return undef if _graphql($point) || !_declares($point, $self->_name($point, 'nextPage'));
+  my $page = $self->_num($self->_asked($ctx, 'nextPage'));
+  return defined $page ? $page + 1 : undef;
+}
+
+# Whether the counts in an answer leave a page after this one: the number of
+# pages, else a page's size and the total.
+sub _counts {
+  my ($self, $ctx, $paging) = @_;
+  my $result = $ctx->{result};
+  my $form = _form($ctx->{point});
+  my $held = Voxgig::Struct::ismap($result->{body}) ? $result->{body} : {};
+  my $after = $self->_page_after($ctx);
+  return 0 if !defined $after
+    || (grep { defined $form->{$_} } qw(cursor next more))
+    || (grep { exists $held->{$_} } @PLACES)
+    || (grep { defined $self->_header($result->{headers} || {}, $_) } qw(link x-next-page));
+
+  my $count = sub {
+    my ($part, @names) = @_;
+    my @vals = defined $form->{$part} ? _at($result, $form->{$part}) : @{$held}{@names};
+    my ($whole) = grep { defined } map { _whole($_) } @vals;
+    return $whole;
+  };
+  my $asked = $after - ($self->{options}{startPage} // 1);
+  my $pages = $count->('pages', @PAGES);
+  return $asked < $pages ? 1 : 0 if defined $pages;
+  my $size = $count->('size', @SIZES) // 0;
+  return $size > 0 && $asked * $size < ($paging->{totalCount} // 0) ? 1 : 0;
+}
+
+# Whether following a link would send the request just answered once more,
+# with the credential and the page size a followed link is given.
+sub _repeats {
+  my ($self, $ctx, $link) = @_;
+  my $url = $ctx->{spec} ? $ctx->{spec}{url} : undef;
+  return 0 unless defined $url && !ref $url && '' ne $url;
+  my $limit_param = $self->{options}{limitParam} // 'limit';
+  my $limit = $self->{options}{limit};
+  my %auth = map { $_ => 1 } @{ $ctx->{spec}{authquery} || [] };
+  my ($next, $sent) = map {
+    my ($path, $query) = _split($_);
+    push @$query, [$limit_param, $limit]
+      if defined $limit && !grep { $limit_param eq $_->[0] } @$query;
+    $path =~ s{\A/+}{};
+    my @pairs = sort map { "$_->[0]=$_->[1]" } grep { !$auth{ $_->[0] } } @$query;
+    join("\n", $path, @pairs);
+  } $link, $url;
+  return $next eq $sent ? 1 : 0;
 }
 
 # Where a name travels: in the body where the route's body declares it, else
@@ -329,9 +525,11 @@ sub _in_body {
 
 sub _declares {
   my ($point, $name) = @_;
-  my $query = ProjectNameHelpers::gpath($point, 'args.query');
-  for my $arg (Voxgig::Struct::islist($query) ? @$query : ()) {
-    return 1 if grep { $name eq (ProjectNameHelpers::gp($arg, $_) // '') } qw(name orig);
+  for my $path ('args.query', 'graphql.vars') {
+    my $args = ProjectNameHelpers::gpath($point, $path);
+    for my $arg (Voxgig::Struct::islist($args) ? @$args : ()) {
+      return 1 if grep { $name eq (ProjectNameHelpers::gp($arg, $_) // '') } qw(name orig);
+    }
   }
   return _in_body($point, $name);
 }
@@ -350,7 +548,7 @@ my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;
 # anything else a cursor; `cursor` and `url` pin the reading.
 sub _is_link {
   my ($next, $mode) = @_;
-  return 0 unless defined $next && !ref $next;
+  return 0 unless _is_text($next);
   return 1 if 'url' eq $mode;
   return 0 if 'cursor' eq $mode;
   return ($next =~ $ORIGIN || $next =~ m{\A/}) ? 1 : 0;
@@ -423,19 +621,27 @@ sub _remove_dots {
   return ($abs ? '/' : '') . join('/', @out);
 }
 
-# The request goes to the link's path and query, on the SDK's own origin.
-sub _follow {
-  my ($spec, $next) = @_;
-  (my $rest = $next) =~ s/$ORIGIN//;
+# A URL's path as it is written, and the pairs of its query decoded.
+sub _split {
+  my ($url) = @_;
+  (my $rest = $url) =~ s/$ORIGIN//;
   $rest =~ s/#.*\z//s;
   my ($path, $rawquery) = split /\?/, $rest, 2;
 
-  my %query;
+  my @query;
   for my $pair (split /&/, $rawquery // '') {
     next if '' eq $pair;
     my ($key, $val) = split /=/, $pair, 2;
-    $query{_unescape($key)} = _unescape($val // '');
+    push @query, [_unescape($key // ''), _unescape($val // '')];
   }
+  return ($path // '', \@query);
+}
+
+# The request goes to the link's path and query, on the SDK's own origin.
+sub _follow {
+  my ($spec, $next) = @_;
+  my ($path, $pairs) = _split($next);
+  my %query = map { $_->[0] => $_->[1] } @$pairs;
   for my $key (@{ $spec->{authquery} || [] }) {
     $query{$key} = $spec->{query}{$key};
   }
@@ -443,7 +649,7 @@ sub _follow {
   my ($origin) = ($spec->{base} // '') =~ /($ORIGIN)/;
   $spec->{base} = $origin // '';
   $spec->{prefix} = '';
-  $spec->{path} = $path // '';
+  $spec->{path} = $path;
   $spec->{suffix} = '';
   $spec->{followed} = 1;
   $spec->{query} = \%query;

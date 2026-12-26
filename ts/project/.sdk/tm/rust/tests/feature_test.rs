@@ -2690,7 +2690,8 @@ fn feature_clienttrack_inactive_stamps_nothing() {
 // --- paging ---------------------------------------------------------------------
 
 // What the config says of a list's paging, the answer the list gets, the
-// requests it sends and the record it leaves.
+// requests it sends and the record it leaves. One with `answers` gets them in
+// turn, and its record is that of the last one.
 const PAGING_CASES: &str = r#"
 [
   {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
@@ -2722,7 +2723,184 @@ const PAGING_CASES: &str = r#"
   {"name": "a route that takes a cursor", "query": ["cursor"],
     "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
   {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
-    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}},
+  {"name": "a blank cursor",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": " "}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a blank header",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "", "x-total-count": ""}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "totalCount": null, "hasMore": false}},
+  {"name": "a cursor of 0", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": 7}}, {"res": {"next_cursor": 0}}],
+    "urls": ["/w", "/w?cursor=7"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a next page of 0",
+    "answers": [{"res": {}, "headers": {"x-next-page": "2"}},
+      {"res": {}, "headers": {"x-next-page": "0"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "a next page of false",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "more pages by their number", "query": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": true}},
+      {"res": {"has_more": false}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "more pages by their number in the body", "fields": ["page"],
+    "answers": [{"res": {"has_more": true}}, {"res": {"has_more": false}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "more pages and nothing to ask with",
+    "answers": [{"res": {"has_more": true}}],
+    "urls": ["/w?page=1"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": true}},
+  {"name": "a link to the page just asked for", "options": {"limit": 5},
+    "answers": [{"res": {"next": "/w?page=1"}}],
+    "urls": ["/w?limit=5&page=1"],
+    "paging": {"next": "/w?page=1", "hasMore": false, "unreachable": true}},
+  {"name": "the page number just asked for",
+    "answers": [{"res": {"next_page": 2}}, {"res": {"next_page": 2}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": 2, "hasMore": false, "unreachable": true}},
+  {"name": "a cursor that comes back",
+    "answers": [{"res": {"next_cursor": "c2"}}, {"res": {"next_cursor": "c2"}}],
+    "urls": ["/w?page=1", "/w?cursor=c2"],
+    "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}},
+  {"name": "a scroll until a page is empty", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [1], "headers": {"x-cursor": "s1"}},
+      {"res": [2], "headers": {"x-cursor": "s1"}},
+      {"res": [], "headers": {"x-cursor": "s1"}}],
+    "urls": ["/w", "/w?cursor=s1", "/w?cursor=s1"],
+    "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "an empty page with a new cursor", "query": ["cursor"],
+    "page": {"cursor": "headers.x-cursor"},
+    "answers": [{"res": [], "headers": {"x-cursor": "c2"}}, {"res": [1], "headers": {}}],
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link beside the cursor just asked for", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": "c2"}},
+      {"res": {"cursor": "c2", "next": "/w?cursor=c3"}}, {"res": {"cursor": "c3"}}],
+    "urls": ["/w", "/w?cursor=c2", "/w?cursor=c3"],
+    "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a page number beside a cursor the route does not declare", "query": ["page"],
+    "answers": [{"res": {"next_cursor": "c2", "next_page": 2}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"hasMore": false}},
+  {"name": "a cursor beside an empty next cursor",
+    "answers": [{"res": {"cursor": "c1", "next_cursor": null}}],
+    "urls": ["/w?page=1"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link to another origin",
+    "answers": [{"res": {"next": "https://other.test/w?page=2"}}],
+    "urls": ["/w?page=1"],
+    "paging": {"next": null, "foreign": "https://other.test/w?page=2",
+      "hasMore": false, "unreachable": true}},
+  {"name": "a URL for the next page",
+    "answers": [{"res": {"next_page": "http://api.test/w?page=2"}}, {"res": {"next_page": null}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a path for the next page",
+    "answers": [{"res": {"nextPage": "/w?after=2"}}, {"res": {"nextPage": ""}}],
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number where a next is a link", "options": {"next": "url"},
+    "answers": [{"res": {"next_page": "2"}}, {"res": {}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "hasMore": false}},
+  {"name": "a next that is a page number", "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": "3"}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a page number at another path", "page": {"next": "body.meta.next"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"next": 2}}}, {"res": {"meta": {"next": null}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number on a route that takes a cursor", "query": ["cursor", "page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a number the option reads as a cursor", "options": {"next": "cursor"}, "query": ["page"],
+    "answers": [{"res": {"next": 2}}, {"res": {"next": null}}],
+    "urls": ["/w?page=1", "/w?cursor=2"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a link inside a next",
+    "answers": [{"res": {"next": {"href": "?after=2"}}}, {"res": {"next": {"url": "/w?after=3"}}},
+      {"res": {"next": {"page": 4}}}],
+    "urls": ["/w?page=1", "/w?after=2", "/w?after=3"],
+    "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a link inside an object at another path", "page": {"next": "body._links.next"},
+    "answers": [{"res": {"_links": {"next": {"href": "?page=2"}}}}, {"res": {"_links": {}}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"next": null, "cursor": null, "hasMore": false}},
+  {"name": "a next that is a flag", "query": ["page"],
+    "answers": [{"res": {"next": true}}, {"res": {"next": false}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"cursor": null, "nextPage": null, "hasMore": false}},
+  {"name": "a flag where the cursor belongs", "page": {"cursor": "body.meta.after"},
+    "answers": [{"res": {"meta": {"after": true}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the query", "query": ["cursor"],
+    "answers": [{"res": {"next_cursor": {"id": 5}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "an object where a cursor goes in the body", "fields": ["about", "cursor"],
+    "body": {"about": "x"},
+    "answers": [{"res": {"next_cursor": {"id": 5}}}, {"res": {"next_cursor": [6]}},
+      {"res": {"next_cursor": {}}}],
+    "urls": ["/w", "/w", "/w"], "paging": {"cursor": null, "hasMore": false},
+    "bodies": [{"about": "x"}, {"about": "x", "cursor": {"id": 5}}, {"about": "x", "cursor": [6]}]},
+  {"name": "a page count", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}, {"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1", "/w?page=2", "/w?page=3"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count at another path", "page": {"pages": "body.meta.of"}, "fields": ["page"],
+    "answers": [{"res": {"total_pages": 1, "meta": {"of": "3"}}}, {"res": {"total_pages": 9, "meta": {}}}],
+    "urls": ["/w", "/w"], "paging": {"nextPage": null, "hasMore": false},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a page size and a total", "page": {"total": "body.total"}, "query": ["page"],
+    "options": {"startPage": 5}, "answers": [{"res": {"pages": [3], "limit": 2, "total": 4}},
+      {"res": {"pages": [3], "limit": 2, "total": 4}}],
+    "urls": ["/w?page=5", "/w?page=6"], "paging": {"totalCount": 4, "nextPage": null, "hasMore": false}},
+  {"name": "a page size at another path", "page": {"size": "body.meta.size"}, "query": ["page"],
+    "answers": [{"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}},
+      {"res": {"meta": {"size": 2}}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size that only the request states", "options": {"limit": 2}, "query": ["page"],
+    "answers": [{"res": {"size": 2}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?limit=2&page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "a page size of 0", "query": ["page"],
+    "answers": [{"res": {"pageSize": 0}, "headers": {"x-total-count": "3"}}],
+    "urls": ["/w?page=1"], "paging": {"totalCount": 3, "nextPage": null, "hasMore": false}},
+  {"name": "an empty page before the last", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "answers": [{"res": [1], "headers": {"x-pages": "3"}}, {"res": [], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a link that is not next", "query": ["page"],
+    "answers": [{"res": {"last_page": 3}, "headers": {"link": "</w?page=1>; rel=prev"}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside an empty header", "query": ["page"],
+    "answers": [{"res": {"pageCount": 3}, "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a next of null", "query": ["page"],
+    "answers": [{"res": {"totalPages": 3, "next": null}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count beside a flag the model names", "page": {"more": "body.meta.more"},
+    "query": ["page"], "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count on a route that takes no page",
+    "answers": [{"res": {"totalPages": 3}}],
+    "urls": ["/w?page=1"], "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "a page count from page 0", "page": {"pages": "headers.x-pages"}, "query": ["page"],
+    "options": {"startPage": 0}, "answers": [{"res": [1, 2], "headers": {"x-pages": "3"}},
+      {"res": [3, 4], "headers": {"x-pages": "3"}}, {"res": [5], "headers": {"x-pages": "3"}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"],
+    "paging": {"nextPage": null, "hasMore": false, "unreachable": null}},
+  {"name": "the next page by its header from page 0", "query": ["page"], "options": {"startPage": 0},
+    "answers": [{"res": [1, 2], "headers": {"x-next-page": "1"}},
+      {"res": [3, 4], "headers": {"x-next-page": "2"}}, {"res": [5], "headers": {"x-next-page": ""}}],
+    "urls": ["/w?page=0", "/w?page=1", "/w?page=2"], "paging": {"nextPage": null, "hasMore": false}},
+  {"name": "GraphQL cursors", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}},
+      {"res": {"data": {"w": {"pageInfo": {"endCursor": "c3", "hasNextPage": false}}}}}],
+    "urls": ["/w", "/w"], "paging": {"cursor": "c3", "hasMore": false, "unreachable": null},
+    "bodies": [{"query": "q", "variables": {}}, {"query": "q", "variables": {"after": "c2"}}]},
+  {"name": "a null GraphQL cursor", "vars": ["after"], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": null}}}}}],
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false, "unreachable": null}},
+  {"name": "a GraphQL cursor without its variable", "vars": [], "body": {"query": "q"},
+    "answers": [{"res": {"data": {"w": {"pageInfo": {"endCursor": "c2", "hasNextPage": true}}}}}],
+    "urls": ["/w"], "paging": {"cursor": "c2", "hasMore": false, "unreachable": true}}
 ]
 "#;
 
@@ -2732,6 +2910,22 @@ fn paging_items(val: &Value) -> Vec<Value> {
 
 // A point as the generated config writes it.
 fn paging_point(c: &Value) -> Value {
+    if let Value::List(_) = getp(c, "vars") {
+        let vars = paging_items(&getp(c, "vars"))
+            .into_iter()
+            .map(|name| jo(vec![("name", name)]))
+            .collect();
+        let page = jo(vec![
+            ("connpath", Value::str("data.w")),
+            ("cursor", Value::str("pageInfo.endCursor")),
+            ("more", Value::str("pageInfo.hasNextPage")),
+        ]);
+        return jo(vec![
+            ("kind", Value::str("graphql")),
+            ("method", Value::str("POST")),
+            ("graphql", jo(vec![("vars", ja(vars)), ("page", page)])),
+        ]);
+    }
     let transform = jo(vec![("res", Value::str("`body.items`"))]);
     if let Value::Map(page) = getp(c, "page") {
         let parts = jo(vec![]);
@@ -2765,9 +2959,14 @@ fn feature_paging_follows_what_the_config_says() {
     }
     for c in paging_items(&json_parse(PAGING_CASES).unwrap()) {
         let name = get_str(&c, "name").unwrap();
-        let (res, headers) = (getp(&c, "res"), getp(&c, "headers"));
-        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
-            Ok(fh_response(200, res.clone(), headers.clone()))
+        let mut answers = paging_items(&getp(&c, "answers"));
+        if answers.is_empty() {
+            answers.push(c.clone());
+        }
+        let pages = answers.len();
+        let (server, calls) = fh_recorder(Some(Rc::new(move |n, _fd| {
+            let answer = &answers[(n as usize).min(pages) - 1];
+            Ok(fh_response(200, getp(answer, "res"), getp(answer, "headers")))
         })));
         let f = Rc::new(RefCell::new(PagingFeature::new()));
         let h = fh_make(Some(server), vec![(fr(&f), getp(&c, "options"))]);
@@ -2788,7 +2987,9 @@ fn feature_paging_follows_what_the_config_says() {
                 let sent = get_str(&rec_fetchdef(&calls, n), "body").unwrap();
                 assert_eq!(json_parse(&sent).unwrap(), *body, "{}", name);
             }
-            if 0 == n {
+            if n + 1 < pages {
+                assert_eq!(getp(&paging, "hasMore"), Value::Bool(true), "{}: page {} is the last", name, n + 1);
+            } else if n + 1 == pages {
                 for (part, want) in getp(&c, "paging").as_map().unwrap().borrow().iter() {
                     let got = getp(&paging, part);
                     assert!(

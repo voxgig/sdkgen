@@ -28,6 +28,27 @@ public class PagingFeature : BaseFeature
     private static readonly Regex LinkNextRe =
         new(@"<([^>]+)>\s*;\s*rel=""?next""?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    // What the next page can be asked for with, best first.
+    private static readonly string[] Parts = { "cursor", "next", "nextPage" };
+
+    // The places of a next page in a body. A body with one of them, even an
+    // empty one, says there whether a page follows, and its counts are not read.
+    private static readonly string[] Places =
+    {
+        "next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page", "hasMore", "has_more",
+    };
+
+    private static readonly string[] Pages =
+    {
+        "totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page",
+        "numPages", "num_pages", "pages",
+    };
+
+    private static readonly string[] Sizes =
+    {
+        "pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page", "limit",
+    };
+
     public PagingFeature()
     {
         Version = "0.0.1";
@@ -66,23 +87,22 @@ public class PagingFeature : BaseFeature
         // string. This hook runs after MakeSpec, so spec.Body already holds
         // the { query, variables } envelope, and before MakeFetchDef
         // serialises it.
-        if ("graphql" == StructUtils.GetProp(ctx.Point, "kind") as string)
+        if (Graphql(ctx.Point))
         {
             GraphqlPreRequest(ctx, paging);
             return;
         }
 
-        object? cursor = null;
-        var hasCursor = paging != null && paging.TryGetValue("cursor", out cursor) && cursor != null;
-        object? nextLink = null;
-        if (hasCursor)
+        var linked = Opt(paging, "next") is string link && !Foreign(link, spec.Base) ? link : null;
+        var part = Order(ctx.Point).Find(one => null != ("next" == one ? linked : Opt(paging, one)));
+
+        if ("cursor" == part)
         {
-            Place(ctx, cursorParam)[cursorParam] = cursor;
+            Place(ctx, cursorParam)[cursorParam] = Opt(paging, "cursor");
         }
-        else if (paging != null && paging.TryGetValue("next", out nextLink) && nextLink is string link &&
-            !Foreign(link, spec.Base))
+        else if ("next" == part)
         {
-            Follow(spec, (string)nextLink!);
+            Follow(spec, linked!);
         }
         else
         {
@@ -158,6 +178,21 @@ public class PagingFeature : BaseFeature
 
     public override void PreResult(Context ctx)
     {
+        Read(ctx, false);
+    }
+
+    // Only now are the records of a page unwrapped, and one without any ends a
+    // scroll.
+    public override void PreDone(Context ctx)
+    {
+        if (ctx.Result?.Paging != null && ctx.Result.Resdata is List<object?> list && list.Count == 0)
+        {
+            Read(ctx, true);
+        }
+    }
+
+    private void Read(Context ctx, bool empty)
+    {
         if (!Active || !IsList(ctx))
         {
             return;
@@ -183,139 +218,90 @@ public class PagingFeature : BaseFeature
         Num(At(result, Opt(form, "total")), paging, "totalCount");
         HeaderNum(headers, "x-total-count", paging, "totalCount");
         HeaderNum(headers, "x-next-page", paging, "nextPage");
+        Set(paging, "nextPage", Next(Opt(paging, "nextPage")));
 
         // Link: <...>; rel="next"
         var (link, hasLink) = FheaderGet(headers, "link");
         if (hasLink && link is string ls)
         {
             var m = LinkNextRe.Match(ls);
-            if (m.Success)
+            if (m.Success && !None(m.Groups[1].Value))
             {
                 paging["next"] = m.Groups[1].Value;
             }
         }
 
-        // Set when the response states hasMore outright, rather than leaving
-        // it to be inferred from the presence of a cursor.
-        var explicitMore = false;
+        // Whether another page follows, where the answer states it.
+        bool? explicitMore = null;
 
         // Relay connections carry the cursor in pageInfo, at the path the
         // model recorded for this op.
         if (StructUtils.GetPath(ctx.Point, StructUtils.Jt("graphql", "page"))
-                is Dictionary<string, object?> page
+                is Dictionary<string, object?> places
             && body is Dictionary<string, object?>)
         {
             // `connpath` locates the connection object inside the response
             // envelope (data.<field>); the cursor/more paths are relative
             // to it.
-            object? conn = body;
-            if (page.TryGetValue("connpath", out var cpv) &&
-                cpv is string connpath && "" != connpath)
+            var conn = Held(body, Opt(places, "connpath")) ?? body;
+            if (Opt(places, "cursor") != null)
             {
-                var sub = StructUtils.GetPath(body, connpath);
-                if (sub != null)
-                {
-                    conn = sub;
-                }
+                Set(paging, "cursor", Mark(Held(conn, Opt(places, "cursor"))));
             }
-
-            if (page.TryGetValue("cursor", out var curv) &&
-                curv is string cursorpath && "" != cursorpath)
-            {
-                var c = StructUtils.GetPath(conn, cursorpath);
-                if (c != null)
-                {
-                    paging["cursor"] = c;
-                }
-            }
-
-            if (page.TryGetValue("more", out var mv) &&
-                mv is string morepath && "" != morepath)
-            {
-                if (StructUtils.GetPath(conn, morepath) is bool more)
-                {
-                    paging["hasMore"] = more;
-                    explicitMore = true;
-                }
-            }
+            explicitMore = Flag(Held(conn, Opt(places, "more")), explicitMore);
         }
 
+        // A `next` is a link, the number of a page, a cursor, or whether one follows.
         var mode = FoptStr(_options, "next", "auto");
-        var next = Mark(At(result, Opt(form, "next")));
-        if (next != null)
+        var bm = body as Dictionary<string, object?>;
+        var held = Opt(form, "next") == null ? Opt(bm, "next") : At(result, Opt(form, "next"));
+        var next = Cursor(ctx.Point, held);
+        var href = Link(held, mode);
+        if (href != null)
         {
-            paging[IsLink(next, mode) ? "next" : "cursor"] = next;
+            if (Opt(form, "next") != null || Opt(paging, "next") == null)
+            {
+                paging["next"] = href;
+            }
+        }
+        else if (Whole(next) != null && ByNumber(ctx.Point))
+        {
+            paging.TryAdd("nextPage", Fit(Whole(next)));
+        }
+        else if (next != null)
+        {
+            paging["cursor"] = next;
         }
         if (Opt(form, "cursor") != null)
         {
-            paging.Remove("cursor");
-            var cursor = Mark(At(result, Opt(form, "cursor")));
-            if (cursor != null)
-            {
-                paging["cursor"] = cursor;
-            }
+            Set(paging, "cursor", Cursor(ctx.Point, At(result, Opt(form, "cursor"))));
         }
-        if (At(result, Opt(form, "more")) is bool flag)
-        {
-            paging["hasMore"] = flag;
-            explicitMore = true;
-        }
+        explicitMore = Flag(Opt(form, "more") == null ? held : At(result, Opt(form, "more")), explicitMore);
 
         // Body-level signals; snake_case forms are read first so camelCase wins.
-        if (body is Dictionary<string, object?> bm)
+        if (Opt(form, "cursor") == null)
         {
-            if (Opt(form, "next") == null && Opt(bm, "next") != null)
+            // Beside a next cursor, even an empty one, `cursor` names the page at hand.
+            var beside = bm != null && (bm.ContainsKey("nextCursor") || bm.ContainsKey("next_cursor"));
+            foreach (var name in beside ? new[] { "next_cursor", "nextCursor" } : new[] { "cursor" })
             {
-                if (IsLink(Opt(bm, "next"), mode))
-                {
-                    paging.TryAdd("next", Opt(bm, "next"));
-                }
-                else if (Opt(form, "cursor") == null)
-                {
-                    paging["cursor"] = Opt(bm, "next");
-                }
+                Set(paging, "cursor", Cursor(ctx.Point, Opt(bm, name)) ?? Opt(paging, "cursor"));
             }
-            if (Opt(form, "cursor") == null)
-            {
-                foreach (var name in new[] { "next_cursor", "cursor", "nextCursor" })
-                {
-                    if (Opt(bm, name) != null)
-                    {
-                        paging["cursor"] = Opt(bm, name);
-                    }
-                }
-            }
-            if (!paging.TryGetValue("nextPage", out var np0) || np0 == null)
-            {
-                bm.TryGetValue("nextPage", out var np);
-                if (np == null)
-                {
-                    bm.TryGetValue("next_page", out np);
-                }
-                switch (np)
-                {
-                    case int n:
-                        paging["nextPage"] = n;
-                        break;
-                    case long n:
-                        paging["nextPage"] = (int)n;
-                        break;
-                    case double n:
-                        paging["nextPage"] = (int)n;
-                        break;
-                    case string s:
-                        paging["nextPage"] = s;
-                        break;
-                }
-            }
-            foreach (var name in new[] { "has_more", "hasMore" })
-            {
-                if (Opt(form, "more") == null && Opt(bm, name) is bool more)
-                {
-                    paging["hasMore"] = more;
-                    explicitMore = true;
-                }
-            }
+        }
+        var number = Next(Opt(bm, "nextPage")) ?? Next(Opt(bm, "next_page"));
+        var along = Whole(number) == null ? Link(number, mode) : null;
+        if (along == null)
+        {
+            var given = number is not string && Whole(number) != null ? Fit(Whole(number)) : number;
+            Set(paging, "nextPage", Opt(paging, "nextPage") ?? given);
+        }
+        else if (Opt(form, "next") == null)
+        {
+            paging.TryAdd("next", along);
+        }
+        if (Opt(form, "more") == null)
+        {
+            explicitMore = Flag(Opt(bm, "hasMore"), Flag(Opt(bm, "has_more"), explicitMore));
         }
 
         // A link to another origin is recorded, never followed, and ends the walk.
@@ -330,24 +316,23 @@ public class PagingFeature : BaseFeature
             paging.Remove("next");
         }
 
-        // Cursor presence only INFERS another page. When the server stated
-        // the answer outright - relay's `hasNextPage: false`, or a body
-        // `hasMore` - that wins: a final page normally carries both an end
-        // cursor and hasNextPage false, and inferring from the cursor there
-        // would send the caller back for a page that does not exist, forever.
-        if (!explicitMore && !Equals(paging["hasMore"], true) &&
-            ((paging.TryGetValue("next", out var n2) && n2 != null) ||
-             (paging.TryGetValue("cursor", out var c2) && c2 != null) ||
-             (paging.TryGetValue("nextPage", out var np2) && np2 != null)))
+        // An unchanged cursor is no next one where no record came with it, or
+        // where the link that was followed held it.
+        if ((empty || ctx.Spec?.Followed == true) && Same(ctx, "cursor", Opt(paging, "cursor")))
         {
-            paging["hasMore"] = true;
+            paging.Remove("cursor");
         }
 
-        if (paging.ContainsKey("foreign") &&
-            (!paging.TryGetValue("cursor", out var c3) || c3 == null) &&
-            (!paging.TryGetValue("nextPage", out var np3) || np3 == null))
+        // What the server states wins over what a cursor implies: a last page
+        // normally carries both an end cursor and `hasNextPage: false`.
+        var found = paging.ContainsKey("foreign") || Parts.Any(one => Opt(paging, one) != null);
+        if (explicitMore ?? (found || (!empty && Counts(ctx, paging))))
         {
-            paging["hasMore"] = false;
+            if (!found)
+            {
+                Set(paging, "nextPage", PageAfter(ctx));
+            }
+            Advance(ctx, paging);
         }
 
         result.Paging = paging;
@@ -375,22 +360,213 @@ public class PagingFeature : BaseFeature
         }
     }
 
+    // The walk goes on with the first part that asks for something new, else
+    // with the cursor of a scroll. A part that comes before it leaves the record.
+    private void Advance(Context ctx, Dictionary<string, object?> paging)
+    {
+        var order = Order(ctx.Point);
+        var at = order.FindIndex(one => Opt(paging, one) != null && !Same(ctx, one, Opt(paging, one)));
+        if (at < 0 && Opt(paging, "cursor") != null && Declares(ctx.Point, ParamOf(ctx.Point, "cursor")))
+        {
+            at = order.IndexOf("cursor");
+        }
+        paging["hasMore"] = 0 <= at;
+        if (at < 0)
+        {
+            paging["unreachable"] = true;
+            return;
+        }
+        foreach (var one in order.Take(at))
+        {
+            paging.Remove(one);
+        }
+    }
+
+    internal static bool Graphql(object? point) => "graphql" == StructUtils.GetProp(point, "kind") as string;
+
+    // The parts a route can be asked with, best first. A link holds its own
+    // request, and a server may ignore a name that its route does not declare.
+    private List<string> Order(object? point)
+    {
+        var declared = Parts.Where(one => "next" == one || Declares(point, ParamOf(point, one))).ToList();
+        return Graphql(point) ? declared.FindAll(one => "cursor" == one)
+            : declared.Concat(Parts.Except(declared)).ToList();
+    }
+
+    // The name a cursor or a page number travels under.
+    private string ParamOf(object? point, string part)
+    {
+        if ("nextPage" == part)
+        {
+            return FoptStr(_options, "pageParam", "page");
+        }
+        return Graphql(point) ? FoptStr(_options, "afterVar", "after") : FoptStr(_options, "cursorParam", "cursor");
+    }
+
+    // Whether a part holds what the request just answered was asked for with.
+    private bool Same(Context ctx, string part, object? val)
+    {
+        if ("next" == part && val is string link)
+        {
+            return Repeats(ctx, link);
+        }
+        var asked = Asked(ctx, part);
+        return asked != null && val != null && StructUtils.Stringify(asked) == StructUtils.Stringify(val);
+    }
+
+    private object? Asked(Context ctx, string part)
+    {
+        var name = ParamOf(ctx.Point, part);
+        if (Graphql(ctx.Point))
+        {
+            return Opt(Held(ctx.Spec?.Body, "variables") as Dictionary<string, object?>, name);
+        }
+        return InBody(ctx.Point, name) && ctx.Spec?.Body is Dictionary<string, object?> body
+            ? Opt(body, name) : Opt(ctx.Spec?.Query, name);
+    }
+
+    // The page after the one asked for, on a route that takes a page number.
+    private int? PageAfter(Context ctx)
+    {
+        if (Graphql(ctx.Point) || !Declares(ctx.Point, ParamOf(ctx.Point, "nextPage")))
+        {
+            return null;
+        }
+        var asked = new Dictionary<string, object?>();
+        Num(Asked(ctx, "nextPage"), asked, "page");
+        return Opt(asked, "page") is int page ? (int?)(page + 1) : null;
+    }
+
+    // Whether the counts in an answer leave a page after this one: the number
+    // of pages, else a page's size and the total.
+    private bool Counts(Context ctx, Dictionary<string, object?> paging)
+    {
+        var form = Form(ctx.Point);
+        var body = ctx.Result!.Body as Dictionary<string, object?>;
+        var headers = ctx.Result.Headers;
+        var after = PageAfter(ctx);
+        if (after == null || Opt(form, "cursor") != null || Opt(form, "next") != null ||
+            Opt(form, "more") != null || (body != null && Places.Any(body.ContainsKey)) ||
+            FheaderGet(headers, "link").has || FheaderGet(headers, "x-next-page").has)
+        {
+            return false;
+        }
+        var asked = (long)after - FoptInt(_options, "startPage", 1);
+        var pages = Count(ctx, "pages", Pages);
+        if (pages != null)
+        {
+            return asked < pages;
+        }
+        var size = Count(ctx, "size", Sizes);
+        var total = Opt(paging, "totalCount") is int count ? count : 0;
+        return 0 < size && asked * size < total;
+    }
+
+    private static long? Count(Context ctx, string part, string[] names)
+    {
+        var path = Opt(Form(ctx.Point), part);
+        if (path != null)
+        {
+            return Whole(At(ctx.Result!, path));
+        }
+        return names.Select(name => Whole(StructUtils.GetProp(ctx.Result!.Body, name)))
+            .FirstOrDefault(count => count != null);
+    }
+
+    // Text or a number, and an object or a list too where the body carries it.
+    private object? Cursor(object? point, object? val) =>
+        StructUtils.IsNode(val) && !StructUtils.IsEmpty(val) && InBody(point, ParamOf(point, "cursor"))
+            ? val : Next(val);
+
+    // Whether a number in `next` is that of a page: the route takes one, and no
+    // cursor.
+    private bool ByNumber(object? point) =>
+        "cursor" != FoptStr(_options, "next", "auto") && Declares(point, ParamOf(point, "nextPage")) &&
+        !Declares(point, ParamOf(point, "cursor"));
+
+    // Whether following a link would send the request just answered once more,
+    // with the credential and the page size a followed link is given.
+    private bool Repeats(Context ctx, string link) =>
+        ctx.Spec != null && !string.IsNullOrEmpty(ctx.Spec.Url) &&
+        Own(ctx.Spec, link).SequenceEqual(Own(ctx.Spec, ctx.Spec.Url));
+
+    private List<string> Own(Spec spec, string text)
+    {
+        var (path, query) = Split(text);
+        var limitParam = FoptStr(_options, "limitParam", "limit");
+        if (Opt(_options, "limit") != null && query.TrueForAll(pair => limitParam != pair.Key))
+        {
+            query.Add((limitParam, StructUtils.Stringify(FoptInt(_options, "limit", 0))));
+        }
+        var own = query.Where(pair => !spec.AuthQuery.Contains(pair.Key))
+            .Select(pair => pair.Key + "=" + pair.Val).ToList();
+        own.Sort(StringComparer.Ordinal);
+        own.Add(path.TrimStart('/'));
+        return own;
+    }
+
     // Where the model says a list on this point puts the parts of a page.
     internal static Dictionary<string, object?>? Form(object? point) =>
         StructUtils.GetPath(point, StructUtils.Jt("transform", "page")) as Dictionary<string, object?>;
 
     // What the answer holds at a path the model writes between backticks.
     internal static object? At(Result result, object? path) =>
-        path is not string text ? null : StructUtils.GetPath(new Dictionary<string, object?>
+        path is not string text ? null : Held(new Dictionary<string, object?>
         {
             ["headers"] = result.Headers,
             ["body"] = result.Body,
         }, text.Replace("`", ""));
 
-    // A cursor or a link is text or a number. An empty text is none, as a last
-    // page's cursor often is.
+    // What a value holds at a path.
+    private static object? Held(object? val, object? path) =>
+        path is string text && "" != text ? StructUtils.GetPath(val, text) : null;
+
+    // A last page often holds blank text where the others hold a cursor.
+    private static bool None(object? val) => val == null || (val is string s && string.IsNullOrWhiteSpace(s));
+
+    // A link, a page number or a count is text or a number.
     internal static object? Mark(object? val) =>
-        val is int or long or double or decimal || (val is string s && "" != s) ? val : null;
+        (val is string or int or long or double or decimal) && !None(val) ? val : null;
+
+    // What stands for a next page. A scan that is over holds 0 there.
+    private static object? Next(object? val) => "0" == StructUtils.Stringify(Mark(val)) ? null : Mark(val);
+
+    // A whole number, or text of digits alone.
+    private static long? Whole(object? val)
+    {
+        var text = Mark(val) == null ? "" : StructUtils.Stringify(val);
+        return text.Length is > 0 and <= 18 && text.All(char.IsAsciiDigit)
+            ? long.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    // A record holds an int where the number is one.
+    private static object? Fit(long? num) => num <= int.MaxValue ? (object?)(int)num : num;
+
+    // The link a value holds. HAL writes one as an object.
+    private static string? Link(object? val, string mode)
+    {
+        if (val is Dictionary<string, object?> holder)
+        {
+            return new[] { Opt(holder, "href"), Opt(holder, "url") }
+                .FirstOrDefault(one => one is string && !None(one)) as string;
+        }
+        return Next(val) is string text && IsLink(text, mode) ? text : null;
+    }
+
+    private static bool? Flag(object? val, bool? before) => val is bool more ? more : before;
+
+    // A part that is none is not in the record.
+    private static void Set(Dictionary<string, object?> paging, string part, object? val)
+    {
+        if (val == null)
+        {
+            paging.Remove(part);
+        }
+        else
+        {
+            paging[part] = val;
+        }
+    }
 
     // Where a name travels: in the body where the route's body declares it,
     // else in the query.
@@ -418,9 +594,9 @@ public class PagingFeature : BaseFeature
         StructUtils.GetProp(point, "fields") is List<object?> fields && fields.Contains(name);
 
     internal static bool Declares(object? point, string name) =>
-        InBody(point, name) ||
-        (StructUtils.GetPath(point, StructUtils.Jt("args", "query")) is List<object?> query &&
-            query.Any(arg => name.Equals(StructUtils.GetProp(arg, "name")) ||
+        InBody(point, name) || new[] { "args.query", "graphql.vars" }.Any(path =>
+            StructUtils.GetPath(point, path) is List<object?> args &&
+            args.Any(arg => name.Equals(StructUtils.GetProp(arg, "name")) ||
                 name.Equals(StructUtils.GetProp(arg, "orig"))));
 
     // A route that takes or answers a cursor and declares no page number starts
@@ -475,10 +651,10 @@ public class PagingFeature : BaseFeature
         return to.GetComponents(System.UriComponents.PathAndQuery, System.UriFormat.UriEscaped);
     }
 
-    // The request goes to the link's path and query, on the SDK's own origin.
-    internal static void Follow(Spec spec, string next)
+    // A URL's path as it is written, and the pairs of its query decoded.
+    private static (string Path, List<(string Key, string Val)> Query) Split(string text)
     {
-        var rest = Origin.Replace(next, "", 1);
+        var rest = Origin.Replace(text, "", 1);
         var hash = rest.IndexOf('#');
         if (hash >= 0)
         {
@@ -488,7 +664,7 @@ public class PagingFeature : BaseFeature
         var path = mark < 0 ? rest : rest.Substring(0, mark);
         var rawquery = mark < 0 ? "" : rest.Substring(mark + 1);
 
-        var query = new Dictionary<string, object?>();
+        var query = new List<(string Key, string Val)>();
         foreach (var pair in rawquery.Split('&'))
         {
             if (pair.Length == 0)
@@ -498,7 +674,19 @@ public class PagingFeature : BaseFeature
             var eq = pair.IndexOf('=');
             var key = eq < 0 ? pair : pair.Substring(0, eq);
             var val = eq < 0 ? "" : pair.Substring(eq + 1);
-            query[Unescape(key)] = Unescape(val);
+            query.Add((Unescape(key), Unescape(val)));
+        }
+        return (path, query);
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
+    internal static void Follow(Spec spec, string next)
+    {
+        var (path, pairs) = Split(next);
+        var query = new Dictionary<string, object?>();
+        foreach (var (key, val) in pairs)
+        {
+            query[key] = val;
         }
         foreach (var key in spec.AuthQuery)
         {

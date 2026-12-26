@@ -19644,8 +19644,7 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, name + ': the required-parameter probe failed:\n' + tail(ran.out, 60))
-        strictEqual(reqdListed(ran.out), ['ts', 'js', 'py', 'go'].includes(lane.target) ?
-          REQD_EXPECT : 's1', name + ' probe output:\n' + tail(ran.out))
+        strictEqual(reqdListed(ran.out), REQD_EXPECT, name + ' probe output:\n' + tail(ran.out))
       })
 
     test(name + ': a test-mode load finds the record a number\'s text names', async (t) => {
@@ -19661,8 +19660,7 @@ describe('probes driven through a generated SDK', () => {
       }
 
       ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
-      strictEqual(numidLoaded(ran.out), ['ts', 'js', 'py', 'go'].includes(lane.target) ?
-        NUMID_EXPECT : 'eight,eight,missed', name + ' probe output:\n' + tail(ran.out))
+      strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
       strictEqual(ownidFound(ran.out), OWNID_EXPECT, name + ' probe output:\n' + tail(ran.out))
     })
 

@@ -361,9 +361,7 @@ sub init {
       if defined $slotkind && ('read' eq $slotkind || 'write' eq $slotkind);
 
     if ('load' eq $op->{name}) {
-      my $args = $test_self->build_args($fctx, $op, $fctx->{reqmatch});
-      my $found = Voxgig::Struct::select($entmap, $args);
-      my $ent = ProjectNameHelpers::ge($found, 0);
+      my $ent = $test_self->_matching($fctx, $op, $entmap, $fctx->{reqmatch})->[0];
       return $respond->($fctx, 404, undef, { 'statusText' => 'Not found' })
         unless ProjectNameHelpers::rb_truthy($ent);
       Voxgig::Struct::delprop($ent, '$KEY');
@@ -371,20 +369,13 @@ sub init {
       return $respond->($fctx, 200, $out, undef);
     }
     elsif ('list' eq $op->{name}) {
-      my $args = $test_self->build_args($fctx, $op, $fctx->{reqmatch});
-      my $found = Voxgig::Struct::select($entmap, $args);
-      return $respond->($fctx, 404, undef, { 'statusText' => 'Not found' })
-        unless defined $found && !Voxgig::Struct::is_none($found);
-      if (Voxgig::Struct::islist($found)) {
-        Voxgig::Struct::delprop($_, '$KEY') for @$found;
-      }
+      my $found = $test_self->_matching($fctx, $op, $entmap, $fctx->{reqmatch});
+      Voxgig::Struct::delprop($_, '$KEY') for @$found;
       my $out = Voxgig::Struct::clone($found);
       return $respond->($fctx, 200, $out, undef);
     }
     elsif ('update' eq $op->{name} || 'patch' eq $op->{name}) {
-      my $args = $test_self->build_args($fctx, $op, _record($fctx->{reqdata}));
-      my $found = Voxgig::Struct::select($entmap, $args);
-      my $ent = ProjectNameHelpers::ge($found, 0);
+      my $ent = $test_self->_matching($fctx, $op, $entmap, _record($fctx->{reqdata}))->[0];
       # update miss: 404, never another record
       return $respond->($fctx, 404, undef, { 'statusText' => 'Not found' })
         unless ProjectNameHelpers::rb_truthy($ent);
@@ -398,9 +389,7 @@ sub init {
       return $respond->($fctx, 200, $out, undef);
     }
     elsif ('remove' eq $op->{name}) {
-      my $args = $test_self->build_args($fctx, $op, $fctx->{reqmatch});
-      my $found = Voxgig::Struct::select($entmap, $args);
-      my $ent = ProjectNameHelpers::ge($found, 0);
+      my $ent = $test_self->_matching($fctx, $op, $entmap, $fctx->{reqmatch})->[0];
       # Remove only the first matched entity. If nothing matches,
       # succeed as a no-op rather than erroring.
       if (Voxgig::Struct::ismap($ent)) {
@@ -714,6 +703,53 @@ sub _explain_slot {
   return;
 }
 
+# The stored records a call means. The route it took may ask for more than the
+# one build_args reads, or take it from the entity. Most seeds name no parent,
+# so that rules out only a record that holds another value.
+sub _matching {
+  my ($self, $ctx, $op, $entmap, $args) = @_;
+  my $point = $ctx->{point};
+  my $found = Voxgig::Struct::select($entmap, $self->build_args($ctx, $op, $args));
+  return [] unless Voxgig::Struct::islist($found);
+  return $found
+    if !defined $point || defined ProjectNameHelpers::gpath($point, 'select.$action');
+
+  my %needs;
+  for my $kind ('params', 'query') {
+    for my $arg (@{ ProjectNameHelpers::gpath($point, "args.$kind") || [] }) {
+      my $name = ProjectNameHelpers::gp($arg, 'name');
+      my $val = 'query' eq $kind ? ProjectNameHelpers::gp($args, $name)
+        : ProjectNameUtilities::param_value($ctx, $point, $name);
+      $needs{$name} = Voxgig::Struct::stringify($val)
+        if 'id' ne $name && defined $val
+        && ProjectNameHelpers::is_true(ProjectNameHelpers::gp($arg, 'reqd'));
+    }
+  }
+
+  my $idfrom = ProjectNameHelpers::gpath($ctx->{config}, "entity.$op->{entity}.id.from");
+  my $other = sub {
+    my ($ent, $name) = @_;
+    my $from = ProjectNameHelpers::gp($idfrom, $name);
+    my @held = map { Voxgig::Struct::stringify($_) }
+      grep { defined $_ && !Voxgig::Struct::isnode($_) }
+      (ProjectNameHelpers::gp($ent, $name), defined $from ? ProjectNameHelpers::gpath($ent, $from) : undef);
+    return @held && !grep { $needs{$name} eq $_ } @held;
+  };
+  my @means;
+  for my $ent (@$found) {
+    push @means, $ent unless grep { $other->($ent, $_) } keys %needs;
+  }
+  return \@means;
+}
+
+# An id is compared as text: the call or the record may hold it as a number.
+sub _id_forms {
+  my ($val) = @_;
+  my $text = Voxgig::Struct::stringify($val);
+  return ({ '`$LIKE`' => "^$text\$" }) if $text =~ /\A[0-9]+\z/;
+  return Voxgig::Struct::T_number() & Voxgig::Struct::typify($val) ? ($val, $text) : ($val);
+}
+
 sub build_args {
   my ($self, $ctx, $op, $args) = @_;
   my $opname = $op->{name};
@@ -764,11 +800,9 @@ sub build_args {
       my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
 
       my $kf = $idfrom->{$key};
-      my $numeric = Voxgig::Struct::T_number() & Voxgig::Struct::typify($v);
 
       my $qor = [];
-      # A record's id is its map key, so a number is also tried as its text.
-      for my $form ($numeric ? ($v, "$v") : ($v)) {
+      for my $form (_id_forms($v)) {
         push @$qor, { $key => $form };
         push @$qor, { $ka => $form } if defined $ka && !ref $ka;
 
