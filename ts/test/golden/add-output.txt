@@ -45,7 +45,7 @@ src/cmp/c/fragment/EntityLoadOp.fragment.c 80b62c0e93ce
 src/cmp/c/fragment/EntityPatchOp.fragment.c 64abb514947c
 src/cmp/c/fragment/EntityRemoveOp.fragment.c 191fbc397658
 src/cmp/c/fragment/EntityUpdateOp.fragment.c e9efa3ad9152
-src/cmp/c/fragment/Main.fragment.c d80a7c9781a9
+src/cmp/c/fragment/Main.fragment.c 93f98f033838
 src/cmp/c/tsconfig.json 720a3f229019
 src/cmp/c/utility_c.ts fd2a24c99b3d
 tm/c/Makefile 94af56b7dd31
@@ -59,7 +59,7 @@ tm/c/core/point.c 4506270208a4
 tm/c/core/response.c 59a999f9d9b8
 tm/c/core/result.c f5dab9470adb
 tm/c/core/resume_token.c 76d3bf3f46f2
-tm/c/core/sdk.h 7a6299e4e7d4
+tm/c/core/sdk.h 070f260e08fd
 tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
@@ -76,7 +76,7 @@ tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h d02058fb3bc4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
-tm/c/tests/pipeline_test.c 14112d88f4ca
+tm/c/tests/pipeline_test.c 10737a967e05
 tm/c/tests/primary_corpus_test.c 51fd2e18ce1c
 tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
@@ -87,7 +87,7 @@ tm/c/tests/vendor/omni/json.c 2e258eb4bc4f
 tm/c/tests/vendor/omni/omni.h b420d2fd659c
 tm/c/tests/vendor/omni/runner.c eba7d8f2c7fc
 tm/c/tests/vendor/omni/util.c 51667cb63999
-tm/c/utility/binary.c 9ddea53956ad
+tm/c/utility/binary.c 0baf15865b9b
 tm/c/utility/clean.c f3df3a85da26
 tm/c/utility/codec/form.c 00e49855d17f
 tm/c/utility/codec/handle.c 0080e439a219
@@ -97,7 +97,7 @@ tm/c/utility/done.c 5a9336f4c2e4
 tm/c/utility/feature_add.c d77b2f280d84
 tm/c/utility/feature_hook.c 2519ac12e079
 tm/c/utility/feature_init.c 4628f9c835f5
-tm/c/utility/fetcher.c 81c48be950be
+tm/c/utility/fetcher.c 1b3d3bcacdaf
 tm/c/utility/graphql.c bf5a96c2f4b2
 tm/c/utility/http.c 28af1af6b9ee
 tm/c/utility/jsonparse.c cffd3f2ac8b1
@@ -106,7 +106,7 @@ tm/c/utility/make_error.c 6eb6430bf22a
 tm/c/utility/make_fetch_def.c f136da45fe6f
 tm/c/utility/make_options.c d85866a77c67
 tm/c/utility/make_point.c 954611a64580
-tm/c/utility/make_request.c 30553848dfb9
+tm/c/utility/make_request.c a44d988dbb64
 tm/c/utility/make_response.c 5cb2535aec54
 tm/c/utility/make_result.c 1b5dc5d90c09
 tm/c/utility/make_spec.c 4a33c643b9c5
@@ -139,7 +139,7 @@ tm/c/utility/struct/voxgig_struct.h 97b126cd743a
 tm/c/utility/tls/none.c 154c716055d5
 tm/c/utility/tls/openssl.c b9ad3e5216e3
 tm/c/utility/tls/tls.h eebb712d8200
-tm/c/utility/transfer.c 0f6ce83ce9f5
+tm/c/utility/transfer.c 959a1e9bc8ef
 tm/c/utility/transform_request.c 5181fefffa50
 tm/c/utility/transform_response.c 51ac106169eb
 
@@ -341,7 +341,7 @@ tm/cpp/Makefile 23031b8939b1
 tm/cpp/core/ascii.hpp 5c1cb20e4293
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp cc40427fe657
-tm/cpp/core/types.hpp bf93949d0c46
+tm/cpp/core/types.hpp c5cba3745963
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp 38d1bf5ffbd3
 tm/cpp/feature/test.hpp 4d6074027e66
@@ -360,7 +360,7 @@ tm/cpp/test/harness.hpp b10efddb9095
 tm/cpp/test/netsim_test.cpp b5a5a6598a44
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
-tm/cpp/test/pipeline_test.cpp 41a5f67e7b66
+tm/cpp/test/pipeline_test.cpp 4983f6068a90
 tm/cpp/test/primary_utility_test.cpp dacc830ab50e
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
@@ -387,7 +387,7 @@ tm/cpp/utility/feature_hook.cpp f456ac922c36
 tm/cpp/utility/feature_hook.hpp d81b4899f371
 tm/cpp/utility/feature_init.cpp 6d932d96c1dd
 tm/cpp/utility/feature_init.hpp 5a6452b552e1
-tm/cpp/utility/fetcher.cpp ad1d586efff4
+tm/cpp/utility/fetcher.cpp a8fce63fb288
 tm/cpp/utility/fetcher.hpp 387d2becc748
 tm/cpp/utility/graphql.cpp 0d7de8935267
 tm/cpp/utility/graphql.hpp 4317e6a59ec8
@@ -439,8 +439,8 @@ tm/cpp/utility/result_body.hpp 31c744900b3f
 tm/cpp/utility/result_headers.cpp 274897a69d17
 tm/cpp/utility/result_headers.hpp f6d0b4ce1d78
 tm/cpp/utility/sha2.hpp 7f429c22b365
-tm/cpp/utility/transfer.cpp b2caca296850
-tm/cpp/utility/transfer.hpp 074e87fe4946
+tm/cpp/utility/transfer.cpp 80d341635fb9
+tm/cpp/utility/transfer.hpp a41d54c1e014
 tm/cpp/utility/transform_request.cpp f85464daefd0
 tm/cpp/utility/transform_request.hpp e6db97a09ee3
 tm/cpp/utility/transform_response.cpp 5ff6d1e5ea6a
@@ -624,7 +624,7 @@ src/cmp/elixir/fragment/EntityLoadOp.fragment.ex ae3c7d22b559
 src/cmp/elixir/fragment/EntityPatchOp.fragment.ex 462684b7a375
 src/cmp/elixir/fragment/EntityRemoveOp.fragment.ex 2299f4e3a75b
 src/cmp/elixir/fragment/EntityUpdateOp.fragment.ex b5dccf7a3245
-src/cmp/elixir/fragment/Main.fragment.ex af9a07591d92
+src/cmp/elixir/fragment/Main.fragment.ex af515fd0ced6
 src/cmp/elixir/fragment/Pipeline.fragment.ex f1884d581956
 src/cmp/elixir/tsconfig.json 720a3f229019
 src/cmp/elixir/utility_elixir.ts 3d23bb6ac161
@@ -683,11 +683,11 @@ tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs a565ba4eaa5b
 tm/elixir/test/construction_test.exs dc699e95b30b
-tm/elixir/test/feature_test.exs bafe1e5e8aa3
+tm/elixir/test/feature_test.exs d317dc2d0994
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs 2543bfd95f28
+tm/elixir/test/pipeline_test.exs ba34dc840375
 tm/elixir/test/primary_utility_test.exs 326fe55a36a2
 tm/elixir/test/shared_config_test.exs ad16355f3374
 tm/elixir/test/stream_test.exs 183af550a895
@@ -1452,14 +1452,14 @@ tm/ocaml/codec/form_codec.ml 2bee82b460e6
 tm/ocaml/codec/handle_codec.ml 66fcd79eb3ec
 tm/ocaml/codec/multipart_codec.ml bc633d8ece8b
 tm/ocaml/codec/raw_codec.ml 1d40ad454dbf
-tm/ocaml/sdk_binary.ml 245cf7f1875c
+tm/ocaml/sdk_binary.ml 789ba5ee7ca5
 tm/ocaml/sdk_clean.ml 29202c1687aa
 tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml c559b591f9e2
-tm/ocaml/sdk_fetcher.ml fe674f71b94d
+tm/ocaml/sdk_features.ml 6caa3ced179f
+tm/ocaml/sdk_fetcher.ml e633e55023a2
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml f4f3d28ea49b
 tm/ocaml/sdk_json.ml 80177e21e341
@@ -1468,7 +1468,7 @@ tm/ocaml/sdk_make_error.ml 2eaecbad25ca
 tm/ocaml/sdk_make_fetch_def.ml 2992cb9594ef
 tm/ocaml/sdk_make_options.ml f430c4217791
 tm/ocaml/sdk_make_point.ml 331623ef6d90
-tm/ocaml/sdk_make_request.ml 0bed85964488
+tm/ocaml/sdk_make_request.ml 665ca9bad410
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
 tm/ocaml/sdk_make_result.ml e30e6af27dc5
 tm/ocaml/sdk_make_spec.ml ed631931b25c
@@ -1488,7 +1488,7 @@ tm/ocaml/sdk_result_body.ml e5593b327d2b
 tm/ocaml/sdk_result_headers.ml aff245416793
 tm/ocaml/sdk_runtime.ml b3b25fed0425
 tm/ocaml/sdk_sha2.ml 3a850eb84a98
-tm/ocaml/sdk_transfer.ml 27b208201839
+tm/ocaml/sdk_transfer.ml 8fff51ae1ff7
 tm/ocaml/sdk_transform_request.ml a2ee38b11b31
 tm/ocaml/sdk_transform_response.ml 9dce7539054a
 tm/ocaml/sdk_types.ml 2f148ee41b8b
@@ -1506,9 +1506,9 @@ tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/primary_utility_test.ml c6ec5c0f25f4
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml 7d8c18f4a6ff
-tm/ocaml/test/t_feature.ml 9523a2b9f6aa
+tm/ocaml/test/t_feature.ml a86cbbbff4ee
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
-tm/ocaml/test/t_pipeline.ml 667ac4aa01e0
+tm/ocaml/test/t_pipeline.ml 3841966f14bb
 tm/ocaml/test/t_transfer.ml 91271c05b668
 tm/ocaml/test/testutil.ml 81bf0ff98fba
 tm/ocaml/test/vendor/omni/omni.ml bc2aeb8746ab
@@ -2673,7 +2673,7 @@ src/cmp/zig/fragment/EntityLoadOp.fragment.zig 55051f423b24
 src/cmp/zig/fragment/EntityPatchOp.fragment.zig d7c1b7d32878
 src/cmp/zig/fragment/EntityRemoveOp.fragment.zig 60df7a8d91b5
 src/cmp/zig/fragment/EntityUpdateOp.fragment.zig 09de061a261c
-src/cmp/zig/fragment/Main.fragment.zig 41172324a3ff
+src/cmp/zig/fragment/Main.fragment.zig 33c5112cbb5f
 src/cmp/zig/fragment/Root.fragment.zig 11a4c8bcf9ca
 src/cmp/zig/tsconfig.json 720a3f229019
 src/cmp/zig/utility_zig.ts 15053df0e808
@@ -2689,7 +2689,7 @@ tm/zig/core/point.zig e44bda57ea57
 tm/zig/core/response.zig e556be1c8ed4
 tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 361b857bf854
-tm/zig/core/transfer.zig 0325dc936278
+tm/zig/core/transfer.zig 491b5d807ad6
 tm/zig/core/types.zig 1fcfc70b4645
 tm/zig/core/utility.zig 3bc8a1fae4fd
 tm/zig/feature/audit.zig c038bb89f5ce
@@ -2715,8 +2715,8 @@ tm/zig/feature/paging.zig 8658e400b381
 tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
-tm/zig/feature/retry.zig 5f556080bed0
-tm/zig/feature/secrets.zig d5e3f9bae4bf
+tm/zig/feature/retry.zig f01b28c9cdc3
+tm/zig/feature/secrets.zig 58e55cf4ff85
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
 tm/zig/feature/secrets/plugin/config.zig 17285009af10
@@ -2755,7 +2755,7 @@ tm/zig/feature/support.zig 47290d3ae9d6
 tm/zig/feature/telemetry.zig f23332b10dce
 tm/zig/feature/test.zig 2ce7b72c268c
 tm/zig/feature/test/store.zig ccd0edc42969
-tm/zig/feature/timeout.zig 27f878be340b
+tm/zig/feature/timeout.zig 66c2caeaef66
 tm/zig/feature/validate.zig 2c8f64534f75
 tm/zig/src/feature/README.md f623e5e15340
 tm/zig/src/feature/audit/.gitkeep e3b0c44298fc
@@ -2782,15 +2782,15 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
-tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
+tm/zig/test/feature/binary/test_binary.zig 4a1e73635828
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig 3c69da24ee0c
-tm/zig/test/feature_test.zig 787c1f626944
+tm/zig/test/feature/secrets/secrets_test.zig 20d85ae42e12
+tm/zig/test/feature_test.zig df40b52a49f9
 tm/zig/test/fh.zig aaa709f3e6b4
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig d52885a562a4
+tm/zig/test/pipeline_test.zig 49bd3393793d
 tm/zig/test/primary_utility_test.zig acf6cddad7dc
 tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f
