@@ -1139,9 +1139,10 @@ static voxgig_value* letgo_fetch(void* ud, voxgig_value* args) {
   voxgig_value* urlv = voxgig_getelem(args, v_int(0), voxgig_new_undef());
   const char* url = voxgig_is_string(urlv) ? voxgig_as_string(urlv) : "";
   const char* host = strstr(url, "://");
-  const char* path = NULL == host ? NULL : strchr(host + 3, '/');
-  snprintf(g->seen[n], sizeof(g->seen[n]), "%lld %s", (long long)g->status[n],
-    NULL == path ? url : path);
+  const char* path = NULL == host ? url : strchr(host + 3, '/');
+  if (NULL == path) path = url;
+  snprintf(g->seen[n], sizeof(g->seen[n]), "%lld %.*s", (long long)g->status[n],
+    (int)strcspn(path, "?"), path);
   voxgig_value* res = respond(g->status[n], cmap(1, "access_token", v_str("ACCESS01")));
   if (NULL != g->location[n]) setp(res, "headers", cmap(1, "location", v_str(g->location[n])));
   setp(res, "stream", vfn(letgo_stream, &g->released[n]));
@@ -1163,9 +1164,8 @@ static void letgo_direct(Letgo* g, voxgig_value* secretsopts, voxgig_value* extr
     "base", v_str("http://api.test"),
     "system", cmap(1, "fetch", vfn(letgo_fetch, g)),
     "feature", cmap(1, "secrets", secretsopts));
-  voxgig_map* m = voxgig_as_map(extra);
-  for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
-  direct(projectname_sdk_new(at_path(keyed_or(opts)), NULL));
+  with_cred(opts, extra);
+  direct(projectname_sdk_new(keyed_or(at_path(opts)), NULL));
 }
 
 static void t_exchange_answers_let_go(void) {
@@ -1177,15 +1177,15 @@ static void t_exchange_answers_let_go(void) {
     "let go: the 401 a token is bought for, once");
 
   Letgo refused = { 0, { 401, 500 }, { NULL }, { "" }, { 0 } };
-  letgo_direct(&refused, exchange_opts(refresh_store(), v_undef()),
-    cmap(1, "apikey", v_str("STALE01")));
+  letgo_direct(&refused, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
   CHECK_STR_EQ(letgo_line(&refused, line, sizeof(line)), "401 /thing: 0, 500 /auth/token: 1",
     "let go: the answer the exchange refuses, once");
 
   Letgo moved = { 0, { 307, 200, 200 }, { "/auth/moved" }, { "" }, { 0 } };
   letgo_direct(&moved, cmap(2, "name", v_str("refresh_token"), "exchange", cmap(3,
-    "active", v_bool(true), "refresh", v_str("REFRESH01"), "redirect", v_str("same-origin"))),
-    v_map());
+    "active", v_bool(true), "url", v_str("http://api.test/auth/token"),
+    "redirect", v_str("same-origin"))),
+    cmap(1, "refresh", v_str("REFRESH01")));
   CHECK_STR_EQ(letgo_line(&moved, line, sizeof(line)),
     "307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0",
     "let go: the redirect the exchange follows, once");
