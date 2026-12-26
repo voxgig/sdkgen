@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
@@ -252,11 +253,14 @@ func vacant(node any, path string) bool {
 	return false
 }
 
+// The options of a client that sets none, read once.
+var started = sync.OnceValue(func() map[string]any { return sdk.TestSDK(nil, nil).Options() })
+
 func turnedOn(opts map[string]any, name string) bool {
 	path := PathOf("feature." + name + ".active")
 	given := Walk(opts, path)
 	if nil == given {
-		given = Walk(sdk.TestSDK(nil, nil).Options(), path)
+		given = Walk(started(), path)
 	}
 	return true == given
 }

@@ -203,12 +203,15 @@ enum SdkRunner {
     return node.isNoval
   }
 
+  // The options of a client that sets none, read once.
+  private static let STARTED: VMap? = (try? ProjectNameSDK.testSDK(nil, nil))?.options()
+
   private static func turnedOn(_ opts: VMap, _ name: String) -> Bool {
     let path = pathOf("feature." + name + ".active")
     let given = optionWalk(.map(opts), path)
     if !isNil(given) { return Value.bool(true) == given }
-    guard let probe = try? ProjectNameSDK.testSDK(nil, nil) else { return false }
-    return Value.bool(true) == optionWalk(.map(probe.options()), path)
+    guard let started = STARTED else { return false }
+    return Value.bool(true) == optionWalk(.map(started), path)
   }
 
   // A copy of options, changed while a feature list is the map it names.

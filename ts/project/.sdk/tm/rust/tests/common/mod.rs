@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use RUSTCRATE::core::helpers::{
     get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
@@ -716,13 +717,28 @@ fn vacant(opts: &Value, path: &str) -> bool {
     false
 }
 
+// Whether these options have the feature on; none where they do not say.
+fn switched(opts: &Value, name: &str) -> Option<bool> {
+    match walk(opts, &path_of(&format!("feature.{}.active", name))) {
+        Value::Noval | Value::Null => None,
+        given => Some(Value::Bool(true) == given),
+    }
+}
+
 fn turned_on(opts: &Value, name: &str) -> bool {
-    let path = path_of(&format!("feature.{}.active", name));
-    let on = match walk(opts, &path) {
-        Value::Noval | Value::Null => walk(&test_sdk(Value::Noval, Value::Noval).options(), &path),
-        given => given,
-    };
-    Value::Bool(true) == on
+    // The features a client that sets no option has on, read once.
+    static STARTED: OnceLock<Vec<&'static str>> = OnceLock::new();
+    switched(opts, name).unwrap_or_else(|| {
+        let started = STARTED.get_or_init(|| {
+            let options = test_sdk(Value::Noval, Value::Noval).options();
+            OPTION
+                .iter()
+                .filter_map(|entry| entry.feature)
+                .filter(|name| Some(true) == switched(&options, name))
+                .collect()
+        });
+        started.contains(&name)
+    })
 }
 
 // A copy of options, changed while a feature list is the map it names.

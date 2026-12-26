@@ -365,7 +365,12 @@ module ProjectNameTestRunner
   def self.turned_on?(opts, name)
     path = path_of("feature.#{name}.active")
     given = walk(opts, path)
-    true == (given.nil? ? walk(ProjectNameSDK.test.options, path) : given)
+    true == (given.nil? ? walk(started, path) : given)
+  end
+
+  # The options of a client that sets none, read once.
+  def self.started
+    @started ||= ProjectNameSDK.test.options
   end
 
   # A copy of options, changed while a feature list is the map it names.

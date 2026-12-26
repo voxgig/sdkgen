@@ -522,8 +522,11 @@ static inline bool ct_turned_on(voxgig_value* opts, const char* name) {
   char* path = path_of(id);
   voxgig_value* on = NULL;
   if (!option_lookup(opts, path, &on) || voxgig_is_null(on)) {
+    // The options of a client that sets none, read once.
+    static voxgig_value* started = NULL;
+    if (NULL == started) started = sdk_options(test_sdk(NULL, NULL));
     on = NULL;
-    option_lookup(sdk_options(test_sdk(NULL, NULL)), path, &on);
+    option_lookup(started, path, &on);
   }
   free(path);
   return NULL != on && voxgig_is_bool(on) && voxgig_as_bool(on);

@@ -283,11 +283,15 @@ fn vacant(opts: Value, path: []const u8) bool {
     return false;
 }
 
+// The options of a client that sets none, read once.
+var started_options: ?Value = null;
+
 fn turned_on(opts: Value, feature: []const u8) bool {
     const at = path_of(std.mem.concat(h.A(), u8, &.{ "feature.", feature, ".active" }) catch return false);
     const own = sdk.option.walk(opts, at);
-    const on = if (own == .null) sdk.option.walk(sdk.test_sdk(vnull(), vnull()).options(), at) else own;
-    return h.veq(on, h.vbool(true));
+    if (own != .null) return h.veq(own, h.vbool(true));
+    if (null == started_options) started_options = sdk.test_sdk(vnull(), vnull()).options();
+    return h.veq(sdk.option.walk(started_options.?, at), h.vbool(true));
 }
 
 // A copy of options, changed while a feature list is the map it names.

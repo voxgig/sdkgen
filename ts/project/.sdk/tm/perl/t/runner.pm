@@ -546,10 +546,14 @@ sub vacant {
   return 0;
 }
 
+# The options of a client that sets none, read once.
+my $STARTED;
+
 sub turned_on {
   my ($opts, $name) = @_;
   my $path = path_of("feature.$name.active");
-  return ProjectNameHelpers::is_true(walk($opts, $path) // walk(ProjectNameSDK->test->options, $path));
+  return ProjectNameHelpers::is_true(
+    walk($opts, $path) // walk($STARTED //= ProjectNameSDK->test->options, $path));
 }
 
 # A copy of options, changed while a feature list is the map it names.

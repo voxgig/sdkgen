@@ -70,7 +70,7 @@ tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c fbf2f8e85387
 tm/c/tests/construction_test.c a085ace1ca70
-tm/c/tests/ctest.h 15c3fb1f4072
+tm/c/tests/ctest.h e93394ef67b2
 tm/c/tests/feature_harness.h a30457b06797
 tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
@@ -285,7 +285,7 @@ tm/clojure/test/sdk/test/pipeline.clj 29675baa5238
 tm/clojure/test/sdk/test/primary.clj 8b51746c90a7
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
-tm/clojure/test/sdk/testutil.clj 8f61824172dd
+tm/clojure/test/sdk/testutil.clj 56d9fd53ba94
 tm/clojure/test/vendor/omni/voxgig/omni/json.clj 52792031db28
 tm/clojure/test/vendor/omni/voxgig/omni/runner.clj 39782be92e1d
 tm/clojure/test/vendor/omni/voxgig/omni/util.clj ade9e502331e
@@ -367,7 +367,7 @@ tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
 tm/cpp/test/shared_config_test.cpp cb50a762478b
 tm/cpp/test/struct_corpus_test.cpp 3c10a610132c
-tm/cpp/test/testlib.hpp b0b24a00e625
+tm/cpp/test/testlib.hpp ccbe9e2cf772
 tm/cpp/test/vendor/omni/json.hpp 73c93dec563e
 tm/cpp/test/vendor/omni/omni.hpp 032be93e3cc3
 tm/cpp/test/vendor/omni/util.hpp e92c4f4c4f16
@@ -532,7 +532,7 @@ tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 8bf4a91ace4c
 tm/csharp/test/PrimaryUtilityTest.cs 16b3402dfc9e
-tm/csharp/test/Runner.cs 7e70024517d6
+tm/csharp/test/Runner.cs 27b7b5840c87
 tm/csharp/test/SharedConfigTest.cs 679dba883350
 tm/csharp/test/StructUtilityTest.cs 9defb6992ef5
 tm/csharp/test/sdk-test-control.json 1368770ffc61
@@ -694,7 +694,7 @@ tm/elixir/test/stream_test.exs 183af550a895
 tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
 tm/elixir/test/support/feature_harness.ex 002b414f9322
 tm/elixir/test/support/file_content.ex b9361a359837
-tm/elixir/test/support/omni.ex ea8067e7bf5f
+tm/elixir/test/support/omni.ex 1cc1589598ba
 tm/elixir/test/test_helper.exs b086ec47f0c6
 tm/elixir/test/vendor/omni/json.ex 46d659af4b41
 tm/elixir/test/vendor/omni/runner.ex 1e98279d9d72
@@ -787,7 +787,7 @@ tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
 tm/go/test/shared_config_test.go 0a80f3bc9a16
 tm/go/test/struct_utility_test.go 01dcefa59681
-tm/go/test/testsupport/testsupport.go f4c29e4d0429
+tm/go/test/testsupport/testsupport.go 7bc8efb825ed
 tm/go/test/testsupport_test.go 1a23844fb53b
 tm/go/utility/binary.go faa248f602e4
 tm/go/utility/clean.go 0221fe1281d4
@@ -950,7 +950,7 @@ tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/PipelineTest.java f8d4ea4988cb
 tm/java/test/PrimaryUtilityTest.java b69dbb087094
-tm/java/test/RunnerSupport.java 8e966feab33c
+tm/java/test/RunnerSupport.java 81f6e1c2c1df
 tm/java/test/SharedConfigTest.java 5413f07a9079
 tm/java/test/StructCorpusTest.java e96cbd2ca854
 tm/java/test/TransferTest.java 25131385f9c2
@@ -1136,7 +1136,7 @@ tm/js/test/utility.js b5c8d83ad502
 tm/js/test/utility/Custom.test.js c64571cd29d9
 tm/js/test/utility/PrimaryUtility.test.js d3a92eef8af3
 tm/js/test/utility/StructUtility.test.js 5af8547cc9c4
-tm/js/test/utility/index.js eafd90ba4bbf
+tm/js/test/utility/index.js 0e678dbfa7b4
 tm/js/test/vendor/omni/index.js 5a17f4edb719
 tm/js/test/vendor/omni/runner.js 1e7b75ee9bbb
 tm/js/test/vendor/omni/util.js 1bc77639bedf
@@ -1228,7 +1228,7 @@ tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt ee496680ed03
 tm/kotlin/test/PrimaryUtilityTest.kt 881c363c435e
-tm/kotlin/test/RunnerSupport.kt e319c4ffcef4
+tm/kotlin/test/RunnerSupport.kt 8ef5614f555a
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
 tm/kotlin/test/SharedConfigTest.kt 11050d8009a3
 tm/kotlin/test/StructCorpusTest.kt cc4370482d3f
@@ -1351,7 +1351,7 @@ tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/pipeline_test.lua 0df8c8ba54ad
 tm/lua/test/primary_utility_test.lua 1a8410ad8f0a
-tm/lua/test/runner.lua 47f3119092ca
+tm/lua/test/runner.lua 188567174809
 tm/lua/test/sdk-test-control.json da0a617f04f6
 tm/lua/test/shared_config_test.lua 6202a3da3e61
 tm/lua/test/struct_utility_test.lua 2d62144f7bc4
@@ -1510,7 +1510,7 @@ tm/ocaml/test/t_feature.ml 9523a2b9f6aa
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
 tm/ocaml/test/t_pipeline.ml 667ac4aa01e0
 tm/ocaml/test/t_transfer.ml 91271c05b668
-tm/ocaml/test/testutil.ml ea20364410ba
+tm/ocaml/test/testutil.ml 81bf0ff98fba
 tm/ocaml/test/vendor/omni/omni.ml bc2aeb8746ab
 tm/ocaml/utility/voxgig_struct.ml 8d804182b8d8
 tm/ocaml/utility/vregex.ml c1b98334a98d
@@ -1587,7 +1587,7 @@ tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
 tm/perl/t/pipeline.t e08325df0e89
 tm/perl/t/primary_utility.t 56bbe75984d8
-tm/perl/t/runner.pm 59dadaa966dc
+tm/perl/t/runner.pm 0e0878531310
 tm/perl/t/sdk-test-control.json b75ea700c514
 tm/perl/t/server_variables.t 9ba7f6acf836
 tm/perl/t/shared_config.t 61e1700fe636
@@ -1708,7 +1708,7 @@ tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
 tm/php/test/PipelineTest.php fa8e76b6d3a5
 tm/php/test/PrimaryUtilityTest.php 9cf8ebfb5fe4
-tm/php/test/Runner.php 55ec35e45be7
+tm/php/test/Runner.php becfe1474425
 tm/php/test/StructUtilityTest.php cc1147675c82
 tm/php/test/TransferTest.php 852e251b4084
 tm/php/test/sdk-test-control.json 0ef7278caec2
@@ -1869,7 +1869,7 @@ tm/py/test/__init__.py e3b0c44298fc
 tm/py/test/feature/__init__.py e3b0c44298fc
 tm/py/test/feature_harness.py e82ecab65f2e
 tm/py/test/omni.py 831a35447076
-tm/py/test/runner.py 3fc91040f038
+tm/py/test/runner.py f22996b10dc6
 tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py ea5c637b452c
 tm/py/test/test_concurrency.py cf569e5f31ef
@@ -1985,7 +1985,7 @@ tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
 tm/rb/test/pipeline_test.rb b7606978b142
 tm/rb/test/primary_utility_test.rb f171fb7fe436
-tm/rb/test/runner.rb bfaaccb2f5ae
+tm/rb/test/runner.rb 72ae6cbdd30f
 tm/rb/test/sdk-test-control.json 9b96054952f6
 tm/rb/test/shared_config_test.rb 0d904c661fe8
 tm/rb/test/struct_utility_test.rb 2b65f68eeec0
@@ -2104,7 +2104,7 @@ tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 108ba6f2cf2e
 tm/rust/tests/codec_test.rs b770fd43c4a9
-tm/rust/tests/common/mod.rs a1a960d18948
+tm/rust/tests/common/mod.rs ff35e4a6f3d5
 tm/rust/tests/construction_test.rs 195c1bd1ffa2
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
 tm/rust/tests/filecontent_test.rs d752c753e45d
@@ -2306,7 +2306,7 @@ tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala f885a8e011c2
 tm/scala/sdktest/SdkTestMain.scala c5840e1aea63
-tm/scala/sdktest/SdkTestSupport.scala a44f46fd2bfc
+tm/scala/sdktest/SdkTestSupport.scala 78cc6b35b66b
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala 244eed42a0ce
@@ -2474,7 +2474,7 @@ tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
 tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift f8ef453bbfdd
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift a967655a33af
-tm/swift/Tests/ProjectNameSDKTests/Runner.swift cef67cadf291
+tm/swift/Tests/ProjectNameSDKTests/Runner.swift a1d136e6ac0e
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift f2f84cddb309
 tm/swift/Tests/ProjectNameSDKTests/SharedConfigTest.swift f84805e332ce
 tm/swift/Tests/ProjectNameSDKTests/StructUtilityTest.swift dc94692131d4
@@ -2624,7 +2624,7 @@ tm/ts/test/utility/Corpus.test.ts e7efaa88df0f
 tm/ts/test/utility/Custom.test.ts 393baf6dd541
 tm/ts/test/utility/PrimaryUtility.test.ts 30cd1bee1248
 tm/ts/test/utility/StructUtility.test.ts 63decac1f19d
-tm/ts/test/utility/index.ts 1327bf867537
+tm/ts/test/utility/index.ts 3a2f7fdab7b8
 tm/ts/test/vendor/omni/Runner.ts dde1d9809b3d
 tm/ts/test/vendor/omni/Util.ts fcee733e533a
 tm/ts/test/vendor/omni/index.ts 3f18929cc729
@@ -2786,7 +2786,7 @@ tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
 tm/zig/test/feature/secrets/secrets_test.zig 3c69da24ee0c
 tm/zig/test/feature_test.zig 787c1f626944
-tm/zig/test/fh.zig 93f972c898a8
+tm/zig/test/fh.zig aaa709f3e6b4
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd

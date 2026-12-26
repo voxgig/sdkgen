@@ -713,11 +713,15 @@ local function vacant(node, path)
   return false
 end
 
+-- The options of a client that sets none, read once.
+local started
+
 local function turned_on(opts, name)
   local path = runner.path_of("feature." .. name .. ".active")
   local on = runner.walk(opts, path)
   if on == nil then
-    on = runner.walk(require("project-name-_sdk").test(nil, nil):options(), path)
+    started = started or require("project-name-_sdk").test(nil, nil):options()
+    on = runner.walk(started, path)
   end
   return on == true
 end
