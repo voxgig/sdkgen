@@ -44,6 +44,7 @@ main: kit: flow: BasicBlobFlow: {
 `)
 
 const USE = `// @ts-check
+const { DemoSDK } = require('./DemoSDK')
 const { BlobEntity } = require('./entity/BlobEntity')
 
 /** @type {import('./DemoTypes').Blob} */
@@ -74,6 +75,13 @@ exports.calls = async (blob) => {
   await blob.patch({ id: 'b1', size: 1 })
   // @ts-expect-error a remove takes the id
   await blob.remove({ size: 1 })
+}
+
+/** @param {InstanceType<typeof DemoSDK>} client */
+exports.accessor = async (client) => {
+  await client.Blob().load({ id: 'b1' })
+  // @ts-expect-error an accessor answers its own entity
+  await client.Blob().load({ size: 1 })
 }
 `
 

@@ -6554,6 +6554,29 @@ a feature. Until a later release brings the corrected library, start such a
 program in another language, for example with `-Duser.language=en` for
 `clojure`, or without its call of `setlocale`.
 
+## Upgrade to 5.7.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path).
+
+### Expect a TypeScript or JavaScript SDK to load an entity on its first use
+
+Making a client no longer loads the module of every entity. An accessor such as
+`client.Planet()` loads its entity's module on its first call, so a program
+loads the entities it uses and no others.
+
+For a program that loads the SDK, makes a client and takes one entity, the
+processor time and the heap in use were, in a JavaScript SDK:
+
+| Entities, each with an `id` and ten more fields | All at the start | On first use |
+| --- | --- | --- |
+| 38 | 73 ms, 7.8 MB | 67 ms, 6.4 MB |
+| 276 | 157 ms, 19.9 MB | 76 ms, 9.1 MB |
+
+The accessors, their types and what they return are the same, and `esbuild`,
+`rollup` and `webpack` still put every entity in a bundle. A test that replaces
+`node:fs`, or a process that gives up its access to the SDK's folder, must call
+each accessor it needs once beforehand.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
