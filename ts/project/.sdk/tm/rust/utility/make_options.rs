@@ -11,6 +11,7 @@ use crate::utility::option::{
     self, allow_set, feature_path, kind_of, lookup, make_option_table, path, refused_option, walk,
     OptionDerived,
 };
+use crate::utility::prepare_headers::drop_headers;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -158,7 +159,14 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     // (core::config::shared_config), so without this one client's options
     // (headers, server, ...) are written into the shared config and inherited
     // by every client after it.
-    opts = overlay(vs::clone(&cfgopts), &opts);
+    let beneath = vs::clone(&cfgopts);
+    // A header of the caller's replaces the default of its name in any case.
+    if let Value::Map(own) = read(&opts, "headers") {
+        let names: Vec<String> =
+            own.borrow().iter().filter(|(_, v)| !v.is_noval()).map(|(k, _)| k.clone()).collect();
+        drop_headers(&read(&beneath, "headers"), &names);
+    }
+    opts = overlay(beneath, &opts);
     for entry in OPTION.iter().filter(|entry| entry.active && entry.default.is_some()) {
         if walk(&opts, entry.path).is_noval() {
             place(&opts, entry.path, entry.default_value());

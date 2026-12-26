@@ -1081,7 +1081,14 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
    * (shared_config), so without this one client's options (headers, server,
    * ...) are written into the shared config and inherited by every client
    * built afterwards. */
-  voxgig_value* merged = mo_overlay(voxgig_clone(cfgopts), opts);
+  voxgig_value* beneath = voxgig_clone(cfgopts);
+  // A header of the caller's replaces the default of its name in any case.
+  voxgig_value* own = mo_read(opts, "headers");
+  for (size_t i = 0; voxgig_is_map(own) && i < voxgig_as_map(own)->len; i++) {
+    voxgig_map_entry* given = &voxgig_as_map(own)->entries[i];
+    if (!v_is_noval(given->value)) drop_header(mo_read(beneath, "headers"), given->key);
+  }
+  voxgig_value* merged = mo_overlay(beneath, opts);
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* entry = &OPTION_ENTRIES[i];
     if (entry->active && NULL != entry->dflt && !option_lookup(merged, entry->path, NULL)) {

@@ -991,6 +991,16 @@ def test_construction_a_callers_header_under_a_renamed_credential():
     print("renamed: the caller's header went out %d time(s) and gave way %d time(s)" % (sent, replaced))
 
 
+# A client's header replaces the default of the same name, so one goes out.
+def test_construction_a_clients_header_replaces_a_default_whatever_its_case():
+    names = list(walk(CONFIGURED, "headers") or {})
+    if not names:
+        pytest.skip("this SDK sends no header by default")
+    for own in [each for name in names for each in spellings(name)]:
+        _, given = headers_of({"auth": OFF, "headers": {own: "CLIENT01"}})
+        assert ["CLIENT01"] == values_of(given, own), given
+
+
 # A direct call's headers replace the client's of the same name, so one goes out.
 def test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case():
     names = {"x-probe-a", declared_header(FIRST["scheme"][0]) if FIRST is not None else ""} - {""}

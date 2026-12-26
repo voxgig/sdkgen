@@ -1074,6 +1074,16 @@ SKIP: {
 }
 
 
+# A client's header replaces the default of the same name, so one goes out.
+{
+  my $defaults = Voxgig::Struct::ismap($CONFIGURED->{headers}) ? $CONFIGURED->{headers} : {};
+  for my $own (map { spellings($_) } sort keys %$defaults) {
+    my (undef, $given) = headers_of({ %$OFF, 'headers' => { $own => 'CLIENT01' } });
+    is_deeply(values_of($given, $own), ['CLIENT01'], "default: the client's $own replaces it");
+  }
+}
+
+
 # A direct call's headers replace the client's of the same name, so one goes out.
 {
   my @first = defined $FIRST ? schemes_of($FIRST) : ();

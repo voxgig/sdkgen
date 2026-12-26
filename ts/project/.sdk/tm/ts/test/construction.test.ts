@@ -1026,6 +1026,19 @@ test('construction: a caller\'s header under a renamed credential', async (t) =>
 })
 
 
+// A client's header replaces the default of the same name, so one goes out.
+test('construction: a client\'s header replaces a default whatever its case', async (t) => {
+  const names = Object.keys(walk(CONFIGURED, 'headers') ?? {})
+  if (0 === names.length) {
+    return t.skip('this SDK sends no header by default')
+  }
+  for (const own of names.flatMap(spellings)) {
+    const { given } = await headersOf({ auth: OFF, headers: { [own]: 'CLIENT01' } })
+    deepStrictEqual(valuesOf(given, own), ['CLIENT01'], JSON.stringify(given))
+  }
+})
+
+
 // A direct call's headers replace the client's of the same name, so one goes out.
 test('construction: a direct call\'s header replaces the client\'s whatever its case', async () => {
   const names = [...new Set(['x-probe-a', declaredHeader(FIRST?.scheme[0])])].filter((name) => '' !== name)

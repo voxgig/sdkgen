@@ -1071,6 +1071,19 @@ let () =
         Printf.printf "renamed: the caller's header went out %d time(s) and gave way %d time(s)\n"
           !sent !replaced)
 
+(* A client's header replaces the default of the same name, so one goes out. *)
+let () =
+  test "construction.a client's header replaces a default whatever its case" (fun () ->
+      let defaults = getp (at_home (getp (Sdk_config.make_config ()) "options")) "headers" in
+      List.iter (fun name ->
+          let lower = String.lowercase_ascii name in
+          List.iter (fun own ->
+              let options = jo [("auth", auth_off ()); ("headers", jo [(own, Str "CLIENT01")])] in
+              let (_, wire) = sent_with options Noval in
+              check (own ^ ": " ^ shown wire) (values_of wire name = ["CLIENT01"]))
+            [lower; String.capitalize_ascii lower])
+        (keysof defaults))
+
 (* A direct call's headers replace the client's of the same name, so one goes out. *)
 let () =
   test "construction.a direct call's header replaces the client's whatever its case" (fun () ->

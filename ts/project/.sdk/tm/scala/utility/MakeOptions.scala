@@ -242,7 +242,15 @@ object MakeOptions {
     // (Config.sharedConfig), and the overlay keeps a map it does not replace,
     // so without this one client's options (headers, server, ...) are written
     // into the shared config and inherited by every client constructed afterwards.
-    opts = overlay(Struct.clone(cfgopts), opts).asInstanceOf[JMap[String, Object]]
+    val beneath = Struct.clone(cfgopts)
+    // A header of the caller's replaces the default of its name in any case.
+    (read(beneath, "headers"), read(opts, "headers")) match {
+      case (defaults: JMap[_, _], own: JMap[_, _]) =>
+        PrepareHeaders.dropHeaders(defaults.asInstanceOf[JMap[String, Object]],
+          own.asInstanceOf[JMap[String, Object]].keySet().toArray(Array.empty[String]).toSeq)
+      case _ =>
+    }
+    opts = overlay(beneath, opts).asInstanceOf[JMap[String, Object]]
     for (entry <- TYPED if !OptionUtility.has(opts, entry.path)) {
       place(opts, entry.path, Struct.clone(entry.default))
     }

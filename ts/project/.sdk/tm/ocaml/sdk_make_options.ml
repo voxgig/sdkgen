@@ -416,7 +416,11 @@ let make_options_util (ctx : ctx) : value =
      is never merged by index. *)
   let layers = empty_map () in
   Sdk_option.place layers fkeys (feature_layer cfgfeature (Sdk_option.walk opts fkeys));
-  let merged = overlay (overlay (clone cfgopts) layers) opts in
+  let beneath = overlay (clone cfgopts) layers in
+  (* A header of the caller's replaces the default of its name in any case. *)
+  Sdk_prepare_headers.drop_headers (read beneath "headers")
+    (List.map String.lowercase_ascii (keysof (read opts "headers")));
+  let merged = overlay beneath opts in
   Array.iter (fun e ->
       match e.oe_default with
       | Noval -> ()

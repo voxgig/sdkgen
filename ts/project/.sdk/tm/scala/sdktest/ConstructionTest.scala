@@ -32,6 +32,7 @@ object SdkConstructionTestMain {
     keyless401(rep)
     station(rep)
     renamedHeader(rep)
+    defaultHeaders(rep)
     directHeaders(rep)
     refusals(rep)
     earlierForms(rep)
@@ -435,6 +436,15 @@ object SdkConstructionTestMain {
     }
     if (fails == rep.failures.size()) {
       println("renamed: the caller's header went out " + sent + " time(s) and gave way " + replaced + " time(s)")
+    }
+  }
+
+  // A client's header replaces the default of the same name, so one goes out.
+  private def defaultHeaders(rep: SdkTestReport): Unit = rep.scope("defaultheaders") {
+    val defaults = Option(map(configured(Config.sharedConfig()).get("headers"))).getOrElse(om())
+    for (name <- defaults.keySet().toArray(Array.empty[String]).toList; own <- spellings(name)) {
+      val wire = headersOf(rep, om("auth" -> authOff(), "headers" -> om(own -> "CLIENT01")))._2
+      rep.check("defaultheaders.once", List("CLIENT01") == valuesOf(wire, name), own + ": " + wire)
     }
   }
 

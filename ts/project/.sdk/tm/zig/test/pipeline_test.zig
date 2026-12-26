@@ -1259,6 +1259,21 @@ test "construction keyless: a caller's header under a renamed credential" {
     std.debug.print("renamed: the caller's header went out {d} time(s) and gave way {d} time(s)\n", .{ sent, replaced });
 }
 
+// A client's header replaces the default of the same name, so one goes out.
+test "construction keyless: a client's header replaces a default whatever its case" {
+    const defaults = h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "headers");
+    for (h.keysof_vec(defaults)) |name| {
+        for (spellings(name)) |own| {
+            const opts = h.jo(&.{ .{ "auth", fh.auth_off() }, .{ "headers", oneHeader(own, "CLIENT01") } });
+            const out = try sentWith(opts, h.vnull());
+            const went = sentHeader(out.headers, name);
+            if (1 != went.count) std.debug.print("{s}: {s}\n", .{ own, h.stringify(out.headers) });
+            try testing.expectEqual(@as(usize, 1), went.count);
+            try testing.expectEqualStrings("CLIENT01", went.value);
+        }
+    }
+}
+
 // A direct call's headers replace the client's of the same name, so one goes out.
 test "construction keyless: a direct call's header replaces the client's whatever its case" {
     const declared = declaredHeaders(firstSet());

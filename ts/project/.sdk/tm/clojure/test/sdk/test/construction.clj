@@ -925,6 +925,14 @@
             (println (str "renamed: the caller's header went out " (* (count names) (count without))
                           " time(s) and gave way " (count names) " time(s)")))))))
 
+  ;; A client's header replaces the default of the same name, so one goes out.
+  (t/run-check rec "construction-a-clients-header-replaces-a-default-whatever-its-case"
+    (fn []
+      (doseq [name (vs/keysof (vs/getprop (t/at-home (vs/getprop (config/shared-config) "options")) "headers"))
+              own (spellings name)
+              :let [[_ wire] (sent-with (doto (off) (.put "headers" (vs/jm own "CLIENT01"))))]]
+        (t/is-eq (values-of wire name) ["CLIENT01"] (str own ": " (pr-str wire))))))
+
   ;; A direct call's headers replace the client's of the same name, so one goes out.
   (t/run-check rec "construction-a-direct-calls-header-replaces-the-clients-whatever-its-case"
     (fn []

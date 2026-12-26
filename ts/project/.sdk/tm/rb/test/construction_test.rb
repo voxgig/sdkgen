@@ -974,6 +974,16 @@ class ConstructionTest < Minitest::Test
     puts "renamed: the caller's header went out #{sent} time(s) and gave way #{replaced} time(s)"
   end
 
+  # A client's header replaces the default of the same name, so one goes out.
+  def test_construction_a_clients_header_replaces_a_default_whatever_its_case
+    names = (CONFIGURED["headers"] || {}).keys
+    skip("this SDK sends no header by default") if names.empty?
+    names.flat_map { |name| spellings(name) }.each do |own|
+      _, given = headers_of({ "auth" => OFF, "headers" => { own => "CLIENT01" } })
+      assert_equal ["CLIENT01"], values_of(given, own), given.inspect
+    end
+  end
+
   # A direct call's headers replace the client's of the same name, so one goes out.
   def test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case
     names = ["x-probe-a", FIRST.nil? ? "" : declared_header(FIRST["scheme"][0])].reject(&:empty?)

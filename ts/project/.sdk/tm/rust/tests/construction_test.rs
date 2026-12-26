@@ -1582,6 +1582,24 @@ fn construction_a_callers_header_under_a_renamed_credential() {
     println!("renamed: the caller's header went out {} time(s) and gave way {} time(s)", sent, replaced);
 }
 
+// A client's header replaces the default of the same name, so one goes out.
+#[test]
+fn construction_a_clients_header_replaces_a_default_whatever_its_case() {
+    let Value::Map(defaults) = getp(&at_home(&getp(&make_config(), "options")), "headers") else {
+        println!("headers: skipped, this SDK sends no header by default");
+        return;
+    };
+    let names: Vec<String> = defaults.borrow().keys().cloned().collect();
+    for name in names {
+        for own in spellings(&name) {
+            let options = Value::empty_map();
+            place_all(&options, vec![("auth", off()), ("headers", header(&own, "CLIENT01"))]);
+            let (_, wire) = sent_with(options, Value::Noval);
+            assert_eq!(values_of(&wire, &name), ["CLIENT01"], "{}: {:?}", own, wire);
+        }
+    }
+}
+
 // A direct call's headers replace the client's of the same name, so one goes out.
 #[test]
 fn construction_a_direct_calls_header_replaces_the_clients_whatever_its_case() {

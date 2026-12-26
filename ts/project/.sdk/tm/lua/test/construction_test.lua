@@ -1279,6 +1279,24 @@ describe("construction", function()
   end)
 
 
+  it("a client's header replaces the default of the same name", function()
+    local names = {}
+    for name in pairs(type(CONFIGURED.headers) == "table" and CONFIGURED.headers or {}) do
+      names[#names + 1] = name
+    end
+    if #names == 0 then
+      pending("this SDK sends no header by default")
+      return
+    end
+    for _, name in ipairs(names) do
+      for _, own in ipairs(spellings(name)) do
+        local _, given = headers_of(with(off(), { headers = { [own] = "CLIENT01" } }))
+        assert.are.same({ "CLIENT01" }, values_of(given, name), "the client's " .. own)
+      end
+    end
+  end)
+
+
   it("a direct call's headers replace the client's of the same name", function()
     local names = { "x-probe-a" }
     names[2] = headers_in({ FIRST ~= nil and schemes_of(FIRST)[1] or nil })[1]

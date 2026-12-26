@@ -165,7 +165,10 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // is never merged by index.
     const layers = h.omap();
     place(layers, fpath, feature_layer(cfgfeature, option.walk(opts, fpath)));
-    const merged = overlay(overlay(h.clone(cfgopts), layers), opts);
+    const beneath = overlay(h.clone(cfgopts), layers);
+    // A header of the caller's replaces the default of its name in any case.
+    utility.drop_headers(read(beneath, "headers"), h.keysof_vec(read(opts, "headers")));
+    const merged = overlay(beneath, opts);
     for (&schema.OPTION) |*entry| {
         if (entry.active and null != entry.default and null == option.lookup(merged, entry.path)) {
             place(merged, entry.path, entry.default_value());

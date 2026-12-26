@@ -1472,6 +1472,27 @@ public class ConstructionTest
             replaced + " time(s)");
     }
 
+    // A client's header replaces the default of the same name, so one goes out.
+    [Fact]
+    public void AClientsHeaderReplacesADefaultWhateverItsCase()
+    {
+        var defaults = Configured(SdkConfig.SharedConfig()).GetValueOrDefault("headers") as Dictionary<string, object?>
+            ?? new Dictionary<string, object?>();
+        foreach (var name in defaults.Keys)
+        {
+            foreach (var own in Spellings(name))
+            {
+                var given = HeadersOf(
+                    new Dictionary<string, object?>
+                    {
+                        ["auth"] = Off(),
+                        ["headers"] = new Dictionary<string, object?> { [own] = "CLIENT01" },
+                    }).Headers;
+                Assert.True("CLIENT01" == string.Join(", ", ValuesOf(given, name)), own + ": " + Shown(given));
+            }
+        }
+    }
+
     // A direct call's headers replace the client's of the same name, so one goes out.
     [Fact]
     public void ADirectCallsHeaderReplacesTheClientsWhateverItsCase()

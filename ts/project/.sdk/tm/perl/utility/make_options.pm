@@ -504,7 +504,12 @@ $REGISTRY{make_options} = sub {
   # replace, and `config` is a process-wide singleton
   # (ProjectNameConfig::shared_config) that must not carry one client's
   # options into the next.
-  $opts = overlay(Voxgig::Struct::clone($cfgopts), $opts);
+  my $beneath = Voxgig::Struct::clone($cfgopts);
+  # A header of the caller's replaces the default of its name in any case.
+  my $own = option_read($opts, 'headers');
+  drop_headers(option_read($beneath, 'headers'), grep { defined $own->{$_} } keys %$own)
+    if Voxgig::Struct::ismap($own);
+  $opts = overlay($beneath, $opts);
   for my $entry (@TYPED) {
     option_place($opts, $entry->{path}, Voxgig::Struct::clone($entry->{default}))
       unless defined ProjectNameOption::walk($opts, $entry->{path});

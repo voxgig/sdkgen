@@ -1757,6 +1757,23 @@ func TestConstructionACallersHeaderUnderARenamedCredential(t *testing.T) {
 	fmt.Printf("renamed: the caller's header went out %d time(s) and gave way %d time(s)\n", sent, replaced)
 }
 
+// A client's header replaces the default of the same name, so one goes out.
+func TestConstructionAClientsHeaderReplacesADefaultWhateverItsCase(t *testing.T) {
+	defaults := core.ToMapAny(atHome(core.ToMapAny(sdk.MakeConfig()["options"]))["headers"])
+	if 0 == len(defaults) {
+		t.Skip("this SDK sends no header by default")
+	}
+	for name := range defaults {
+		for _, own := range spellings(name) {
+			_, given := headersOf(t, map[string]any{"auth": map[string]any{"active": false},
+				"headers": map[string]any{own: "CLIENT01"}}, nil)
+			if values := valuesOf(given, name); 1 != len(values) || "CLIENT01" != values[0] {
+				t.Errorf("%s: %v", own, given)
+			}
+		}
+	}
+}
+
 // A direct call's headers replace the client's of the same name, so one goes out.
 func TestConstructionADirectCallsHeaderReplacesTheClientsWhateverItsCase(t *testing.T) {
 	names := []string{"x-probe-a"}

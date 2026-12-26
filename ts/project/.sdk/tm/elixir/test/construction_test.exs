@@ -1007,6 +1007,16 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
+  # A client's header replaces the default of the same name, so one goes out.
+  test "a client's header replaces a default whatever its case" do
+    options = Omni.at_home(map_or(S.getprop(ProjectName.Config.shared_config(), "options"), S.jm([])))
+
+    for name <- S.keysof(S.getprop(options, "headers")), own <- spellings(name) do
+      {_client, wire} = sent_with(S.jm(["auth", Omni.auth_off(), "headers", S.jm([own, "CLIENT01"])]))
+      assert ["CLIENT01"] == values_of(wire, name), "#{own}: #{inspect(wire)}"
+    end
+  end
+
   # A direct call's headers replace the client's of the same name, so one goes out.
   test "a direct call's header replaces the client's whatever its case" do
     for name <- ["x-probe-a" | declared_headers(Omni.schemes_of(first_set()))],

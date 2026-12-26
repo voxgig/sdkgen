@@ -1995,6 +1995,18 @@ static void a_callers_header_under_a_renamed_credential(void) {
   }
 }
 
+// A client's header replaces the default of the same name, so one goes out.
+static void a_clients_header_replaces_a_default_whatever_its_case(void) {
+  voxgig_value* defaults = getp(at_home(getp(make_config(), "options")), "headers");
+  for (size_t i = 0; v_is_map(defaults) && i < 2 * voxgig_as_map(defaults)->len; i++) {
+    char* own = spelled(voxgig_as_map(defaults)->entries[i / 2].key, 1 == i % 2);
+    char* wire = sent_with(cmap(2, "auth", off(), "headers", cmap(1, own, v_str("CLIENT01"))), NULL, own);
+    CHECK(sent_once(BOUND_HEADERS, own, "CLIENT01"), NULL == wire ? own : wire);
+    free(wire);
+    free(own);
+  }
+}
+
 // A direct call's headers replace the client's of the same name, so one goes out.
 static void a_direct_calls_header_replaces_the_clients_whatever_its_case(void) {
   voxgig_list* held = first_schemes();
@@ -2226,6 +2238,7 @@ int main(void) {
   a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix();
   a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it();
   a_callers_header_under_a_renamed_credential();
+  a_clients_header_replaces_a_default_whatever_its_case();
   a_direct_calls_header_replaces_the_clients_whatever_its_case();
   a_callers_header_beside_a_set();
   a_401_names_the_feature_a_set_needs_that_is_off();

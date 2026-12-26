@@ -428,8 +428,15 @@ final class MakeOptions {
     // CLONE the config side: `config` is a process-wide singleton
     // (Config.sharedConfig), and the overlay writes into its base, so without
     // this one client's options would be inherited by every client after it.
-    Map<String, Object> merged =
-        (Map<String, Object>) overlay(Struct.clone(cfgopts), opts);
+    Object beneath = Struct.clone(cfgopts);
+    // A header of the caller's replaces the default of its name in any case.
+    if (read(beneath, "headers") instanceof Map<?, ?> defaults
+        && read(opts, "headers") instanceof Map<?, ?> own) {
+      PrepareHeaders.dropHeaders((Map<String, Object>) defaults,
+          ((Map<String, Object>) own).entrySet().stream()
+              .filter(e -> null != e.getValue()).map(Map.Entry::getKey).toList());
+    }
+    Map<String, Object> merged = (Map<String, Object>) overlay(beneath, opts);
     for (OptionEntry entry : TYPED) {
       if (!Option.has(merged, entry.path())) {
         place(merged, entry.path(), Struct.clone(entry.dflt()));

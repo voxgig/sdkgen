@@ -1416,6 +1416,21 @@ class ConstructionTest extends TestCase
             . " time(s)\n");
     }
 
+    // A client's header replaces the default of the same name, so one goes out.
+    public function test_construction_a_clients_header_replaces_a_default_whatever_its_case(): void
+    {
+        $names = array_keys((array)(self::configured()['headers'] ?? []));
+        if ([] === $names) {
+            $this->markTestSkipped('this SDK sends no header by default');
+        }
+        foreach ($names as $name) {
+            foreach (self::spellings((string)$name) as $own) {
+                [, $given] = $this->headersOf(['auth' => self::OFF, 'headers' => [$own => 'CLIENT01']]);
+                $this->assertSame(['CLIENT01'], self::valuesOf($given, $own), json_encode($given));
+            }
+        }
+    }
+
     // A direct call's headers replace the client's of the same name, so one goes out.
     public function test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case(): void
     {

@@ -1634,6 +1634,20 @@ public class ConstructionTest {
         + replaced + " time(s)");
   }
 
+  // A client's header replaces the default of the same name, so one goes out.
+  @Test
+  public void aClientsHeaderReplacesADefaultWhateverItsCase() {
+    Map<String, Object> defaults = Helpers.toMapAny(configured(Config.makeConfig()).get("headers"));
+    Assumptions.assumeTrue(null != defaults && !defaults.isEmpty(), "this SDK sends no header by default");
+    for (String name : defaults.keySet()) {
+      for (String own : spellings(name)) {
+        Map<String, Object> given = headersOf(
+            fhMap("auth", fhMap("active", false), "headers", fhMap(own, "CLIENT01")), fhMap()).headers();
+        assertEquals(List.of("CLIENT01"), valuesOf(given, name), own + ": " + given);
+      }
+    }
+  }
+
   // A direct call's headers replace the client's of the same name, so one goes out.
   @Test
   public void aDirectCallsHeaderReplacesTheClientsWhateverItsCase() {

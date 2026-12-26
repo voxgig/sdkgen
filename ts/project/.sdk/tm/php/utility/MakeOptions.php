@@ -523,6 +523,15 @@ class ProjectNameMakeOptions
 
         $sys_fetch = self::read($given, 'system.fetch');
 
+        // A header of the caller's replaces the default of its name in any case.
+        $defaults = self::read($cfgopts, 'headers');
+        $own = self::read($opts, 'headers');
+        if (is_array($defaults) && is_array($own)) {
+            ProjectNamePrepareHeaders::dropHeaders($defaults,
+                array_map(static fn($name) => strtolower((string)$name), array_keys($own)));
+            self::place($cfgopts, ProjectNameOption::path('headers'), $defaults);
+        }
+
         // An empty [] reads as a list and would clobber a map under merge.
         $merged = self::overlay(ProjectNameHelpers::empty_maps($cfgopts, $optspec),
             ProjectNameHelpers::empty_maps($opts, $optspec));

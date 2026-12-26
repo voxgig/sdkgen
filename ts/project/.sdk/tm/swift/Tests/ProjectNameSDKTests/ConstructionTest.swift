@@ -1151,6 +1151,21 @@ final class ConstructionTest: XCTestCase {
     print("renamed: the caller's header went out \(sent) time(s) and gave way \(replaced) time(s)")
   }
 
+  // A client's header replaces the default of the same name, so one goes out.
+  func testAClientsHeaderReplacesADefaultWhateverItsCase() throws {
+    let options = SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap)
+    guard let defaults = gp(options, "headers").asMap else {
+      throw XCTSkip("this SDK sends no header by default")
+    }
+    for name in defaults.entries.keys {
+      for own in spellings(name) {
+        let headers = try sentWith(
+          vm(("auth", off), ("headers", .map(vm((own, .string("CLIENT01"))))))).headers
+        XCTAssertEqual(["CLIENT01"], valuesOf(headers, name), own + ": \(headers)")
+      }
+    }
+  }
+
   // A direct call's headers replace the client's of the same name, so one goes out.
   func testADirectCallsHeaderReplacesTheClientsWhateverItsCase() throws {
     let names = ["x-probe-a"] + schemesOf(firstSet).prefix(1).compactMap { declaredHeader($0) }
