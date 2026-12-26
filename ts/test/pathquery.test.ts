@@ -405,19 +405,22 @@ describe('prepareHeaders', () => {
   })
 
   // Source again: the cookie list is read, each argument goes through the
-  // pairing helper, which percent-encodes, and the pairs are joined into the
-  // cookie header with the separator the cookie syntax uses.
+  // pairing helper, which percent-encodes, and the pairs go to the one that
+  // joins them into the cookie header, with the separator that syntax uses.
   test('every target sends a cookie argument in the cookie header', () => {
+    const read = (rel: string) => readFileSync(Path.join(TM, rel), 'utf8')
+    const helpers: Record<string, string> = { lua: read('lua/core/helpers.lua') }
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
-      const src = readFileSync(Path.join(TM, rel), 'utf8')
-      const at = src.indexOf(def)
-      const body = src.slice(at, at + 6000)
+      const src = read(rel)
+      const body = src.slice(src.indexOf(def)).slice(0, 6000)
+      const defines = (name: RegExp, holds: RegExp, span: number) => (src + (helpers[lang] ?? ''))
+        .split(name).slice(1).some((after) => holds.test(after.slice(0, span)))
       const reads = callsArgs('cookie').test(body) || /\bargs\b\W{1,12}cookie\b/.test(body)
-      const encodes = src.split(/cookie[_-]?pair/i).slice(1)
-        .some((after) => /esc_?url/i.test(after.slice(0, 1500)))
-      if (!reads || !/cookie[_-]?pair/i.test(body) || !encodes ||
-        !/["']cookie["']/.test(body) || !/["']; ["']/.test(body)) {
+      if (!reads || !/cookie[_-]?pair|arg_cookies/i.test(body) || !/set[_-]?cookies/i.test(body) ||
+        !defines(/cookie[_-]?pair/i, /esc_?url/i, 1500) ||
+        !defines(/(?:function|func?|fn|defn?|sub|void|let) (?:self\.|helpers\.)?set[_-]?cookies/i,
+          /["']cookie["'][^]*?(?:["']; ["']|\(joined\()|["']; ["'][^]*?["']cookie["']/, 400)) {
         missing.push(lang)
       }
     }

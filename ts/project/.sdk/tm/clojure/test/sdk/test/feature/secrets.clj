@@ -68,24 +68,10 @@
       (= "header" CREDIN) (.toLowerCase ^String name java.util.Locale/ROOT)
       :else name)))
 
-;; The credential a request carries where the scheme places it. Two copies
-;; read as both, joined, so a request still holding the refused one fails.
-(defn- placed [url headers]
-  (let [decode (fn [s] (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
-        found (case CREDIN
-                "query" (let [url (str url)
-                              at (str/index-of url "?")]
-                          (for [pair (if (nil? at) [] (str/split (subs url (inc at)) #"&"))
-                                :let [[k v] (str/split pair #"=" 2)]
-                                :when (= CREDNAME (decode k))]
-                            (decode v)))
-                "cookie" (for [piece (str/split (str (when (vs/ismap headers) (vs/getprop headers "cookie"))) #";")
-                               :let [[k v] (str/split (str/trim piece) #"=" 2)]
-                               :when (= CREDNAME k)]
-                           (str v))
-                (let [v (when (vs/ismap headers) (vs/getprop headers CREDNAME))]
-                  (when (some? v) [(str v)])))]
-    (when (seq found) (str/join ", " found))))
+(def ^:private OWNED (t/scheme-at CREDIN CREDNAME))
+
+;; The credential a request carries where the scheme places it, or nil.
+(defn- placed [url headers] (t/found-at url headers OWNED))
 
 ;; Named explicitly: a project that narrows the default allow.op set would
 ;; otherwise turn these into a false RED (the control leg refused before it
@@ -112,10 +98,8 @@
 (defn- values-of [call name]
   (vec (for [[k v] (:headers call) :when (= (core/lower k) (core/lower name))] (str v))))
 
-;; A header name in lower case, and with its first letter upper case.
-(defn- spellings [name]
-  (let [lower (core/lower name)]
-    [lower (str (core/upper (subs lower 0 1)) (subs lower 1))]))
+;; What a request carried under a scheme, where that scheme places it.
+(defn- carried [call scheme] (t/found-at (:url call) (:headers call) scheme))
 
 
 ;; `reply` is (fn [n url fetchdef] -> [res err]); nil means 200 {ok true}.
@@ -219,6 +203,24 @@
     (when secrets (.put ^java.util.Map opts "feature" (vs/jm "secrets" secrets)))
     (when extra (.putAll ^java.util.Map opts extra))
     (client/make-sdk (t/at-path (keyed-or opts)))))
+
+
+;; An operation that declares the scheme's name as an argument, which its match
+;; gives or not, through the steps it takes to its response.
+(defn- operate
+  ([sdk scheme] (operate sdk scheme (vs/jm)))
+  ([sdk scheme match]
+   (let [utility (client/get-utility sdk)
+         where (t/where-of scheme)
+         own (t/sent-as scheme)
+         args (vs/jm "params" (vs/jt) where (vs/jt (vs/jm "name" own "orig" own "kind" where)))
+         point (vs/jm "parts" (vs/jt "thing") "args" args "params" (vs/jt)
+                      "alias" (vs/jm) "transform" (vs/jm))
+         ctx ((get (deref utility) :make-context) (vs/jm "opname" "load" "point" point "reqmatch" match)
+                                                  (client/get-root-ctx sdk))]
+     (doseq [step [:make-spec :make-request]]
+       (let [[_ err] ((get (deref utility) step) ctx)]
+         (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {}))))))))
 
 
 ;; The feature switched off, whatever the project's model says.
@@ -599,11 +601,10 @@
                        ", after a purchase: " b ", with none: " c)))))))
 
 
-;; A header the caller set under the scheme's name: one that a call passes is
-;; kept, and one of the client's headers option gives way to a credential the
-;; client holds. A query or cookie credential has no header to set.
-(defn- caller-header-checks [rec]
-  (let [names (if (= "header" CREDIN) (spellings CREDNAME) [])
+;; What the caller set under the scheme's name: one that a call passes is kept,
+;; and one of the client's options gives way to a credential the client holds.
+(defn- caller-credential-checks [rec]
+  (let [ways (t/ways OWNED "OWN01")
         states ["option" "empty" "key" "token"]
         ;; A client: the key as its option with the feature off, or the feature
         ;; on with a chain that resolves nothing, the key, or a refresh token
@@ -618,58 +619,49 @@
                               "token" [:secrets (sekopts "name" "refresh_token"
                                                          "providers" (vs/jt (fixed-provider "refresh_token" "REFRESH01"))
                                                          "exchange" (vs/jm "active" true))])
-                            more)))
-        ;; A call giving the header as an argument that its operation declares.
-        by-argument (fn [sdk name]
-                      (let [point (vs/jm "args" (vs/jm "header" (vs/jt (vs/jm "name" "own" "orig" name))))
-                            ctx (core/make-context (vs/jm "opname" "load" "point" point
-                                                          "reqmatch" (vs/jm "own" "OWN01"))
-                                                   (core/client-root-ctx sdk))
-                            [_ err] ((core/uget ctx :fetcher) ctx (str BASE "/thing")
-                                                              (vs/jm "method" "GET" "headers" (vs/jm name "OWN01")))]
-                        (t/is-nil err (str (core/err-msg err)))))]
+                            more)))]
 
     (t/run-check
-     rec "secrets-a-calls-own-header-goes-out-as-passed-and-its-refusal-buys-nothing"
+     rec "secrets-what-a-call-passes-itself-goes-out-as-passed-and-its-refusal-buys-nothing"
      (fn []
        (let [kept (atom 0)]
-         (doseq [state states name names]
+         (doseq [state states [at value :as way] ways]
            (let [stub (grant-fetch :api (constantly 401))
                  sdk (client-in stub state)]
-             (client/direct sdk (vs/jm "path" "/thing" "ctrl" (vs/jm "headers" (vs/jm name "OWN01"))))
-             (client/direct sdk (vs/jm "path" "/thing" "headers" (vs/jm name "OWN01")))
-             (by-argument sdk name)
+             (doseq [[k part] (if (= "query" CREDIN)
+                                [["query" (vs/jm CREDNAME "OWN01")] ["path" (str "/thing?" CREDNAME "=OWN01")]]
+                                [["ctrl" (vs/jm at value)] [at value]])]
+               (client/direct sdk (vs/jm "path" "/thing" k part)))
+             (operate sdk OWNED (vs/jm CREDNAME "OWN01"))
              (t/is-eq (count (token-calls stub)) 0 (str state ": a token was bought"))
              (t/is-eq (count (api-calls stub)) 3 (str state ": a refusal was retried"))
              (doseq [call (api-calls stub)]
-               (t/is-eq (values-of call name) ["OWN01"] (str state ": " name ": " (pr-str (:headers call))))
+               (t/is-eq (carried call OWNED) "OWN01"
+                        (str state ": " (t/shown-way way) ": " (:url call) " " (pr-str (:headers call))))
                (swap! kept inc))))
-         (println (str "secrets: the call's own header kept on " @kept " of "
-                       (* 3 (count states) (count names)) " request(s)")))))
+         (println (str "secrets: the call's own " CREDIN " kept on " @kept " of "
+                       (* 3 (count states) (count ways)) " request(s)")))))
 
     (t/run-check
-     rec "secrets-the-clients-header-gives-way-to-a-credential-the-client-holds-and-to-nothing-else"
+     rec "secrets-what-the-client-sets-gives-way-to-a-credential-the-client-holds-and-to-nothing-else"
      (fn []
        (let [tally (atom {:sent 0 :replaced 0})]
-         (doseq [on [true false] state states name names]
+         (doseq [on [true false] state states [at value :as way] ways]
            (let [stub (grant-fetch :api (constantly 401))
-                 sdk (client-in stub state :auth-off (not on) :extra (vs/jm "headers" (vs/jm name "OWN01")))
-                 which (str "auth " (if on "on" "off") ", " state ": " name)
+                 which (str "auth " (if on "on" "off") ", " state ": " (t/shown-way way))
                  bought (and on (= "token" state))
                  held (and on (not= "empty" state))]
-             (client/direct sdk (vs/jm "path" "/thing"))
+             (operate (client-in stub state :auth-off (not on) :extra (vs/jm at value)) OWNED)
              (t/is-eq (count (token-calls stub)) (if bought 2 0) which)
              (t/is-eq (count (api-calls stub)) (if bought 2 1) which)
              (doseq [[i call] (map-indexed vector (api-calls stub))
-                     :let [values (values-of call name)
-                           seen (str which ": " (pr-str (:headers call)))]]
-               (t/is-eq (count values) 1 seen)
+                     :let [seen (str which ": " (:url call) " " (pr-str (:headers call)))]]
                (if held
-                 (credential-is (first values) (if bought (str "ACCESS0" (inc i)) "HELDKEY01") seen
+                 (credential-is (carried call OWNED) (if bought (str "ACCESS0" (inc i)) "HELDKEY01") seen
                                 (if (= "option" state) "PASS01" ""))
-                 (t/is-eq values ["OWN01"] seen))
+                 (t/is-eq (carried call OWNED) "OWN01" seen))
                (swap! tally update (if held :replaced :sent) inc))))
-         (println (str "secrets: the client's header sent on " (:sent @tally) " request(s), replaced on "
+         (println (str "secrets: the client's " CREDIN " sent on " (:sent @tally) " request(s), replaced on "
                        (:replaced @tally))))))))
 
 
@@ -1268,36 +1260,9 @@
                      (and (= 1 (count l)) (= kind (vs/getprop (first l) "kind")) (also (first l))))
                   SETS))))
 
-;; The header a scheme sends its credential in; nil where it sends it in none.
-(defn- header-of [scheme]
-  (let [where (vs/getpath scheme "auth.in")
-        name (vs/getpath scheme "auth.name")]
-    (when (and (not= "hmac" (vs/getprop scheme "kind")) (not (#{"query" "cookie"} where)))
-      (if (and (string? name) (seq name)) name "Authorization"))))
-
-;; What a request carries under one scheme of a set, where that scheme places it.
-(defn- carried [call scheme]
-  (let [where (let [w (vs/getpath scheme "auth.in")] (if (#{"query" "cookie"} w) w "header"))
-        name (let [n (vs/getpath scheme "auth.name")] (if (and (string? n) (seq n)) n "Authorization"))
-        decode (fn [s] (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
-        found (case where
-                "query" (let [url (str (:url call))
-                              at (str/index-of url "?")]
-                          (for [pair (if (nil? at) [] (str/split (subs url (inc at)) #"&"))
-                                :let [[k v] (str/split pair #"=" 2)]
-                                :when (= name (decode k))]
-                            (decode v)))
-                "cookie" (for [piece (str/split (str/join ";" (values-of call "cookie")) #";")
-                               :let [[k v] (str/split (str/trim piece) #"=" 2)]
-                               :when (= name k)]
-                           (str v))
-                (values-of call name))]
-    (when (seq found) (str/join ", " found))))
-
 (defn- formed [scheme value]
-  (let [where (let [w (vs/getpath scheme "auth.in")] (if (string? w) w "header"))
-        prefix (vs/getpath scheme "auth.prefix")]
-    (if (and (= "header" where) (string? prefix) (seq prefix)) (str prefix " " value) value)))
+  (let [prefix (vs/getpath scheme "auth.prefix")]
+    (if (and (= "header" (t/where-of scheme)) (string? prefix) (seq prefix)) (str prefix " " value) value)))
 
 (defn- base64 [^String text]
   (.encodeToString (java.util.Base64/getEncoder) (.getBytes text "UTF-8")))
@@ -1622,53 +1587,44 @@
                (t/is-eq (carried (second api) buyer) (formed buyer "ACCESS01") label)
                (count! :again 1)))))))
 
-    ;; As u-prepare-auth has it for the options' own credentials: the caller's
-    ;; header stands in for the scheme it names, and under the first set's name
+    ;; As u-prepare-auth has it for the options' own credentials: what the caller
+    ;; sets stands in for the scheme it names, and under the first set's name
     ;; gives way to another set the chain resolves.
     (t/run-check
-     rec "secrets-sets-the-callers-header-goes-out-beside-a-set-the-chain-resolves-in-part-and-not-beside-another"
+     rec "secrets-sets-what-the-caller-sets-goes-out-beside-a-set-the-chain-resolves-in-part-and-not-beside-another"
      (fn []
-       (let [headers-of (fn [s] (keep header-of (set-schemes s)))
-             first-names (vec (headers-of (first SETS)))
-             lower (set (map core/lower first-names))
+       (let [ours (t/placers (first SETS))
              raw (filterv #(and (distinct-env? %) (every? (fn [x] (RAWKINDS (vs/getprop x "kind"))) (set-schemes %)))
                           SETS)
              several (filterv #(< 1 (count (set-schemes %))) raw)
-             others (filterv (fn [s] (and (seq first-names)
-                                          (not-any? #(contains? lower (core/lower %)) (headers-of s))))
-                             raw)
-             ;; The one request of a client of a set, with the caller's header
-             ;; and a chain that holds these options.
-             called (fn [s own ids]
+             others (filterv #(and (seq ours) (not (t/shares-name? ours (set-schemes %)))) raw)
+             ;; The one request of a client of a set, with what the caller set and
+             ;; a chain that holds these options.
+             called (fn [s scheme way ids]
                       (let [stub (set-fetch)
-                            res (client/direct (set-sdk stub (vs/getprop s "name") BASE
-                                                        [["headers" (vs/jm own "CALLER01")]]
-                                                        (chain (map (fn [id] [id "CHAINED01"]) ids)))
-                                               (vs/jm "path" "/thing"))]
-                        (t/is-eq (vs/getprop res "ok") true (brief res))
+                            held (chain (map (fn [id] [id "CHAINED01"]) ids))]
+                        (operate (set-sdk stub (vs/getprop s "name") BASE [way] held) scheme)
                         (t/is-eq (count (api-of stub)) 1 "one request")
-                        (first (api-of stub))))]
+                        (first (api-of stub))))
+             shown (fn [way call] (str (t/shown-way way) ": " (:url call) " " (pr-str (:headers call))))]
          (if (and (empty? several) (empty? others))
-           (set-skip "no set of this SDK leaves a header for the caller to set")
+           (set-skip "no set of this SDK leaves a name for the caller to set")
            (do
              (doseq [s several
                      [at scheme] (map-indexed vector (set-schemes s))
-                     :let [name (header-of scheme)
-                           partners (vec (keep-indexed (fn [i x] (when (not= i at) x)) (set-schemes s)))]
-                     :when name
-                     own (spellings name)
-                     :let [call (called s own (mapcat t/slot-ids partners))
-                           label (str own ": " (pr-str (:headers call)))]]
-               (t/is-eq (values-of call own) ["CALLER01"] label)
+                     :let [partners (vec (keep-indexed (fn [i x] (when (not= i at) x)) (set-schemes s)))]
+                     way (t/ways scheme "CALLER01")
+                     :let [call (called s scheme way (mapcat t/slot-ids partners))]]
+               (t/is-eq (carried call scheme) "CALLER01" (shown way call))
                (doseq [partner partners]
-                 (t/is-eq (carried call partner) (formed partner "CHAINED01") label))
+                 (t/is-eq (carried call partner) (formed partner "CHAINED01") (shown way call)))
                (count! :beside 1))
-             (doseq [s others own (mapcat spellings first-names)]
-               (let [call (called s own (t/set-ids s))]
-                 (t/is-eq (values-of call own) [] (str own " beside the set: " (pr-str (:headers call))))
+             (doseq [s others scheme ours way (t/ways scheme "CALLER01")]
+               (let [call (called s scheme way (t/set-ids s))]
+                 (t/is-nil (carried call scheme) (str "beside the set: " (shown way call)))
                  (count! :gave 1))
-               (let [call (called s own [])]
-                 (t/is-eq (values-of call own) ["CALLER01"] (str own ": " (pr-str (:headers call))))
+               (let [call (called s scheme way [])]
+                 (t/is-eq (carried call scheme) "CALLER01" (shown way call))
                  (count! :stood 1))))))))
 
     (let [s @seen]
@@ -1681,7 +1637,7 @@
       (println (str "secrets: " (:given s) " value(s) given in code reached their own scheme, "
                     (:scope s) " token request(s) carried their scheme's scope, and " (:again s)
                     " set(s) resolved in part were asked again"))
-      (println (str "secrets: the caller's header went out beside " (:beside s)
+      (println (str "secrets: the caller's credential went out beside " (:beside s)
                     " set(s) resolved in part, gave way to " (:gave s) " other set(s), and went out for "
                     (:stood s) " that resolved none")))))
 
@@ -1691,7 +1647,7 @@
   (if (nil? (t/keyed))
     (println (str "SKIP secrets: " t/UNKEYED))
     (do (placement-checks rec)
-        (caller-header-checks rec)
+        (caller-credential-checks rec)
         (set-checks rec))))
 
 

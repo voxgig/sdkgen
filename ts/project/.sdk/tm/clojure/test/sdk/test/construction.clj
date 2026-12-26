@@ -73,11 +73,6 @@
 (defn- values-of [wire name]
   (vec (for [[k v] (:headers wire) :when (= (core/lower k) (core/lower name))] v)))
 
-;; A header name in lower case, and with its first letter upper case.
-(defn- spellings [name]
-  (let [lower (core/lower name)]
-    [lower (str (core/upper (subs lower 0 1)) (subs lower 1))]))
-
 (defn- fetching [fetch] (vs/jm "fetcher" (fn [_ctx url fetchdef] (fetch url fetchdef))))
 
 (defn- keyless-opts [fetch]
@@ -183,27 +178,80 @@
                   (str "a credential header was sent: " seen))
       (println "keyless: sent 1 request, no credential"))))
 
-(defn- unauthorized [credential needs auth lone]
-  (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
-                     "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
-        [fetch sent] (answering 401 "Unauthorized")
-        answer (fn [& extras]
-                 (let [opts (vs/jm "base" keyless-base "utility" (fetching fetch))
-                       _ (doseq [extra extras] (.putAll ^java.util.Map opts ^java.util.Map extra))
-                       cl (client/make-sdk (t/at-path opts))
-                       utility (client/get-utility cl)
-                       ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point)
-                                                                (client/get-root-ctx cl))]
-                   (doseq [step [:make-spec :make-request :make-response]]
-                     (let [[_ err] ((get (deref utility) step) ctx)]
-                       (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
-                   (let [result (core/oget ctx :result)
-                         err (core/oget result :err)]
-                     (t/is-eq (core/err-code err) "request_status" (core/err-msg err))
-                     (t/is-eq (core/oget result :status) 401 "status")
-                     (core/err-msg err))))
+;; Options of these values, each at its path.
+(defn- options-of [entries]
+  (reduce (fn [out [at value]] (t/place out at (vs/clone value))) (vs/jm) entries))
+
+;; A key for the first set, which may need no option.
+(defn- first-keys [value]
+  (let [needs (:needs (first-set-facts (config/shared-config)))
+        paths (if (seq needs) (map t/home-of needs) (map t/setting-path (take 1 (t/bound-ids))))]
+    (mapv #(vector % value) paths)))
+
+(defn- client-of [options fetch]
+  (client/make-sdk (t/at-path (doto (vs/jm "base" keyless-base "system" (vs/jm "fetch" fetch))
+                                (.putAll ^java.util.Map options)))))
+
+;; One direct call of a client of these options, given parts of its own.
+(defn- directly [options & call]
+  (let [[fetch sent] (answering 200 "OK")
+        cl (client-of options fetch)
+        res (client/direct cl (apply vs/jm "path" "/probe" "method" "GET" call))]
+    (t/is-eq (vs/getprop res "ok") true (str "the request failed: " (core/err-msg (vs/getprop res "err"))))
+    (t/is-eq (count @sent) 1 "one request")
+    {:client cl :wire (peek @sent)}))
+
+;; A request the server refuses as unauthorized, for a client of these options:
+;; the message, and what it carried. Its operation declares the scheme's name
+;; as an argument, which the match gives or not.
+(defn- answer-401
+  ([options] (answer-401 options nil))
+  ([options scheme] (answer-401 options scheme (vs/jm)))
+  ([options scheme match]
+   (let [[fetch sent] (answering 401 "Unauthorized")
+         cl (client-of options fetch)
+         utility (client/get-utility cl)
+         args (vs/jm "params" (vs/jt))
+         _ (when (some? scheme)
+             (let [where (t/where-of scheme) own (t/sent-as scheme)]
+               (.put ^java.util.Map args where (vs/jt (vs/jm "name" own "orig" own "kind" where)))))
+         point (vs/jm "parts" (vs/jt) "args" args "params" (vs/jt) "alias" (vs/jm) "transform" (vs/jm))
+         ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point "reqmatch" match)
+                                                  (client/get-root-ctx cl))]
+     (doseq [step [:make-spec :make-request :make-response]]
+       (let [[_ err] ((get (deref utility) step) ctx)]
+         (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
+     (let [result (core/oget ctx :result)
+           err (core/oget result :err)]
+       (t/is-eq (core/err-code err) "request_status" (core/err-msg err))
+       (t/is-eq (core/oget result :status) 401 "status")
+       {:client cl :wire (peek @sent) :said (str (core/err-msg err))}))))
+
+;; What one request carries under a scheme, where that scheme places it.
+(defn- carried [wire scheme] (t/found-at (:url wire) (:headers wire) scheme))
+
+;; Whether a request carries one credential under a scheme, and nowhere this value.
+(defn- carries-one?
+  ([wire scheme] (carries-one? wire scheme nil))
+  ([wire scheme but]
+   (let [value (str (carried wire scheme))]
+     (and (not= "" value) (not (str/includes? value ", "))
+          (or (nil? but) (not (str/includes? (pr-str wire) but)))))))
+
+;; A value that went out as a credential is one the cleaned copies mask.
+(defn- registered? [got value]
+  (not (str/includes? (str (core/u-clean (client/get-root-ctx (:client got)) value)) value)))
+
+;; The parts of a direct call that pass a value under a scheme's name.
+(defn- passing [scheme value]
+  (let [own (t/sent-as scheme)]
+    (if (= "query" (t/where-of scheme))
+      [["query" (vs/jm own value)] ["path" (str "/probe?" own "=" value)]]
+      (vec (reverse (t/ways scheme value))))))
+
+(defn- unauthorized [credential needs options]
+  (let [answer (fn [given] (:said (answer-401 given)))
         bare "request: 401: Unauthorized"
-        keyed (fn [] (t/holding (map t/home-of (if (seq needs) needs (t/bound))) "k1"))
         named (str/join " and " needs)
         unset (fn [names] (str ": the " (str/join " and " names)
                                (if (< 1 (count names)) " options are" " option is") " not set"))]
@@ -220,7 +268,7 @@
       (t/is-eq (answer (off)) (str bare ": auth is switched off for this client")
                "a 401 with auth off")
       (println "keyless: 401 with auth off says so"))
-    (let [said (answer (keyed))]
+    (let [said (answer (options-of (first-keys "k1")))]
       (t/is-eq said bare "a 401 with a credential")
       (println (str "keyless: 401 with a credential reads " said)))
     ;; Station places the credential after the auth step, which leaves no mark.
@@ -228,33 +276,28 @@
       (t/is-eq (answer (vs/jm "feature" (vs/jm "station" (vs/jm "active" true)) "extend" (vs/jt (station))))
                bare "a 401 with station active")
       (println "keyless: 401 with station active reads bare"))
-    ;; The caller's own header under the scheme's name, in lower case and with
-    ;; its first letter upper case: it goes out where the client places no
-    ;; credential and gives way to the one it places, one header either way,
+    ;; What the caller sets under the scheme's name goes out where the client
+    ;; places no credential and gives way to the one it places, once either way,
     ;; and the refusal names no option. A set of several schemes has no one name.
     (when (empty? credential)
-      ;; The config omits the name where it is the default.
-      (let [lower (let [n (vs/getprop auth "name")]
-                    (cond (string? n) (core/lower n) (seq needs) "authorization" :else ""))
-            where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))]
-        (if (or (not lone) (not= "header" where) (empty? lower))
-          (println "keyless: 401 with the caller's own header: none, the scheme places no header")
-          (let [placed (doall
-                        (for [own (spellings lower)
-                              [way extra gives-way] [["no key" (vs/jm) false]
-                                                     ["auth off" (off) false]
-                                                     ["a key" (keyed) true]]
-                              :let [said (answer extra (vs/jm "headers" (vs/jm own "OWN01")))
-                                    wire (peek @sent)
-                                    values (values-of wire lower)
-                                    label (str own " with " way ": " (pr-str wire))]]
-                          (do (t/is-eq (count values) 1 label)
-                              (t/is-eq (not= ["OWN01"] values) gives-way label)
-                              (t/is-eq said bare label)
-                              gives-way)))
-                replaced (count (filter true? placed))]
-            (println (str "keyless: 401 with the caller's own header: sent " (- (count placed) replaced)
-                          ", replaced " replaced ", bare " (count placed)))))))))
+      (let [schemes (schemes-of (first (sets)))
+            scheme (or (first schemes) (vs/jm "auth" (vs/getprop options "auth")))]
+        (if (or (< 1 (count schemes)) (and (empty? needs) (nil? (vs/getpath scheme "auth.name"))))
+          (println "keyless: 401 with the caller's own credential: none, the first set has no one name")
+          (let [gave (doall
+                      (for [way (t/ways scheme "OWN01")
+                            [state extra gives] [["no key" [] false]
+                                                 ["auth off" [["auth.active" false]] false]
+                                                 ["a key" (first-keys "k1") true]]
+                            :let [{:keys [wire said]} (answer-401 (options-of (cons way extra)) scheme)
+                                  label (str (t/shown-way way) " with " state ": " (pr-str wire))]]
+                        (do (t/is-true (if gives (carries-one? wire scheme "OWN01") (= "OWN01" (carried wire scheme)))
+                                       label)
+                            (t/is-eq said bare label)
+                            gives)))
+                replaced (count (filter true? gave))]
+            (println (str "keyless: 401 with the caller's own " (t/where-of scheme) ": sent "
+                          (- (count gave) replaced) ", replaced " replaced ", bare " (count gave)))))))))
 
 ;; The accessor and load of the first entity whose load takes a path
 ;; parameter, or nil.
@@ -310,72 +353,13 @@
                 {:seen #{} :out []}
                 (mapcat schemes-of all))))
 
-;; The message of a request the server refused as unauthorized, and what it
-;; carried, for a client of these options.
-(defn- answer-401 [options]
-  (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
-                     "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
-        [fetch sent] (answering 401 "Unauthorized")
-        opts (doto (vs/jm "base" keyless-base "system" (vs/jm "fetch" fetch)) (.putAll ^java.util.Map options))
-        cl (client/make-sdk (t/at-path opts))
-        utility (client/get-utility cl)
-        ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point) (client/get-root-ctx cl))]
-    (doseq [step [:make-spec :make-request :make-response]]
-      (let [[_ err] ((get (deref utility) step) ctx)]
-        (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
-    (let [result (core/oget ctx :result)
-          said (core/err-msg (core/oget result :err))]
-      (t/is-eq (core/oget result :status) 401 (str said))
-      [(str said) (peek @sent)])))
-
-;; A client of these options, and what one direct call of it carried.
-(defn- sent-with
-  ([options] (sent-with options (vs/jm)))
-  ([options headers]
-   (let [[fetch sent] (answering 200 "OK")
-         opts (doto (vs/jm) (.putAll ^java.util.Map options)
-                (.put "base" keyless-base) (.put "system" (vs/jm "fetch" fetch)))
-         cl (client/make-sdk (t/at-path opts))
-         res (client/direct cl (vs/jm "path" "/probe" "method" "GET" "headers" headers))]
-     (t/is-eq (vs/getprop res "ok") true (str "the request failed: " (core/err-msg (vs/getprop res "err"))))
-     (t/is-eq (count @sent) 1 "one request")
-     [cl (peek @sent)])))
-
-;; The header a scheme's credential goes in; nil where it goes in none.
-(defn- declared-header [scheme]
-  (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
-        name (vs/getprop auth "name")]
-    (when (and (not= "hmac" (vs/getprop scheme "kind")) (= "header" (vs/getprop auth "in" "header")))
-      (if (and (string? name) (seq name)) name "Authorization"))))
-
-(defn- declared-headers [schemes] (vec (keep declared-header schemes)))
-
 ;; Whether each scheme of a set places a credential.
 (defn- places-each? [s]
   (every? #(contains? #{"apikey" "bearer" "basic"} (vs/getprop % "kind")) (schemes-of s)))
 
-;; What one request carries under a scheme, where that scheme places it.
-(defn- carried [wire scheme]
-  (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
-        where (vs/getprop auth "in" "header")
-        name (str (vs/getprop auth "name" "Authorization"))
-        decoded #(java.net.URLDecoder/decode ^String % "UTF-8")
-        found (case where
-                "query" (for [pair (str/split (or (second (re-find #"\?(.*)" (:url wire))) "") #"&")
-                              :let [[k v] (str/split pair #"=" 2)]
-                              :when (= name (decoded k))]
-                          (decoded (or v "")))
-                "cookie" (for [piece (str/split (str/join ";" (values-of wire "cookie")) #";")
-                               :let [[k v] (str/split (str/trim piece) #"=" 2)]
-                               :when (= name k)]
-                           (or v ""))
-                (values-of wire name))]
-    (when (seq found) (str/join ", " found))))
-
 (defn- formed [scheme value]
-  (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
-        prefix (when (= "header" (vs/getprop auth "in" "header")) (vs/getprop auth "prefix"))]
-    (if (and (string? prefix) (not= "" prefix)) (str prefix " " value) value)))
+  (let [prefix (vs/getpath scheme "auth.prefix")]
+    (if (and (= "header" (t/where-of scheme)) (string? prefix) (seq prefix)) (str prefix " " value) value)))
 
 (defn run [rec]
   ;; Every client reads the one config, and each keeps its own options.
@@ -429,10 +413,7 @@
     (fn []
       (let [cfg (config/make-config)
             options (t/at-home (map-or (vs/getprop cfg "options") (vs/jm)))
-            {first-set :set credential :required needs :needs signs :signs} (first-set-facts cfg)
-            lone (or (nil? first-set) (= 1 (count (schemes-of first-set))))
-            auth (map-or (when first-set (vs/getprop (first (schemes-of first-set)) "auth"))
-                         (map-or (vs/getprop options "auth") (vs/jm)))]
+            {credential :required needs :needs signs :signs} (first-set-facts cfg)]
         (cond
           signs
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
@@ -443,7 +424,7 @@
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
           (println "keyless: skipped, this SDK's config sets a credential")
 
-          :else (unauthorized credential needs auth lone)))))
+          :else (unauthorized credential needs options)))))
 
   ;; A client without the credential the project requires is refused, unless exempt.
   (t/run-check rec "construction-refuses-without-the-credential"
@@ -940,7 +921,7 @@
                           ways (cond-> [(naming (doto (vs/jm) (.putAll ^java.util.Map keys)) (set-name s))]
                                  (= (set-name s) (chosen-name (chose keys))) (conj keys))]
                     options ways
-                    :let [[_ wire] (sent-with (quietly options))]
+                    :let [{wire :wire} (directly (quietly options))]
                     [i scheme] (map-indexed vector schemes)]
               (let [value (if (= "basic" (vs/getprop scheme "kind"))
                             (.encodeToString (java.util.Base64/getEncoder)
@@ -952,115 +933,117 @@
             (println (str "sets: placed " @placed " credential(s) of " (count several)
                           " set(s) of several schemes, each where its scheme declares it")))))))
 
-  ;; auth.name moves the credential of a set of one scheme. The caller's header
+  ;; auth.name moves the credential of a set of one scheme. What the caller sets
   ;; under either name goes out where the client places none, and is a value to
   ;; clean; both names give way to a credential the client places.
-  (t/run-check rec "construction-a-callers-header-under-a-renamed-credential"
+  (t/run-check rec "construction-what-a-caller-sets-under-a-renamed-credential"
     (fn []
-      (let [cfg (config/make-config)
+      (let [cfg (config/shared-config)
             options (t/at-home (map-or (vs/getprop cfg "options") (vs/jm)))
-            {first-set :set credential :required needs :needs} (first-set-facts cfg)
-            schemes (schemes-of first-set)
+            {first-set :set credential :required} (first-set-facts cfg)
             configured (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
-            declared (when (and (= 1 (count schemes)) (not configured)) (declared-header (first schemes)))
-            why (if (nil? declared)
-                  "renamed: skipped, the first set of this SDK places no one header a client could rename"
+            own (when (and (= 1 (count (schemes-of first-set))) (not configured)) (first (t/placers first-set)))
+            why (if (nil? own)
+                  "renamed: skipped, the first set of this SDK places no one credential a client could rename"
                   (resolved))]
         (if why
           (do (println why) :skipped)
-          (let [renamed "X-App-Id"
-                names (into (spellings declared) (spellings renamed))
-                without (if (empty? credential) [off vs/jm] [off])
-                given (fn [own more]
-                        (-> more (t/place "auth.name" renamed) (t/place "headers" (vs/jm own "RENAMED01"))))]
-            (doseq [own names way without
-                    :let [[cl wire] (sent-with (given own (way)))]]
-              (t/is-eq (vec (for [[k v] (:headers wire) :when (str/includes? v "RENAMED01")] k)) [own]
-                       (str own ": " (pr-str wire)))
-              (t/is-false (str/includes? (str (core/u-clean (client/get-root-ctx cl) "RENAMED01")) "RENAMED01")
-                          (str own " went out unregistered")))
-            (doseq [own names
-                    :let [[_ wire] (sent-with (given own (t/holding (map t/home-of needs) "KEYED01")))]]
-              (t/is-false (str/includes? (pr-str wire) "RENAMED01")
-                          (str own " went out beside the credential: " (pr-str wire)))
-              (t/is-eq (count (values-of wire renamed)) 1 (str own ": " (pr-str wire))))
-            (println (str "renamed: the caller's header went out " (* (count names) (count without))
-                          " time(s) and gave way " (count names) " time(s)")))))))
+          (let [renamed (t/scheme-at (t/where-of own) "X-App-Id")
+                without (cond-> [[["auth.active" false]]] (empty? credential) (conj []))
+                ways (vec (for [scheme [own renamed] way (t/ways scheme "RENAMED01")] [scheme way]))
+                ask (fn [scheme way more]
+                      (answer-401 (options-of (concat [way ["auth.name" "X-App-Id"]] more)) scheme))]
+            (doseq [[scheme way] ways more without
+                    :let [got (ask scheme way more)
+                          label (str (t/shown-way way) ": " (pr-str (:wire got)))]]
+              (t/is-eq (carried (:wire got) scheme) "RENAMED01" label)
+              (t/is-true (registered? got "RENAMED01") (str label ": went out unregistered")))
+            (doseq [[scheme way] ways
+                    :let [{wire :wire} (ask scheme way (first-keys "KEYED01"))]]
+              (t/is-true (carries-one? wire renamed "RENAMED01")
+                         (str (t/shown-way way) " beside the credential: " (pr-str wire))))
+            (println (str "renamed: the caller's " (t/where-of own) " went out " (* (count ways) (count without))
+                          " time(s) and gave way " (count ways) " time(s)")))))))
 
   ;; A client's header replaces the default of the same name, so one goes out.
   (t/run-check rec "construction-a-clients-header-replaces-a-default-whatever-its-case"
     (fn []
       (doseq [name (vs/keysof (vs/getprop (t/at-home (vs/getprop (config/shared-config) "options")) "headers"))
-              own (spellings name)
-              :let [[_ wire] (sent-with (doto (off) (.put "headers" (vs/jm own "CLIENT01"))))]]
+              own (t/spellings name)
+              :let [{wire :wire} (directly (doto (off) (.put "headers" (vs/jm own "CLIENT01"))))]]
         (t/is-eq (values-of wire name) ["CLIENT01"] (str own ": " (pr-str wire))))))
 
-  ;; A direct call's headers replace the client's of the same name, and the credential
-  ;; it would send there, so one goes out.
-  (t/run-check rec "construction-a-direct-calls-header-replaces-the-clients-whatever-its-case"
+  ;; What a call passes under a name, itself or as its operation's argument, goes
+  ;; out in place of the client's and of the credential, and the call is not
+  ;; changed.
+  (t/run-check rec "construction-what-a-call-passes-replaces-the-clients-whatever-a-headers-case"
     (fn []
-      (let [{first-set :set needs :needs} (first-set-facts (config/make-config))
-            schemes (schemes-of first-set)
-            declared (declared-headers schemes)
-            keyed (fn [] (t/holding (map t/home-of needs) "KEYED01"))]
-        (doseq [[name given] (concat (for [name (cons "x-probe-a" declared)] [name off])
-                                     (when (= 1 (count schemes)) (for [name declared] [name keyed])))
-                :let [[lower upper] (spellings name)]
-                [ours theirs] [[lower upper] [upper lower]]
-                :let [options (t/place (given) "headers" (vs/jm ours "CLIENT01"))
-                      [_ wire] (sent-with options (vs/jm theirs "CALL01"))]]
-          (t/is-eq (values-of wire name) ["CALL01"] (str theirs " over " ours ": " (pr-str wire)))))))
+      (let [first-set (first (sets))
+            switched-off [["auth.active" false]]
+            givens (cond-> [switched-off] (= 1 (count (schemes-of first-set))) (conj (first-keys "KEYED01")))
+            cases (into [[(t/scheme-at "header" "x-probe-a") switched-off]]
+                        (for [scheme (take 1 (t/placers first-set)) given givens] [scheme given]))
+            sent (atom 0)]
+        (doseq [[i [scheme given]] (map-indexed vector cases)
+                [j call] (map-indexed vector (passing scheme "CALL01"))
+                :let [clients (t/ways scheme "CLIENT01")
+                      options (options-of (cons (nth clients (mod j (count clients))) given))
+                      passed (t/shown-way call)
+                      got (apply directly options call)
+                      label (str passed ": " (pr-str (:wire got)))
+                      {wire :wire} (answer-401 options scheme (vs/jm (t/sent-as scheme) "CALL01"))]]
+          (t/is-eq (carried (:wire got) scheme) "CALL01" label)
+          (t/is-eq (t/shown-way call) passed (str label ": the call was changed"))
+          (t/is-true (or (zero? i) (registered? got "CALL01")) (str label ": went out unregistered"))
+          (t/is-eq (carried wire scheme) "CALL01" (str "an argument: " (pr-str wire)))
+          (swap! sent + 2))
+        (println (str "call: what a call passed went out " @sent " time(s)")))))
 
-  ;; In a set of several, the caller's header stands in for the scheme it names
+  ;; In a set of several, what the caller sets stands in for the scheme it names
   ;; and goes out beside the credentials of the others. Under the first set's
   ;; name it gives way to another set, and goes out where that one sends nothing.
-  (t/run-check rec "construction-a-callers-header-beside-a-set"
+  (t/run-check rec "construction-what-a-caller-sets-beside-a-set"
     (fn []
-      (let [first-names (declared-headers (schemes-of (first (sets))))
-            lower (set (map core/lower first-names))
+      (let [ours (t/placers (first (sets)))
             raw (filterv #(and (empty? (strs (vs/getprop % "credential"))) (places-each? %)) (sets))
             several (filterv #(< 1 (count (schemes-of %))) raw)
-            others (filterv (fn [s] (and (seq first-names)
-                                         (not-any? #(contains? lower (core/lower %))
-                                                   (declared-headers (schemes-of s)))))
-                            raw)
-            ask (fn [s own options]
-                  (answer-401 (doto (naming options (set-name s)) (.put "headers" (vs/jm own "CALLER01")))))
+            others (filterv #(and (seq ours) (not (t/shares-name? ours (schemes-of %)))) raw)
+            ask (fn [s scheme [at value] options]
+                  (answer-401 (t/place (naming options (set-name s)) at value) scheme))
             beside (atom 0)
             without (atom 0)
             why (if (and (empty? several) (empty? others))
-                  (str "SKIP construction-a-callers-header-beside-a-set: "
-                       "no set of this SDK leaves a header for the caller to set")
+                  (str "SKIP construction-what-a-caller-sets-beside-a-set: "
+                       "no set of this SDK leaves a name for the caller to set")
                   (resolved))]
         (if why
           (do (println why) :skipped)
           (do
             (doseq [s several
                     [at scheme] (map-indexed vector (schemes-of s))
-                    :let [name (declared-header scheme)
-                          partners (vec (keep-indexed (fn [i x] (when (not= i at) x)) (schemes-of s)))]
-                    :when name
-                    own (spellings name)
+                    :let [partners (vec (keep-indexed (fn [i x] (when (not= i at) x)) (schemes-of s)))]
+                    way (t/ways scheme "CALLER01")
                     :let [held (t/holding (map t/setting-path (mapcat t/slot-ids partners)) "SETKEY01")
-                          [said wire] (ask s own held)
-                          label (str (set-name s) ": " own ": " (pr-str wire))]]
-              (t/is-eq (values-of wire own) ["CALLER01"] label)
-              (doseq [theirs (declared-headers partners)] (t/is-eq (count (values-of wire theirs)) 1 label))
+                          {:keys [said wire]} (ask s scheme way held)
+                          label (str (set-name s) ": " (t/shown-way way) ": " (pr-str wire))]]
+              (t/is-eq (carried wire scheme) "CALLER01" label)
+              (doseq [theirs partners] (t/is-true (carries-one? wire theirs) label))
               (t/is-eq said "request: 401: Unauthorized" label)
               (swap! beside inc))
-            (doseq [s others own (mapcat spellings first-names)]
-              (let [[_ wire] (ask s own (keys-of s))]
-                (t/is-eq (values-of wire own) [] (str own " beside " (set-name s) ": " (pr-str wire))))
-              (let [[_ wire] (ask s own (vs/jm))]
-                (t/is-eq (values-of wire own) ["CALLER01"] (str own " for " (set-name s) ": " (pr-str wire))))
+            (doseq [s others scheme ours way (t/ways scheme "CALLER01")
+                    :let [label (str (t/shown-way way) " beside " (set-name s) ": ")]]
+              (let [{wire :wire} (ask s scheme way (keys-of s))]
+                (t/is-nil (carried wire scheme) (str label (pr-str wire))))
+              (let [{wire :wire} (ask s scheme way (vs/jm))]
+                (t/is-eq (carried wire scheme) "CALLER01" (str label "no key: " (pr-str wire))))
               (swap! without inc))
-            (println (str "sets: the caller's header went out beside " @beside " credential(s), gave way to "
+            (println (str "sets: the caller's credential went out beside " @beside " credential(s), gave way to "
                           @without " other set(s), and went out for " @without " that sent none")))))))
 
   ;; A set whose scheme needs a feature that is off, the signer or the secrets
   ;; feature that buys a token the caller does not hold, constructs where the
   ;; project does not require its credential, and an unauthorized answer names it.
-  ;; The caller's own header under the scheme's name goes out in its place.
+  ;; What the caller sets under the scheme's name goes out in its place.
   (t/run-check rec "construction-a-401-names-the-feature-a-set-needs-that-is-off"
     (fn []
       (let [needing (filterv #(and (some (fn [x] (some? (vs/getprop x "feature"))) (schemes-of %))
@@ -1081,22 +1064,23 @@
                            (if (seq (strs (vs/getprop s "credential")))
                              (do (refused-by options (if signs "hmac_inactive" "auth_required"))
                                  (update tally :refused inc))
-                             (let [[said _] (answer-401 options)
+                             (let [{said :said} (answer-401 options)
                                    [one & more] (schemes-of s)
-                                   name (when (empty? more)
-                                          (if signs (vs/getpath one "hmac.header") (declared-header one)))
-                                   owns (if name (spellings name) [])]
+                                   scheme (when (empty? more)
+                                            (if signs (t/scheme-at "header" (vs/getpath one "hmac.header")) one))
+                                   owns (if (some? scheme) (t/ways scheme "CALLER01") [])]
                                (doseq [x (schemes-of s)
                                        :let [f (vs/getprop x "feature")]
                                        :when (string? f)]
                                  (t/is-true (str/includes? said (str "the " f " feature is not active")) said))
-                               (doseq [own owns
-                                       :let [[said wire] (answer-401 (doto (vs/jm) (.putAll ^java.util.Map options)
-                                                                       (.put "headers" (vs/jm own "CALLER01"))))]]
-                                 (t/is-eq said "request: 401: Unauthorized" (str own ": " (pr-str wire)))
-                                 (t/is-eq (values-of wire own) ["CALLER01"] (str own ": " (pr-str wire))))
+                               (doseq [[at value] owns
+                                       :let [given (doto (vs/jm) (.putAll ^java.util.Map options) (t/place at value))
+                                             {said :said wire :wire} (answer-401 given scheme)
+                                             label (str (set-name s) ": " (pr-str wire))]]
+                                 (t/is-eq said "request: 401: Unauthorized" label)
+                                 (t/is-eq (carried wire scheme) "CALLER01" label))
                                (-> tally (update :named inc) (update :sent + (count owns)))))))
                        {:named 0 :refused 0 :sent 0} needing)]
             (println (str "features: " (:named tally) " set(s) constructed with a feature off and a 401 named it, "
-                          (:refused tally) " refused, the caller's header sent for one on " (:sent tally)
+                          (:refused tally) " refused, the caller's credential sent for one on " (:sent tally)
                           " request(s)"))))))))

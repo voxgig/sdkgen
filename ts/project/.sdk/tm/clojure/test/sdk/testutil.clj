@@ -390,9 +390,63 @@
 (def PLACING ["apikey" "bearer" "basic"])
 (def RAW ["apikey" "bearer"])
 
-(defn- placement [scheme]
+(defn where-of [scheme]
   (let [in (vs/getpath scheme "auth.in")]
     (if (and (string? in) (seq in)) in "header")))
+
+;; The name a scheme sends under, which the config omits where it is the default.
+(defn sent-as [scheme]
+  (let [name (vs/getpath scheme "auth.name")]
+    (if (and (string? name) (seq name)) name "Authorization")))
+
+(defn- sent-at [scheme]
+  (let [where (where-of scheme)]
+    [where (if (= "header" where) (core/lower (sent-as scheme)) (sent-as scheme))]))
+
+(defn scheme-at [where name] (vs/jm "auth" (vs/jm "in" where "name" name)))
+
+;; The schemes of a set that place a credential, where a signer signs.
+(defn placers [s] (filterv #(not= "hmac" (vs/getprop % "kind")) (schemes-of s)))
+
+;; Whether a scheme of each of these lists sends its credential under one name.
+(defn shares-name? [ours theirs]
+  (boolean (some (set (map sent-at theirs)) (map sent-at ours))))
+
+;; A header name in lower case, and with its first letter upper case.
+(defn spellings [name]
+  (let [lower (core/lower name)]
+    [lower (str (.toUpperCase ^String (subs lower 0 1) java.util.Locale/ROOT) (subs lower 1))]))
+
+;; The options that set a value under a scheme's name for every call: a header
+;; or a cookie, in each spelling of the header, or a parameter's default.
+(defn ways [scheme value]
+  (let [name (sent-as scheme)
+        spelled (fn [header text] (mapv (fn [own] ["headers" (vs/jm own text)]) (spellings header)))]
+    (case (where-of scheme)
+      "query" [["params" (vs/jm name value)]]
+      "cookie" (spelled "cookie" (str "theme=dark; " name "=" value))
+      (spelled name value))))
+
+(defn shown-way [[at value]] (str at " " (vs/stringify value)))
+
+;; What a request carries under a scheme's name where the scheme sends it, every
+;; copy joined, so one still holding a refused credential fails; nil for none.
+(defn found-at [url headers scheme]
+  (let [[where name] (sent-at scheme)
+        parted (fn [text sep] (conj (str/split text sep 2) ""))
+        decoded (fn [s] (java.net.URLDecoder/decode ^String (str/replace s "+" "%2B") "UTF-8"))
+        held (fn [header] (for [[k v] headers :when (= header (core/lower k))] (str v)))
+        found (case where
+                "query" (for [pair (str/split (second (parted (str url) #"\?")) #"&")
+                              :let [[k v] (parted pair #"=")]
+                              :when (= name (decoded k))]
+                          (decoded v))
+                "cookie" (for [piece (str/split (str/join ";" (held "cookie")) #";")
+                               :let [[k v] (parted (str/trim piece) #"=")]
+                               :when (= name k)]
+                           v)
+                (held name))]
+    (when (seq found) (str/join ", " found))))
 
 ;; A test of where the credential goes needs a scheme of one of `kinds`, sent
 ;; alone. Options are kept where the client's scheme is of those kinds and no
@@ -422,7 +476,7 @@
                  alone (set (keep #(let [l (schemes-of %)] (when (= 1 (count l)) (vs/getprop (first l) "name")))
                                   (sets)))
                  target (first (filter #(and (contains? alone (vs/getprop % "name")) (kind? %)
-                                             (= (placement (first all)) (placement %)))
+                                             (= (where-of (first all)) (where-of %)))
                                        all))]
              (when (some? target)
                (let [to (slot-ids target)

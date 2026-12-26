@@ -1132,59 +1132,134 @@
         (.put ^java.util.Map ctrl "headers" headers)))
     ctrl))
 
-(defn own-headers
-  "The lower-case names of the headers a call passes itself, a set. ctx: the
-  context atom."
+(defn sent-cookies
+  "The cookies these headers send, however the header is spelled, less the
+  named ones. headers: a java.util.Map, or nil; names: a collection of strings."
+  [headers names]
+  (let [names (set names)]
+    (vec (for [[k v] (when (vs/ismap headers) headers)
+               :when (and (string? v) (= "cookie" (lower k)))
+               cookie (cookie-keep v names)]
+           cookie))))
+
+(defn set-cookies!
+  "Sends these cookies, strings, in one cookie header. headers: a java.util.Map."
+  [^java.util.Map headers cookies]
+  (drop-headers! headers ["cookie"])
+  (when (seq cookies) (.put headers "cookie" (str/join "; " cookies))))
+
+;; A name after the place it is sent in. A header's has no case; a cookie's
+;; and a query parameter's have one.
+(defn- placed [where name] (str where ":" (if (= "header" where) (lower name) name)))
+
+(defn- parted [pair]
+  (let [[name value] (str/split pair #"=" 2)] [(str/trim name) (str/trim (or value ""))]))
+
+(defn- unescaped [^String text]
+  (try (java.net.URLDecoder/decode ^String (str/replace text "+" "%2B") "UTF-8")
+       (catch IllegalArgumentException _ text)))
+
+(declare part-url)
+
+;; The names, decoded, and the values of the query a path holds.
+(defn- path-query [path]
+  (let [query (if (string? path) (str/replace-first (second (part-url path)) "?" "") "")]
+    (vec (for [pair (str/split query #"&")
+               :when (not= "" pair)
+               :let [[name value] (parted pair)]]
+           [(unescaped name) value]))))
+
+(defn- names-in [headers query path]
+  (let [given (fn [bag] (when (vs/ismap bag) (filter #(some? (vs/getprop bag %)) (vs/keysof bag))))]
+    (-> #{}
+        (into (map #(placed "header" %)) (given headers))
+        (into (map #(placed "cookie" (first (parted %)))) (sent-cookies headers []))
+        (into (map #(placed "query" %)) (concat (given query) (map first (path-query path)))))))
+
+(defn own-names
+  "The names a call passes itself: in its headers, in the arguments its
+  operation declares, and in the query of a direct call or of the path, a set.
+  ctx: the context atom."
   [ctx]
-  (let [args (for [[_ wire v] (call-args ctx "header") :when (some? v)] wire)
-        call (some-> (oget ctx :ctrl) (oget :headers))
-        given (when (vs/ismap call) (filter #(some? (vs/getprop call %)) (vs/keysof call)))]
-    (into #{} (map lower) (concat args given))))
+  (let [point (oget ctx :point)
+        direct (mget (some-> (ctx-out ctx) deref) "direct")
+        given (fn [kind] (for [[_ wire v] (call-args ctx kind) :when (some? v)] [wire v]))
+        ;; The arguments of a GraphQL operation are variables of its body.
+        asked (when-not (= "graphql" (vs/getprop point "kind")) (given "query"))]
+    (-> (names-in (some-> (oget ctx :ctrl) (oget :headers)) (vs/getprop direct "query")
+                  (or (vs/getprop direct "path") (vs/getprop point "orig")))
+        (into (map #(placed "header" (first %))) (given "header"))
+        (into (map #(placed "query" (first %))) asked)
+        (into (comp (mapcat (fn [[wire v]] (cookie-keep (cookie-pair wire v) #{})))
+                    (map #(placed "cookie" (first (parted %)))))
+              (given "cookie")))))
+
+;; The names what the request carries is sent under.
+(defn- sent-names [ctx]
+  (let [spec (oget ctx :spec)]
+    (names-in (oget spec :headers) (oget spec :query) (oget spec :path))))
 
 ;; The sets of schemes the config declares, in order.
 (defn- declared-sets [ctx]
   (let [sets (vs/getprop (oget ctx :config) "sets")] (if (vs/islist sets) (vec sets) [])))
 
-;; The schemes of the API's first set.
-(defn- first-schemes [ctx] (set-schemes (first (declared-sets ctx))))
-
-;; The lower-case names of the headers the schemes send a credential in.
-(defn- scheme-headers [ctx schemes lone]
+;; The names the schemes send a credential under, a lone one's as the client
+;; renames it too.
+(defn- scheme-names [ctx schemes lone]
   (let [asked (when lone (option ctx (OPTION "auth.name")))
         sent (fn [scheme]
-               (cond
-                 (= "hmac" (vs/getprop scheme "kind")) [(vs/getpath scheme "hmac.header")]
-                 (= "header" (or (not-empty (vs/getpath scheme "auth.in")) "header"))
-                 [(vs/getpath scheme "auth.name") asked]))]
-    (into #{} (comp (mapcat sent) (filter #(and (string? %) (not= "" %))) (map lower)) schemes)))
+               (if (= "hmac" (vs/getprop scheme "kind"))
+                 [["header" (vs/getpath scheme "hmac.header")]]
+                 (let [where (or (not-empty (vs/getpath scheme "auth.in")) "header")]
+                   [[where (vs/getpath scheme "auth.name")] [where asked]])))]
+    (into #{} (comp (mapcat sent)
+                    (filter (fn [[_ name]] (and (string? name) (not= "" name))))
+                    (map (fn [[where name]] (placed where name))))
+          schemes)))
+
+;; The names these sets and the client's own send a credential under.
+(defn- credential-names [ctx sets]
+  (let [schemes (set-schemes (declared-set ctx))]
+    (into (scheme-names ctx schemes (= 1 (count schemes)))
+          (scheme-names ctx (mapcat set-schemes sets) false))))
 
 (defn carries?
-  "Whether one of these lower-case header names, a set, is one the scheme
-  sends its credential in."
+  "Whether one of these names, a set, is one the scheme sends under."
   [ctx scheme lone held]
-  (boolean (some held (scheme-headers ctx [scheme] lone))))
+  (boolean (some held (scheme-names ctx [scheme] lone))))
 
-;; Beside a credential of the client's, a caller's header under a scheme's name
-;; stays only where the call passes it or its scheme lacks a credential.
-(defn drop-caller-headers! [ctx headers own lacking]
-  (let [schemes (set-schemes (declared-set ctx))
-        lone (= 1 (count schemes))
-        kept (into own (scheme-headers ctx lacking lone))]
-    (drop-headers! headers (remove kept (concat (scheme-headers ctx (first-schemes ctx) false)
-                                                (scheme-headers ctx schemes lone))))))
+;; Beside a credential of the client's, what the caller set under a scheme's
+;; name stays only where the call passes it or its scheme lacks a credential.
+;; Takes the rest out of the headers, and returns the query parameters that go.
+(defn drop-caller! [ctx headers own lacking]
+  (let [lone (= 1 (count (set-schemes (declared-set ctx))))
+        kept (into own (scheme-names ctx lacking lone))
+        gone (remove kept (credential-names ctx (take 1 (declared-sets ctx))))
+        sent-in (fn [where] (vec (for [name gone :when (str/starts-with? name where)] (subs name (count where)))))]
+    (drop-headers! headers (sent-in "header:"))
+    (let [cookies (sent-cookies headers (sent-in "cookie:"))]
+      (when (< (count cookies) (count (sent-cookies headers []))) (set-cookies! headers cookies)))
+    (sent-in "query:")))
 
-;; A redirect to another origin drops only the headers the registry knows.
-(defn- register-headers! [ctx]
-  (let [schemes (set-schemes (declared-set ctx))
-        names (into (scheme-headers ctx schemes (= 1 (count schemes)))
-                    (mapcat #(scheme-headers ctx (set-schemes %) false))
-                    (declared-sets ctx))
-        headers (some-> (oget ctx :spec) (oget :headers))]
-    (when (vs/ismap headers)
-      (doseq [k (vs/keysof headers)
-              :let [v (vs/getprop headers k)]
-              :when (and (some? v) (contains? names (lower k)))]
-        (ucall ctx :clean-add (vs/stringify v))))))
+;; A value the caller sends under a scheme's name is a credential: a redirect
+;; to another origin and a cleaned copy drop only what the registry knows.
+(defn- register-caller! [ctx]
+  (let [spec (oget ctx :spec)
+        headers (oget spec :headers)
+        names (credential-names ctx (declared-sets ctx))
+        add (fn [where name & values]
+              (when (contains? names (placed where name))
+                (doseq [v values :when (some? v)] (ucall ctx :clean-add (vs/stringify v)))))]
+    (doseq [[where bag] [["header" headers] ["query" (oget spec :query)]]
+            :when (vs/ismap bag)
+            k (vs/keysof bag)]
+      (add where k (vs/getprop bag k)))
+    (doseq [[name value] (map parted (sent-cookies headers []))]
+      (add "cookie" name value (unescaped value)))
+    (doseq [[name value] (path-query (oget spec :path))]
+      (if-let [[_ param] (re-matches #"\{(.*)\}" value)]
+        (add "query" name (vs/getprop (oget spec :params) param))
+        (add "query" name value (unescaped value))))))
 
 (defn u-prepare-headers
   "The request headers, a java.util.Map from name to string. ctx: the
@@ -1207,25 +1282,13 @@
           (drop-headers! out [key])
           (.put ^java.util.Map out key (vs/stringify v)))))
     ;; A cookie argument travels in the cookie header, form serialized and
-    ;; percent-encoded, replacing a cookie of the same name among those the
-    ;; caller's headers already send.
-    (let [sent (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))]
-      (when (seq sent)
-        (let [names (set (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) sent))
-              given (vec (filter (fn [k] (and (string? k) (= "cookie" (lower k))))
-                                 (vec (.keySet ^java.util.Map out))))
-              kept (vec (for [k given
-                              :let [v (.get ^java.util.Map out k)]
-                              :when (string? v)
-                              cookie (cookie-keep v names)]
-                          cookie))
-              pairs (vec (for [[wire v] sent
-                               :let [pair (cookie-pair wire v)]
-                               :when (not= "" pair)]
-                           pair))]
-          (doseq [k given] (.remove ^java.util.Map out k))
-          (when (seq (concat kept pairs))
-            (.put ^java.util.Map out "cookie" (str/join "; " (concat kept pairs)))))))
+    ;; percent-encoded, replacing a same-named cookie the caller's headers send.
+    (let [args (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))
+          names (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) args)
+          pairs (remove #{""} (map (fn [[wire v]] (cookie-pair wire v)) args))]
+      ;; One cookie header goes out, however often the caller spells its name.
+      (when (or (seq args) (< 1 (count (filter #(= "cookie" (lower %)) (.keySet ^java.util.Map out)))))
+        (set-cookies! out (into (sent-cookies out names) pairs))))
     out))
 
 ;; The name a point gives a parameter in the call, if it renames it.
@@ -1636,7 +1699,7 @@
 (defn- undeclared-body [ctx body]
   (if-not (vs/isempty body)
     body
-    (when-not (contains? (own-headers ctx) "content-type")
+    (when-not (contains? (own-names ctx) (placed "header" "content-type"))
       (drop-headers! (some-> (oget ctx :spec) (oget :headers)) ["content-type"]))))
 
 (defn u-prepare-body
@@ -2045,15 +2108,16 @@
 
 (defn- finish-spec [ctx spec]
   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "spec" spec))
-  ;; Whatever prepare-auth sets in the query, under whichever name, is the
-  ;; credential; a key it leaves as it was is the caller's.
+  ;; Whatever prepare-auth sets in the query, under whichever name, is a
+  ;; credential, and so is what the caller sends under a scheme's name.
   (let [query (java.util.LinkedHashMap. ^java.util.Map (or (oget spec :query) (vs/jm)))
         [s err] (ucall ctx :prepare-auth)]
     (if err [nil err]
-        (do
+        (let [names (credential-names ctx (declared-sets ctx))]
           (oset! s :authquery
                  (vec (for [[k v] (or (oget s :query) (vs/jm))
-                            :when (or (not (.containsKey query k)) (not= (.get query k) v))]
+                            :when (or (not (.containsKey query k)) (not= (.get query k) v)
+                                      (contains? names (placed "query" k)))]
                         k)))
           (oset! ctx :spec s) [s nil]))))
 
