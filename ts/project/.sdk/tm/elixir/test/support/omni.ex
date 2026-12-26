@@ -176,12 +176,11 @@ defmodule ProjectName.Omni do
   defp pin(given, kinds, from) do
     schemes = schemes()
     alone = for set <- sets(), [one] <- [schemes_of(set)], do: S.getprop(one, "name")
-    where = fn scheme -> placement(S.getprop(scheme, "auth")) end
 
     found =
       Enum.find(schemes, fn scheme ->
         S.getprop(scheme, "kind") in kinds and S.getprop(scheme, "name") in alone and
-          where.(scheme) == where.(List.first(schemes))
+          where_of(scheme) == where_of(List.first(schemes))
       end)
 
     if found == nil do
@@ -206,7 +205,87 @@ defmodule ProjectName.Omni do
     if S.islist(found), do: elements(found), else: []
   end
 
-  defp placement(auth), do: S.getprop(auth, "in") || "header"
+  # --- where a scheme sends its credential ---------------------------------
+
+  def where_of(scheme) do
+    where = S.getpath(scheme, "auth.in")
+    if is_binary(where) and where != "", do: where, else: "header"
+  end
+
+  @doc "The name a scheme sends under, which the config omits where it is the default."
+  def sent_as(scheme) do
+    name = S.getpath(scheme, "auth.name")
+    if is_binary(name) and name != "", do: name, else: "Authorization"
+  end
+
+  defp sent_at(scheme) do
+    where = where_of(scheme)
+    {where, if(where == "header", do: String.downcase(sent_as(scheme)), else: sent_as(scheme))}
+  end
+
+  def scheme_at(where, name), do: S.jm(["auth", S.jm(["in", where, "name", name])])
+
+  @doc "The schemes of a set that place a credential, where a signer signs."
+  def placers(set), do: Enum.reject(schemes_of(set), &(S.getprop(&1, "kind") == "hmac"))
+
+  @doc "Whether a scheme of each of these lists sends its credential under one name."
+  def shares_name?(ours, theirs) do
+    names = Enum.map(theirs, &sent_at/1)
+    Enum.any?(ours, &(sent_at(&1) in names))
+  end
+
+  @doc "A header name in lower case, and with its first letter upper case."
+  def spellings(name) do
+    {first, rest} = String.split_at(String.downcase(name), 1)
+    [first <> rest, String.upcase(first) <> rest]
+  end
+
+  @doc """
+  The options that set a value under a scheme's name for every call: a header
+  or a cookie, in each spelling of the header, or a parameter's default.
+  """
+  def ways(scheme, value) do
+    name = sent_as(scheme)
+    spelled = fn header, text -> for own <- spellings(header), do: {"headers", S.jm([own, text])} end
+
+    case where_of(scheme) do
+      "query" -> [{"params", S.jm([name, value])}]
+      "cookie" -> spelled.("cookie", "theme=dark; " <> name <> "=" <> value)
+      _ -> spelled.(name, value)
+    end
+  end
+
+  def shown_way({at, value}), do: at <> " " <> S.stringify(value)
+
+  @doc """
+  What a request carries under a scheme's name where the scheme sends it, every
+  copy joined, so one still holding a refused credential fails; nil for none.
+  """
+  def found_at(url, headers, scheme) do
+    {where, name} = sent_at(scheme)
+    parted = fn text, sep -> String.split(text, sep, parts: 2) ++ [""] end
+    held = fn header -> for {key, value} <- headers, String.downcase(key) == header, do: to_string(value) end
+
+    found =
+      case where do
+        "query" ->
+          for pair <- url |> to_string() |> parted.("?") |> Enum.at(1) |> String.split("&"),
+              [key, value | _] = parted.(pair, "="),
+              URI.decode(key) == name,
+              do: URI.decode(value)
+
+        "cookie" ->
+          for piece <- held.("cookie") |> Enum.join(";") |> String.split(";"),
+              [key, value | _] = parted.(String.trim(piece), "="),
+              key == name,
+              do: value
+
+        _ ->
+          held.(name)
+      end
+
+    if found != [], do: Enum.join(found, ", ")
+  end
 
   # A client that would sign is refused while the signer is off, so where
   # this SDK carries the signer these options switch it on, as a caller would.

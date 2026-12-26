@@ -111,39 +111,12 @@ defmodule ProjectName.SecretsTest do
   # prepare_auth sends it.
   defp credname, do: default_auth().name
 
-  # The credential a request carries where the scheme places it. A repeat
-  # reads as each copy, joined, so a request still holding the refused one fails.
+  defp owned, do: ProjectName.Omni.scheme_at(@credin, credname())
+
+  # The credential a request carries where the scheme places it, or nil.
   defp placed(url, headers) do
-    name = credname()
-
-    found =
-      case @credin do
-        "query" ->
-          query =
-            case String.split(to_string(url), "?", parts: 2) do
-              [_, rest] -> String.split(rest, "&")
-              _ -> []
-            end
-
-          for pair <- query,
-              [key | val] <- [String.split(pair, "=")],
-              URI.decode(key) == name,
-              do: URI.decode(Enum.join(val, "="))
-
-        "cookie" ->
-          cookie = if S.ismap(headers), do: S.getprop(headers, "cookie")
-
-          for piece <- String.split(to_string(cookie), ";"),
-              [key | val] <- [String.split(String.trim(piece), "=")],
-              key == name,
-              do: Enum.join(val, "=")
-
-        _ ->
-          value = if S.ismap(headers), do: ProjectName.Feature.header_get(headers, name)
-          if value == nil, do: [], else: [value]
-      end
-
-    if found == [], do: nil, else: Enum.join(found, ", ")
+    pairs = for key <- S.keysof(headers), do: {key, S.getprop(headers, key)}
+    ProjectName.Omni.found_at(url, pairs, owned())
   end
 
   # ---- the recorder --------------------------------------------------------
@@ -223,16 +196,8 @@ defmodule ProjectName.SecretsTest do
   defp api(r), do: calls(r) |> Enum.reject(&String.ends_with?(&1.url, "/" <> r.path))
   defp token(r), do: calls(r) |> Enum.filter(&String.ends_with?(&1.url, "/" <> r.path))
 
-  # The values a request carries under a header name, however it is spelled.
-  defp values_of(call, name) do
-    for {key, value} <- call.headers, String.downcase(key) == String.downcase(name), do: value
-  end
-
-  # A header name in lower case, and with its first letter upper case.
-  defp spellings(name) do
-    {first, rest} = String.split_at(String.downcase(name), 1)
-    [first <> rest, String.upcase(first) <> rest]
-  end
+  # What a request carried under a scheme, where that scheme places it.
+  defp carried(call, scheme), do: ProjectName.Omni.found_at(call.url, call.headers, scheme)
 
   # What went out, for a failure message that names the leak rather than just
   # its count.
@@ -388,7 +353,7 @@ defmodule ProjectName.SecretsTest do
         )
 
         IO.puts(
-          "secrets: the caller's header went out beside #{c.(11)} set(s) resolved in part, " <>
+          "secrets: the caller's credential went out beside #{c.(11)} set(s) resolved in part, " <>
             "gave way to #{c.(12)} other set(s), and went out for #{c.(13)} that resolved none"
         )
       end
@@ -1160,7 +1125,6 @@ defmodule ProjectName.SecretsTest do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
       found = S.getprop(ProjectName.Config.shared_config(), "schemes")
       schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-      where = fn s -> S.getpath(s, "auth.in") || "header" end
 
       # The client's own scheme, then each other one placing a credential
       # where the primary does, chosen by name.
@@ -1169,7 +1133,7 @@ defmodule ProjectName.SecretsTest do
           for s <- schemes,
               S.getprop(s, "name") not in ["", nil, @scheme.name],
               S.getprop(s, "kind") in ["apikey", "bearer", "basic"],
-              where.(s) == where.(List.first(schemes)),
+              ProjectName.Omni.where_of(s) == @credin,
               do: {S.jm(["scheme", S.getprop(s, "name")]), ProjectName.Omni.slot_ids(s)}
 
       at = fn ids, values ->
@@ -1762,21 +1726,13 @@ defmodule ProjectName.SecretsTest do
     end
   end
 
-  # A header the caller set under the scheme's name: one that a call passes is
-  # kept, and one of the client's headers option gives way to a credential the
-  # client holds. A query or cookie credential has no header to set.
-  describe "secrets beside a caller's header" do
+  # What the caller set under the scheme's name: one that a call passes is kept,
+  # and one of the client's options gives way to a credential the client holds.
+  describe "secrets beside a credential the caller set" do
     if @noauth, do: @describetag(skip: @noauth)
     if @keyless, do: @describetag(skip: @keyless)
 
     @states [:option, :empty, :key, :token]
-
-    defp owned do
-      case @credin do
-        "header" -> spellings(credname())
-        _ -> []
-      end
-    end
 
     # A client: the key as its option with the feature off, or the feature on
     # with a chain that resolves nothing, the key, or a refresh token that buys
@@ -1792,65 +1748,57 @@ defmodule ProjectName.SecretsTest do
        {"exchange", S.jm(["active", true])}]
     end
 
-    # A call giving the header as an argument that its operation declares.
-    defp call_by_argument(client, name) do
-      arg = S.jm(["name", "own", "orig", name])
-
-      spec =
-        S.jm(["opname", "load", "point", S.jm(["args", S.jm(["header", S.jt([arg])])]),
-              "reqmatch", S.jm(["own", "OWN01"])])
-
-      ctx = S.getprop(ProjectName.get_utility(client), "make_context").(spec, ProjectName.get_root_ctx(client))
-      fetchdef = S.jm(["method", "GET", "headers", S.jm([name, "OWN01"])])
-      {_res, err} = ProjectName.Utility.fetcher(ctx, @base <> "/thing", fetchdef)
-      assert err == nil, inspect(err)
-    end
-
-    test "a call's own header goes out as passed, and its refusal buys nothing" do
+    test "what a call passes itself goes out as passed, and its refusal buys nothing" do
       kept =
-        for state <- @states, name <- owned() do
+        for state <- @states, {at, value} = way <- ProjectName.Omni.ways(owned(), "OWN01") do
           r = recorder(%{api: [401]})
           client = client_in(r, state, [])
-          ctrl = S.jm(["headers", S.jm([name, "OWN01"])])
-          ProjectName.direct(client, S.jm(["path", "/thing", "ctrl", ctrl]))
-          ProjectName.direct(client, S.jm(["path", "/thing", "headers", S.jm([name, "OWN01"])]))
-          call_by_argument(client, name)
+
+          calls =
+            if @credin == "query",
+              do: [{"query", S.jm([credname(), "OWN01"])}, {"path", "/thing?" <> credname() <> "=OWN01"}],
+              else: [{"ctrl", S.jm([at, value])}, {at, value}]
+
+          for {key, part} <- calls do
+            args = S.jm(["path", "/thing"])
+            S.setprop(args, key, part)
+            ProjectName.direct(client, args)
+          end
+
+          operate(client, owned(), [credname(), "OWN01"])
 
           assert token(r) == [], "#{state}: a token was bought"
           assert length(api(r)) == 3, "#{state}: a refusal was retried"
 
           for call <- api(r) do
-            assert values_of(call, name) == ["OWN01"], "#{state}: #{name}: #{inspect(call.headers)}"
+            assert carried(call, owned()) == "OWN01",
+                   "#{state}: #{ProjectName.Omni.shown_way(way)}: #{call.url} #{inspect(call.headers)}"
           end
         end
 
-      own = 3 * length(@states) * length(owned())
-      IO.puts("secrets: the call's own header kept on #{length(List.flatten(kept))} of #{own} request(s)")
+      own = 3 * length(kept)
+      IO.puts("secrets: the call's own #{@credin} kept on #{length(List.flatten(kept))} of #{own} request(s)")
     end
 
-    test "the client's header gives way to a credential the client holds, and to nothing else" do
+    test "what the client sets gives way to a credential the client holds, and to nothing else" do
       placed =
-        for on <- [true, false], state <- @states, name <- owned() do
+        for on <- [true, false], state <- @states, way <- ProjectName.Omni.ways(owned(), "OWN01") do
           r = recorder(%{api: [401]})
           off = if on, do: [], else: [{"auth", ProjectName.Omni.auth_off()}]
-          client = client_in(r, state, [{"headers", S.jm([name, "OWN01"])} | off])
-          ProjectName.direct(client, S.jm(["path", "/thing"]))
+          operate(client_in(r, state, [way | off]), owned())
 
-          which = "auth #{if(on, do: "on", else: "off")}, #{state}: #{name}"
+          which = "auth #{if(on, do: "on", else: "off")}, #{state}: #{ProjectName.Omni.shown_way(way)}"
           bought = on and state == :token
           held = on and state != :empty
           assert length(token(r)) == if(bought, do: 2, else: 0), which
           assert length(api(r)) == if(bought, do: 2, else: 1), which
 
           for {call, i} <- Enum.with_index(api(r)) do
-            values = values_of(call, name)
-            assert length(values) == 1, which <> ": " <> inspect(call.headers)
-
             pass = if state == :option, do: "PASS01", else: ""
 
             if held,
-              do: credential_is(hd(values), if(bought, do: "ACCESS0#{i + 1}", else: "HELDKEY01"), pass),
-              else: assert(values == ["OWN01"], which <> ": " <> inspect(call.headers))
+              do: credential_is(carried(call, owned()), if(bought, do: "ACCESS0#{i + 1}", else: "HELDKEY01"), pass),
+              else: assert(carried(call, owned()) == "OWN01", which <> ": #{call.url} #{inspect(call.headers)}")
 
             held
           end
@@ -1858,7 +1806,7 @@ defmodule ProjectName.SecretsTest do
 
       placed = List.flatten(placed)
       replaced = Enum.count(placed, & &1)
-      IO.puts("secrets: the client's header sent on #{length(placed) - replaced} request(s), replaced on #{replaced}")
+      IO.puts("secrets: the client's #{@credin} sent on #{length(placed) - replaced} request(s), replaced on #{replaced}")
     end
   end
 
@@ -2013,46 +1961,10 @@ defmodule ProjectName.SecretsTest do
   defp exchanging?(set, kind),
     do: alone?(set, kind) and S.ismap(S.getprop(hd(schemes_of(set)), "exchange"))
 
-  # The header a scheme sends its credential in; nil where it sends it in none.
-  defp header_of(scheme) do
-    if S.getprop(scheme, "kind") != "hmac" and (S.getpath(scheme, "auth.in") || "header") == "header",
-      do: to_string(S.getpath(scheme, "auth.name") || "Authorization")
-  end
-
-  # What a request carries under one scheme of a set, where that scheme places it.
-  defp carried(call, scheme) do
-    where = S.getpath(scheme, "auth.in") || "header"
-    name = to_string(S.getpath(scheme, "auth.name") || "Authorization")
-
-    found =
-      case where do
-        "query" ->
-          query =
-            case String.split(to_string(call.url), "?", parts: 2) do
-              [_, rest] -> String.split(rest, "&")
-              _ -> []
-            end
-
-          for pair <- query, [key | val] <- [String.split(pair, "=")], URI.decode(key) == name,
-              do: URI.decode(Enum.join(val, "="))
-
-        "cookie" ->
-          for piece <- String.split(Enum.join(values_of(call, "cookie"), ";"), ";"),
-              [key | val] <- [String.split(String.trim(piece), "=")],
-              key == name,
-              do: Enum.join(val, "=")
-
-        _ ->
-          values_of(call, name)
-      end
-
-    if found == [], do: nil, else: Enum.join(found, ", ")
-  end
-
   defp formed(scheme, value) do
     prefix = S.getpath(scheme, "auth.prefix")
-    placed = S.getpath(scheme, "auth.in") || "header"
-    if placed == "header" and is_binary(prefix) and prefix != "", do: prefix <> " " <> value, else: value
+    where = ProjectName.Omni.where_of(scheme)
+    if where == "header" and is_binary(prefix) and prefix != "", do: prefix <> " " <> value, else: value
   end
 
   defp env_of(id), do: @envprefix <> (id |> String.replace(".", "_") |> String.upcase())
@@ -2062,6 +1974,26 @@ defmodule ProjectName.SecretsTest do
     opts = S.jm(["auth", S.jm(["scheme", S.getprop(set, "name")])])
     Enum.each(entries, fn {id, value} -> S.setpath(opts, ProjectName.Omni.id_home(id), value) end)
     opts
+  end
+
+  # An operation that declares the scheme's name as an argument, which its match
+  # gives or not, through the steps it takes to its response.
+  defp operate(client, scheme, match \\ []) do
+    utility = ProjectName.get_utility(client)
+    {where, name} = {ProjectName.Omni.where_of(scheme), ProjectName.Omni.sent_as(scheme)}
+    arg = S.jm(["name", name, "orig", name, "kind", where])
+
+    point =
+      S.jm(["parts", S.jt(["thing"]), "args", S.jm(["params", S.jt([]), where, S.jt([arg])]),
+            "params", S.jt([]), "alias", S.jm([]), "transform", S.jm([])])
+
+    given = S.jm(["opname", "load", "point", point, "reqmatch", S.jm(match)])
+    ctx = S.getprop(utility, "make_context").(given, ProjectName.get_root_ctx(client))
+
+    for step <- ["make_spec", "make_request"] do
+      {_, err} = S.getprop(utility, step).(ctx)
+      if err != nil, do: raise(err)
+    end
   end
 
   # A live client of these options as written, sending through the recorder.
@@ -2390,51 +2322,49 @@ defmodule ProjectName.SecretsTest do
       end
     end
 
-    # As prepare_auth has it for the options' own credentials: the caller's
-    # header stands in for the scheme it names, and under the first set's name
+    # As prepare_auth has it for the options' own credentials: what the caller
+    # sets stands in for the scheme it names, and under the first set's name
     # gives way to another set the chain resolves.
-    test "the caller's header goes out beside a set the chain resolves in part, and not beside another" do
+    test "what the caller sets goes out beside a set the chain resolves in part, and not beside another" do
       sets = ProjectName.Omni.sets()
-      names = fn set -> for scheme <- schemes_of(set), name = header_of(scheme), do: String.downcase(name) end
-      first = Enum.flat_map(Enum.take(sets, 1), names)
+      first = Enum.flat_map(Enum.take(sets, 1), &ProjectName.Omni.placers/1)
       raw = Enum.filter(sets, &(apart?(&1) and Enum.all?(schemes_of(&1), fn s -> S.getprop(s, "kind") in @rawkinds end)))
       several = Enum.filter(raw, &(length(schemes_of(&1)) > 1))
-      others = Enum.reject(raw, fn set -> first == [] or Enum.any?(names.(set), &(&1 in first)) end)
+      others = Enum.reject(raw, &(first == [] or ProjectName.Omni.shares_name?(first, schemes_of(&1))))
 
-      # The one request of a client of a set, with the caller's header and a
+      # The one request of a client of a set, with what the caller set and a
       # chain that holds these options.
-      called = fn set, own, ids ->
+      called = fn set, scheme, {at, value}, ids ->
         r = recorder()
         chain = %{lookup: fn id -> if id in ids, do: "CHAINED01" end, describe: fn -> "holding:test" end}
         opts = named(set)
-        S.setpath(opts, ProjectName.Omni.id_home("headers"), S.jm([own, "CALLER01"]))
+        S.setpath(opts, at, value)
         S.setprop(opts, "feature", secrets([{"providers", providers([chain])}]))
-        res = ProjectName.direct(set_client(r, @base, opts), S.jm(["path", "/thing"]))
-        assert S.getprop(res, "ok") == true, err_message(res)
+        operate(set_client(r, @base, opts), scheme)
         assert [call] = api(r)
         call
       end
 
-      if several ++ others == [], do: set_skip("no set of this SDK leaves a header for the caller to set")
+      if several ++ others == [], do: set_skip("no set of this SDK leaves a name for the caller to set")
 
       for set <- several,
           {scheme, at} <- Enum.with_index(schemes_of(set)),
-          name = header_of(scheme),
-          own <- spellings(name) do
+          way <- ProjectName.Omni.ways(scheme, "CALLER01") do
         rest = List.delete_at(schemes_of(set), at)
-        call = called.(set, own, Enum.flat_map(rest, &ProjectName.Omni.slot_ids/1))
-        label = own <> ": " <> inspect(call.headers)
-        assert values_of(call, own) == ["CALLER01"], label
+        call = called.(set, scheme, way, Enum.flat_map(rest, &ProjectName.Omni.slot_ids/1))
+        label = "#{ProjectName.Omni.shown_way(way)}: #{call.url} #{inspect(call.headers)}"
+        assert carried(call, scheme) == "CALLER01", label
         for other <- rest, do: assert(carried(call, other) == formed(other, "CHAINED01"), label)
         seen(11, 1)
       end
 
-      for set <- others, own <- Enum.flat_map(first, &spellings/1) do
-        call = called.(set, own, ProjectName.Omni.set_ids(set))
-        assert values_of(call, own) == [], own <> " beside the set: " <> inspect(call.headers)
+      for set <- others, scheme <- first, way <- ProjectName.Omni.ways(scheme, "CALLER01") do
+        shown = ProjectName.Omni.shown_way(way)
+        call = called.(set, scheme, way, ProjectName.Omni.set_ids(set))
+        assert carried(call, scheme) == nil, "#{shown} beside the set: #{call.url} #{inspect(call.headers)}"
         seen(12, 1)
-        call = called.(set, own, [])
-        assert values_of(call, own) == ["CALLER01"], own <> ": " <> inspect(call.headers)
+        call = called.(set, scheme, way, [])
+        assert carried(call, scheme) == "CALLER01", "#{shown}: #{call.url} #{inspect(call.headers)}"
         seen(13, 1)
       end
     end

@@ -749,15 +749,14 @@ defmodule ProjectName.Feature.Secrets do
   # unauthenticated send.
   defp transport(f, ctx, url, fetchdef, inner) do
     x = S.getprop(f, "_exchange")
-    own = P.own_headers(ctx)
+    own = P.own_names(ctx)
     owned = owns?(f, S.getprop(f, "_target"), own)
 
     cond do
-      # Auth off sends NO credential, as prepare_auth places none. There is
+      # Auth off places NO credential, as prepare_auth places none. There is
       # then nothing to resolve and nothing to buy: asking the chain could
-      # only fail a request that was never going to carry a credential.
+      # only fail a request that needs nothing from it.
       suppressed?(f) ->
-        url = Enum.reduce(placing(f), url, &reauth(f, &1, &2, fetchdef, ""))
         inner.(ctx, url, fetchdef)
 
       # A call that passes the client's one credential itself needs nothing
@@ -783,7 +782,8 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # Inject each resolved credential of the set into THIS request, where
-  # prepare_auth placed the options'; the chain-resolved values live in
+  # prepare_auth placed the options', over what the caller set under a scheme's
+  # name and beside what the call passes; the chain-resolved values live in
   # feature state instead, so the wrapper places them here - same
   # construction, same suppression rules - and the shared options node stays
   # untouched. A MISS leaves what prepare_auth built.
@@ -805,13 +805,14 @@ defmodule ProjectName.Feature.Secrets do
         end
       end)
 
-    if tokens != [],
-      do: P.drop_caller_headers(root, S.getprop(fetchdef, "headers"), own, lacking)
+    gone =
+      if tokens == [], do: [], else: P.drop_caller(root, S.getprop(fetchdef, "headers"), own, lacking)
 
+    url = Enum.reduce(gone, url, &requery(&2, &1, ""))
     Enum.reduce(tokens, url, fn {scheme, token}, url -> reauth(f, scheme, url, fetchdef, token) end)
   end
 
-  # Whether a call's own headers hold the one a scheme's credential goes in.
+  # Whether a call passes a scheme's credential itself.
   defp owns?(f, scheme, own) do
     S.ismap(scheme) and
       P.carries?(S.getprop(f, "_rootctx"), scheme, S.getprop(f, "_lone") == true, own)
@@ -871,11 +872,6 @@ defmodule ProjectName.Feature.Secrets do
     end
   end
 
-  # The schemes of the set that place a credential: every one but the signer.
-  defp placing(f) do
-    O.schemes(S.getprop(f, "_set")) |> Enum.reject(&(S.getprop(&1, "kind") == "hmac"))
-  end
-
   # A scheme's credential, written where prepare_auth places it and the way it
   # writes it: a header, the query of the URL it returns, or the cookie. The
   # caller's auth.name and auth.prefix apply to a set of one scheme alone.
@@ -883,28 +879,21 @@ defmodule ProjectName.Feature.Secrets do
     headers = if S.ismap(fetchdef), do: S.getprop(fetchdef, "headers"), else: nil
     lone = S.getprop(f, "_lone") == true
     where = O.walk(scheme, "auth.in")
-    where = if where in ["query", "cookie"], do: where, else: "header"
     declared = H.str_or(O.walk(scheme, "auth.name"), S.getprop(f, "_credname"))
     name = if lone, do: H.str_or(opt(f, "auth.name"), declared), else: declared
 
-    if where == "query" or where == "cookie" do
-      # Suppressed auth removes it, as prepare_auth does.
-      token = if suppressed?(f), do: "", else: token
+    cond do
+      where == "query" ->
+        requery(url, name, token)
 
-      cond do
-        where == "query" ->
-          requery(url, name, token)
+      not S.ismap(headers) ->
+        url
 
-        S.ismap(headers) ->
-          recookie(headers, name, token)
-          url
+      where == "cookie" ->
+        P.set_cookies(headers, P.sent_cookies(headers, [name]) ++ [name <> "=" <> token])
+        url
 
-        true ->
-          url
-      end
-    else
-      # As prepare_auth has it, auth switched off leaves the headers as they are.
-      if S.ismap(headers) and not suppressed?(f) do
+      true ->
         # The header prepare_auth writes, lower-cased.
         name = String.downcase(name)
         value = if S.getprop(scheme, "kind") == "basic", do: pair(f, scheme, token), else: token
@@ -913,9 +902,7 @@ defmodule ProjectName.Feature.Secrets do
         prefix = if is_binary(prefix), do: prefix, else: ""
         P.drop_headers(headers, [name])
         S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
-      end
-
-      url
+        url
     end
   end
 
@@ -935,23 +922,6 @@ defmodule ProjectName.Feature.Secrets do
         else: List.insert_at(kept, Enum.find_index(pairs, ours?) || length(kept), key <> "=" <> S.escurl(token))
 
     base <> if(kept == [], do: "", else: "?" <> Enum.join(kept, "&")) <> fragment
-  end
-
-  # The cookie header as prepare_auth's apply_cookie writes it: the caller's
-  # other cookies kept, the credential's replaced, or taken out with no token.
-  defp recookie(headers, name, token) do
-    existing = S.getprop(headers, "cookie")
-
-    kept =
-      if is_binary(existing) and existing != "",
-        do: ProjectName.Utility.cookie_keep(existing, [name]),
-        else: []
-
-    kept = if token == "", do: kept, else: kept ++ [name <> "=" <> token]
-
-    if kept == [],
-      do: S.delprop(headers, "cookie"),
-      else: S.setprop(headers, "cookie", Enum.join(kept, "; "))
   end
 
   # Under Basic the token is the user half: prepare_auth's pair, with the

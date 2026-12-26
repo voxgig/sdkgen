@@ -215,7 +215,6 @@ defmodule ProjectName.Utility do
   defdelegate call_args(ctx, kind), to: Param
   defdelegate prepare_body_impl(ctx), to: PrepareBody
   defdelegate prepare_headers_impl(ctx), to: PrepareHeaders
-  defdelegate cookie_keep(header, names), to: PrepareHeaders
   defdelegate prepare_method_impl(ctx), to: PrepareMethod
   defdelegate prepare_params_impl(ctx), to: PrepareParams
   defdelegate prepare_path_impl(ctx), to: PreparePath

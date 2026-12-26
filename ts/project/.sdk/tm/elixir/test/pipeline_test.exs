@@ -974,14 +974,14 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
-  # Where no credential is placed, a header under the scheme's name is the
-  # caller's and goes out; a query or cookie credential is dropped.
+  # Where no credential is placed, what holds the scheme's name is the caller's
+  # and goes out.
   defp none_placed(options) do
     left = auth_placed(options, "stale")
 
     case auth_cred() do
-      %{where: "headers", pair: ""} -> assert left == "stale"
-      _ -> assert left == nil
+      nil -> assert left == nil
+      cred -> assert left == cred.pair <> "stale"
     end
   end
 
@@ -1049,6 +1049,39 @@ defmodule ProjectName.PipelineTest do
 
     test "prepare_auth a missing credential option places none" do
       none_placed(auth_opts("Bearer"))
+    end
+
+    # A header's name has no case, the header that holds the cookies included; a
+    # cookie's and a query parameter's name has one.
+    test "prepare_auth replaces the caller's credential, and what a call passes stays" do
+      with %{} = cred <- auth_cred() do
+        where = if cred.pair != "", do: "cookie", else: String.replace(cred.where, "headers", "header")
+        name = if where == "cookie", do: String.trim_trailing(cred.pair, "="), else: cred.name
+        upper = String.upcase(name)
+        other = if upper == name, do: String.downcase(name), else: upper
+
+        bag = fn key, own ->
+          case where do
+            "query" -> S.jm(["other", "1", other, "2", name, own])
+            "cookie" -> S.jm([key, "other=1; " <> other <> "=2; " <> name <> "=" <> own])
+            _ -> S.jm(["x-other", "1", key, own])
+          end
+        end
+
+        seeded = fn -> bag.(if(where == "cookie", do: "Cookie", else: other), "stale") end
+        replaced = bag.(if(where == "cookie", do: "cookie", else: name), sent("K"))
+
+        for passes <- [false, true] do
+          spec = auth_bags()
+          S.setprop(spec, cred.where, seeded.())
+          ctx = auth_ctx(client(), credential(auth_opts(""), "K"), spec)
+          S.setprop(ctx, "point", S.jm(["args", S.jm([where, S.jt([S.jm(["name", "own", "orig", name])])])]))
+          if passes, do: S.setprop(ctx, "reqmatch", S.jm(["own", "stale"]))
+          Utility.prepare_auth(ctx)
+          wanted = if passes, do: seeded.(), else: replaced
+          assert Map.new(H.entries(S.getprop(spec, cred.where))) == Map.new(H.entries(wanted))
+        end
+      end
     end
 
     # HTTP Basic joins the user with a password, which may be empty (RFC 7617).
