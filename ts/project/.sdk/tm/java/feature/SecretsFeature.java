@@ -465,7 +465,7 @@ public class SecretsFeature extends BaseFeature {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
-    List<String> own = PrepareHeaders.ownHeaders(ctx);
+    List<String> own = PrepareHeaders.ownNames(ctx);
     boolean owned = owns(own, target());
     if (this.lone && owned) {
       return inner.fetch(ctx, url, fetchdef);
@@ -735,9 +735,10 @@ public class SecretsFeature extends BaseFeature {
   }
 
   // Writes what the chain resolved into THIS request, where prepareAuth
-  // placed each scheme's credential: the token held for the scheme it goes
-  // to, each other scheme's record. The hmac feature reads a signing scheme's
-  // records itself, beneath this wrapper.
+  // placed each scheme's credential, over what the caller set under a scheme's
+  // name and beside what the call passes: the token held for the scheme it
+  // goes to, each other scheme's record. The hmac feature reads a signing
+  // scheme's records itself, beneath this wrapper.
   private String place(List<String> own, String url, Map<String, Object> fetchdef) {
     boolean signing = Boolean.TRUE.equals(Option.featureOption(this.rootctx, "hmac", "active"));
     String[] tokens = new String[this.schemes.size()];
@@ -764,9 +765,13 @@ public class SecretsFeature extends BaseFeature {
       }
     }
 
-    Object headers = fetchdef == null ? null : fetchdef.get("headers");
-    if (placed && authon() && headers instanceof Map) {
-      PrepareHeaders.dropCallerHeaders(this.rootctx, (Map<String, Object>) headers, own, lacking);
+    if (!placed || !authon()) {
+      return url;
+    }
+    Object raw = fetchdef == null ? null : fetchdef.get("headers");
+    Map<String, Object> headers = raw instanceof Map ? (Map<String, Object>) raw : new LinkedHashMap<>();
+    for (String name : PrepareHeaders.dropCaller(this.rootctx, headers, own, lacking)) {
+      url = requery(url, name, null);
     }
     for (int i = 0; i < tokens.length; i++) {
       if (!tokens[i].isEmpty()) {
@@ -776,10 +781,10 @@ public class SecretsFeature extends BaseFeature {
     return url;
   }
 
-  // Whether a call's own headers hold the one a scheme's credential goes in.
+  // Whether a call passes a scheme's credential itself.
   private boolean owns(List<String> own, Map<String, Object> scheme) {
     return scheme != null && !Collections.disjoint(
-        PrepareHeaders.schemeHeaders(this.rootctx, List.of(scheme), this.lone), own);
+        PrepareHeaders.schemeNames(this.rootctx, List.of(scheme), this.lone), own);
   }
 
   // Places a bought token where prepareAuth placed the credential the API refused.
@@ -792,11 +797,6 @@ public class SecretsFeature extends BaseFeature {
   // client's auth.name and auth.prefix options.
   private String reauthAt(String url, Map<String, Object> fetchdef, Map<String, Object> scheme,
       String token) {
-    // Suppressed auth means NO credential, the same answer prepareAuth gives.
-    // Reached defensively - withrefresh does not retry at all when auth is
-    // null - but this is the function that writes the credential, so it is
-    // where the rule has to hold.
-    boolean on = authon();
     Object sauth = null == scheme ? null : scheme.get("auth");
     Map<String, Object> auth = sauth instanceof Map ? (Map<String, Object>) sauth : Map.of();
     String where = auth.get("in") instanceof String in ? in : "header";
@@ -811,7 +811,7 @@ public class SecretsFeature extends BaseFeature {
     }
 
     if ("query".equals(where)) {
-      return requery(url, name, on ? token : null);
+      return requery(url, name, token);
     }
 
     if (fetchdef == null) {
@@ -824,11 +824,9 @@ public class SecretsFeature extends BaseFeature {
     Map<String, Object> headers = (Map<String, Object>) headersRaw;
 
     if ("cookie".equals(where)) {
-      recookie(headers, name, on ? token : null);
-      return url;
-    }
-
-    if (!on) {
+      List<String> cookies = PrepareHeaders.sentCookies(headers, List.of(name));
+      cookies.add(name + "=" + token);
+      PrepareHeaders.setCookies(headers, cookies);
       return url;
     }
 
@@ -869,29 +867,6 @@ public class SecretsFeature extends BaseFeature {
       kept.add(first < 0 ? kept.size() : first, key + "=" + Struct.escurl(token));
     }
     return parts[0] + (kept.isEmpty() ? "" : "?" + String.join("&", kept)) + parts[2];
-  }
-
-  // The cookie header as prepareAuth's cookie helper writes it: the other
-  // cookies kept in order, the credential's replaced, and no header when
-  // none is left.
-  private static void recookie(Map<String, Object> headers, String name, String token) {
-    Object existing = headers.get("cookie");
-    List<String> kept = new ArrayList<>();
-    for (String piece : existing instanceof String ? ((String) existing).split(";") : new String[0]) {
-      String cookie = piece.trim();
-      if (!cookie.isEmpty() && !name.equals(cookie.split("=", 2)[0].trim())) {
-        kept.add(cookie);
-      }
-    }
-    if (token != null) {
-      kept.add(name + "=" + token);
-    }
-    if (kept.isEmpty()) {
-      headers.remove("cookie");
-    }
-    else {
-      headers.put("cookie", String.join("; ", kept));
-    }
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.

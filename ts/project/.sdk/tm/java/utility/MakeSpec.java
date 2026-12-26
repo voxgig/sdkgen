@@ -96,12 +96,13 @@ final class MakeSpec {
       ctx.ctrl.explain.put("spec", ctx.spec);
     }
 
-    // Whatever prepareAuth sets in the query, under whichever name, is the
-    // credential; a key it leaves as it was is the caller's.
+    // Whatever prepareAuth sets in the query, under whichever name, is a
+    // credential, and so is what the caller sends under a scheme's name.
     Map<String, Object> query = new LinkedHashMap<>();
     if (ctx.spec.query != null) {
       query.putAll(ctx.spec.query);
     }
+    List<String> names = PrepareHeaders.credentialNames(ctx, PrepareHeaders.configSets(ctx));
 
     Spec spec = utility.prepareAuth.apply(ctx);
 
@@ -109,7 +110,8 @@ final class MakeSpec {
       spec.authquery = new ArrayList<>();
       for (Map.Entry<String, Object> entry : spec.query.entrySet()) {
         String key = entry.getKey();
-        if (!query.containsKey(key) || !Objects.equals(query.get(key), entry.getValue())) {
+        if (!query.containsKey(key) || !Objects.equals(query.get(key), entry.getValue())
+            || names.contains(PrepareHeaders.placed("query", key))) {
           spec.authquery.add(key);
         }
       }
