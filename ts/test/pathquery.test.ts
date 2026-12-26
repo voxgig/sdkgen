@@ -362,6 +362,28 @@ describe('prepareHeaders', () => {
   }
 
 
+  const droppers: Record<string, any> = {
+    ts: loadTemplate('ts/src/utility/PrepareHeadersUtility.ts').dropCaller,
+    js: require(Path.join(TM, 'js', 'src', 'utility', 'PrepareHeadersUtility.js')).dropCaller,
+  }
+  const sets = [{ scheme: [{ kind: 'apikey', auth: { in: 'cookie', name: 'session' } }] }]
+
+  for (const [lang, dropCaller] of Object.entries(droppers)) {
+    test(lang + ': a cookie header with no cookie left in it does not go out', () => {
+      for (const [sent, left] of [
+        [{ Cookie: 'session=OLD', accept: 'text/plain' }, { accept: 'text/plain' }],
+        [{ Cookie: 'session=OLD;', cookie: 'session=OTHER' }, {}],
+        [{ Cookie: 'session=OLD; theme=dark' }, { cookie: 'theme=dark' }],
+        [{ Cookie: ' theme=dark;' }, { Cookie: ' theme=dark;' }],
+      ]) {
+        const headers = { ...sent }
+        dropCaller({ ...hctx({}, {}, {}), config: { sets } }, headers, [], [])
+        deepStrictEqual(headers, left, JSON.stringify(sent))
+      }
+    })
+  }
+
+
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/prepare_headers.c', 'voxgig_value* prepare_headers_util('],
     clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-headers'],

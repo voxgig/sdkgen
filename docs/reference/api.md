@@ -1131,8 +1131,9 @@ header named there replaces the one of the same name in the client's
 `headers` option, whatever its case, and a header argument of the
 operation replaces both. A header given as `null` is removed from the
 call. A value under a sensitive name is registered for cleaning, as one in
-the client's `headers` option is, and a value under the credential header
-of the client's scheme is sent in place of the client's credential.
+the client's `headers` option is. A value under the header or the cookie that
+carries the credential of the client's scheme is sent in place of the client's
+credential.
 
 ```ts
 await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })
@@ -1148,7 +1149,9 @@ planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
 `direct()` and `prepare()` take the same control under `ctrl`, and
 `graphql()` as its last argument. The `headers` that `direct()` and
 `prepare()` take beside `path` are the call's own too, and one of them
-replaces a header of the same name in `ctrl`, whatever its case.
+replaces a header of the same name in `ctrl`, whatever its case. So is a
+parameter in their `query` or their `path`: under the name of a scheme that
+sends its credential in the query, it is sent in place of the client's.
 
 ## Test kit
 

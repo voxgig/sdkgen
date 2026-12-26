@@ -706,7 +706,7 @@ SKIP: {
   # places no credential and gives way to the one it places, once either way,
   # and the refusal names no option. A set of several schemes has no one name.
   my @first = defined $FIRST ? schemes_of($FIRST) : { 'auth' => $CONFIGURED->{auth} };
-  if (1 != @first || (!@$needs && !defined Voxgig::Struct::getpath($first[0], 'auth.name'))) {
+  if (1 != @first || (!@$needs && !defined(($first[0]{auth} // {})->{name}))) {
     note("keyless: 401 with the caller's own credential: none, the first set has no one name");
     last SKIP;
   }

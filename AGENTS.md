@@ -778,22 +778,26 @@ the caller only where the attempt was taken in time.
 that changes the request after the auth step: a credential a project's own
 hook adds, a caller-supplied transport, the paging follow under a query
 scheme, and a cross-origin redirect. A
-credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still gets the ending; under the scheme's own
-header name in any spelling the message is bare, since the auth step leaves no
-mark where the request already carries that header (each target's mark
-helper; a query scheme has no header to look for).
+credential the caller sets under another name than the scheme's still gets
+the ending; under the scheme's own name, where the scheme places it, the
+message is bare, since the auth step leaves no mark where the request already
+carries it (each target's mark helper).
 
-**A request carries the client's own credential where it holds one, else the
-header the caller wrote.** Once a scheme of the set gets a credential of the
-client's, or a signature, every header of the `headers` option named as a
-scheme's of that set or of the API's first set goes, whatever its case, but
-the header of a scheme that got none. With nothing to place, or auth off, the
-step touches no header. A header the call passes itself is never replaced or
-removed, and its refusal buys no token. The `secrets` feature keeps the same
-rules where it places at the transport, through the helpers that sit beside
-each target's `prepare_headers` (ts's `dropCallerHeaders`), so the two cannot
-part.
+**A request carries the client's own credential where it holds one, else what
+the caller wrote**, in a header, a cookie or the query alike. Once a scheme of
+the set gets a credential of the client's, or a signature, every header,
+cookie and query parameter of the client's `headers` and `params` options
+named as a scheme's of that set or of the API's first set goes, but what is
+named as a scheme's that got none. A header's name has no case; a cookie's and
+a parameter's has one. With nothing to place, or auth off, the step touches
+none of them. What the call passes itself is never replaced or removed, and its
+refusal buys no token: an argument its operation declares, its control's
+headers and cookies, and the headers, the `query` and the path's own query of a
+direct call. The `secrets` feature keeps the same rules where it places at the
+transport, through the helpers that sit beside each target's `prepare_headers`
+(ts's `ownNames`, `dropCaller` and `registerCaller`), so the two cannot part.
+Each names a credential by its place as well (`cookie:sid`), so one rule covers
+all three.
 
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
@@ -1329,8 +1333,8 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite, and each value that goes out under a
-  declared scheme's header name, a call's own or the `headers` option's), the
+  `prepareAuth` (the Basic composite, and each value of the caller's that goes
+  out under a declared scheme's name in a header, a cookie or the query), the
   `secrets` feature (resolved values, bought tokens) and `proxy` (URL
   userinfo). It holds every credential in
   plain form, so it lives on the client's root context beside the options

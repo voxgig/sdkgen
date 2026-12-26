@@ -6098,7 +6098,7 @@ declares, so no error or log line shows it, and a redirect to another origin
 does not carry it.
 
 A credential that the API takes in the query or in a cookie is placed as
-before.
+before. [5.6.0 gives both the same rule](#expect-a-credential-you-set-in-a-cookie-or-in-the-query-to-go-out).
 
 ### Expect a direct call's `headers` to replace the client's in any case
 
@@ -6139,8 +6139,48 @@ does. Several targets removed it.
 
 ## Upgrade to 5.6.0
 
-5.6.0 changes the URL of a request whose path holds a query. Most projects need
-do nothing beyond [the safe path](#the-safe-path).
+5.6.0 changes what a request carries where the application sets a credential in
+a cookie or in the query, and the URL of a request whose path holds a query.
+Most projects need do nothing beyond [the safe path](#the-safe-path).
+
+### Expect a credential you set in a cookie or in the query to go out
+
+Some APIs take their credential in a cookie, such as `sid`, or in a query
+parameter, such as `api_key`. An application can set that cookie or parameter
+itself. It now follows the rule that 5.5.0 gave
+[a credential header](#expect-a-callers-credential-header-to-go-out-in-any-case):
+a request carries the client's own credential where the client holds one, and
+otherwise what the caller wrote. What a call passes itself goes out either way:
+
+| Where the application sets it | The client places no credential | The client places a credential |
+| --- | --- | --- |
+| For every request: a cookie in the client's `headers` option, or a parameter in its `params` option | Goes out as written. It was removed. | Gives way to the credential, as before. |
+| For one call: a cookie in the `headers` of the call's control or of `direct()`, a parameter in the `query` of `direct()`, or an argument that the operation declares | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
+
+A client places no credential where it holds none, where `auth.active` is
+`false`, and where its scheme signs and the `hmac` feature is off. So a client
+that holds none now sends a key that you keep in its `params` option, such as a
+demo key, and the message of a `401` to that request no longer names an option
+that is not set. To send the client's credential on a call, leave the cookie or
+the parameter out of the call.
+
+These follow from the rule, or go with it:
+
+- With the `secrets` feature active, the client buys no token when the API
+  refuses a credential that the call passed.
+- The names of cookies and of parameters have a case, so a `SID` cookie is not
+  the credential of a scheme that names `sid`.
+- One `cookie` header goes out, and it holds your cookies and the client's.
+  5.5.0 read only a header written `cookie`, so one written `Cookie` went out as
+  a second header.
+- The client registers the value as a secret, under the name of any scheme that
+  the API declares. No error or log line shows it, and a redirect to another
+  origin does not carry it.
+- `direct()` and `prepare()` leave the `query` object that you pass them as it
+  is. Every SDK but the PHP one wrote the credential into it.
+
+[The model reference](../reference/model.md#sets-of-schemes) gives the rule for a
+set of several schemes.
 
 ### Expect a path to keep the query it holds
 

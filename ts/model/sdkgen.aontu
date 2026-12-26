@@ -480,12 +480,12 @@ main: kit: option: {
   headers: {
     type: *{ '`$CHILD`': '`$STRING`' } | top
     group: *'request' | string
-    desc: *'Headers sent with every request, keyed by header name. Where the API takes its credential in a header, one of that name, whatever its case, goes out only while the client places no credential there.' | string
+    desc: *'Headers sent with every request, keyed by header name. Where the API takes its credential in a header, or in a cookie, one of that name goes out only while the client places no credential there.' | string
   }
   params: {
     type: *{ '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`'] } | top
     group: *'request' | string
-    desc: *'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.' | string
+    desc: *'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare. Where the API takes its credential in a parameter, a default for it goes out only while the client places no credential there.' | string
   }
 
   'system.fetch': {

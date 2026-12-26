@@ -344,7 +344,6 @@ function registerCaller(ctx) {
 
 module.exports = {
   prepareHeaders,
-  cookieKeep,
   credentialNames,
   directCtrl,
   dropCaller,
