@@ -2504,7 +2504,7 @@ public class SecretsFeatureTest
             var opts = new Dictionary<string, object?>
             {
                 ["base"] = SecretsBase,
-                ["allow"] = new Dictionary<string, object?> { ["op"] = "direct" },
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = counting },
                 ["feature"] = feature,
             };
@@ -2512,7 +2512,7 @@ public class SecretsFeatureTest
             {
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
-            return new ProjectNameSDK(Keyed(opts));
+            return TestRunner.ExtendedClient(Keyed(opts));
         }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
         return string.Join(", ", seen.Select(held => held.Name + ": " + held.Body.Count));
     }

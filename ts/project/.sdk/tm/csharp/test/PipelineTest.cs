@@ -665,13 +665,13 @@ public class PipelineTest
                 }
                 return res;
             };
-            var res = new ProjectNameSDK(new Dictionary<string, object?>
+            var res = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
-                ["auth"] = null,
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["base"] = "http://direct.test/api",
-                ["allow"] = new Dictionary<string, object?> { ["op"] = "direct" },
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
-            }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            })).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
             Assert.True(Equals(true, res["ok"]), shape + ": " + res.GetValueOrDefault("err"));
             shapes[shape] = body.Count;
         }
