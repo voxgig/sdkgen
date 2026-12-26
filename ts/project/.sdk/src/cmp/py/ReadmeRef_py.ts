@@ -1,6 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -216,33 +218,7 @@ ${eVar} = client.${ent.Name}()
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          // Only emit columns for operations this entity actually exposes —
-          // never advertise a create/update/remove column the entity lacks.
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -398,25 +374,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`python
+        Content(`\`\`\`python
 client = ${model.const.Name}SDK({
     "feature": {
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        "${f.name}": {"active": True},
+        off.map((f: any) => {
+          Content(`        "${f.name}": {"active": True},
 `)
-      })
-      Content(`    },
+        })
+        Content(`    },
 })
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

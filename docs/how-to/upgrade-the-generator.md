@@ -5916,8 +5916,18 @@ each canary at the path the client reads.
 
 ## Upgrade to 5.5.0
 
-Take [the safe path](#the-safe-path). The parts below say what a regenerated
-SDK does differently.
+5.5.0 changes what a generated SDK does with a call that times out, and corrects
+documents that did not do what they print. Most projects need do nothing beyond
+[the safe path](#the-safe-path). Three kinds of code of your own can need an
+edit:
+
+- a feature that wraps the transport, where
+  [a timed out call](#a-timed-out-call-holds-nothing-its-attempt-wrote) runs its
+  attempt on another thread,
+- a README component that prints a mock client, which can need
+  [a seed](#expect-a-readme-test-to-run-a-mock-client-as-printed),
+- a JavaScript file that names a type of the `js` SDK, which needs
+  [the new name](#name-a-type-of-the-js-sdk-by-its-import).
 
 ### A timed out call is charged to its operation
 
@@ -5986,6 +5996,79 @@ example, and a transfer can be cancelled or run out of time while the transport
 is reading its source. That last read landed after the call had returned, and
 in `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `swift` and `clojure` it was
 still counted, so `progress` could be called once more. It now changes nothing.
+
+### Expect a test-mode example to seed the record it loads
+
+The example under "Use test mode" in each SDK target's README, and the one
+under "Offline unit testing" in the root README, now seed the mock client
+with the record that they load:
+
+```ts
+const client = DemoSDK.test({
+  entity: {
+    planet: {
+      '1': { id: 1 },
+    },
+  },
+})
+const planet = await client.Planet().load({ id: 1 })
+```
+
+In 5.4.1 most of them made a mock client that holds no record, and the
+TypeScript one in the root README seeded another id than the one it loads,
+so as printed they ended in a `404`. An id has the type that the model gives
+it, and the key of a record is text, as
+[the `test` feature](../reference/features.md#test) says.
+
+### Expect a README test to run a mock client as printed
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+put a seeded client in the place of a mock client that a block makes, and
+took a `404` for a pass. They now run such a block as it is printed, and a
+`404` fails it. `go` used to compile the block without running it. A project
+whose own README component prints a block that makes a mock client, and
+loads a record that the block does not seed, now has a failing README test,
+which quotes the block. Seed the record there, as the generated examples do.
+A block that uses the `client` a page made before it still runs against a
+seeded client, where a `404` passes.
+
+### Read the corrected documents
+
+These parts of a generated SDK's documents did not say what its code does. The
+code is the same, and the documents now agree with it:
+
+- **`REFERENCE.md`, "Field Usage by Operation"** marks each operation whose
+  call takes the field. It used to mark only an operation that gives the field a
+  type or a need of its own, so a field that every create requires showed `-`.
+- **`REFERENCE.md`, "Features"** switches on the features that start off, and
+  no other. Where every feature starts on, it has no such example.
+- **`REFERENCE.md` of `go`, `java`, `js`, `kotlin` and `ts`** shows the imports
+  that its examples use, and so does the root README's quick start in `go` and
+  `java`.
+- **The README of `ts` and `js`, "Entity instances are stateful"**, shows a
+  match that holds the id of the entity's parent too.
+- **`REFERENCE.md` of `ts`, an example that writes a file,** names the record
+  with `match()` where the record has no field for a parameter of the route.
+  With `data()`, as it was, the example did not compile.
+- **The README of `go-cli` and `go-mcp`** says of each credential variable what
+  the API's scheme does with it. Where the scheme signs a request, the secret is
+  the signing key and is never sent.
+
+### Name a type of the `js` SDK by its import
+
+The JSDoc types of the `js` SDK, in `src/DemoTypes.js`, belong to a module now.
+They used to be global to a project that checks the SDK's JavaScript, so an
+entity named `Blob` met the browser's own `Blob`. A file that named a type bare,
+as `{Planet}`, names it by the file that holds it:
+
+```js
+/** @type {import('@voxgig-sdk/demo-sdk-js/src/DemoTypes').Planet} */
+const planet = { id: 'p1', title: 'Mars' }
+```
+
+A list field is typed `Array<*>`, since TypeScript 7 refuses a plain `Array` in
+a checked file. The argument of `patch()` has the type of a patch, where it had
+the type of an update.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

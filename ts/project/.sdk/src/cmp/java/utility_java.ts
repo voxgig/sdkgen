@@ -12,6 +12,8 @@ import {
   optionPairs,
   serverVariableOption,
   stringLiteral,
+  canonScalarKey,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -169,6 +171,22 @@ function quickClient(model: any, options: OptionPairs): string {
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) =>
+    'NULL' === canonScalarKey(it.type) ? null : javaLit(it.type, it.text))
+  const seed = null == record ? 'null' :
+    `Map.of(\n    "entity", ${javaOptionMap([[ent.name, [[key, record]]]])})`
+  return {
+    client: `${model.const.Name}SDK.testSDK(${seed}, null)`,
+    arg: null == call ? 'null' : javaOptionMap(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   javaLit,
   javaListMatch,
@@ -181,4 +199,5 @@ export {
   javaVarName,
   jsonAppendLines,
   projectPath,
+  testExample,
 }

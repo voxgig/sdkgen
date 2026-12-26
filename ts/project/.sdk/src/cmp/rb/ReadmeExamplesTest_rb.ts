@@ -72,19 +72,21 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      example must parse.
 #   2. RUN — every RUNNABLE block (one that constructs the SDK, drives client.,
 #      or performs an entity op load/list/create/update/patch/remove) is EXECUTED
-#      offline in seeded test mode (${model.const.Name}SDK.test) against the real
-#      SDK. The captured output is scanned for a real Ruby-level error (undefined
-#      method, wrong number of arguments, NameError, ...) REGARDLESS of exit
-#      code, so a bug a documented begin/rescue swallows and prints cannot slip
-#      through. Expected not-found domain errors are tolerated, except in a
-#      file example, whose record and content are seeded. A block that
+#      offline in test mode against the real SDK. A mock client the block makes
+#      itself, ${model.const.Name}SDK.test(...), runs as printed; any other is
+#      seeded. The captured output is scanned for a real Ruby-level error
+#      (undefined method, wrong number of arguments, NameError, ...) REGARDLESS
+#      of exit code, so a bug a documented begin/rescue swallows and prints
+#      cannot slip through. Expected not-found domain errors are tolerated,
+#      except in a block that makes its own mock client, which must seed what it
+#      loads, or in a file example, whose record and content are seeded. A block that
 #      drives an upload session is syntax-checked only: the mock answers no
 #      session. Each ${model.const.Name}SDK.new the block runs is also built as
 #      written, outside test mode, and a client the SDK refuses with its own
 #      error FAILS the block: a reader running it would get that error. An
 #      environment variable the block reads, unset here, and a credential
 #      option it passes empty, hold a placeholder for that build. A
-#      construction whose one argument is a name the block never assigns is a
+#      construction whose arguments are all names the block never assigns is a
 #      signature, and runs seeded only; one whose arguments cannot be
 #      evaluated here, or that fails with any other error, is not judged.
 #   3. COMPLETENESS — every block is partitioned into exactly one of
@@ -171,7 +173,8 @@ ${idFieldLines}
   NOT_FOUND = /\\b404\\b|not found/i
 
   # A file's handle, not the client's builder of the same name. A file
-  # example's record is seeded, so a not-found there fails.
+  # example's record is seeded, so a not-found there fails, as it does in a
+  # block that makes its own mock client.
   FILE_HANDLE = /(?<!\\bclient)\\.binary\\b/
 
   # Extract every fenced ruby block from all three docs, each tagged with its
@@ -300,13 +303,15 @@ ${idFieldLines}
 
   # Rewrite a runnable block into an executable offline test-mode program: the
   # doc's own require of the SDK file is stripped (we require it by absolute
-  # path); any real client constructor (.new/.test), its argument list matched
-  # to the parenthesis that balances it, becomes <Sdk>SDK.test(<fixtures>),
-  # each .new but a signature built as written first; a block that only uses
-  # a client variable gets such a constructor prepended. Answers the program
-  # and how many signatures it holds.
+  # path); a mock client the block makes itself, .test, stays as printed; any
+  # .new or signature, its argument list matched to the parenthesis that
+  # balances it, becomes <Sdk>SDK.test(<fixtures>), each .new but a signature
+  # built as written first; a block that only uses a client variable gets such
+  # a constructor prepended. Answers the program, how many signatures it holds,
+  # and how many mock clients of its own.
   def to_runner(block)
     signatures = 0
+    mocks = 0
     fixtures = fixtures_literal(block)
     seeded = "#{SDK_CLASS}.test(#{fixtures}#{SDK_OPTS})"
     # Drop the doc's own require of the SDK file; we require it by absolute path.
@@ -315,12 +320,15 @@ ${idFieldLines}
     body =
       if source =~ /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)\\b/
         source.gsub(ctor_re) do
+          written = $~[0]
+          how = $~[:how]
           args = ($~[:args] || "()")[1...-1]
-          if "test" == $~[:how]
+          if signature?(args, block)
+            signatures += 1 if "new" == how
             seeded
-          elsif signature?(args, block)
-            signatures += 1
-            seeded
+          elsif "test" == how
+            mocks += 1
+            written
           else
             "$readme_as_written.call(-> { [#{args}] })"
           end
@@ -328,15 +336,18 @@ ${idFieldLines}
       else
         "client = #{seeded}\\n" + source
       end
-    ["require_relative #{SDK.inspect}\\n" + as_written(block, seeded) + body, signatures]
+    ["require_relative #{SDK.inspect}\\n" + as_written(block, seeded) + body, signatures, mocks]
   end
 
-  # A construction whose whole argument list is one name the block never
-  # assigns is a signature, the parameter named under its heading.
+  # A construction whose arguments are all names the block never assigns is a
+  # signature, the parameters named under its heading.
   def signature?(args, block)
-    name = args.strip
-    return false unless name.match?(/\\A[A-Za-z_]\\w*\\z/) && !VALUES.include?(name)
-    !block.match?(/(?<![\\w.@$:])#{name}\\s*=(?![=~>])|\\|[^|]*\\b#{name}\\b[^|]*\\||\\bdef\\s+#{name}\\b/)
+    names = args.split(",", -1).map(&:strip)
+    return false if names.empty?
+    names.all? do |name|
+      name.match?(/\\A[A-Za-z_]\\w*\\z/) && !VALUES.include?(name) &&
+        !block.match?(/(?<![\\w.@$:])#{name}\\s*=(?![=~>])|\\|[^|]*\\b#{name}\\b[^|]*\\||\\bdef\\s+#{name}\\b/)
+    end
   end
 
   # The build as written, and a placeholder for each environment variable the
@@ -403,7 +414,7 @@ ${idFieldLines}
   # rescue and prints: the captured output is scanned for FATAL either way, so a
   # programming error in a documented begin/rescue cannot slip through. An SDK
   # error the snippet leaves uncaught fails it too, unless it is a not-found
-  # outside a file example.
+  # outside a file example and a block's own mock client.
   def test_ruby_examples_run_offline
     failures = []
     tally = { built: 0, signatures: 0, unjudged: 0 }
@@ -425,12 +436,14 @@ ${idFieldLines}
     if ran > 0
       Dir.mktmpdir("readme_batch_") do |dir|
         paths = {}
+        mocked = {}
         runnable.each_with_index do |blk, i|
           path = File.join(dir, "snip_#{i}.rb")
-          program, signatures = to_runner(blk[:code])
+          program, signatures, mocks = to_runner(blk[:code])
           tally[:signatures] += signatures
           File.write(path, program)
           paths[i] = path
+          mocked[i] = mocks > 0
         end
 
         driver = File.join(dir, "_driver.rb")
@@ -452,7 +465,8 @@ ${idFieldLines}
           end
           raised = seg[/^FATAL: (.*)$/, 1]
           raised = seg if raised.nil? && code != 0 && solo
-          if seg =~ FATAL || (!raised.nil? && (raised !~ NOT_FOUND || blk[:code] =~ FILE_HANDLE))
+          if seg =~ FATAL ||
+              (!raised.nil? && (raised !~ NOT_FOUND || mocked[i] || blk[:code] =~ FILE_HANDLE))
             failures << "#{blk[:doc]} ##{blk[:n]} (exit #{code}):\\n#{seg}\\n#{blk[:code]}"
           end
           failures.concat(as_written_failures(seg, blk, tally))

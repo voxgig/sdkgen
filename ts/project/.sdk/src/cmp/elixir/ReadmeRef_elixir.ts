@@ -1,6 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -186,6 +188,8 @@ ${eVar} = ${Name}.${eCall}(sdk)
 
         Content(`
 `)
+
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -331,25 +335,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`elixir
+        Content(`\`\`\`elixir
 sdk = ${Name}.new(${Name}.Helpers.deep(%{
   "feature" => %{
 `)
-      activeFeatures.map((f: any) => {
-        Content(`    "${f.name}" => %{"active" => true},
+        off.map((f: any) => {
+          Content(`    "${f.name}" => %{"active" => true},
 `)
-      })
-      Content(`  }
+        })
+        Content(`  }
 }))
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

@@ -7,9 +7,12 @@ import {
   canonKey,
   canonScalarKey,
   each,
+  entityListVar,
   envName,
   fact,
+  litFor,
   litString,
+  mockExample,
   opParams,
   opTypeShape,
   exampleVarName,
@@ -21,7 +24,7 @@ import {
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
-import { KIT } from '@voxgig/apidef'
+import { KIT, nom } from '@voxgig/apidef'
 
 import {
   clone,
@@ -235,6 +238,38 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean, indent: 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' : goObject([['entity', [[ent.name, [[key, record]]]]]], '', '    ', 1)
+  return {
+    client: null == record ? 'sdk.Test()' : `sdk.TestSDK(${seed}, nil)`,
+    arg: null == call ? 'nil' : goObject(call),
+    seeded: null != record,
+  }
+}
+
+
+// The call of a test-mode example, and what it prints: a list answers an entity per record.
+function testCall(ent: any, op: string, arg: string): string {
+  const one = goVarName(ent.name)
+  const isList = 'list' === op
+  const name = isList ? entityListVar(one, LANG) : one
+  return `${name}, err := client.${nom(ent, 'Name')}(nil).${op.charAt(0).toUpperCase() + op.slice(1)}(
+    ${arg}, nil,
+)
+if err != nil {
+    panic(err)
+}
+` + (isList ? `// A []any of entities, one per mock record.
+for _, item := range ${name}.([]any) {
+    fmt.Println(item.(sdk.Entity).Data())
+}` : `fmt.Println(${name}.(sdk.Entity).Data()) // the entity's mock record`)
+}
+
+
 export {
   goFeatureName,
   clean,
@@ -247,4 +282,6 @@ export {
   goVarName,
   projectPath,
   quickClient,
+  testCall,
+  testExample,
 }

@@ -222,27 +222,27 @@ describe('a request is typed by its own definition, not by the record it answers
 
 const TYPEDEFS = `// @ts-check
 const { binary } = require('./utility/BinaryUtility')
-/** @type {ItemCreateData} */
+/** @type {import('./RequestsTypes').ItemCreateData} */
 exports.item = { box_id: 'b1', files: ['a'], note: 'n' }
-/** @type {TranscriptCreateData} */
+/** @type {import('./RequestsTypes').TranscriptCreateData} */
 exports.script = { file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'user.name': 'u' }
-/** @type {TraceListMatch} */
+/** @type {import('./RequestsTypes').TraceListMatch} */
 exports.traces = { cursor: 'c1', match: { kind: 'none' }, project_id: 'p1' }
-/** @type {ThingCreateData} */
+/** @type {import('./RequestsTypes').ThingCreateData} */
 exports.thing = { name: 'n', idempotency_key: 'k1', tenant: 't1' }
-/** @type {TranscriptCreateData} */
+/** @type {import('./RequestsTypes').TranscriptCreateData} */
 exports.upload = { file: new Uint8Array(1), 'photo-file': new Blob(['a']), 'granularities[]': ['word'] }
-/** @type {PosterUpdateData} */
+/** @type {import('./RequestsTypes').PosterUpdateData} */
 exports.poster = { id: 'p1', art: binary.bytes('a', { name: 'a.txt' }) }
-/** @type {SnapshotCreateData} */
+/** @type {import('./RequestsTypes').SnapshotCreateData} */
 exports.snapshot = { $body: new ReadableStream() }
-/** @type {PosterUpdateData} */
+/** @type {import('./RequestsTypes').PosterUpdateData} */
 // @ts-expect-error a file is no number
 exports.number = { id: 'p1', art: 1 }
-/** @type {ItemCreateData} */
+/** @type {import('./RequestsTypes').ItemCreateData} */
 // @ts-expect-error the request requires files
 exports.bare = { box_id: 'b1' }
-/** @type {ThingCreateData} */
+/** @type {import('./RequestsTypes').ThingCreateData} */
 // @ts-expect-error the definition requires Idempotency-Key
 exports.keyless = { name: 'n' }
 `

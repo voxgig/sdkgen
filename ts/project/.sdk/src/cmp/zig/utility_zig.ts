@@ -4,13 +4,13 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, credentialIds, envName, fact, optionPairs, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { canonScalarKey, credentialIds, envName, fact, optionPairs, requiredItems, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { zigVarName } from './Language_zig'
+import { LANG, zigVarName } from './Language_zig'
 
 
 // CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320) — the one zig's
@@ -183,6 +183,22 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'h.vnull()' :
+    zigOptions([['entity', [[ent.name, [[key, record]]]]]], '', true)
+  return {
+    client: `sdk.test_sdk(${seed}, h.vnull())`,
+    arg: null == call ? 'h.vnull()' : 0 === call.length ? 'h.omap()' : zigOptions(call, undefined, true),
+    seeded: null != record,
+  }
+}
+
+
 export {
   quickClient,
   zigElems,
@@ -193,4 +209,5 @@ export {
   formatZigValue,
   zigPackageFingerprint,
   zigVarName,
+  testExample,
 }

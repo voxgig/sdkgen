@@ -16,6 +16,7 @@ import {
   optionPairs,
   requiredItems,
   serverVariableOption,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -179,6 +180,21 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => elixirLit(it.type, it.text))
+  const seed = null == record ? '' :
+    `H.deep(${elixirOptions([['entity', [[ent.name, [[key, record]]]]]], '')})`
+  return {
+    client: `${model.const.Name}.test(${seed})`,
+    arg: `H.deep(${elixirOptions(call ?? [])})`,
+    seeded: null != record,
+  }
+}
+
+
 export {
   clean,
   formatElixir,
@@ -189,4 +205,5 @@ export {
   elixirListArgs,
   projectPath,
   quickClient,
+  testExample,
 }

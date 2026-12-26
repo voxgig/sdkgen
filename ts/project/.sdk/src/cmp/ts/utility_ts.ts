@@ -6,6 +6,7 @@ import {
   canonKey,
   canonScalarKey,
   each,
+  mockExample,
   opParams,
   opTypeShape,
   envName,
@@ -46,13 +47,13 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
 }
 
 
-function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+function exampleLiteral(type: unknown, placeholder: string): string {
   // canonScalarKey, not canonKey: a nullable field's sentinel is the union
   // ['`$ONE`', ['`$NUMBER`','`$NULL`']], which canonKey stringifies into
   // nothing recognizable — so a `number | null` id fell through to the
   // quoted placeholder and the example failed to compile against the type
   // generated from that very sentinel.
-  const key = canonScalarKey(paramCanonType(entity, op, paramName))
+  const key = canonScalarKey(type)
   if ('INTEGER' === key || 'NUMBER' === key) {
     return '1'
   }
@@ -69,6 +70,27 @@ function exampleValue(entity: any, op: any, paramName: string, placeholder: stri
     return 'null'
   }
   return jsQuote(placeholder)
+}
+
+
+function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+  return exampleLiteral(paramCanonType(entity, op, paramName), placeholder)
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) =>
+    exampleLiteral(it.type, it.id ? it.text : 'example_' + it.name), 3)
+  const seed = null == record ? '' :
+    jsObject([['entity', [[ent.name, [[key, jsObject(record)]]]]]], '')
+  return {
+    client: `${model.const.Name}SDK.test(${seed})`,
+    arg: null == call ? '' : jsObject(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -177,4 +199,5 @@ export {
   projectPath,
   exampleValue,
   quickClient,
+  testExample,
 }

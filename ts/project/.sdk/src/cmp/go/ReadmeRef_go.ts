@@ -1,6 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -10,7 +12,7 @@ import {
 import { exampleValue, goOptionRef, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
-import { LANG } from './Language_go'
+import { LANG, goModule } from './Language_go'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -53,6 +55,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const publishedEntities = each(entity).filter((e: any) => e.active !== false)
+  const prints = 0 < publishedEntities.length
 
 
   File({ name: 'REFERENCE.md' }, () => {
@@ -60,6 +63,14 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
     Content(`# ${model.Name} ${target.title} SDK Reference
 
 Complete API reference for the ${model.Name} ${target.title} SDK.
+
+An example on this page that shows no import of its own uses ${prints ? 'one or both of these' : 'this one'}:
+
+\`\`\`go
+import (
+${prints ? '    "fmt"\n' : ''}    sdk "${goModule(model, target.name)}"
+)
+\`\`\`
 
 
 ## ${model.Name}SDK
@@ -219,33 +230,7 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
         Content(`
 `)
 
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          // Only emit columns for operations this entity actually exposes —
-          // never advertise a create/update/remove column the entity lacks
-          // (opnames already carries active ops only).
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -422,21 +407,23 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`go
+        Content(`\`\`\`go
 client, err := sdk.New${model.const.Name}SDK(map[string]any{
     "feature": map[string]any{
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        "${f.name}": map[string]any{"active": true},
+        off.map((f: any) => {
+          Content(`        "${f.name}": map[string]any{"active": true},
 `)
-      })
-      Content(`    },
+        })
+        Content(`    },
 })
 if err != nil {
     panic(err)
@@ -444,6 +431,7 @@ if err != nil {
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

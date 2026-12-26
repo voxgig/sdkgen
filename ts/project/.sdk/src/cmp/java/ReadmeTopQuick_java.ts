@@ -33,18 +33,12 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
     ...exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF: entityIdField(exampleEntity) }),
   }
 
-  const shown = null == exampleEntity ? [] :
-    ['list', 'load'].filter((op: string) => entityOps(exampleEntity).includes(op))
-  const imports = [
-    ...(shown.includes('list') || written?.arg.includes('List.of(') ? ['java.util.List'] : []),
-    ...(0 < options.length || shown.includes('load') || written?.arg.startsWith('Map.') ? ['java.util.Map'] : []),
-    `${javaPackage(model)}.core.${SDK}`,
-    ...(null == primary ? [] : [`${javaPackage(model)}.core.SdkEntity`]),
-  ]
-
+  // For the whole page, whose other blocks show no import.
   Content(`\`\`\`java
-${imports.map((i: string) => 'import ' + i + ';').join('\n')}
-
+import java.util.List;
+import java.util.Map;
+import ${javaPackage(model)}.core.${SDK};
+${null == primary ? '' : `import ${javaPackage(model)}.core.SdkEntity;\n`}
 `)
 
   Content(`${quickClient(model, options)}

@@ -1,29 +1,17 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cljOptions, cljString } from './utility_clojure'
+import { cljOptions, testExample } from './utility_clojure'
 
 import { LANG } from './Language_clojure'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct Clojure literal for a field's canonical type.
-function cljLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'nil'
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return '(vs/jt)'
-  if ('OBJECT' === k) return '(vs/jm)'
-  return '"example"'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -45,37 +33,17 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eLow = exampleEntity ? exampleEntity.name : 'entity'
-  // Model-driven id key: null when the entity has no id-like field.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'nil'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `(vs/jm ${items.map((it: any) => `${cljString(it.name)} ${it.name === idF ? '"test01"' : cljLit(it.type)}`).join(' ')})`
-      : 'nil'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = 0 === chosen.length ? '(vs/jm)' :
-      `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   const testModeExample = 'list' === primaryOp
     ? `;; list returns a vector of entities, one per mock record; it raises on error.
-(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${testArg} nil))
+(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${test.arg} nil))
 (doseq [item ${entityListVar(eLow, LANG)}]
   (println ((:data-get item))))`
     : primaryOp
     ? `;; Entity ops return the entity; they raise on error.
-(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${testArg} nil))
+(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${test.arg} nil))
 ;; ((:data-get ${eLow})) reads the entity's mock record
 (println ((:data-get ${eLow})))`
     : `(def result (api/direct client (vs/jm "path" "/api/resource" "method" "GET")))
@@ -122,13 +90,15 @@ For endpoints not covered by entity operations:
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`clojure
 (require '[sdk.api :as api]${testModeRequire}
          '[voxgig.struct :as vs])
 
-(def client (api/test-sdk nil nil))
+(def client
+  ${test.client})
 
 ${testModeExample}
 \`\`\`

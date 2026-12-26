@@ -1,30 +1,17 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
-  nom,
 } from '@voxgig/apidef'
 
-import { zigOptions, zigVarName } from './utility_zig'
+import { zigOptions, zigVarName, testExample } from './utility_zig'
 
 import { LANG, zigAccessor } from './Language_zig'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct zig expression constructing a voxgig struct Value.
-function zigLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'h.vnull()'
-  if ('INTEGER' === k || 'NUMBER' === k) return 'h.vnum(1)'
-  if ('BOOLEAN' === k) return 'h.vbool(true)'
-  if ('ARRAY' === k) return 'h.olist()'
-  if ('OBJECT' === k) return 'h.omap()'
-  return 'h.vstr("example")'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -45,35 +32,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = exampleEntity ? zigVarName(exampleEntity.name) : 'entity'
   const method = exampleEntity ? zigAccessor(exampleEntity.name) : 'entity'
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'h.vnull()'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `h.jo(&.{${items.map((it: any) => `.{ ${JSON.stringify(it.name)}, ${it.name === idF ? 'h.vstr("test01")' : zigLit(it.type)} }`).join(', ')}})`
-      : 'h.vnull()'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `h.jo(&.{${chosen.map((it: any) => `.{ ${JSON.stringify(it.name)}, ${zigLit(it.type)} }`).join(', ')}})`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = 0 < chosen.length
-      ? `h.jo(&.{${chosen.map((it: any) => `.{ ${JSON.stringify(it.name)}, ${zigLit(it.type)} }`).join(', ')}})`
-      : 'h.omap()'
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line. A direct()-only SDK shows a direct() call.
   const testModeExample = 'list' === primaryOp
     ? `// list's .ok is one entity per mock record, .err the error.
-switch (client.${method}(h.vnull()).list(${testArg}, h.vnull())) {
+switch (client.${method}(h.vnull()).list(${test.arg}, h.vnull())) {
     .ok => |${entityListVar(eVar, LANG)}| {
         for (${entityListVar(eVar, LANG)}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
@@ -83,7 +49,7 @@ switch (client.${method}(h.vnull()).list(${testArg}, h.vnull())) {
 }`
     : primaryOp
     ? `// Entity ops return a result union — .ok carries the entity, .err the error.
-switch (client.${method}(h.vnull()).${primaryOp}(${testArg}, h.vnull())) {
+switch (client.${method}(h.vnull()).${primaryOp}(${test.arg}, h.vnull())) {
     .ok => |${eVar}| std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))}), // the mock record
     .err => |e| std.debug.print("${primaryOp} failed: {s}\\n", .{e.msg}),
 }`
@@ -131,10 +97,11 @@ std.debug.print("{s}\\n", .{h.stringify(h.getp(fetchdef, "headers"))});
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`zig
-const client = sdk.test_sdk(h.vnull(), h.vnull());
+const client = ${test.client};
 
 ${testModeExample}
 \`\`\`

@@ -32,7 +32,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
-  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
+  searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
@@ -66,6 +66,7 @@ import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { NUMID_EXPECT, NUMID_PROBES, numidLoaded } from './numidprobes'
+import { exampleProbes, exampleRecords } from './exampleprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
 import { portableLine, recipeArgv, recipeLines } from './makerecipes'
@@ -1775,23 +1776,28 @@ pub fn main() void {
   })
 
 
-  test('typescript: the README example tests fail a file example whose record is not seeded', async () => {
-    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+  for (const [what, dir, extra, unseeded] of [
+    ['a file example whose record is not seeded', 'ts-readme-unseeded-file', matchSlotModel(), unseededFile],
+    ['a mock client that does not seed the record it loads', 'ts-readme-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
+  ] as const) {
+    test('typescript: the README example tests fail ' + what, async () => {
+      ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
-    const sdkroot = Path.join(tmp, 'ts-readme-unseeded-file', 'ts')
-    const files = await generateTo('ts', sdkroot, matchSlotModel(), undefined, { top: true })
-    linkDeps(sdkroot)
-    Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+      const sdkroot = Path.join(tmp, dir, 'ts')
+      const files = await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      linkDeps(sdkroot)
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
 
-    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
-    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+      const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+      ok(built.ok, 'the generated SDK does not build:\n' + built.out)
 
-    const suite = run(process.execPath,
-      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
-      sdkroot, nestedTestEnv())
-    ok(!suite.ok && /threw at runtime: .*\b404\b/.test(suite.out),
-      'the README example tests passed a file example that ends in a 404:\n' + tail(suite.out, 60))
-  })
+      const suite = run(process.execPath,
+        ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+        sdkroot, nestedTestEnv())
+      ok(!suite.ok && /threw at runtime: .*\b404\b/.test(suite.out) && /_none\b/.test(suite.out),
+        'the README example tests passed ' + what + ':\n' + tail(suite.out, 60))
+    })
+  }
 
 
   // Each client a block constructs is built as written too, outside test mode,
@@ -16238,6 +16244,15 @@ function unseededFile(readme: string): string {
   return '\n' + copy + '\n'
 }
 
+// A copy of the README's test-mode example whose mock client holds the record
+// under another key than the one its load names.
+function unseededMock(readme: string): string {
+  const example = /### Use test mode\n[\s\S]*?(```[a-z]+\n[\s\S]*?```)/.exec(readme)?.[1] ?? ''
+  const copy = example.replace('test01', 'test_none')
+  ok(1 < example.split('test01').length - 1, 'the README has no test-mode example that seeds and loads a record:\n' + example)
+  return '\n' + copy + '\n'
+}
+
 
 // Lane rows that fail on a known defect, keyed `<target> <model>`, each with
 // the catalogue id of its fix. A row is pending until that fix lands.
@@ -16398,24 +16413,30 @@ describe('the README examples run for a slug carrying the word client', () => {
           'export job file example', FILE_EXAMPLE)
       })
 
-    // The seed is the suite's own, so a file example that ends in a 404 is a defect.
-    test(lane.target + ': the README examples fail for a file example whose record is not seeded', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target + '-unseeded-file', lane.target)
-      const files = await generateTo(lane.target, sdkroot, matchSlotModel(), undefined,
-        { name: README_SLUG, top: true })
-      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+    // The seed is the suite's own for a file example, and the block's for a mock client it makes.
+    for (const [what, dir, extra, unseeded] of [
+      ['a file example whose record is not seeded', '-unseeded-file', matchSlotModel(), unseededFile],
+      ['a mock client that does not seed the record it loads', '-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
+    ] as const) {
+      test(lane.target + ': the README examples fail for ' + what, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + dir, lane.target)
+        const files = await generateTo(lane.target, sdkroot, extra, undefined,
+          { name: README_SLUG, top: true })
+        Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
 
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      if (ran.unlaunchable) {
-        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
-      }
-      ok(!ran.ok && /\b404\b/.test(ran.out), lane.target + ': the README examples passed a file example ' +
-        'that ends in a 404:\n' + tail(ran.out, 60))
-    })
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(!ran.ok && /\b404\b/.test(ran.out) && /_none\b/.test(ran.out),
+          lane.target + ': the README examples passed ' + what +
+          ':\n' + tail(ran.out, 60))
+      })
+    }
 
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
       { todo: README_PENDING[lane.target + ' basic-templated'] }, async (t) => {
@@ -17169,6 +17190,89 @@ function swiftExample(block: DocBlock, i: number, imports: string[]): string {
     ''].join('\n')
 }
 
+// One Java class per block, so no import reaches another block: the page's
+// first imports and the block's own, which are valid at file scope only.
+function javaExample(block: DocBlock, i: number, imports: string[]): string {
+  const isImport = (l: string) => /^import\s+[\w.]+;\s*$/.test(l)
+  const lines = block.code.split('\n')
+  const body = lines.filter((l) => !isImport(l))
+  const given = givenNames(body.join('\n'),
+    (name) => new RegExp('^\\s*[\\w.<>?,\\[\\] ]+\\s' + name + '\\s*=', 'm'))
+  return ['package readme;', '', ...new Set([...imports, ...lines.filter(isImport)]), '',
+    '// ' + block.doc + ':' + block.line,
+    'final class ' + docKey(block.doc) + 'Example' + i + ' {',
+    '  static void run() {',
+    ...given.map((name) => '    ' + ('client' === name
+      ? 'DemoSDK client = DemoSDK.testSDK(null, null);'
+      : 'java.util.Map<String, Object> ' + name + ' = null;')),
+    ...body,
+    '  }',
+    '}',
+    ''].join('\n')
+}
+
+// One Kotlin file per block, as for java.
+function kotlinExample(block: DocBlock, i: number, imports: string[]): string {
+  const isImport = (l: string) => /^import\s+[\w.]+\s*$/.test(l)
+  const lines = block.code.split('\n')
+  const body = lines.filter((l) => !isImport(l))
+  const given = givenNames(body.join('\n'), (name) => new RegExp('\\b(?:val|var)\\s+' + name + '\\b'))
+  return ['package readme', '', ...new Set([...imports, ...lines.filter(isImport)]), '',
+    '// ' + block.doc + ':' + block.line,
+    'fun ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() {',
+    ...given.map((name) => '    ' + ('client' === name
+      ? 'val client = DemoSDK.testSDK(null, null)'
+      : 'val ' + name + ': MutableMap<String, Any?>? = null')),
+    ...body,
+    '}',
+    ''].join('\n')
+}
+
+// A go block's import statements, of one line or a group, and the rest of it.
+function goImports(code: string): { specs: string[], body: string[] } {
+  const specs: string[] = []
+  const body: string[] = []
+  let group = false
+  for (const line of code.split('\n')) {
+    const text = line.trim()
+    if (group) {
+      group = ')' !== text
+      if (group && '' !== text) specs.push(text)
+    }
+    else if (/^import\s/.test(line)) {
+      group = 'import (' === text
+      if (!group) specs.push(text.replace(/^import\s+/, ''))
+    }
+    else {
+      body.push(line)
+    }
+  }
+  return { specs, body }
+}
+
+// go refuses an unused import and an unused variable, so a block that shows no
+// import takes those of its page that it uses, and what a block declares at
+// its top level is kept used.
+function goExample(block: DocBlock, i: number, page: string[]): string {
+  const { specs, body } = goImports(block.code)
+  const code = body.map((l) => l.replace(/\/\/.*$/, '')).join('\n')
+  const used = (spec: string) =>
+    new RegExp('\\b' + /(\w+)"?$/.exec(spec.split(' ')[0])![1] + '\\.').test(code)
+  const imports = 0 < specs.length ? specs : page.filter(used)
+  const declared = [...new Set([...code.matchAll(/^(\w+(?:, \w+)*) :=/gm)]
+    .flatMap((m) => m[1].split(', ')).filter((name) => '_' !== name))]
+  return ['package readme', '',
+    ...(0 === imports.length ? [] : ['import (', ...imports.map((spec) => '    ' + spec), ')', '']),
+    '// ' + block.doc + ':' + block.line,
+    'func ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() {',
+    ...givenNames(code, (name) => new RegExp('^[\\w, ]*\\b' + name + '\\b[\\w, ]* :=', 'm'))
+      .map((name) => '    ' + ('client' === name ? 'client := given()' : 'var ' + name + ' map[string]any')),
+    ...body,
+    ...declared.map((name) => '    _ = ' + name),
+    '}',
+    ''].join('\n')
+}
+
 // A clojure block's top-level forms, each with the comments and blank lines
 // before it, so the forms that load code can be run ahead of the rest.
 function clojureForms(code: string): { lead: string, form: string }[] {
@@ -17254,7 +17358,8 @@ const DOC_LANES: {
   target: string,
   fence: string,
   needs: string,
-  // A build.zig.zon entry is shown in a zig block, and is not zig source.
+  // A block in the language that is no program: a build.zig.zon entry in a
+  // zig block, or go's signature of a function.
   manifest?: (block: DocBlock) => boolean,
   // How the steps of one section join into one program.
   join?: string,
@@ -17544,6 +17649,95 @@ const DOC_LANES: {
       }]
     },
   },
+  {
+    target: 'java',
+    fence: 'java',
+    needs: 'javac',
+    bogus: 'client.noSuchMethod();',
+    handle: /\b(?!client\b)\w+\.binary\(/,
+    compile: (sdkroot, blocks) => {
+      const javac = toolchain('javac')
+      if (null == javac) return null
+      const dir = Path.join(sdkroot, '_readme')
+      Fs.mkdirSync(dir, { recursive: true })
+      for (const doc of DOC_PAGES) {
+        const imports = pageImports(blocks, doc, /^import\s/)
+        blocks.filter((b) => b.doc === doc).forEach((block, i) => {
+          Fs.writeFileSync(Path.join(dir, docKey(doc) + 'Example' + i + '.java'), javaExample(block, i, imports))
+        })
+      }
+      const sources = listFiles(sdkroot, '.java').map((f) => Path.relative(sdkroot, f).split(Path.sep))
+        .filter((parts) => 'test' !== parts[0]).map((parts) => parts.join('/'))
+      Fs.writeFileSync(Path.join(dir, 'sources'), sources.join('\n'))
+      return [{
+        label: 'every java example', bin: javac,
+        args: ['-Xmaxerrs', '1000', '-d', '_readme/classes', '@_readme/sources'],
+      }]
+    },
+  },
+  {
+    target: 'kotlin',
+    fence: 'kotlin',
+    // gradle hangs on windows rather than failing, as the other kotlin lanes note.
+    needs: 'usable gradle',
+    bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
+    compile: (sdkroot, blocks) => {
+      const gradle = toolchain('gradle')
+      if ('win32' === process.platform || null == gradle) return null
+      const dir = Path.join(sdkroot, '_readme')
+      Fs.mkdirSync(dir, { recursive: true })
+      for (const doc of DOC_PAGES) {
+        const imports = pageImports(blocks, doc, /^import\s/)
+        blocks.filter((b) => b.doc === doc).forEach((block, i) => {
+          Fs.writeFileSync(Path.join(dir, docKey(doc) + 'Example' + i + '.kt'), kotlinExample(block, i, imports))
+        })
+      }
+      Fs.appendFileSync(Path.join(sdkroot, 'build.gradle.kts'),
+        '\nsourceSets["main"].kotlin.srcDir("_readme")\n')
+      return [{
+        label: 'every kotlin example', bin: gradle, timeoutMs: 15 * 60 * 1000,
+        args: ['--console=plain', 'compileKotlin'],
+      }]
+    },
+  },
+  {
+    target: 'go',
+    fence: 'go',
+    needs: 'go',
+    manifest: (block) => /^func [^{]*$/.test(block.code.trim()),
+    bogus: 'client.NoSuchMethod()',
+    handle: /\w+\.Binary\(/,
+    compile: (sdkroot, blocks) => {
+      const go = toolchain('go')
+      if (null == go) return null
+      const module = /^module (.+)$/m.exec(Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8'))![1]
+      const packages = ['./_readme/examples']
+      const write = (name: string, source: string) => {
+        const file = Path.join(sdkroot, '_readme', name)
+        Fs.mkdirSync(Path.dirname(file), { recursive: true })
+        Fs.writeFileSync(file, source)
+      }
+      write('examples/given.go', ['package readme', '', 'import sdk "' + module + '"', '',
+        'func given() *sdk.DemoSDK { return sdk.TestSDK(nil, nil) }', ''].join('\n'))
+      for (const doc of DOC_PAGES) {
+        const own = blocks.filter((b) => b.doc === doc)
+        const page = own.map((b) => goImports(b.code).specs).find((specs) => 0 < specs.length) || []
+        own.forEach((block, i) => {
+          const name = docKey(doc).toLowerCase() + '_' + i
+          if (/^package main$/m.test(block.code)) {
+            packages.push('./_readme/' + name)
+            write(name + '/main.go', block.code + '\n')
+          }
+          // Imports alone are the page's, compiled in each example that uses them.
+          else if ('' !== goImports(block.code).body.join('').trim()) {
+            write('examples/' + name + '.go', goExample(block, i, page))
+          }
+        })
+      }
+      return [{ label: 'every go example', bin: go, args: ['build', '-gcflags=-e', ...packages] }]
+    },
+  },
 ]
 
 
@@ -17580,7 +17774,8 @@ function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void
 }
 
 
-describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and clojure examples compile', () => {
+describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure, java, kotlin and go ' +
+  'examples compile', () => {
 
   let tmp = ''
 
@@ -17708,6 +17903,8 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
 // arrives; one without prints what its transport is given.
 type ProbeLane = {
   target: string
+  // The tag of its README's code blocks, where that is not the target's name.
+  fence?: string
   // The name its tests take, where a target has more than one lane.
   label?: string
   ready: () => string | null
@@ -17751,6 +17948,7 @@ const PROBE_LANES: ProbeLane[] = [
   },
   {
     target: 'py',
+    fence: 'python',
     ready: () => null == mediaPython() ? 'no python toolchain' : null,
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.py', probe.source.py)
@@ -17759,6 +17957,7 @@ const PROBE_LANES: ProbeLane[] = [
   },
   {
     target: 'rb',
+    fence: 'ruby',
     ready: () => null == toolchain('ruby') ? 'no ruby toolchain' : null,
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.rb', probe.source.rb)
@@ -18659,6 +18858,31 @@ describe('probes driven through a generated SDK', () => {
       ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
       strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
     })
+
+    if (null == lane.label) {
+      test(name + ': both test-mode examples of its READMEs load the record they seed, as printed',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+
+          const sdkroot = Path.join(tmp, name + '-examples', name)
+          await generateTo(lane.target, sdkroot, soleOp('load'), undefined, { top: true })
+          const examples = [
+            readmeBlock(Path.join(sdkroot, '..', 'README.md'), '## Offline unit testing', lane.fence ?? name),
+            readmeBlock(Path.join(sdkroot, 'README.md'), '### Use test mode', lane.fence ?? name),
+          ]
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'example', source: exampleProbes(examples) })
+
+          if (ran.unlaunchable) {
+            return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, name + ': an example failed:\n' + examples.join('\n\n') + '\n' + tail(ran.out, 60))
+          deepStrictEqual(exampleRecords(ran.out), [true, true],
+            name + ': an example printed no record it seeds:\n' + tail(ran.out))
+        })
+    }
 
     test(lane.target + ': a body that is not JSON names its status, type, agent and preview',
       async (t) => {

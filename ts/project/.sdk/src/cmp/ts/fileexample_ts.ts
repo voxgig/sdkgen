@@ -1,8 +1,8 @@
 
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  optionPairs, optionPath,
+  each, entityIdField, entityMatchItems, entitySlots, slotMedia, matchExampleItems,
+  requestExampleItems, fileExampleVarName, entityClassName, entityCollection, fileMethods,
+  entitySession, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -32,11 +32,29 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Ite
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => {
-      const code = exampleValue(ent, ent.op && ent.op[op], it.name,
-        it.name === idF ? ent.name + '_id' : it.name)
+      const code = exampleValue(ent, ent.op && ent.op[op], it.name, placeholder(ent, it.name))
       const value = /^'.*'$/.test(code) ? code.slice(1, -1) : JSON.parse(code)
       return { name: it.name, code, value }
     })
+}
+
+
+function placeholder(ent: any, name: string): string {
+  return name === entityIdField(ent) ? ent.name + '_id' : name
+}
+
+
+// How a write's example addresses its record: by data() where the record declares every member
+// as the route types it, else by match(), whose type holds the route's parameters too.
+function writeAddress(ent: any, op: string): string {
+  const items = fileIdentity(ent, op, 'write')
+  const fields = each(ent.fields || {}).filter((f: any) => false !== f.a).map((f: any) => f.n)
+  if (items.every((it) => fields.includes(it.name) &&
+    it.code === exampleValue(ent, undefined, it.name, placeholder(ent, it.name)))) {
+    return '.data(' + objectLiteral(items) + ')'
+  }
+  const held = entityMatchItems(ent).map((it) => it.name)
+  return '.match(' + objectLiteral(items.filter((it) => held.includes(it.name))) + ')'
 }
 
 
@@ -74,7 +92,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
   const write = null == writer ? undefined : opened +
     'const ' + eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + '.data(' + objectLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+    eVar + writeAddress(ent, String(writer.write)) + '\n\n' +
     'await ' + handle(writer.name) + '.put(client.binary.bytes(new Uint8Array([1, 2, 3, 4])' +
     (null == writeType ? '' : ', { type: \'' + writeType + '\' }') + ')' +
     (feature && digest ? ', { digest: \'sha-256\' }' : '') + ')'

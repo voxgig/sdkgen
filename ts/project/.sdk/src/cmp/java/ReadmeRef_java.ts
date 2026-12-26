@@ -1,13 +1,15 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaListMatch, javaLit } from './utility_java'
+import { javaVarName, javaPackage, javaListMatch, javaLit } from './utility_java'
 import { fileLang } from './fileexample_java'
 
 import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_java'
@@ -79,6 +81,11 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`java
+import java.util.List;
+import java.util.Map;
+import ${javaPackage(model)}.core.${SDK};
+import ${javaPackage(model)}.core.SdkEntity;
+
 ${SDK} client = new ${SDK}(options);
 \`\`\`
 
@@ -210,31 +217,7 @@ SdkEntity ${eVar} = client.${accessor}(null);
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -379,25 +362,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`java
+        Content(`\`\`\`java
 Map<String, Object> feature = new java.util.LinkedHashMap<>();
 `)
-      activeFeatures.map((f: any) => {
-        Content(`feature.put("${f.name}", Map.of("active", true));
+        off.map((f: any) => {
+          Content(`feature.put("${f.name}", Map.of("active", true));
 `)
-      })
-      Content(`Map<String, Object> options = new java.util.LinkedHashMap<>();
+        })
+        Content(`Map<String, Object> options = new java.util.LinkedHashMap<>();
 options.put("feature", feature);
 ${SDK} client = new ${SDK}(options);
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

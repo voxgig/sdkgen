@@ -77,10 +77,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      hyphenated import module name that is not valid Python).
 #
 #   2. EXECUTE (the primary safety net): every RUNNABLE block is run offline in
-#      a seeded TEST-mode subprocess. A block is RUNNABLE when it constructs the
+#      a TEST-mode subprocess. A block is RUNNABLE when it constructs the
 #      SDK (mentions ${sdkClass}) OR drives a client/sdk variable the narrative
-#      built earlier ("client." / "sdk."). A constructing block is rewritten so
-#      both ${sdkClass}(...) and ${sdkClass}.test(...) become
+#      built earlier ("client." / "sdk."). A mock client the block makes itself,
+#      ${sdkClass}.test(...), runs as printed. Any other construction becomes
 #      ${sdkClass}.test({"entity": {...}}) seeding one mock record (id "test01")
 #      per referenced entity; a client-driving block gets that seeded test
 #      client injected first, then runs verbatim. Any PROGRAMMING error
@@ -88,7 +88,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      ImportError / SyntaxError / IndentationError) FAILS the test. ONLY a
 #      not-found / 404 domain error is tolerated (it proves the snippet is
 #      structurally valid Python that drives the SDK against an unseeded id),
-#      and none in a file example, whose record and content are seeded.
+#      and none in a block that makes its own mock client, which must seed what
+#      it loads, or in a file example, whose record and content are seeded.
 #      Any other runtime error also FAILS. This surfaces real bugs — a snippet
 #      calling a method that does not exist raises AttributeError; indexing
 #      result["err"] on a direct() envelope with no err key raises KeyError.
@@ -96,9 +97,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      test mode, and a client the SDK refuses with its own error FAILS the
 #      block: a reader running it would get that error. An environment
 #      variable the block reads, unset here, and a credential option it passes
-#      empty, hold a placeholder for that build. A construction whose one
-#      argument is a name the block never assigns is a signature, and runs
-#      seeded only; one whose arguments cannot be evaluated here, or that
+#      empty, hold a placeholder for that build. A construction whose
+#      arguments are all names the block never assigns is a signature, and
+#      runs seeded only; one whose arguments cannot be evaluated here, or that
 #      fails with any other error, is not judged.
 #
 #   3. COMPLETENESS: every block is partitioned into exactly one of
@@ -489,31 +490,26 @@ def _seed_literal(block):
     return seed
 
 
-def _rewrite_to_test_mode(block):
-    # Force every client construction into offline test mode with seeded
-    # fixtures: _SDK_CLASS.test(...) and a signature become
-    # _SDK_CLASS.test({"entity": {...}}), and any other _SDK_CLASS(...) becomes
-    # _AS_WRITTEN(...) over a thunk of its own arguments, which answers that
-    # client too. Balanced-paren aware, so a multi-line constructor argument
-    # is consumed whole. A bare mention of the class name (e.g. in an import)
-    # is left untouched.
-    seed = repr(_seed_literal(block))
-    replacement = _SDK_CLASS + ".test(" + seed + ", " + repr(_SDK_OPTS) + ")"
-    out = []
+def _constructions(block):
+    # Each construction in the block: where it starts, where its argument list
+    # opens, where it ends, and whether it is of a mock client,
+    # _SDK_CLASS.test(...). Balanced-paren aware, so a multi-line constructor
+    # argument is consumed whole. A bare mention of the class name (e.g. in an
+    # import) is none.
+    found = []
     i = 0
     n = len(block)
     while True:
         j = block.find(_SDK_CLASS, i)
         if j < 0:
-            out.append(block[i:])
-            break
-        out.append(block[i:j])
+            return found
         k = j + len(_SDK_CLASS)
-        seeded = block[k:k + 5] == ".test"
-        if seeded:
+        mock = block[k:k + 5] == ".test"
+        if mock:
             k += 5
         while k < n and block[k] in _WS:
             k += 1
+        i = k
         if k < n and block[k] == "(":
             depth = 0
             m = k
@@ -527,30 +523,52 @@ def _rewrite_to_test_mode(block):
                         m += 1
                         break
                 m += 1
-            if seeded:
-                out.append(replacement)
-            elif _is_signature(block[k + 1:m - 1], block):
-                _TALLY["signatures"] += 1
-                out.append(replacement)
-            else:
-                out.append(_AS_WRITTEN + "(lambda: _readme_args" + block[k:m] + ")")
+            found.append((j, k, m, mock))
             i = m
+
+
+def _rewrite_to_test_mode(block):
+    # Run every client construction offline: a mock client the block makes
+    # itself stays as printed, a signature becomes
+    # _SDK_CLASS.test({"entity": {...}}) with seeded fixtures, and any other
+    # _SDK_CLASS(...) becomes _AS_WRITTEN(...) over a thunk of its own
+    # arguments, which answers that client too.
+    seed = repr(_seed_literal(block))
+    replacement = _SDK_CLASS + ".test(" + seed + ", " + repr(_SDK_OPTS) + ")"
+    out = []
+    i = 0
+    for start, args, end, mock in _constructions(block):
+        out.append(block[i:start])
+        if _is_signature(block[args + 1:end - 1], block):
+            if not mock:
+                _TALLY["signatures"] += 1
+            out.append(replacement)
+        elif mock:
+            out.append(block[start:end])
         else:
-            # Not a construction (e.g. "from ..._sdk import _SDK_CLASS") —
-            # keep the original text verbatim.
-            out.append(block[j:k])
-            i = k
+            out.append(_AS_WRITTEN + "(lambda: _readme_args" + block[args:end] + ")")
+        i = end
+    out.append(block[i:])
     return "".join(out)
 
 
+def _makes_mock(block):
+    # Whether the block makes a mock client of its own, which runs as printed.
+    return any(mock and not _is_signature(block[args + 1:end - 1], block)
+               for _start, args, end, mock in _constructions(block))
+
+
 def _is_signature(args, block):
-    # A construction whose whole argument list is one name the block never
-    # assigns is a signature, the parameter named under its heading.
-    name = args.strip()
-    if not re.match(r"^[A-Za-z_]\\w*$", name) or name in ("None", "True", "False"):
-        return False
-    return not re.search(r"(?<![\\w.])" + name + r"\\s*(?::[^=\\n]*)?=(?!=)|"
-                         + r"\\b(?:def|class|for|as|import|global|nonlocal)\\s+" + name + r"\\b", block)
+    # A construction whose arguments are all names the block never assigns is a
+    # signature, the parameters named under its heading.
+    for arg in args.split(","):
+        name = arg.strip()
+        if not re.match(r"^[A-Za-z_]\\w*$", name) or name in ("None", "True", "False"):
+            return False
+        if re.search(r"(?<![\\w.])" + name + r"\\s*(?::[^=\\n]*)?=(?!=)|"
+                     + r"\\b(?:def|class|for|as|import|global|nonlocal)\\s+" + name + r"\\b", block):
+            return False
+    return True
 
 
 def _readme_args(*args, **kwargs):
@@ -649,7 +667,7 @@ def _as_written_failures(text, label, index, block):
 
 def _build_exec_source(block):
     # Return runnable python source for a RUNNABLE block, else None. A block
-    # that constructs the SDK is rewritten into seeded test mode, each of its
+    # that constructs the SDK is rewritten into test mode, each of its
     # own constructions built as written first; a block that only drives a
     # client/sdk gets a seeded test client injected under those names first,
     # then runs verbatim. The set of blocks for which this returns a source is
@@ -670,12 +688,13 @@ def _build_exec_source(block):
     return None
 
 
-def _is_not_found_error(last, source):
+def _is_not_found_error(last, block):
     # The ONLY tolerated domain error: a not-found / 404 raised because a
     # referenced id was not seeded. Detected by the SDK error message text.
-    # A file example's record is seeded, so it has none to tolerate.
+    # A block that makes its own mock client seeds what it loads, and a file
+    # example's record is seeded, so neither has one to tolerate.
     low = last.lower()
-    return ".binary(" not in source and (
+    return ".binary(" not in block and not _makes_mock(block) and (
         ("404" in last) or ("not found" in low) or ("notfound" in low))
 
 
@@ -755,7 +774,7 @@ def _batch_segment(text, index):
     return text[b:e].strip()
 
 
-def _classify_batch_error(seg, source, label, index):
+def _classify_batch_error(seg, source, label, index, block):
     # Same verdict as _run_source, read off a traceback in the batch output.
     if not seg:
         return None
@@ -771,12 +790,12 @@ def _classify_batch_error(seg, source, label, index):
     )
     if exc_type in _PROGRAMMING_ERROR_NAMES:
         return "PROGRAMMING ERROR in " + detail
-    if _is_not_found_error(last, source):
+    if _is_not_found_error(last, block):
         return None
     return "RUNTIME ERROR in " + detail
 
 
-def _run_source(source, label, index):
+def _run_source(source, label, index, block):
     # Run one rewritten block in a subprocess. Returns its output, and None
     # when it exits 0 or fails with the single tolerated not-found/404 domain
     # error; otherwise a failure message (a programming error, or any other
@@ -813,7 +832,7 @@ def _run_source(source, label, index):
 
     if exc_type in _PROGRAMMING_ERROR_NAMES:
         return "PROGRAMMING ERROR in " + detail, proc.stdout
-    if _is_not_found_error(last, source):
+    if _is_not_found_error(last, block):
         return None, proc.stdout   # tolerated domain error
     return "UNEXPECTED (non not-found/404) ERROR in " + detail, proc.stdout
 
@@ -868,9 +887,9 @@ def _completeness_gate(label, blocks):
             _seg = _batch_segment(_text, _i)
             if _seg is None:
                 # Batch never finished this one — isolate it.
-                _msg, _seg = _run_source(_src, label, _i)
+                _msg, _seg = _run_source(_src, label, _i, _block)
             else:
-                _msg = _classify_batch_error(_seg, _src, label, _i)
+                _msg = _classify_batch_error(_seg, _src, label, _i, _block)
             failures.extend(_as_written_failures(_seg, label, _i, _block))
             if _msg is not None:
                 failures.append(_msg)

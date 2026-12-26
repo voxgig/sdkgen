@@ -7,13 +7,15 @@ import {
 } from '@voxgig/struct'
 
 import {
-  targetFeatures, canonScalarKey, requiredItems, envName, fact, credentialIds, optionPairs,
-  serverVariableOption,
+  targetFeatures, canonScalarKey, requiredItems, envName, exampleValue, fact, credentialIds,
+  mockExample, optionPairs, serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_perl'
 
 
 function projectPath(suffix?: string): string {
@@ -117,11 +119,28 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) =>
+    exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'undef' :
+    perlObject([['entity', perlObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `${model.const.Name}SDK->test(${seed}, undef)`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : perlObject(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   perlListArgs,
   perlObject,
   perlStringLiteral,
   quickClient,
+  testExample,
   clean,
   projectPath,
   minPerl,

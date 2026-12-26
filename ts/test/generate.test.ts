@@ -17,7 +17,7 @@ import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installComm
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
-  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
+  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
@@ -3450,6 +3450,34 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       ok(null == bad, 'elixir: ' + path + ' has an empty trailing argument: ' + (bad && bad[0]))
     }
     ok(0 < checked, 'elixir: no readme/source files were checked')
+  })
+
+
+  // The elixir compiler warns of an alias nothing uses, which fails a project that takes no warning.
+  test('elixir: a module states no alias that nothing in it uses, with a credential or without', async () => {
+    const features = readdirSync(Path.join(STAGE, '.sdk', 'model', 'feature'))
+      .filter((file) => file.endsWith('.aontu') && 'feature-index.aontu' !== file)
+      .map((file) => file.replace(/\.aontu$/, ''))
+    const ALIAS = /^[ \t]*alias ([\w.]+)(?:\.\{([^}]*)\}|, as: (\w+))?[ \t]*$/gm
+
+    for (const auth of ['', 'main: kit: config: auth: active: false', BASIC_TEMPLATED]) {
+      const sources = filesFor(await generate(['elixir'], undefined, auth, undefined, features), 'elixir')
+        .filter(([path]) => /\.exs?$/.test(path))
+      const unused: string[] = []
+      let aliases = 0
+      for (const [path, source] of sources) {
+        const code = source.replace(/^\s*#.*$/gm, '')
+        for (const [, module, several, as] of code.matchAll(ALIAS)) {
+          const names = several?.split(',') ?? [as ?? module]
+          aliases += names.length
+          unused.push(...names.map((name) => name.trim().split('.').pop()!)
+            .filter((name) => !new RegExp('(?<![\\w.])' + name + '\\b').test(code.replace(ALIAS, '')))
+            .map((name) => path + ': ' + name))
+        }
+      }
+      ok(sources.length < aliases, 'elixir: only ' + aliases + ' aliases read in ' + sources.length + ' files')
+      deepStrictEqual(unused, [], 'elixir: with ' + (auth || 'the default credential'))
+    }
   })
 
 
@@ -8090,11 +8118,28 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  const SIGNS = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
+    'main: kit: feature: hmac: config: options: active: true\n'
+
+  test('go-cli, go-mcp: each README says how the client uses its key and its secret', async () => {
+    for (const [extra, features, apikey, secret] of [
+      [BASIC_TEMPLATED, [], 'API key sent with every request.',
+        'Secret sent with the API key, as HTTP Basic credentials.'],
+      [SIGNS, ['hmac'], 'Id of the key each request is signed with.',
+        'Secret each request is signed with. It is never sent.'],
+    ] as [string, string[], string, string][]) {
+      const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined, ['test', ...features])
+      for (const target of ['go-cli', 'go-mcp']) {
+        const rows = out[target + '/README.md'].split('\n').filter((line) => /^\| `DEMO_(APIKEY|SECRET)` \|/.test(line))
+        deepStrictEqual(rows, ['| `DEMO_APIKEY` | ' + apikey + ' |', '| `DEMO_SECRET` | ' + secret + ' |'], target)
+      }
+    }
+  })
+
+
   // Construction refuses a client without a credential the project requires,
   // where no `secrets` or `station` feature is on. The hmac feature refuses before sending.
   test('go-cli, go-mcp: each README names the unset variables after the refusal its client can meet', async () => {
-    const signs = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
-      'main: kit: feature: hmac: config: options: active: true\n'
     const secrets = 'main: kit: feature: secrets: config: options: active: true\n'
     const station = stationFeature(['go']).replace('options: { active: false', 'options: { active: true')
     for (const [label, extra, features, after] of [
@@ -8102,10 +8147,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ['HTTP Basic, required', BASIC_TEMPLATED + AUTH_REQUIRED, [], 'construction'],
       ['HTTP Basic, required, secrets on', BASIC_TEMPLATED + AUTH_REQUIRED + secrets, ['secrets'], 'an answer'],
       ['HTTP Basic, required, station on', BASIC_TEMPLATED + AUTH_REQUIRED + station, [], 'an answer'],
-      ['a scheme that signs', signs, ['hmac'], 'none'],
-      ['a scheme that signs, required', signs + AUTH_REQUIRED, ['hmac'], 'construction'],
-      ['a scheme that signs, required, secrets on', signs + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
-      ['a scheme that signs, required, station on', signs + AUTH_REQUIRED + station, ['hmac'], 'none'],
+      ['a scheme that signs', SIGNS, ['hmac'], 'none'],
+      ['a scheme that signs, required', SIGNS + AUTH_REQUIRED, ['hmac'], 'construction'],
+      ['a scheme that signs, required, secrets on', SIGNS + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
+      ['a scheme that signs, required, station on', SIGNS + AUTH_REQUIRED + station, ['hmac'], 'none'],
     ] as [string, string, string[], string][]) {
       const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined,
         ['test', 'log', ...features])
@@ -8599,47 +8644,6 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const seed = out['README.md'].slice(out['README.md'].indexOf('SDK.test({'))
     ok(/engine: 'example_engine', q: 'example_q'/.test(seed.slice(0, seed.indexOf('```'))),
       'ts: the mock seed lacks the values the list example matches on')
-  })
-
-
-  // Every README component that seeds the mock, read from its source, writes
-  // a block that seeds the record its list call sends.
-  test('each README block that seeds the mock seeds the record its list example sends, under the entity\'s name', async () => {
-    const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
-    const seeding = readdirSync(cmpdir).flatMap((lang: string) => readdirSync(Path.join(cmpdir, lang))
-      .filter((file: string) => /^Readme(?!Examples?Test)\w*\.ts$/.test(file) &&
-        /["']?entity["']?\s*(?::|=>)\s*[{[]/.test(readFileSync(Path.join(cmpdir, lang, file), 'utf8')))
-      .map((file: string) => lang + '/' + file))
-    ok(0 < seeding.length, 'no README component seeds the mock')
-
-    const out = await generate([...new Set(seeding.map((c: string) => c.split('/')[0]))], undefined, seedableList())
-    const seeded = /["']?(\w+)["']?\s*(?::|=>)\s*[{[]\s*["']?test01["']?\s*(?::|=>)\s*[{[]/
-    const blocks = Object.keys(out).filter((doc: string) => /^(?:[^/]+\/)?(?:README|REFERENCE)\.md$/.test(doc))
-      .flatMap((doc: string) => [...out[doc].matchAll(/```\w+\n([\s\S]*?)\n```/g)]
-        .filter((m) => seeded.test(m[1])).map((m) => ({ doc, code: m[1] })))
-    strictEqual(blocks.length, seeding.length, 'the components that seed the mock (' + seeding.join(', ') +
-      ') do not write one seeded block each:\n' + blocks.map((b) => b.doc + ':\n' + b.code).join('\n'))
-
-    const inside = (text: string, at: number): string => {
-      let depth = 0
-      for (let i = at; i < text.length; i++) {
-        if ('([{'.includes(text[i])) depth++
-        else if (')]}'.includes(text[i]) && 0 === --depth) return text.slice(at + 1, i)
-      }
-      return ''
-    }
-    const pairs = (text: string) => [...text.matchAll(
-      /["']?([\w$]+)["']?\s*(?::|=>)\s*('[^']*'|"[^"]*"|\[\]|\{\}|[^\s,{}()[\]]+)/g)].map((m) => m[1] + ' ' + m[2])
-
-    for (const { doc, code } of blocks) {
-      const seed = seeded.exec(code)!
-      strictEqual(seed[1], 'crate_box', doc + ': the mock is seeded under another name than the entity\'s:\n' + code)
-      const record = pairs(inside(code, seed.index + seed[0].length - 1))
-      const sent = pairs(inside(code, code.indexOf('(', code.search(/(?:\.|->)list\(/))))
-      strictEqual(sent.length, 3, doc + ': the list call does not send its parameters:\n' + code)
-      deepStrictEqual(sent.filter((pair: string) => !record.includes(pair)), [],
-        doc + ': the list call sends values the seeded record lacks:\n' + code)
-    }
   })
 
 
