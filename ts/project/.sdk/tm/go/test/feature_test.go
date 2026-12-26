@@ -363,6 +363,20 @@ func TestFeatureRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("the-record-masks-a-secret-its-error-quotes", func(t *testing.T) {
+		const secret = "sk-retry-secret-0123456789"
+		server := func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
+			return nil, fmt.Errorf("no answer from %s?key=%s", url, secret)
+		}
+		rf := feat.NewRetryFeature()
+		h := fhMake(server, fhF(rf, map[string]any{"retries": 1, "minDelay": 0}))
+		h.utility.CleanAdd(h.rootctx, secret)
+		h.op(fhOpSpec{op: "load"})
+		if 1 != len(rf.Retries) || !strings.HasSuffix(fmt.Sprint(rf.Retries[0]["error"]), "?key=[redacted]") {
+			t.Errorf("expected the secret masked in the record, got %v", rf.Retries)
+		}
+	})
+
 	t.Run("honours-server-retry-after", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")
 		clock := &fhClock{}

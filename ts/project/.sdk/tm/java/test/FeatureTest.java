@@ -304,6 +304,20 @@ public class FeatureTest {
   }
 
   @Test
+  public void retry_theRecordMasksASecretItsErrorQuotes() {
+    assumeFeatures("retry");
+    RetryFeature rf = new RetryFeature();
+    FhHarness h = fhMakeWith(akSecretOpts(),
+        (ctx, url, fetchdef) -> {
+          throw new IllegalStateException("no answer from " + url + "?key=" + AK_SECRET);
+        },
+        fhF(rf, fhMap("retries", 1, "minDelay", 0)));
+    h.op(fhOp("load"));
+    assertTrue(String.valueOf(rf.retries.get(0).get("error")).endsWith("?key=[redacted]"),
+        "the record quotes the secret: " + rf.retries);
+  }
+
+  @Test
   public void retry_honoursServerRetryAfter() {
     assumeFeatures("retry", "netsim");
     FhClock clock = new FhClock();

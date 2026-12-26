@@ -182,14 +182,14 @@ defmodule ProjectName.Feature.Retry do
     end
   end
 
-  defp track(f, _ctx, attempt, res, err, raised, wait) do
+  defp track(f, ctx, attempt, res, err, raised, wait) do
     client = S.getprop(f, "client")
     status = if S.ismap(res), do: S.getprop(res, "status"), else: nil
 
     error =
       cond do
-        raised != nil -> Exception.message(raised)
-        err != nil -> err_str(err)
+        raised != nil -> F.clean(ctx, Exception.message(raised))
+        err != nil -> F.clean(ctx, err_str(err))
         true -> nil
       end
 

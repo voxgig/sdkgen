@@ -291,7 +291,8 @@ class CleanTest extends TestCase
             },
             // A transport failure quotes the URL, query credential included.
             'transport' => function (string $url, array $_fetchdef): array {
-                return [null, new \\RuntimeException('socket hang up (URL was: "' . $url . '")')];
+                return [null, new \\RuntimeException('socket hang up (URL was: "' . $url .
+                    '?key=' . self::CANARY['credential'] . '")')];
             },
             // The SDK's own error, its code quoting a registered value.
             'coded' => function (string $_url, array $_fetchdef): array {
@@ -620,6 +621,9 @@ class CleanTest extends TestCase
         }
         if (self::has_feature('clienttrack')) {
             $feature['clienttrack'] = ['active' => true];
+        }
+        if (self::has_feature('retry')) {
+            $feature['retry'] = ['active' => true, 'count' => 1, 'delay' => ['min' => 0]];
         }
         return $feature;
     }
@@ -1011,7 +1015,7 @@ class CleanTest extends TestCase
                 if (null !== $explain) {
                     $explains[$key] = $explain;
                 }
-                foreach (self::surfaces('sdk', $sdk) as $s) {
+                foreach ([...self::surfaces('sdk', $sdk), ...self::surfaces('retry', $sdk->_retry ?? [])] as $s) {
                     $sinks[] = $s;
                 }
             }
@@ -1207,6 +1211,12 @@ class CleanTest extends TestCase
         $this->assertInstanceOf(${Name}Error::class, $coded, 'the coded scenario must throw');
         $this->assertSame('denied_' . self::MASK, $coded->sdk_code);
         $this->assertSame('denied_' . self::MASK, $codederr->getCode());
+
+        if (self::has_feature('retry')) {
+            [$retried, $rwatcher] = self::make_sdk(self::scenarios()['transport'], new \\ArrayObject());
+            self::drive($retried, $rwatcher, $target, [], new \\ArrayObject());
+            $this->assertStringContainsString('?key=' . self::MASK, $retried->_retry['retries'][0]['error']);
+        }
 
         $this->assertSame('kind PLAINSETTING-q8w2e4r6', $fplain);
         $this->assertSame('token ' . self::MASK, $ftoken);

@@ -398,6 +398,24 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void TheRecordMasksASecretItsErrorQuotes()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        const string secret = "sk-retry-secret-0123456789";
+        FetcherFunc server = (_, url, _) =>
+            throw new InvalidOperationException("no answer from " + url + "?key=" + secret);
+        var rf = new RetryFeature();
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 1,
+            ["minDelay"] = 0,
+        }));
+        h.Utility.CleanAdd(h.Rootctx, secret);
+        h.Op(new FhOpSpec { Op = "load" });
+        Assert.EndsWith("?key=[redacted]", rf.Retries[0]["error"] as string);
+    }
+
+    [Fact]
     public void RetriesNullTransportResult()
     {
         if (Fh.SkipWithout("retry")) return;

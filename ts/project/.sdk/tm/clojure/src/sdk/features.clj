@@ -740,7 +740,8 @@
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
                     (let [entry (vs/jm "attempt" (inc attempt)
                                        "status" (when (vs/ismap res) (vs/getprop res "status"))
-                                       "error" (when (some? err) (core/err-msg err)) "wait" wait)]
+                                       "error" (when (some? err) (core/ucall ctx :clean (core/err-msg err)))
+                                       "wait" wait)]
                       (locking fa
                         (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                           (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))

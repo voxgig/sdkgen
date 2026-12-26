@@ -172,7 +172,7 @@ src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts 15955b9f7975
 src/cmp/clojure/ReadmeTopTest_clojure.ts 7ff51108fc73
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
-src/cmp/clojure/TestClean_clojure.ts 1c52cf5ba4fa
+src/cmp/clojure/TestClean_clojure.ts fef021bd29ee
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
 src/cmp/clojure/TestEntity_clojure.ts 459d50fecd39
 src/cmp/clojure/Test_clojure.ts 578e6acd413e
@@ -266,7 +266,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj a23767b1e9c9
-tm/clojure/src/sdk/features.clj 140c1d778750
+tm/clojure/src/sdk/features.clj 94721346576e
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -609,7 +609,7 @@ src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts d6b84bfa0456
 src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
-src/cmp/elixir/TestClean_elixir.ts 56a946d5bc32
+src/cmp/elixir/TestClean_elixir.ts c379983729ae
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
 src/cmp/elixir/TestHeap_elixir.ts 45567747bdad
@@ -1033,7 +1033,7 @@ src/cmp/js/ReadmeTopQuick_js.ts 174630ffde15
 src/cmp/js/ReadmeTopTest_js.ts 139a9060e17e
 src/cmp/js/Schema_js.ts 52476e326fbd
 src/cmp/js/SdkError_js.ts c3c526f2b624
-src/cmp/js/TestClean_js.ts c8a22c24b4a6
+src/cmp/js/TestClean_js.ts 9823dfa6fc55
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
 src/cmp/js/TestEntity_js.ts 0dd8430cb9d6
@@ -1310,7 +1310,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts ea22e690b612
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
-src/cmp/lua/TestClean_lua.ts 8f938572dff6
+src/cmp/lua/TestClean_lua.ts 7681244e2603
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
 src/cmp/lua/TestEntity_lua.ts 7e55b46b898e
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1544,7 +1544,7 @@ src/cmp/perl/ReadmeTopHowto_perl.ts 002c5075e649
 src/cmp/perl/ReadmeTopQuick_perl.ts e384b9d1dd5e
 src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
-src/cmp/perl/TestClean_perl.ts 4d3477203541
+src/cmp/perl/TestClean_perl.ts 1fc8abea02b0
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
 src/cmp/perl/TestEntity_perl.ts a2e15e12521e
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
@@ -1666,7 +1666,7 @@ src/cmp/php/ReadmeTopHowto_php.ts b17c19be0fd3
 src/cmp/php/ReadmeTopQuick_php.ts b720d7ad383f
 src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
-src/cmp/php/TestClean_php.ts 6c3802291c7d
+src/cmp/php/TestClean_php.ts 0c1a838183bc
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
 src/cmp/php/TestEntity_php.ts 0b37734a1dd9
 src/cmp/php/Test_php.ts 4b04d7202c7a
@@ -1785,7 +1785,7 @@ src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts bc32fab2f1d6
 src/cmp/py/ReadmeTopTest_py.ts bf520de01d1b
 src/cmp/py/Schema_py.ts 63e0d9cba053
-src/cmp/py/TestClean_py.ts a995571660e1
+src/cmp/py/TestClean_py.ts 20d99d244f19
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
 src/cmp/py/TestEntity_py.ts f967387ec5b0
 src/cmp/py/Test_py.ts 637c586815a4
@@ -1941,7 +1941,7 @@ src/cmp/rb/ReadmeTopHowto_rb.ts 950f3f66a875
 src/cmp/rb/ReadmeTopQuick_rb.ts 513a1b307800
 src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
-src/cmp/rb/TestClean_rb.ts 639a43b9302e
+src/cmp/rb/TestClean_rb.ts 9f86c8c21eb1
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
 src/cmp/rb/TestEntity_rb.ts dee8674da3f0
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
@@ -2250,7 +2250,7 @@ tm/scala/feature/PagingFeature.scala 4e0e60401011
 tm/scala/feature/ProxyFeature.scala 3e0ecaff7d19
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 205d9053fb22
-tm/scala/feature/RetryFeature.scala 528fdbfa12c7
+tm/scala/feature/RetryFeature.scala 8adbbc9ae83b
 tm/scala/feature/SecretsFeature.scala 81c3e7876bab
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
@@ -2305,7 +2305,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala f885a8e011c2
-tm/scala/sdktest/SdkTestMain.scala 4b06706d19a8
+tm/scala/sdktest/SdkTestMain.scala c5840e1aea63
 tm/scala/sdktest/SdkTestSupport.scala a44f46fd2bfc
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2518,7 +2518,7 @@ src/cmp/ts/ReadmeTopQuick_ts.ts 47b1f0963e47
 src/cmp/ts/ReadmeTopTest_ts.ts d840695f4646
 src/cmp/ts/Schema_ts.ts 4e98a0fe4d69
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
-src/cmp/ts/TestClean_ts.ts cab802bfb4f7
+src/cmp/ts/TestClean_ts.ts 3377262e6346
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
 src/cmp/ts/TestEntity_ts.ts e4796f393ab1
@@ -2715,7 +2715,7 @@ tm/zig/feature/paging.zig 8658e400b381
 tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
-tm/zig/feature/retry.zig 7dd81b2597d2
+tm/zig/feature/retry.zig 5f556080bed0
 tm/zig/feature/secrets.zig d5e3f9bae4bf
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
@@ -2785,7 +2785,7 @@ tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
 tm/zig/test/feature/secrets/secrets_test.zig 3c69da24ee0c
-tm/zig/test/feature_test.zig b3ca21b75518
+tm/zig/test/feature_test.zig 787c1f626944
 tm/zig/test/fh.zig 93f972c898a8
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
