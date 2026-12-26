@@ -464,11 +464,25 @@ class BinaryTest extends TestCase
             ['feature' => array_merge(['binary' => array_merge(['active' => true], $opts)], $feature)])));
     }
 
+    // What a slot's entity holds: what the endpoint requires, less each header a
+    // transfer sets where it is the operation's only one, taken whatever the match lacks.
+    private static function matchOf(array $slot): array
+    {
+        $out = self::params($slot['point']);
+        foreach (1 < count(self::opPoints($slot['entity'], $slot['op'])) ? [] :
+            self::declared($slot['point'], 'header') as $arg) {
+            if (self::setHeader((string)($arg['orig'] ?? $arg['name']))) {
+                unset($out[$arg['name']]);
+            }
+        }
+        return $out;
+    }
+
     private static function handle(ProjectNameSDK $sdk, array $slot): array
     {
         $ent = $sdk->{$slot['accessor']}();
-        $ent->data_set(self::params($slot['point']));
-        $ent->match_set(self::params($slot['point']));
+        $ent->data_set(self::matchOf($slot));
+        $ent->match_set(self::matchOf($slot));
         return [$ent, '' === $slot['slot'] ? $ent->binary() : $ent->binary($slot['slot'])];
     }
 
@@ -973,6 +987,14 @@ class BinaryTest extends TestCase
         return $out;
     }
 
+    // The handle that writes a slot, on an entity whose match serves its read too.
+    private static function storing(ProjectNameSDK $sdk, array $slot, array $read): mixed
+    {
+        [$ent, $h] = self::handle($sdk, $slot);
+        $ent->match_set(array_merge(self::matchOf($read), self::matchOf($slot)));
+        return $h;
+    }
+
     // A test client whose slot holds the seed, served as the point declares.
     private static function offline(array $slot, array $extra = []): ProjectNameSDK
     {
@@ -1102,7 +1124,7 @@ class BinaryTest extends TestCase
                 return;
             case 'put':
                 $sdk = self::offline($read);
-                [, $h] = self::handle($sdk, $slot);
+                $h = self::storing($sdk, $slot, $read);
                 $h->bytes();
                 $before = $h->info()['etag'];
                 $this->assertSame(412, self::refused(fn () => $h->put($sdk->binary()->bytes($content),
@@ -1115,13 +1137,13 @@ class BinaryTest extends TestCase
                 return;
             case 'put-digest':
                 $sdk = self::offline($read);
-                [, $h] = self::handle($sdk, $slot);
+                $h = self::storing($sdk, $slot, $read);
                 $h->put($sdk->binary()->bytes($content), ['digest' => 'sha-256']);
                 $this->assertSame($content, $h->bytes());
                 return;
             case 'put-stream':
                 $sdk = self::offline($read);
-                [, $h] = self::handle($sdk, $slot);
+                $h = self::storing($sdk, $slot, $read);
                 $h->put($sdk->binary()->stream([substr($content, 0, 3), substr($content, 3)]));
                 $this->assertSame($content, $h->bytes());
                 return;
@@ -1140,9 +1162,16 @@ class BinaryTest extends TestCase
     private static int $argRan = 0;
     private static int $argFailed = 0;
 
-    private static function declared(?array $point, string $kind): array
+    private static function declared(?array $point, string ...$kinds): array
     {
-        return $point['args'][$kind] ?? [];
+        return array_merge(...array_map(fn ($kind) => $point['args'][$kind] ?? [], $kinds));
+    }
+
+    // Whether the client, a transfer, or a feature that is on, sends a header by itself.
+    private static function setHeader(string $name): bool
+    {
+        $own = array_keys(ProjectNameConfig::shared_config()['options']['headers'] ?? []);
+        return in_array(strtolower($name), array_map('strtolower', [...self::SET_HEADERS, ...$own]), true);
     }
 
     // A value of its own for the nth argument, where its type is a plain one.
@@ -1155,15 +1184,18 @@ class BinaryTest extends TestCase
         };
     }
 
-    // The arguments an endpoint takes outside its path that hold one plain value.
+    // The arguments an endpoint takes outside its path that hold one plain value,
+    // each by a name no other one has.
     private static function slotArgs(?array $point): array
     {
         $out = [];
+        $names = array_column(self::declared($point, 'params', 'query', 'header', 'cookie'), 'name');
         foreach (['query', 'header', 'cookie'] as $kind) {
             foreach (self::declared($point, $kind) as $arg) {
                 $wire = (string)($arg['orig'] ?? $arg['name']);
                 $value = self::plainValue($arg, count($out));
-                if (null !== $value && !('header' === $kind && in_array(strtolower($wire), self::SET_HEADERS, true))) {
+                if (null !== $value && 1 === count(array_keys($names, $arg['name'], true)) &&
+                    !('header' === $kind && self::setHeader($wire))) {
                     $out[] = ['kind' => $kind, 'name' => $arg['name'], 'wire' => $wire, 'value' => $value,
                         'needed' => in_array($arg['name'], $point['select']['exist'] ?? [], true)];
                 }
@@ -1188,7 +1220,7 @@ class BinaryTest extends TestCase
         $out = [];
         $note = function (string $kind, string $name, string $value) use ($args, &$out): void {
             $key = fn (string $one): string => 'header' === $kind ? strtolower($one) : $one;
-            foreach ($args as $arg) {
+            foreach ('header' === $kind && self::setHeader($name) ? [] : $args as $arg) {
                 if (in_array($key($name), [$key($arg['name']), $key($arg['wire'])], true)) {
                     $out[] = "{$kind} {$key($name)}={$value}";
                     return;
@@ -1287,7 +1319,8 @@ class BinaryTest extends TestCase
             if ([] !== self::shared($slot, $args)) {
                 $names[] = 'plain';
             }
-            if (isset(ProjectNameConfig::shared_config()['feature']['validate'])) {
+            if (isset(ProjectNameConfig::shared_config()['feature']['validate']) &&
+                !in_array(null, self::given($slot), true)) {
                 $names[] = 'validate';
             }
             if ('load' === $slot['op'] && self::has('fs') && self::has('resume')) {
@@ -1304,9 +1337,20 @@ class BinaryTest extends TestCase
     // The arguments whose wire name no argument of the endpoint has.
     private static function renamed(array $slot, array $args): array
     {
-        $names = array_merge(...array_map(fn ($kind) => array_column(self::declared($slot['point'], $kind), 'name'),
-            ['params', 'query', 'header', 'cookie']));
+        $names = array_column(self::declared($slot['point'], 'params', 'query', 'header', 'cookie'), 'name');
         return array_filter($args, fn ($arg) => !in_array($arg['wire'], $names, true));
+    }
+
+    // What every call gives, each a value of its type where that is a plain one.
+    private static function given(array $slot): array
+    {
+        $out = [];
+        foreach (self::declared($slot['point'], 'params', 'query', 'header', 'cookie') as $arg) {
+            if (isset(self::matchOf($slot)[$arg['name']])) {
+                $out[$arg['name']] = self::plainValue($arg, 0);
+            }
+        }
+        return $out;
     }
 
     private static function plainLoad(array $slot): ?array
@@ -1341,7 +1385,7 @@ class BinaryTest extends TestCase
 
     private function argumentCase(string $name, array $slot, array $args): void
     {
-        $match = array_merge(self::params($slot['point']), self::named($args));
+        $match = array_merge(self::matchOf($slot), self::named($args));
         $needed = array_values(array_filter($args, fn ($arg) => $arg['needed']));
         $others = array_map(fn ($arg) => self::changed($arg), $args);
         $all = self::expected($args);
@@ -1361,7 +1405,7 @@ class BinaryTest extends TestCase
             // An argument the match leaves out is not sent.
             case 'less':
                 [$sent, , , $send] = self::argued($slot, $args,
-                    array_merge(self::params($slot['point']), self::named($needed)));
+                    array_merge(self::matchOf($slot), self::named($needed)));
                 $send();
                 $this->assertSame([self::expected($needed)], $sent->getArrayCopy());
                 return;
@@ -1414,16 +1458,14 @@ class BinaryTest extends TestCase
             case 'plain':
                 $shared = self::shared($slot, $args);
                 $params = self::params(self::plainLoad($slot));
-                [$sent, $ent] = self::argued($slot, $args, $match, ['record' => true]);
+                [$sent, $ent] = self::argued($slot, $shared, $match, ['record' => true]);
                 $ent->load($params);
                 $ent->load(array_merge($params, self::named($shared)));
                 $this->assertSame([[], self::expected($shared)], $sent->getArrayCopy());
                 return;
             // The validate feature passes what the match holds, strict or not.
             case 'validate':
-                foreach (self::declared($slot['point'], 'params') as $arg) {
-                    $match[$arg['name']] = self::plainValue($arg, 0);
-                }
+                $match = array_merge($match, self::given($slot), self::named($args));
                 foreach ([false, true] as $strict) {
                     [$sent, , , $send] = self::argued($slot, $args, $match,
                         ['feature' => ['validate' => ['active' => true, 'strict' => $strict]]]);
@@ -2601,9 +2643,11 @@ class BinaryTest extends TestCase
                 $err = self::refused(fn () => $h->save($dir . '/a.bin', ['keepPartial' => true]));
                 $this->assertSame(7000, $err->resume['offset'] ?? null);
                 $this->assertStringNotContainsString($dir, json_encode($err), 'the error names a path');
-                $this->assertSame($err->resume, $h->token());
+                // The error masks a credential that the token's match holds.
+                $token = $h->token();
+                $this->assertSame($token, array_merge($err->resume, ['match' => $token['match']]));
                 $h->save($dir . '/b.bin');
-                $this->assertSame($err->resume, $h->token());
+                $this->assertSame($token, $h->token());
                 $h->save($dir . '/a.bin', ['resume' => $err->resume]);
                 $this->assertSame($full, file_get_contents($dir . '/a.bin'));
                 $this->assertNull($h->token());

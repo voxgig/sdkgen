@@ -412,13 +412,27 @@ fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client 
 }
 
 fn ent(client: &codec_entities::Client, s: &Slot) -> CodecEntity {
+    ent_with(client, s, held_by(s))
+}
+
+fn ent_with(client: &codec_entities::Client, s: &Slot, matched: Value) -> CodecEntity {
     let e = entity(client, &s.entity).expect("the generated table names the entity");
-    (e.set)(params(&s.point));
+    (e.set)(matched);
     e
 }
 
 fn handle(client: &codec_entities::Client, s: &Slot) -> Box<dyn Handle> {
     let e = ent(client, s);
+    (e.handle.as_ref().expect("an entity with a binary slot"))(&s.slot)
+}
+
+// The handle that writes a slot, on an entity whose match serves its read too.
+fn storing(client: &codec_entities::Client, s: &Slot, read: &Slot) -> Box<dyn Handle> {
+    let matched = held_by(read);
+    for name in keys(&held_by(s)) {
+        setp(&matched, &name, getp(&held_by(s), &name));
+    }
+    let e = ent_with(client, s, matched);
     (e.handle.as_ref().expect("an entity with a binary slot"))(&s.slot)
 }
 
@@ -1352,7 +1366,7 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
         let (sl, rd, c) = (s.clone(), read.clone(), content.clone());
         add(s, "put() stores what bytes() then reads, under its conditions", Box::new(move || {
             let cl = offline(&rd, None);
-            let h = handle(&cl, &sl);
+            let h = storing(&cl, &sl, &rd);
             h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
             let before = h.info().and_then(|i| i.etag).ok_or("no etag")?;
             let src = || cl.binary().bytes(c.clone(), None, None);
@@ -1366,7 +1380,7 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
             let (sl, rd, c) = (s.clone(), read.clone(), content.clone());
             add(s, "put() with a digest is checked by the store", Box::new(move || {
                 let cl = offline(&rd, None);
-                let h = handle(&cl, &sl);
+                let h = storing(&cl, &sl, &rd);
                 h.put(cl.binary().bytes(c.clone(), None, None), o(vec![("digest", Value::str("sha-256"))]), BinaryCtrl::default()).map_err(|e| e.msg)?;
                 eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, c.clone(), "read back")
             }));
@@ -1375,7 +1389,7 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
             let (sl, rd, c) = (s.clone(), read.clone(), content.clone());
             add(s, "put() of a stream source stores it whole", Box::new(move || {
                 let cl = offline(&rd, None);
-                let h = handle(&cl, &sl);
+                let h = storing(&cl, &sl, &rd);
                 let (a, b) = c.split_at(3);
                 let src = cl.binary().stream(std::io::Cursor::new(a.to_vec()).chain(std::io::Cursor::new(b.to_vec())), None, None, None).map_err(|e| e.msg)?;
                 h.put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
@@ -1418,11 +1432,18 @@ fn binary_slots_move_through_the_store() {
 const KINDS: [&str; 3] = ["query", "header", "cookie"];
 
 // Headers that a transfer, or a feature that is on, sends by itself.
-const SET_HEADERS: [&str; 18] = [
+const SENT_HEADERS: [&str; 18] = [
     "accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
     "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
     "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
 ];
+
+// Those, and the ones that the client sends with every request.
+fn is_set(header: &str) -> bool {
+    let name = header.to_lowercase();
+    SENT_HEADERS.contains(&name.as_str())
+        || keys(&getp(&getp(&make_config(), "options"), "headers")).iter().any(|one| name == one.to_lowercase())
+}
 
 #[derive(Clone, Debug)]
 struct SlotArg {
@@ -1447,6 +1468,42 @@ fn exist(point: &Value) -> Vec<String> {
     strs(&getp(&getp(point, "select"), "exist")).iter().filter_map(|n| n.as_str().map(String::from)).collect()
 }
 
+fn points_of(ename: &str, opname: &str) -> Vec<Value> {
+    strs(&getp(&getp(&getp(&getp(&getp(&make_config(), "entity"), ename), "op"), opname), "points"))
+}
+
+fn every_arg(point: &Value) -> Vec<Value> {
+    ["params"].iter().chain(KINDS.iter()).flat_map(|kind| declared(point, kind)).collect()
+}
+
+fn name_of(arg: &Value) -> String {
+    get_str(arg, "name").unwrap_or_default()
+}
+
+fn wire_of(arg: &Value) -> String {
+    get_str(arg, "orig").filter(|wire| !wire.is_empty()).unwrap_or_else(|| name_of(arg))
+}
+
+fn without(map: &Value, names: &[String]) -> Value {
+    let out = Value::empty_map();
+    for name in keys(map).iter().filter(|name| !names.contains(name)) {
+        setp(&out, name, getp(map, name));
+    }
+    out
+}
+
+// What a slot's entity holds: what the endpoint requires, less each header a
+// transfer sets where it is the operation's only one, taken whatever the match lacks.
+fn held_by(s: &Slot) -> Value {
+    let out = params(&s.point);
+    if 1 < points_of(&s.entity, &s.op).len() {
+        return out;
+    }
+    let set: Vec<String> =
+        declared(&s.point, "header").iter().filter(|arg| is_set(&wire_of(arg))).map(name_of).collect();
+    without(&out, &set)
+}
+
 // A value of its own for the nth argument, where its type is a plain one.
 fn plain_value(arg: &Value, n: usize) -> Option<Value> {
     match get_str(arg, "type").unwrap_or_default().trim_matches(|c| '`' == c || '$' == c) {
@@ -1457,15 +1514,17 @@ fn plain_value(arg: &Value, n: usize) -> Option<Value> {
     }
 }
 
-// The arguments an endpoint takes outside its path that hold one plain value.
+// The arguments an endpoint takes outside its path that hold one plain value,
+// each by a name no other one has.
 fn slot_args(point: &Value) -> Vec<SlotArg> {
     let mut out: Vec<SlotArg> = Vec::new();
+    let names: Vec<String> = every_arg(point).iter().map(name_of).collect();
     for kind in KINDS {
         for arg in declared(point, kind) {
-            let name = get_str(&arg, "name").unwrap_or_default();
-            let wire = get_str(&arg, "orig").filter(|w| !w.is_empty()).unwrap_or_else(|| name.clone());
-            let set = "header" == kind && SET_HEADERS.contains(&wire.to_lowercase().as_str());
-            if let (Some(value), false) = (plain_value(&arg, out.len()), set) {
+            let (name, wire) = (name_of(&arg), wire_of(&arg));
+            let alone = 1 == names.iter().filter(|one| **one == name).count();
+            let fit = alone && !("header" == kind && is_set(&wire));
+            if let (Some(value), true) = (plain_value(&arg, out.len()), fit) {
                 let needed = exist(point).contains(&name);
                 out.push(SlotArg { kind, name, wire, value, needed });
             }
@@ -1515,6 +1574,9 @@ fn carried(url: &str, def: &Value, args: &[SlotArg]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut note = |kind: &str, name: &str, value: &str| {
         let name = cased(kind, name);
+        if "header" == kind && is_set(&name) {
+            return;
+        }
         if args.iter().any(|arg| name == cased(kind, &arg.name) || name == cased(kind, &arg.wire)) {
             out.push(format!("{} {}={}", kind, name, value));
         }
@@ -1629,29 +1691,23 @@ impl Argued {
         only(&self.args, |arg| arg.needed)
     }
 
+    // The client's params are strings and numbers.
     fn query(&self) -> Vec<SlotArg> {
-        only(&self.args, |arg| "query" == arg.kind)
+        only(&self.args, |arg| "query" == arg.kind && Value::Bool(true) != arg.value)
     }
 
     fn header(&self) -> Option<SlotArg> {
         self.args.iter().find(|arg| "header" == arg.kind).cloned()
     }
 
-    fn points(&self, opname: &str) -> Vec<Value> {
-        strs(&getp(&getp(&getp(&getp(&getp(&make_config(), "entity"), &self.slot.entity), "op"), opname), "points"))
-    }
-
     fn renamed(&self) -> Vec<SlotArg> {
-        let names: Vec<String> = ["params"].iter().chain(KINDS.iter())
-            .flat_map(|kind| declared(&self.slot.point, kind))
-            .filter_map(|arg| get_str(&arg, "name"))
-            .collect();
+        let names: Vec<String> = every_arg(&self.slot.point).iter().map(name_of).collect();
         only(&self.args, |arg| !names.contains(&arg.wire))
     }
 
     // The entity's own load, and the arguments it shares with the slot.
     fn load(&self) -> Value {
-        self.points("load").into_iter()
+        points_of(&self.slot.entity, "load").into_iter()
             .find(|p| getp(&getp(p, "select"), "$action").is_nullish()
                 && getp(&getp(p, "response"), "binary") != Value::Bool(true))
             .unwrap_or(Value::Noval)
@@ -1664,16 +1720,20 @@ impl Argued {
     }
 
     fn matching(&self, given: &[SlotArg]) -> Value {
-        let out = Value::empty_map();
-        for name in keys(&params(&self.slot.point)) {
-            if !exist(&self.slot.point).contains(&name) {
-                setp(&out, &name, Value::str("p1"));
-            }
+        naming(held_by(&self.slot), given)
+    }
+
+    fn lacking(&self, args: &[SlotArg]) -> Value {
+        without(&self.matching(&self.args), &args.iter().map(|arg| arg.name.clone()).collect::<Vec<String>>())
+    }
+
+    // What every call gives, each a value of its type where that is a plain one.
+    fn given(&self) -> Option<Value> {
+        let out = held_by(&self.slot);
+        for arg in every_arg(&self.slot.point).iter().filter(|arg| !getp(&out, &name_of(arg)).is_noval()) {
+            setp(&out, &name_of(arg), plain_value(arg, 0)?);
         }
-        for arg in declared(&self.slot.point, "params") {
-            setp(&out, &get_str(&arg, "name").unwrap_or_default(), Value::str("p1"));
-        }
-        naming(out, given)
+        Some(out)
     }
 
     fn call(&self, mtch: Value, given: ArgOptions) -> ArgCall {
@@ -1697,7 +1757,7 @@ fn argument_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
     let mut out: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
     for slot in found.read.iter().chain(found.write.iter()) {
         let a = Argued { slot: slot.clone(), args: slot_args(&slot.point) };
-        let points = a.points(&slot.op);
+        let points = points_of(&slot.entity, &slot.op);
         let named = |p: &Value| get_str(&getp(p, "select"), "$action").unwrap_or_default() == slot.slot;
         if a.args.is_empty() || 1 != points.iter().filter(|p| named(p)).count() {
             continue;
@@ -1733,8 +1793,7 @@ fn argument_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
         });
 
         add("the match may hold an argument by the name it is sent under", !a.renamed().is_empty(), |a| {
-            let kept = only(&a.args, |arg| !a.renamed().iter().any(|one| one.same(arg)));
-            let mtch = a.matching(&kept);
+            let mtch = a.lacking(&a.renamed());
             for arg in a.renamed() {
                 setp(&mtch, &arg.wire, arg.value);
             }
@@ -1770,7 +1829,7 @@ fn argument_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
             let params = naming(Value::empty_map(), &changed(&a.query(), &KINDS));
             let call = a.call(a.matching(&a.args), ArgOptions { params, ..plainly() });
             call.sent()?;
-            (call.ent.matchv)(Some(a.matching(&only(&a.args, |arg| "query" != arg.kind))));
+            (call.ent.matchv)(Some(a.lacking(&a.query())));
             call.sent()?;
             call.carried(vec![expected(&a.args), expected(&changed(&a.args, &["query"]))])
         });
@@ -1779,13 +1838,14 @@ fn argument_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
         let refuses = !a.needed().is_empty() && !slot.slot.is_empty() && 1 < points.len();
         add("a required argument the match lacks stops the call before a request", refuses, |a| {
             let last = a.needed().pop().ok_or("no required argument")?;
-            let call = a.call(a.matching(&only(&a.args, |arg| !arg.same(&last))), plainly());
+            let call = a.call(a.lacking(&[last.clone()]), plainly());
             eq(code(call.send(BinaryCtrl::default())).as_str(), "point_no_match", &last.name)?;
             call.carried(vec![])
         });
 
         add("the entity's own load takes them from its call alone", !a.shared().is_empty(), |a| {
-            let call = a.call(a.matching(&a.args), ArgOptions { record: true, ..plainly() });
+            let plain = Argued { slot: a.slot.clone(), args: a.shared() };
+            let call = plain.call(a.matching(&a.args), ArgOptions { record: true, ..plainly() });
             for given in [vec![], a.shared()] {
                 let reqmatch = naming(params(&a.load()), &given);
                 (call.ent.op)("load", reqmatch, Value::Noval, OpWith::default()).map_err(|e| e.msg)?;
@@ -1793,13 +1853,10 @@ fn argument_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
             call.carried(vec![vec![], expected(&a.shared())])
         });
 
-        let validates = !getp(&getp(&make_config(), "feature"), "validate").is_nullish();
+        let validates = !getp(&getp(&make_config(), "feature"), "validate").is_nullish() && a.given().is_some();
         add("validate passes what the match holds, strict or not", validates, |a| {
             for strict in [false, true] {
-                let mtch = a.matching(&a.args);
-                for arg in declared(&a.slot.point, "params") {
-                    setp(&mtch, &get_str(&arg, "name").unwrap_or_default(), plain_value(&arg, 0).unwrap_or(Value::str("p1")));
-                }
+                let mtch = naming(a.given().ok_or("no plain value")?, &a.args);
                 let on = o(vec![("active", Value::Bool(true)), ("strict", Value::Bool(strict))]);
                 let call = a.call(mtch, ArgOptions { feature: o(vec![("validate", on)]), ..plainly() });
                 call.sent()?;
@@ -3925,9 +3982,11 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
         eq(token.offset, 7000, "offset")?;
         check(!e.to_json().contains(&dir.to_string_lossy().to_string()), "the error names a path")?;
         check(e.to_json().contains("\"resume\""), "the error does not show its token")?;
-        eq(h.token().map_err(|e| e.msg)?, Some(token.clone()), "token")?;
+        // The error masks a credential that the token's match holds.
+        let kept = h.token().map_err(|e| e.msg)?.ok_or("no token")?;
+        eq(ResumeToken { matched: kept.matched.clone(), ..token.clone() }, kept.clone(), "token")?;
         h.save(&path_of(&dir, "b.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
-        eq(h.token().map_err(|e| e.msg)?, Some(token.clone()), "kept by a later save")?;
+        eq(h.token().map_err(|e| e.msg)?, Some(kept), "kept by a later save")?;
         h.save_resume(&path_of(&dir, "a.bin"), &token, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
         eq(std::fs::read(dir.join("a.bin")).unwrap_or_default() == rfull(), true, "the whole file")?;
         eq(h.token().map_err(|e| e.msg)?, None, "token after the resume")?;

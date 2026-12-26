@@ -194,6 +194,11 @@ void report(bool ok, const std::string& label, const std::string& why = "") {
   }
 }
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const std::vector<std::string> TRANSFER_HEADERS = { "accept-encoding", "content-length", "if-match",
+  "if-none-match", "if-range", "range" };
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires.
 Value params(const Value& point) {
@@ -212,6 +217,15 @@ Value params(const Value& point) {
   if (exist.is_list()) {
     for (const auto& f : *exist.as_list()) {
       if (f.is_string() && getp(out, f.as_string()).is_undef()) map_put(out, f.as_string(), Value("p1"));
+    }
+  }
+  Value headers = getp(getp(point, "args"), "header");
+  for (const auto& arg : headers.is_list() ? *headers.as_list() : std::vector<Value>{}) {
+    std::string name = as_str(getp(arg, "name"));
+    std::string wire = lowerOf(as_str(getp(arg, "orig")));
+    if (wire.empty()) wire = lowerOf(name);
+    if (TRANSFER_HEADERS.end() != std::find(TRANSFER_HEADERS.begin(), TRANSFER_HEADERS.end(), wire)) {
+      map_remove(out, name);
     }
   }
   return out;

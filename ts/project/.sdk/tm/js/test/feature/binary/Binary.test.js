@@ -106,11 +106,11 @@ function slots() {
 }
 
 
-// Headers that a transfer, or a feature that is on, sends by itself.
+// Headers that the client, a transfer, or a feature that is on, sends by itself.
 const SET_HEADERS = ['accept', 'accept-encoding', 'content-digest', 'content-length',
   'content-type', 'cookie', 'idempotency-key', 'if-match', 'if-none-match', 'if-range', 'range',
   'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id', 'x-span-id',
-  'x-trace-id']
+  'x-trace-id', ...Object.keys(CONFIG.options?.headers || {}).map((name) => name.toLowerCase())]
 
 
 // A value of its own for the nth argument, where its type is a plain one.
@@ -120,14 +120,18 @@ function plainValue(arg, n) {
 }
 
 
-// The arguments an endpoint takes outside its path that hold one plain value.
+// The arguments an endpoint takes outside its path that hold one plain value,
+// each by a name no other one has.
 function slotArgs(point) {
   const out = []
+  const names = argNames(point)
   for (const kind of ['query', 'header', 'cookie']) {
     for (const arg of point.args?.[kind] || []) {
       const wire = String(arg.orig || arg.name)
       const value = plainValue(arg, out.length)
-      if (undefined !== value && !('header' === kind && SET_HEADERS.includes(wire.toLowerCase()))) {
+      const alone = names.indexOf(String(arg.name)) === names.lastIndexOf(String(arg.name))
+      if (alone && undefined !== value &&
+        !('header' === kind && SET_HEADERS.includes(wire.toLowerCase()))) {
         out.push({ kind, name: arg.name, wire, value,
           needed: (point.select?.exist || []).includes(arg.name) })
       }
@@ -154,7 +158,8 @@ function carried(url, headers, args) {
   const out = []
   const note = (kind, name, value) => {
     const key = (one) => 'header' === kind ? one.toLowerCase() : one
-    if (args.some((arg) => [arg.name, arg.wire].map(key).includes(key(name)))) {
+    if (!('header' === kind && SET_HEADERS.includes(key(name))) &&
+      args.some((arg) => [arg.name, arg.wire].map(key).includes(key(name)))) {
       out.push(kind + ' ' + key(name) + '=' + value)
     }
   }
@@ -194,11 +199,23 @@ function client(base, opts = {}, sdkopts = {}, feature = {}) {
 }
 
 
+// What a slot's entity holds: what the endpoint requires, less each header a
+// transfer sets where it is the operation's only one, taken whatever the match lacks.
+function held(slot) {
+  const { match } = needs(slot.point)
+  if (1 === CONFIG.entity[slot.entity].op[slot.op].points.length) {
+    for (const arg of slot.point.args?.header || []) {
+      if (SET_HEADERS.includes(String(arg.orig || arg.name).toLowerCase())) delete match[arg.name]
+    }
+  }
+  return match
+}
+
+
 function handle(sdk, slot) {
   const ent = sdk[slot.accessor]()
-  const { match } = needs(slot.point)
-  ent.data(match)
-  ent.match(match)
+  ent.data(held(slot))
+  ent.match(held(slot))
   return { ent, h: '' === slot.slot ? ent.binary() : ent.binary(slot.slot) }
 }
 
@@ -1004,10 +1021,15 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
     const read = found.read.find((r) => r.entity === slot.entity && r.slot === slot.slot)
     if (null == read) continue
     const content = Buffer.from('stored\u0000ÿ' + slot.slot, 'latin1')
+    const stored = (sdk) => {
+      const { ent, h } = handle(sdk, slot)
+      ent.match({ ...held(read), ...held(slot) })
+      return h
+    }
 
     add(slot, 'put() stores what bytes() then reads, under its conditions', async () => {
       const sdk = offline(read)
-      const { h } = handle(sdk, slot)
+      const h = stored(sdk)
       await h.bytes()
       const before = h.info().etag
       strictEqual((await refused(h.put(sdk.binary.bytes(content), { ifMatch: '"other"' }))).status, 412)
@@ -1020,7 +1042,7 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
     if (has('digest')) {
       add(slot, 'put() with a digest is checked by the store', async () => {
         const sdk = offline(read)
-        const { h } = handle(sdk, slot)
+        const h = stored(sdk)
         await h.put(sdk.binary.bytes(content), { digest: 'sha-256' })
         deepStrictEqual(Buffer.from(await h.bytes()), content)
       })
@@ -1029,7 +1051,7 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
     if (has('stream')) {
       add(slot, 'put() of a stream source stores it whole', async () => {
         const sdk = offline(read)
-        const { h } = handle(sdk, slot)
+        const h = stored(sdk)
         await h.put(sdk.binary.stream((async function* () {
           yield content.subarray(0, 3)
           yield content.subarray(3)
@@ -1114,7 +1136,7 @@ describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.le
     const add = (name, run) => cases.push({
       name: slot.entity + '.' + slot.op + ':' + (slot.slot || '(unnamed)') + ': ' + name, run })
     const named = (given) => Object.fromEntries(given.map((arg) => [arg.name, arg.value]))
-    const matching = (given) => ({ ...needs(slot.point).match, ...named(given) })
+    const matching = (given) => ({ ...held(slot), ...named(given) })
 
     add('each argument the match holds is sent once, by its own name', async () => {
       const { sent, h, send } = opened(argued, matching(args))
@@ -1169,7 +1191,8 @@ describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.le
       })
     }
 
-    const query = args.filter((arg) => 'query' === arg.kind)
+    // The client's params are strings and numbers.
+    const query = args.filter((arg) => 'query' === arg.kind && true !== arg.value)
     if (0 < query.length) {
       add('the match comes before the client\'s params, which give what it lacks', async () => {
         const params = Object.fromEntries(query.map((arg) => [arg.name, changed(arg).value]))
@@ -1180,7 +1203,7 @@ describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.le
         ent.match(less)
         await send()
         deepStrictEqual(sent, [expected(args), expected(args.map((arg) =>
-          'query' === arg.kind ? changed(arg) : arg))])
+          query.includes(arg) ? changed(arg) : arg))])
       })
     }
 
@@ -1202,7 +1225,7 @@ describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.le
       (plain?.args?.[arg.kind] || []).some((one) => arg.name === one.name))
     if (0 < shared.length) {
       add('the entity\'s own load takes them from its call alone', async () => {
-        const { sent, ent } = opened(argued, matching(args), { record: true })
+        const { sent, ent } = opened({ slot, args: shared }, matching(args), { record: true })
         const { match } = needs(plain)
         await ent.load(match)
         await ent.load({ ...match, ...named(shared) })
@@ -1210,11 +1233,14 @@ describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.le
       })
     }
 
-    if (featured('validate')) {
+    // What every call gives, each a value of its type where that is a plain one.
+    const given = ['params', 'query', 'header', 'cookie'].flatMap((kind) => slot.point.args?.[kind] || [])
+      .filter((arg) => arg.name in held(slot))
+      .map((arg) => ({ name: arg.name, value: plainValue(arg, 0) }))
+    if (featured('validate') && given.every((arg) => undefined !== arg.value)) {
       add('validate passes what the match holds, strict or not', async () => {
-        const ids = (slot.point.args?.params || []).map((arg) => ({ name: arg.name, value: plainValue(arg, 0) }))
         for (const strict of [false, true]) {
-          const { sent, send } = opened(argued, { ...matching(args), ...named(ids) },
+          const { sent, send } = opened(argued, matching([...given, ...args]),
             { feature: { validate: { active: true, strict } } })
           await send()
           deepStrictEqual(sent, [expected(args)])
@@ -3354,9 +3380,11 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         const err = await refused(h.save(Path.join(dir, 'a.bin'), { keepPartial: true }))
         strictEqual(err.resume?.offset, 7000)
         ok(!JSON.stringify(err).includes(dir), 'the error names a path')
-        deepStrictEqual(h.token(), err.resume)
+        // The error masks a credential that the token's match holds.
+        const token = h.token()
+        deepStrictEqual({ ...err.resume, match: token.match }, token)
         await h.save(Path.join(dir, 'b.bin'))
-        deepStrictEqual(h.token(), err.resume)
+        deepStrictEqual(h.token(), token)
         await h.save(Path.join(dir, 'a.bin'), { resume: err.resume })
         deepStrictEqual(Fs.readFileSync(Path.join(dir, 'a.bin')), FULL)
         strictEqual(h.token(), undefined)

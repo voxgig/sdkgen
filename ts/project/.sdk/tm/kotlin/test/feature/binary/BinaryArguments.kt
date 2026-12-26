@@ -17,7 +17,7 @@ import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 
 // Headers that a transfer, or a feature that is on, sends by itself.
-private val SET_HEADERS = listOf("accept", "accept-encoding", "content-digest", "content-length",
+private val SENT_HEADERS = listOf("accept", "accept-encoding", "content-digest", "content-length",
   "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
   "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id")
 
@@ -44,11 +44,32 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
   // Cases run and failed.
   val tally = IntArray(2)
 
+  // Those, and the ones that the client sends with every request.
+  private val setHeaders = SENT_HEADERS +
+    t.sub(t.sub(t.config(), "options"), "headers").keys.map { it.lowercase() }
+
   private fun declared(point: Map<String, Any?>, kind: String): List<Map<String, Any?>> =
     (t.sub(point, "args")[kind] as? List<*> ?: listOf<Any?>()).map { it as Map<String, Any?> }
 
   private fun exist(point: Map<String, Any?>): List<*> =
     t.sub(point, "select")["exist"] as? List<*> ?: listOf<Any?>()
+
+  private fun everyArg(point: Map<String, Any?>): List<Map<String, Any?>> =
+    (listOf("params") + KINDS).flatMap { declared(point, it) }
+
+  private fun nameOf(arg: Map<String, Any?>): String = arg["name"].toString()
+
+  private fun wireOf(arg: Map<String, Any?>): String =
+    arg["orig"]?.toString()?.ifEmpty { null } ?: nameOf(arg)
+
+  // What a slot's entity holds: what the endpoint requires, less each header a
+  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  fun held(slot: BinaryTest.Slot): Map<String, Any?> {
+    val out = t.params(slot.point)
+    if (1 < t.points(slot.entity, slot.op).size) return out
+    return out - declared(slot.point, "header").filter { wireOf(it).lowercase() in setHeaders }
+      .map { nameOf(it) }.toSet()
+  }
 
   // A value of its own for the nth argument, where its type is a plain one.
   private fun plainValue(arg: Map<String, Any?>, n: Int): Any? =
@@ -59,15 +80,18 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
       else -> null
     }
 
-  // The arguments an endpoint takes outside its path that hold one plain value.
+  // The arguments an endpoint takes outside its path that hold one plain value,
+  // each by a name no other one has.
   fun slotArgs(point: Map<String, Any?>): List<SlotArg> {
     val out = mutableListOf<SlotArg>()
+    val names = everyArg(point).map { nameOf(it) }
     for (kind in KINDS) {
       for (arg in declared(point, kind)) {
-        val name = arg["name"].toString()
-        val wire = arg["orig"]?.toString()?.ifEmpty { null } ?: name
+        val name = nameOf(arg)
+        val wire = wireOf(arg)
         val value = plainValue(arg, out.size)
-        if (value != null && !("header" == kind && wire.lowercase() in SET_HEADERS)) {
+        if (value != null && 1 == names.count { it == name } &&
+          !("header" == kind && wire.lowercase() in setHeaders)) {
           out.add(SlotArg(kind, name, wire, value, exist(point).contains(name)))
         }
       }
@@ -87,7 +111,8 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
   fun carried(url: String, def: Map<String, Any?>, args: List<SlotArg>): List<String> {
     val out = mutableListOf<String>()
     val note = { kind: String, name: String, value: Any? ->
-      if (args.any { cased(kind, name) == cased(kind, it.name) || cased(kind, name) == cased(kind, it.wire) }) {
+      if (!("header" == kind && cased(kind, name) in setHeaders) &&
+        args.any { cased(kind, name) == cased(kind, it.name) || cased(kind, name) == cased(kind, it.wire) }) {
         out.add(kind + " " + cased(kind, name) + "=" + value)
       }
     }
@@ -167,11 +192,9 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
     }
     val reads = "load" == slot.op
     val needed = args.filter { it.needed }
-    val query = args.filter { "query" == it.kind }
-    val matching = { given: List<SlotArg> ->
-      t.params(point).filterKeys { it !in exist(point) } +
-        declared(point, "params").associate { it["name"].toString() to "p1" } + named(given)
-    }
+    // The client's params are strings and numbers.
+    val query = args.filter { "query" == it.kind && true != it.value }
+    val matching = { given: List<SlotArg> -> held(slot) + named(given) }
 
     add("each argument the match holds is sent once, by its own name") {
       val call = Call(slot, args, matching(args))
@@ -194,7 +217,7 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
       call.carried(expected(needed))
     }
 
-    val names = (listOf("params") + KINDS).flatMap { kind -> declared(point, kind).map { it["name"] } }
+    val names = everyArg(point).map { nameOf(it) }
     val renamed = args.filter { it.wire !in names }
     if (renamed.isNotEmpty()) {
       add("the match may hold an argument by the name it is sent under") {
@@ -229,7 +252,7 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
       add("the match comes before the client's params, which give what it lacks") {
         val call = Call(slot, args, matching(args), params = named(changed(query)))
         call.send()
-        call.h.ent.match(matching(args - query.toSet()))
+        call.h.ent.match(matching(args) - query.map { it.name }.toSet())
         call.send()
         call.carried(expected(args), expected(changed(args, listOf("query"))))
       }
@@ -238,7 +261,7 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
     // An operation's only endpoint is taken whatever the match lacks.
     if (needed.isNotEmpty() && "" != slot.slot && 1 < points.size) {
       add("a required argument the match lacks stops the call before a request") {
-        val call = Call(slot, args, matching(args - needed.last()))
+        val call = Call(slot, args, matching(args) - needed.last().name)
         assertEquals("point_no_match", t.refused { call.send() }.code)
         call.carried()
       }
@@ -252,18 +275,19 @@ internal class BinaryArguments(private val t: BinaryTest, private val harden: Bi
     }
     if (shared.isNotEmpty()) {
       add("the entity's own load takes them from its call alone") {
-        val call = Call(slot, args, matching(args), record = true)
+        val call = Call(slot, shared, matching(args), record = true)
         call.h.ent.load(t.params(load), null)
         call.h.ent.load(LinkedHashMap(t.params(load) + named(shared)), null)
         call.carried(listOf(), expected(shared))
       }
     }
 
-    if (t.sub(t.config(), "feature").containsKey("validate")) {
+    // What every call gives, each a value of its type where that is a plain one.
+    val given = everyArg(point).filter { nameOf(it) in held(slot) }.associate { nameOf(it) to plainValue(it, 0) }
+    if (t.sub(t.config(), "feature").containsKey("validate") && null !in given.values) {
       add("validate passes what the match holds, strict or not") {
-        val ids = declared(point, "params").associate { it["name"].toString() to plainValue(it, 0) }
         for (strict in listOf(false, true)) {
-          val call = Call(slot, args, matching(args) + ids,
+          val call = Call(slot, args, held(slot) + given + named(args),
             feature = mapOf("validate" to mapOf("active" to true, "strict" to strict)))
           call.send()
           call.carried(expected(args))

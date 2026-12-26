@@ -503,10 +503,50 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   return keep.back();
 }
 
+// Headers that the client, a transfer, or a feature that is on, sends by itself.
+const std::set<std::string>& setHeaders() {
+  static const std::set<std::string> all = [] {
+    std::set<std::string> out = { "accept", "accept-encoding", "content-digest", "content-length",
+      "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
+      "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id" };
+    for (const auto& name : sortedKeys(getp(getp(sharedConfig(), "options"), "headers"))) out.insert(lower(name));
+    return out;
+  }();
+  return all;
+}
+
+std::vector<Value> listed(const Value& val) { return val.is_list() ? *val.as_list() : std::vector<Value>{}; }
+
+std::vector<Value> declared(const Value& point, const std::string& kind) {
+  return listed(getp(getp(point, "args"), kind));
+}
+
+std::string nameOf(const Value& arg) { return as_str(getp(arg, "name")); }
+
+std::string wireOf(const Value& arg) {
+  std::string wire = as_str(getp(arg, "orig"));
+  return wire.empty() ? nameOf(arg) : wire;
+}
+
+std::vector<Value> pointsOf(const std::string& entity, const std::string& op) {
+  return listed(getp(getp(getp(getp(getp(sharedConfig(), "entity"), entity), "op"), op), "points"));
+}
+
+// What a slot's entity holds: what the endpoint requires, less each header a
+// transfer sets where it is the operation's only one, taken whatever the match lacks.
+Value held(const Slot& s) {
+  Value out = params(s.point);
+  if (1 < pointsOf(s.entity, s.op).size()) return out;
+  for (const auto& arg : declared(s.point, "header")) {
+    if (0 < setHeaders().count(lower(wireOf(arg)))) map_remove(out, nameOf(arg));
+  }
+  return out;
+}
+
 SdkEntityPtr entityOf(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s) {
   SdkEntityPtr e = sdk->entityByName(s.entity);
-  e->data(params(s.point));
-  e->match(params(s.point));
+  e->data(held(s));
+  e->match(held(s));
   return e;
 }
 
@@ -1468,8 +1508,17 @@ void storeCases(const Slot& s) {
   }
   const Slot* w = writeOf(s);
   if (nullptr == w) return;
+  // The slot's handle, on an entity whose match serves its write too.
+  auto storing = [&](const std::shared_ptr<ProjectNameSDK>& sdk) {
+    SdkEntityPtr e = entityOf(sdk, s);
+    Value match = held(s);
+    const Value write = held(*w);
+    for (const auto& kv : *write.as_map()) map_put(match, kv.first, kv.second);
+    e->match(match);
+    return binaryHandle(e, s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot));
+  };
   store(label, "put() is conditional, and reads back", [&]() {
-    auto h = handle(offline(s), s);
+    auto h = storing(offline(s));
     h.bytes();
     std::string etag = h.info()->etag.value_or("");
     auto e1 = refused([&]() { h.put(binary::bytes(std::string("new"))  , vmap({ { "ifMatch", Value("\"other\"") } })); });
@@ -1481,7 +1530,7 @@ void storeCases(const Slot& s) {
   });
   if (has("digest")) {
     store(label, "put() with a digest is accepted, and reads back", [&]() {
-      auto h = handle(offline(s), s);
+      auto h = storing(offline(s));
       h.put(binary::bytes(std::string("digested"), std::nullopt, s.media), vmap({ { "digest", Value("sha-256") } }));
       expect("digested" == bytesOf(h.bytes()), "read back");
     });
@@ -1489,7 +1538,7 @@ void storeCases(const Slot& s) {
   if (has("stream")) {
     store(label, "put() of a stream reads back whole", [&]() {
       auto sdk = offline(s);
-      auto h = handle(sdk, s);
+      auto h = storing(sdk);
       auto n = std::make_shared<int>(0);
       h.put(binary::stream(*sdk, [n]() -> std::optional<std::string> {
         if (2 <= *n) return std::nullopt;
@@ -2878,9 +2927,13 @@ void h26Token() {
   SdkErrorPtr err = refused([&]() { h.save(s.dir + "/a.bin", keepOpts()); });
   expect(err && err->resume && 7000 == err->resume->offset, "no token on the error: " + said(err));
   expect(!contains(err->to_string(), s.dir), "the error names a path");
-  expect(h.token() == *err->resume, "the slot's token is not the error's");
+  // The error masks a credential that the token's match holds.
+  auto token = h.token();
+  auto shown = *err->resume;
+  if (token) shown.match = token->match;
+  expect(token == shown, "the slot's token is not the error's");
   h.save(s.dir + "/b.bin");
-  expect(h.token() == *err->resume, "a later save dropped the token");
+  expect(token == h.token(), "a later save dropped the token");
   h.saveResume(s.dir + "/a.bin", *err->resume);
   expect(readFile(s.dir + "/a.bin") == rfull(), "the resumed file differs");
   expect(!h.token(), "a completed resume kept its token");
@@ -3532,11 +3585,6 @@ int ARG_FAILED = 0;
 
 const std::vector<std::string> KINDS = { "query", "header", "cookie" };
 
-// Headers that a transfer, or a feature that is on, sends by itself.
-const std::set<std::string> SET_HEADERS = { "accept", "accept-encoding", "content-digest", "content-length",
-  "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest",
-  "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id" };
-
 struct Arg {
   std::string kind;
   std::string name;
@@ -3550,13 +3598,13 @@ struct Arg {
 using Args = std::vector<Arg>;
 using Carried = std::vector<std::string>;
 
-std::vector<Value> listed(const Value& val) { return val.is_list() ? *val.as_list() : std::vector<Value>{}; }
-
-std::vector<Value> declared(const Value& point, const std::string& kind) {
-  return listed(getp(getp(point, "args"), kind));
+std::vector<Value> everyArg(const Value& point) {
+  std::vector<Value> out;
+  for (const std::string kind : { "params", "query", "header", "cookie" }) {
+    for (const auto& arg : declared(point, kind)) out.push_back(arg);
+  }
+  return out;
 }
-
-std::string nameOf(const Value& arg) { return as_str(getp(arg, "name")); }
 
 bool selects(const Value& point, const std::string& name) {
   std::vector<Value> exist = listed(getp(getp(point, "select"), "exist"));
@@ -3575,16 +3623,18 @@ std::optional<Value> plainValue(const Value& arg, std::size_t n) {
   return std::nullopt;
 }
 
-// The arguments an endpoint takes outside its path that hold one plain value.
+// The arguments an endpoint takes outside its path that hold one plain value,
+// each by a name no other one has.
 Args slotArgs(const Value& point) {
   Args out;
+  const std::vector<Value> every = everyArg(point);
   for (const auto& kind : KINDS) {
     for (const auto& arg : declared(point, kind)) {
       std::string name = nameOf(arg);
-      std::string wire = as_str(getp(arg, "orig"));
-      if (wire.empty()) wire = name;
+      std::string wire = wireOf(arg);
       std::optional<Value> value = plainValue(arg, out.size());
-      if (!value || ("header" == kind && 0 < SET_HEADERS.count(lower(wire)))) continue;
+      auto named = std::count_if(every.begin(), every.end(), [&](const Value& one) { return name == nameOf(one); });
+      if (!value || 1 != named || ("header" == kind && 0 < setHeaders().count(lower(wire)))) continue;
       out.push_back({ kind, name, wire, *value, selects(point, name) });
     }
   }
@@ -3629,6 +3679,7 @@ Carried carried(const std::string& url, const Value& def, const Args& args) {
   Carried out;
   auto note = [&](const std::string& kind, const std::string& name, const std::string& value) {
     std::string key = cased(kind, name);
+    if ("header" == kind && 0 < setHeaders().count(key)) return;
     if (std::any_of(args.begin(), args.end(), [&](const Arg& arg) {
           return key == cased(kind, arg.name) || key == cased(kind, arg.wire);
         })) {
@@ -3741,8 +3792,7 @@ ArgCall argCall(const Slot& s, const Value& match, const ArgOptions& o = ArgOpti
 
 void argumentCases(const Slot& s) {
   const Args args = slotArgs(s.point);
-  const Value ops = getp(getp(getp(sharedConfig(), "entity"), s.entity), "op");
-  const std::vector<Value> points = listed(getp(getp(ops, s.op), "points"));
+  const std::vector<Value> points = pointsOf(s.entity, s.op);
   auto action = [](const Value& point) { return as_str(getp(getp(point, "select"), "$action")); };
   if (args.empty() ||
       1 != std::count_if(points.begin(), points.end(), [&](const Value& p) { return s.slot == action(p); })) {
@@ -3751,14 +3801,15 @@ void argumentCases(const Slot& s) {
 
   bool reads = "load" == s.op;
   const Args needed = only(args, [](const Arg& arg) { return arg.needed; });
-  const Args query = only(args, [](const Arg& arg) { return "query" == arg.kind; });
+  // The client's params are strings and numbers.
+  const Args query = only(args, [](const Arg& arg) { return "query" == arg.kind && !arg.value.is_bool(); });
   const Args headers = only(args, [](const Arg& arg) { return "header" == arg.kind; });
-  auto without = [&](const Args& gone) {
-    return only(args, [&](const Arg& arg) {
-      return std::none_of(gone.begin(), gone.end(), [&](const Arg& one) { return one.same(arg); });
-    });
+  auto matching = [&](const Args& given) { return naming(held(s), given); };
+  auto lacking = [&](const Args& gone) {
+    Value out = matching(args);
+    for (const auto& arg : gone) map_remove(out, arg.name);
+    return out;
   };
-  auto matching = [&](const Args& given) { return naming(pathParams(s.point), given); };
   auto add = [&](bool when, const std::string& name, const std::function<void()>& fn) {
     std::string slot = s.slot.empty() ? "(unnamed)" : s.slot;
     if (when) runBlock(ARG_RAN, ARG_FAILED, "arguments", s.entity + "." + s.op + ":" + slot + ": " + name, fn);
@@ -3786,12 +3837,10 @@ void argumentCases(const Slot& s) {
   });
 
   std::set<std::string> names;
-  for (const std::string kind : { "params", "query", "header", "cookie" }) {
-    for (const auto& arg : declared(s.point, kind)) names.insert(nameOf(arg));
-  }
+  for (const auto& arg : everyArg(s.point)) names.insert(nameOf(arg));
   const Args renamed = only(args, [&](const Arg& arg) { return 0 == names.count(arg.wire); });
   add(!renamed.empty(), "the match may hold an argument by the name it is sent under", [&]() {
-    Value match = matching(without(renamed));
+    Value match = lacking(renamed);
     for (const auto& arg : renamed) map_put(match, arg.wire, arg.value);
     argCall(s, match).send();
     expectSent(args, { args });
@@ -3821,7 +3870,7 @@ void argumentCases(const Slot& s) {
     o.sdkopts = vmap({ { "params", naming(vmap(), changed(query)) } });
     ArgCall call = argCall(s, matching(args), o);
     call.send();
-    call.ent->match(matching(without(query)));
+    call.ent->match(lacking(query));
     call.send();
     expectSent(args, { args, changed(args, { "query" }) });
   });
@@ -3829,13 +3878,13 @@ void argumentCases(const Slot& s) {
   // An operation's only endpoint is taken whatever the match lacks.
   add(!needed.empty() && !s.slot.empty() && 1 < points.size(),
     "a required argument the match lacks stops the call before a request", [&]() {
-      ArgCall call = argCall(s, matching(without({ needed.back() })));
+      ArgCall call = argCall(s, lacking({ needed.back() }));
       expectCode(refused([&]() { call.send(); }), "point_no_match");
       expectSent(args, {});
     });
 
   Value load = Value::undef();
-  for (const auto& point : listed(getp(getp(ops, "load"), "points"))) {
+  for (const auto& point : pointsOf(s.entity, "load")) {
     if (load.is_undef() && action(point).empty() && !is_true(getp(getp(point, "response"), "binary"))) load = point;
   }
   const Args shared = only(args, [&](const Arg& arg) {
@@ -3849,15 +3898,23 @@ void argumentCases(const Slot& s) {
     ArgCall call = argCall(s, matching(args), o);
     call.ent->load(params(load), Value::undef());
     call.ent->load(naming(params(load), shared), Value::undef());
-    expectSent(args, { {}, shared });
+    expectSent(shared, { {}, shared });
   });
 
-  add(featured("validate"), "validate passes what the match holds, strict or not", [&]() {
+  // What every call gives, each a value of its type where that is a plain one.
+  Value given = held(s);
+  bool plain = true;
+  for (const auto& arg : everyArg(s.point)) {
+    if (getp(given, nameOf(arg)).is_undef()) continue;
+    std::optional<Value> value = plainValue(arg, 0);
+    if (value) map_put(given, nameOf(arg), *value);
+    plain = plain && value;
+  }
+  add(plain && featured("validate"), "validate passes what the match holds, strict or not", [&]() {
     for (bool strict : { false, true }) {
-      Value match = matching(args);
-      for (const auto& arg : declared(s.point, "params")) {
-        if (std::optional<Value> value = plainValue(arg, 0)) map_put(match, nameOf(arg), *value);
-      }
+      Value match = held(s);
+      for (const auto& kv : *given.as_map()) map_put(match, kv.first, kv.second);
+      naming(match, args);
       ArgOptions o;
       o.sdkopts = vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) },
         { "validate", vmap({ { "active", Value(true) }, { "strict", Value(strict) } }) } }) } });

@@ -1193,7 +1193,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			}
 			if has["stream"] {
 				src, _ := client.Binary.Stream(bytes.NewReader(make([]byte, 400)), map[string]any{"size": 400})
-				arm(ent, write.point)
+				arm(ent, write)
 				if _, err := h.Put(bg(), src, nil, map[string]any{"progress": progress}); nil != err {
 					t.Fatal(err)
 				}

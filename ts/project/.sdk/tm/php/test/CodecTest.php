@@ -208,6 +208,11 @@ class CodecTest extends TestCase
         return $out;
     }
 
+    // Headers that state a transfer's length, range or condition. A value of a
+    // test's own there would spoil it, so a point that requires one goes without.
+    private const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match',
+        'if-range', 'range'];
+
     // What a call on a point must give: each path parameter, and each field
     // its selector requires.
     private static function params(array $point): array
@@ -220,6 +225,11 @@ class CodecTest extends TestCase
         }
         foreach ($point['select']['exist'] ?? [] as $name) {
             $out[(string)$name] ??= 'p1';
+        }
+        foreach ($point['args']['header'] ?? [] as $arg) {
+            if (in_array(strtolower((string)($arg['orig'] ?? $arg['name'])), self::TRANSFER_HEADERS, true)) {
+                unset($out[$arg['name']]);
+            }
         }
         return $out;
     }
@@ -400,7 +410,8 @@ class CodecTest extends TestCase
                 $slot = (string)($point['select']['$action'] ?? '');
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) && isset($reads[$slot])) {
                     $out["{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record"] =
-                        ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point]];
+                        ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point,
+                            'read' => $reads[$slot]]];
                 }
                 // A raw binary body that is no slot is the operation's own: in
                 // test mode the operation answers its record, and no bytes are kept.
@@ -500,6 +511,7 @@ class CodecTest extends TestCase
         if ('offline' === $kind) {
             $slot = $c['slot'];
             [$client, $ent] = self::offline($accessor, $ename, $c['point']);
+            $ent->match_set(array_merge(self::params($c['read']), self::params($c['point'])));
             $bytes = self::content("offline {$slot}");
             $got = self::handle($ent, '' === $slot ? null : $slot)->put($client->binary()->bytes($bytes,
                 ['type' => $c['point']['body']['media']]));

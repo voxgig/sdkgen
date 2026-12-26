@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -24,6 +25,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Response;
@@ -35,11 +37,14 @@ final class BinaryArguments {
   // Cases run and failed.
   static final int[] TALLY = {0, 0};
 
-  // Headers that a transfer, or a feature that is on, sends by itself.
-  private static final List<String> SET_HEADERS = List.of("accept", "accept-encoding",
-      "content-digest", "content-length", "content-type", "cookie", "idempotency-key", "if-match",
-      "if-none-match", "if-range", "range", "repr-digest", "traceparent", "user-agent",
-      "x-client-id", "x-request-id", "x-span-id", "x-trace-id");
+  // Headers that the client, a transfer, or a feature that is on, sends by itself.
+  private static final List<String> SET_HEADERS = Stream.concat(
+      Stream.of("accept", "accept-encoding", "content-digest", "content-length", "content-type",
+          "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
+          "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id",
+          "x-trace-id"),
+      BinaryTest.mapOf(BinaryTest.mapOf(BinaryTest.config(), "options"), "headers").keySet()
+          .stream().map((name) -> name.toLowerCase(Locale.ROOT))).toList();
 
   private static final List<String> KINDS = List.of("query", "header", "cookie");
 
@@ -73,6 +78,32 @@ final class BinaryArguments {
     return out;
   }
 
+  private static List<Map<String, Object>> everyArg(Map<String, Object> point) {
+    return Stream.of("params", "query", "header", "cookie")
+        .flatMap((kind) -> declared(point, kind).stream()).toList();
+  }
+
+  private static String nameOf(Map<String, Object> arg) {
+    return String.valueOf(arg.get("name"));
+  }
+
+  private static String wireOf(Map<String, Object> arg) {
+    Object orig = arg.get("orig");
+    return orig == null || "".equals(orig) ? nameOf(arg) : String.valueOf(orig);
+  }
+
+  // What a slot's entity holds: what the endpoint requires, less each header a
+  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  static Map<String, Object> held(BinaryTest.Slot slot) {
+    Map<String, Object> out = BinaryTest.params(slot.point());
+    if (1 == BinaryTest.points(slot.entity(), slot.op()).size()) {
+      declared(slot.point(), "header").stream()
+          .filter((arg) -> SET_HEADERS.contains(wireOf(arg).toLowerCase(Locale.ROOT)))
+          .forEach((arg) -> out.remove(nameOf(arg)));
+    }
+    return out;
+  }
+
   // A value of its own for the nth argument, where its type is a plain one.
   private static Object plainValue(Map<String, Object> arg, int n) {
     return switch (String.valueOf(arg.get("type")).replaceAll("[`$]", "")) {
@@ -88,16 +119,17 @@ final class BinaryArguments {
     return names instanceof List ? (List<Object>) names : List.of();
   }
 
-  // The arguments an endpoint takes outside its path that hold one plain value.
+  // The arguments an endpoint takes outside its path that hold one plain value,
+  // each by a name no other one has.
   static List<Arg> slotArgs(Map<String, Object> point) {
     List<Arg> out = new ArrayList<>();
+    List<String> names = everyArg(point).stream().map(BinaryArguments::nameOf).toList();
     for (String kind : KINDS) {
       for (Map<String, Object> arg : declared(point, kind)) {
-        String name = String.valueOf(arg.get("name"));
-        Object orig = arg.get("orig");
-        String wire = orig == null || "".equals(orig) ? name : String.valueOf(orig);
+        String name = nameOf(arg);
+        String wire = wireOf(arg);
         Object value = plainValue(arg, out.size());
-        if (value != null
+        if (value != null && 1 == Collections.frequency(names, name)
             && !("header".equals(kind) && SET_HEADERS.contains(wire.toLowerCase(Locale.ROOT)))) {
           out.add(new Arg(kind, name, wire, value, exist(point).contains(name)));
         }
@@ -129,6 +161,9 @@ final class BinaryArguments {
     List<String> out = new ArrayList<>();
     for (String kind : KINDS) {
       BiConsumer<String, Object> note = (name, value) -> {
+        if ("header".equals(kind) && SET_HEADERS.contains(cased(kind, name))) {
+          return;
+        }
         if (args.stream().anyMatch((arg) -> cased(kind, name).equals(cased(kind, arg.name()))
             || cased(kind, name).equals(cased(kind, arg.wire())))) {
           out.add(kind + " " + cased(kind, name) + "=" + value);
@@ -245,11 +280,10 @@ final class BinaryArguments {
         + ": " + name, run));
     boolean reads = "load".equals(slot.op());
     List<Arg> needed = of(args, Arg::needed);
-    List<Arg> query = of(args, (arg) -> "query".equals(arg.kind()));
+    // The client's params are strings and numbers.
+    List<Arg> query = of(args, (arg) -> "query".equals(arg.kind()) && !Boolean.TRUE.equals(arg.value()));
     java.util.function.Function<List<Arg>, Map<String, Object>> matching = (given) -> {
-      Map<String, Object> match = BinaryTest.params(point);
-      exist(point).forEach(match::remove);
-      declared(point, "params").forEach((arg) -> match.put(String.valueOf(arg.get("name")), "p1"));
+      Map<String, Object> match = held(slot);
       match.putAll(named(given));
       return match;
     };
@@ -277,10 +311,7 @@ final class BinaryArguments {
       call.carried(expected(needed));
     });
 
-    List<Object> names = new ArrayList<>();
-    for (String kind : List.of("params", "query", "header", "cookie")) {
-      declared(point, kind).forEach((arg) -> names.add(arg.get("name")));
-    }
+    List<String> names = everyArg(point).stream().map(BinaryArguments::nameOf).toList();
     List<Arg> renamed = of(args, (arg) -> !names.contains(arg.wire()));
     if (!renamed.isEmpty()) {
       add.accept("the match may hold an argument by the name it is sent under", () -> {
@@ -320,7 +351,9 @@ final class BinaryArguments {
         Call call = new Call(slot, args, matching.apply(args),
             "params", named(changed(query, KINDS)));
         call.send(null);
-        call.h.ent.match(matching.apply(of(args, (arg) -> !query.contains(arg))));
+        Map<String, Object> less = matching.apply(args);
+        query.forEach((arg) -> less.remove(arg.name()));
+        call.h.ent.match(less);
         call.send(null);
         call.carried(expected(args), expected(changed(args, List.of("query"))));
       });
@@ -329,8 +362,9 @@ final class BinaryArguments {
     // An operation's only endpoint is taken whatever the match lacks.
     if (!needed.isEmpty() && !"".equals(slot.slot()) && 1 < points.size()) {
       add.accept("a required argument the match lacks stops the call before a request", () -> {
-        Arg last = needed.get(needed.size() - 1);
-        Call call = new Call(slot, args, matching.apply(of(args, (arg) -> !arg.same(last))));
+        Map<String, Object> match = matching.apply(args);
+        match.remove(needed.get(needed.size() - 1).name());
+        Call call = new Call(slot, args, match);
         assertEquals("point_no_match", BinaryTest.refused(() -> call.send(null)).code);
         call.carried();
       });
@@ -344,7 +378,7 @@ final class BinaryArguments {
         && declared(load, arg.kind()).stream().anyMatch((one) -> arg.name().equals(one.get("name"))));
     if (!shared.isEmpty()) {
       add.accept("the entity's own load takes them from its call alone", () -> {
-        Call call = new Call(slot, args, matching.apply(args), "record", true);
+        Call call = new Call(slot, shared, matching.apply(args), "record", true);
         Map<String, Object> match = BinaryTest.params(load);
         call.h.ent.load(new LinkedHashMap<>(match), null);
         match.putAll(named(shared));
@@ -353,11 +387,16 @@ final class BinaryArguments {
       });
     }
 
-    if (BinaryTest.mapOf(BinaryTest.config(), "feature").containsKey("validate")) {
+    // What every call gives, each a value of its type where that is a plain one.
+    Map<String, Object> given = new LinkedHashMap<>();
+    everyArg(point).stream().filter((arg) -> held(slot).containsKey(nameOf(arg)))
+        .forEach((arg) -> given.put(nameOf(arg), plainValue(arg, 0)));
+    if (BinaryTest.mapOf(BinaryTest.config(), "feature").containsKey("validate")
+        && !given.containsValue(null)) {
       add.accept("validate passes what the match holds, strict or not", () -> {
-        Map<String, Object> match = matching.apply(args);
-        declared(point, "params").forEach((arg) ->
-            match.put(String.valueOf(arg.get("name")), plainValue(arg, 0)));
+        Map<String, Object> match = matching.apply(List.of());
+        match.putAll(given);
+        match.putAll(named(args));
         for (boolean strict : new boolean[] {false, true}) {
           Call call = new Call(slot, args, match, "feature", BinaryTest.ctrl("validate",
               BinaryTest.ctrl("active", true, "strict", strict)));

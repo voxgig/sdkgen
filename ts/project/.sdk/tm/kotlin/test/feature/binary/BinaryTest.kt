@@ -207,8 +207,8 @@ class BinaryTest {
     val handle: Any
 
     init {
-      if (match == null) ent.data(params(slot.point))
-      ent.match(match ?: params(slot.point))
+      if (match == null) ent.data(arguer.held(slot))
+      ent.match(match ?: arguer.held(slot))
       handle = if ("" == slot.slot) call(ent, "binary", arrayOf())!!
       else call(ent, "binary", arrayOf(String::class.java), slot.slot)!!
     }
@@ -1056,9 +1056,12 @@ class BinaryTest {
       val read = found["read"]!!.firstOrNull { it.entity == slot.entity && it.slot == slot.slot } ?: continue
       val content = ("stored\u0000\u00ff" + slot.slot).toByteArray(Charsets.ISO_8859_1)
 
+      // An entity whose match serves the slot's read too.
+      val both = arguer.held(read) + arguer.held(slot)
+
       add(slot, "put() stores what bytes() then reads, under its conditions") {
         val sdk = offline(read)
-        val h = H(sdk, slot)
+        val h = H(sdk, slot, both)
         h.bytes()
         val before = h.info()["etag"]
         assertEquals(412, refused {
@@ -1073,7 +1076,7 @@ class BinaryTest {
       if (has("digest")) {
         add(slot, "put() with a digest is checked by the store") {
           val sdk = offline(read)
-          val h = H(sdk, slot)
+          val h = H(sdk, slot, both)
           h.put(sdk.binary.bytes(content), linkedMapOf("digest" to "sha-256"))
           assertArrayEquals(content, h.bytes())
         }
@@ -1082,7 +1085,7 @@ class BinaryTest {
       if (has("stream")) {
         add(slot, "put() of a stream source stores it whole") {
           val sdk = offline(read)
-          val h = H(sdk, slot)
+          val h = H(sdk, slot, both)
           h.put(sdk.binary.stream(java.io.SequenceInputStream(ByteArrayInputStream(content, 0, 3),
             ByteArrayInputStream(content, 3, content.size - 3))))
           assertArrayEquals(content, h.bytes())

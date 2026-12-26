@@ -68,7 +68,7 @@ tm/c/feature/test.c 8e35a51eb5b8
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
-tm/c/tests/codec_test.c fbf2f8e85387
+tm/c/tests/codec_test.c 7f7b0b0aac29
 tm/c/tests/construction_test.c 723a1b2e5c77
 tm/c/tests/ctest.h 15c3fb1f4072
 tm/c/tests/feature_harness.h a30457b06797
@@ -349,7 +349,7 @@ tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp 1e29073dc792
-tm/cpp/test/codec_test.cpp 7504bce7a63a
+tm/cpp/test/codec_test.cpp ccace8b85f55
 tm/cpp/test/concurrency_test.cpp a37fb1104495
 tm/cpp/test/construction_test.cpp bf125728e472
 tm/cpp/test/custom_utility_test.cpp de15d95f471c
@@ -769,7 +769,7 @@ tm/go/feature/test_feature.go 76c2cb9c29bf
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
-tm/go/test/codec_test.go 13ec6c2537c7
+tm/go/test/codec_test.go b13408453849
 tm/go/test/concurrency_test.go 13c9fb69dec4
 tm/go/test/construction_test.go 5276d9d77155
 tm/go/test/custom_utility_test.go 8ca01756e354
@@ -937,7 +937,7 @@ tm/java/feature/TestFeature.java adf22a0e37c3
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
-tm/java/test/CodecTest.java a167ca4c9f3f
+tm/java/test/CodecTest.java fb2477c9951c
 tm/java/test/ConcurrencyTest.java a4c0add70fdf
 tm/java/test/ConstructionTest.java aff748d1c8f6
 tm/java/test/CustomUtilityTest.java 2f5dd4ca2cf7
@@ -1114,7 +1114,7 @@ tm/js/src/utility/codec/HandleCodec.js 1deccc856c38
 tm/js/src/utility/codec/MultipartCodec.js e6b1a42e2261
 tm/js/src/utility/codec/RawCodec.js ba83ec168a26
 tm/js/test/README.md e621bcce9282
-tm/js/test/codec.test.js b101d2926414
+tm/js/test/codec.test.js 0a0df9b6f070
 tm/js/test/construction.test.js 0e3967c0e261
 tm/js/test/definition-runner.js 899864e7a93b
 tm/js/test/exists.test.js ba7655664d5c
@@ -1216,7 +1216,7 @@ tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
 tm/kotlin/test/AuthCredential.kt 4422dc1268fe
-tm/kotlin/test/CodecTest.kt 6734c6976f04
+tm/kotlin/test/CodecTest.kt 7800f9446e25
 tm/kotlin/test/ConcurrencyTest.kt e80de1f7a605
 tm/kotlin/test/ConstructionTest.kt 362d9b86306c
 tm/kotlin/test/CustomUtilityTest.kt 97c2dadc1165
@@ -1577,7 +1577,7 @@ tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
-tm/perl/t/codec_test.t 2dffeb9dafdc
+tm/perl/t/codec_test.t 9ad485c84c64
 tm/perl/t/construction.t 37aeb3cc1792
 tm/perl/t/feature.t 227ef93d8e61
 tm/perl/t/feature_corpus.t b84169ae35f0
@@ -1672,7 +1672,7 @@ src/cmp/php/TestEntity_php.ts 0b37734a1dd9
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts c616355ff61f
 src/cmp/php/fileexample_php.ts dbec2b811e0d
-src/cmp/php/fragment/Entity.fragment.php 6ecb6d0942fe
+src/cmp/php/fragment/Entity.fragment.php ceb5dd5a66fe
 src/cmp/php/fragment/EntityCreateOp.fragment.php 041ff22ba385
 src/cmp/php/fragment/EntityListOp.fragment.php 637b252a605f
 src/cmp/php/fragment/EntityLoadOp.fragment.php 71724bf59043
@@ -1698,7 +1698,7 @@ tm/php/feature/TestFeature.php 799af29bc201
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php 6f08268c8c68
+tm/php/test/CodecTest.php 414071133e86
 tm/php/test/ConstructionTest.php 29efae164911
 tm/php/test/FeatureCorpusTest.php 1c08c50a47f8
 tm/php/test/FeatureTest.php 4e7e6e07846d
@@ -1871,7 +1871,7 @@ tm/py/test/feature_harness.py e82ecab65f2e
 tm/py/test/omni.py 831a35447076
 tm/py/test/runner.py 3fc91040f038
 tm/py/test/sdk-test-control.json ea9bf9046c8a
-tm/py/test/test_codec.py ea5c637b452c
+tm/py/test/test_codec.py 11cc17419a4d
 tm/py/test/test_concurrency.py 226b4866aba1
 tm/py/test/test_construction.py e6b1abe209ac
 tm/py/test/test_feature.py 11b2eb724295
@@ -1974,7 +1974,7 @@ tm/rb/feature/test_feature.rb bd7455322d36
 tm/rb/src/feature/README.md 74fc01b8a34f
 tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
-tm/rb/test/codec_test.rb 3150efa8815b
+tm/rb/test/codec_test.rb c40906b07f0a
 tm/rb/test/concurrency_test.rb 853fc7802074
 tm/rb/test/construction_test.rb 55fda4401537
 tm/rb/test/feature_corpus_test.rb 78a6f81babcf
@@ -2103,7 +2103,7 @@ tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 108ba6f2cf2e
-tm/rust/tests/codec_test.rs b770fd43c4a9
+tm/rust/tests/codec_test.rs 825e4d22c893
 tm/rust/tests/common/mod.rs a1a960d18948
 tm/rust/tests/construction_test.rs f763a3bd6e4d
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
@@ -2600,7 +2600,7 @@ tm/ts/src/utility/codec/HandleCodec.ts 8139777af52b
 tm/ts/src/utility/codec/MultipartCodec.ts 5f11a2c0b162
 tm/ts/src/utility/codec/RawCodec.ts eb42d2cab84a
 tm/ts/test/README.md 087d364e7b4f
-tm/ts/test/codec.test.ts 8b6e8b09783c
+tm/ts/test/codec.test.ts 4191fbcffb1c
 tm/ts/test/construction.test.ts b2f7864a91df
 tm/ts/test/definition-runner.ts d9ed135c807c
 tm/ts/test/exists.test.ts 0b0e94cf2d76

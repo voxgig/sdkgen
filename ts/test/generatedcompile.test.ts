@@ -24927,6 +24927,127 @@ const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
       } ]
     }`)
 
+const shapeArg = (kind: string, name: string, required: boolean, type = 'STRING') =>
+  `{ k: "${kind}", n: "${name}", or: "${name}", r: ${required}, t: "\`$${type}\`" }`
+
+// Slots that take what a suite has no value of its own for: an argument by the
+// name of another, or of a header a transfer sends, one that is no plain value,
+// one the client sends by itself, and one that a log masks. Each endpoint of
+// `scroll` stands beside a plain one, each of `crest` is the only one, and
+// `tally` is read and written at a route with no path parameter.
+const SHAPE_SCROLL = `
+main: kit: config: headers: { "X-Api-Version": "v1" }
+` + shapeEntity('scroll', `
+    load: {
+      name: "load"
+      points: [
+        {
+          g: {
+            params: [ ${shapeId('s01')} ]
+            query: [ ${shapeArg('query', 'page', true, 'INTEGER')} ]
+            header: [ ${shapeArg('header', 'X-Lang', false)} ]
+          }
+          m: "GET", o: "/scroll/{id}", s: [{ lit: "scroll" }, { var: "id" }]
+          q: { exist: ["id", "page"] }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: {
+            params: [ ${shapeId('s01')} ]
+            query: [
+              ${shapeArg('query', 'id', false)}
+              ${shapeArg('query', 'page', true, 'INTEGER')}
+              ${shapeArg('query', 'range', false)}
+              ${shapeArg('query', 'tags', true, 'ARRAY')}
+            ]
+            header: [
+              ${shapeArg('header', 'X-Api-Version', true)}
+              ${shapeArg('header', 'X-Lang', false)}
+              ${shapeArg('header', 'X-Request-Id', true)}
+            ]
+          }
+          m: "GET", o: "/scroll/{id}/page", s: [{ lit: "scroll" }, { var: "id" }, { lit: "page" }]
+          q: { "$action": "page", exist: ["X-Api-Version", "X-Request-Id", "id", "page", "tags"] }
+          rs: { kind: "raw", media: "application/pdf", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+    update: {
+      name: "update"
+      points: [
+        {
+          g: { params: [ ${shapeId('s01')} ] }
+          m: "PATCH", o: "/scroll/{id}", s: [{ lit: "scroll" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: {
+            params: [ ${shapeId('s01')} ]
+            query: [ ${shapeArg('query', 'final', true, 'BOOLEAN')} ]
+            header: [ ${shapeArg('header', 'X-Lang', false)} ]
+          }
+          m: "PUT", o: "/scroll/{id}/page", s: [{ lit: "scroll" }, { var: "id" }, { lit: "page" }]
+          q: { "$action": "page", exist: ["final", "id"] }
+          rb: { kind: "raw", media: "application/pdf", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }`) + shapeEntity('crest', `
+    load: {
+      name: "load"
+      points: [ {
+        g: {
+          params: [ ${shapeId('c01')} ]
+          query: [ ${shapeArg('query', 'api_token', true)} ]
+        }
+        m: "GET", o: "/crest/{id}/print", s: [{ lit: "crest" }, { var: "id" }, { lit: "print" }]
+        q: { "$action": "print", exist: ["api_token", "id"] }
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: {
+          params: [ ${shapeId('c01')} ]
+          header: [
+            ${shapeArg('header', 'Content-Length', true, 'INTEGER')}
+            ${shapeArg('header', 'If-Match', true)}
+          ]
+        }
+        m: "PUT", o: "/crest/{id}/print", s: [{ lit: "crest" }, { var: "id" }, { lit: "print" }]
+        q: { "$action": "print", exist: ["Content-Length", "If-Match", "id"] }
+        rb: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`) + shapeEntity('tally', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { query: [
+          ${shapeArg('query', 'from', true)}
+          ${shapeArg('query', 'to', true)}
+          ${shapeArg('query', 'zone', false)}
+        ] }
+        m: "GET", o: "/tally/file", s: [{ lit: "tally" }, { lit: "file" }]
+        q: { "$action": "file", exist: ["from", "to"] }
+        rs: { kind: "raw", media: "text/csv", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: { query: [ ${shapeArg('query', 'reason', true)} ] }
+        m: "PUT", o: "/tally/file", s: [{ lit: "tally" }, { lit: "file" }]
+        q: { "$action": "file", exist: ["reason"] }
+        rb: { kind: "raw", media: "text/csv", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
 
 // The entity is its bytes, at a route with no path parameter: read, and
 // written beside the read.
@@ -25006,11 +25127,11 @@ const SHAPES: Shape[] = [
     model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
     nightly: ['codec'] },
   { key: 'argued', holds: 'only a slot whose endpoints take arguments outside their path',
-    model: () => LEDGER_MODEL, codec: true, slot: true, nightly: [] },
+    model: () => LEDGER_MODEL + '\n' + SHAPE_SCROLL, codec: true, slot: true, nightly: [] },
   // A client with no credential is refused, so every client a suite builds
   // carries one or says it needs none.
   { key: 'credential', holds: 'a credential every call needs',
-    model: () => LEDGER_MODEL + '\n' + SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
+    model: () => [LEDGER_MODEL, SHAPE_SCROLL, SHAPE_POSTER, SHAPE_DOC, CODEC_AUTH[0][1]].join('\n'),
     codec: true, slot: true, nightly: ['binary', 'codec'] },
 ]
 

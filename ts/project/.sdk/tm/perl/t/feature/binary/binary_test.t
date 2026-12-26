@@ -60,6 +60,10 @@ my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new(ProjectNameTestRunner::at
   'base' => 'http://127.0.0.1:1', 'auth' => { 'active' => 0 },
   feature => { binary => { active => $JTRUE } } }))->{_binary}->plugins };
 sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
+# Headers that the client, a transfer, or a feature that is on, sends by itself.
+my %SET_HEADERS = map { (lc($_) => 1) } qw(accept accept-encoding content-digest content-length content-type
+  cookie idempotency-key if-match if-none-match if-range range repr-digest traceparent user-agent
+  x-client-id x-request-id x-span-id x-trace-id), keys %{ ($CONFIG->{options} || {})->{headers} || {} };
 
 my $ETAG = '"v1"';
 my $SIZE = 70000;
@@ -180,12 +184,24 @@ sub client {
     %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } }, %{ $feature || {} } } }));
 }
 
+# What a slot's entity holds: what the endpoint requires, less each header a
+# transfer sets where it is the operation's only one, taken whatever the match lacks.
+sub held {
+  my ($slot) = @_;
+  my $out = params($slot->{point});
+  return $out if 1 < @{ $CONFIG->{entity}{ $slot->{entity} }{op}{ $slot->{op} }{points} };
+  for my $arg (declared($slot->{point}, 'header')) {
+    delete $out->{ $arg->{name} } if $SET_HEADERS{ lc($arg->{orig} // $arg->{name}) };
+  }
+  return $out;
+}
+
 sub handle {
   my ($sdk, $slot) = @_;
   my $accessor = $slot->{accessor};
   my $ent = $sdk->$accessor();
-  $ent->data_set(params($slot->{point}));
-  $ent->match_set(params($slot->{point}));
+  $ent->data_set(held($slot));
+  $ent->match_set(held($slot));
   return ($ent, '' eq $slot->{slot} ? $ent->binary : $ent->binary($slot->{slot}));
 }
 
@@ -1122,7 +1138,9 @@ sub store_cases {
         binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) =>
           { data => 'before', type => $read->{point}{response}{media} } } } },
       }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
-      return ($sdk, handle($sdk, $slot));
+      my ($ent, $h) = handle($sdk, $slot);
+      $ent->match_set({ %{ held($read) }, %{ held($slot) } });
+      return ($sdk, $ent, $h);
     };
 
     $add->('put() is conditional, then read back', sub {
@@ -1176,15 +1194,11 @@ note("binary: store ran $sran case(s), $sfailed failed");
 # arguments of its endpoint from the entity's match. The transport is scripted:
 # it keeps what each request carried of them.
 my $ARGFILE = 'FILE-' . 'z' x 995;
-# Headers that a transfer, or a feature that is on, sends by itself.
-my %SET_HEADERS = map { ($_ => 1) } qw(accept accept-encoding content-digest content-length content-type
-  cookie idempotency-key if-match if-none-match if-range range repr-digest traceparent user-agent
-  x-client-id x-request-id x-span-id x-trace-id);
 
 sub declared {
-  my ($point, $kind) = @_;
-  my $args = ref $point eq 'HASH' && ref $point->{args} eq 'HASH' ? $point->{args}{$kind} : undef;
-  return ref $args eq 'ARRAY' ? @$args : ();
+  my ($point, @kinds) = @_;
+  my $args = ref $point eq 'HASH' && ref $point->{args} eq 'HASH' ? $point->{args} : {};
+  return map { ref $args->{$_} eq 'ARRAY' ? @{ $args->{$_} } : () } @kinds;
 }
 
 sub required {
@@ -1200,15 +1214,17 @@ sub plain_value {
   return $type =~ /\A(?:STRING|ANY)\z/ ? "a$n" : $type =~ /\A(?:INTEGER|NUMBER)\z/ ? 10 + $n : undef;
 }
 
-# The arguments an endpoint takes outside its path that hold one plain value.
+# The arguments an endpoint takes outside its path that hold one plain value,
+# each by a name no other one has.
 sub slot_args {
   my ($point) = @_;
-  my @out;
+  my (@out, %named);
+  $named{ $_->{name} }++ for declared($point, qw(params query header cookie));
   for my $kind (qw(query header cookie)) {
     for my $arg (declared($point, $kind)) {
       my $wire = $arg->{orig} // $arg->{name};
       my $value = plain_value($arg, scalar @out);
-      next if !defined $value || ('header' eq $kind && $SET_HEADERS{ lc $wire });
+      next if !defined $value || 1 < $named{ $arg->{name} } || ('header' eq $kind && $SET_HEADERS{ lc $wire });
       push @out, { kind => $kind, name => $arg->{name}, wire => $wire, value => $value,
         needed => required($point, $arg->{name}) };
     }
@@ -1230,6 +1246,7 @@ sub carried {
   my $note = sub {
     my ($kind, $name, $value) = @_;
     my $key = sub { 'header' eq $kind ? lc $_[0] : $_[0] };
+    return if 'header' eq $kind && $SET_HEADERS{ lc $name };
     push @out, $kind . ' ' . $key->($name) . "=$value"
       if grep { $key->($name) eq $key->($_) } map { @$_{qw(name wire)} } @args;
   };
@@ -1293,7 +1310,7 @@ sub argument_cases {
     next unless @args && 1 == grep { $slot->{slot} eq (action_of($_) // '') } @points;
     my @needed = grep { $_->{needed} } @args;
     my @others = map { changed($_) } @args;
-    my $matching = sub { return { %{ params($slot->{point}) }, named(@_) } };
+    my $matching = sub { return { %{ held($slot) }, named(@_) } };
     my $add = sub {
       push @out, { name => "$slot->{entity}.$slot->{op}:" . ('' eq $slot->{slot} ? '(unnamed)' : $slot->{slot}) .
         ": $_[0]", run => $_[1] };
@@ -1318,7 +1335,7 @@ sub argument_cases {
       is_deeply($sent, [expected(@needed)], 'the ones it holds');
     });
 
-    my %names = map { ($_->{name} => 1) } map { declared($slot->{point}, $_) } qw(params query header cookie);
+    my %names = map { ($_->{name} => 1) } declared($slot->{point}, qw(params query header cookie));
     if (my @renamed = grep { !$names{ $_->{wire} } } @args) {
       $add->('the match may hold an argument by the name it is sent under', sub {
         my $match = $matching->(@args);
@@ -1382,18 +1399,20 @@ sub argument_cases {
     } @args;
     if (@shared) {
       $add->("the entity's own load takes them from its call alone", sub {
-        my ($sent, $ent) = argued($slot, \@args, $matching->(@args), record => 1);
+        my ($sent, $ent) = argued($slot, \@shared, $matching->(@args), record => 1);
         $ent->load(params($plain));
         $ent->load({ %{ params($plain) }, named(@shared) });
         is_deeply($sent, [[], expected(@shared)], 'each request');
       });
     }
 
-    if (($CONFIG->{feature} || {})->{validate}) {
+    # What every call gives, each a value of its type where that is a plain one.
+    my @every = map { +{ name => $_->{name}, value => plain_value($_, 0) } }
+      grep { defined held($slot)->{ $_->{name} } } declared($slot->{point}, qw(params query header cookie));
+    if (($CONFIG->{feature} || {})->{validate} && !grep { !defined $_->{value} } @every) {
       $add->('validate passes what the match holds, strict or not', sub {
-        my %ids = map { ($_->{name} => plain_value($_, 0)) } declared($slot->{point}, 'params');
         for my $strict ($JFALSE, $JTRUE) {
-          my ($sent, undef, undef, $call) = argued($slot, \@args, { %{ $matching->(@args) }, %ids },
+          my ($sent, undef, undef, $call) = argued($slot, \@args, $matching->(@every, @args),
             feature => { validate => { active => $JTRUE, strict => $strict } });
           $call->();
           is_deeply($sent, [expected(@args)], 'sent');
@@ -2222,9 +2241,11 @@ sub hardening_cases {
       my $err = refused(sub { $h->save("$dir/a.bin", { keepPartial => $JTRUE }) });
       is(ref $err->{resume} ? $err->{resume}{offset} : undef, 7000, 'the token on the error');
       ok(-1 == index(text_of($err), $dir), 'the error names no path');
-      is_deeply($h->token, $err->{resume}, 'the same token');
+      # The error masks a credential that the token's match holds.
+      my $token = $h->token;
+      is_deeply({ %{ $err->{resume} }, match => $token->{match} }, $token, 'the same token');
       $h->save("$dir/b.bin");
-      is_deeply($h->token, $err->{resume}, 'kept by another save');
+      is_deeply($h->token, $token, 'kept by another save');
       $h->save("$dir/a.bin", { resume => $err->{resume} });
       ok(slurp("$dir/a.bin") eq $FULL, 'resumed whole');
       ok(!defined $h->token, 'the token is gone');

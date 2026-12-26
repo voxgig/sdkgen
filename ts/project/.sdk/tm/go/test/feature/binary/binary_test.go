@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -228,10 +229,24 @@ func callArgs(s slot) map[string]any {
 	return args
 }
 
-// Gives the entity what a call on the point needs.
-func arm(ent sdk.ProjectNameEntityBase, point map[string]any) {
-	ent.Data(params(point))
-	ent.Match(params(point))
+// What a slot's entity holds: what the endpoint requires, less each header a
+// transfer sets where it is the operation's only one, taken whatever the match lacks.
+func heldBy(s slot) map[string]any {
+	out := params(s.point)
+	if 1 < len(opPoints(s.entity, s.op)) {
+		return out
+	}
+	for _, arg := range declaredArgs(s.point, "header") {
+		if name, wire := argNames(arg); slices.Contains(setHeaders, strings.ToLower(wire)) {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+func arm(ent sdk.ProjectNameEntityBase, s slot) {
+	ent.Data(heldBy(s))
+	ent.Match(heldBy(s))
 }
 
 func pointURL(point map[string]any) string {
@@ -374,7 +389,7 @@ func entityOf(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntity
 func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectNameEntityBase, handle) {
 	t.Helper()
 	ent := entityOf(client, s.accessor)
-	arm(ent, s.point)
+	arm(ent, s)
 	return ent, slotHandle(t, ent, s)
 }
 
@@ -1581,10 +1596,16 @@ func TestBinaryStore(t *testing.T) {
 		}
 		s, read := s, reads[found]
 		content := []byte("stored\x00\xff" + s.slot)
+		// An entity whose match serves the slot's read too.
+		stored := func(t *testing.T, client *sdk.ProjectNameSDK) handle {
+			ent, h := handleOf(t, client, s)
+			ent.Match(merged(heldBy(read), heldBy(s)))
+			return h
+		}
 
 		add(s, "Put() stores what Bytes() then reads, under its conditions", func(t *testing.T) {
 			client := storeClient(read, nil)
-			_, h := handleOf(t, client, s)
+			h := stored(t, client)
 			if _, err := h.Bytes(bg(), nil, nil); nil != err {
 				t.Fatal(err)
 			}
@@ -1610,7 +1631,7 @@ func TestBinaryStore(t *testing.T) {
 		if has["digest"] {
 			add(s, "Put() with a digest is checked by the store", func(t *testing.T) {
 				client := storeClient(read, nil)
-				_, h := handleOf(t, client, s)
+				h := stored(t, client)
 				if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"digest": "sha-256"}, nil); nil != err {
 					t.Fatal(err)
 				}
@@ -1624,7 +1645,7 @@ func TestBinaryStore(t *testing.T) {
 		if has["stream"] {
 			add(s, "Put() of a stream source stores it whole", func(t *testing.T) {
 				client := storeClient(read, nil)
-				_, h := handleOf(t, client, s)
+				h := stored(t, client)
 				src, err := client.Binary.Stream(io.MultiReader(bytes.NewReader(content[:3]), bytes.NewReader(content[3:])), nil)
 				if nil != err {
 					t.Fatal(err)

@@ -1131,9 +1131,13 @@ final class BinaryResume {
           Map<String, Object> resume = (Map<String, Object>) err.resume;
           assertEquals(7000L, BinaryTest.num(resume.get("offset")));
           assertFalse(Struct.jsonify(err.toMap()).contains(dir.toString()), "the error names a path");
-          assertEquals(resume, h.token());
+          // The error masks a credential that the token's match holds.
+          Map<String, Object> token = h.token();
+          Map<String, Object> shown = new LinkedHashMap<>(resume);
+          shown.put("match", token.get("match"));
+          assertEquals(token, shown);
           h.save(dir.resolve("b.bin"), null, null);
-          assertEquals(resume, h.token());
+          assertEquals(token, h.token());
           h.save(dir.resolve("a.bin"), BinaryTest.ctrl("resume", resume), null);
           assertArrayEquals(FULL, Files.readAllBytes(dir.resolve("a.bin")));
           assertNull(h.token());

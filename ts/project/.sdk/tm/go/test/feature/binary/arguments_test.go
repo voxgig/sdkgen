@@ -29,11 +29,18 @@ type slotArg struct {
 	needed bool
 }
 
-// Headers that a transfer, or a feature that is on, sends by itself.
-var setHeaders = []string{"accept", "accept-encoding", "content-digest", "content-length",
-	"content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
-	"repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id",
-	"x-trace-id"}
+// Headers that the client, a transfer, or a feature that is on, sends by itself.
+var setHeaders = func() []string {
+	out := []string{"accept", "accept-encoding", "content-digest", "content-length",
+		"content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
+		"repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id",
+		"x-trace-id"}
+	own, _ := vsGet(binaryConfig, "options", "headers").(map[string]any)
+	for name := range own {
+		out = append(out, strings.ToLower(name))
+	}
+	return out
+}()
 
 var rangeRe = regexp.MustCompile(`^bytes=(\d+)-(\d+)$`)
 
@@ -50,6 +57,23 @@ func declaredArgs(point map[string]any, kind string) []map[string]any {
 	return out
 }
 
+func everyArg(point map[string]any) []map[string]any {
+	out := []map[string]any{}
+	for _, kind := range []string{"params", "query", "header", "cookie"} {
+		out = append(out, declaredArgs(point, kind)...)
+	}
+	return out
+}
+
+// An argument's name, and the one it is sent under.
+func argNames(arg map[string]any) (string, string) {
+	name, _ := arg["name"].(string)
+	if wire, _ := arg["orig"].(string); "" != wire {
+		return name, wire
+	}
+	return name, name
+}
+
 // A value of its own for the nth argument, where its type is a plain one.
 func plainValue(arg map[string]any, n int) any {
 	switch strings.Trim(fmt.Sprint(arg["type"]), "`$") {
@@ -63,19 +87,22 @@ func plainValue(arg map[string]any, n int) any {
 	return nil
 }
 
-// The arguments an endpoint takes outside its path that hold one plain value.
+// The arguments an endpoint takes outside its path that hold one plain value,
+// each by a name no other one has.
 func slotArgs(point map[string]any) []slotArg {
 	exist, _ := vsGet(point, "select", "exist").([]any)
+	named := map[string]int{}
+	for _, arg := range everyArg(point) {
+		name, _ := argNames(arg)
+		named[name]++
+	}
 	out := []slotArg{}
 	for _, kind := range []string{"query", "header", "cookie"} {
 		for _, arg := range declaredArgs(point, kind) {
-			name, _ := arg["name"].(string)
-			wire, _ := arg["orig"].(string)
-			if "" == wire {
-				wire = name
-			}
+			name, wire := argNames(arg)
 			value := plainValue(arg, len(out))
-			if nil != value && !("header" == kind && slices.Contains(setHeaders, strings.ToLower(wire))) {
+			if nil != value && 1 == named[name] &&
+				!("header" == kind && slices.Contains(setHeaders, strings.ToLower(wire))) {
 				out = append(out, slotArg{kind, name, wire, value, slices.Contains(exist, any(name))})
 			}
 		}
@@ -124,6 +151,9 @@ func carried(u string, def map[string]any, args []slotArg) []string {
 				return strings.ToLower(one)
 			}
 			return one
+		}
+		if "header" == kind && slices.Contains(setHeaders, key(name)) {
+			return
 		}
 		if slices.ContainsFunc(args, func(arg slotArg) bool {
 			return key(name) == key(arg.name) || key(name) == key(arg.wire)
@@ -255,9 +285,10 @@ func argumentCases(s slot) []kase {
 		out = append(out, kase{label(s) + ": " + name, func(t *testing.T, _ *listener) { run(t) }})
 	}
 	needed := argsOf(args, func(arg slotArg) bool { return arg.needed })
-	query := argsOf(args, func(arg slotArg) bool { return "query" == arg.kind })
+	// The client's params are strings and numbers.
+	query := argsOf(args, func(arg slotArg) bool { return "query" == arg.kind && true != arg.value })
 	matching := func(given []slotArg) map[string]any {
-		return merged(params(s.point), namedArgs(given))
+		return merged(heldBy(s), namedArgs(given))
 	}
 
 	add("each argument the match holds is sent once, by its own name", func(t *testing.T) {
@@ -372,7 +403,7 @@ func argumentCases(s slot) []kase {
 		})
 		if 0 < len(shared) {
 			add("the entity's own load takes them from its call alone", func(t *testing.T) {
-				call := argCallOf(t, s, args, matching(args), argOptions{record: true})
+				call := argCallOf(t, s, shared, matching(args), argOptions{record: true})
 				match := params(loads[at])
 				for _, given := range []map[string]any{match, merged(match, namedArgs(shared))} {
 					if _, err := call.ent.Load(given, nil); nil != err {
@@ -384,12 +415,18 @@ func argumentCases(s slot) []kase {
 		}
 	}
 
-	if nil != vsGet(binaryConfig, "feature", "validate") {
+	// What every call gives, each a value of its type where that is a plain one.
+	given, typed := []slotArg{}, true
+	for _, arg := range everyArg(s.point) {
+		name, _ := argNames(arg)
+		if _, held := heldBy(s)[name]; held {
+			value := plainValue(arg, 0)
+			given, typed = append(given, slotArg{name: name, value: value}), typed && nil != value
+		}
+	}
+	if typed && nil != vsGet(binaryConfig, "feature", "validate") {
 		add("validate passes what the match holds, strict or not", func(t *testing.T) {
-			match := matching(args)
-			for _, arg := range declaredArgs(s.point, "params") {
-				match[fmt.Sprint(arg["name"])] = plainValue(arg, 0)
-			}
+			match := matching(append(given, args...))
 			for _, strict := range []bool{false, true} {
 				call := argCallOf(t, s, args, match, argOptions{feature: map[string]any{
 					"validate": map[string]any{"active": true, "strict": strict}}})

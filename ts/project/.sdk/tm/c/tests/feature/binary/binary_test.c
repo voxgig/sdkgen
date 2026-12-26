@@ -300,6 +300,54 @@ static voxgig_value* params(voxgig_value* point) {
   return out;
 }
 
+// Headers that the client, a transfer, or a feature that is on, sends by itself.
+static bool is_set(const char* header) {
+  static const char* const SENT[] = { "accept", "accept-encoding", "content-digest",
+    "content-length", "content-type", "cookie", "idempotency-key", "if-match", "if-none-match",
+    "if-range", "range", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+    "x-span-id", "x-trace-id", NULL };
+  bool set = false;
+  for (size_t i = 0; NULL != SENT[i]; i++) set = set || 0 == ascii_casecmp(SENT[i], header);
+  voxgig_value* own = getp(getp(shared_config(), "options"), "headers");
+  for (size_t i = 0; voxgig_is_map(own) && i < voxgig_as_map(own)->len; i++) {
+    set = set || 0 == ascii_casecmp(voxgig_as_map(own)->entries[i].key, header);
+  }
+  return set;
+}
+
+static voxgig_list* listed(voxgig_value* val) {
+  return voxgig_is_list(val) ? voxgig_as_list(val) : NULL;
+}
+
+static voxgig_list* declared(voxgig_value* point, const char* kind) {
+  return listed(getpath2(point, "args", kind));
+}
+
+static const char* wire_of(voxgig_value* arg) {
+  const char* wire = get_str(arg, "orig");
+  return NULL == wire || '\0' == wire[0] ? get_str(arg, "name") : wire;
+}
+
+static voxgig_list* points_of(const char* entity, const char* op) {
+  voxgig_value* ops = getpath2(getp(shared_config(), "entity"), entity, "op");
+  return listed(getpath2(ops, op, "points"));
+}
+
+// What a slot's entity holds: what the endpoint requires, less each header a
+// transfer sets where it is the operation's only one, taken whatever the match lacks.
+static voxgig_value* held_by(const Slot* s) {
+  voxgig_value* out = params(s->point);
+  voxgig_list* points = points_of(s->entity, s->op);
+  voxgig_list* headers = declared(s->point, "header");
+  bool only = NULL != points && 1 == points->len;
+  for (size_t i = 0; only && NULL != headers && i < headers->len; i++) {
+    if (is_set(wire_of(headers->items[i]))) {
+      voxgig_delprop(out, v_str(get_str(headers->items[i], "name")));
+    }
+  }
+  return out;
+}
+
 // A block that needs what this SDK lacks is left out, and says so once, with
 // its counted line at zero.
 static void lacking(const char* block, const char* why) {
@@ -767,8 +815,8 @@ static ProjectNameSDK* client(voxgig_value* opts, voxgig_value* sdkopts) {
 
 static BinaryHandle handle(ProjectNameSDK* sdk, const Slot* slot, Entity** ent) {
   Entity* e = sdk_entity(sdk, slot->entity, NULL);
-  e->vt->data(e, params(slot->point));
-  e->vt->matchv(e, params(slot->point));
+  e->vt->data(e, held_by(slot));
+  e->vt->matchv(e, held_by(slot));
   if (NULL != ent) *ent = e;
   return entity_binary(e, '\0' == slot->slot[0] ? NULL : slot->slot);
 }
@@ -1871,6 +1919,15 @@ static bool s_save(const Slot* s) {
   return true;
 }
 
+static const Slot* write_of(const Slot* r) {
+  for (size_t i = 0; i < NWRITE; i++) {
+    if (0 == strcmp(WRITES[i].entity, r->entity) && 0 == strcmp(WRITES[i].slot, r->slot)) {
+      return &WRITES[i];
+    }
+  }
+  return NULL;
+}
+
 static bool s_written(BinaryHandle* h, const Bytes* want) {
   PNError* err = NULL;
   size_t len = 0;
@@ -1880,9 +1937,20 @@ static bool s_written(BinaryHandle* h, const Bytes* want) {
   return NULL == err && same;
 }
 
+// The handle of a slot on an entity whose match serves its write too.
+static BinaryHandle storing(ProjectNameSDK* sdk, const Slot* s) {
+  Entity* e = NULL;
+  BinaryHandle h = handle(sdk, s, &e);
+  voxgig_value* match = held_by(s);
+  voxgig_map* write = voxgig_as_map(held_by(write_of(s)));
+  for (size_t i = 0; i < write->len; i++) setp(match, write->entries[i].key, write->entries[i].value);
+  e->vt->matchv(e, match);
+  return h;
+}
+
 // S7
 static bool s_put(const Slot* s) {
-  BinaryHandle h = handle(offline(s, NULL, NULL), s, NULL);
+  BinaryHandle h = storing(offline(s, NULL, NULL), s);
   PNError* err = NULL;
   size_t len = 0;
   free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
@@ -1910,7 +1978,7 @@ static bool s_put(const Slot* s) {
 
 // S8
 static bool s_digest(const Slot* s) {
-  BinaryHandle h = handle(offline(s, NULL, NULL), s, NULL);
+  BinaryHandle h = storing(offline(s, NULL, NULL), s);
   Bytes c = content_of(s);
   PNError* err = NULL;
   binary_handle_put(&h, binary_bytes(c.data, c.len, NULL, s->media),
@@ -1924,7 +1992,7 @@ static bool s_digest(const Slot* s) {
 // S9
 static bool s_stream_put(const Slot* s) {
   ProjectNameSDK* sdk = offline(s, NULL, NULL);
-  BinaryHandle h = handle(sdk, s, NULL);
+  BinaryHandle h = storing(sdk, s);
   Bytes c = content_of(s);
   Feed f = { c.data, c.len, 0 };
   PNError* err = NULL;
@@ -1981,15 +2049,6 @@ static voxgig_value* hdrs(const char* a, const char* av, const char* b, const ch
   voxgig_value* h = cmap(1, a, v_str(av));
   if (NULL != b) setp(h, b, v_str(bv));
   return h;
-}
-
-static const Slot* write_of(const Slot* r) {
-  for (size_t i = 0; i < NWRITE; i++) {
-    if (0 == strcmp(WRITES[i].entity, r->entity) && 0 == strcmp(WRITES[i].slot, r->slot)) {
-      return &WRITES[i];
-    }
-  }
-  return NULL;
 }
 
 static voxgig_value* abc_next(void* ud, voxgig_value* arg) {
@@ -2090,7 +2149,10 @@ static bool mock_table(const Slot* s) {
     voxgig_value* missing = params(w->point);
     voxgig_map* mm = voxgig_as_map(missing);
     for (size_t i = 0; i < mm->len; i++) setp(missing, mm->entries[i].key, v_str("nobody"));
-    r = mock(sdk, w->entity, w->point, w->op, missing, NULL, v_str("x"));
+    // A route with no path parameter names the one record held.
+    ProjectNameSDK* holder = 0 < voxgig_size(path_params(w->point)) ? sdk :
+      test_sdk(cmap(1, "entity", cmap(1, w->entity, v_map())), NULL);
+    r = mock(holder, w->entity, w->point, w->op, missing, NULL, v_str("x"));
     MOCK(404 == r.status, "PUT to a missing record");
   }
 
@@ -4592,6 +4654,14 @@ static bool same_token(const BinaryResumeToken* a, const BinaryResumeToken* b) {
   return same;
 }
 
+// The error masks a credential that the token's match holds.
+static bool shows_token(const BinaryResumeToken* shown, const BinaryResumeToken* token) {
+  if (NULL == shown || NULL == token) return false;
+  BinaryResumeToken same = *shown;
+  same.match = token->match;
+  return same_token(&same, token);
+}
+
 static bool h26_on_error(void) {
   script_reset();
   char* dir = tmpdir();
@@ -4606,14 +4676,14 @@ static bool h26_on_error(void) {
   char* shown = NULL == err ? NULL : pn_error_str(err);
   bool offset = NULL != resume && 7000 == resume->offset;
   bool pathless = NULL != shown && NULL == strstr(shown, dir) && NULL != strstr(shown, "resume");
-  BinaryResumeToken* cell = binary_handle_token(&h, NULL);
-  bool first = same_token(cell, resume);
-  binary_resume_token_free(cell);
+  BinaryResumeToken* token = binary_handle_token(&h, NULL);
+  bool first = shows_token(resume, token);
   PNError* other = NULL;
   binary_handle_save(&h, b, NULL, NULL, &other);
-  cell = binary_handle_token(&h, NULL);
-  bool kept = same_token(cell, resume);
+  BinaryResumeToken* cell = binary_handle_token(&h, NULL);
+  bool kept = same_token(cell, token);
   binary_resume_token_free(cell);
+  binary_resume_token_free(token);
   PNError* again = NULL;
   if (NULL != resume) binary_handle_save_resume(&h, a, resume, NULL, NULL, &again);
   bool whole = file_is(a, FULL, RSIZE);
@@ -5067,13 +5137,7 @@ static const char* def_header(voxgig_value* def, const char* name) {
 #define ARGS_MAX 16
 #define ARG_FILE 1000
 
-static const char* const KINDS[] = { "query", "header", "cookie" };
-
-// Headers that a transfer, or a feature that is on, sends by itself.
-static const char* const SET_HEADERS[] = { "accept", "accept-encoding", "content-digest",
-  "content-length", "content-type", "cookie", "idempotency-key", "if-match", "if-none-match",
-  "if-range", "range", "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
-  "x-span-id", "x-trace-id", NULL };
+static const char* const KINDS[] = { "query", "header", "cookie", "params" };
 
 typedef struct {
   const char* kind;
@@ -5104,14 +5168,6 @@ static bool arg_reads(void) {
   return 0 == strcmp("load", ARGUED.slot->op);
 }
 
-static voxgig_list* listed(voxgig_value* val) {
-  return voxgig_is_list(val) ? voxgig_as_list(val) : NULL;
-}
-
-static voxgig_list* declared(voxgig_value* point, const char* kind) {
-  return listed(getpath2(point, "args", kind));
-}
-
 static bool selects(voxgig_value* point, const char* name) {
   voxgig_list* exist = listed(getpath2(point, "select", "exist"));
   for (size_t i = 0; NULL != exist && i < exist->len; i++) {
@@ -5139,21 +5195,28 @@ static voxgig_value* plain_value(voxgig_value* arg, size_t n) {
   return NULL != strstr(type, "BOOLEAN") ? v_bool(true) : NULL;
 }
 
-// The arguments an endpoint takes outside its path that hold one plain value.
+static size_t named_so(voxgig_value* point, const char* name) {
+  size_t n = 0;
+  for (size_t k = 0; k < 4; k++) {
+    voxgig_list* args = declared(point, KINDS[k]);
+    for (size_t i = 0; NULL != args && i < args->len; i++) {
+      n += v_str_eq(getp(args->items[i], "name"), name) ? 1 : 0;
+    }
+  }
+  return n;
+}
+
+// The arguments an endpoint takes outside its path that hold one plain value,
+// each by a name no other one has.
 static Args slot_args(voxgig_value* point) {
   Args out = { .n = 0 };
   for (size_t k = 0; k < 3; k++) {
     voxgig_list* args = declared(point, KINDS[k]);
     for (size_t i = 0; NULL != args && i < args->len && out.n < ARGS_MAX; i++) {
       const char* name = get_str(args->items[i], "name");
-      const char* wire = get_str(args->items[i], "orig");
-      if (NULL == wire || '\0' == wire[0]) wire = name;
-      bool set = false;
-      for (size_t h = 0; 1 == k && NULL != SET_HEADERS[h]; h++) {
-        set = set || 0 == ascii_casecmp(SET_HEADERS[h], wire);
-      }
+      const char* wire = wire_of(args->items[i]);
       voxgig_value* value = plain_value(args->items[i], out.n);
-      if (NULL == value || set) continue;
+      if (NULL == value || 1 != named_so(point, name) || (1 == k && is_set(wire))) continue;
       out.at[out.n++] = (Arg){ KINDS[k], name, wire, value, selects(point, name) };
     }
   }
@@ -5182,15 +5245,10 @@ static bool is_header(const Arg* arg) { return 0 == strcmp("header", arg->kind);
 
 static bool in_query(const Arg* arg) { return 0 == strcmp("query", arg->kind); }
 
-static bool past_query(const Arg* arg) { return !in_query(arg); }
+// The client's params are strings and numbers.
+static bool in_params(const Arg* arg) { return in_query(arg) && !voxgig_is_bool(arg->value); }
 
-static bool keeps_name(const Arg* arg) {
-  bool taken = declares(ARGUED.slot->point, "params", arg->wire);
-  for (size_t k = 0; k < 3; k++) taken = taken || declares(ARGUED.slot->point, KINDS[k], arg->wire);
-  return taken;
-}
-
-static bool is_renamed(const Arg* arg) { return !keeps_name(arg); }
+static bool is_renamed(const Arg* arg) { return 0 == named_so(ARGUED.slot->point, arg->wire); }
 
 static bool is_shared(const Arg* arg) {
   return NULL != ARGUED.load && !selects(ARGUED.load, arg->name) &&
@@ -5211,7 +5269,12 @@ static voxgig_value* naming(voxgig_value* out, Args args) {
 }
 
 static voxgig_value* matching(Args args) {
-  return naming(path_params(ARGUED.slot->point), args);
+  return naming(held_by(ARGUED.slot), args);
+}
+
+static voxgig_value* without(voxgig_value* match, Args args) {
+  for (size_t i = 0; i < args.n; i++) voxgig_delprop(match, v_str(args.at[i].name));
+  return match;
 }
 
 typedef struct {
@@ -5230,6 +5293,7 @@ static void note(Notes* out, const char* kind, const char* name, const char* val
     const Arg* arg = &ARGUED.args.at[i];
     known = known || same_name(kind, name, arg->name) || same_name(kind, name, arg->wire);
   }
+  if (0 == strcmp("header", kind) && is_set(name)) known = false;
   if (!known || 2 * ARGS_MAX <= out->n) return;
   size_t size = strlen(kind) + strlen(name) + strlen(value) + 3;
   char* text = (char*)malloc(size);
@@ -5419,7 +5483,7 @@ static bool a_left_out(void) {
 
 static bool a_by_sent_name(void) {
   Args renamed = picked(ARGUED.args, is_renamed);
-  voxgig_value* match = matching(picked(ARGUED.args, keeps_name));
+  voxgig_value* match = without(matching(ARGUED.args), renamed);
   for (size_t i = 0; i < renamed.n; i++) setp(match, renamed.at[i].wire, renamed.at[i].value);
   ArgCall c = argued(match, NULL, NULL);
   ARG_SEND(&c, NULL);
@@ -5454,31 +5518,26 @@ static bool a_own_header(void) {
 static bool a_before_params(void) {
   Args others = changed(ARGUED.args, "query");
   ArgCall c = argued(matching(ARGUED.args), NULL,
-    cmap(1, "params", naming(voxgig_new_map(), picked(others, in_query))));
+    cmap(1, "params", naming(voxgig_new_map(), picked(others, in_params))));
   ARG_SEND(&c, NULL);
-  c.ent->vt->matchv(c.ent, matching(picked(ARGUED.args, past_query)));
+  c.ent->vt->matchv(c.ent, without(matching(ARGUED.args), picked(ARGUED.args, in_params)));
   ARG_SEND(&c, NULL);
   EXPECT_ASKED(2, ARGUED.args, others);
   return true;
 }
 
 static bool a_required(void) {
-  Args less = ARGUED.args;
-  size_t lacked = less.n - 1;
-  while (!less.at[lacked].needed) lacked--;
-  for (size_t i = lacked; i + 1 < less.n; i++) less.at[i] = less.at[i + 1];
-  less.n--;
-  ArgCall c = argued(matching(less), NULL, NULL);
+  Args needed = picked(ARGUED.args, is_needed);
+  Args last = { .at = { needed.at[needed.n - 1] }, .n = 1 };
+  ArgCall c = argued(without(matching(ARGUED.args), last), NULL, NULL);
   EXPECT_CODE(arg_send(&c, NULL), "point_no_match");
-  EXPECT_ASKED(0, less);
+  EXPECT_ASKED(0, last);
   return true;
 }
 
-static bool a_own_load(void) {
-  Args shared = picked(ARGUED.args, is_shared);
+static bool loads_shared(voxgig_value* match, Args shared) {
   Args none = { .n = 0 };
-  ARG_RECORD = true;
-  ArgCall c = argued(matching(ARGUED.args), NULL, NULL);
+  ArgCall c = argued(match, NULL, NULL);
   PNError* err = NULL;
   c.ent->vt->load(c.ent, params(ARGUED.load), NULL, &err);
   EXPECT(NULL == err, err->msg);
@@ -5488,15 +5547,37 @@ static bool a_own_load(void) {
   return true;
 }
 
-static bool a_validated(void) {
-  voxgig_list* ids = declared(ARGUED.slot->point, "params");
-  for (int strict = 0; strict < 2; strict++) {
-    voxgig_value* match = matching(ARGUED.args);
-    for (size_t i = 0; NULL != ids && i < ids->len; i++) {
-      voxgig_value* value = plain_value(ids->items[i], 0);
-      if (NULL != value) setp(match, get_str(ids->items[i], "name"), value);
+// Only the arguments the entity's own load takes too are looked for.
+static bool a_own_load(void) {
+  Args all = ARGUED.args;
+  voxgig_value* match = matching(all);
+  ARG_RECORD = true;
+  ARGUED.args = picked(all, is_shared);
+  bool ok = loads_shared(match, ARGUED.args);
+  ARGUED.args = all;
+  return ok;
+}
+
+// What every call gives, each a value of its type, or NULL where one has no
+// plain value.
+static voxgig_value* given(void) {
+  voxgig_value* out = held_by(ARGUED.slot);
+  for (size_t k = 0; k < 4; k++) {
+    voxgig_list* args = declared(ARGUED.slot->point, KINDS[k]);
+    for (size_t i = 0; NULL != args && i < args->len; i++) {
+      const char* name = get_str(args->items[i], "name");
+      voxgig_value* value = plain_value(args->items[i], 0);
+      if (v_is_noval(getp(out, name))) continue;
+      if (NULL == value) return NULL;
+      setp(out, name, value);
     }
-    ArgCall c = argued(match, NULL, cmap(1, "feature", cmap(2,
+  }
+  return out;
+}
+
+static bool a_validated(void) {
+  for (int strict = 0; strict < 2; strict++) {
+    ArgCall c = argued(naming(given(), ARGUED.args), NULL, cmap(1, "feature", cmap(2,
       "binary", cmap(1, "active", v_bool(true)),
       "validate", cmap(2, "active", v_bool(true), "strict", v_bool(1 == strict)))));
     ARG_SEND(&c, NULL);
@@ -5553,9 +5634,8 @@ static void argue(bool when, const char* name, bool (*fn)(void)) {
 }
 
 static void argue_slot(const Slot* s) {
-  voxgig_value* ops = getpath2(getp(shared_config(), "entity"), s->entity, "op");
-  voxgig_list* points = listed(getpath2(ops, s->op, "points"));
-  voxgig_list* loads = listed(getpath2(ops, "load", "points"));
+  voxgig_list* points = points_of(s->entity, s->op);
+  voxgig_list* loads = points_of(s->entity, "load");
   size_t named = 0;
   for (size_t i = 0; NULL != points && i < points->len; i++) {
     const char* action = get_str(getp(points->items[i], "select"), "$action");
@@ -5580,14 +5660,14 @@ static void argue_slot(const Slot* s) {
     a_match_kept);
   argue(0 < picked(ARGUED.args, is_header).n, "a header the call passes itself is sent instead",
     a_own_header);
-  argue(0 < picked(ARGUED.args, in_query).n,
+  argue(0 < picked(ARGUED.args, in_params).n,
     "the match comes before the client's params, which give what it lacks", a_before_params);
   // An operation's only endpoint is taken whatever the match lacks.
   argue(0 < picked(ARGUED.args, is_needed).n && '\0' != s->slot[0] && 1 < points->len,
     "a required argument the match lacks stops the call before a request", a_required);
   argue(0 < picked(ARGUED.args, is_shared).n,
     "the entity's own load takes them from its call alone", a_own_load);
-  argue(featured("validate"), "validate passes what the match holds, strict or not", a_validated);
+  argue(featured("validate") && NULL != given(), "validate passes what the match holds, strict or not", a_validated);
   argue(arg_reads() && has("fs") && has("resume"),
     "a save that is resumed sends them on each request, from a kept token too", a_resumed);
 }

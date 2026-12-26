@@ -93,11 +93,6 @@ def _call(point, extra=None):
     return dict(_params(point), **({} if action is None else {"$action": action}), **(extra or {}))
 
 
-def _arm(ent, point):
-    ent.data_set(_params(point))
-    ent.match_set(_params(point))
-
-
 def _url(point):
     return "/" + "/".join("p1" if str(p).startswith("{") else str(p) for p in point.get("parts") or [])
 
@@ -155,11 +150,12 @@ def _slots():
     return out
 
 
-# Headers that a transfer, or a feature that is on, sends by itself.
+# Headers that the client, a transfer, or a feature that is on, sends by itself.
 SET_HEADERS = ("accept", "accept-encoding", "content-digest", "content-length", "content-type",
                "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
                "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
-               "x-span-id", "x-trace-id")
+               "x-span-id", "x-trace-id",
+               *(name.lower() for name in (CONFIG.get("options") or {}).get("headers") or {}))
 
 
 def _declared(point, kind):
@@ -172,13 +168,16 @@ def _plain_value(arg, n):
     return values.get(re.sub("[^A-Z]", "", str(arg.get("type"))))
 
 
-# The arguments an endpoint takes outside its path that hold one plain value.
+# The arguments an endpoint takes outside its path that hold one plain value,
+# each by a name no other one has.
 def _slot_args(point):
     out = []
+    names = _arg_names(point)
     for kind in ("query", "header", "cookie"):
         for arg in _declared(point, kind):
             wire, value = str(arg.get("orig") or arg["name"]), _plain_value(arg, len(out))
-            if value is not None and not ("header" == kind and wire.lower() in SET_HEADERS):
+            if value is not None and 1 == names.count(str(arg["name"])) and \
+                    not ("header" == kind and wire.lower() in SET_HEADERS):
                 out.append({"kind": kind, "name": arg["name"], "wire": wire, "value": value,
                             "needed": arg["name"] in ((point.get("select") or {}).get("exist") or [])})
     return out
@@ -200,6 +199,8 @@ def _carried(url, headers, args):
     def note(kind, name, value):
         def key(one):
             return one.lower() if "header" == kind else one
+        if "header" == kind and key(name) in SET_HEADERS:
+            return
         if any(key(name) in (key(arg["name"]), key(arg["wire"])) for arg in args):
             out.append(kind + " " + key(name) + "=" + value)
 
@@ -222,9 +223,25 @@ def _client(base, opts=None, sdkopts=None, feature=None):
                                        feature={"binary": dict(opts or {}, active=True), **(feature or {})})))
 
 
+# What a slot's entity holds: what the endpoint requires, less each header a
+# transfer sets where it is the operation's only one, taken whatever the match lacks.
+def _held(slot):
+    out = _params(slot["point"])
+    if 1 == len(_points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])):
+        for arg in _declared(slot["point"], "header"):
+            if str(arg.get("orig") or arg["name"]).lower() in SET_HEADERS:
+                out.pop(arg["name"], None)
+    return out
+
+
+def _arm(ent, slot):
+    ent.data_set(_held(slot))
+    ent.match_set(_held(slot))
+
+
 def _handle(sdk, slot):
     ent = getattr(sdk, slot["accessor"])()
-    _arm(ent, slot["point"])
+    _arm(ent, slot)
     return ent, (ent.binary() if "" == slot["slot"] else ent.binary(slot["slot"]))
 
 
@@ -984,6 +1001,13 @@ def _store_client(slot, extra=None):
     }, at_path({"feature": {"binary": {"active": True}}}))
 
 
+# The handle that writes a slot, on an entity whose match serves its read too.
+def _store_handle(sdk, slot, read):
+    ent, h = _handle(sdk, slot)
+    ent.match_set(dict(_held(read), **_held(slot)))
+    return h
+
+
 def _store_cases():
     out = []
 
@@ -1053,7 +1077,7 @@ def _store_cases():
         @add(slot, "put() stores what bytes() then reads, under its conditions")
         def _(slot=slot, read=read, content=content):
             sdk = _store_client(read)
-            _ent, h = _handle(sdk, slot)
+            h = _store_handle(sdk, slot, read)
             assert 412 == _refused(lambda: h.put(sdk.binary.bytes(content), {"ifMatch": '"other"'})).status
             assert 412 == _refused(lambda: h.put(sdk.binary.bytes(content), {"ifNoneMatch": "*"})).status
             h.bytes()
@@ -1066,7 +1090,7 @@ def _store_cases():
             @add(slot, "put() with a digest is checked by the store")
             def _(slot=slot, read=read, content=content):
                 sdk = _store_client(read)
-                _ent, h = _handle(sdk, slot)
+                h = _store_handle(sdk, slot, read)
                 h.put(sdk.binary.bytes(content), {"digest": "sha-256"})
                 assert content == h.bytes()
 
@@ -1074,7 +1098,7 @@ def _store_cases():
             @add(slot, "put() of a stream source stores it whole")
             def _(slot=slot, read=read, content=content):
                 sdk = _store_client(read)
-                _ent, h = _handle(sdk, slot)
+                h = _store_handle(sdk, slot, read)
                 h.put(sdk.binary.stream(iter([content[:3], content[3:]])))
                 assert content == h.bytes()
 
@@ -1168,7 +1192,7 @@ def _argument_cases():
             return wrap
 
         def matching(given):
-            return dict(_params(slot["point"]), **named(given))
+            return dict(_held(slot), **named(given))
 
         @add("each argument the match holds is sent once, by its own name")
         def _():
@@ -1248,18 +1272,20 @@ def _argument_cases():
         if shared:
             @add("the entity's own load takes them from its call alone")
             def _():
-                sent, ent, _h, _send = opened(slot, args, matching(args), record=True)
+                sent, ent, _h, _send = opened(slot, shared, matching(args), record=True)
                 ent.load(_params(plain))
                 ent.load(dict(_params(plain), **named(shared)))
                 assert [[], _expected(shared)] == sent
 
-        if "validate" in (CONFIG.get("feature") or {}):
+        # What every call gives, each a value of its type where that is a plain one.
+        every = [{"name": arg["name"], "value": _plain_value(arg, 0)}
+                 for kind in ("params", "query", "header", "cookie")
+                 for arg in _declared(slot["point"], kind) if arg["name"] in _held(slot)]
+        if "validate" in (CONFIG.get("feature") or {}) and all(arg["value"] is not None for arg in every):
             @add("validate passes what the match holds, strict or not")
             def _():
-                ids = [{"name": arg["name"], "value": _plain_value(arg, 0)}
-                       for arg in _declared(slot["point"], "params")]
                 for strict in (False, True):
-                    sent, _ent, _h, send = opened(slot, args, dict(matching(args), **named(ids)),
+                    sent, _ent, _h, send = opened(slot, args, matching(every + args),
                                                   feature={"validate": {"active": True, "strict": strict}})
                     send()
                     assert [_expected(args)] == sent
@@ -2103,9 +2129,11 @@ def _resume_hardening_cases():
         err = _refused(lambda: h.save(os.path.join(directory, "a.bin"), {"keepPartial": True}))
         assert 7000 == (getattr(err, "resume", None) or {}).get("offset"), getattr(err, "resume", None)
         assert directory not in _err_text(err) + json.dumps(err.resume), "the error names a path"
-        assert err.resume == h.token()
+        # The error masks a credential that the token's match holds.
+        token = h.token()
+        assert dict(err.resume, match=token["match"]) == token
         h.save(os.path.join(directory, "b.bin"))
-        assert err.resume == h.token()
+        assert token == h.token()
         h.save(os.path.join(directory, "a.bin"), {"resume": err.resume})
         assert full == content(os.path.join(directory, "a.bin"))
         assert h.token() is None
@@ -2842,7 +2870,7 @@ def _hardening_cases(stall_base):
             h.put(bytes(300), None, {"progress": progress})
             assert 300 == h.info()["size"] and sizes and 300 == sizes[-1], (h.info(), sizes)
             if has("stream"):
-                _arm(ent, write["point"])
+                _arm(ent, write)
                 h.put(sdk.binary.stream(iter([bytes(400)]), {"size": 400}), None, {"progress": progress})
                 assert 400 == h.info()["size"], h.info()
 

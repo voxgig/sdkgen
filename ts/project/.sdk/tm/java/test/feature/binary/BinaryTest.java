@@ -254,8 +254,8 @@ public class BinaryTest {
     final Object handle;
 
     H(ProjectNameSDK sdk, Slot slot) throws Exception {
-      this(sdk, slot, params(slot.point()));
-      this.ent.data(params(slot.point()));
+      this(sdk, slot, BinaryArguments.held(slot));
+      this.ent.data(BinaryArguments.held(slot));
     }
 
     H(ProjectNameSDK sdk, Slot slot, Map<String, Object> match) throws Exception {
@@ -1176,6 +1176,13 @@ public class BinaryTest {
         RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
   }
 
+  // The handle that writes a slot, on an entity whose match serves its read too.
+  private static H stored(ProjectNameSDK sdk, Slot slot, Slot read) throws Exception {
+    Map<String, Object> match = BinaryArguments.held(read);
+    match.putAll(BinaryArguments.held(slot));
+    return new H(sdk, slot, match);
+  }
+
   private static List<Case> storeCases() {
     Map<String, List<Slot>> found = slots();
     List<Case> out = new ArrayList<>();
@@ -1275,7 +1282,7 @@ public class BinaryTest {
       out.add(new Case(label.apply(slot, "put() stores what bytes() then reads, under its "
           + "conditions"), () -> {
             ProjectNameSDK sdk = offline(read, Map.of());
-            H h = new H(sdk, slot);
+            H h = stored(sdk, slot, read);
             h.bytes(null, null);
             Object before = h.info().get("etag");
             assertEquals(412, refused(() -> h.put(sdk.binary.bytes(content),
@@ -1290,7 +1297,7 @@ public class BinaryTest {
       if (has("digest")) {
         out.add(new Case(label.apply(slot, "put() with a digest is checked by the store"), () -> {
           ProjectNameSDK sdk = offline(read, Map.of());
-          H h = new H(sdk, slot);
+          H h = stored(sdk, slot, read);
           h.put(sdk.binary.bytes(content), ctrl("digest", "sha-256"), null);
           assertArrayEquals(content, h.bytes(null, null));
         }));
@@ -1299,7 +1306,7 @@ public class BinaryTest {
       if (has("stream")) {
         out.add(new Case(label.apply(slot, "put() of a stream source stores it whole"), () -> {
           ProjectNameSDK sdk = offline(read, Map.of());
-          H h = new H(sdk, slot);
+          H h = stored(sdk, slot, read);
           InputStream parts = new java.io.SequenceInputStream(
               new ByteArrayInputStream(content, 0, 3),
               new ByteArrayInputStream(content, 3, content.length - 3));
