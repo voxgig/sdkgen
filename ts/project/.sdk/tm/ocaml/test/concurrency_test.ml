@@ -415,16 +415,16 @@ let signing_client (scheme : string) (fetch : value) : sdk_client =
                      (Testutil.bound ~key:"concurrency-signing-id" ~pass:"concurrency-signing-key" given))
 
 (* A live client whose secrets feature buys the credential its set sends, with
- * the refresh token it is given. *)
+ * the refresh token it is given. The set of a lone scheme can have no name. *)
 let buying_client (set : string) (fetch : value) : sdk_client =
   let exchange = Sdk_helpers.jo [("active", Bool true)] in
-  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
+  let named = if set = "" then [] else [("auth", Sdk_helpers.jo [("scheme", Str set)])] in
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo (named @ [
       ("refresh", Str "CONCURRENCY-REFRESH");
-      ("auth", Sdk_helpers.jo [("scheme", Str set)]);
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
       ("feature", Sdk_helpers.jo [
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])]))
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])])))
 
 (* Rounds of first requests at once, each round on two new clients: the
  * requests of one are each resolved and signed once and buy nothing, and those
