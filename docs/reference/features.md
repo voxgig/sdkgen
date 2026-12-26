@@ -1876,6 +1876,19 @@ longer the one refused. A set whose every scheme signs has no place for a
 token, so with the exchange on, its client buys none, and the `hmac` feature
 signs each request.
 
+**A credential header the caller sets.** A call that passes the scheme's
+header itself, as an argument its operation declares or in the `headers` of
+its control argument, sends it as passed, whatever its case. The feature
+neither replaces it nor removes it, and buys no token when the API refuses
+it. Where that scheme is the client's whole set, the feature asks the chain
+for nothing on such a call. A header of that name in the client's `headers`
+option goes out while the feature holds no credential for the scheme, and
+with auth off, and gives way to a credential the feature holds.
+
+**A signing scheme.** The signature the [`hmac`](#hmac) feature writes is
+the credential of a scheme that signs, so this feature writes no credential
+header for such a scheme, whatever its chain resolves.
+
 **What `prepare()` shows.** `prepare()` builds the request a call would send
 and runs no transport, so the request it returns carries what the feature
 places only where the auth step already has it. In `ts`, `js` and `py` it

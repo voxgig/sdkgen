@@ -5914,6 +5914,64 @@ which a client refuses where the project's model moves that option to
 another path, so the test failed before it searched anything. 5.4.1 sets
 each canary at the path the client reads.
 
+## Upgrade to 5.5.0
+
+Take [the safe path](#the-safe-path). The parts below say what a regenerated
+SDK does differently.
+
+### Expect a caller's credential header to go out in any case
+
+An application can set the header its API takes the credential in, such as
+`Authorization`, in the client's `headers` option. The client now compares
+that name without case. Earlier releases looked for the name in lower case
+alone, so two spellings of one header went two ways:
+
+| The client | `authorization` in `headers` | `Authorization` in `headers` |
+| --- | --- | --- |
+| Places no credential: it holds none, `auth.active` is `false`, or its scheme signs and the `hmac` feature is off | Goes out as set. It was removed. | Goes out as set, as before. |
+| Places a credential | Gives way to the credential, as before. | Gives way to the credential. It went out beside it. |
+
+So a client that holds no credential now sends an `authorization` header you
+give it, and the message of a `401` to that request no longer names an option
+that is not set. A client that places a credential sends one header under
+that name. To send a header of your own in place of the credential, leave the
+credential option unset, or pass the header on the call.
+
+In a set of several schemes, a header named as the header of a scheme that
+the client holds no credential for goes out beside the credentials of the
+others, where a lower-case one was removed. A header named as one of the
+API's first set gives way as soon as the client sends a credential of another
+set. [The model reference](../reference/model.md#sets-of-schemes) gives the
+rule. The client registers the value as a secret under any name the API
+declares, so no error or log line shows it, and a redirect to another origin
+does not carry it.
+
+A credential that the API takes in the query or in a cookie is placed as
+before.
+
+### Expect a direct call's `headers` to replace the client's in any case
+
+A header that you pass in the `headers` of `direct()` or `prepare()` now
+replaces the client's header of that name whatever the case of either, as a
+header of an entity operation's control does. Earlier releases compared the
+two names as written, so `X-Trace` on the client and `x-trace` on the call
+both went out.
+
+### Expect the `secrets` feature to leave the header a call passes
+
+A call can pass the credential header itself, as a header argument that its
+operation declares or in the `headers` of its control argument. With the
+`secrets` feature active, that header now goes out as the call passed it, and
+the client buys no token when the API refuses it. Earlier releases replaced
+it with a credential of the client's: in most targets on every request, and
+in `ts`, `js`, `py`, `rb` and `php` on the request sent again with a token
+bought after the refusal.
+
+The feature also leaves a header of the `headers` option alone while its
+chain resolves nothing, and with auth off, as a client without the feature
+does. Several targets removed it.
+[The features reference](../reference/features.md#secrets) describes both.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

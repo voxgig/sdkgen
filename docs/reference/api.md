@@ -1123,6 +1123,12 @@ planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
 	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
 
+`direct()` and `prepare()` take the same control under `ctrl`, and
+`graphql()` as its last argument. The `headers` that `direct()` and
+`prepare()` take beside `path` also replace the client's of the same name,
+whatever its case, but otherwise count as the client's own: one named as the
+credential header gives way to a credential the client sends.
+
 ## Test kit
 
 `@voxgig/sdkgen/testkit` is the package's second entry point: what an

@@ -196,13 +196,12 @@ the call's first request. So does a request the transport redirects to
 another origin, which may not carry the credential header.
 
 A credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still gets the ending. Under the scheme's own
-header name, the message is bare where that header goes out: the auth step
-leaves no mark where the request already carries it. The step writes the
-header's name in lower case, and where it places no credential it clears
-that key. A header the caller set under exactly that name, all in lower
-case, is cleared with it, so the request goes without it and the message
-has the ending. In any other case the caller's header goes out.
+header name, or as a cookie, still gets the ending. One under the scheme's
+own header name, in any case, counts as sent, so the message is bare. That
+header goes out as the caller wrote it while the client places no credential
+of its own, and gives way to one it places, so the request carries one
+header of that name. In a set of several schemes the same holds for each, as
+[the model reference](../reference/model.md#sets-of-schemes) describes.
 
 ## Beyond the pipeline: lifecycle and state hooks
 

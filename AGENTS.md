@@ -782,6 +782,18 @@ header name, or as a cookie, still gets the ending; under the scheme's own
 header name in any spelling the message is bare, since the auth step leaves no
 mark where the request already carries that header (each target's mark
 helper; a query scheme has no header to look for).
+
+**A request carries the client's own credential where it holds one, else the
+header the caller wrote.** Once a scheme of the set gets a credential of the
+client's, or a signature, every header of the `headers` option named as a
+scheme's of that set or of the API's first set goes, whatever its case, but
+the header of a scheme that got none. With nothing to place, or auth off, the
+step touches no header. A header the call passes itself is never replaced or
+removed, and its refusal buys no token. The `secrets` feature keeps the same
+rules where it places at the transport, through the helpers that sit beside
+each target's `prepare_headers` (ts's `dropCallerHeaders`), so the two cannot
+part.
+
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
 a purchase: N, with none: N`, and the lanes read both; the shared corpus
@@ -1312,9 +1324,10 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite, and the value a call passes for a
-  declared credential header), the `secrets` feature (resolved values,
-  bought tokens) and `proxy` (URL userinfo). It holds every credential in
+  `prepareAuth` (the Basic composite, and each value that goes out under a
+  declared scheme's header name, a call's own or the `headers` option's), the
+  `secrets` feature (resolved values, bought tokens) and `proxy` (URL
+  userinfo). It holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:
   `options()` returns what the caller set, and the sweep pins that by
