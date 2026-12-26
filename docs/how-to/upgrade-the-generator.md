@@ -6139,10 +6139,165 @@ does. Several targets removed it.
 
 ## Upgrade to 5.6.0
 
-5.6.0 names more of an SDK after the SDK itself, in `lua`, `php`, `rb` and
-`cpp`, and gives the rockspec of a `lua` SDK another filename. Code that names
-one of the parts that moved, or a script that names the old file, needs the new
-name. Every other project follows [the safe path](#the-safe-path).
+5.6.0 accepts apidef 11, lets one program hold two generated SDKs, and sends the
+same request whatever the language of the machine. Most projects need do nothing
+beyond [the safe path](#the-safe-path). Read the part that names your project:
+
+| Your project | Read |
+| --- | --- |
+| moves to apidef 11, now or later | [Move apidef to 11 with this release, not before](#move-apidef-to-11-with-this-release-not-before) |
+| names a part of a `lua`, `php`, `rb` or `cpp` SDK other than its client | [Use two generated SDKs in one program](#use-two-generated-sdks-in-one-program) |
+| builds or reads a type from a type module of `c`, `rust`, `swift`, `cpp` or `java` | [Expect other members in the type modules of C, Rust, Swift, C++ and Java](#expect-other-members-in-the-type-modules-of-c-rust-swift-c-and-java) |
+| publishes a `lua` or `perl` SDK, or names its rockspec | [Install a `lua` or `perl` SDK as a package](#install-a-lua-or-perl-sdk-as-a-package) |
+| marks an option `required`, or gives an option of a feature a `default` | [A feature's required option is asked for only where the feature is on](#a-features-required-option-is-asked-for-only-where-the-feature-is-on) |
+| passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
+| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
+| runs a `c`, `cpp`, `lua`, `java`, `scala`, `clojure` or `csharp` SDK in a language other than English | [Send the same request in every language](#send-the-same-request-in-every-language) |
+
+### Move apidef to 11 with this release, not before
+
+The generator accepts `@voxgig/apidef` from 9.0.0 up to 12.0.0, which it
+excludes. Each release from 5.4.0 to 5.5.0 accepts versions below 11.0.0 alone,
+so a project that installs one of them beside apidef 11 fails at `npm install`
+with a peer conflict. Move the generator first, by the safe path.
+
+Then read which `@tabnas/jsonic` the project holds:
+
+```bash
+node -p "require('./node_modules/@tabnas/jsonic/package.json').version"
+```
+
+From 0.7.12, which a project first installed with apidef 10.1.0 holds, an
+ordinary install moves apidef:
+
+```bash
+npm pkg set 'devDependencies.@voxgig/apidef=~11.1.0'
+npm install
+npx voxgig-sdkgen doctor
+npm run generate
+```
+
+An older version, which a lockfile or a `node_modules` from apidef 10.0.0 or
+before holds, needs a new install. Delete both before `npm install`:
+
+```bash
+rm -rf node_modules package-lock.json
+```
+
+apidef needs a newer `@tabnas/parser` than the one that `aontu` pins, and an
+ordinary install keeps the version of each package that the project holds. The
+older `@tabnas/jsonic` is then left on the newer parser, and every command that
+reads the model stops with this error, which a new install repairs:
+
+```text
+[jsonic/unexpected]: unexpected character(s):
+```
+
+### Pass arguments under the names the API declares
+
+From apidef 11, a query, header or cookie argument has the name that its
+parameter declares. Earlier versions write the name in snake case and in the
+singular:
+
+| The definition declares | apidef 9 and 10 | apidef 11 |
+|---|---|---|
+| the query parameter `include_sources` | `include_source` | `include_sources` |
+| the query parameter `pageSize` | `page_size` | `pageSize` |
+| the query parameter `filter[name]` | `filter_name` | `filter[name]` |
+| the header `X-Request-Id` | `x_request_id` | `X-Request-Id` |
+| the cookie `session-id` | `session_id` | `session-id` |
+
+The URL and the headers of a request stay the same, for each argument was
+always sent under its declared name. A path parameter keeps its argument's
+name too. So once apidef has moved, change every call that passes one of these
+arguments:
+
+```ts
+// before
+await client.Item().list({ box_id: 'b1', page_size: 10, x_request_id: 'r1' })
+
+// after
+await client.Item().list({ box_id: 'b1', pageSize: 10, 'X-Request-Id': 'r1' })
+```
+
+Change the entries of the client's `params` option that give a query argument a
+default as well, unless they have the declared name already, and the project's
+own tests and documents. The diff of `.sdk/model/entity` after `generate` lists
+the names that changed, each on an `n:` line. The `or:` line that follows it
+holds the declared name.
+
+**No client refuses an earlier name.** A list, load or remove sends it as a
+query parameter that the API does not declare, and a create, update or patch
+sends it in the body. The types of `ts` report one that a call writes out in
+its argument.
+
+To keep an earlier name, rename the argument in the project's guide,
+`.sdk/model/guide/guide.aontu`, under the path and by the kind of parameter it
+is:
+
+```aontu
+guide: entity: item: path: "/boxes/{box_id}/items": rename: {
+  query: { include_sources: include_source }
+  header: { "X-Request-Id": x_request_id }
+  cookie: { "session-id": session_id }
+}
+```
+
+The request still sends the declared name. A rename that the guide already has
+for such an argument keeps working, whether its key is the declared name or the
+name that apidef 10 gave.
+
+A declared name need not be an identifier. A call passes it as a string key,
+`'page[size]'` in `ts`, and the typed structs of `go` hold it in a field's
+`json` tag. [Typed models](../reference/typed-models.md#names-in-a-type-module)
+lists what each type module declares for such a name.
+
+### Expect no body where the definition declares none
+
+From apidef 11, the model marks a `POST`, `PUT` or `PATCH` operation whose
+definition declares no request body, with `nb: true` on its point. When a call
+passed nothing beyond the arguments of such an operation, a create, update or
+patch sent `{}` as JSON, or the arguments that share a name with a field of the
+record. It now sends no body and no `Content-Type`, because some servers refuse
+a request that declares JSON and holds none. A `Content-Type` that the call
+passes in its own `headers` still goes out. A list, load or remove that the API
+routes to such an operation sent no body before, and now sends no
+`Content-Type` either.
+
+**A name beyond the arguments is still sent, as JSON.** A definition can have
+left its body out by mistake, and the SDK does not drop what a call passes:
+
+```ts
+// POST /sessions declares no request body.
+await client.Session().create({})             // sends no body
+await client.Session().create({ note: 'n' })  // sends {"note":"n"}
+```
+
+The operation's type takes its arguments alone, where it took every field of
+the record before. The types of `ts` report a field that a call writes out, but
+not on an operation without an argument, such as `POST /sessions`.
+
+Look for these operations once apidef has moved:
+
+```bash
+grep -rn 'nb: true' .sdk/model/entity
+```
+
+Then ask of each whether the API takes a body after all. A definition can
+forget one: of 189 such operations in nine definitions of real APIs, about 20
+look like it, among them updates that name nothing to change. That count comes
+from reading the definitions, and not from calling the APIs. Where the API
+takes a body, declare it in the definition, and the operation sends it and is
+typed by it. Where the definition is not yours to change, name the body's media
+type in the project's guide, `.sdk/model/guide/guide.aontu`, under the path and
+the operation:
+
+```aontu
+guide: entity: member: path: "/members/{member_id}": op: update: body: media: "application/json"
+```
+
+The operation then sends its body as before, `{}` included. Its type names no
+field of it, since only a definition says which it takes.
 
 ### Use two generated SDKs in one program
 
@@ -6187,6 +6342,24 @@ A project that last generated its `lua` SDK with a generator older than 4.73.0
 has no record of its own output, so the modules stay at their earlier places as
 well. Delete the `lua/` folder there before you generate.
 
+### Expect other members in the type modules of C, Rust, Swift, C++ and Java
+
+This part concerns a project on any version of apidef. The types of `c` and
+`rust` write a member's words in snake case, where they ran them together:
+
+| The model's name | Earlier member | 5.6.0 |
+|---|---|---|
+| `createdAt` | `createdat` | `created_at` |
+| `pageSize` | `pagesize` | `page_size` |
+| `expand[]` | `expand__` | `expand` |
+| `$body` | `_body` | `body` |
+
+Where two names met in one member, as `page[size]` and `page_size` did, a type
+of `c`, `rust`, `swift`, `cpp` or `java` left the second out. It now numbers one
+of the two, `page_size2`, and a comment gives the name on the wire. No operation
+takes one of these types, so only code of the project's own that builds or reads
+one has to change.
+
 ### Install a `lua` or `perl` SDK as a package
 
 An SDK installed as a rock, or with `perl Makefile.PL` and `make install`, did
@@ -6219,6 +6392,127 @@ the helper there, as the README of such an SDK now says.
 In a `lua` SDK with a plugin of the `binary` feature and without the `secrets`
 feature, `make build` and `make test` stopped for a source file that the SDK
 does not hold. Both run again.
+
+### A feature's required option is asked for only where the feature is on
+
+Where the model marks an option of a feature as required, a constructor asked
+for it whether the client had the feature on or not. With this line, a client
+that never retries could not be made without a `jitter`:
+
+```aontu
+main: kit: option: 'feature.retry.jitter': required: true
+```
+
+The refusal, `option_required`, now goes to a client that has the feature on and
+no value for the option. It is the same however the feature came to be on: by
+its `active` option, by the list form of `feature`, or by the model. A client
+that has the feature off is made without the option, in every target.
+
+### A test client is made without a required option of any type
+
+An option of your own declared with a `type` alone and marked `required` was
+refused by validation instead: with `options_invalid`, in test mode as well.
+
+```aontu
+main: kit: option: region: { type: '`$STRING`', required: true }
+```
+
+A client that leaves out such an option is now refused with `option_required`,
+naming it, and a client in test mode is made without it.
+
+### Set the default of a feature's option in the feature's config
+
+A `default` on the record of a feature's option changed no client, because a
+client starts the option from the feature's own config. Nothing said so, and the
+README and the REFERENCE printed the record's value as the default. Both now
+print the one the client starts from, and generation warns of each such record
+(`option-default`). The warning ends with the line that sets it:
+
+```aontu
+main: kit: feature: retry: config: options: retries: 5
+```
+
+Write that line in your model in place of the record's `default`.
+
+### Take the flag off a required option that has a default
+
+`required: true` on an option each client starts with a value of refuses no
+client. Generation now warns of it (`option-required`), and prints the value: it
+says so of `headers`, and of `base` where the API definition names a server.
+[The model reference](../reference/model.md#a-required-option-every-client-starts-with)
+lists the cases, and how to declare an option that a caller has to set.
+
+### Expect a path to keep the query it holds
+
+The `path` of a `direct()` or `prepare()` call can hold a query, and so can a
+route in your API definition. Earlier releases took that query for a part of
+the route. The parameters of the request then started a second query, and a `//`
+inside the path's own query lost a slash. The parameters now follow the query
+that the path holds, and a fragment ends the URL:
+
+| The call | The URL before | The URL now |
+| --- | --- | --- |
+| `path: '/x?page=2'` | `/x?page=2` | `/x?page=2` |
+| `path: '/x?page=2', query: { size: 5 }` | `/x?page=2?size=5` | `/x?page=2&size=5` |
+| `path: '/x?page=2'`, where the API takes a credential in the query | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?page=2#top', query: { size: 5 }` | `/x?page=2#top?size=5` | `/x?page=2&size=5#top` |
+| `path: '/x?next=https://a/b'` | `/x?next=https:/a/b` | `/x?next=https://a/b` |
+
+A `{param}` placeholder in the path's own query is still filled, and one that no
+parameter fills is still refused. A path without a `?` or a `#` makes the URL
+it made before. If your code worked around the second `?`, by writing every
+parameter into `path`, it can stay as it is.
+
+### Expect a write without a body to state its length
+
+This part concerns a project on any version of apidef. A `POST`, `PUT` or
+`PATCH` that carries no body now states `Content-Length: 0` in `php`, `rust`
+and `lua`, as does a `PATCH` in `perl`. Every other built-in transport already
+states it. Some servers answer `411` to a write that states no length. Such a
+request comes from `direct()` without a body, and from a list or a load that the
+API routes to one of these methods when the call passes nothing to put in it.
+
+In `elixir`, whose HTTP client refuses a `POST` or a `PATCH` without a body, such
+a request failed. It is now sent, with an empty one. In `rb`, such a request
+declared its empty body as a form where it had no `Content-Type`, and now
+declares none.
+
+### Send the same request in every language
+
+Seven targets let the language of the machine change what an SDK sends, reads
+and hides. In German and in many other languages the number 2.5 is written
+`2,5`, and in Turkish and Azerbaijani the small letter of `I` is `ı`, so a name
+in capitals was read as another name. `clojure`, `csharp`, `java` and `scala`
+take their language from the system. `c`, `cpp` and `lua` do so only in a program
+that asks for it, with `setlocale(LC_ALL, "")` or `os.setlocale("")`.
+
+Each of them now folds names, writes and reads numbers, and puts names in order
+in the same way on every machine. These are the changes you can notice:
+
+| Target | Before | Now |
+| --- | --- | --- |
+| `c`, in German | a header given the number 2.5 was sent as `2,5`, and a price of `0.25` in a response header counted as 0 | `2.5`, and 0.25 |
+| `lua`, in German | a query parameter given the number 2.5 was sent as `2,5` | `2.5` |
+| `lua`, in every language | a number in a header or a query had 14 digits at most | as many digits as the number needs |
+| `cpp` and `scala`, in Turkish | the value of a key such as `AUTHORIZATION`, written in capitals, was not masked in logs and errors | masked |
+
+The message that refuses a call over the budget of the `cost` feature now writes
+both amounts with a point in every language. In German, `c`, `cpp`, `csharp`,
+`java` and `lua` wrote a comma. `c`, `cpp` and `lua` also rounded the amounts, in
+every language, and now write them in full. A test of your own that compares the
+whole message can need the new text.
+
+A feature or a component of your own that changes a name's case or writes a
+number still follows the machine. In `c`, `cpp` and `lua`, call the helpers in
+`core/ascii.h`, `core/ascii.hpp` and `utility/ascii.lua` instead. On the JVM pass
+`Locale.ROOT`, and in `csharp` pass `CultureInfo.InvariantCulture`.
+
+The validation library inside a `c`, `cpp`, `lua` or `clojure` SDK still reads
+its own type names by the language of the machine. So in Turkish, no `c`, `lua`
+or `clojure` client can be created, nor a `cpp` client that sets the options of
+a feature. Until a later release brings the corrected library, start such a
+program in another language, for example with `-Duser.language=en` for
+`clojure`, or without its call of `setlocale`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
