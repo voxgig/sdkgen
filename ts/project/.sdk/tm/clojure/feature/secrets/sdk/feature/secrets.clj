@@ -527,18 +527,6 @@
     (str bare (when (seq kept) (str "?" (str/join "&" kept))) fragment)))
 
 
-;; The cookie header as u-prepare-auth's apply-cookie! writes it: the other
-;; cookies kept in order, the credential's replaced, and no header when none
-;; is left. cookie-keep is private to core, so it is reached through its var.
-(defn- recookie! [headers name token]
-  (let [existing (vs/getprop headers "cookie")
-        kept (cond-> (if (string? existing) (#'core/cookie-keep existing #{name}) [])
-               (some? token) (conj (str name "=" token)))]
-    (if (empty? kept)
-      (vs/delprop headers "cookie")
-      (.put ^java.util.Map headers "cookie" (str/join "; " kept)))))
-
-
 ;; Write a scheme's credential, the target's by default, into THIS request
 ;; where u-prepare-auth placed it - same name, same prefix - so the two cannot
 ;; drift: a header or the cookie in place on the fetchdef's "headers", the
@@ -558,7 +546,8 @@
      (cond
        (= "query" where) (requery url name token)
        (not (vs/ismap headers)) url
-       (= "cookie" where) (do (recookie! headers name token) url)
+       (= "cookie" where)
+       (do (core/set-cookies! headers (conj (core/sent-cookies headers [name]) (str name "=" token))) url)
        :else
        (let [value (if (= "basic" (vs/getprop scheme "kind")) (pair! fa token scheme) token)
              prefix (let [p (if lone (opt fa "auth.prefix") (vs/getprop auth "prefix"))]
@@ -621,15 +610,16 @@
       (try (buy fa) (catch Throwable _ nil)))))
 
 
-;; Whether a call's own headers hold the one a scheme's credential goes in.
+;; Whether a call passes a scheme's credential itself.
 (defn- owns? [fa scheme own]
   (and (some? scheme) (core/carries? (st fa :rootctx) scheme (st fa :lone) own)))
 
 
 ;; Each credential of the set the chain or the exchange holds goes where
-;; u-prepare-auth placed the scheme's option: that step runs before this seam
-;; and reads the options, and what is held here never lands in them. A signing
-;; scheme's keys are the signer's.
+;; u-prepare-auth placed the scheme's option, over what the caller set under a
+;; scheme's name and beside what the call passes: that step runs before this
+;; seam and reads the options, and what is held here never lands in them. A
+;; signing scheme's keys are the signer's.
 (defn- place! [fa own url fetchdef]
   (let [root (st fa :rootctx)
         signing (true? (core/feature-option root "hmac" "active"))
@@ -643,9 +633,9 @@
                       (or (and signs signing) (owns? fa scheme own)) [tokens lacking]
                       (seq held) [(conj tokens [scheme held]) lacking]
                       :else [tokens (conj lacking scheme)])))
-                [[] []] (st fa :schemes))]
-    (when (seq tokens)
-      (core/drop-caller-headers! root (vs/getprop fetchdef "headers") own lacking))
+                [[] []] (st fa :schemes))
+        gone (when (seq tokens) (core/drop-caller! root (vs/getprop fetchdef "headers") own lacking))
+        url (reduce (fn [url name] (requery url name nil)) url gone)]
     (reduce (fn [url [scheme token]] (reauth! fa url fetchdef token scheme)) url tokens)))
 
 
@@ -656,7 +646,7 @@
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
   ;; and never an unauthenticated send.
-  (let [own (core/own-headers ctx)
+  (let [own (core/own-names ctx)
         owned (owns? fa (st fa :target) own)
         ;; A call that passes the client's one credential itself needs nothing
         ;; resolved or bought for it.

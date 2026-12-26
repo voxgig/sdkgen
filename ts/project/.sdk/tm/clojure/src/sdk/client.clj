@@ -142,6 +142,7 @@
         fetchargs (or fetchargs (vs/jm))
         ctx (core/make-context (vs/jm "opname" "prepare" "ctrl" (core/direct-ctrl fetchargs))
                                (core/client-root-ctx client))
+        _ (core/out-set! ctx "direct" fetchargs)
         path0 (vs/getprop fetchargs "path")
         path (if (string? path0) path0 "")
         method0 (vs/getprop fetchargs "method")
@@ -154,7 +155,7 @@
                                                    (:path (core/OPTION "allow.method")) " value: \""
                                                    (core/listed allow-method) "\"")))))
         params (core/direct-params ctx path (core/to-map (vs/getprop fetchargs "params")))
-        query (let [q (core/to-map (vs/getprop fetchargs "query"))] (if q q (vs/jm)))
+        query (or (core/to-map (vs/clone (vs/getprop fetchargs "query"))) (vs/jm))
         headers ((core/uget ctx :prepare-headers) ctx)
         gstr (fn [id] (let [v (core/option ctx (core/OPTION id))] (if (string? v) v "")))
         spec (core/make-spec (vs/jm "base" (gstr "base") "prefix" (gstr "path.prefix") "suffix" (gstr "path.suffix")
@@ -200,6 +201,7 @@
       (let [fetchdef (:fd pr)
             ctx (core/make-context (vs/jm "opname" "direct" "ctrl" (core/direct-ctrl fetchargs))
                                    (core/client-root-ctx client))
+            _ (core/out-set! ctx "direct" fetchargs)
             url (or (vs/getprop fetchdef "url") "")
             [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
         (cond

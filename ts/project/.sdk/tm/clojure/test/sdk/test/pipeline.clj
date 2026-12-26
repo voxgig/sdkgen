@@ -619,9 +619,9 @@
                          (let [ctx (auth-ctx opts spec)]
                            ((core/uget ctx :prepare-auth) ctx)
                            (when cred (mget (bag spec (:where cred)) (:name cred))))))
-              ;; Where no credential is placed, a header under the scheme's name is
-              ;; the caller's and goes out; a query or cookie credential is dropped.
-              left (when (and cred (= "headers" (:where cred)) (= "" (:pair cred))) "stale")]
+              ;; Where no credential is placed, what holds the scheme's name is the
+              ;; caller's and goes out.
+              left (when cred (str (:pair cred) "stale"))]
           (chk "auth-guards-missing-spec"
                (fn [] (let [ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) nil)]
                         (t/is-eq (:code (second ((core/uget ctx :prepare-auth) ctx))) "auth_no_spec" "no spec"))))
@@ -648,6 +648,34 @@
                                "none placed")))
           (chk "auth-missing-credential-places-none"
                (fn [] (t/is-eq (placed (vs/jm "auth" (auth "Bearer")) "stale") left "none placed")))
+          ;; A header's name has no case, the header that holds the cookies included; a
+          ;; cookie's and a query parameter's name has one.
+          (chk "auth-replaces-the-callers-credential-and-what-a-call-passes-stays"
+               (fn []
+                 (when cred
+                   (let [pair (:pair cred)
+                         where (cond (not= "" pair) "cookie" (= "query" (:where cred)) "query" :else "header")
+                         own (if (= "cookie" where) (subs pair 0 (dec (count pair))) (:name cred))
+                         upper (.toUpperCase ^String own java.util.Locale/ROOT)
+                         other (if (= upper own) (core/fold-name own) upper)
+                         sends (fn [k value]
+                                 (case where
+                                   "query" (vs/jm "other" "1" other "2" own value)
+                                   "cookie" (vs/jm k (str "other=1; " other "=2; " own "=" value))
+                                   (vs/jm "x-other" "1" k value)))
+                         seeded (fn [] (sends (if (= "cookie" where) "Cookie" other) "stale"))
+                         replaced (sends (if (= "cookie" where) "cookie" own) (sent "K"))]
+                     (doseq [passes [false true]]
+                       (let [spec (bags)
+                             held (bag spec (:where cred))
+                             ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) spec)
+                             args (vs/jm where (vs/jt (vs/jm "name" "own" "orig" own)))]
+                         (.putAll ^java.util.Map held (seeded))
+                         (core/oset! ctx :point (vs/jm "args" args))
+                         (when passes (core/oset! ctx :reqmatch (vs/jm "own" "stale")))
+                         ((core/uget ctx :prepare-auth) ctx)
+                         (t/is-deep held (if passes (seeded) replaced)
+                                    (if passes "an argument" "the caller's"))))))))
           ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
           (chk "auth-basic-joins-user-and-password"
                (fn [] (if-not basic?
