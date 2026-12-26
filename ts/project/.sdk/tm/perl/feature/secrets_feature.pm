@@ -446,7 +446,7 @@ sub transport {
 
   # A call that passes the client's one credential itself needs nothing
   # resolved or bought for it.
-  my @own = ProjectNameUtilities::own_headers($ctx);
+  my @own = ProjectNameUtilities::own_names($ctx);
   my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
   return $inner->($ctx, $url, $fetchdef) if !defined $self->{initerr} && $self->{lone} && $owned;
 
@@ -473,18 +473,19 @@ sub transport {
 }
 
 
-# Whether a call's own headers hold the one a scheme's credential goes in.
+# Whether a call passes a scheme's credential itself.
 sub _owns {
   my ($self, $own, $scheme) = @_;
   my %own = map { ($_ => 1) } @$own;
   return scalar grep { $own{$_} }
-    ProjectNameUtilities::scheme_headers($self->{ctx}, [$scheme], $self->{lone});
+    ProjectNameUtilities::scheme_names($self->{ctx}, [$scheme], $self->{lone});
 }
 
 
 # Place each credential of the set the chain or the exchange holds, where
-# prepare_auth placed the scheme's option: prepare_auth runs before this
-# seam and reads the options, and what is held here never lands in them.
+# prepare_auth placed the scheme's option, over what the caller set under a
+# scheme's name and beside what the call passes: prepare_auth runs before
+# this seam and reads the options, and what is held here never lands in them.
 # A signing scheme's keys are the signer's to read.
 sub _place {
   my ($self, $own, $url, $fetchdef) = @_;
@@ -505,7 +506,10 @@ sub _place {
     }
   }
 
-  ProjectNameUtilities::drop_caller_headers($self->{ctx}, $fetchdef->{headers}, $own, \@lacking) if @held;
+  if (@held) {
+    $url = _requery($url, $_, undef)
+      for ProjectNameUtilities::drop_caller($self->{ctx}, $fetchdef->{headers}, $own, \@lacking);
+  }
   $url = $self->_reauth($url, $fetchdef, $_->[1], $_->[0]) for @held;
   return $url;
 }
@@ -737,12 +741,7 @@ sub _reauth {
   return $url unless Voxgig::Struct::ismap($headers);
 
   if ('cookie' eq $where) {
-    # As prepare_auth's set_cookie: another cookie the caller set survives.
-    my $existing = $headers->{cookie};
-    my @kept = defined $existing && !ref $existing
-      ? @{ ProjectNameUtilities::cookie_keep($existing, { $name => 1 }) } : ();
-    push @kept, "$name=$token";
-    $headers->{cookie} = join('; ', @kept);
+    ProjectNameUtilities::set_cookies($headers, ProjectNameUtilities::sent_cookies($headers, $name), "$name=$token");
     return $url;
   }
 

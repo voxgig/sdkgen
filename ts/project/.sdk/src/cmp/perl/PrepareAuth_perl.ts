@@ -105,8 +105,7 @@ package ${Name}Utilities;
 our %REGISTRY;
 
 my $OPTION = \\%${Name}Option::OPTION;
-${cookie ? `my $COOKIE_HEADER = 'cookie';
-` : ''}
+
 my $text = sub {
   my ($v) = @_;
   return defined $v && !ref $v && '' ne $v ? "$v" : undef;
@@ -128,30 +127,23 @@ my $placement = sub {
   my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
   my $where = $text->($auth->{in}) // 'header';
   my $fold = sub { 'header' eq $where ? lc $_[0] : $_[0] };
-  my $declared = $fold->($text->($auth->{name}) // '');
   my $asked = $lone ? $text->(${Name}Option::option($ctx, $OPTION->{'auth.name'})) : undef;
   my $prefix = $lone ? ${Name}Option::option($ctx, $OPTION->{'auth.prefix'}) : $auth->{prefix};
   return {
-    'where' => $where, 'declared' => $declared,
-    'name' => defined $asked ? $fold->($asked) : $declared,
+    'where' => $where, 'name' => $fold->($asked // $text->($auth->{name}) // ''),
     'prefix' => defined $prefix && !ref $prefix ? "$prefix" : '',
   };
 };
 
 
-# Sets the credential under a name, or with none removes it.
+# Sets the credential under a name.
 my $place = sub {
   my ($ctx, $where, $name, $value) = @_;
   my $spec = $ctx->{spec};
 ${query ? `
   if ('query' eq $where) {
     $spec->{query} = {} unless Voxgig::Struct::ismap($spec->{query});
-    if (defined $value) {
-      $spec->{query}{$name} = $value;
-    }
-    else {
-      delete $spec->{query}{$name};
-    }
+    $spec->{query}{$name} = $value;
     return;
   }
 ` : ''}
@@ -160,20 +152,12 @@ ${query ? `
 ${cookie ? `
   # A cookie has no header of its own: its pair sits in the cookie header.
   if ('cookie' eq $where) {
-    my $existing = $headers->{$COOKIE_HEADER};
-    my @kept = defined $existing && !ref $existing ? @{ cookie_keep($existing, { $name => 1 }) } : ();
-    push @kept, "$name=$value" if defined $value;
-    if (@kept) {
-      $headers->{$COOKIE_HEADER} = join('; ', @kept);
-    }
-    else {
-      delete $headers->{$COOKIE_HEADER};
-    }
+    set_cookies($headers, sent_cookies($headers, $name), "$name=$value");
     return;
   }
 ` : ''}
   drop_headers($headers, $name);
-  $headers->{$name} = $value if defined $value;
+  $headers->{$name} = $value;
   return;
 };
 
@@ -205,17 +189,17 @@ ${spec.basic ? `
 };
 
 
-# Whether a call's or a caller's headers hold the one a scheme sends its credential in.
+# Whether one of these names is one the scheme sends under.
 my $carries = sub {
-  my ($ctx, $scheme, $lone, $held) = @_;
-  return scalar grep { $held->{$_} } scheme_headers($ctx, [$scheme], $lone);
+  my ($ctx, $scheme, $lone, $names) = @_;
+  return scalar grep { $names->{$_} } scheme_names($ctx, [$scheme], $lone);
 };
 
 
 # Whether the set's credential went onto this request, kept on the call's
 # context for the error a 401 or 403 becomes, with the feature it needed and
-# lacked. A scheme this step did not place counts as sent where the caller's
-# own header carries it, and with every one so carried there is no mark. None
+# lacked. A scheme this step did not place counts as sent where what the
+# caller set carries it, and with every one so carried there is no mark. None
 # where the secrets or station feature places the credential, later and
 # perhaps on another thread.
 my $credential_mark = sub {
@@ -260,20 +244,9 @@ $REGISTRY{prepare_auth} = sub {
   my @schemes = @{ set_schemes($set) };
   my $lone = 1 == @schemes ? 1 : 0;
   my $off = ${Name}Helpers::is_false(${Name}Option::option($ctx, $OPTION->{'auth.active'})) ? 1 : 0;
-  my %own = map { ($_ => 1) } own_headers($ctx);
-  register_headers($ctx);
-${query || cookie ? `
-  # Every query parameter and cookie the API's first set and this set send
-  # under is this step's, and what it does not send there goes: a credential
-  # left under one would travel beside the set's.
-  for my $each ([set_schemes((config_sets($ctx))[0]), 0], [\\@schemes, $lone]) {
-    my ($list, $alone) = @$each;
-    for my $at (map { $placement->($ctx, $_, $alone) } @$list) {
-      next if 'header' eq $at->{where};
-      $place->($ctx, $at->{where}, $_, undef) for $at->{declared}, $at->{name};
-    }
-  }
-` : ''}
+  my %own = map { ($_ => 1) } own_names($ctx);
+  register_caller($ctx);
+
   # A client with auth switched off sends no credential, and is marked
   # before its set is read.
   my $marked = $off;
@@ -290,7 +263,7 @@ ${query || cookie ? `
     }
 
     $marked = 1;
-    # A call's own header under the scheme's name is its credential.
+    # What a call passes itself under the scheme's name is its credential.
     next if $carries->($ctx, $scheme, $lone, \\%own);
 
     if ($signs) {
@@ -313,9 +286,11 @@ ${query || cookie ? `
     push @sends, [$at, 'header' eq $at->{where} && '' ne $at->{prefix} ? "$at->{prefix} $value" : $value];
   }
 
-  drop_caller_headers($ctx, $spec->{headers}, [keys %own], \\@lacking) if $signed || @sends;
-  # What the caller's own headers carry, read before the credentials go in.
-  my %carried = map { (lc $_ => 1) } Voxgig::Struct::ismap($spec->{headers}) ? keys %{ $spec->{headers} } : ();
+  if ($signed || @sends) {
+    delete $spec->{query}{$_} for drop_caller($ctx, $spec->{headers}, [keys %own], \\@lacking);
+  }
+  # What the caller set carries, read before the credentials go in.
+  my %carried = map { ($_ => 1) } sent_names($ctx);
   $place->($ctx, $_->[0]{where}, $_->[0]{name}, $_->[1]) for @sends;
 
   $credential_mark->($ctx, $set, \\@lacking, \\%carried, $feature) if $marked;
