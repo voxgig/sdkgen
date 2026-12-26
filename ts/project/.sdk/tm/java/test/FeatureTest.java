@@ -70,6 +70,7 @@ import JAVAPACKAGE.feature.StreamingFeature;
 import JAVAPACKAGE.feature.TelemetryFeature;
 import JAVAPACKAGE.feature.TimeoutFeature;
 import JAVAPACKAGE.feature.ValidateFeature;
+import JAVAPACKAGE.utility.Json;
 
 @SuppressWarnings({"unchecked"})
 public class FeatureTest {
@@ -1420,6 +1421,96 @@ public class FeatureTest {
   }
 
   // --- paging ---------------------------------------------------------------------
+
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves.
+  private static final String PAGING_CASES = """
+      [
+        {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": "c2"}},
+          "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+        {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": ""}},
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+          "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+          "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+          "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+        {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+          "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+          "bodies": [{"page": 1}, {"page": 2}]},
+        {"name": "a more flag that wins over a cursor",
+          "page": {"cursor": "body.page.end", "more": "body.page.more"},
+          "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+          "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+        {"name": "a total", "page": {"total": "body.meta.count"},
+          "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+        {"name": "a total the header states", "page": {"total": "body.meta.count"},
+          "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+        {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+          "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+        {"name": "a route that takes a cursor", "query": ["cursor"],
+          "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+        {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+          "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+      ]
+      """;
+
+  // A point as the generated config writes it.
+  private static Map<String, Object> pagingPoint(Map<String, Object> c) {
+    Map<String, Object> transform = fhMap("res", "`body.items`");
+    if (c.get("page") instanceof Map<?, ?> page) {
+      Map<String, Object> parts = new LinkedHashMap<>();
+      page.forEach((part, path) -> parts.put((String) part, "`" + path + "`"));
+      transform.put("page", parts);
+    }
+    List<Object> query = new ArrayList<>();
+    if (c.get("query") instanceof List<?> names) {
+      names.forEach(name -> query.add(fhMap("name", name, "orig", name, "kind", "query")));
+    }
+    Map<String, Object> point = fhMap("kind", "http", "method", "GET",
+        "args", fhMap("query", query), "transform", transform);
+    if (c.get("fields") != null) {
+      point.put("method", "POST");
+      point.put("fields", c.get("fields"));
+    }
+    return point;
+  }
+
+  @Test
+  public void paging_followsWhatTheConfigSays() {
+    assumeFeatures("paging");
+    for (Object each : (List<Object>) Json.parse(PAGING_CASES)) {
+      Map<String, Object> c = (Map<String, Object>) each;
+      String name = (String) c.get("name");
+      FhRecorder rec = new FhRecorder();
+      rec.reply = (n, fetchdef) ->
+          fhResponse(200, c.get("res"), (Map<String, Object>) c.get("headers"));
+      FhHarness h = fhMake(rec::fetch,
+          fhF(new PagingFeature(), (Map<String, Object>) c.get("options")));
+      Map<String, Object> pg = new LinkedHashMap<>();
+      List<Object> urls = (List<Object>) c.get("urls");
+      List<Object> bodies = (List<Object>) c.get("bodies");
+      for (int n = 0; n < urls.size(); n++) {
+        Map<String, Object> point = pagingPoint(c);
+        Map<String, Object> body = c.get("body") == null
+            ? null : new LinkedHashMap<>((Map<String, Object>) c.get("body"));
+        h.op(fhOp("list").method((String) point.get("method")).path("/w").point(point)
+            .body(body).ctrl(fhMap("paging", pg)));
+        assertEquals("http://api.test" + urls.get(n), rec.url(n), name);
+        if (bodies != null) {
+          assertEquals(bodies.get(n), Json.parse((String) rec.fetchdef(n).get("body")), name);
+        }
+        if (n == 0) {
+          ((Map<String, Object>) c.get("paging")).forEach((part, want) ->
+              assertEquals(String.valueOf(want), String.valueOf(pg.get(part)), name + ": " + part));
+        }
+      }
+    }
+  }
 
   @Test
   public void paging_stampsPageLimitAndReadsHeaders() {

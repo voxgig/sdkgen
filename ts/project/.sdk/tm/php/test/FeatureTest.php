@@ -302,6 +302,7 @@ class FtHarness
             $ctx->transfer = $co['transfer'];
         }
         $ctx->ctrl = $ctrl;
+        $ctx->point = $o['point'] ?? null;
 
         ($utility->feature_hook)($ctx, 'PostConstructEntity');
 
@@ -1585,6 +1586,85 @@ class FeatureTest extends TestCase
 
 
     // --- paging ---------------------------------------------------------------
+
+    // What the config says of a list's paging, the answer the list gets, the
+    // requests it sends and the record it leaves.
+    private const PAGING_CASES = <<<'JSON'
+        [
+          {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": "c2"}},
+            "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+          {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": ""}},
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+            "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+            "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+            "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+          {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+            "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+            "bodies": [{"page": 1}, {"page": 2}]},
+          {"name": "a more flag that wins over a cursor",
+            "page": {"cursor": "body.page.end", "more": "body.page.more"},
+            "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+            "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+          {"name": "a total", "page": {"total": "body.meta.count"},
+            "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+          {"name": "a total the header states", "page": {"total": "body.meta.count"},
+            "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+          {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+            "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+          {"name": "a route that takes a cursor", "query": ["cursor"],
+            "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+          {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+            "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+        ]
+        JSON;
+
+    // A point as the generated config writes it.
+    private static function pagingPoint(array $case): array
+    {
+        $query = array_map(fn($name) => ['name' => $name, 'orig' => $name, 'kind' => 'query'],
+            $case['query'] ?? []);
+        $point = ['kind' => 'http', 'method' => 'GET', 'args' => ['query' => $query],
+            'transform' => ['res' => '`body.items`']];
+        foreach ($case['page'] ?? [] as $part => $path) {
+            $point['transform']['page'][$part] = "`$path`";
+        }
+        return isset($case['fields'])
+            ? array_merge($point, ['method' => 'POST', 'fields' => $case['fields']]) : $point;
+    }
+
+    public function test_paging_follows_what_the_config_says(): void
+    {
+        $this->needs('paging');
+        foreach (json_decode(self::PAGING_CASES, true) as $case) {
+            $rec = new FtRecorder(fn(int $_n) =>
+                FtHarness::response(200, $case['res'], $case['headers'] ?? []));
+            $h = new FtHarness([
+                ['name' => 'paging', 'options' => $case['options'] ?? []],
+            ], $rec->server());
+            $written = [];
+            foreach ($case['urls'] as $n => $url) {
+                $point = self::pagingPoint($case);
+                $res = $h->op(['op' => 'list', 'method' => $point['method'], 'path' => '/w',
+                    'point' => $point, 'body' => $case['body'] ?? null, 'ctrl' => ['paging' => $written]]);
+                $written = $res['ctx']->ctrl->paging;
+                $this->assertSame('http://api.test' . $url, $rec->calls[$n]['url'], $case['name']);
+                if (isset($case['bodies'])) {
+                    $this->assertEquals($case['bodies'][$n],
+                        json_decode($rec->calls[$n]['fetchdef']['body'], true), $case['name']);
+                }
+                if (0 === $n) {
+                    $this->assertEquals($case['paging'],
+                        array_intersect_key($written, $case['paging']), $case['name']);
+                }
+            }
+        }
+    }
 
     public function test_paging_stamps_page_limit_and_reads_header_signals(): void
     {

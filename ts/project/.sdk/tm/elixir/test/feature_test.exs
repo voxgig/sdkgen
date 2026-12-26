@@ -1330,6 +1330,114 @@ defmodule ProjectName.FeatureTest do
 
   # === paging ===
 
+  # What the config says of a list's paging, the answer the list gets, the
+  # requests it sends and the record it leaves.
+  @paging_cases ~S"""
+  [
+    {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+      "res": {"cursor": "c1", "meta": {"after": "c2"}},
+      "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+    {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+      "res": {"cursor": "c1", "meta": {"after": ""}},
+      "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+    {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+      "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+      "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+      "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+    {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+      "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+      "bodies": [{"page": 1}, {"page": 2}]},
+    {"name": "a more flag that wins over a cursor",
+      "page": {"cursor": "body.page.end", "more": "body.page.more"},
+      "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+      "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+    {"name": "a total", "page": {"total": "body.meta.count"},
+      "res": {"meta": {"count": 240}},
+      "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    {"name": "a total the header states", "page": {"total": "body.meta.count"},
+      "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+      "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+      "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+      "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    {"name": "a route that takes a cursor", "query": ["cursor"],
+      "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+    {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+      "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+  ]
+  """
+
+  # A point as the generated config writes it.
+  defp paging_point(c) do
+    transform = S.jm(["res", "`body.items`"])
+    page = S.getprop(c, "page")
+
+    if S.ismap(page) do
+      parts = Enum.flat_map(H.entries(page), fn {part, path} -> [part, "`" <> path <> "`"] end)
+      S.setprop(transform, "page", S.jm(parts))
+    end
+
+    query =
+      for name <- elems(S.getprop(c, "query")), do: S.jm(["name", name, "orig", name, "kind", "query"])
+
+    point =
+      S.jm(["kind", "http", "method", "GET", "args", S.jm(["query", S.jt(query)]), "transform", transform])
+
+    if S.getprop(c, "fields") != nil do
+      S.setprop(point, "method", "POST")
+      S.setprop(point, "fields", S.getprop(c, "fields"))
+    end
+
+    point
+  end
+
+  defp elems(list) do
+    if S.islist(list) and S.size(list) > 0,
+      do: for(i <- 0..(S.size(list) - 1), do: S.getelem(list, i)),
+      else: []
+  end
+
+  test "paging follows what the config says" do
+    if has?("paging") do
+      for c <- elems(ProjectName.Json.parse(@paging_cases)) do
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            {FH.make_response(200, S.getprop(c, "res"), S.getprop(c, "headers")), nil}
+          end)
+
+        h = harness([fspec("paging", S.getprop(c, "options") || %{})], %{server: server})
+        paging = S.jm([])
+
+        for {path, n} <- Enum.with_index(elems(S.getprop(c, "urls"))) do
+          point = paging_point(c)
+
+          FH.op(h, %{
+            op: "list",
+            method: S.getprop(point, "method"),
+            path: "/w",
+            point: point,
+            body: S.clone(S.getprop(c, "body")),
+            ctrl: S.jm(["paging", paging])
+          })
+
+          assert call_url(calls, n) == "http://api.test" <> path
+
+          if S.getprop(c, "bodies") != nil do
+            sent = ProjectName.Json.parse(fd_prop(calls, n, "body"))
+            assert S.stringify(sent) == S.stringify(S.getelem(S.getprop(c, "bodies"), n))
+          end
+
+          if n == 0 do
+            for key <- S.keysof(S.getprop(c, "paging")) do
+              assert {S.getprop(c, "name"), key, S.getprop(paging, key)} ==
+                       {S.getprop(c, "name"), key, S.getprop(S.getprop(c, "paging"), key)}
+            end
+          end
+        end
+      end
+    end
+  end
+
   test "paging stamps page limit and reads header signals" do
     if has?("paging") do
       {server, calls} =

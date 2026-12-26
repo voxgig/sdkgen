@@ -3,6 +3,7 @@ package feature
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -150,24 +151,96 @@ func (f *PagingFeature) PreRequest(ctx *core.Context) {
 	}
 
 	if cursor, has := paging["cursor"]; has && cursor != nil {
-		spec.Query[cursorParam] = cursor
+		pagingPlace(ctx, cursorParam)[cursorParam] = cursor
 	} else if next, ok := paging["next"].(string); ok && !pagingForeign(next, spec.Base) {
 		pagingFollow(spec, next)
-	} else if spec.Query[pageParam] == nil {
+	} else {
 		// A record written back by PreResult holds the page just fetched as
 		// "page" and the one to fetch as "nextPage", so nextPage wins.
 		if next, has := paging["nextPage"]; has && next != nil {
-			spec.Query[pageParam] = next
+			pagingFill(ctx, pageParam, next)
 		} else if page, has := paging["page"]; has && page != nil {
-			spec.Query[pageParam] = page
-		} else {
-			spec.Query[pageParam] = foptInt(f.options, "startPage", 1)
+			pagingFill(ctx, pageParam, page)
+		} else if !pagingByCursor(ctx.Point, cursorParam, pageParam) {
+			pagingFill(ctx, pageParam, foptInt(f.options, "startPage", 1))
 		}
 	}
 
-	if f.options["limit"] != nil && spec.Query[limitParam] == nil {
-		spec.Query[limitParam] = foptInt(f.options, "limit", 0)
+	if f.options["limit"] != nil {
+		pagingFill(ctx, limitParam, foptInt(f.options, "limit", 0))
 	}
+}
+
+// Where the model says a list on this point puts the parts of a page.
+func pagingForm(point any) map[string]any {
+	form, _ := vs.GetPath(point, []any{"transform", "page"}).(map[string]any)
+	return form
+}
+
+// What the answer holds at a path the model writes between backticks.
+func pagingAt(result *core.Result, path any) any {
+	text, ok := path.(string)
+	if !ok {
+		return nil
+	}
+	return vs.GetPath(map[string]any{"headers": result.Headers, "body": result.Body},
+		strings.ReplaceAll(text, "`", ""))
+}
+
+// A cursor or a link is text or a number. An empty text is none, as a last
+// page's cursor often is.
+func pagingMark(val any) any {
+	switch v := val.(type) {
+	case string:
+		if v != "" {
+			return v
+		}
+	case int, int64, float64:
+		return v
+	}
+	return nil
+}
+
+// Where a name travels: in the body where the route's body declares it, else
+// in the query.
+func pagingPlace(ctx *core.Context, name string) map[string]any {
+	spec := ctx.Spec
+	if !pagingInBody(ctx.Point, name) {
+		return spec.Query
+	}
+	if spec.Body == nil {
+		spec.Body = map[string]any{}
+	}
+	if body, ok := spec.Body.(map[string]any); ok {
+		return body
+	}
+	return spec.Query
+}
+
+func pagingFill(ctx *core.Context, name string, val any) {
+	place := pagingPlace(ctx, name)
+	if val != nil && place[name] == nil {
+		place[name] = val
+	}
+}
+
+func pagingInBody(point any, name string) bool {
+	fields, _ := vs.GetProp(point, "fields").([]any)
+	return slices.Contains(fields, any(name))
+}
+
+func pagingDeclares(point any, name string) bool {
+	query, _ := vs.GetPath(point, []any{"args", "query"}).([]any)
+	return pagingInBody(point, name) || slices.ContainsFunc(query, func(arg any) bool {
+		return vs.GetProp(arg, "name") == name || vs.GetProp(arg, "orig") == name
+	})
+}
+
+// A route that takes or answers a cursor and declares no page number starts
+// without one, since its server may refuse a parameter it does not declare.
+func pagingByCursor(point any, cursorParam string, pageParam string) bool {
+	return !pagingDeclares(point, pageParam) &&
+		(pagingForm(point)["cursor"] != nil || pagingDeclares(point, cursorParam))
 }
 
 // Relay pagination: the cursor is the `after` variable (or whatever the
@@ -219,10 +292,15 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 	headers := result.Headers
 	body := result.Body
 
+	// The parts of a page the model finds in the answer. Each is read at its
+	// path alone, and the others under their usual names in the body.
+	form := pagingForm(ctx.Point)
+
 	paging := map[string]any{
 		"hasMore": false,
 	}
 	f.headerNum(headers, "x-page", paging, "page")
+	pagingNum(pagingAt(result, form["total"]), paging, "totalCount")
 	f.headerNum(headers, "x-total-count", paging, "totalCount")
 	f.headerNum(headers, "x-next-page", paging, "nextPage")
 
@@ -268,23 +346,42 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 		}
 	}
 
+	nextMode := foptStr(f.options, "next", "auto")
+	if next := pagingMark(pagingAt(result, form["next"])); next != nil {
+		if pagingIsLink(next, nextMode) {
+			paging["next"] = next
+		} else {
+			paging["cursor"] = next
+		}
+	}
+	if form["cursor"] != nil {
+		delete(paging, "cursor")
+		if cursor := pagingMark(pagingAt(result, form["cursor"])); cursor != nil {
+			paging["cursor"] = cursor
+		}
+	}
+	if more, ok := pagingAt(result, form["more"]).(bool); ok {
+		paging["hasMore"] = more
+		explicitMore = true
+	}
+
 	// Body-level signals; snake_case forms are read first so camelCase wins.
 	if bm, ok := body.(map[string]any); ok {
-		if bm["next"] != nil {
-			if !pagingIsLink(bm["next"], foptStr(f.options, "next", "auto")) {
+		if form["next"] == nil && bm["next"] != nil {
+			if pagingIsLink(bm["next"], nextMode) {
+				if paging["next"] == nil {
+					paging["next"] = bm["next"]
+				}
+			} else if form["cursor"] == nil {
 				paging["cursor"] = bm["next"]
-			} else if paging["next"] == nil {
-				paging["next"] = bm["next"]
 			}
 		}
-		if bm["next_cursor"] != nil {
-			paging["cursor"] = bm["next_cursor"]
-		}
-		if bm["cursor"] != nil {
-			paging["cursor"] = bm["cursor"]
-		}
-		if bm["nextCursor"] != nil {
-			paging["cursor"] = bm["nextCursor"]
+		if form["cursor"] == nil {
+			for _, name := range []string{"next_cursor", "cursor", "nextCursor"} {
+				if bm[name] != nil {
+					paging["cursor"] = bm[name]
+				}
+			}
 		}
 		if paging["nextPage"] == nil {
 			np := bm["nextPage"]
@@ -298,13 +395,11 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 				paging["nextPage"] = n
 			}
 		}
-		if hasMore, ok := bm["has_more"].(bool); ok {
-			paging["hasMore"] = hasMore
-			explicitMore = true
-		}
-		if hasMore, ok := bm["hasMore"].(bool); ok {
-			paging["hasMore"] = hasMore
-			explicitMore = true
+		for _, name := range []string{"has_more", "hasMore"} {
+			if hasMore, ok := bm[name].(bool); ok && form["more"] == nil {
+				paging["hasMore"] = hasMore
+				explicitMore = true
+			}
 		}
 	}
 
@@ -378,10 +473,12 @@ func (f *PagingFeature) isList(ctx *core.Context) bool {
 func (f *PagingFeature) headerNum(headers map[string]any, name string,
 	paging map[string]any, key string) {
 
-	v, has := fheaderGet(headers, name)
-	if !has {
-		return
+	if v, has := fheaderGet(headers, name); has {
+		pagingNum(v, paging, key)
 	}
+}
+
+func pagingNum(v any, paging map[string]any, key string) {
 	if s, ok := v.(string); ok {
 		if n := fparseInt(s, -1); n >= 0 {
 			paging[key] = n

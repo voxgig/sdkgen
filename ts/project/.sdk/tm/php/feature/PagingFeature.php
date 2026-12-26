@@ -68,22 +68,19 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         }
 
         if (($paging['cursor'] ?? null) !== null) {
-            $spec->query[$cursor_param] = $paging['cursor'];
+            self::_put($ctx, $cursor_param, $paging['cursor']);
         } elseif (is_string($paging['next'] ?? null) && !self::_foreign($paging['next'], $spec->base)) {
             self::_follow($spec, $paging['next']);
-        } elseif (($spec->query[$page_param] ?? null) === null) {
+        } else {
             $start_page = is_numeric($this->options['startPage'] ?? null)
                 ? $this->options['startPage'] : 1;
             // A record written back by PreResult holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            $page = $paging['nextPage'] ?? $paging['page'] ?? null;
-            $spec->query[$page_param] = $page !== null ? $page : $start_page;
+            self::_fill($ctx, $page_param, $paging['nextPage'] ?? $paging['page'] ??
+                (self::_by_cursor($ctx->point, $cursor_param, $page_param) ? null : $start_page));
         }
 
-        if (($this->options['limit'] ?? null) !== null
-            && ($spec->query[$limit_param] ?? null) === null) {
-            $spec->query[$limit_param] = $this->options['limit'];
-        }
+        self::_fill($ctx, $limit_param, $this->options['limit'] ?? null);
     }
 
     // Relay pagination: the cursor is the `after` variable (or whatever the
@@ -146,9 +143,14 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         $headers = is_array($result->headers) ? $result->headers : [];
         $body = $result->body;
 
+        // The parts of a page the model finds in the answer. Each is read at
+        // its path alone, and the others under their usual names in the body.
+        $form = self::_form($ctx->point);
+
         $paging = [
             'page' => $this->_num($this->_header($headers, 'x-page')),
-            'totalCount' => $this->_num($this->_header($headers, 'x-total-count')),
+            'totalCount' => $this->_num($this->_header($headers, 'x-total-count'))
+                ?? $this->_num(self::_mark(self::_at($result, $form['total'] ?? null))),
             'nextPage' => $this->_num($this->_header($headers, 'x-next-page')),
             'next' => null,
             'cursor' => null,
@@ -200,23 +202,33 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             }
         }
 
+        $mode = $this->options['next'] ?? 'auto';
+        $next = self::_mark(self::_at($result, $form['next'] ?? null));
+        if ($next !== null) {
+            $paging[self::_is_link($next, $mode) ? 'next' : 'cursor'] = $next;
+        }
+        if (isset($form['cursor'])) {
+            $paging['cursor'] = self::_mark(self::_at($result, $form['cursor']));
+        }
+        $more = self::_at($result, $form['more'] ?? null);
+        if (is_bool($more)) {
+            $paging['hasMore'] = $more;
+            $explicit_more = true;
+        }
+
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (is_array($body)) {
-            if (($body['next'] ?? null) !== null) {
-                if (self::_is_link($body['next'], $this->options['next'] ?? 'auto')) {
+            if (!isset($form['next']) && ($body['next'] ?? null) !== null) {
+                if (self::_is_link($body['next'], $mode)) {
                     $paging['next'] = $paging['next'] ?? $body['next'];
-                } else {
+                } elseif (!isset($form['cursor'])) {
                     $paging['cursor'] = $body['next'];
                 }
             }
-            if (($body['next_cursor'] ?? null) !== null) {
-                $paging['cursor'] = $body['next_cursor'];
-            }
-            if (($body['cursor'] ?? null) !== null) {
-                $paging['cursor'] = $body['cursor'];
-            }
-            if (($body['nextCursor'] ?? null) !== null) {
-                $paging['cursor'] = $body['nextCursor'];
+            if (!isset($form['cursor'])) {
+                foreach (['next_cursor', 'cursor', 'nextCursor'] as $name) {
+                    $paging['cursor'] = $body[$name] ?? $paging['cursor'];
+                }
             }
             if ($paging['nextPage'] === null) {
                 $np = $body['nextPage'] ?? $body['next_page'] ?? null;
@@ -224,13 +236,11 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
                     $paging['nextPage'] = $np;
                 }
             }
-            if (is_bool($body['has_more'] ?? null)) {
-                $paging['hasMore'] = $body['has_more'];
-                $explicit_more = true;
-            }
-            if (is_bool($body['hasMore'] ?? null)) {
-                $paging['hasMore'] = $body['hasMore'];
-                $explicit_more = true;
+            foreach (['has_more', 'hasMore'] as $name) {
+                if (!isset($form['more']) && is_bool($body[$name] ?? null)) {
+                    $paging['hasMore'] = $body[$name];
+                    $explicit_more = true;
+                }
             }
         }
 
@@ -270,6 +280,81 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         }
 
         $this->client->_paging = ['last' => $paging];
+    }
+
+    // Where the model says a list on this point puts the parts of a page.
+    private static function _form(mixed $point): array
+    {
+        $form = \Voxgig\Struct\Struct::getpath($point, 'transform.page');
+        return is_array($form) ? $form : [];
+    }
+
+    // What the answer holds at a path the model writes between backticks.
+    private static function _at(ProjectNameResult $result, mixed $path): mixed
+    {
+        return !is_string($path) ? null : \Voxgig\Struct\Struct::getpath(
+            ['headers' => $result->headers, 'body' => $result->body],
+            str_replace('`', '', $path)
+        );
+    }
+
+    // A cursor, a link or a count is text or a number. An empty text is none,
+    // as a last page's cursor often is.
+    private static function _mark(mixed $val): mixed
+    {
+        return is_int($val) || is_float($val) || (is_string($val) && $val !== '') ? $val : null;
+    }
+
+    // Where a name travels: in the body where the route's body declares it,
+    // else in the query.
+    private static function _place(ProjectNameContext $ctx, string $name): string
+    {
+        $body = $ctx->spec->body;
+        return self::_in_body($ctx->point, $name)
+            && ($body === null || is_array($body) || $body instanceof \stdClass) ? 'body' : 'query';
+    }
+
+    // An empty body arrives as an object, so the map written back is an array.
+    private static function _put(ProjectNameContext $ctx, string $name, mixed $val): void
+    {
+        $place = self::_place($ctx, $name);
+        $held = (array)$ctx->spec->{$place};
+        $held[$name] = $val;
+        $ctx->spec->{$place} = $held;
+    }
+
+    private static function _fill(ProjectNameContext $ctx, string $name, mixed $val): void
+    {
+        $held = (array)$ctx->spec->{self::_place($ctx, $name)};
+        if ($val !== null && ($held[$name] ?? null) === null) {
+            self::_put($ctx, $name, $val);
+        }
+    }
+
+    private static function _in_body(mixed $point, string $name): bool
+    {
+        $fields = \Voxgig\Struct\Struct::getprop($point, 'fields');
+        return is_array($fields) && in_array($name, $fields, true);
+    }
+
+    private static function _declares(mixed $point, string $name): bool
+    {
+        $query = \Voxgig\Struct\Struct::getpath($point, 'args.query');
+        foreach (is_array($query) ? $query : [] as $arg) {
+            if ($name === ($arg['name'] ?? null) || $name === ($arg['orig'] ?? null)) {
+                return true;
+            }
+        }
+        return self::_in_body($point, $name);
+    }
+
+    // A route that takes or answers a cursor and declares no page number
+    // starts without one, since its server may refuse a parameter it does not
+    // declare.
+    private static function _by_cursor(mixed $point, string $cursor_param, string $page_param): bool
+    {
+        return !self::_declares($point, $page_param)
+            && (isset(self::_form($point)['cursor']) || self::_declares($point, $cursor_param));
     }
 
     private const ORIGIN = '~^[a-z][a-z0-9+.-]*://[^/?#]*~i';

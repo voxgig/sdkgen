@@ -208,6 +208,7 @@ sub recording_server {
       'reqmatch' => ($args{reqmatch} || {}),
       'reqdata' => ($args{reqdata} || {}),
     }, $self->{rootctx});
+    $ctx->{point} = $args{point} if $args{point};
 
     $self->fire($ctx, 'PostConstructEntity');
 
@@ -1543,7 +1544,81 @@ else { note('feature "clienttrack" not present in this SDK') }
 
 # === paging ===
 
+# What the config says of a list's paging, the answer the list gets, the
+# requests it sends and the record it leaves.
+my $PAGING_CASES = <<'JSON';
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]
+JSON
+
+# A point as the generated config writes it.
+sub paging_point {
+  my ($case) = @_;
+  my $page = $case->{page};
+  my $point = {
+    'kind' => 'http', 'method' => 'GET',
+    'args' => { 'query' => [ map { +{ 'name' => $_, 'orig' => $_, 'kind' => 'query' } } @{ $case->{query} || [] } ] },
+    'transform' => {
+      'res' => '`body.items`',
+      $page ? ('page' => { map { $_ => "`$page->{$_}`" } keys %$page }) : (),
+    },
+  };
+  return $case->{fields} ? { %$point, 'method' => 'POST', 'fields' => $case->{fields} } : $point;
+}
+
 if (has_feature('paging')) {
+  for my $case (@{ Voxgig::Struct::parse_json($PAGING_CASES) }) {
+    my ($server, $calls) = recording_server(sub {
+      (make_response(200, $case->{res}, $case->{headers} || {}), undef);
+    });
+    my $h = harness([fspec('paging', %{ $case->{options} || {} })], server => $server);
+    my $pg = {};
+    for my $n (0 .. $#{ $case->{urls} }) {
+      my $point = paging_point($case);
+      $h->op('opname' => 'list', 'method' => $point->{method}, 'path' => '/w', 'point' => $point,
+        'body' => $case->{body} && { %{ $case->{body} } }, 'ctrl' => { 'paging' => $pg });
+      is($calls->[$n]{url}, 'http://api.test' . $case->{urls}[$n], "paging, $case->{name}: request $n");
+      is_deeply(Voxgig::Struct::parse_json($calls->[$n]{fetchdef}{body}), $case->{bodies}[$n],
+        "paging, $case->{name}: body $n") if $case->{bodies};
+      next if $n;
+      for my $part (sort keys %{ $case->{paging} }) {
+        my $want = $case->{paging}{$part};
+        $want = Voxgig::Struct::is_jbool($want) ? ProjectNameHelpers::is_true($want) : undef if ref $want;
+        is($pg->{$part}, $want, "paging, $case->{name}: $part");
+      }
+    }
+  }
+
   {
     my ($server, $calls) = recording_server(sub {
       (make_response(200, { 'items' => [1, 2] }, {

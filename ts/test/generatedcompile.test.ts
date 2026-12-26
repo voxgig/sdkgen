@@ -31,7 +31,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 
 import {
-  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ASKED_MODEL, ROUTING_MODEL, entityTestData, ownIdRoutes,
+  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ASKED_MODEL, ROUTING_MODEL, entityTestData, ownIdEntities, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
@@ -65,7 +65,7 @@ import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
 import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
-import { NUMID_EXPECT, NUMID_PROBES, numidLoaded } from './numidprobes'
+import { NUMID_EXPECT, NUMID_PROBES, OWNID_EXPECT, numidLoaded, ownidFound } from './numidprobes'
 import { exampleProbes, exampleRecords } from './exampleprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
@@ -4913,9 +4913,11 @@ function failureExcerpt(out: string, lines = 40): string {
 }
 
 
+// scala-cli prints its warnings after the error that stopped it.
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
-  return all.length <= lines ? out : all.slice(-lines).join('\n')
+  return all.length <= lines ? out
+    : all.filter((line) => !/^\s*\[warn\]/.test(line)).slice(-lines).join('\n')
 }
 
 
@@ -6615,17 +6617,25 @@ describe('the binary corpus section runs from a generated SDK', () => {
 
 
 // An entity whose operations are each sent as given: { load: 'GET /gauge/{id}' }.
+// A route may declare a query parameter, 'GET /gauge?region', or a body field,
+// 'POST /gauge region'.
 function routedEntity(name: string, routes: Record<string, string>): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
   const op = Object.entries(routes).map(([opname, sent]) => {
-    const [method, path] = sent.split(' ')
+    const [method, target, field] = sent.split(' ')
+    const [path, query] = target.split('?')
     const parts = path.split('/').slice(1)
-    const args = !parts.includes('{id}') ? '{}' :
-      '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+    const args = [
+      !parts.includes('{id}') ? [] :
+        'params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }]',
+      null == query ? [] :
+        `query: [{ k: "query", n: "${query}", or: "${query}", r: false, t: "\`$STRING\`" }]`,
+    ].flat()
     const route = parts.map((part) => '{id}' === part ? '{ var: "id" }' : `{ lit: "${part}" }`)
     return `
   op: ${opname}: { name: "${opname}", points: [ {
-    g: ${args}, m: "${method}", o: "${path}", s: [${route.join(', ')}]
+    g: { ${args.join(', ')} }, m: "${method}", o: "${path}", s: [${route.join(', ')}]${null == field ? '' : `
+    bf: ["${field}"]`}
     t: { req: "\`reqdata\`", res: "\`body\`" }
     rs: { kind: "json", media: "application/json" }
   } ] }`
@@ -6657,7 +6667,7 @@ const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
   .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
 const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
   .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
-const LISTLESS_INERT = ['paging', 'streaming']
+const LISTLESS_INERT: Record<string, string> = { paging: 'list, by page number', streaming: 'list' }
 const LISTLESS_RUN = ['metrics', 'retry']
 
 function noOpLine(name: string, ops: string): RegExp {
@@ -6692,7 +6702,7 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-listless-'))
     const testdir = Path.join(tmp, '.sdk', 'test')
     Fs.mkdirSync(testdir, { recursive: true })
-    const feature = Object.fromEntries([...LISTLESS_INERT, ...LISTLESS_RUN]
+    const feature = Object.fromEntries([...Object.keys(LISTLESS_INERT), ...LISTLESS_RUN]
       .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
     Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
   })
@@ -6707,8 +6717,8 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
         const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), LISTLESS_MODEL)
         if (null == out) return
 
-        for (const name of LISTLESS_INERT) {
-          ok(noOpLine(name, 'list').test(out) && !ranLine(name).test(out),
+        for (const [name, ops] of Object.entries(LISTLESS_INERT)) {
+          ok(noOpLine(name, ops).test(out) && !ranLine(name).test(out),
             lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
         }
         for (const name of LISTLESS_RUN) {
@@ -6734,9 +6744,12 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
 // A cache keeps the answer to a GET alone. All a call without an argument
 // reaches may be writes, or a list sent as a POST may come before one a cache
 // keeps: no case drives an operation that one of its features does not act on.
+// The cases of `paging` script a list asked for by page number, so none drives
+// one that takes a cursor, be it a query parameter or a field of the body.
 const WRITES_MODEL = ['gauge', 'meter'].map((name) =>
-  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('')
-const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search' }) +
+  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('') +
+  routedEntity('tide', { list: 'POST /tide/search?cursor' })
+const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search cursor' }) +
   routedEntity('beacon', { create: 'POST /beacon' }) +
   routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
   routedEntity('dune', { list: 'GET /dune' })
@@ -6749,7 +6762,8 @@ describe('the feature corpus drives operations the features of a case act on', (
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
-    const feature = Object.fromEntries(['cache', 'cost'].map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    const feature = Object.fromEntries(['cache', 'cost', 'paging']
+      .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
     for (const model of ['writes', 'mixed']) {
       const testdir = Path.join(tmp, model, '.sdk', 'test')
       Fs.mkdirSync(testdir, { recursive: true })
@@ -6774,8 +6788,10 @@ describe('the feature corpus drives operations the features of a case act on', (
         const out = await corpusOutput(t, lane, Path.join(tmp, 'writes', lane.target), WRITES_MODEL)
         if (null == out) return
 
-        ok(noOpLine('cache', 'GET').test(out) && !ranLine('cache').test(out),
-          lane.target + ': the runner did not say that feature.cache is inert:\n' + tail(out))
+        for (const [name, acts] of [['cache', 'GET'], ['paging', 'list, by page number']]) {
+          ok(noOpLine(name, acts).test(out) && !ranLine(name).test(out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
+        }
         const cases = CORPUS_FIXTURE.feature.cost.basic.set.filter((c: any) => !undriven(c))
         ranOf(t, lane.target, out, 'cost', cases.filter((c: any) => !composes(c, 'cache')))
         for (const kase of cases.filter((c: any) => composes(c, 'cache'))) {
@@ -6790,7 +6806,7 @@ describe('the feature corpus drives operations the features of a case act on', (
         const out = await corpusOutput(t, lane, Path.join(tmp, 'mixed', lane.target), MIXED_MODEL)
         if (null == out) return
 
-        for (const name of ['cache', 'cost']) {
+        for (const name of ['cache', 'cost', 'paging']) {
           ranOf(t, lane.target, out, name,
             CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
@@ -6836,7 +6852,7 @@ describe('the feature corpus runs from an SDK whose every operation needs an arg
         const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), loadOnlyModel(true))
         if (null == out) return
 
-        ok(noOpLine('paging', 'list').test(out),
+        ok(noOpLine('paging', 'list, by page number').test(out),
           lane.target + ': the runner did not say that feature.paging is inert:\n' + tail(out))
         for (const name of undriven) {
           ok(out.includes('feature.' + name + ': inert (this SDK can drive none of its cases)') &&
@@ -15395,16 +15411,19 @@ int main() {
 
 // The fixture's planet flow patches the record it created, marking a field,
 // so every target whose entity test runs a flow calls patch, takes the data
-// hop and checks the record it gets back.
+// hop and checks the record it gets back. The compiled targets run the flow of
+// `nova` too, which its routes find by `nova_id`; the lanes of a remove that
+// removes nothing run it for the others.
 describe('a basic flow calls patch where the entity has it', () => {
 
   let tmp = ''
   const LONG = 30 * 60 * 1000
+  const NOVA = ownIdEntities(['nova'])
 
   // Every entity's data, since scala runs every entity's test in one main.
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-patchflow-'))
-    for (const entity of Object.values(makeModel(['ts']).main.kit.entity) as any[]) {
+    for (const entity of Object.values(makeModel(['ts'], undefined, NOVA).main.kit.entity) as any[]) {
       const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
       const dir = Path.join(tmp, '.sdk', 'test', 'entity', entity.name)
       Fs.mkdirSync(dir, { recursive: true })
@@ -15419,7 +15438,7 @@ describe('a basic flow calls patch where the entity has it', () => {
   // The flow's patch step, whatever the target names its variables.
   async function generatePatching(target: string, test: string, top?: boolean): Promise<string> {
     const root = Path.join(tmp, target)
-    await generateTo(target, root, undefined, undefined, { top })
+    await generateTo(target, root, NOVA, undefined, { top })
     const src = Fs.readFileSync(Path.join(root, test), 'utf8')
     ok(/(\.|->|:)[Pp]atch\(/.test(src) && /planet_?[Rr]ef01_?[Dd]ata_?[Pp]t0/.test(src),
       target + ': the planet flow test makes no patch call:\n' + src.slice(0, 2000))
@@ -15514,25 +15533,29 @@ describe('a basic flow calls patch where the entity has it', () => {
 
   test('rust: the planet flow patches its record', async (t) => {
     const root = await generatePatching('rust', Path.join('tests', 'entity', 'planet_entity_test.rs'))
-    const cmd = cargoTest(['--test', 'entity', 'planet_entity_test::'])
-    if (null == cmd) return t.skip('needs cargo')
-    const res = run(cmd.bin, cmd.args, root, cmd.env, LONG)
-    if (res.timedOut) return t.skip('rust: ' + res.out)
-    ok(res.ok && /^test planet_entity_test::planet_entity_basic \.\.\. ok$/m.test(res.out),
-      'rust: the planet flow failed:\n' + tail(res.out))
-    ok(!/^test (?!planet_entity_test::)\S+ \.\.\. /m.test(res.out),
-      'rust: the filter ran another entity\'s tests:\n' + tail(res.out))
+    for (const name of ['planet', 'nova']) {
+      const cmd = cargoTest(['--test', 'entity', name + '_entity_test::'])
+      if (null == cmd) return t.skip('needs cargo')
+      const res = run(cmd.bin, cmd.args, root, cmd.env, LONG)
+      if (res.timedOut) return t.skip('rust: ' + res.out)
+      ok(res.ok && res.out.includes(`\ntest ${name}_entity_test::${name}_entity_basic ... ok`),
+        'rust: the ' + name + ' flow failed:\n' + tail(res.out))
+      ok(!new RegExp('^test (?!' + name + '_entity_test::)\\S+ \\.\\.\\. ', 'm').test(res.out),
+        'rust: the filter ran another entity\'s tests:\n' + tail(res.out))
+    }
   })
 
 
   test('java: the planet flow patches its record', async (t) => {
     const root = await generatePatching('java', Path.join('test', 'PlanetEntityTest.java'))
-    const cmd = maven(['-Dtest=PlanetEntityTest'])
+    const cmd = maven(['-Dtest=PlanetEntityTest,NovaEntityTest'])
     if (null == cmd) return t.skip('needs java and maven')
     const res = run(cmd.bin, cmd.args, root, undefined, LONG)
     if (res.timedOut) return t.skip('java: ' + res.out)
-    ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, Skipped: \d+, .* in [\w.]*PlanetEntityTest/.test(res.out),
-      'java: the planet flow failed:\n' + tail(res.out, 80))
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+      ok(res.ok && new RegExp('Tests run: [1-9]\\d*, Failures: 0, Errors: 0, Skipped: \\d+, .* in [\\w.]*' + suite).test(res.out),
+        'java: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
+    }
   })
 
 
@@ -15540,10 +15563,12 @@ describe('a basic flow calls patch where the entity has it', () => {
     const root = await generatePatching('kotlin', Path.join('test', 'PlanetEntityTest.kt'))
     const cmd = gradleTest('*PlanetEntityTest*')
     if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
-    const res = run(cmd.bin, cmd.args, root, undefined, LONG)
+    const res = run(cmd.bin, [...cmd.args, '--tests', '*NovaEntityTest*'], root, undefined, LONG)
     if (res.timedOut) return t.skip('kotlin: ' + res.out)
-    ok(res.ok && /tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/.test(junitReport(root, 'PlanetEntityTest')),
-      'kotlin: the planet flow failed:\n' + tail(res.out, 80))
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+      ok(res.ok && /tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/.test(junitReport(root, suite)),
+        'kotlin: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
+    }
   })
 
 
@@ -15553,17 +15578,21 @@ describe('a basic flow calls patch where the entity has it', () => {
     if (null == dotnet) return t.skip('needs dotnet')
     const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'], root, undefined, LONG)
     ok(built.ok, 'csharp: the generated test project does not build:\n' + tail(built.out))
-    const cmd = dotnetTest('PlanetEntityTest')!
-    const res = run(cmd.bin, cmd.args, root, undefined, LONG)
-    if (res.timedOut) return t.skip('csharp: ' + res.out)
-    ok(res.ok && /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*/.test(res.out),
-      'csharp: the planet flow failed:\n' + tail(res.out, 80))
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+      const cmd = dotnetTest(suite)!
+      const res = run(cmd.bin, cmd.args, root, undefined, LONG)
+      if (res.timedOut) return t.skip('csharp: ' + res.out)
+      ok(res.ok && /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*/.test(res.out),
+        'csharp: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
+    }
   })
 
 
   test('scala: the planet flow patches its record', async (t) => {
     // Its one main also reads the root README.
     const root = await generatePatching('scala', Path.join('sdktest', 'PlanetEntityTest.scala'), true)
+    const main = Fs.readFileSync(Path.join(root, 'sdktest', 'SdkEntityTestMain.scala'), 'utf8')
+    ok(main.includes('NovaEntityTest.run(rep)'), 'scala: the main runs no nova flow:\n' + main)
     const scalacli = toolchain('scala-cli')
     if (null == scalacli) return t.skip('needs scala-cli (which resolves the Scala compiler from the network)')
     const res = run(scalacli, ['run', '.', '--main-class', 'SdkEntityTestMain'], root, undefined, LONG)
@@ -15579,13 +15608,16 @@ describe('a basic flow calls patch where the entity has it', () => {
     if (null == make || null == cxx) {
       return t.skip('needs make and a C++ compiler (make: ' + make + ', cxx: ' + cxx + ')')
     }
-    const out = 'test/planet_entity_test.out'
-    const built = run(make, ['-j2', 'CXX=' + cxx, out], root, undefined, LONG)
+    const suites = ['planet_entity_test', 'nova_entity_test']
+    const built = run(make, ['-j2', 'CXX=' + cxx, ...suites.map((suite) => 'test/' + suite + '.out')],
+      root, undefined, LONG)
     if (built.timedOut) return t.skip('cpp: ' + built.out)
-    ok(built.ok, 'cpp: planet_entity_test did not build:\n' + tail(built.out))
-    const res = run(Path.join(root, out), [], root)
-    ok(res.ok && /^planet_entity_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m.test(res.out),
-      'cpp: the planet flow failed:\n' + tail(res.out))
+    ok(built.ok, 'cpp: the entity tests did not build:\n' + tail(built.out))
+    for (const suite of suites) {
+      const res = run(Path.join(root, 'test', suite + '.out'), [], root)
+      ok(res.ok && new RegExp('^' + suite + ': [1-9]\\d* tests, [1-9]\\d* checks, 0 failures$', 'm').test(res.out),
+        'cpp: the flow of ' + suite + ' failed:\n' + tail(res.out))
+    }
   })
 })
 
@@ -15597,10 +15629,7 @@ describe('a flow remove that leaves its record fails the generated entity test',
 
   let tmp = ''
   const LONG = 30 * 60 * 1000
-  // A record's own route parameter other than `id` keys it only in the ts
-  // and js mocks, so the other targets take the forms apidef writes.
   const ALL = ['nova', 'meteor', 'nebula', 'pulsar', 'asteroid', 'quasar']
-  const namesFor = (target: string) => ['ts', 'js'].includes(target) ? ALL : ALL.slice(3)
   const cap = (name: string) => name[0].toUpperCase() + name.slice(1)
 
   // Where each target's entity remove starts, and a body that removes nothing.
@@ -15645,17 +15674,16 @@ describe('a flow remove that leaves its record fails the generated entity test',
   async function removeLane(target: string, prepare: (root: string) => void,
     runOne: (root: string, name: string) => { ok: boolean, out: string, timedOut?: boolean }) {
     const root = Path.join(tmp, target)
-    const names = namesFor(target)
-    await generateTo(target, root, ownIdRoutes(names))
+    await generateTo(target, root, ownIdRoutes(ALL))
     prepare(root)
-    for (const name of names) {
+    for (const name of ALL) {
       const res = runOne(root, name)
       if (res.timedOut) return 'timed out: ' + res.out
       ok(res.ok, target + ': the ' + name + ' flow failed as generated:\n' + tail(res.out))
     }
-    strictEqual(noopRemove(target, root, names), names.length, target + ': not every remove was found to change')
+    strictEqual(noopRemove(target, root, ALL), ALL.length, target + ': not every remove was found to change')
     prepare(root)
-    for (const name of names) {
+    for (const name of ALL) {
       const res = runOne(root, name)
       if (res.timedOut) return 'timed out: ' + res.out
       ok(!res.ok, target + ': the ' + name + ' flow passed with a remove that removes nothing:\n' + tail(res.out))
@@ -19550,6 +19578,9 @@ describe('probes driven through a generated SDK', () => {
 
       ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
       strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
+      // The ts and js mocks write a seed's key over what it says its route's parameter holds.
+      strictEqual(ownidFound(ran.out), ['ts', 'js'].includes(lane.target) ?
+        OWNID_EXPECT.replace('second', 'missed') : OWNID_EXPECT, name + ' probe output:\n' + tail(ran.out))
     })
 
     if (null == lane.label) {
@@ -23292,25 +23323,28 @@ describe('per-call feature state ends with the call', () => {
 
 // The targets with no corpus runner pin paging and streaming in their own
 // feature suites: body cursors, body and Link URLs, relative Links, a foreign
-// link ending the walk, `next: cursor`, and a failed result left without a
-// stream. Each named test must be reported as passing, or a trimmed or
-// skipped suite would pass.
+// link ending the walk, `next: cursor`, what the config says of a list, and a
+// failed result left without a stream. Each named test must be reported as
+// passing, or a trimmed or skipped suite would pass.
 const PAGING_STREAMING_TESTS = {
   csharp: ['ForeignLinkEndsTheWalk', 'CursorModeSendsASlashCursor',
     'BodyNextIsSentAsTheCursor', 'BodyNextUrlIsTheNextRequest',
     'LinkNextUrlIsTheNextRequest',
     'QueryOnlyLinkKeepsThePath', 'PathRelativeLinkResolvesAgainstTheRequest',
+    'FollowsWhatTheConfigSays',
     'FailedResultIsNotStreamed', 'EmptyListStreamsNothing'],
   swift: ['testForeignLinkEndsTheWalk', 'testCursorModeSendsASlashCursor',
     'testBodyNextIsSentAsTheCursor', 'testBodyNextUrlIsTheNextRequest',
     'testLinkNextUrlIsTheNextRequest',
     'testQueryOnlyLinkKeepsThePath', 'testPathRelativeLinkResolvesAgainstTheRequest',
+    'testFollowsWhatTheConfigSays',
     'testFailedResultIsNotStreamed', 'testEmptyListStreamsNothing'],
   rust: ['feature_paging_foreign_link_ends_the_walk', 'feature_paging_cursor_mode_sends_a_slash_cursor',
     'feature_paging_body_next_is_sent_as_the_cursor', 'feature_paging_body_next_url_is_the_next_request',
     'feature_paging_link_next_url_is_the_next_request',
     'feature_paging_query_only_link_keeps_the_path',
     'feature_paging_path_relative_link_resolves_against_the_request',
+    'feature_paging_follows_what_the_config_says',
     'feature_streaming_failed_result_is_not_streamed',
     'feature_streaming_empty_list_streams_nothing'],
   c: ['test_paging_foreign_link_ends_the_walk', 'test_paging_cursor_mode_sends_a_slash_cursor',
@@ -23318,38 +23352,45 @@ const PAGING_STREAMING_TESTS = {
     'test_paging_link_next_url_is_the_next_request',
     'test_paging_query_only_link_keeps_the_path',
     'test_paging_path_relative_link_resolves_against_the_request',
+    'test_paging_follows_what_the_config_says',
     'test_streaming_failed_result_is_not_streamed',
     'test_streaming_empty_list_streams_nothing'],
   cpp: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
     'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
     'paging_linkNextUrlIsTheNextRequest',
-    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest',
+    'paging_followsWhatTheConfigSays', 'streaming_failedResultIsNotStreamed',
     'streaming_emptyListStreamsNothing'],
   clojure: ['paging-foreign-link-ends-the-walk', 'paging-cursor-mode-sends-a-slash-cursor',
     'paging-body-next-is-sent-as-the-cursor', 'paging-body-next-url-is-the-next-request',
     'paging-link-next-url-is-the-next-request',
     'paging-query-only-link-keeps-the-path', 'paging-path-relative-link-resolves-against-the-request',
+    'paging-follows-what-the-config-says:',
     'streaming-failed-result-is-not-streamed',
     'streaming-empty-list-streams-nothing'],
   kotlin: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
     'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
     'paging_linkNextUrlIsTheNextRequest',
-    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest',
+    'paging_followsWhatTheConfigSays', 'streaming_failedResultIsNotStreamed',
     'streaming_emptyListStreamsNothing'],
   lua: ['a link to another origin ends the walk', 'next cursor sends a value starting with a slash as the cursor',
     'a body next that is not a URL is sent back as the cursor', 'a body next URL is the next request',
     'a Link next URL is the next request',
     'a query-only Link keeps the path', 'a path-relative Link resolves against the request',
+    'follows what the config says: a cursor in the body',
     'a failed result keeps no stream', 'an empty list streams nothing'],
   elixir: ['paging a link to another origin ends the walk', 'paging next cursor sends a value starting with a slash as the cursor',
     'paging body next that is not a URL is sent back as the cursor',
     'paging body next URL is the next request', 'paging Link next URL is the next request',
     'paging a query-only Link keeps the path', 'paging a path-relative Link resolves against the request',
+    'paging follows what the config says',
     'streaming keeps no stream on a failed result', 'streaming an empty list streams nothing'],
   ocaml: ['paging.foreign_link_ends_the_walk', 'paging.cursor_mode_sends_a_slash_cursor',
     'paging.body_next_is_the_cursor', 'paging.body_next_url_is_the_next_request',
     'paging.link_next_url_is_the_next_request',
     'paging.query_only_link_keeps_the_path', 'paging.path_relative_link_resolves_against_the_request',
+    'paging.follows_what_the_config_says: a cursor in the body',
     'streaming.failed_result_not_streamed',
     'streaming.empty_list_streams_nothing'],
   zig: ['feature paging: a link to another origin ends the walk', 'feature paging: next cursor sends a value starting with a slash as the cursor',
@@ -23357,6 +23398,7 @@ const PAGING_STREAMING_TESTS = {
     'feature paging: a body next URL is the next request', 'feature paging: a Link next URL is the next request',
     'feature paging: a query-only Link keeps the path',
     'feature paging: a path-relative Link resolves against the request',
+    'feature paging: follows what the config says',
     'feature streaming: a failed result keeps no stream', 'feature streaming: an empty list streams nothing'],
 }
 

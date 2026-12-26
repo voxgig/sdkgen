@@ -154,10 +154,10 @@ fn resolve(link0: []const u8, url: []const u8) []const u8 {
 // The request goes to the link's path and query, on the SDK's own origin.
 fn follow(sp: *Spec, next: []const u8) void {
     var rest = next[origin_len(next)..];
-    if (std.mem.indexOfScalar(u8, rest, '#')) |at| rest = rest[0..at];
-    const mark = std.mem.indexOfScalar(u8, rest, '?');
-    const path = if (mark) |m| rest[0..m] else rest;
-    const rawquery = if (mark) |m| rest[m + 1 ..] else "";
+    if (std.mem.indexOfScalar(u8, rest, '#')) |hash| rest = rest[0..hash];
+    const asks = std.mem.indexOfScalar(u8, rest, '?');
+    const path = if (asks) |m| rest[0..m] else rest;
+    const rawquery = if (asks) |m| rest[m + 1 ..] else "";
 
     const query = h.omap();
     var it = std.mem.splitScalar(u8, rawquery, '&');
@@ -181,8 +181,79 @@ fn follow(sp: *Spec, next: []const u8) void {
     sp.query = query;
 }
 
+// Where the model says a list on this point puts the parts of a page.
+fn form(point: Value) Value {
+    return h.getpath(&.{ "transform", "page" }, point);
+}
+
+// What the answer holds at a path the model writes between backticks.
+fn at(answer: Value, path: Value) Value {
+    if (path != .string) return h.vnull();
+    const bare = std.mem.replaceOwned(u8, h.A(), path.string, "`", "") catch return h.vnull();
+    return PagingFeature.getpath_dotted(bare, answer);
+}
+
+// A cursor or a link is text or a number. An empty text is none, as a last
+// page's cursor often is.
+fn mark(val: Value) Value {
+    return switch (val) {
+        .string => |s| if (s.len > 0) val else h.vnull(),
+        .integer, .float => val,
+        else => h.vnull(),
+    };
+}
+
+// Where a name travels: in the body where the route's body declares it, else
+// in the query.
+fn place(sp: *Spec, point: Value, name: []const u8) Value {
+    if (in_body(point, name)) {
+        if (h.is_noval(sp.body)) sp.body = h.omap();
+        if (sp.body == .object) return sp.body;
+    }
+    if (sp.query != .object) sp.query = h.omap();
+    return sp.query;
+}
+
+fn fill(sp: *Spec, point: Value, name: []const u8, val: Value) void {
+    const to = place(sp, point, name);
+    if (!h.is_noval(val) and h.is_noval(h.getp(to, name))) h.setp(to, name, val);
+}
+
+fn in_body(point: Value, name: []const u8) bool {
+    const fields = h.getp(point, "fields");
+    if (fields != .array) return false;
+    for (fields.array.data.items) |field| {
+        if (field == .string and std.mem.eql(u8, field.string, name)) return true;
+    }
+    return false;
+}
+
+fn declares(point: Value, name: []const u8) bool {
+    if (in_body(point, name)) return true;
+    const query = h.getpath(&.{ "args", "query" }, point);
+    if (query != .array) return false;
+    for (query.array.data.items) |arg| {
+        for ([_][]const u8{ "name", "orig" }) |key| {
+            const said = h.get_str(arg, key) orelse continue;
+            if (std.mem.eql(u8, said, name)) return true;
+        }
+    }
+    return false;
+}
+
+// A route that takes or answers a cursor and declares no page number starts
+// without one, since its server may refuse a parameter it does not declare.
+fn by_cursor(point: Value, cursor_param: []const u8, page_param: []const u8) bool {
+    return !declares(point, page_param) and
+        (!h.is_noval(h.getp(form(point), "cursor")) or declares(point, cursor_param));
+}
+
 fn header_num(headers: Value, name: []const u8, paging: Value, key: []const u8) void {
     const v = sup.fheader_get(headers, name) orelse return;
+    num(v, paging, key);
+}
+
+fn num(v: Value, paging: Value, key: []const u8) void {
     switch (v) {
         .string => |s| {
             const n = sup.fparse_int(s, -1);
@@ -226,12 +297,6 @@ pub const PagingFeature = struct {
         if (!self.active or !self.is_list(ctx)) return;
         const sp = ctx.spec orelse return;
 
-        const query: Value = if (sp.query == .object) sp.query else blk: {
-            const nq = h.omap();
-            sp.query = nq;
-            break :blk nq;
-        };
-
         const page_param = sup.fopt_str(self.options, "pageParam", "page");
         const limit_param = sup.fopt_str(self.options, "limitParam", "limit");
         const cursor_param = sup.fopt_str(self.options, "cursorParam", "cursor");
@@ -255,23 +320,22 @@ pub const PagingFeature = struct {
         const cursor = h.getp(paging, "cursor");
         const next = h.getp(paging, "next");
         if (!h.is_noval(cursor)) {
-            h.setp(query, cursor_param, cursor);
+            h.setp(place(sp, ctx.point, cursor_param), cursor_param, cursor);
         } else if (next == .string and !foreign(next.string, sp.base)) {
             follow(sp, next.string);
-        } else if (h.is_noval(h.getp(query, page_param))) {
+        } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
             var page = h.getp(paging, "nextPage");
             if (h.is_noval(page)) page = h.getp(paging, "page");
-            if (!h.is_noval(page)) {
-                h.setp(query, page_param, page);
-            } else {
-                h.setp(query, page_param, h.vnum(sup.fopt_int(self.options, "startPage", 1)));
+            if (h.is_noval(page) and !by_cursor(ctx.point, cursor_param, page_param)) {
+                page = h.vnum(sup.fopt_int(self.options, "startPage", 1));
             }
+            fill(sp, ctx.point, page_param, page);
         }
 
-        if (!h.is_noval(h.getp(self.options, "limit")) and h.is_noval(h.getp(sp.query, limit_param))) {
-            h.setp(sp.query, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
+        if (!h.is_noval(h.getp(self.options, "limit"))) {
+            fill(sp, ctx.point, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
         }
     }
 
@@ -356,9 +420,16 @@ pub const PagingFeature = struct {
         const headers = result.headers;
         const body = result.body;
 
+        // The parts of a page the model finds in the answer. Each is read at
+        // its path alone, and the others under their usual names in the body.
+        const parts = form(ctx.point);
+        const own_cursor = !h.is_noval(h.getp(parts, "cursor"));
+        const answer = h.jo(&.{ .{ "headers", headers }, .{ "body", body } });
+
         const paging = h.omap();
         h.setp(paging, "hasMore", h.vbool(false));
         header_num(headers, "x-page", paging, "page");
+        num(at(answer, h.getp(parts, "total")), paging, "totalCount");
         header_num(headers, "x-total-count", paging, "totalCount");
         header_num(headers, "x-next-page", paging, "nextPage");
 
@@ -405,27 +476,35 @@ pub const PagingFeature = struct {
             }
         }
 
+        const mode = sup.fopt_str(self.options, "next", "auto");
+        const onward = mark(at(answer, h.getp(parts, "next")));
+        if (!h.is_noval(onward)) {
+            h.setp(paging, if (is_link(onward, mode)) "next" else "cursor", onward);
+        }
+        if (own_cursor) {
+            h.setp(paging, "cursor", mark(at(answer, h.getp(parts, "cursor"))));
+        }
+        const more = at(answer, h.getp(parts, "more"));
+        if (more == .bool) {
+            h.setp(paging, "hasMore", more);
+            explicit_more = true;
+        }
+
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (body == .object) {
             const next = h.getp(body, "next");
-            if (!h.is_noval(next)) {
-                if (!is_link(next, sup.fopt_str(self.options, "next", "auto"))) {
-                    h.setp(paging, "cursor", next);
+            if (h.is_noval(h.getp(parts, "next")) and !h.is_noval(next)) {
+                if (!is_link(next, mode)) {
+                    if (!own_cursor) h.setp(paging, "cursor", next);
                 } else if (h.is_noval(h.getp(paging, "next"))) {
                     h.setp(paging, "next", next);
                 }
             }
-            const snake_cursor = h.getp(body, "next_cursor");
-            if (!h.is_noval(snake_cursor)) {
-                h.setp(paging, "cursor", snake_cursor);
-            }
-            const cursor = h.getp(body, "cursor");
-            if (!h.is_noval(cursor)) {
-                h.setp(paging, "cursor", cursor);
-            }
-            const next_cursor = h.getp(body, "nextCursor");
-            if (!h.is_noval(next_cursor)) {
-                h.setp(paging, "cursor", next_cursor);
+            if (!own_cursor) {
+                for ([_][]const u8{ "next_cursor", "cursor", "nextCursor" }) |key| {
+                    const cursor = h.getp(body, key);
+                    if (!h.is_noval(cursor)) h.setp(paging, "cursor", cursor);
+                }
             }
             if (h.is_noval(h.getp(paging, "nextPage"))) {
                 var np = h.getp(body, "nextPage");
@@ -435,13 +514,12 @@ pub const PagingFeature = struct {
                     else => {},
                 }
             }
-            if (h.get_bool(body, "has_more")) |has_more| {
-                h.setp(paging, "hasMore", h.vbool(has_more));
-                explicit_more = true;
-            }
-            if (h.get_bool(body, "hasMore")) |has_more| {
-                h.setp(paging, "hasMore", h.vbool(has_more));
-                explicit_more = true;
+            if (h.is_noval(h.getp(parts, "more"))) {
+                for ([_][]const u8{ "has_more", "hasMore" }) |key| {
+                    const has_more = h.get_bool(body, key) orelse continue;
+                    h.setp(paging, "hasMore", h.vbool(has_more));
+                    explicit_more = true;
+                }
             }
         }
 

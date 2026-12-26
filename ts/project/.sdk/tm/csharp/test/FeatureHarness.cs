@@ -82,6 +82,7 @@ internal class FhOpSpec
     public string Op = "";
     public string Method = "";
     public string Path = "";
+    public Dictionary<string, object?>? Point;
     public Dictionary<string, object?>? Query;
     public Dictionary<string, object?>? Headers;
     public object? Body;
@@ -160,6 +161,7 @@ internal class FhHarness
             ["name"] = opname,
             ["input"] = FhOpInput(opname),
         });
+        ctx.Point = o.Point;
         ctx.Reqmatch = o.Reqmatch ?? new Dictionary<string, object?>();
         ctx.Reqdata = o.Reqdata ?? new Dictionary<string, object?>();
 

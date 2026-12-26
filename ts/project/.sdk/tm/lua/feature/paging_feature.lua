@@ -159,6 +159,83 @@ local function follow(spec, nxt)
 end
 
 
+-- Where the model says a list on this point puts the parts of a page.
+local function form(point)
+  return vs.getpath(point, "transform.page") or {}
+end
+
+
+-- What the answer holds at a path the model writes between backticks.
+local function at(answer, path)
+  if type(path) ~= "string" then
+    return nil
+  end
+  return vs.getpath(answer, (string.gsub(path, "`", "")))
+end
+
+
+-- A cursor or a link is text or a number. An empty text is none, as a last
+-- page's cursor often is.
+local function mark(val)
+  if type(val) == "number" or (type(val) == "string" and val ~= "") then
+    return val
+  end
+  return nil
+end
+
+
+local function in_body(point, name)
+  for _, field in ipairs(vs.getprop(point, "fields") or {}) do
+    if field == name then
+      return true
+    end
+  end
+  return false
+end
+
+
+local function declares(point, name)
+  for _, arg in ipairs(vs.getpath(point, "args.query") or {}) do
+    if vs.getprop(arg, "name") == name or vs.getprop(arg, "orig") == name then
+      return true
+    end
+  end
+  return in_body(point, name)
+end
+
+
+-- A route that takes or answers a cursor and declares no page number starts
+-- without one, since its server may refuse a parameter it does not declare.
+local function by_cursor(point, cursor_param, page_param)
+  return not declares(point, page_param) and
+    (form(point).cursor ~= nil or declares(point, cursor_param))
+end
+
+
+-- Where a name travels: in the body where the route's body declares it, else
+-- in the query.
+local function place(ctx, name)
+  local spec = ctx.spec
+  if in_body(ctx.point, name) then
+    if spec.body == nil then
+      spec.body = {}
+    end
+    if type(spec.body) == "table" then
+      return spec.body
+    end
+  end
+  return spec.query
+end
+
+
+local function fill(ctx, name, val)
+  local to = place(ctx, name)
+  if val ~= nil and to[name] == nil then
+    to[name] = val
+  end
+end
+
+
 function PagingFeature.new()
   local self = setmetatable(BaseFeature.new(), PagingFeature)
   self.version = "0.0.1"
@@ -217,26 +294,23 @@ function PagingFeature:PreRequest(ctx)
   end
 
   if paging["cursor"] ~= nil then
-    spec.query[cursor_param] = paging["cursor"]
+    place(ctx, cursor_param)[cursor_param] = paging["cursor"]
   elseif type(paging["next"]) == "string" and not foreign(paging["next"], spec.base) then
     follow(spec, paging["next"])
-  elseif spec.query[page_param] == nil then
+  else
     -- A record written back by PreResult holds the page just fetched as
     -- "page" and the one to fetch as "nextPage", so nextPage wins.
     local page = paging["nextPage"]
     if page == nil then
       page = paging["page"]
     end
-    if page ~= nil then
-      spec.query[page_param] = page
-    else
-      spec.query[page_param] = self.options["startPage"] or 1
+    if page == nil and not by_cursor(ctx.point, cursor_param, page_param) then
+      page = self.options["startPage"] or 1
     end
+    fill(ctx, page_param, page)
   end
 
-  if self.options["limit"] ~= nil and spec.query[limit_param] == nil then
-    spec.query[limit_param] = self.options["limit"]
-  end
+  fill(ctx, limit_param, self.options["limit"])
 end
 
 
@@ -296,9 +370,19 @@ function PagingFeature:PreResult(ctx)
   local headers = result.headers or {}
   local body = result.body
 
+  -- The parts of a page the model finds in the answer. Each is read at its
+  -- path alone, and the others under their usual names in the body.
+  local parts = form(ctx.point)
+  local answer = { headers = headers, body = body }
+
+  local total = self:_num(header_get(headers, "x-total-count"))
+  if total == nil then
+    total = self:_num(at(answer, parts.total))
+  end
+
   local paging = {
     page = self:_num(header_get(headers, "x-page")),
-    totalCount = self:_num(header_get(headers, "x-total-count")),
+    totalCount = total,
     nextPage = self:_num(header_get(headers, "x-next-page")),
     hasMore = false,
   }
@@ -350,24 +434,38 @@ function PagingFeature:PreResult(ctx)
     end
   end
 
+  local mode = self.options["next"] or "auto"
+  local onward = mark(at(answer, parts.next))
+  if onward ~= nil then
+    paging[is_link(onward, mode) and "next" or "cursor"] = onward
+  end
+  if parts.cursor ~= nil then
+    paging.cursor = mark(at(answer, parts.cursor))
+  end
+  local more = at(answer, parts.more)
+  if type(more) == "boolean" then
+    paging.hasMore = more
+    explicit_more = true
+  end
+
   -- Body-level signals; snake_case forms are read first so camelCase wins.
   if type(body) == "table" then
-    local bnext = body["next"]
-    if is_link(bnext, self.options["next"] or "auto") then
-      if paging.next == nil then
-        paging.next = bnext
+    if parts.next == nil then
+      local bnext = body["next"]
+      if is_link(bnext, mode) then
+        if paging.next == nil then
+          paging.next = bnext
+        end
+      elseif parts.cursor == nil and (type(bnext) == "string" or type(bnext) == "number") then
+        paging.cursor = bnext
       end
-    elseif type(bnext) == "string" or type(bnext) == "number" then
-      paging.cursor = bnext
     end
-    if body["next_cursor"] ~= nil then
-      paging.cursor = body["next_cursor"]
-    end
-    if body["cursor"] ~= nil then
-      paging.cursor = body["cursor"]
-    end
-    if body["nextCursor"] ~= nil then
-      paging.cursor = body["nextCursor"]
+    if parts.cursor == nil then
+      for _, key in ipairs({ "next_cursor", "cursor", "nextCursor" }) do
+        if body[key] ~= nil then
+          paging.cursor = body[key]
+        end
+      end
     end
     if paging.nextPage == nil then
       local np = body["nextPage"]
@@ -378,13 +476,13 @@ function PagingFeature:PreResult(ctx)
         paging.nextPage = np
       end
     end
-    if type(body["has_more"]) == "boolean" then
-      paging.hasMore = body["has_more"]
-      explicit_more = true
-    end
-    if type(body["hasMore"]) == "boolean" then
-      paging.hasMore = body["hasMore"]
-      explicit_more = true
+    if parts.more == nil then
+      for _, key in ipairs({ "has_more", "hasMore" }) do
+        if type(body[key]) == "boolean" then
+          paging.hasMore = body[key]
+          explicit_more = true
+        end
+      end
     end
   end
 

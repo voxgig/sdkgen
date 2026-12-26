@@ -1381,6 +1381,103 @@ static void clienttrack_inactiveStampsNothing() {
 
 // ============================ paging ===================================
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+static const char* PAGING_CASES = R"json(
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]
+)json";
+
+// A point as the generated config writes it.
+static Value pagingPoint(const Value& c) {
+  Value transform = fhMap({{"res", Value("`body.items`")}});
+  Value page = getp(c, "page");
+  if (page.is_map()) {
+    Value parts = vmap();
+    for (const auto& kv : *page.as_map()) {
+      map_put(parts, kv.first, Value("`" + kv.second.as_string() + "`"));
+    }
+    map_put(transform, "page", parts);
+  }
+  Value query = vlist();
+  for (const auto& kv : Struct::items(getp(c, "query"))) {
+    query.as_list()->push_back(fhMap({
+      {"name", pair_val(kv)}, {"orig", pair_val(kv)}, {"kind", Value("query")}}));
+  }
+  Value point = fhMap({{"kind", Value("http")}, {"method", Value("GET")},
+    {"args", fhMap({{"query", query}})}, {"transform", transform}});
+  Value fields = getp(c, "fields");
+  if (fields.is_list()) {
+    map_put(point, "method", Value("POST"));
+    map_put(point, "fields", fields);
+  }
+  return point;
+}
+
+static void paging_followsWhatTheConfigSays() {
+  if (!have({"paging"})) return;
+  Value cases = vs::parse_json(PAGING_CASES);
+  for (const auto& c : *cases.as_list()) {
+    std::string name = as_str(getp(c, "name"));
+    auto rec = std::make_shared<FhRecorder>();
+    rec->reply = [c](int, const Value&) { return fhResponse(200, getp(c, "res"), getp(c, "headers")); };
+    FetcherFn server = [rec](CtxPtr x, const std::string& u, const Value& fd) { return rec->fetch(x, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), getp(c, "options"))});
+    Value paging = vmap();
+    int n = 0;
+    for (const auto& url : *getp(c, "urls").as_list()) {
+      Value point = pagingPoint(c);
+      h->op(fhOp("list").setMethod(as_str(getp(point, "method"))).setPath("/w").setPoint(point)
+        .setBody(Struct::clone(getp(c, "body"))).setCtrl(fhMap({{"paging", paging}})));
+      ASSERT_EQ_VAL(Value(rec->url(n)), Value("http://api.test" + url.as_string()), name);
+      Value bodies = getp(c, "bodies");
+      if (bodies.is_list()) {
+        Value sent = vs::parse_json(as_str(getp(rec->fetchdef(n), "body")));
+        ASSERT_EQ_VAL(sent, Struct::getelem(bodies, n), name);
+      }
+      if (0 == n) {
+        for (const auto& kv : *getp(c, "paging").as_map()) {
+          Value got = getp(paging, kv.first);
+          if (kv.second.is_null()) ASSERT_TRUE(is_nullish(got), name + ": " + kv.first);
+          else ASSERT_EQ_VAL(got, kv.second, name + ": " + kv.first);
+        }
+      }
+      n++;
+    }
+  }
+  std::printf("ran %s\n", __func__);
+}
+
 static void paging_stampsPageLimitAndReadsHeaders() {
   if (!have({"paging"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -2072,6 +2169,7 @@ int main() {
   T_RUN(clienttrack_injectedIdgenFixedSession);
   T_RUN(clienttrack_inactiveStampsNothing);
 
+  T_RUN(paging_followsWhatTheConfigSays);
   T_RUN(paging_stampsPageLimitAndReadsHeaders);
   T_RUN(paging_bodyCursorAndExplicitCursor);
   T_RUN(paging_nonListNotPaged);

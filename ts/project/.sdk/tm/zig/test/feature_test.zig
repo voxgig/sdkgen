@@ -1560,6 +1560,128 @@ test "feature clienttrack: inactive stamps nothing" {
 // paging
 // =====================================================================
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const paging_cases =
+    \\[
+    \\  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    \\    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    \\    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+    \\  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    \\    "res": {"cursor": "c1", "meta": {"after": ""}},
+    \\    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+    \\  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    \\    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    \\    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    \\    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+    \\  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    \\    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    \\    "bodies": [{"page": 1}, {"page": 2}]},
+    \\  {"name": "a more flag that wins over a cursor",
+    \\    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    \\    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    \\    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+    \\  {"name": "a total", "page": {"total": "body.meta.count"},
+    \\    "res": {"meta": {"count": 240}},
+    \\    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    \\  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    \\    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    \\    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    \\  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    \\    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    \\    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    \\  {"name": "a route that takes a cursor", "query": ["cursor"],
+    \\    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+    \\  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    \\    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    \\]
+;
+
+// The case a reply answers for, as a reply is a plain function.
+var paging_case: Value = .{ .null = {} };
+
+fn replyPagingCase(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return fh.fh_response(200, h.getp(paging_case, "res"), h.getp(paging_case, "headers"));
+}
+
+fn jsonValue(text: []const u8) !Value {
+    const parsed = try std.json.parseFromSlice(std.json.Value, h.A(), text, .{});
+    return sdk.vs.fromStdJson(h.A(), parsed.value);
+}
+
+// A point as the generated config writes it.
+fn pagingPoint(c: Value) !Value {
+    const transform = h.jo(&.{.{ "res", h.vstr("`body.items`") }});
+    const page = h.getp(c, "page");
+    if (page == .object) {
+        const parts = h.omap();
+        var it = page.object.iterator();
+        while (it.next()) |kv| {
+            const path = try std.mem.concat(h.A(), u8, &.{ "`", kv.value_ptr.*.string, "`" });
+            h.setp(parts, kv.key_ptr.*, h.vstr(path));
+        }
+        h.setp(transform, "page", parts);
+    }
+    const query = h.olist();
+    const names = h.getp(c, "query");
+    if (names == .array) {
+        for (names.array.data.items) |name| {
+            try query.array.append(h.jo(&.{ .{ "name", name }, .{ "orig", name }, .{ "kind", h.vstr("query") } }));
+        }
+    }
+    const point = h.jo(&.{
+        .{ "kind", h.vstr("http") },
+        .{ "method", h.vstr("GET") },
+        .{ "args", h.jo(&.{.{ "query", query }}) },
+        .{ "transform", transform },
+    });
+    const fields = h.getp(c, "fields");
+    if (fields == .array) {
+        h.setp(point, "method", h.vstr("POST"));
+        h.setp(point, "fields", fields);
+    }
+    return point;
+}
+
+test "feature paging: follows what the config says" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const cases = try jsonValue(paging_cases);
+    for (cases.array.data.items) |c| {
+        paging_case = c;
+        const rec = fh.Recorder.new(replyPagingCase);
+        const f = sdk.PagingFeature.make();
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.getp(c, "options") }});
+        const paging = h.omap();
+        for (h.getp(c, "urls").array.data.items, 0..) |path, n| {
+            const point = try pagingPoint(c);
+            _ = hh.op(.{
+                .op = "list",
+                .method = h.get_str(point, "method").?,
+                .path = "/w",
+                .point = point,
+                .body = h.clone(h.getp(c, "body")),
+                .ctrl = h.jo(&.{.{ "paging", paging }}),
+            });
+            const url = try std.mem.concat(h.A(), u8, &.{ "http://api.test", path.string });
+            try testing.expectEqualStrings(url, fh.rec_url(rec, n));
+            const bodies = h.getp(c, "bodies");
+            if (bodies == .array) {
+                const sent = try jsonValue(h.get_str(fh.rec_fetchdef(rec, n), "body").?);
+                try testing.expect(h.veq(sent, bodies.array.data.items[n]));
+            }
+            if (0 == n) {
+                var it = h.getp(c, "paging").object.iterator();
+                while (it.next()) |kv| {
+                    testing.expect(h.veq(h.getp(paging, kv.key_ptr.*), kv.value_ptr.*)) catch |err| {
+                        std.debug.print("{s}: {s}\n", .{ h.get_str(c, "name").?, kv.key_ptr.* });
+                        return err;
+                    };
+                }
+            }
+        }
+    }
+}
+
 test "feature paging: stamps page limit and reads headers" {
     if (!fh.fh_present(&.{"paging"})) return;
     const rec = fh.Recorder.new(replyPaging);

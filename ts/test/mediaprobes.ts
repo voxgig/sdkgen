@@ -203,6 +203,15 @@ const MEDIA_MODEL =
   entity('search', {
     list: point('GET', '/engine/{engine}/search', JSON_RS, '`reqdata`',
       'query: [{ k: "query", n: "q", or: "q", r: true, t: "`$STRING`" }]'),
+  }) +
+  // A record whose routes name their parameter after it, which the test mock finds it by,
+  // beside an action's shorter route, whose last parameter names no record.
+  entity('nova', {
+    load: point('GET', '/nova/{nova_id}/{kind}',
+      `q: { "$action": "bykind", exist: ["nova_id", "kind"] } ${JSON_RS}`) + ' ' +
+      point('GET', '/sky/chart/nova/{nova_id}', JSON_RS),
+    create: point('POST', '/nova', JSON_RS),
+    update: point('PUT', '/sky/chart/nova/{nova_id}', JSON_RS),
   })
 
 

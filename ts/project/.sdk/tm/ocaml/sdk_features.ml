@@ -1652,6 +1652,53 @@ let paging_follow (spec : spec) (next : string) : unit =
   spec.sp_followed <- true;
   spec.sp_query <- query
 
+(* Where the model says a list on this point puts the parts of a page. *)
+let paging_form (point : value) : value = getpath_s point "transform.page"
+
+(* What the answer holds at a path the model writes between backticks. *)
+let paging_at (answer : value) (path : value) : value = match path with
+  | Str p -> getpath_s answer (String.concat "" (String.split_on_char '`' p))
+  | _ -> Noval
+
+(* A cursor or a link is text or a number. An empty text is none, as a last
+ * page's cursor often is. *)
+let paging_mark (v : value) : value = match v with
+  | Num _ -> v
+  | Str s when s <> "" -> v
+  | _ -> Noval
+
+let paging_in_body (point : value) (name : string) : bool =
+  match getp point "fields" with
+  | List r -> List.exists (fun field -> field = Str name) !r
+  | _ -> false
+
+let paging_declares (point : value) (name : string) : bool =
+  paging_in_body point name ||
+  (match getpath_s point "args.query" with
+   | List r ->
+     List.exists (fun arg -> getp arg "name" = Str name || getp arg "orig" = Str name) !r
+   | _ -> false)
+
+(* A route that takes or answers a cursor and declares no page number starts
+ * without one, since its server may refuse a parameter it does not declare. *)
+let paging_by_cursor (point : value) (cursor_param : string) (page_param : string) : bool =
+  not (paging_declares point page_param) &&
+  (given (getp (paging_form point) "cursor") || paging_declares point cursor_param)
+
+(* Where a name travels: in the body where the route's body declares it, else
+ * in the query. *)
+let paging_place (spec : spec) (point : value) (name : string) : value =
+  let declared = paging_in_body point name in
+  if declared && is_nullish spec.sp_body then spec.sp_body <- empty_map ();
+  match declared, spec.sp_body, spec.sp_query with
+  | true, (Map _ as body), _ -> body
+  | _, _, (Map _ as query) -> query
+  | _ -> let query = empty_map () in spec.sp_query <- query; query
+
+let paging_fill (spec : spec) (point : value) (name : string) (v : value) : unit =
+  let into = paging_place spec point name in
+  if given v && is_nullish (getp into name) then setp into name v
+
 let paging_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "paging"; f_version = "0.0.1"; f_active = true; f_options = Noval;
@@ -1680,7 +1727,6 @@ let paging_feature () : feature =
           (match ctx.c_spec with
            | None -> ()
            | Some spec ->
-             let q = match spec.sp_query with Map _ as m -> m | _ -> (let m = empty_map () in spec.sp_query <- m; m) in
              let page_param = opt_str !options "pageParam" ~default:"page" in
              let limit_param = opt_str !options "limitParam" ~default:"limit" in
              let cursor_param = opt_str !options "cursorParam" ~default:"cursor" in
@@ -1698,26 +1744,18 @@ let paging_feature () : feature =
                     | _ -> false) ->
                   paging_follow spec (vstr_of (getp paging "next"))
                 | Noval | Null ->
-                  (match getp q page_param with
-                   | Noval ->
-                     (* A record written back by PreResult holds the page just
-                      * fetched as `page` and the one to fetch as `nextPage`,
-                      * so nextPage wins. *)
-                     let page = (match getp paging "nextPage" with
-                         | Noval | Null ->
-                           (match getp paging "page" with
-                            | Noval | Null -> (match getp !options "startPage" with Num n -> Num n | _ -> Num 1.)
-                            | p -> p)
-                         | np -> np) in
-                     setp q page_param page
-                   | _ -> ())
-                | c -> setp q cursor_param c);
-               (match getp !options "limit" with
-                | Noval | Null -> ()
-                | lim ->
-                  (match getp spec.sp_query limit_param with
-                   | Noval -> setp spec.sp_query limit_param lim
-                   | _ -> ()))
+                  (* A record written back by PreResult holds the page just
+                   * fetched as `page` and the one to fetch as `nextPage`, so
+                   * nextPage wins. *)
+                  let page = match getp paging "nextPage" with
+                    | Noval | Null -> getp paging "page"
+                    | np -> np in
+                  let page =
+                    if given page || paging_by_cursor ctx.c_point cursor_param page_param then page
+                    else (match getp !options "startPage" with Num n -> Num n | _ -> Num 1.) in
+                  paging_fill spec ctx.c_point page_param page
+                | c -> setp (paging_place spec ctx.c_point cursor_param) cursor_param c);
+               paging_fill spec ctx.c_point limit_param (getp !options "limit")
              end)
         | "PreResult" ->
           (match ctx.c_result with
@@ -1725,9 +1763,19 @@ let paging_feature () : feature =
            | Some result ->
              let headers = match result.rt_headers with Map _ as m -> m | _ -> empty_map () in
              let body = result.rt_body in
+             (* The parts of a page the model finds in the answer. Each is read
+              * at its path alone, and the others under their usual names in
+              * the body. *)
+             let parts = paging_form ctx.c_point in
+             let answer = jo [("headers", headers); ("body", body)] in
+             let named part = given (getp parts part) in
+             let found part = paging_at answer (getp parts part) in
+             let total = match num_of (header_ci headers "x-total-count") with
+               | Noval -> num_of (found "total")
+               | n -> n in
              let paging = jo [
                ("page", num_of (header_ci headers "x-page"));
-               ("totalCount", num_of (header_ci headers "x-total-count"));
+               ("totalCount", total);
                ("nextPage", num_of (header_ci headers "x-next-page"));
                ("next", Noval); ("cursor", Noval); ("hasMore", Bool false) ] in
              (match header_ci headers "link" with
@@ -1761,28 +1809,38 @@ let paging_feature () : feature =
                    | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
                    | _ -> ())
               | _ -> ());
+             let mode = opt_str !options "next" ~default:"auto" in
+             (match paging_mark (found "next") with
+              | Noval -> ()
+              | n -> setp paging (if paging_is_link n mode then "next" else "cursor") n);
+             if named "cursor" then setp paging "cursor" (paging_mark (found "cursor"));
+             (match found "more" with
+              | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
+              | _ -> ());
              (match body with
               | Map _ ->
                 (match getp body "next" with
                  | Noval | Null -> ()
-                 | n ->
-                   if not (paging_is_link n (opt_str !options "next" ~default:"auto")) then
-                     setp paging "cursor" n
-                   else if is_nullish (getp paging "next") then setp paging "next" n);
+                 | _ when named "next" -> ()
+                 | n when paging_is_link n mode ->
+                   if is_nullish (getp paging "next") then setp paging "next" n
+                 | n -> if not (named "cursor") then setp paging "cursor" n);
                 (* Both spellings, camelCase last so it wins when a body
                  * carries the two. *)
-                (match getp body "next_cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
-                (match getp body "cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
-                (match getp body "nextCursor" with Noval | Null -> () | c -> setp paging "cursor" c);
+                if not (named "cursor") then
+                  List.iter (fun k -> match getp body k with
+                      | Noval | Null -> ()
+                      | c -> setp paging "cursor" c) ["next_cursor"; "cursor"; "nextCursor"];
                 if is_nullish (getp paging "nextPage") then begin
                   let np = (match getp body "nextPage" with
                       | Noval | Null -> getp body "next_page"
                       | v -> v) in
                   (match np with Num _ | Str _ -> setp paging "nextPage" np | _ -> ())
                 end;
-                List.iter (fun k -> match getp body k with
-                    | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
-                    | _ -> ()) ["has_more"; "hasMore"]
+                if not (named "more") then
+                  List.iter (fun k -> match getp body k with
+                      | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
+                      | _ -> ()) ["has_more"; "hasMore"]
               | _ -> ());
              (* A link to another origin is recorded, never followed, and
               * ends the walk. *)
@@ -2368,6 +2426,32 @@ let test_feature () : feature =
     match getpath_s config ("entity." ^ entname ^ ".id.field") with
     | Str f when f <> "" && f <> "id" -> Some f
     | _ -> None in
+  (* The parameter the entity's own route ends in, else the one query parameter
+     it requires. A route that ends in a literal gives its last parameter, where
+     no operation has a better answer. *)
+  let route_id_field config entname =
+    let rec last = function [] -> None | [x] -> Some x | _ :: rest -> last rest in
+    let rec find fallback = function
+      | [] -> Option.value fallback ~default:"id"
+      | opname :: rest ->
+        let points = match getpath_s config ("entity." ^ entname ^ ".op." ^ opname ^ ".points") with
+          | List r -> !r | _ -> [] in
+        let canonical = List.filter (fun p -> is_nullish (getp (getp p "select") "$action")) points in
+        let best = pick_point (ja (if canonical = [] then points else canonical)) in
+        let own = last (path_params best) in
+        let reqd = match getp (getp best "args") "query" with
+          | List r -> List.filter (fun arg -> getp arg "reqd" = Bool true) !r | _ -> [] in
+        (match own, reqd with
+         | Some name, _ when point_terminal best -> name
+         | _, [arg] -> vstr_of (getp arg "name")
+         | _ -> find (if fallback = None then own else fallback) rest) in
+    find None ["load"; "remove"; "update"; "patch"] in
+  (* The keys besides `id` a record is found by: declared field, then route
+     parameter. *)
+  let own_id_fields config entname =
+    let declared = Option.to_list (declared_id_field config entname) in
+    let route = route_id_field config entname in
+    declared @ (if route = "id" || List.mem route declared then [] else [route]) in
   let build_args ctx (op : operation) args =
     let opname = op.op_name in
     let entname = match ctx.c_entity with Some e -> e.e_name | None -> "_" in
@@ -2594,9 +2678,8 @@ let test_feature () : feature =
           | Map _ ->
             ignore (delprop ent (Str "$body"));
             setp ent "id" eid;
-            (match declared_id_field fctx.c_config op.op_entity with
-             | Some f when is_nullish (getp ent f) -> setp ent f eid
-             | _ -> ());
+            List.iter (fun f -> if is_nullish (getp ent f) then setp ent f eid)
+              (own_id_fields fctx.c_config op.op_entity);
             (match eid with Str s -> setp entmap s ent | _ -> ());
             ignore (delprop ent (Str "$KEY"));
             parts ent (fun () -> respond fctx 200 (clone ent) None)
@@ -2646,9 +2729,11 @@ let test_feature () : feature =
              ignore (setprop v (Str "id") key);
              match getelem path (Num 0.0) with
              | Str entname ->
-               (match declared_id_field ctx.c_config entname with
-                | Some f -> ignore (setprop v (Str f) key)
-                | None -> ())
+               let declared = declared_id_field ctx.c_config entname in
+               (* A seed that says what its route's parameter holds keeps it. *)
+               List.iter (fun f ->
+                   if declared = Some f || is_nullish (getp v f) then ignore (setprop v (Str f) key))
+                 (own_id_fields ctx.c_config entname)
              | _ -> ()
            end);
           v) entity);

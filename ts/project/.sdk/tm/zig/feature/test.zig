@@ -58,7 +58,7 @@ pub const TestFeature = struct {
 
         // Ensure entity ids are correct.
         _ = vs.walk(h.A(), entity, fixIds, null, vs.MAXDEPTH) catch {};
-        seedDeclaredIds(entity, ctx.config);
+        seedOwnIds(entity, ctx.config);
 
         self.store = store.ByteStore.make();
         self.store.seed(h.getp(options, "binary"));
@@ -112,13 +112,61 @@ fn declaredIdField(config: Value, entname: []const u8) ?[]const u8 {
     return field.string;
 }
 
-// fixIds has no closure to read the config from, so the declared field is a
-// second pass over the same seed records.
-fn seedDeclaredIds(entity: Value, config: Value) void {
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+fn ownIdFields(config: Value, entname: []const u8) Value {
+    const out = h.olist();
+    if (declaredIdField(config, entname)) |field| out.array.append(h.vstr(field)) catch {};
+    const route = routeIdField(config, entname);
+    if (!std.mem.eql(u8, route, "id") and !names_has(out, route)) out.array.append(h.vstr(route)) catch {};
+    return out;
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+fn routeIdField(config: Value, entname: []const u8) []const u8 {
+    var fallback: ?[]const u8 = null;
+    for ([_][]const u8{ "load", "remove", "update", "patch" }) |opname| {
+        const points = h.getpath(&.{ "entity", entname, "op", opname, "points" }, config);
+        if (points != .array) continue;
+        const canonical = h.olist();
+        for (points.array.data.items) |pt| {
+            if (h.is_noval(h.getpath(&.{ "select", "$action" }, pt))) canonical.array.append(pt) catch {};
+        }
+        const best = pick_point(if (0 < canonical.array.data.items.len) canonical else points);
+        const names = store.pathParams(best);
+        if (0 < names.len and point_terminal(best)) return names[names.len - 1];
+
+        const query = h.getpath(&.{ "args", "query" }, best);
+        var asked: Value = h.vnull();
+        var reqd: usize = 0;
+        if (query == .array) {
+            for (query.array.data.items) |arg| {
+                if (!h.veq(h.getp(arg, "reqd"), h.vbool(true))) continue;
+                asked = h.getp(arg, "name");
+                reqd += 1;
+            }
+        }
+        if (1 == reqd and asked == .string) return asked.string;
+        if (fallback == null and 0 < names.len) fallback = names[names.len - 1];
+    }
+    return fallback orelse "id";
+}
+
+// fixIds has no closure to read the config from, so these are a second pass
+// over the same seed records.
+fn seedOwnIds(entity: Value, config: Value) void {
     for (h.items_vec(entity)) |ent| {
-        const id_field = declaredIdField(config, ent.k) orelse continue;
-        for (h.items_vec(ent.v)) |rec| {
-            if (rec.v == .object) h.setp(rec.v, id_field, h.vstr(rec.k));
+        const declared = declaredIdField(config, ent.k) orelse "";
+        for (ownIdFields(config, ent.k).array.data.items) |field| {
+            for (h.items_vec(ent.v)) |rec| {
+                if (rec.v != .object) continue;
+                // A seed that says what its route's parameter holds keeps it.
+                if (std.mem.eql(u8, declared, field.string) or h.is_noval(h.getp(rec.v, field.string))) {
+                    h.setp(rec.v, field.string, h.vstr(rec.k));
+                }
+            }
         }
     }
 }
@@ -461,8 +509,8 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         if (ent == .object) {
             h.del_prop(ent, h.vstr("$body"));
             h.setp(ent, "id", id);
-            if (declaredIdField(ctx.config, op.entity)) |id_field| {
-                if (h.is_noval(h.getp(ent, id_field))) h.setp(ent, id_field, id);
+            for (ownIdFields(ctx.config, op.entity).array.data.items) |field| {
+                if (h.is_noval(h.getp(ent, field.string))) h.setp(ent, field.string, id);
             }
             if (id == .string) h.setp(entmap, id.string, ent);
             h.del_prop(ent, h.vstr("$KEY"));

@@ -42,6 +42,7 @@ struct FhOpSpec {
   var op = ""
   var method = ""
   var path = ""
+  var point: VMap?
   var query: VMap?
   var headers: VMap?
   var body: Value?
@@ -101,6 +102,7 @@ final class FhHarness {
     let ctx = utility.makeContext(["opname": opname, "ctrl": ctrl], rootctx)
     ctx.op = Operation(vm(("entity", .string(entity)), ("name", .string(opname)),
       ("input", .string(FhHarness.opInput(opname)))))
+    ctx.point = o.point
     ctx.reqmatch = o.reqmatch ?? VMap()
     ctx.reqdata = o.reqdata ?? VMap()
 
@@ -1415,6 +1417,91 @@ final class FeatureClienttrackTest: XCTestCase {
 // --- paging ------------------------------------------------------------------
 
 final class FeaturePagingTest: XCTestCase {
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves.
+  private static let pagingCases = """
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+    """
+
+  // A point as the generated config writes it.
+  private func pagingPoint(_ c: Value) -> VMap {
+    let transform = vm(("res", .string("`body.items`")))
+    if let page = gp(c, "page").asMap {
+      let parts = VMap()
+      for (part, path) in page.entries { parts.entries[part] = .string("`\(path.asString!)`") }
+      transform.entries["page"] = .map(parts)
+    }
+    let query: [Value] = (gp(c, "query").asList?.items ?? []).map {
+      mapv(("name", $0), ("orig", $0), ("kind", .string("query")))
+    }
+    let point = vm(("kind", .string("http")), ("method", .string("GET")),
+      ("args", mapv(("query", .list(query)))), ("transform", .map(transform)))
+    let fields = gp(c, "fields")
+    if !isNil(fields) {
+      point.entries["method"] = .string("POST")
+      point.entries["fields"] = fields
+    }
+    return point
+  }
+
+  func testFollowsWhatTheConfigSays() throws {
+    if Fh.skipWithout("paging") { return }
+    for c in try JSON.parse(FeaturePagingTest.pagingCases).asList!.items {
+      let name = gp(c, "name").asString!
+      let rec = FhRecorder()
+      rec.reply = { _, _ in Fh.response(200, gp(c, "res"), gp(c, "headers").asMap) }
+      let h = Fh.make(rec.fetch, (PagingFeature(), gp(c, "options").asMap))
+      let pg = VMap()
+      for (n, url) in gp(c, "urls").asList!.items.enumerated() {
+        let point = pagingPoint(c)
+        _ = h.op(FhOpSpec(op: "list", method: point.entries["method"]!.asString!, path: "/w",
+          point: point, body: clone(gp(c, "body")), ctrl: vm(("paging", .map(pg)))))
+        XCTAssertEqual(rec.url(n), "http://api.test" + url.asString!, name)
+        if let bodies = gp(c, "bodies").asList?.items {
+          let sent = try JSON.parse(rec.fetchdef(n).entries["body"]!.asString!)
+          XCTAssertEqual(sent, bodies[n], name)
+        }
+        if 0 == n {
+          for (part, want) in gp(c, "paging").asMap!.entries {
+            let got = gp(pg, part)
+            XCTAssertTrue(isNil(want) ? isNil(got) : want == got, "\(name): \(part) is \(got)")
+          }
+        }
+      }
+    }
+  }
+
   func testStampsPageLimitAndReadsHeaders() {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()

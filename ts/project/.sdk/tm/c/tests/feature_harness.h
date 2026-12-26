@@ -256,6 +256,7 @@ typedef struct {
   const char* op;     // NULL/"" -> "load"
   const char* method; // NULL/"" -> default per op
   const char* path;   // NULL/"" -> "/<entity>"
+  voxgig_value* point;
   voxgig_value* query;
   voxgig_value* headers;
   voxgig_value* body;
@@ -411,6 +412,7 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
   Context* ctx = make_context_util(cs, h->rootctx);
   ctx->op = operation_new(cmap(3, "entity", v_str(entity), "name", v_str(opname), "input",
                                v_str(fh_op_input(opname))));
+  if (voxgig_is_map(o.point)) ctx->point = o.point;
 
   ctx->given = o.given;
   ctx->ngiven = o.ngiven;

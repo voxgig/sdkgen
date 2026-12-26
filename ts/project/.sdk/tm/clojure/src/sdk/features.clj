@@ -144,7 +144,7 @@
 ;; test — installs the in-memory mock transport (optionally net-simulated).
 ;; ---------------------------------------------------------------------------
 
-(declare test-build-args make-netsim)
+(declare test-build-args make-netsim pick-point point-terminal?)
 
 ;; The key a list's response transform
 ;; ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
@@ -162,6 +162,36 @@
   (when (string? entname)
     (let [field (vs/getpath config (vs/jt "entity" entname "id" "field"))]
       (when (and (string? field) (not= field "") (not= field "id")) field))))
+
+(defn- items-of [node] (if (vs/islist node) (vec node) []))
+
+;; The names of a route's path parameters, in order.
+(defn- path-params [point]
+  (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %))) (items-of (vs/getprop point "parts"))))
+
+;; The parameter the entity's own route ends in, else the one query parameter
+;; it requires. A route that ends in a literal gives its last parameter, where
+;; no operation has a better answer.
+(defn- route-id-field [config entname]
+  (let [routes (for [opname ["load" "remove" "update" "patch"]
+                     :let [points (items-of (vs/getpath config (vs/jt "entity" entname "op" opname "points")))
+                           canonical (filter #(nil? (vs/getprop (vs/getprop % "select") "$action")) points)]
+                     :when (seq points)]
+                 (pick-point (apply vs/jt (if (seq canonical) canonical points))))
+        own (fn [point]
+              (let [reqd (filter #(true? (vs/getprop % "reqd"))
+                                 (items-of (vs/getprop (vs/getprop point "args") "query")))]
+                (cond
+                  (and (point-terminal? point) (seq (path-params point))) (last (path-params point))
+                  (= 1 (count reqd)) (vs/getprop (first reqd) "name"))))]
+    (or (some own routes) (some #(last (path-params %)) routes) "id")))
+
+;; The keys besides `id` a record is found by: declared field, then route
+;; parameter.
+(defn- own-id-fields [config entname]
+  (when (string? entname)
+    (distinct (remove #(contains? #{nil "id"} %)
+                      [(declared-id-field config entname) (route-id-field config entname)]))))
 
 ;; ---- the byte store --------------------------------------------------------
 ;;
@@ -315,8 +345,7 @@
 ;; The record a slot point names by its path parameters. A point with none
 ;; names the entity's one record: the first by key, where more are held.
 (defn- slot-record [fctx op entmap]
-  (let [names (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %)))
-                    (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))
+  (let [names (path-params (core/oget fctx :point))
         ent (if (seq names)
               (let [args (vs/jm)]
                 (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
@@ -424,8 +453,12 @@
                (vs/walk entity (fn [key val _parent path]
                                  (when (and (= (vs/size path) 2) (vs/ismap val) key)
                                    (.put ^java.util.Map val "id" key)
-                                   (when-let [id-field (declared-id-field (core/oget ctx :config) (vs/getelem path 0))]
-                                     (.put ^java.util.Map val id-field key)))
+                                   (let [config (core/oget ctx :config)
+                                         declared (declared-id-field config (vs/getelem path 0))]
+                                     (doseq [id-field (own-id-fields config (vs/getelem path 0))]
+                                       ;; A seed that says what its route's parameter holds keeps it.
+                                       (when (or (= id-field declared) (nil? (vs/getprop val id-field)))
+                                         (.put ^java.util.Map val id-field key)))))
                                  val))
                (swap! fa assoc :bytes (seed-slots (vs/getprop options "binary")))
                (swap! fa assoc
@@ -521,7 +554,7 @@
                                  (if (vs/ismap ent)
                                    (do (vs/delprop ent "$body")
                                        (.put ^java.util.Map ent "id" id)
-                                       (when-let [id-field (declared-id-field (core/oget fctx :config) (core/op-entity op))]
+                                       (doseq [id-field (own-id-fields (core/oget fctx :config) (core/op-entity op))]
                                          (when (nil? (vs/getprop ent id-field))
                                            (.put ^java.util.Map ent id-field id)))
                                        (when (string? id) (.put ^java.util.Map entmap (str id) ent))
@@ -1163,6 +1196,48 @@
     (core/oset! spec :followed true)
     (core/oset! spec :query q)))
 
+;; Where the model says a list on this point puts the parts of a page.
+(defn- paging-form [point] (vs/getpath point "transform.page"))
+
+;; What the answer holds at a path the model writes between backticks.
+(defn- paging-at [answer path]
+  (when (string? path) (vs/getpath answer (str/replace path "`" ""))))
+
+;; A cursor or a link is text or a number. An empty text is none, as a last
+;; page's cursor often is.
+(defn- paging-mark [v]
+  (when (or (number? v) (and (string? v) (seq v))) v))
+
+(defn- paging-in-body? [point name]
+  (let [fields (vs/getprop point "fields")]
+    (boolean (and (vs/islist fields) (some #(= name %) (vec fields))))))
+
+(defn- paging-declares? [point name]
+  (let [query (vs/getpath point "args.query")]
+    (or (paging-in-body? point name)
+        (boolean (and (vs/islist query)
+                      (some #(or (= name (mget % "name")) (= name (mget % "orig"))) (vec query)))))))
+
+;; A route that takes or answers a cursor and declares no page number starts
+;; without one, since its server may refuse a parameter it does not declare.
+(defn- paging-by-cursor? [point cursor-param page-param]
+  (and (not (paging-declares? point page-param))
+       (or (some? (mget (paging-form point) "cursor")) (paging-declares? point cursor-param))))
+
+;; Where a name travels: in the body where the route's body declares it, else
+;; in the query.
+(defn- paging-place [ctx name]
+  (let [spec (core/oget ctx :spec)
+        body? (paging-in-body? (core/oget ctx :point) name)]
+    (when (and body? (nil? (core/oget spec :body))) (core/oset! spec :body (vs/jm)))
+    (if (and body? (vs/ismap (core/oget spec :body)))
+      (core/oget spec :body)
+      (core/oget spec :query))))
+
+(defn- paging-fill! [ctx name v]
+  (let [to (paging-place ctx name)]
+    (when (and (some? v) (nil? (mget to name))) (.put ^java.util.Map to name v))))
+
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model
 ;; named it), and the page size is `first`.
 (defn- graphql-pre-request [fa spec point paging]
@@ -1201,8 +1276,7 @@
                (let [spec (core/oget ctx :spec)]
                  (when spec
                    (when (nil? (core/oget spec :query)) (core/oset! spec :query (vs/jm)))
-                   (let [q (core/oget spec :query)
-                         page-param (opt fa "pageParam" "page")
+                   (let [page-param (opt fa "pageParam" "page")
                          limit-param (opt fa "limitParam" "limit")
                          cursor-param (opt fa "cursorParam" "cursor")
                          ctrl (core/oget ctx :ctrl)
@@ -1215,22 +1289,22 @@
                        (graphql-pre-request fa spec (core/oget ctx :point) paging)
                        (do
                          (cond
-                           (some? (mget paging "cursor")) (.put ^java.util.Map q cursor-param (mget paging "cursor"))
+                           (some? (mget paging "cursor"))
+                           (.put ^java.util.Map (paging-place ctx cursor-param) cursor-param (mget paging "cursor"))
                            (and (string? (mget paging "next"))
                                 (not (paging-foreign? (mget paging "next") (core/oget spec :base))))
                            (paging-follow! spec (mget paging "next"))
-                           (nil? (mget q page-param))
+                           :else
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
                            ;; `nextPage`, so nextPage wins.
-                           (.put ^java.util.Map q page-param
-                                 (cond
-                                   (some? (mget paging "nextPage")) (mget paging "nextPage")
-                                   (some? (mget paging "page")) (mget paging "page")
-                                   :else (opt fa "startPage" 1))))
-                         (let [q (core/oget spec :query)]
-                           (when (and (some? (opt fa "limit")) (nil? (mget q limit-param)))
-                             (.put ^java.util.Map q limit-param (opt fa "limit")))))))))))
+                           (paging-fill! ctx page-param
+                                         (cond
+                                           (some? (mget paging "nextPage")) (mget paging "nextPage")
+                                           (some? (mget paging "page")) (mget paging "page")
+                                           (not (paging-by-cursor? (core/oget ctx :point) cursor-param page-param))
+                                           (opt fa "startPage" 1))))
+                         (paging-fill! ctx limit-param (opt fa "limit")))))))))
            "PreResult"
            (fn [ctx]
              (when (and (active? fa) (list? ctx))
@@ -1238,8 +1312,15 @@
                  (when result
                    (let [headers (or (core/oget result :headers) (vs/jm))
                          body (core/oget result :body)
+                         ;; The parts of a page the model finds in the answer.
+                         ;; Each is read at its path alone, and the others
+                         ;; under their usual names in the body.
+                         parts (paging-form (core/oget ctx :point))
+                         own-cursor (some? (mget parts "cursor"))
+                         answer (vs/jm "headers" headers "body" body)
+                         total (to-num (header-of headers "x-total-count"))
                          paging (vs/jm "page" (to-num (header-of headers "x-page"))
-                                       "totalCount" (to-num (header-of headers "x-total-count"))
+                                       "totalCount" (if (some? total) total (to-num (paging-at answer (mget parts "total"))))
                                        "nextPage" (to-num (header-of headers "x-next-page"))
                                        "next" nil "cursor" nil "hasMore" false)
                          link (header-of headers "link")]
@@ -1250,7 +1331,10 @@
                      ;; than leaving it to be inferred from a cursor.
                      (let [explicit-more (atom false)
                            point (core/oget ctx :point)
-                           page (vs/getpath point "graphql.page")]
+                           page (vs/getpath point "graphql.page")
+                           mode (opt fa "next" "auto")
+                           onward (paging-mark (paging-at answer (mget parts "next")))
+                           stated (paging-at answer (mget parts "more"))]
                        ;; Relay connections carry the cursor in pageInfo, at
                        ;; the path the model recorded for this op.
                        (when (and (vs/ismap page) (vs/ismap body))
@@ -1271,26 +1355,34 @@
                                (when (or (= more true) (= more false))
                                  (.put ^java.util.Map paging "hasMore" more)
                                  (reset! explicit-more true))))))
+                       (when (some? onward)
+                         (.put ^java.util.Map paging (if (paging-link? onward mode) "next" "cursor") onward))
+                       (when own-cursor
+                         (.put ^java.util.Map paging "cursor" (paging-mark (paging-at answer (mget parts "cursor")))))
+                       (when (or (= stated true) (= stated false))
+                         (.put ^java.util.Map paging "hasMore" stated)
+                         (reset! explicit-more true))
                        (when (vs/ismap body)
-                         (when (some? (mget body "next"))
-                           (if (paging-link? (mget body "next") (opt fa "next" "auto"))
+                         (when (and (nil? (mget parts "next")) (some? (mget body "next")))
+                           (if (paging-link? (mget body "next") mode)
                              (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
-                             (.put ^java.util.Map paging "cursor" (mget body "next"))))
+                             (when-not own-cursor (.put ^java.util.Map paging "cursor" (mget body "next")))))
                          ;; Both spellings, camelCase last so it wins when a
                          ;; body carries the two.
-                         (when (some? (mget body "next_cursor")) (.put ^java.util.Map paging "cursor" (mget body "next_cursor")))
-                         (when (some? (mget body "cursor")) (.put ^java.util.Map paging "cursor" (mget body "cursor")))
-                         (when (some? (mget body "nextCursor")) (.put ^java.util.Map paging "cursor" (mget body "nextCursor")))
+                         (when-not own-cursor
+                           (doseq [k ["next_cursor" "cursor" "nextCursor"]]
+                             (when (some? (mget body k)) (.put ^java.util.Map paging "cursor" (mget body k)))))
                          (when (nil? (mget paging "nextPage"))
                            (let [np (if (some? (mget body "nextPage"))
                                       (mget body "nextPage") (mget body "next_page"))]
                              (when (or (number? np) (string? np))
                                (.put ^java.util.Map paging "nextPage" np))))
-                         (doseq [k ["has_more" "hasMore"]]
-                           (let [hm (mget body k)]
-                             (when (or (= hm true) (= hm false))
-                               (.put ^java.util.Map paging "hasMore" hm)
-                               (reset! explicit-more true)))))
+                         (when (nil? (mget parts "more"))
+                           (doseq [k ["has_more" "hasMore"]]
+                             (let [hm (mget body k)]
+                               (when (or (= hm true) (= hm false))
+                                 (.put ^java.util.Map paging "hasMore" hm)
+                                 (reset! explicit-more true))))))
                        ;; A link to another origin is recorded, never followed,
                        ;; and ends the walk.
                        (let [spec (core/oget ctx :spec)

@@ -51,6 +51,74 @@ func declaredIdField(config map[string]any, entityName string) string {
 	return field
 }
 
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+func ownIdFields(config map[string]any, entityName string) []string {
+	out := []string{}
+	for _, field := range []string{declaredIdField(config, entityName), routeIdField(config, entityName)} {
+		if field != "" && field != "id" && (len(out) == 0 || out[0] != field) {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+func routeIdField(config map[string]any, entityName string) string {
+	fallback := ""
+	for _, opname := range []string{"load", "remove", "update", "patch"} {
+		points, _ := vs.GetPath(config, []any{"entity", entityName, "op", opname, "points"}).([]any)
+		canonical := []any{}
+		for _, pt := range points {
+			if vs.GetPath(pt, []any{"select", "$action"}) == nil {
+				canonical = append(canonical, pt)
+			}
+		}
+		if len(canonical) == 0 {
+			canonical = points
+		}
+		var best any
+		var parts []any
+		terminal := false
+		for _, pt := range canonical {
+			ptparts, _ := vs.GetProp(pt, "parts").([]any)
+			ptterm := len(ptparts) > 0 && strings.HasPrefix(fmt.Sprint(ptparts[len(ptparts)-1]), "{")
+			if best == nil || (ptterm != terminal && ptterm) ||
+				(ptterm == terminal && len(ptparts) < len(parts)) {
+				best, parts, terminal = pt, ptparts, ptterm
+			}
+		}
+		names := []string{}
+		for _, part := range parts {
+			if m := pathParamPart.FindStringSubmatch(fmt.Sprint(part)); m != nil {
+				names = append(names, m[1])
+			}
+		}
+		if terminal && len(names) > 0 {
+			return names[len(names)-1]
+		}
+		reqd := []string{}
+		query, _ := vs.GetPath(best, []any{"args", "query"}).([]any)
+		for _, arg := range query {
+			if vs.GetProp(arg, "reqd") == true {
+				reqd = append(reqd, fmt.Sprint(vs.GetProp(arg, "name")))
+			}
+		}
+		if len(reqd) == 1 {
+			return reqd[0]
+		}
+		if fallback == "" && len(names) > 0 {
+			fallback = names[len(names)-1]
+		}
+	}
+	if fallback == "" {
+		return "id"
+	}
+	return fallback
+}
+
 type TestFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
@@ -92,8 +160,12 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			if m, ok := val.(map[string]any); ok {
 				if key != nil {
 					m["id"] = *key
-					if idField := declaredIdField(ctx.Config, path[0]); idField != "" {
-						m[idField] = *key
+					declared := declaredIdField(ctx.Config, path[0])
+					for _, idField := range ownIdFields(ctx.Config, path[0]) {
+						// A seed that says what its route's parameter holds keeps it.
+						if idField == declared || m[idField] == nil {
+							m[idField] = *key
+						}
 					}
 				}
 			}
@@ -231,8 +303,10 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			ent := vs.Clone(testRecord(ctx.Reqdata))
 			if entm, ok := ent.(map[string]any); ok {
 				entm["id"] = id
-				if idField := declaredIdField(ctx.Config, op.Entity); idField != "" && entm[idField] == nil {
-					entm[idField] = id
+				for _, idField := range ownIdFields(ctx.Config, op.Entity) {
+					if entm[idField] == nil {
+						entm[idField] = id
+					}
 				}
 				if idStr, ok := id.(string); ok {
 					entmap[idStr] = entm

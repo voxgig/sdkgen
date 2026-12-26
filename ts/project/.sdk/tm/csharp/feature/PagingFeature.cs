@@ -77,28 +77,28 @@ public class PagingFeature : BaseFeature
         object? nextLink = null;
         if (hasCursor)
         {
-            spec.Query[cursorParam] = cursor;
+            Place(ctx, cursorParam)[cursorParam] = cursor;
         }
         else if (paging != null && paging.TryGetValue("next", out nextLink) && nextLink is string link &&
             !Foreign(link, spec.Base))
         {
             Follow(spec, (string)nextLink!);
         }
-        else if (!spec.Query.TryGetValue(pageParam, out var existing) || existing == null)
+        else
         {
             // A record written back by PreResult holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
-            object? page = null;
-            var hasPage = paging != null &&
-                ((paging.TryGetValue("nextPage", out page) && page != null) ||
-                 (paging.TryGetValue("page", out page) && page != null));
-            spec.Query[pageParam] = hasPage ? page : FoptInt(_options, "startPage", 1);
+            var page = Opt(paging, "nextPage") ?? Opt(paging, "page");
+            if (page == null && !ByCursor(ctx.Point, cursorParam, pageParam))
+            {
+                page = FoptInt(_options, "startPage", 1);
+            }
+            Fill(ctx, pageParam, page);
         }
 
-        if (Opt(_options, "limit") != null &&
-            (!spec.Query.TryGetValue(limitParam, out var lv) || lv == null))
+        if (Opt(_options, "limit") != null)
         {
-            spec.Query[limitParam] = FoptInt(_options, "limit", 0);
+            Fill(ctx, limitParam, FoptInt(_options, "limit", 0));
         }
     }
 
@@ -171,11 +171,16 @@ public class PagingFeature : BaseFeature
         var headers = result.Headers;
         var body = result.Body;
 
+        // The parts of a page the model finds in the answer. Each is read at
+        // its path alone, and the others under their usual names in the body.
+        var form = Form(ctx.Point);
+
         var paging = new Dictionary<string, object?>
         {
             ["hasMore"] = false,
         };
         HeaderNum(headers, "x-page", paging, "page");
+        Num(At(result, Opt(form, "total")), paging, "totalCount");
         HeaderNum(headers, "x-total-count", paging, "totalCount");
         HeaderNum(headers, "x-next-page", paging, "nextPage");
 
@@ -235,31 +240,50 @@ public class PagingFeature : BaseFeature
             }
         }
 
-        // Body-level signals; snake_case forms are read first so camelCase wins.
-        if (body is Dictionary<string, object?> bm)
+        var mode = FoptStr(_options, "next", "auto");
+        var next = Mark(At(result, Opt(form, "next")));
+        if (next != null)
         {
-            if (bm.TryGetValue("next", out var next) && next != null)
-            {
-                if (!IsLink(next, FoptStr(_options, "next", "auto")))
-                {
-                    paging["cursor"] = next;
-                }
-                else if (!paging.TryGetValue("next", out var pn) || pn == null)
-                {
-                    paging["next"] = next;
-                }
-            }
-            if (bm.TryGetValue("next_cursor", out var snakeCursor) && snakeCursor != null)
-            {
-                paging["cursor"] = snakeCursor;
-            }
-            if (bm.TryGetValue("cursor", out var cursor) && cursor != null)
+            paging[IsLink(next, mode) ? "next" : "cursor"] = next;
+        }
+        if (Opt(form, "cursor") != null)
+        {
+            paging.Remove("cursor");
+            var cursor = Mark(At(result, Opt(form, "cursor")));
+            if (cursor != null)
             {
                 paging["cursor"] = cursor;
             }
-            if (bm.TryGetValue("nextCursor", out var nextCursor) && nextCursor != null)
+        }
+        if (At(result, Opt(form, "more")) is bool flag)
+        {
+            paging["hasMore"] = flag;
+            explicitMore = true;
+        }
+
+        // Body-level signals; snake_case forms are read first so camelCase wins.
+        if (body is Dictionary<string, object?> bm)
+        {
+            if (Opt(form, "next") == null && Opt(bm, "next") != null)
             {
-                paging["cursor"] = nextCursor;
+                if (IsLink(Opt(bm, "next"), mode))
+                {
+                    paging.TryAdd("next", Opt(bm, "next"));
+                }
+                else if (Opt(form, "cursor") == null)
+                {
+                    paging["cursor"] = Opt(bm, "next");
+                }
+            }
+            if (Opt(form, "cursor") == null)
+            {
+                foreach (var name in new[] { "next_cursor", "cursor", "nextCursor" })
+                {
+                    if (Opt(bm, name) != null)
+                    {
+                        paging["cursor"] = Opt(bm, name);
+                    }
+                }
             }
             if (!paging.TryGetValue("nextPage", out var np0) || np0 == null)
             {
@@ -284,15 +308,13 @@ public class PagingFeature : BaseFeature
                         break;
                 }
             }
-            if (bm.TryGetValue("has_more", out var snakeMore) && snakeMore is bool smb)
+            foreach (var name in new[] { "has_more", "hasMore" })
             {
-                paging["hasMore"] = smb;
-                explicitMore = true;
-            }
-            if (bm.TryGetValue("hasMore", out var hasMore) && hasMore is bool hmb)
-            {
-                paging["hasMore"] = hmb;
-                explicitMore = true;
+                if (Opt(form, "more") == null && Opt(bm, name) is bool more)
+                {
+                    paging["hasMore"] = more;
+                    explicitMore = true;
+                }
             }
         }
 
@@ -352,6 +374,60 @@ public class PagingFeature : BaseFeature
             }
         }
     }
+
+    // Where the model says a list on this point puts the parts of a page.
+    internal static Dictionary<string, object?>? Form(object? point) =>
+        StructUtils.GetPath(point, StructUtils.Jt("transform", "page")) as Dictionary<string, object?>;
+
+    // What the answer holds at a path the model writes between backticks.
+    internal static object? At(Result result, object? path) =>
+        path is not string text ? null : StructUtils.GetPath(new Dictionary<string, object?>
+        {
+            ["headers"] = result.Headers,
+            ["body"] = result.Body,
+        }, text.Replace("`", ""));
+
+    // A cursor or a link is text or a number. An empty text is none, as a last
+    // page's cursor often is.
+    internal static object? Mark(object? val) =>
+        val is int or long or double or decimal || (val is string s && "" != s) ? val : null;
+
+    // Where a name travels: in the body where the route's body declares it,
+    // else in the query.
+    internal static Dictionary<string, object?> Place(Context ctx, string name)
+    {
+        var spec = ctx.Spec!;
+        if (!InBody(ctx.Point, name))
+        {
+            return spec.Query;
+        }
+        spec.Body ??= new Dictionary<string, object?>();
+        return spec.Body as Dictionary<string, object?> ?? spec.Query;
+    }
+
+    internal static void Fill(Context ctx, string name, object? val)
+    {
+        var place = Place(ctx, name);
+        if (val != null && Opt(place, name) == null)
+        {
+            place[name] = val;
+        }
+    }
+
+    internal static bool InBody(object? point, string name) =>
+        StructUtils.GetProp(point, "fields") is List<object?> fields && fields.Contains(name);
+
+    internal static bool Declares(object? point, string name) =>
+        InBody(point, name) ||
+        (StructUtils.GetPath(point, StructUtils.Jt("args", "query")) is List<object?> query &&
+            query.Any(arg => name.Equals(StructUtils.GetProp(arg, "name")) ||
+                name.Equals(StructUtils.GetProp(arg, "orig"))));
+
+    // A route that takes or answers a cursor and declares no page number starts
+    // without one, since its server may refuse a parameter it does not declare.
+    internal static bool ByCursor(object? point, string cursorParam, string pageParam) =>
+        !Declares(point, pageParam) &&
+        (Opt(Form(point), "cursor") != null || Declares(point, cursorParam));
 
     private static readonly Regex Origin =
         new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -460,11 +536,12 @@ public class PagingFeature : BaseFeature
     private static void HeaderNum(Dictionary<string, object?>? headers, string name,
         Dictionary<string, object?> paging, string key)
     {
-        var (v, has) = FheaderGet(headers, name);
-        if (!has)
-        {
-            return;
-        }
+        var (v, _) = FheaderGet(headers, name);
+        Num(v, paging, key);
+    }
+
+    private static void Num(object? v, Dictionary<string, object?> paging, string key)
+    {
         if (v is string s)
         {
             var n = FparseInt(s, -1);

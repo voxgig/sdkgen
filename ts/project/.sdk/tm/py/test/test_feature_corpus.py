@@ -275,10 +275,13 @@ def _usable_ops(want, acts):
     a feature defect. So would one driving an op that a feature of the case
     does not act on.
     """
-    ops, methods = acts
+    ops, methods, numbered = acts
     picked = []
-    for cand in _candidates(_client({})):
+    probe = _client({})
+    for cand in _candidates(probe):
         if not all(cand["op"] in named for named in ops):
+            continue
+        if numbered and not _pages_by_number(probe, cand):
             continue
         method = _method_sent(cand)
         if method is None or not all(method in named for named in methods):
@@ -732,11 +735,34 @@ def _generated(name):
 
 def _acts_on(features):
     """What some features act on: a list for each `ops` option, which names
-    operations, and for each `methods` option, which names request methods."""
+    operations, and for each `methods` option, which names request methods. The
+    cases of `paging` script a list that is asked for by page number."""
     config = shared_config().get("feature") or {}
     options = [(config.get(name) or {}).get("options") or {} for name in features]
-    return tuple([opts[key] for opts in options if isinstance(opts.get(key), list)]
-                 for key in ("ops", "methods"))
+    ops, methods = ([opts[key] for opts in options if isinstance(opts.get(key), list)]
+                    for key in ("ops", "methods"))
+    return ops, methods, "paging" in features and _generated("paging")
+
+
+def _pages_by_number(client, op):
+    """Whether every endpoint of an operation is asked for by page number and
+    keeps the parts of a page where the cases of `paging` script them."""
+    param = (shared_config()["feature"]["paging"].get("options") or {}).get("param") or {}
+    page = param.get("page") or "page"
+    cursor = param.get("cursor") or "cursor"
+
+    def numbered(point):
+        form = (point.get("transform") or {}).get("page") or {}
+        at = {part: str(form.get(part) or "").replace("`", "") for part in ("cursor", "next", "more")}
+        query = [name for arg in (point.get("args") or {}).get("query") or []
+                 for name in (arg.get("name"), arg.get("orig"))]
+        body = point.get("fields") or []
+        return (point.get("kind") != "graphql" and at["cursor"] == ""
+                and at["next"] in ("", "body.next") and at["more"] in ("", "body.has_more")
+                and page not in body and cursor not in body
+                and (page in query or cursor not in query))
+
+    return all(numbered(point) for point in _points(client, op))
 
 
 _FOUND = {}
@@ -1166,11 +1192,12 @@ class TestFeatureCorpus:
             if found is not None:
                 by_key[found[0]["key"]] = found[0]
 
-        acted_on = [act for lists in _acts_on([name]) for named in lists for act in named]
+        on_ops, on_methods, numbered = _acts_on([name])
+        acted_on = [act for named in on_ops + on_methods for act in named]
         usable = _acting_ops(name)
         if acted_on and not usable:
-            print("feature.{}: inert (this SDK has no usable operation the feature acts on: {})".format(
-                name, ", ".join(acted_on)))
+            print("feature.{}: inert (this SDK has no usable operation the feature acts on: {}{})".format(
+                name, ", ".join(acted_on), ", by page number" if numbered else ""))
             pytest.skip("this SDK has no usable operation the {} feature acts on".format(name))
 
         ran = 0

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1795,8 +1796,111 @@ func TestFeatureClienttrack(t *testing.T) {
 
 // --- paging ---------------------------------------------------------------------
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const fhPagingCases = `[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]`
+
+// fhPagingPoint is a point as the generated config writes it.
+func fhPagingPoint(c map[string]any) map[string]any {
+	point := map[string]any{"kind": "http", "method": "GET", "args": map[string]any{}}
+	transform := map[string]any{"res": "`body.items`"}
+	point["transform"] = transform
+	if page, ok := c["page"].(map[string]any); ok {
+		parts := map[string]any{}
+		for part, path := range page {
+			parts[part] = "`" + path.(string) + "`"
+		}
+		transform["page"] = parts
+	}
+	if names, ok := c["query"].([]any); ok {
+		query := []any{}
+		for _, name := range names {
+			query = append(query, map[string]any{"name": name, "orig": name, "kind": "query"})
+		}
+		point["args"] = map[string]any{"query": query}
+	}
+	if fields, ok := c["fields"].([]any); ok {
+		point["method"] = "POST"
+		point["fields"] = fields
+	}
+	return point
+}
+
 func TestFeaturePaging(t *testing.T) {
 	fhSkipWithout(t, "paging")
+
+	var cases []map[string]any
+	if err := json.Unmarshal([]byte(fhPagingCases), &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		t.Run(c["name"].(string), func(t *testing.T) {
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				headers, _ := c["headers"].(map[string]any)
+				return fhResponse(200, c["res"], headers), nil
+			}}
+			options, _ := c["options"].(map[string]any)
+			h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(), options))
+			pg := map[string]any{}
+			for n, url := range c["urls"].([]any) {
+				point := fhPagingPoint(c)
+				o := fhOpSpec{op: "list", method: point["method"].(string), path: "/w",
+					point: point, ctrl: map[string]any{"paging": pg}}
+				if body, ok := c["body"].(map[string]any); ok {
+					o.body = maps.Clone(body)
+				}
+				h.op(o)
+				if got := strings.TrimPrefix(rec.url(n), "http://api.test"); got != url {
+					t.Errorf("request %d: got %s, want %s", n, got, url)
+				}
+				if bodies, ok := c["bodies"].([]any); ok {
+					var sent any
+					text, _ := rec.fetchdef(n)["body"].(string)
+					if err := json.Unmarshal([]byte(text), &sent); err != nil || !reflect.DeepEqual(sent, bodies[n]) {
+						t.Errorf("request %d: got body %s, want %v", n, text, bodies[n])
+					}
+				}
+				if n == 0 {
+					for part, want := range c["paging"].(map[string]any) {
+						if fmt.Sprint(pg[part]) != fmt.Sprint(want) {
+							t.Errorf("%s: got %v, want %v", part, pg[part], want)
+						}
+					}
+				}
+			}
+		})
+	}
 
 	t.Run("stamps-page-limit-and-reads-headers", func(t *testing.T) {
 		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {

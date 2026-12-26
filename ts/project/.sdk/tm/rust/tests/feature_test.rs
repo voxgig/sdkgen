@@ -24,7 +24,7 @@ use RUSTCRATE::feature::streaming::StreamingFeature;
 use RUSTCRATE::feature::telemetry::TelemetryFeature;
 use RUSTCRATE::feature::timeout::TimeoutFeature;
 use RUSTCRATE::utility::voxgigstruct as vs;
-use RUSTCRATE::{Context, FeatureRef, Value};
+use RUSTCRATE::{json_parse, Context, FeatureRef, Value};
 
 fn fr<T: RUSTCRATE::Feature + 'static>(f: &Rc<RefCell<T>>) -> FeatureRef {
     f.clone() as FeatureRef
@@ -2339,6 +2339,118 @@ fn feature_clienttrack_inactive_stamps_nothing() {
 }
 
 // --- paging ---------------------------------------------------------------------
+
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const PAGING_CASES: &str = r#"
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]
+"#;
+
+fn paging_items(val: &Value) -> Vec<Value> {
+    val.as_list().map_or(Vec::new(), |l| l.borrow().to_vec())
+}
+
+// A point as the generated config writes it.
+fn paging_point(c: &Value) -> Value {
+    let transform = jo(vec![("res", Value::str("`body.items`"))]);
+    if let Value::Map(page) = getp(c, "page") {
+        let parts = jo(vec![]);
+        for (part, path) in page.borrow().iter() {
+            setp(&parts, part, Value::str(format!("`{}`", path.as_str().unwrap())));
+        }
+        setp(&transform, "page", parts);
+    }
+    let query = paging_items(&getp(c, "query"))
+        .into_iter()
+        .map(|name| jo(vec![("name", name.clone()), ("orig", name), ("kind", Value::str("query"))]))
+        .collect();
+    let point = jo(vec![
+        ("kind", Value::str("http")),
+        ("method", Value::str("GET")),
+        ("args", jo(vec![("query", ja(query))])),
+        ("transform", transform),
+    ]);
+    let fields = getp(c, "fields");
+    if !fields.is_noval() {
+        setp(&point, "method", Value::str("POST"));
+        setp(&point, "fields", fields);
+    }
+    point
+}
+
+#[test]
+fn feature_paging_follows_what_the_config_says() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    for c in paging_items(&json_parse(PAGING_CASES).unwrap()) {
+        let name = get_str(&c, "name").unwrap();
+        let (res, headers) = (getp(&c, "res"), getp(&c, "headers"));
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            Ok(fh_response(200, res.clone(), headers.clone()))
+        })));
+        let f = Rc::new(RefCell::new(PagingFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), getp(&c, "options"))]);
+        let paging = jo(vec![]);
+        for (n, url) in paging_items(&getp(&c, "urls")).iter().enumerate() {
+            let point = paging_point(&c);
+            h.op(FhOpSpec {
+                op: "list".to_string(),
+                method: get_str(&point, "method").unwrap(),
+                path: "/w".to_string(),
+                point,
+                body: vs::clone(&getp(&c, "body")),
+                ctrl: jo(vec![("paging", paging.clone())]),
+                ..Default::default()
+            });
+            assert_eq!(rec_url(&calls, n), format!("http://api.test{}", url.as_str().unwrap()), "{}", name);
+            if let Some(body) = paging_items(&getp(&c, "bodies")).get(n) {
+                let sent = get_str(&rec_fetchdef(&calls, n), "body").unwrap();
+                assert_eq!(json_parse(&sent).unwrap(), *body, "{}", name);
+            }
+            if 0 == n {
+                for (part, want) in getp(&c, "paging").as_map().unwrap().borrow().iter() {
+                    let got = getp(&paging, part);
+                    assert!(
+                        if want.is_null() { got.is_nullish() } else { got == *want },
+                        "{}: {} is {:?}", name, part, got
+                    );
+                }
+            }
+        }
+    }
+}
 
 #[test]
 fn feature_paging_stamps_page_limit_and_reads_headers() {

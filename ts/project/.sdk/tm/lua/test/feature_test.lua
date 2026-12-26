@@ -166,6 +166,7 @@ local function make_client(spec)
       ctrl = over.ctrl or {},
       meta = {},
       op = over.op,
+      point = over.point,
       entity = over.entity,
       reqdata = over.reqdata or {},
       reqmatch = over.reqmatch or {},
@@ -289,6 +290,7 @@ local function make_client(spec)
 
     local ctx = make_ctx({
       op = { name = opname, entity = entity, input = op_input(opname) },
+      point = o.point,
       entity = { name = entity },
       ctrl = o.ctrl or {},
       reqdata = o.reqdata,
@@ -1834,6 +1836,93 @@ describe("feature", function()
 
   -- paging ------------------------------------------------------------------
   if has_feature("paging") then describe("paging", function()
+
+    local json = require("dkjson")
+
+    -- What the config says of a list's paging, the answer the list gets, the
+    -- requests it sends and the record it leaves.
+    local PAGING_CASES = json.decode([[
+      [
+        {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": "c2"}},
+          "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+        {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": ""}},
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+          "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+          "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+          "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+        {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+          "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+          "bodies": [{"page": 1}, {"page": 2}]},
+        {"name": "a more flag that wins over a cursor",
+          "page": {"cursor": "body.page.end", "more": "body.page.more"},
+          "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+          "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+        {"name": "a total", "page": {"total": "body.meta.count"},
+          "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+        {"name": "a total the header states", "page": {"total": "body.meta.count"},
+          "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+        {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+          "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+        {"name": "a route that takes a cursor", "query": ["cursor"],
+          "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+        {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+          "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+      ]
+    ]], 1, json.null)
+
+    -- A point as the generated config writes it.
+    local function paging_point(c)
+      local point = { kind = "http", method = "GET", args = { query = {} },
+        transform = { res = "`body.items`" } }
+      if c.page ~= nil then
+        point.transform.page = {}
+        for part, path in pairs(c.page) do
+          point.transform.page[part] = "`" .. path .. "`"
+        end
+      end
+      for _, name in ipairs(c.query or {}) do
+        table.insert(point.args.query, { name = name, orig = name, kind = "query" })
+      end
+      if c.fields ~= nil then
+        point.method = "POST"
+        point.fields = c.fields
+      end
+      return point
+    end
+
+    for _, c in ipairs(PAGING_CASES) do
+      it("follows what the config says: " .. c.name, function()
+        local rec = recording_server(function() return make_response(200, c.res, c.headers) end)
+        local h = make_client({ features = {
+          { name = "paging", options = c.options },
+        }, server = rec.server })
+        local paging = {}
+        for n, url in ipairs(c.urls) do
+          local point = paging_point(c)
+          h.op({ op = "list", method = point.method, path = "/w", point = point,
+            body = vs.clone(c.body), ctrl = { paging = paging } })
+          assert.are.equal("http://api.test" .. url, rec.calls[n].url)
+          if c.bodies ~= nil then
+            assert.are.same(c.bodies[n], json.decode(rec.calls[n].fetchdef.body))
+          end
+          if n == 1 then
+            for key, want in pairs(c.paging) do
+              if want == json.null then
+                assert.is_nil(paging[key])
+              else
+                assert.are.equal(want, paging[key])
+              end
+            end
+          end
+        end
+      end)
+    end
 
     it("stamps page/limit and reads header signals", function()
       local rec = recording_server(function()

@@ -3,6 +3,7 @@ package KOTLINPACKAGE.feature
 import java.util.regex.Pattern
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
@@ -55,22 +56,21 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     val cursor = paging["cursor"]
     val next = paging["next"]
     if (cursor != null) {
-      spec.query[cursorParam] = cursor
+      place(ctx, cursorParam)[cursorParam] = cursor
     } else if (next is String && !foreign(next, spec.base)) {
       follow(spec, next)
-    } else if (spec.query[pageParam] == null) {
+    } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
-      val page = paging["nextPage"] ?: paging["page"]
-      if (page != null) {
-        spec.query[pageParam] = page
-      } else {
-        spec.query[pageParam] = FeatureOptions.foptInt(this.options, "startPage", 1)
+      var page = paging["nextPage"] ?: paging["page"]
+      if (page == null && !byCursor(ctx.point, cursorParam, pageParam)) {
+        page = FeatureOptions.foptInt(this.options, "startPage", 1)
       }
+      fill(ctx, pageParam, page)
     }
 
-    if (this.options?.get("limit") != null && spec.query[limitParam] == null) {
-      spec.query[limitParam] = FeatureOptions.foptInt(this.options, "limit", 0)
+    if (this.options?.get("limit") != null) {
+      fill(ctx, limitParam, FeatureOptions.foptInt(this.options, "limit", 0))
     }
   }
 
@@ -122,9 +122,14 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     val headers = result.headers
     val body = result.body
 
+    // The parts of a page the model finds in the answer. Each is read at its
+    // path alone, and the others under their usual names in the body.
+    val form = form(ctx.point)
+
     val paging = linkedMapOf<String, Any?>()
     paging["hasMore"] = false
     headerNum(headers, "x-page", paging, "page")
+    num(at(result, form["total"]), paging, "totalCount")
     headerNum(headers, "x-total-count", paging, "totalCount")
     headerNum(headers, "x-next-page", paging, "nextPage")
 
@@ -174,24 +179,35 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       }
     }
 
+    val mode = FeatureOptions.foptStr(this.options, "next", "auto")
+    val next = mark(at(result, form["next"]))
+    if (next != null) {
+      paging[if (isLink(next, mode)) "next" else "cursor"] = next
+    }
+    if (form["cursor"] != null) {
+      paging.remove("cursor")
+      mark(at(result, form["cursor"]))?.let { paging["cursor"] = it }
+    }
+    val flag = at(result, form["more"])
+    if (flag is Boolean) {
+      paging["hasMore"] = flag
+      explicitMore = true
+    }
+
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body is MutableMap<*, *>) {
       val bm = body as MutableMap<String, Any?>
-      if (bm["next"] != null) {
-        if (!isLink(bm["next"], FeatureOptions.foptStr(this.options, "next", "auto"))) {
+      if (form["next"] == null && bm["next"] != null) {
+        if (isLink(bm["next"], mode)) {
+          paging.putIfAbsent("next", bm["next"])
+        } else if (form["cursor"] == null) {
           paging["cursor"] = bm["next"]
-        } else if (paging["next"] == null) {
-          paging["next"] = bm["next"]
         }
       }
-      if (bm["next_cursor"] != null) {
-        paging["cursor"] = bm["next_cursor"]
-      }
-      if (bm["cursor"] != null) {
-        paging["cursor"] = bm["cursor"]
-      }
-      if (bm["nextCursor"] != null) {
-        paging["cursor"] = bm["nextCursor"]
+      if (form["cursor"] == null) {
+        for (name in listOf("next_cursor", "cursor", "nextCursor")) {
+          bm[name]?.let { paging["cursor"] = it }
+        }
       }
       if (paging["nextPage"] == null) {
         val np = bm["nextPage"] ?: bm["next_page"]
@@ -201,13 +217,11 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
           paging["nextPage"] = np
         }
       }
-      if (bm["has_more"] is Boolean) {
-        paging["hasMore"] = bm["has_more"]
-        explicitMore = true
-      }
-      if (bm["hasMore"] is Boolean) {
-        paging["hasMore"] = bm["hasMore"]
-        explicitMore = true
+      for (name in listOf("has_more", "hasMore")) {
+        if (form["more"] == null && bm[name] is Boolean) {
+          paging["hasMore"] = bm[name]
+          explicitMore = true
+        }
       }
     }
 
@@ -274,7 +288,10 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
   }
 
   private fun headerNum(headers: MutableMap<String, Any?>, name: String, paging: MutableMap<String, Any?>, key: String) {
-    val v = FeatureOptions.fheaderGet(headers, name) ?: return
+    num(FeatureOptions.fheaderGet(headers, name), paging, key)
+  }
+
+  private fun num(v: Any?, paging: MutableMap<String, Any?>, key: String) {
     if (v is String) {
       val n = FeatureOptions.fparseInt(v, -1)
       if (n >= 0) {
@@ -290,6 +307,56 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
   companion object {
     private val LINK_NEXT_RE: Pattern =
       Pattern.compile("<([^>]+)>\\s*;\\s*rel=\"?next\"?", Pattern.CASE_INSENSITIVE)
+
+    // Where the model says a list on this point puts the parts of a page.
+    fun form(point: Any?): Map<*, *> =
+      Struct.getpath(point, listOf("transform", "page")) as? Map<*, *> ?: emptyMap<String, Any?>()
+
+    // What the answer holds at a path the model writes between backticks.
+    fun at(result: Result, path: Any?): Any? =
+      if (path !is String) null
+      else Struct.getpath(
+        linkedMapOf("headers" to result.headers, "body" to result.body), path.replace("`", ""))
+
+    // A cursor or a link is text or a number. An empty text is none, as a last
+    // page's cursor often is.
+    fun mark(value: Any?): Any? =
+      if (value is Number || (value is String && value.isNotEmpty())) value else null
+
+    // Where a name travels: in the body where the route's body declares it,
+    // else in the query.
+    fun place(ctx: Context, name: String): MutableMap<String, Any?> {
+      val spec = ctx.spec!!
+      if (!inBody(ctx.point, name)) {
+        return spec.query
+      }
+      if (spec.body == null) {
+        spec.body = linkedMapOf<String, Any?>()
+      }
+      return spec.body as? MutableMap<String, Any?> ?: spec.query
+    }
+
+    fun fill(ctx: Context, name: String, value: Any?) {
+      val place = place(ctx, name)
+      if (value != null && place[name] == null) {
+        place[name] = value
+      }
+    }
+
+    fun inBody(point: Any?, name: String): Boolean =
+      (Struct.getprop(point, "fields") as? List<*>)?.contains(name) == true
+
+    fun declares(point: Any?, name: String): Boolean =
+      inBody(point, name) ||
+        (Struct.getpath(point, listOf("args", "query")) as? List<*>)?.any {
+          name == Struct.getprop(it, "name") || name == Struct.getprop(it, "orig")
+        } == true
+
+    // A route that takes or answers a cursor and declares no page number starts
+    // without one, since its server may refuse a parameter it does not declare.
+    fun byCursor(point: Any?, cursorParam: String, pageParam: String): Boolean =
+      !declares(point, pageParam) &&
+        (form(point)["cursor"] != null || declares(point, cursorParam))
 
     private val ORIGIN_RE: Pattern =
       Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)

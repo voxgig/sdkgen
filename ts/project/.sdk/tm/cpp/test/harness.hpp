@@ -116,6 +116,7 @@ struct FhOpSpec {
   std::string op;
   std::string method;
   std::string path;
+  Value point = Value::undef();
   Value query = Value::undef();
   Value headers = Value::undef();
   Value body = Value::undef();
@@ -128,6 +129,7 @@ struct FhOpSpec {
   FhOpSpec& setEntity(const std::string& v) { entity = v; return *this; }
   FhOpSpec& setMethod(const std::string& v) { method = v; return *this; }
   FhOpSpec& setPath(const std::string& v) { path = v; return *this; }
+  FhOpSpec& setPoint(const Value& v) { point = v; return *this; }
   FhOpSpec& setQuery(const Value& v) { query = v; return *this; }
   FhOpSpec& setHeaders(const Value& v) { headers = v; return *this; }
   FhOpSpec& setBody(const Value& v) { body = v; return *this; }
@@ -245,6 +247,7 @@ struct FhHarness {
     map_put(opdef, "name", Value(opname));
     map_put(opdef, "input", Value(fhOpInput(opname)));
     ctx->op = std::make_shared<Operation>(opdef);
+    if (o.point.is_map()) ctx->point = o.point;
 
     utility->featureHook(ctx, "PostConstructEntity");
 

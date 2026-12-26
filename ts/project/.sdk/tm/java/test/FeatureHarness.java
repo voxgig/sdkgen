@@ -142,6 +142,7 @@ public final class FeatureHarness {
     public String op = "";
     public String method = "";
     public String path = "";
+    public Map<String, Object> point;
     public Map<String, Object> query;
     public Map<String, Object> headers;
     public Object body;
@@ -166,6 +167,11 @@ public final class FeatureHarness {
 
     public FhOpSpec path(String path) {
       this.path = path;
+      return this;
+    }
+
+    public FhOpSpec point(Map<String, Object> point) {
+      this.point = point;
       return this;
     }
 
@@ -283,6 +289,7 @@ public final class FeatureHarness {
       opdef.put("name", opname);
       opdef.put("input", fhOpInput(opname));
       ctx.op = new Operation(opdef);
+      ctx.point = o.point;
 
       utility.featureHook.apply(ctx, "PostConstructEntity");
 
