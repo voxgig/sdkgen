@@ -105,12 +105,17 @@ public class PipelineTest {
     return new Resolved(utility.makeOptions.apply(ctx), ctx);
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   static String featureOrder(Resolved resolved) {
     Object raw = Option.option(resolved.ctx(), Option.DERIVED.featureorder);
     List<String> names = new ArrayList<>();
     if (raw instanceof List) {
       for (Object o : (List<Object>) raw) {
-        names.add(o instanceof String ? (String) o : "");
+        String name = o instanceof String ? (String) o : "";
+        if (Boolean.TRUE.equals(Option.featureOption(resolved.ctx(), name, "active"))) {
+          names.add(name);
+        }
       }
     }
     return String.join(",", names);

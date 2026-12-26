@@ -707,16 +707,22 @@ static Context* make_opts_feature(voxgig_value* feature) {
   return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 static void order_join(Context* ctx, char* out, size_t n) {
   voxgig_value* order = option_value(ctx, DERIVED.featureorder);
   out[0] = '\0';
   if (v_is_list(order)) {
     voxgig_list* l = voxgig_as_list(order);
     for (size_t i = 0; i < l->len; i++) {
-      if (i > 0) strncat(out, ",", n - strlen(out) - 1);
-      if (v_is_str(l->items[i])) {
-        strncat(out, voxgig_as_string(l->items[i]), n - strlen(out) - 1);
+      if (!v_is_str(l->items[i])) continue;
+      const char* name = voxgig_as_string(l->items[i]);
+      voxgig_value* active = feature_option(ctx, name, "active");
+      if (voxgig_is_bool(active) && voxgig_as_bool(active)) {
+        if ('\0' != out[0]) strncat(out, ",", n - strlen(out) - 1);
+        strncat(out, name, n - strlen(out) - 1);
       }
+      voxgig_release(active);
     }
   }
 }

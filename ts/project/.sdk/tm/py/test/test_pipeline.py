@@ -26,7 +26,7 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.option import DERIVED, option
+from projectname_sdk.utility.option import DERIVED, feature_option, option
 
 from test.runner import at_home, at_path, credential, path_of, walk
 
@@ -906,7 +906,8 @@ class TestFeatureOrder:
     # resolved order in the option table.
 
     # The config declares each feature named here, and the server the options
-    # name: make_options refuses any other.
+    # name: make_options refuses any other. The order is of the active ones, as
+    # the constructor reads it: an option filled in names its feature too.
     def _resolve(self, feature):
         client = _client()
         options = at_path({"feature": feature})
@@ -920,7 +921,8 @@ class TestFeatureOrder:
                        "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
         client._utility.make_options(ctx)
-        return ",".join(option(ctx, DERIVED["featureorder"]))
+        return ",".join(name for name in option(ctx, DERIVED["featureorder"])
+                        if feature_option(ctx, name, "active") is True)
 
     def test_map_form_is_test_first(self):
         assert self._resolve(

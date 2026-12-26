@@ -7249,14 +7249,19 @@ main: kit: option: {
 
 // What the project of the moved lanes requires as well: an option of the project
 // or the base model for each kind of value, the choice of a scheme, and options
-// of features. A credential a declared scheme takes is the auth switch's to
-// require, so it is not one.
+// of features, one of which the model turns on. A credential a declared scheme
+// takes is the auth switch's to require, so it is not one.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
 main: kit: option: {
   'auth.scheme': required: true
   'feature.clienttrack.headers': required: true
   'feature.log.level': required: true
+  'feature.rbac.realm': required: true
   'feature.retry.jitter': required: true
+}
+main: kit: feature: rbac: {
+  config: { options: active: true, optspec: realm: '\`$STRING\`' }
+  option: realm: desc: 'The realm the permissions belong to.'
 }
 `
 

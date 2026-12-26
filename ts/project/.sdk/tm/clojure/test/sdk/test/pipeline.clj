@@ -527,7 +527,8 @@
       ;; explicit array preserves the developer order, and a map without test
       ;; is deterministic (names sorted). The config declares each feature
       ;; named here, and the server the options name: make-options refuses any
-      ;; other.
+      ;; other. The order is of the active ones, as the constructor reads it:
+      ;; an option filled in names its feature too.
       (let [resolve-order
             (fn [feature]
               (let [ctx (make-ctx sdk "load")
@@ -540,7 +541,8 @@
                                                "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
                                                                 "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
-                  [(t/at-home o) (vec (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
+                  [(t/at-home o) (filterv #(= true (core/feature-option ctx % "active"))
+                                          (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
         (chk "feature-order-map-test-first"
              (fn [] (let [[_ order] (resolve-order (vs/jm "metrics" (vs/jm "active" true) "test" (vs/jm "active" true)))]
                       (t/is-deep order ["test" "metrics"] "test-first"))))

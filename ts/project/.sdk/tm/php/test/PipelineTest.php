@@ -134,7 +134,8 @@ class PipelineTest extends TestCase
     // featureorder slot of the client's option table.
 
     // The config declares each feature named here, and the server the options
-    // name: make_options refuses any other.
+    // name: make_options refuses any other. The order is of the active ones, as
+    // the constructor reads it: an option filled in names its feature too.
     private static function resolve_order(mixed $feature): string
     {
         $utility = self::utility();
@@ -149,7 +150,8 @@ class PipelineTest extends TestCase
             'feature' => ['cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         ($utility->make_options)($ctx);
         $order = ProjectNameOption::option($ctx, ProjectNameOption::derived('featureorder')) ?? [];
-        return implode(',', $order);
+        return implode(',', array_filter($order, static fn(string $name): bool =>
+            true === ProjectNameOption::featureOption($ctx, $name, 'active')));
     }
 
     public function test_feature_order_map_is_test_first(): void

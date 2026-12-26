@@ -113,9 +113,12 @@ final class PipelineTest: XCTestCase {
     return (SdkRunner.atHome(made), ctx)
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   private func featureOrder(_ resolved: (opts: VMap, ctx: Context)) -> String {
     guard let list = option(resolved.ctx, DERIVED.featureorder).asList else { return "" }
-    return list.items.map { $0.asString ?? "" }.joined(separator: ",")
+    return list.items.compactMap { $0.asString }
+      .filter { featureOption(resolved.ctx, $0, "active") == .bool(true) }.joined(separator: ",")
   }
 
   func testFeatureOrderMapIsTestFirst() {

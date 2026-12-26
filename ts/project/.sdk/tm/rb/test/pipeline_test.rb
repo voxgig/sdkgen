@@ -82,7 +82,8 @@ class PipelineTest < Minitest::Test
   # option table.
 
   # The config declares each feature named here, and the server the options
-  # name: make_options refuses any other.
+  # name: make_options refuses any other. The order is of the active ones, as
+  # the constructor reads it: an option filled in names its feature too.
   def resolve_order(feature)
     ctx = @utility.make_context.call({
       "client" => @client,
@@ -94,7 +95,8 @@ class PipelineTest < Minitest::Test
                    "servers" => [{ "name" => named, "url" => "https://order.example.test" }],
                    "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
     @utility.make_options.call(ctx)
-    (ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []).join(",")
+    order = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []
+    order.select { |name| ProjectNameUtilities.feature_option(ctx, name, "active") == true }.join(",")
   end
 
   def test_feature_order_map_is_test_first

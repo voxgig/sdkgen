@@ -80,12 +80,15 @@ class PipelineTest {
     return Resolved(utility.makeOptions(ctx), ctx)
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   private fun featureOrder(resolved: Resolved): String {
     val raw = Option.option(resolved.ctx, Option.DERIVED.featureorder)
     val names = mutableListOf<String>()
     if (raw is List<*>) {
       for (o in raw) {
-        names.add(o as? String ?: "")
+        val name = o as? String ?: ""
+        if (true == Option.featureOption(resolved.ctx, name, "active")) names.add(name)
       }
     }
     return names.joinToString(",")

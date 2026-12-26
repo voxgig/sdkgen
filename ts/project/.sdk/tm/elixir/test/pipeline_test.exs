@@ -80,7 +80,9 @@ defmodule ProjectName.PipelineTest do
   # slot: a map defaults test-first (so the test mock is the base transport),
   # an explicit array preserves the developer order, and a map without test is
   # deterministic (names sorted). The config declares each feature named here,
-  # and the server the options name: make_options refuses any other.
+  # and the server the options name: make_options refuses any other. The order
+  # is of the active ones, as the constructor reads it: an option filled in
+  # names its feature too.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
     options = Omni.at_path(S.jm(["feature", feature]))
@@ -88,7 +90,9 @@ defmodule ProjectName.PipelineTest do
     S.setprop(ctx, "options", options)
     generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
     S.setprop(ctx, "config", S.jm(["options", S.jm([]), "servers", S.jt([server]), "feature", generated]))
-    {Omni.at_home(Utility.make_options(ctx)), H.or_(O.option(ctx, O.derived("featureorder")), [])}
+    opts = Omni.at_home(Utility.make_options(ctx))
+    order = H.or_(O.option(ctx, O.derived("featureorder")), [])
+    {opts, Enum.filter(order, fn name -> O.feature_option(ctx, name, "active") == true end)}
   end
 
   test "feature order: map form is ordered test-first" do

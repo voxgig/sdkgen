@@ -607,13 +607,15 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     ctx
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 fn feature_order_str(ctx: &Context) -> String {
     match option(ctx, &DERIVED.featureorder) {
         Value::List(l) => l
             .borrow()
             .iter()
             .filter_map(|v| match v {
-                Value::Str(s) => Some(s.clone()),
+                Value::Str(s) if Value::Bool(true) == feature_option(ctx, s, "active") => Some(s.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()

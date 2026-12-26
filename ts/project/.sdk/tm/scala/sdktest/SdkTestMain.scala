@@ -1228,7 +1228,8 @@ object SdkTestMain {
 
     // The config declares each feature named here, and the server the options
     // name: makeOptions refuses any other. The order makeOptions resolves is in
-    // the table it leaves on the context.
+    // the table it leaves on the context, and is read here of the active ones,
+    // as the constructor reads it: an option filled in names its feature too.
     var resolved: Context = null
     def resolve(feature: Object): JMap[String, Object] = {
       val options = SdkTestSupport.atPath(om("feature" -> feature))
@@ -1248,8 +1249,13 @@ object SdkTestMain {
           val sb = new StringBuilder(); var i = 0
           val li = l.asInstanceOf[JList[Object]]
           while (i < li.size()) {
-            if (i > 0) sb.append(",")
-            sb.append(li.get(i) match { case s: String => s; case _ => "" }); i += 1
+            li.get(i) match {
+              case s: String if B(true) == OptionUtility.featureOption(resolved, s, "active") =>
+                if (sb.nonEmpty) sb.append(",")
+                sb.append(s)
+              case _ =>
+            }
+            i += 1
           }
           sb.toString
         case _ => ""

@@ -669,8 +669,12 @@ sub named_feature {
     $utility->{make_options}->($ctx);
     return $ctx;
   };
+  # Of the active ones, as the constructor reads it: an option filled in names
+  # its feature too.
   my $order = sub {
-    join(',', @{ ProjectNameOption::option($_[0], $ProjectNameOption::DERIVED{featureorder}) });
+    my ($ctx) = @_;
+    join(',', grep { ProjectNameHelpers::is_true(ProjectNameOption::feature_option($ctx, $_, 'active')) }
+      @{ ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{featureorder}) });
   };
 
   my $o1 = $resolve->({

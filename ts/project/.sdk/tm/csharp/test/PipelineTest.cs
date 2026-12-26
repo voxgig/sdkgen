@@ -190,11 +190,14 @@ public class PipelineTest
         return (utility.MakeOptions(ctx), ctx);
     }
 
+    // Of the active ones, as the constructor reads it: an option filled in names
+    // its feature too.
     private static string FeatureOrder((Dictionary<string, object?> Opts, Context Ctx) resolved)
     {
         var raw = SdkOption.Option(resolved.Ctx, SdkOption.DERIVED.FeatureOrder) as List<string>
             ?? new List<string>();
-        return string.Join(",", raw);
+        return string.Join(",", raw.Where(name =>
+            Equals(true, SdkOption.FeatureOption(resolved.Ctx, name, "active"))));
     }
 
     [Fact]
