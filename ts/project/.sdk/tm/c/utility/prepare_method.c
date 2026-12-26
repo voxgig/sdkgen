@@ -1,8 +1,8 @@
 // prepare_method utility (mirrors utility/prepare_method.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <string.h>
 
 const char* prepare_method_util(Context* ctx) {
@@ -18,7 +18,7 @@ const char* prepare_method_util(Context* ctx) {
     static char upper[16];
     size_t i = 0;
     for (; i < sizeof(upper) - 1 && '\0' != m[i]; i++) {
-      upper[i] = (char)toupper((unsigned char)m[i]);
+      upper[i] = (char)ascii_upper((unsigned char)m[i]);
     }
     upper[i] = '\0';
     return upper;

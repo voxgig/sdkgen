@@ -37,6 +37,7 @@ local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 
 -- Options at this SDK's paths. Where the API's scheme signs, each client is
@@ -52,7 +53,7 @@ local KEYLESS = runner.keyed({}) == nil
 -- The scheme these clients use, and the option it reads its credential from.
 local SCHEME = (not KEYLESS) and runner.scheme_of(keyed({})) or nil
 local CREDID = runner.slot_ids(SCHEME)[1] or "apikey"
-local CREDKEY = string.upper((string.gsub(CREDID, "%.", "_")))
+local CREDKEY = ascii.upper((string.gsub(CREDID, "%.", "_")))
 
 -- The credential at its option, for the scheme these clients use.
 local function cred(value, second)
@@ -93,7 +94,7 @@ local CREDNAME = (function()
   if type(name) ~= "string" or name == "" then
     return "authorization"
   end
-  return CREDIN == "header" and string.lower(name) or name
+  return CREDIN == "header" and ascii.lower(name) or name
 end)()
 
 
@@ -172,7 +173,7 @@ local function make_wire(script)
     local values, lowered, spelled = {}, {}, {}
     for k, v in pairs(headers) do
       values[#values + 1] = tostring(v)
-      lowered[string.lower(tostring(k))] = v
+      lowered[ascii.lower(tostring(k))] = v
       spelled[tostring(k)] = tostring(v)
     end
     w.calls[#w.calls + 1] = {
@@ -249,15 +250,15 @@ end
 
 -- A header name in lower case, and with its first letter upper case.
 local function spellings(name)
-  local lower = string.lower(name)
-  return { lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }
+  local lower = ascii.lower(name)
+  return { lower, ascii.upper(lower:sub(1, 1)) .. lower:sub(2) }
 end
 
 -- The values a request carries under a header name, however it is spelled.
 local function values_of(call, name)
   local out = {}
   for k, v in pairs(call.spelled) do
-    if string.lower(k) == string.lower(name) then out[#out + 1] = v end
+    if ascii.lower(k) == ascii.lower(name) then out[#out + 1] = v end
   end
   return out
 end
@@ -380,14 +381,14 @@ local function entity_accessors(client)
   local class = getmetatable(client)
   local out = {}
   for name, _ in pairs(require("config_shared")().entity or {}) do
-    local flat = name:gsub("_", ""):lower()
+    local flat = ascii.lower((name:gsub("_", "")))
     for k, v in pairs(class) do
-      if type(v) == "function" and k:match("^%u") and k:lower() == flat then
+      if type(v) == "function" and k:match("^%u") and ascii.lower(k) == flat then
         out[#out + 1] = k
       end
     end
   end
-  table.sort(out)
+  table.sort(out, ascii.less)
   return out
 end
 
@@ -1332,7 +1333,7 @@ describe("secrets", function()
         while true do
           local name, value = string.match(sock:receive("*l") or "", "^([^:]+):%s*(.*)$")
           if not name then break end
-          if string.lower(name) == "content-length" then length = tonumber(value) or 0 end
+          if ascii.lower(name) == "content-length" then length = tonumber(value) or 0 end
         end
         local body = length > 0 and (sock:receive(length) or "") or ""
         local where = srv == api and "origin" or "other"
@@ -1904,7 +1905,7 @@ describe("secrets", function()
       end
       local scheme = set.scheme[1]
       local ids = runner.slot_ids(scheme)
-      local header = string.lower(type(scheme.hmac) == "table" and type(scheme.hmac.header) == "string"
+      local header = ascii.lower(type(scheme.hmac) == "table" and type(scheme.hmac.header) == "string"
         and scheme.hmac.header or "authorization")
       local signed = {}
       local function signed_by(opts)
@@ -1912,7 +1913,7 @@ describe("secrets", function()
         local fetch = function(_url, fetchdef)
           local headers = {}
           for k, v in pairs(type(fetchdef.headers) == "table" and fetchdef.headers or {}) do
-            headers[string.lower(k)] = v
+            headers[ascii.lower(k)] = v
           end
           sent[#sent + 1] = headers
           return { status = 200, statusText = "OK", headers = { ["content-type"] = "application/json" },
@@ -1978,7 +1979,7 @@ describe("secrets", function()
       -- Where a scheme sends, and under what name, whatever a header's case.
       local function named(scheme)
         local where, name = place_of(scheme)
-        return where .. ":" .. (where == "header" and string.lower(name) or name)
+        return where .. ":" .. (where == "header" and ascii.lower(name) or name)
       end
       local first, taken = {}, {}
       for _, scheme in ipairs(SETS[1] ~= nil and SETS[1].scheme or {}) do

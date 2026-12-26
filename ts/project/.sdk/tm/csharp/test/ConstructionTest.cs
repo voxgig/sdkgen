@@ -109,7 +109,7 @@ public class ConstructionTest
     private static readonly Dictionary<string, object?>? First = Sets.FirstOrDefault();
 
     private static List<string> Strings(object? list) =>
-        (list as IList)?.Cast<object?>().Select(one => Convert.ToString(one) ?? "").ToList() ?? new List<string>();
+        (list as IList)?.Cast<object?>().Select(one => Convert.ToString(one, System.Globalization.CultureInfo.InvariantCulture) ?? "").ToList() ?? new List<string>();
 
     private static string IdPath(string id) => SdkOption.OPTION[id]?.Path ?? id;
 
@@ -158,7 +158,7 @@ public class ConstructionTest
     }
 
     private static Wire Wired(string url, Dictionary<string, object?> fetchdef) => new(url,
-        HeadersIn(fetchdef).GroupBy(header => header.Key.ToLowerInvariant(), header => Convert.ToString(header.Value) ?? "")
+        HeadersIn(fetchdef).GroupBy(header => header.Key.ToLowerInvariant(), header => Convert.ToString(header.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "")
             .ToDictionary(header => header.Key, header => string.Join(", ", header)));
 
     // The name a scheme sends under, which the config omits where it is the default.
@@ -195,7 +195,7 @@ public class ConstructionTest
 
     // A value that went out as a credential is one the cleaned copies mask.
     private static bool Registered(ProjectNameSDK client, string value) =>
-        !(Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent " + value)) ?? "").Contains(value);
+        !(Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent " + value), System.Globalization.CultureInfo.InvariantCulture) ?? "").Contains(value);
 
     // A key for the first set, which may need no option.
     private static Dictionary<string, object?> FirstKeys(string value)
@@ -240,7 +240,7 @@ public class ConstructionTest
             {
                 foreach (var header in given)
                 {
-                    headers[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
+                    headers[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 }
             }
             urls.Add(fullurl);
@@ -308,7 +308,7 @@ public class ConstructionTest
                 }
             }
         }
-        var prefixed = new Regex(@"^(basic|bearer)\b", RegexOptions.IgnoreCase);
+        var prefixed = new Regex(@"^(basic|bearer)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         foreach (var value in sentHeaders.Values)
         {
             Assert.False(prefixed.IsMatch(value), "a credential header was sent: " + seen);
@@ -719,7 +719,7 @@ public class ConstructionTest
         }
         var path = entry.Path;
         static List<string>? Listed(object? value) =>
-            (value as IList)?.Cast<object?>().Select(item => Convert.ToString(item) ?? "").ToList();
+            (value as IList)?.Cast<object?>().Select(item => Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture) ?? "").ToList();
         object? Made(Dictionary<string, object?> opts, string at) =>
             SdkOption.Walk(new ProjectNameSDK(TestRunner.AtPath(Quiet(opts))).Options(), at);
         Assert.Equal(new List<string> { "DELETE" }, Listed(Made(Placed(path, new List<object?> { "DELETE" }), path)));
@@ -835,7 +835,7 @@ public class ConstructionTest
             {
                 foreach (var header in given)
                 {
-                    headers[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
+                    headers[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 }
             }
             urls.Add(fullurl);
@@ -1027,7 +1027,7 @@ public class ConstructionTest
                     var name = header.Key.ToLowerInvariant();
                     if (name.StartsWith("x-probe-", StringComparison.Ordinal))
                     {
-                        probes.Add(name + "=" + Convert.ToString(header.Value));
+                        probes.Add(name + "=" + Convert.ToString(header.Value, System.Globalization.CultureInfo.InvariantCulture));
                     }
                 }
             }
@@ -1060,7 +1060,7 @@ public class ConstructionTest
         Assert.Equal(3, sent.Count);
         Assert.Equal("x-probe-a=9 x-probe-c=3", sent[0]);
         Assert.Equal("x-probe-a=1 x-probe-b=2", sent[1]);
-        var seen = Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent Bearer " + token)) ?? "";
+        var seen = Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent Bearer " + token), System.Globalization.CultureInfo.InvariantCulture) ?? "";
         Assert.True(!seen.Contains(token), "a call's credential header is masked: " + seen);
 
         // Where the scheme places its credential in a header, a call's own goes in its place.
@@ -1089,7 +1089,7 @@ public class ConstructionTest
         };
         var credential = (scheme?.GetValueOrDefault("credential") as IList)?.Cast<object?>()
             ?? (config.GetValueOrDefault("credential") as IList)?.Cast<object?>() ?? new List<object?>();
-        foreach (var name in TestRunner.SlotIds(scheme).Concat(credential.Select(name => Convert.ToString(name) ?? "")))
+        foreach (var name in TestRunner.SlotIds(scheme).Concat(credential.Select(name => Convert.ToString(name, System.Globalization.CultureInfo.InvariantCulture) ?? "")))
         {
             TestRunner.Place(keyed, name, "client-key-q7");
         }

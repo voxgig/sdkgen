@@ -67,7 +67,7 @@ object SdkTestMain {
     val h = new LinkedHashMap[String, Object]()
     if (headers != null) {
       val it = headers.entrySet().iterator()
-      while (it.hasNext) { val e = it.next(); h.put(e.getKey.toLowerCase, e.getValue) }
+      while (it.hasNext) { val e = it.next(); h.put(e.getKey.toLowerCase(java.util.Locale.ROOT), e.getValue) }
     }
     val js: Supplier[Object] = () => data
     val out = new LinkedHashMap[String, Object]()

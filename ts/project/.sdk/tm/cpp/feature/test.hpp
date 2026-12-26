@@ -7,7 +7,6 @@
 #define SDK_FEATURE_TEST_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -292,7 +291,7 @@ private:
     if (s.empty() || 18 < s.size()) return -1;
     long long v = 0;
     for (char c : s) {
-      if (!std::isdigit(static_cast<unsigned char>(c))) return -1;
+      if (!ascii::digit(c)) return -1;
       v = v * 10 + (c - '0');
     }
     return v;
@@ -509,7 +508,7 @@ private:
       if (std::string::npos != disp) {
         size_t nm = lower.find("name=\"", disp);
         while (std::string::npos != nm && 0 < nm &&
-               ('_' == lower[nm - 1] || std::isalnum(static_cast<unsigned char>(lower[nm - 1])))) {
+               ('_' == lower[nm - 1] || ascii::alnum(lower[nm - 1]))) {
           nm = lower.find("name=\"", nm + 1);
         }
         if (std::string::npos != nm) name = head.substr(nm + 6, head.find('"', nm + 6) - nm - 6);

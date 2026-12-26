@@ -10,6 +10,7 @@
 #endif
 
 #include "ctest.h"
+#include "ascii.h"
 #include "feature_harness.h"
 #include "../utility/codec/index.h"
 
@@ -29,7 +30,6 @@ int main(void) {
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
-#include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -104,7 +104,7 @@ static const char* head_end(const Bytes* b) {
 static char* header_of(const char* head, size_t hlen, const char* name) {
   size_t n = strlen(name);
   for (size_t i = 0; i + n + 3 < hlen; i++) {
-    if ('\n' == head[i] && 0 == strncasecmp(head + i + 1, name, n) && ':' == head[i + 1 + n]) {
+    if ('\n' == head[i] && 0 == ascii_ncasecmp(head + i + 1, name, n) && ':' == head[i + 1 + n]) {
       const char* v = head + i + 2 + n;
       while (' ' == *v) v++;
       size_t vlen = strcspn(v, "\r\n");
@@ -1005,7 +1005,7 @@ static bool carries(const char* req, size_t hlen) {
   head[hlen] = '\0';
   bool found = NULL != strstr(head, ORIGIN_SECRET);
   char* auth = header_of(head, hlen, "authorization");
-  if (!found && 0 == strncasecmp(auth, "basic ", 6)) {
+  if (!found && 0 == ascii_ncasecmp(auth, "basic ", 6)) {
     char* pair = unbase64(auth + 6);
     found = NULL != strstr(pair, ORIGIN_SECRET);
     free(pair);

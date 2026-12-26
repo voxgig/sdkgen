@@ -386,7 +386,7 @@ public partial class BinaryTest
     private static string UrlOf(Dictionary<string, object?> point)
     {
         return "/" + string.Join("/", (point.GetValueOrDefault("parts") as List<object?> ?? new List<object?>())
-            .Select(p => (p as string ?? "").StartsWith("{") ? "p1" : p as string));
+            .Select(p => (p as string ?? "").StartsWith('{') ? "p1" : p as string));
     }
 
     private static string? ActionOf(Dictionary<string, object?> point) =>
@@ -589,7 +589,7 @@ public partial class BinaryTest
     }
 
     private static string[] Entries(string dir) =>
-        Directory.GetFileSystemEntries(dir).Select(f => Path.GetFileName(f)!).OrderBy(f => f).ToArray();
+        Directory.GetFileSystemEntries(dir).Select(f => Path.GetFileName(f)!).OrderBy(f => f, StringComparer.Ordinal).ToArray();
 
     // A transport that answers with the listener's headers and one byte fewer
     // than they declare, as a reader: the response stream of the transport contract.
@@ -892,7 +892,7 @@ public partial class BinaryTest
                 Check(0 == net.Seen().Count, "an existing file is refused before any request");
                 h.Save(file, Map(("overwrite", true)));
                 Check(File.ReadAllBytes(file).SequenceEqual(net.File(url)), "overwrite differs");
-                Check(!Entries(dir).Any(f => f.EndsWith(".part")), "a partial file was left");
+                Check(!Entries(dir).Any(f => f.EndsWith(".part", StringComparison.Ordinal)), "a partial file was left");
             });
 
             foreach (var (kind, longName) in new[] { ("ASCII", new string('n', 255)),
@@ -916,7 +916,7 @@ public partial class BinaryTest
                     var (_, h) = HandleOf(Client(net), slot);
                     h.Save(file);
                     Check(File.ReadAllBytes(file).SequenceEqual(net.File(url)), "saved differs");
-                    Check(!Entries(dir).Any(f => f.EndsWith(".part")), "a partial file was left");
+                    Check(!Entries(dir).Any(f => f.EndsWith(".part", StringComparison.Ordinal)), "a partial file was left");
                 });
             }
 

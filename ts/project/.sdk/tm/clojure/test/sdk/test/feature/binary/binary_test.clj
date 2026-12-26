@@ -141,12 +141,12 @@
   (fn [url fetchdef]
     (let [b (java.net.http.HttpRequest/newBuilder (java.net.URI/create url))]
       (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
-        (let [k (str/lower-case (str (vs/getprop item 0)))]
+        (let [k (core/lower (str (vs/getprop item 0)))]
           (when-not (#{"content-length" "host" "connection"} k) (.setHeader b k (str (vs/getprop item 1))))))
       (let [resp (.send (java.net.http.HttpClient/newHttpClient) (.build b) (java.net.http.HttpResponse$BodyHandlers/ofByteArray))
             ^bytes all (.body resp)
             headers (vs/jm)]
-        (doseq [[k v] (.map (.headers resp))] (.put ^java.util.Map headers (str/lower-case k) (str/join "," v)))
+        (doseq [[k v] (.map (.headers resp))] (.put ^java.util.Map headers (core/lower k) (str/join "," v)))
         [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" headers "json" (fn [] nil)
                 "stream" [(java.util.Arrays/copyOf all (dec (alength all)))]) nil]))))
 
@@ -303,7 +303,7 @@
                 (let [dir (tmpdir) f (str dir "/out.bin") [ent h] (handle-of (sdk base) slot)]
                   (t/is-true (identical? ent (handle-save h f)) "resolves to the entity")
                   (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file f))) file) "content")
-                  (when-not (str/includes? (str/lower-case (System/getProperty "os.name")) "win")
+                  (when-not (str/includes? (core/lower (System/getProperty "os.name")) "win")
                     (t/is-eq (java.nio.file.attribute.PosixFilePermissions/toString
                               (java.nio.file.Files/getPosixFilePermissions (.toPath (io/file f)) (make-array java.nio.file.LinkOption 0)))
                              "rw-------" "mode"))
@@ -580,7 +580,7 @@
                       (handle [_ ex]
                         (let [^HttpExchange ex ex
                               sent (.readAllBytes (.getRequestBody ex))
-                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(core/lower k) (first hv)]))
                               url (first (str/split (.getPath (.getRequestURI ex)) #"\?"))]
                           (swap! (:arrivals net) conj {:method (.getRequestMethod ex) :url url :headers headers :body sent})
                           (try
@@ -1932,7 +1932,7 @@
           (if (or (nil? l) (= "" l))
             headers
             (let [i (.indexOf ^String l ":")]
-              (recur (if (pos? i) (assoc headers (str/lower-case (subs l 0 i)) (str/trim (subs l (inc i)))) headers)))))))))
+              (recur (if (pos? i) (assoc headers (core/lower (subs l 0 i)) (str/trim (subs l (inc i)))) headers)))))))))
 
 ;; A ServerSocket answering each connection on a thread of its own. A
 ;; request takes everything its case planned for it (its cut, the version)
@@ -2280,7 +2280,7 @@
             (if (or (nil? l) (= "" l))
               {:method method :url (first (str/split (str target) #"\?")) :headers headers}
               (let [i (.indexOf ^String l ":")]
-                (recur (if (pos? i) (assoc headers (str/lower-case (subs l 0 i)) (str/trim (subs l (inc i)))) headers))))))))))
+                (recur (if (pos? i) (assoc headers (core/lower (subs l 0 i)) (str/trim (subs l (inc i)))) headers))))))))))
 
 ;; A ServerSocket answering each connection on a thread of its own. A
 ;; request takes its case's fault in one step under one lock when it
@@ -2392,7 +2392,7 @@
                               "json" (fn [] parsed))]
                  (when text (.put ^java.util.Map m "body" text))
                  m))
-         header (fn [fd nm] (or (some (fn [item] (when (= nm (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+         header (fn [fd nm] (or (some (fn [item] (when (= nm (core/lower (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
                                       (or (vs/items (vs/getprop fd "headers")) []))
                                 ""))
          body-of (fn [fd] (let [b (vs/getprop fd "body")]
@@ -2403,7 +2403,7 @@
                                   :else (byte-array 0))))
          done (fn [c] (if tus [] [["upload-complete" (if c "?1" "?0")]]))
          fetch (fn [url fd]
-                 (let [method (str/upper-case (str (or (vs/getprop fd "method") "GET")))
+                 (let [method (core/upper (str (or (vs/getprop fd "method") "GET")))
                        body (body-of fd)]
                    [(cond
                       (= "POST" method)

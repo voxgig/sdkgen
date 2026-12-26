@@ -1,6 +1,7 @@
 -- ProjectName SDK log feature
 
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local LogFeature = {}
 LogFeature.__index = LogFeature
@@ -18,7 +19,7 @@ local function stderr_logger(level)
   for name, num in pairs(LEVELS) do
     if floor <= num then
       logger[name] = function(_, msg, ...)
-        io.stderr:write("[" .. name:upper() .. "] " .. msg .. "\n")
+        io.stderr:write("[" .. ascii.upper(name) .. "] " .. msg .. "\n")
       end
     end
   end

@@ -17,6 +17,7 @@ local optionmod = require("utility.option")
 local sha = require("utility.sha")
 local config = require("config_shared")()
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local SCHEMES = type(config.schemes) == "table" and config.schemes or {}
 
@@ -129,8 +130,8 @@ end
 
 -- A header name in lower case, and with its first letter upper case.
 local function spellings(name)
-  local lower = string.lower(name)
-  return { lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }
+  local lower = ascii.lower(name)
+  return { lower, ascii.upper(lower:sub(1, 1)) .. lower:sub(2) }
 end
 
 -- What a request carries: its URL and each header by lower-cased name, a name
@@ -138,7 +139,7 @@ end
 local function lowered(fullurl, fetchdef)
   local headers = {}
   for k, v in pairs((fetchdef or {}).headers or {}) do
-    local name = string.lower(tostring(k))
+    local name = ascii.lower(tostring(k))
     headers[name] = (headers[name] ~= nil and headers[name] .. ", " or "") .. tostring(v)
   end
   return { url = tostring(fullurl), headers = headers }
@@ -187,8 +188,8 @@ local function carried(wire, scheme)
       local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
       if name == key then found[#found + 1] = val end
     end
-  elseif wire.headers[string.lower(name)] ~= nil then
-    found[#found + 1] = wire.headers[string.lower(name)]
+  elseif wire.headers[ascii.lower(name)] ~= nil then
+    found[#found + 1] = wire.headers[ascii.lower(name)]
   end
   if #found == 0 then return nil end
   return table.concat(found, ", ")
@@ -404,7 +405,7 @@ describe("construction", function()
       for k, v in pairs(entry) do own[k] = v end
       entries[#entries + 1] = own
     end
-    table.sort(entries, function(a, b) return a.id < b.id end)
+    table.sort(entries, function(a, b) return ascii.less(a.id, b.id) end)
     -- The paths are this SDK's own, so the options go as given.
     local function says(options, code, at, text, label)
       refused(options, code, label, { "Probe: the " .. at .. " option " .. text }, nil, true)
@@ -423,10 +424,10 @@ describe("construction", function()
         end
       end
     end
-    table.sort(wases)
+    table.sort(wases, ascii.less)
     local shared = nil
     for _, was in ipairs(wases) do
-      table.sort(moved[was])
+      table.sort(moved[was], ascii.less)
       says(holding({ was }, "x1"), "option_moved", was,
         "has moved: set " .. table.concat(moved[was], " or ") .. " instead", "moved: " .. was)
       if shared == nil and #moved[was] > 1 then shared = was end
@@ -456,7 +457,7 @@ describe("construction", function()
         end
       end
     end
-    table.sort(unread)
+    table.sort(unread, ascii.less)
     for _, at in ipairs(unread) do
       says(holding({ at }, "x1"), "option_unused", at, "is not used: " .. unused[at], "unused: " .. at)
     end
@@ -532,7 +533,7 @@ describe("construction", function()
         end
       end
     end
-    table.sort(maps)
+    table.sort(maps, ascii.less)
     assert.is_true(#maps > 0, "this SDK's table has no option with a default inside a map")
 
     for _, path in ipairs(maps) do
@@ -582,7 +583,7 @@ describe("construction", function()
           fetcher = function(_ctx, fullurl, fetchdef)
             local headers = {}
             for k, v in pairs((fetchdef or {}).headers or {}) do
-              headers[string.lower(tostring(k))] = tostring(v)
+              headers[ascii.lower(tostring(k))] = tostring(v)
             end
             req = { url = tostring(fullurl), headers = headers }
             return { status = 200, statusText = "OK", headers = {},
@@ -597,7 +598,7 @@ describe("construction", function()
       local parts = { req.url }
       local names = {}
       for name in pairs(req.headers) do names[#names + 1] = name end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do parts[#parts + 1] = name .. "=" .. req.headers[name] end
       return table.concat(parts, " ")
     end
@@ -659,7 +660,7 @@ describe("construction", function()
         fetcher = function(_ctx, fullurl, fetchdef)
           local headers = {}
           for k, v in pairs((fetchdef or {}).headers or {}) do
-            headers[string.lower(tostring(k))] = tostring(v)
+            headers[ascii.lower(tostring(k))] = tostring(v)
           end
           table.insert(sent, { url = tostring(fullurl), headers = headers })
           return { status = 200, statusText = "OK", headers = {},
@@ -696,7 +697,7 @@ describe("construction", function()
       local auth = type(scheme.auth) == "table" and scheme.auth or {}
       local name = type(auth.name) == "string" and auth.name or ""
       local where = type(auth["in"]) == "string" and auth["in"] ~= "" and auth["in"] or "header"
-      for _, header in ipairs({ "authorization", "cookie", where == "header" and string.lower(name) or "" }) do
+      for _, header in ipairs({ "authorization", "cookie", where == "header" and ascii.lower(name) or "" }) do
         if header ~= "" then
           assert.is_nil(req.headers[header], header .. " was sent: " .. seen)
         end
@@ -712,7 +713,7 @@ describe("construction", function()
       end
     end
     for _, value in pairs(req.headers) do
-      local lower = string.lower(value)
+      local lower = ascii.lower(value)
       assert.is_falsy(lower:find("^basic%f[^%w_]") or lower:find("^bearer%f[^%w_]"),
         "a credential header was sent: " .. seen)
     end
@@ -957,12 +958,12 @@ describe("construction", function()
     local fetcher = function(_ctx, fullurl, fetchdef)
       local probes = {}
       for k in pairs((fetchdef or {}).headers or {}) do
-        local name = string.lower(tostring(k))
+        local name = ascii.lower(tostring(k))
         if name:sub(1, 8) == "x-probe-" then
           probes[#probes + 1] = name
         end
       end
-      table.sort(probes)
+      table.sort(probes, ascii.less)
       local url = tostring(fullurl)
       sent[#sent + 1] = (url:sub(1, #KEYLESS_BASE) == KEYLESS_BASE and "base" or url) ..
         " " .. table.concat(probes, ",")
@@ -1312,7 +1313,7 @@ describe("construction", function()
   local function alike(one, two)
     local where, name = place_of(one)
     local there, named = place_of(two)
-    if where == "header" then name, named = string.lower(name), string.lower(named) end
+    if where == "header" then name, named = ascii.lower(name), ascii.lower(named) end
     return where == there and name == named
   end
 
@@ -1380,7 +1381,7 @@ describe("construction", function()
     for _, name in ipairs(names) do
       for _, own in ipairs(spellings(name)) do
         local _, wire = directly(with(off(), { headers = { [own] = "CLIENT01" } }))
-        assert.are.equal("CLIENT01", wire.headers[string.lower(name)], "the client's " .. own)
+        assert.are.equal("CLIENT01", wire.headers[ascii.lower(name)], "the client's " .. own)
       end
     end
   end)

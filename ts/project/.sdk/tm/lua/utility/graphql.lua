@@ -16,6 +16,7 @@
 --                    never sees them.
 
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local M = {}
 
@@ -35,7 +36,7 @@ function M.error_code(gqlerr)
   if raw == nil or raw == "" then
     raw = vs.getprop(ext, "type")
   end
-  raw = type(raw) == "string" and raw:upper() or ""
+  raw = type(raw) == "string" and ascii.upper(raw) or ""
 
   if raw:find("AUTH", 1, true) or raw:find("FORBIDDEN", 1, true)
     or raw:find("UNAUTHENTICATED", 1, true) then

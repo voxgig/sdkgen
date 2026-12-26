@@ -26,7 +26,7 @@
 
 (defn- resp [status data headers]
   (let [h (vs/jm)]
-    (when (vs/ismap headers) (doseq [item (vs/items headers)] (.put ^java.util.Map h (clojure.string/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+    (when (vs/ismap headers) (doseq [item (vs/items headers)] (.put ^java.util.Map h (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
     (core/make-response (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
                                "body" "body" "json" (fn [] data) "headers" h))))
 
@@ -99,7 +99,7 @@
                           (.add seen {:path path
                                       :body sent
                                       :headers (into {} (for [[k v] (.getRequestHeaders ex)]
-                                                          [(clojure.string/lower-case k) (first v)]))})
+                                                          [(core/lower k) (first v)]))})
                           (when to (.set (.getResponseHeaders ex) "Location" to))
                           (.set (.getResponseHeaders ex) "Content-Type" "application/json")
                           (.sendResponseHeaders ex (int code) (long (if (pos? size) size -1)))

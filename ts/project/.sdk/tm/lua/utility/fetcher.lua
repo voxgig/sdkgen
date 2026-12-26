@@ -6,6 +6,7 @@ local tls = require("utility.tls")
 local transfer = require("utility.transfer")
 local media = require("utility.media")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -228,7 +229,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   end
   local send = {}
   for k, v in pairs(headers) do
-    send[string.lower(k)] = tostring(v)
+    send[ascii.lower(k)] = ascii.text(v)
   end
   send["host"] = parsed.host .. ((port == 80 or port == 443) and "" or ":" .. port)
   send["connection"] = "close"
@@ -261,7 +262,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   -- The feature's rule: a length not all digits, or too long to fit, is
   -- undeclared, and the body is read to the connection's end.
   local left = require("utility.media").header_integer(rheaders, "content-length")
-  local chunked = string.find(string.lower(rheaders["transfer-encoding"] or ""), "chunked") ~= nil
+  local chunked = string.find(ascii.lower(rheaders["transfer-encoding"] or ""), "chunked") ~= nil
   local inchunk = 0
   local function close()
     done = true
@@ -358,7 +359,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
 
   local resp_headers = {}
   for k, v in pairs(rheaders or {}) do
-    resp_headers[string.lower(k)] = v
+    resp_headers[ascii.lower(k)] = v
   end
   return {
     status = code,
@@ -402,7 +403,7 @@ local function send_once(fullurl, fetchdef, trust)
   -- project's agent (main.kit.http.useragent) unless the caller set one.
   local has_ua = false
   for k, _ in pairs(headers) do
-    if string.lower(k) == "user-agent" then
+    if ascii.lower(k) == "user-agent" then
       has_ua = true
       break
     end
@@ -455,11 +456,11 @@ local function send_once(fullurl, fetchdef, trust)
   local resp_headers = {}
   if type(response_headers) == "table" then
     for k, v in pairs(response_headers) do
-      resp_headers[string.lower(k)] = v
+      resp_headers[ascii.lower(k)] = v
     end
   end
 
-  local encoding = string.lower(tostring(resp_headers["content-encoding"] or ""))
+  local encoding = ascii.lower(tostring(resp_headers["content-encoding"] or ""))
   encoding = string.match(encoding, "^%s*(.-)%s*$")
   if body ~= "" and (encoding == "gzip" or encoding == "x-gzip" or encoding == "deflate") then
     local decoded_ok, decoded = pcall(decode_body, body, encoding)
@@ -502,15 +503,15 @@ local CREDENTIAL_HEADERS = { authorization = true, cookie = true, ["proxy-author
 
 local function origin(u)
   local parsed = require("socket.url").parse(u) or {}
-  local scheme = string.lower(parsed.scheme or "")
-  return scheme .. "://" .. string.lower(parsed.host or "") .. ":" ..
+  local scheme = ascii.lower(parsed.scheme or "")
+  return scheme .. "://" .. ascii.lower(parsed.host or "") .. ":" ..
     tostring(parsed.port or (scheme == "https" and 443 or 80))
 end
 
 -- What another origin is not sent: the names every client drops, and
 -- whatever the SDK holds as a secret, by its name or by its value.
 local function is_credential(ctx, name, value)
-  if CREDENTIAL_HEADERS[string.lower(name)] then
+  if CREDENTIAL_HEADERS[ascii.lower(name)] then
     return true
   end
   local secret = type(ctx) == "table" and type(ctx.utility) == "table" and ctx.utility.clean_secret or nil
@@ -559,7 +560,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   if untrusted ~= nil then
     return nil, untrusted
   end
-  local method = string.upper(tostring(fetchdef["method"] or "GET"))
+  local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
   local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
   local resign = false
@@ -670,7 +671,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
     end
 
     -- As a browser does: a 303, or a 301 or 302 to a POST, becomes a GET.
-    local method = string.upper(tostring(def["method"] or "GET"))
+    local method = ascii.upper(tostring(def["method"] or "GET"))
     local toget = (status == 303 and method ~= "GET" and method ~= "HEAD")
       or (status ~= 303 and method == "POST" and status ~= 307 and status ~= 308)
     local cross = origin(nexturl) ~= origin(url)
@@ -703,7 +704,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
 
     local headers = {}
     for k, v in pairs(def["headers"] or {}) do
-      local lk = string.lower(tostring(k))
+      local lk = ascii.lower(tostring(k))
       if not (toget and string.find(lk, "^content%-")) and not (cross and is_credential(ctx, k, v)) then
         headers[k] = v
       end

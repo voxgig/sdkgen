@@ -145,7 +145,7 @@ object PrimaryCorpus {
         vget(m, "headers") match {
           case VMap(hm) =>
             val low = new LinkedHashMap[String, Object]()
-            hm.foreach { case (k, x) => low.put(k.toLowerCase, toJava(x)) }
+            hm.foreach { case (k, x) => low.put(k.toLowerCase(java.util.Locale.ROOT), toJava(x)) }
             resp.headers = low
           case _ =>
         }

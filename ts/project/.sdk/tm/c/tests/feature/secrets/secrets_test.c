@@ -48,12 +48,12 @@
 #include "feature_harness.h" /* test_sdk + Fetcher helpers + ctest.h */
 
 #include "secrets.h"
+#include "ascii.h"
 #include "sekreto.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
@@ -98,7 +98,7 @@ static const char* cred_env(void) {
   const char* id = cred_id();
   size_t i = 0;
   for (; '\0' != id[i] && i < sizeof(env) - 1; i++) {
-    env[i] = '.' == id[i] ? '_' : (char)toupper((unsigned char)id[i]);
+    env[i] = '.' == id[i] ? '_' : (char)ascii_upper((unsigned char)id[i]);
   }
   env[i] = '\0';
   return env;
@@ -1938,7 +1938,7 @@ static const char* const BUYING[] = { "client", "refresh", NULL };
 // The name a record is held under in an environment-keyed store. Malloc'd.
 static char* env_of(const char* id) {
   char* env = strdup(id);
-  for (char* c = env; '\0' != *c; c++) *c = '.' == *c ? '_' : (char)toupper((unsigned char)*c);
+  for (char* c = env; '\0' != *c; c++) *c = '.' == *c ? '_' : (char)ascii_upper((unsigned char)*c);
   return env;
 }
 
@@ -2173,7 +2173,7 @@ static void sets_signing(SetsSeen* seen) {
   const char* named = get_str(getp(scheme, "hmac"), "header");
   char header[128];
   snprintf(header, sizeof(header), "%s", NULL == named ? "authorization" : named);
-  for (char* c = header; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+  for (char* c = header; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
   const char* records[3] = { ids[0], ids[1], NULL };
   const char* values[3] = { "SIGNID01", "SIGNSECRET01", NULL };
   Rec* r = rec_new();
@@ -2200,9 +2200,9 @@ static void sets_signing(SetsSeen* seen) {
     for (size_t k = 0; NULL != hm && k < hm->len; k++) {
       const char* name = hm->entries[k].key;
       const char* value = voxgig_is_string(hm->entries[k].value) ? voxgig_as_string(hm->entries[k].value) : "";
-      bool credential_in = 0 == strcasecmp(name, "authorization");
+      bool credential_in = 0 == ascii_casecmp(name, "authorization");
       for (int s = 0; s < 3; s++) credential_in = credential_in || NULL != strstr(value, held[s]);
-      if (!credential_in || 0 == strcasecmp(name, header)) continue;
+      if (!credential_in || 0 == ascii_casecmp(name, header)) continue;
       CHECK(false, name);
       beside++;
     }

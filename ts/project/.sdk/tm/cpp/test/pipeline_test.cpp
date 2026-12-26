@@ -612,7 +612,7 @@ static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
   const bool query = "query" == cred.bag, cookie = !cred.pair.empty();
   const std::string name = cookie ? cred.pair.substr(0, cred.pair.size() - 1) : cred.name;
   std::string other = name;
-  for (auto& c : other) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  for (auto& c : other) c = ascii::upper(c);
   if (other == name) other = sdktest::spellings(name)[0];
   auto bag = [&](const std::string& key, const std::string& own) {
     if (query) return vmap({{"other", Value("1")}, {other, Value("2")}, {name, Value(own)}});

@@ -14037,6 +14037,22 @@ type FeatureSuiteLane = {
   // Whether the output shows a test of the feature running, where it names tests.
   ran?: (out: string, feature: string) => boolean,
   report?: (sdkroot: string) => string,
+  abroad?: Abroad,
+}
+
+// The same suite in a process that has taken another language. German and
+// Turkish both write a decimal comma, and Turkish pairs `I` with a letter other
+// than `i`. c, cpp and lua run in German: their vendored struct still folds a
+// type's name by the locale, so no client of theirs is built in Turkish.
+type Abroad = {
+  language: 'German' | 'Turkish',
+  needs: string,
+  // Files the run needs beside the suite, written before the build.
+  files?: Record<string, string>,
+  // `dir` outlives the lane, for what a run builds of its own.
+  command: (suite: string, dir: string) => ReturnType<FeatureSuiteLane['command']>,
+  // What the output or the report holds once the process has taken it.
+  took: RegExp,
 }
 
 const FULLSET_FEATURES = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
@@ -14073,6 +14089,73 @@ function tapPassed(out: string): number | null {
   return (out.match(/^ok \d+ /gm) || []).length === plan ? plan : null
 }
 
+const NATIVE_NEEDS = 'Linux with a C compiler, and localedef with the de_DE definition'
+
+const WRITES_COMMA = /^locale: writes 2,5$/m
+
+const TAKES_LOCALE = `#include <locale.h>
+#include <stdio.h>
+__attribute__((constructor)) static void take(void) {
+  if (setlocale(LC_ALL, "")) fprintf(stderr, "locale: writes %.1f\\n", 2.5);
+}
+`
+
+// glibc's own German, built into `dir`: few machines have it installed.
+function germanEnv(dir: string): NodeJS.ProcessEnv | null {
+  const localedef = 'linux' === process.platform ? toolchain('localedef') : null
+  if (null == localedef) return null
+  const made = Path.join(dir, 'locale', 'de_DE.UTF-8')
+  if (!Fs.existsSync(made)) {
+    Fs.mkdirSync(Path.dirname(made), { recursive: true })
+    run(localedef, ['-c', '-i', 'de_DE', '-f', 'UTF-8', made], dir)
+  }
+  return !Fs.existsSync(Path.join(made, 'LC_NUMERIC')) ? null
+    : { ...process.env, LOCPATH: Path.dirname(made), LC_ALL: 'de_DE.UTF-8' }
+}
+
+// Programs that never call setlocale, preloaded with a library that does, as
+// an application with a user interface would.
+function nativeGerman(dir: string, cc: string | null, programs: string[]) {
+  const env = germanEnv(dir)
+  const sh = toolchain('sh')
+  if (null == env || null == cc || null == sh) return null
+  const lib = Path.join(dir, 'locale', 'take.so')
+  if (!Fs.existsSync(lib)) {
+    const source = Path.join(dir, 'locale', 'take.c')
+    Fs.writeFileSync(source, TAKES_LOCALE)
+    if (!run(cc, ['-shared', '-fPIC', '-o', lib, source], dir).ok) return null
+  }
+  return { bin: sh, args: ['-c', 'export LD_PRELOAD="$0"; ' + programs.join(' && '), lib], env }
+}
+
+// A test of the lane's own, since nothing the suite prints names its culture.
+const CULTURE_PROBE = `using Xunit;
+
+public class CultureProbe
+{
+    [Fact]
+    public void WritesAComma() => Assert.Equal("2,5", 2.5.ToString());
+}
+`
+
+// The detailed console logger shows what a passing test printed.
+function csharpClasses(names: string[], env?: NodeJS.ProcessEnv) {
+  const dotnet = toolchain('dotnet')
+  return null == dotnet ? null : {
+    bin: dotnet,
+    args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+      '--logger', 'console;verbosity=detailed', '--filter',
+      names.map((name) => 'FullyQualifiedName~' + name + '.').join('|'), 'test'],
+    ...(null == env ? {} : { env }),
+  }
+}
+
+function scalaMain(opts: string[] = []) {
+  const scalacli = toolchain('scala-cli')
+  return null == scalacli ? null : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkTestMain',
+    ...opts.flatMap((opt) => ['--java-opt', opt])] }
+}
+
 const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
   {
     target: 'go',
@@ -14104,8 +14187,10 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     runner: 'tests/feature_test.c',
     needs: 'make, sh and a C compiler',
     prepare: (sdkroot) => {
+      const sockets = cHasHeaders(cCompiler()!, ['sys/socket.h'])
       const built = run(toolchain('make')!, ['-j', '2', 'CC=' + cCompiler(),
-        'tests/feature_test.out', 'tests/sdk_pipeline_test.out'], sdkroot)
+        'tests/feature_test.out', 'tests/sdk_pipeline_test.out',
+        ...(sockets ? ['tests/transport_test.out'] : [])], sdkroot)
       return built.ok ? null : 'the generated feature suite does not build:\n' + tail(built.out)
     },
     command: () => {
@@ -14116,6 +14201,13 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     passed: (out) => /^feature: \d+ checks, 0 failed$/m.test(out) &&
       /^sdk_pipeline: [1-9]\d* checks, 0 failed$/m.test(out)
       ? counted(out, /^feature: (\d+) behaviors run$/m) : null,
+    abroad: {
+      language: 'German',
+      needs: NATIVE_NEEDS,
+      command: (_suite, dir) => nativeGerman(dir, cCompiler(),
+        ['./tests/feature_test.out', './tests/sdk_pipeline_test.out', './tests/transport_test.out']),
+      took: WRITES_COMMA,
+    },
   },
   {
     target: 'cpp',
@@ -14129,26 +14221,31 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     command: () => null == toolchain('make') || null == cleanCxx() ? null
       : { bin: Path.join('test', 'feature_test.out'), args: [] },
     passed: (out) => counted(out, /^feature_test: (\d+) tests, \d+ checks, 0 failures$/m),
+    abroad: {
+      language: 'German',
+      needs: NATIVE_NEEDS,
+      command: (_suite, dir) => nativeGerman(dir, cleanCxx(), ['./test/feature_test.out']),
+      took: WRITES_COMMA,
+    },
   },
   {
     target: 'csharp',
     runner: 'test/FeatureTest.cs',
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
-    // The detailed console logger shows what a passing test printed.
-    command: (suite) => {
-      const dotnet = toolchain('dotnet')
-      return null == dotnet ? null : {
-        bin: dotnet,
-        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
-          '--logger', 'console;verbosity=detailed', '--filter',
-          declared(suite, /^public class (\w+)/gm).map((c) => 'FullyQualifiedName~.' + c + '.')
-            .join('|'),
-          'test'],
-      }
-    },
+    command: (suite) => csharpClasses(
+      declared(suite, /^public class (\w+)/gm).map((name) => '.' + name)),
     passed: (out) => counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
     ran: (out, name) => new RegExp('Passed \\S+\\.Feature' + capital(name) + 'Test\\.').test(out),
+    abroad: {
+      language: 'Turkish',
+      needs: 'Linux, where .NET takes its culture from LC_ALL',
+      files: { 'test/CultureProbe.cs': CULTURE_PROBE },
+      command: (suite) => 'linux' !== process.platform ? null : csharpClasses(
+        ['CultureProbe', ...declared(suite, /^public class (\w+)/gm).map((name) => '.' + name)],
+        { ...process.env, LC_ALL: 'tr_TR.UTF-8', DOTNET_CLI_UI_LANGUAGE: 'en' }),
+      took: /Passed CultureProbe\.WritesAComma /,
+    },
   },
   {
     target: 'java',
@@ -14159,6 +14256,13 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
       /^\[INFO\] Tests run: (\d+), Failures: 0, Errors: 0, Skipped: 0$/m),
     ran: (out, name) => new RegExp('<testcase name="' + name + '_').test(out),
     report: (sdkroot) => surefireReport(sdkroot, 'FeatureTest'),
+    abroad: {
+      language: 'Turkish',
+      needs: 'java and maven',
+      command: () => maven(['-Dtest=FeatureTest',
+        '-DargLine=-Xmx1g -XX:+UseSerialGC -Duser.language=tr -Duser.country=TR']),
+      took: /<property name="user\.language" value="tr"\/>/,
+    },
   },
   {
     target: 'kotlin',
@@ -14218,6 +14322,17 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     },
     passed: tapPassed,
     ran: (out, name) => new RegExp('^ok \\d+ - feature ' + name + ' ', 'm').test(out),
+    abroad: {
+      language: 'German',
+      needs: 'Linux with localedef and the de_DE definition',
+      command: (_suite, dir) => {
+        const env = germanEnv(dir)
+        const suites = busted(['-o', 'TAP', 'test/feature_test.lua', 'test/pipeline_test.lua'])
+        return null == env || null == suites ? null : { ...suites, env: { ...env,
+          LUA_INIT: 'os.setlocale("") io.stderr:write(string.format("locale: writes %.1f\\n", 2.5))' } }
+      },
+      took: WRITES_COMMA,
+    },
   },
   {
     target: 'perl',
@@ -14269,12 +14384,15 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     target: 'scala',
     runner: 'sdktest/SdkTestMain.scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    command: () => {
-      const scalacli = toolchain('scala-cli')
-      return null == scalacli ? null
-        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkTestMain'] }
-    },
+    command: () => scalaMain(),
     passed: (out) => counted(out, /^RUNTIME PASS (\d+) {2}FAIL 0$/m),
+    abroad: {
+      language: 'Turkish',
+      needs: 'scala-cli',
+      command: () => scalaMain(
+        ['-Duser.language=tr', '-Duser.country=TR', '-XshowSettings:properties']),
+      took: /^\s+user\.language = tr$/m,
+    },
   },
   {
     target: 'clojure',
@@ -14367,6 +14485,9 @@ describe('the feature suite runs from a generated SDK', () => {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
 
+      for (const [name, text] of Object.entries(lane.abroad?.files ?? {})) {
+        Fs.writeFileSync(Path.join(sdkroot, name), text)
+      }
       const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
       ok(null == notready, lane.target + ': ' + notready)
 
@@ -14400,6 +14521,22 @@ describe('the feature suite runs from a generated SDK', () => {
             ' test ran in the generated feature suite:\n' + tail(seen))
         }
       }
+
+      const abroad = lane.abroad
+      if (null == abroad) return
+      await t.test('and in ' + abroad.language, (st) => {
+        const again = abroad.command(files[lane.runner], tmp)
+        if (null == again) return st.skip('no ' + abroad.language + ' here (' + abroad.needs + ')')
+        const reran = run(again.bin, again.args, sdkroot, again.env, 30 * 60 * 1000)
+        ok(reran.ok, 'the generated ' + lane.target + ' feature suite FAILED in ' + abroad.language +
+          ':\n' + failedTail(reran.out))
+        const said = reran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+          (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+        ok(abroad.took.test(said), lane.target + ': the suite did not run in ' + abroad.language +
+          ':\n' + tail(said))
+        ok(passed <= (lane.passed(said) ?? 0), lane.target + ': fewer tests ran in ' + abroad.language +
+          ' than the ' + passed + ' before:\n' + tail(said))
+      })
     })
   }
 })

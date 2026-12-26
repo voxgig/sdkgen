@@ -40,7 +40,7 @@ public static partial class SdkUtility
         var slashed = (!spec.Followed && ctx.Point != null &&
             StructUtils.GetProp(ctx.Point, "orig") is string orig &&
             PartUrl(orig).Route.EndsWith('/')) || route.EndsWith('/');
-        if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith("/"))
+        if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith('/'))
         {
             url += "/";
         }

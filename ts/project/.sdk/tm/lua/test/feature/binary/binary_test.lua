@@ -9,6 +9,7 @@
 local sdk = require("project-name-_sdk")
 local json = require("dkjson")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
@@ -94,7 +95,7 @@ local function listing(dir)
     out[#out + 1] = line
   end
   p:close()
-  table.sort(out)
+  table.sort(out, ascii.less)
   return out
 end
 
@@ -157,13 +158,13 @@ while true do
       local h = conn:receive("*l")
       if h == nil or h == "" then break end
       local k, v = h:match("^([^:]+):%s*(.*)$")
-      if k then headers[k:lower()] = v end
+      if k then headers[ascii.lower(k)] = v end
     end
     local body = ""
     if headers["content-length"] then
       local n = tonumber(headers["content-length"])
       if n > 0 then body = conn:receive(n) or "" end
-    elseif (headers["transfer-encoding"] or ""):lower():find("chunked") then
+    elseif ascii.lower(headers["transfer-encoding"] or ""):find("chunked") then
       while true do
         local size = tonumber((conn:receive("*l") or "0"):match("%x+") or "0", 16)
         if size == 0 then conn:receive("*l") break end
@@ -291,7 +292,7 @@ end
 local function accessors(client)
   local out = {}
   for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
     local ok, ent = pcall(function() return client[accessor](client) end)
     if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
       out[name] = accessor
@@ -336,7 +337,7 @@ end
 local function sorted(tbl)
   local keys = {}
   for k in pairs(tbl) do keys[#keys + 1] = k end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   return keys
 end
 
@@ -504,7 +505,7 @@ local function short_fetch()
     local once = all:sub(1, #all - 1)
     local h = {}
     for k, v in pairs(rheaders or {}) do
-      h[k:lower()] = v
+      h[ascii.lower(k)] = v
     end
     return { status = code, statusText = "OK", headers = h, json = function() return nil end,
       stream = function() local c = once once = nil return c end }, nil
@@ -2105,7 +2106,7 @@ local function hardening_cases(listener)
         local _, fetch = scripted(function(_, def, n)
           if n == 1 then return cut(7000) end
           local ranged = false
-          for name in pairs(def.headers or {}) do ranged = ranged or string.lower(name) == "range" end
+          for name in pairs(def.headers or {}) do ranged = ranged or ascii.lower(name) == "range" end
           if ranged then return rest(7000) end
           return reply(200, typed({ etag = '"k1"', ["content-length"] = RSIZE }), FULL)
         end)
@@ -3003,7 +3004,7 @@ while true do
       local h = conn:receive("*l")
       if h == nil or h == "" then break end
       local k, v = h:match("^([^:]+):%s*(.*)$")
-      if k then headers[k:lower()] = v end
+      if k then headers[ascii.lower(k)] = v end
     end
     local pf = io.open(CTL .. "/plan", "rb")
     local plan = load(pf:read("a"))()
@@ -3426,7 +3427,7 @@ while true do
       local h = conn:receive("*l")
       if h == nil or h == "" then break end
       local k, v = h:match("^([^:]+):%s*(.*)$")
-      if k then headers[k:lower()] = v end
+      if k then headers[ascii.lower(k)] = v end
     end
     local fault = dofile(CTL .. "/fault")
     local method, target = line:match("^(%S+)%s+(%S+)")
@@ -3447,7 +3448,7 @@ while true do
     else
       if 0 < n then
         body = conn:receive(n) or ""
-      elseif (headers["transfer-encoding"] or ""):lower():find("chunked") then
+      elseif ascii.lower(headers["transfer-encoding"] or ""):find("chunked") then
         while true do
           local size = tonumber((conn:receive("*l") or "0"):match("%x+") or "0", 16)
           if size == 0 then conn:receive("*l") break end
@@ -3584,7 +3585,7 @@ end
 
 local function header_of(headers, name)
   for k, v in pairs(headers or {}) do
-    if string.lower(tostring(k)) == name then return tostring(v) end
+    if ascii.lower(tostring(k)) == name then return tostring(v) end
   end
   return ""
 end
@@ -3824,7 +3825,7 @@ describe("binary: session", function()
         json = function() return data end }
     end
     s.fetch = function(url, def)
-      local method = string.upper(def.method or "GET")
+      local method = ascii.upper(def.method or "GET")
       local ok, body = pcall(body_of, def.body)
       if not ok then return nil, body end
       if method == "POST" then

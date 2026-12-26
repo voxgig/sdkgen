@@ -1104,6 +1104,27 @@ static void test_sensitive_names_cost_sink_gets_each_such_actor_and_operation(vo
   CHECK_INT_EQ(to_int(getp(actor, "amount")), 1, "sensitive names cost: actor amount 1");
 }
 
+static voxgig_value* rep_priced(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, cmap(1, "ok", v_bool(true)), cmap(1, "x-cost", v_str("1.25")));
+}
+
+// Many locales write 1.25 as 1,25, and read 1.25 as 1.
+static void test_cost_fractions_have_a_point(void) {
+  if (!fh_present("cost")) return;
+  Feature* f = feature_cost_new();
+  FhFeat feats[] = {{f, cmap(4, "header", v_str("x-cost"), "perUnit", v_num(1), "budget", v_num(2.5),
+                            "onBudget", v_str("deny"))}};
+  FhHarness h = fh_make(fh_recorder(rep_priced, NULL, NULL), feats, 1);
+  fh_op(&h, op_load());
+  fh_op(&h, op_load());
+  FhOpResult res = fh_op(&h, op_load());
+  CHECK_STR_EQ(fh_err_code(res.err), "cost_budget", "cost fractions: the third call is refused");
+  CHECK(NULL != res.err &&
+          NULL != strstr(res.err->msg, "Cost budget of 2.5 USD is spent (2.5 USD used)"),
+        "cost fractions: the refusal names both amounts");
+}
+
 // =============================================================================
 // telemetry
 // =============================================================================
@@ -2449,6 +2470,7 @@ int main(void) {
   RUN(test_metrics_inactive_records_nothing);
   RUN(test_sensitive_names_metrics_sink_gets_each_such_operation);
   RUN(test_sensitive_names_cost_sink_gets_each_such_actor_and_operation);
+  RUN(test_cost_fractions_have_a_point);
   // telemetry
   RUN(test_telemetry_opens_spans_and_propagates_headers);
   RUN(test_telemetry_records_failed_span);

@@ -469,6 +469,23 @@ static void timeout_msZeroDisables() {
   ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success");
 }
 
+// Many locales write 1.25 as 1,25, and read 1.25 as 1.
+static void cost_fractionsHaveAPoint() {
+  if (!have({"cost"})) return;
+  FetcherFn server = [](CtxPtr, const std::string&, const Value&) -> Value {
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"x-cost", Value("1.25")}}));
+  };
+  auto h = fhMake(server, {FF(std::make_shared<CostFeature>(), fhMap({{"header", Value("x-cost")},
+      {"perUnit", Value(1)}, {"budget", Value(2.5)}, {"onBudget", Value("deny")}}))});
+  h->op(fhOp("load"));
+  h->op(fhOp("load"));
+  FhOpResult res = h->op(fhOp("load"));
+  ASSERT_EQ(fhErrCode(res.err), std::string("cost_budget"), "expected the third call to be refused");
+  ASSERT_TRUE(res.err && std::string::npos !=
+      std::string(res.err->msg).find("Cost budget of 2.5 USD is spent (2.5 USD used)"),
+      "expected the refusal to name both amounts");
+}
+
 // The attempt the deadline gave up on is priced with no answer to read.
 static void timeout_costNamesTheSourceOfAnAnsweredAttempt() {
   if (!have({"timeout", "cost", "retry"})) return;
@@ -1946,6 +1963,7 @@ int main() {
   T_RUN(timeout_fastRequestPasses);
   T_RUN(timeout_msZeroDisables);
   T_RUN(timeout_costNamesTheSourceOfAnAnsweredAttempt);
+  T_RUN(cost_fractionsHaveAPoint);
   T_RUN(timeout_inactiveDoesNotWrap);
 
   T_RUN(ratelimit_throttlesOnceBurstSpent);

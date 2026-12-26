@@ -48,7 +48,7 @@
 ;; the name a memory store holds it under.
 (def ^:private SCHEME (when (some? (t/keyed)) (t/scheme-of (keyed-or (vs/jm)))))
 (def ^:private CREDID (or (first (t/slot-ids SCHEME)) "apikey"))
-(def ^:private CREDKEY (str/upper-case (str/replace CREDID #"[^A-Za-z0-9]" "_")))
+(def ^:private CREDKEY (core/upper (str/replace CREDID #"[^A-Za-z0-9]" "_")))
 
 ;; The credential at its option, for the scheme these clients use.
 (defn- cred [value second] (t/credential value second SCHEME))
@@ -110,12 +110,12 @@
 
 ;; The values a request carries under a header name, however it is spelled.
 (defn- values-of [call name]
-  (vec (for [[k v] (:headers call) :when (= (core/fold-name k) (core/fold-name name))] (str v))))
+  (vec (for [[k v] (:headers call) :when (= (core/lower k) (core/lower name))] (str v))))
 
 ;; A header name in lower case, and with its first letter upper case.
 (defn- spellings [name]
-  (let [lower (core/fold-name name)]
-    [lower (str (str/upper-case (subs lower 0 1)) (subs lower 1))]))
+  (let [lower (core/lower name)]
+    [lower (str (core/upper (subs lower 0 1)) (subs lower 1))]))
 
 
 ;; `reply` is (fn [n url fetchdef] -> [res err]); nil means 200 {ok true}.
@@ -1427,7 +1427,7 @@
            (let [scheme (first (set-schemes set))
                  [id secret] (t/slot-ids scheme)
                  header (let [h (vs/getpath scheme "hmac.header")]
-                          (core/fold-name (if (string? h) h "authorization")))
+                          (core/lower (if (string? h) h "authorization")))
                  ;; What a client sends: each request's headers.
                  signed-by (fn [given secrets]
                              (let [sent (atom [])
@@ -1457,7 +1457,7 @@
                  requests (concat given chained exchanged)
                  beside (vec (for [request requests
                                    [k v] (:headers request)
-                                   :let [name (core/fold-name k)]
+                                   :let [name (core/lower k)]
                                    :when (and (not= header name)
                                               (or (= "authorization" name)
                                                   (some #(str/includes? (str v) %) ["SIGNID01" "SIGNSECRET01" "ACCESS"])))]
@@ -1630,12 +1630,12 @@
      (fn []
        (let [headers-of (fn [s] (keep header-of (set-schemes s)))
              first-names (vec (headers-of (first SETS)))
-             lower (set (map core/fold-name first-names))
+             lower (set (map core/lower first-names))
              raw (filterv #(and (distinct-env? %) (every? (fn [x] (RAWKINDS (vs/getprop x "kind"))) (set-schemes %)))
                           SETS)
              several (filterv #(< 1 (count (set-schemes %))) raw)
              others (filterv (fn [s] (and (seq first-names)
-                                          (not-any? #(contains? lower (core/fold-name %)) (headers-of s))))
+                                          (not-any? #(contains? lower (core/lower %)) (headers-of s))))
                              raw)
              ;; The one request of a client of a set, with the caller's header
              ;; and a chain that holds these options.

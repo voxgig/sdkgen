@@ -1598,6 +1598,20 @@ emitted broken source reached the fleet unchallenged.
   files. `Makefile.PL` looks for its files when it runs. The lanes under "an
   installed package holds every module of its SDK" install each package and load
   the SDK from there. The other targets' packages name whole folders.
+- **No template follows the machine's language.** Letter case, the text of a
+  number, a number read from text and the order of strings follow the locale:
+  in clojure, java, scala, kotlin and csharp from the start, in c, cpp and lua
+  once a program takes the system's. In Turkish the small letter of `I` is
+  `ı`, so a value under `AUTHORIZATION` went unmasked; in German 2.5 is `2,5`,
+  so a header number went out so and a price of 0.25 was read as 0 (#907). c,
+  cpp and lua have one helper each (`core/ascii.h`, `core/ascii.hpp`,
+  `utility/ascii.lua`); the JVM targets pass `Locale.ROOT`, and csharp the
+  invariant culture or an ordinal comparison. `test/localefree.test.ts` fails
+  on a call that follows the locale, in a template or in generated text, and
+  the `passes with every feature` lanes of c, cpp and lua run their suite again
+  in German, those of java, scala and csharp in Turkish. The vendored struct
+  folds a type's name by the locale until the next shared tag, so no client of
+  c, lua or clojure is built in Turkish before it.
 - **An elixir call runs in a struct scope, and what the scope made is freed
   when it ends.** The elixir struct port keeps a node as a row in an ETS
   table that nothing collects, so each entity operation, `direct`,

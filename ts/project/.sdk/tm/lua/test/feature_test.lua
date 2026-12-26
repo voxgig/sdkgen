@@ -11,6 +11,7 @@
 
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 
 -- The module a pcall of require gave, or nil when it is absent; one that fails to load is raised.
@@ -72,7 +73,7 @@ end
 local function make_response(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -85,7 +86,7 @@ end
 
 
 local function default_server(fctx, fullurl, fetchdef)
-  local method = string.upper(fetchdef["method"] or "GET")
+  local method = ascii.upper(fetchdef["method"] or "GET")
   if method == "GET" then
     return make_response(200, { ok = true, method = method })
   end
@@ -211,7 +212,7 @@ local function make_client(spec)
         table.insert(keys, k)
       end
     end
-    table.sort(keys)
+    table.sort(keys, ascii.less)
     local parts = {}
     for _, k in ipairs(keys) do
       table.insert(parts, vs.escurl(tostring(k)) .. "=" .. vs.escurl(tostring(q[k])))
@@ -1175,6 +1176,20 @@ describe("feature", function()
         assert.are.equal("token-bot", sunk[1].actor)
         assert.are.same({ calls = 1, amount = 1 }, h.client._cost.ops["api_key_scope.list"])
         assert.are.same({ calls = 1, amount = 1 }, h.client._cost.actors["token-bot"])
+      end)
+
+      -- Many locales write 1.25 as 1,25.
+      it("cost: a price and a budget keep their point in every locale", function()
+        local h = make_client({ features = {
+          { name = "cost", options = { header = "x-cost", perUnit = 1, budget = 2.5, onBudget = "deny" } },
+        }, server = recording_server(function()
+          return make_response(200, { ok = true }, { ["x-cost"] = "1.25" })
+        end).server })
+        h.op({ op = "load" })
+        h.op({ op = "load" })
+        local res = h.op({ op = "load" })
+        assert.are.equal("cost_budget", res.error.code)
+        assert.is_truthy(res.error.msg:find("Cost budget of 2.5 USD is spent (2.5 USD used)", 1, true))
       end)
     end
   end)

@@ -16,6 +16,7 @@ local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local BaseFeature = require("feature.base_feature")
 local session = require("feature.binary.binary_session")
+local ascii = require("utility.ascii")
 
 local BinaryFeature = {}
 BinaryFeature.__index = BinaryFeature
@@ -108,7 +109,7 @@ function BinaryFeature:plugin_names()
   for name in pairs(self.plugins) do
     out[#out + 1] = name
   end
-  table.sort(out)
+  table.sort(out, ascii.less)
   return out
 end
 
@@ -239,7 +240,7 @@ function BinaryFeature.safe_name(name)
   if base == "" then
     return nil
   end
-  local stem = string.lower(string.match(base, "^[^%.]*"))
+  local stem = ascii.lower(string.match(base, "^[^%.]*"))
   if RESERVED[stem] or string.match(stem, "^com%d$") or string.match(stem, "^lpt%d$") then
     base = "_" .. base
   end
@@ -262,7 +263,7 @@ function BinaryFeature.disposition_params(header)
     if semi ~= nil and semi < eq then
       at = semi
     else
-      local name = string.lower((string.gsub(string.sub(header, at + 1, eq - 1), "^%s*(.-)%s*$", "%1")))
+      local name = ascii.lower((string.gsub(string.sub(header, at + 1, eq - 1), "^%s*(.-)%s*$", "%1")))
       local i = eq + 1
       while string.sub(header, i, i) == " " or string.sub(header, i, i) == "\t" do
         i = i + 1
@@ -336,7 +337,7 @@ function BinaryFeature.offered_digest(header)
   for item in string.gmatch(header, "[^,]+") do
     local alg, value = string.match(item, "^%s*([%w%-]+)%s*=%s*(.-)%s*$")
     if alg ~= nil then
-      found[string.lower(alg)] = value
+      found[ascii.lower(alg)] = value
     end
   end
   for _, alg in ipairs(DIGESTS) do
@@ -396,14 +397,14 @@ function BinaryFeature:PreRequest(ctx)
   local function set(name, value)
     local drop = {}
     for key in pairs(headers) do
-      if type(key) == "string" and string.lower(key) == name then
+      if type(key) == "string" and ascii.lower(key) == name then
         drop[#drop + 1] = key
       end
     end
     for _, key in ipairs(drop) do
       headers[key] = nil
     end
-    headers[name] = tostring(value)
+    headers[name] = ascii.text(value)
   end
 
   local own = type(transfer.session) == "table" and transfer.session.headers or nil

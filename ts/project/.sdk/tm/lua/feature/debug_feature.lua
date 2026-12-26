@@ -6,6 +6,7 @@
 -- holds the context, the spec and the fetch definition, by step.
 
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local DebugFeature = {}
 DebugFeature.__index = DebugFeature
@@ -171,7 +172,7 @@ function DebugFeature:_context(ctx)
         names[#names + 1] = tostring(k)
       end
     end
-    table.sort(names)
+    table.sort(names, ascii.less)
     return names
   end
   return {
@@ -236,13 +237,13 @@ function DebugFeature:_redact(ctx, headers)
   end
   local patterns = {}
   for _, p in ipairs(self.options["redact"] or {}) do
-    patterns[#patterns + 1] = string.lower(tostring(p))
+    patterns[#patterns + 1] = ascii.lower(tostring(p))
   end
   local out = {}
   for k, v in pairs(headers) do
     local masked = false
     if type(k) == "string" then
-      local lower = string.lower(k)
+      local lower = ascii.lower(k)
       for _, p in ipairs(patterns) do
         if p == lower then
           masked = true

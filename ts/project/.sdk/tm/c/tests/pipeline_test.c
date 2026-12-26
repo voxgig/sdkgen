@@ -7,6 +7,8 @@
 
 #include "feature_harness.h" // fh_response + Fetcher helpers + ctest.h
 
+#include "ascii.h"
+
 #include <stdio.h>
 
 static int TESTS = 0;
@@ -760,9 +762,9 @@ static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(
   snprintf(name, sizeof(name), "%.*s", cookie ? (int)strlen(cred.pair) - 1 : (int)sizeof(name) - 1,
     cookie ? cred.pair : cred.name);
   bool low = false;
-  for (const char* c = name; '\0' != *c; c++) low = low || islower((unsigned char)*c);
+  for (const char* c = name; '\0' != *c; c++) low = low || ('a' <= *c && *c <= 'z');
   for (size_t i = 0; i <= strlen(name); i++) {
-    upper[i] = (char)(low ? toupper((unsigned char)name[i]) : tolower((unsigned char)name[i]));
+    upper[i] = (char)(low ? ascii_upper((unsigned char)name[i]) : ascii_lower((unsigned char)name[i]));
   }
   const char* where = cred.query ? "query" : cookie ? "cookie" : "header";
   char* sent = pl_sent("K", "");

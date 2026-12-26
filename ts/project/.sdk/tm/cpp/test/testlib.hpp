@@ -7,7 +7,6 @@
 #define SDK_TEST_TESTLIB_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
@@ -472,8 +471,8 @@ inline bool former(const std::string& name, const sdk::Value& value, const Into&
       }
       into(found->id, parts);
     } else {
-      char* end = nullptr;
-      double num = value.is_number() ? value.as_double() : std::strtod(text.c_str(), &end);
+      const char* end = nullptr;
+      double num = value.is_number() ? value.as_double() : sdk::vs::_strtod_c(text.c_str(), &end);
       if (!value.is_number() && (text.empty() || nullptr == end || '\0' != *end)) num = NAN;
       into(found->id, std::isfinite(num) && num == std::floor(num)
         ? sdk::Value(static_cast<int64_t>(num)) : sdk::Value(num));
@@ -543,7 +542,7 @@ inline sdk::Value translated(const sdk::Value& opts) {
 }
 
 inline bool wordChar(char c) {
-  return std::isalnum(static_cast<unsigned char>(c)) || '_' == c || '$' == c;
+  return sdk::ascii::alnum(c) || '_' == c || '$' == c;
 }
 
 // Each match of name standing as a whole name replaced: no word character or
@@ -608,9 +607,9 @@ inline std::string placed(const sdk::Value& scheme) {
 // A header name in lower case, and with its first letter upper case.
 inline std::vector<std::string> spellings(const std::string& name) {
   std::string low = name;
-  for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : low) c = sdk::ascii::lower(c);
   std::string up = low;
-  up[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(up[0])));
+  up[0] = sdk::ascii::upper(up[0]);
   return {low, up};
 }
 

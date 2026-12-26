@@ -324,7 +324,7 @@ public static partial class SdkUtility
         if (OptionRead(beneath, "headers") is Dictionary<string, object?> defaults
             && OptionRead(opts, "headers") is IDictionary own)
         {
-            DropHeaders(defaults, own.Keys.Cast<object>().Select(name => Convert.ToString(name) ?? ""));
+            DropHeaders(defaults, own.Keys.Cast<object>().Select(name => Convert.ToString(name, System.Globalization.CultureInfo.InvariantCulture) ?? ""));
         }
         opts = Overlay(beneath, opts) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
@@ -567,7 +567,7 @@ public static partial class SdkUtility
             ?? Helpers.ToMapAny(baseValue) ?? new Dictionary<string, object?>();
         foreach (DictionaryEntry kv in overMap)
         {
-            var key = Convert.ToString(kv.Key) ?? "";
+            var key = Convert.ToString(kv.Key, System.Globalization.CultureInfo.InvariantCulture) ?? "";
             out_[key] = null == kv.Value ? null : Overlay(out_.GetValueOrDefault(key), kv.Value);
         }
         return out_;
@@ -920,7 +920,7 @@ public static partial class SdkUtility
         {
             foreach (DictionaryEntry kv in fmap)
             {
-                CleanAddSensitive(cleanctx, CleanPlain(kv.Value, Convert.ToString(kv.Key)));
+                CleanAddSensitive(cleanctx, CleanPlain(kv.Value, Convert.ToString(kv.Key, System.Globalization.CultureInfo.InvariantCulture)));
             }
         }
         else if (feature is IList flist)
@@ -946,7 +946,7 @@ public static partial class SdkUtility
         var out_ = new Dictionary<string, object?>();
         foreach (DictionaryEntry kv in dict)
         {
-            var key = Convert.ToString(kv.Key) ?? "";
+            var key = Convert.ToString(kv.Key, System.Globalization.CultureInfo.InvariantCulture) ?? "";
             if (key != "entity" && !("rbac" == name && key == "rules"))
             {
                 out_[key] = kv.Value;

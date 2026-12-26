@@ -9,7 +9,6 @@
 #define SDK_FEATURE_DEBUG_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <map>
 #include <mutex>
 #include <string>
@@ -249,12 +248,12 @@ private:
 
     std::vector<std::string> patterns;
     for (std::string p : fopt::foptStrList(options, "redact")) {
-      for (auto& c : p) c = static_cast<char>(std::tolower((unsigned char)c));
+      for (auto& c : p) c = ascii::lower(c);
       patterns.push_back(p);
     }
     for (const auto& kv : *headers.as_map()) {
       std::string lk = kv.first;
-      for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
+      for (auto& c : lk) c = ascii::lower(c);
       bool masked = false;
       for (const auto& p : patterns) {
         if (lk == p) {

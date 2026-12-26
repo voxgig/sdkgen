@@ -17,17 +17,17 @@
 //                         in result_basic never sees them.
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <string.h>
-#include <ctype.h>
 
 // Uppercase copy, bounded. Used only to normalise an extension code.
 static void upper_copy(const char* src, char* dst, size_t cap) {
   size_t i = 0;
   if (src != NULL) {
     for (; src[i] != '\0' && i + 1 < cap; i++) {
-      dst[i] = (char)toupper((unsigned char)src[i]);
+      dst[i] = (char)ascii_upper((unsigned char)src[i]);
     }
   }
   dst[i] = '\0';

@@ -34,7 +34,7 @@
     (when-not (or (str/includes? n "-") (str/includes? n "_"))
       (keyword (str/replace n #"([A-Z])"
                             (fn [[_ c]]
-                              (clojure.core/str "-" (str/lower-case c))))))))
+                              (clojure.core/str "-" (lower c))))))))
 
 ;; An option's value at its path in a map, by its id.
 (defn- opt-read [m id]
@@ -427,7 +427,7 @@
         ;; A header of the caller's replaces the default of its name in any case.
         own (opt-read opts "headers")
         _ (drop-headers! (opt-read beneath "headers")
-                         (for [k (vs/keysof own) :when (some? (vs/getprop own k))] (fold-name k)))
+                         (for [k (vs/keysof own) :when (some? (vs/getprop own k))] (lower k)))
         merged (overlay beneath opts)
         _ (doseq [entry TYPED]
             (when (nil? (walk merged (:path entry)))

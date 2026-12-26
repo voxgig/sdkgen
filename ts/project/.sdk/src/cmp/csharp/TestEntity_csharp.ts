@@ -420,7 +420,7 @@ ${fixtureIdentity(entity)}
         var entidEnvRaw = Environment.GetEnvironmentVariable(
             "${ENVVAR.entid[entity.name]}") ?? "";
         var idmapOverridden = entidEnvRaw != "" &&
-            entidEnvRaw.Trim().StartsWith("{");
+            entidEnvRaw.Trim().StartsWith('{');
 
         var env = TestRunner.EnvOverride(new Dictionary<string, object?>
         {
@@ -653,7 +653,7 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
             {
                 [${lit(entity.name)}] = new Dictionary<string, object?>
                 {
-                    [match.GetValueOrDefault("id") is { } id ? Convert.ToString(id) ?? "" :
+                    [match.GetValueOrDefault("id") is { } id ? Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "" :
                         StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}"))
                             .FirstOrDefault() ?? ""] = new Dictionary<string, object?>
                     {

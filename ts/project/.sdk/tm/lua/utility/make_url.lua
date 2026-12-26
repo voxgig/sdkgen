@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
+local ascii = require("utility.ascii")
 
 
 local QUERY_DELIMITER = {
@@ -10,7 +11,7 @@ local QUERY_DELIMITER = {
 
 
 local function esc(val)
-  return vs.escurl(type(val) == "string" and val or tostring(val))
+  return vs.escurl(ascii.text(val))
 end
 
 
@@ -121,7 +122,7 @@ local function make_url_util(ctx)
       local val = item[2]
       if val ~= nil and type(key) == "string" then
         local placeholder = "{" .. key .. "}"
-        local val_str = type(val) == "string" and val or tostring(val)
+        local val_str = ascii.text(val)
         -- A whole . or .. is a dot segment, which moves the request to another route.
         if val_str == "." or val_str == ".." then
           return "", ctx:make_error("url_param_invalid",

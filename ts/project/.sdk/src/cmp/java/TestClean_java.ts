@@ -694,7 +694,7 @@ public class CleanTest {
     Handler handler = new Handler() {
       @Override
       public void publish(LogRecord record) {
-        forms(sinks, "log." + record.getLevel().getName().toLowerCase(), record.getMessage());
+        forms(sinks, "log." + record.getLevel().getName().toLowerCase(java.util.Locale.ROOT), record.getMessage());
       }
 
       @Override

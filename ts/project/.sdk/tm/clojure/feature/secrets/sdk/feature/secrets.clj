@@ -246,9 +246,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- origin [^java.net.URI u]
-  (let [scheme (str/lower-case (str (.getScheme u)))
+  (let [scheme (core/lower (str (.getScheme u)))
         port (.getPort u)]
-    [scheme (str/lower-case (str (.getHost u)))
+    [scheme (core/lower (str (.getHost u)))
      (if (neg? port) (get {"http" 80 "https" 443} scheme -1) (long port))]))
 
 ;; Where a redirect keeping method and body (307 or 308) points, on the
@@ -554,7 +554,7 @@
          where (let [w (vs/getprop auth "in")] (if (contains? #{"query" "cookie"} w) w "header"))
          declared (or (text (vs/getprop auth "name")) "Authorization")
          name (or (when lone (text (opt fa "auth.name"))) declared)
-         header (core/fold-name name)]
+         header (core/lower name)]
      (cond
        (= "query" where) (requery url name token)
        (not (vs/ismap headers)) url

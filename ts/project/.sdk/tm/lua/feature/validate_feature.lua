@@ -29,6 +29,7 @@ local BaseFeature = require("feature.base_feature")
 local schema = require("schema")
 local vs = require("utility.struct.struct")
 local transform_request = require("utility.transform_request")
+local ascii = require("utility.ascii")
 
 -- Built rather than written, so the backticks cannot be lost in an edit.
 local OPEN = string.char(96) .. "$OPEN" .. string.char(96)
@@ -266,7 +267,7 @@ function ValidateFeature._lifted_content(ctx, opspec, payload)
       names[#names + 1] = name
     end
   end
-  table.sort(names)
+  table.sort(names, ascii.less)
   if #names == 0 then
     return opspec, {}
   end

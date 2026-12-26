@@ -6,6 +6,7 @@ local cleanmod = require("utility.clean")
 local sign_digest = require("utility.sign_digest")
 local option = require("utility.option")
 local helpers = require("core.helpers")
+local ascii = require("utility.ascii")
 
 local OPTION = option.OPTION
 local walk = option.walk
@@ -384,7 +385,7 @@ local function named_set(sets, name, refuse)
     for part in string.gmatch(n .. "+", "([^+]*)%+") do
       parts[#parts + 1] = part
     end
-    table.sort(parts)
+    table.sort(parts, ascii.less)
     return table.concat(parts, "+")
   end
   for _, set in ipairs(sets) do
@@ -601,7 +602,7 @@ local function custom_utility(utility, custom_utils)
   for key, val in pairs(custom_utils) do
     local member = nil
     if type(key) == "string" and not key:find("_") then
-      member = key:gsub("(%u)", function(c) return "_" .. c:lower() end)
+      member = key:gsub("(%u)", function(c) return "_" .. ascii.lower(c) end)
     end
     if member ~= nil and member ~= "custom" and utility[member] ~= nil then
       utility[member] = val
@@ -898,7 +899,7 @@ local function make_options_util(ctx)
   for fname in pairs(type(config["feature"]) == "table" and config["feature"] or {}) do
     table.insert(generated, tostring(fname))
   end
-  table.sort(generated)
+  table.sort(generated, ascii.less)
   local known = {}
   for _, fname in ipairs(generated) do
     known[fname] = true
@@ -915,7 +916,7 @@ local function make_options_util(ctx)
   for fname in pairs(fmap) do
     table.insert(fnames, tostring(fname))
   end
-  table.sort(fnames)
+  table.sort(fnames, ascii.less)
   for _, fname in ipairs(fnames) do
     local fopts = fmap[fname]
     if not known[fname] and type(fopts) == "table" and fopts["active"] == true then
@@ -1019,7 +1020,7 @@ local function make_options_util(ctx)
         table.insert(names, n)
       end
     end
-    table.sort(names)
+    table.sort(names, ascii.less)
     local rest = {}
     for _, n in ipairs(names) do
       if n == "test" then

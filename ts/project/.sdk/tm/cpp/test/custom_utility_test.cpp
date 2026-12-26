@@ -19,7 +19,7 @@ static Value mkutil(const std::string& tag) {
 
 static std::string upper(const std::string& s) {
   std::string o = s;
-  for (auto& c : o) c = static_cast<char>(std::toupper((unsigned char)c));
+  for (auto& c : o) c = ascii::upper(c);
   return o;
 }
 

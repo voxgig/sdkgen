@@ -31,6 +31,7 @@ local ProjectNameError = require("core.error")
 local base64 = require("utility.clean").base64
 
 local CONFIG = require("config_shared")()
+local ascii = require("utility.ascii")
 
 
 local ALLOW = {
@@ -44,7 +45,7 @@ local ALLOW = {
 local function transport_resp(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -345,9 +346,9 @@ describe("pipeline", function()
       for name in pairs(client:get_root_ctx().config.entity or {}) do
         table.insert(names, name)
       end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do
-        local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+        local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
         local ok, ent = pcall(function() return client[accessor](client) end)
         if ok and type(ent) == "table" and type(ent.make) == "function" then
           return ent
@@ -662,6 +663,12 @@ describe("pipeline", function()
       assert.are.equal("https://api.test/v1?name=michael", url_for("https://api.test/v1", "", { name = "michael" }))
       assert.are.equal("https://api.test/pets", url_for("https://api.test", "pets"))
       assert.are.equal("base-/p", url_for("base-", "p"))
+    end)
+
+    -- Many locales write 2.5 as 2,5.
+    it("writes a fraction with a point, whatever the locale", function()
+      assert.are.equal("https://api.test/?rate=2.5", url_for("https://api.test", "", { rate = 2.5 }))
+      assert.are.equal("https://api.test/?rate=0.1", url_for("https://api.test", "", { rate = 0.1 }))
     end)
 
     -- With no origin in the base, a path that starts with // names a host.
@@ -996,7 +1003,7 @@ describe("pipeline", function()
       if nil == cred then return end
       local kind = "" ~= cred.pair and "cookie" or ("query" == cred.where and "query" or "header")
       local name = "cookie" == kind and cred.pair:sub(1, -2) or cred.name
-      local upper = name:upper() == name and name:lower() or name:upper()
+      local upper = ascii.upper(name) == name and ascii.lower(name) or ascii.upper(name)
       local seeded = ({
         header = { ["x-other"] = "1", [upper] = "stale" },
         cookie = { Cookie = "other=1; " .. upper .. "=2; " .. name .. "=stale" },

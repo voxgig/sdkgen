@@ -1,22 +1,14 @@
 // prepare_headers utility (mirrors utility/prepare_headers.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-// ASCII rules, as a field name is ASCII: tolower follows the C locale.
-static char lower_ascii(char c) {
-  return 'A' <= c && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
-}
-
 static bool same_name(const char* a, const char* b) {
-  for (; *a && *b; a++, b++) {
-    if (lower_ascii(*a) != lower_ascii(*b)) return false;
-  }
-  return *a == *b;
+  return 0 == ascii_casecmp(a, b);
 }
 
 // Appends a part to a joined string, growing it.
@@ -33,8 +25,8 @@ static void join_part(char** text, size_t* len, const char* sep, const char* par
 
 // Some text without the blanks around it, malloc'd.
 static char* trimmed(const char* text, size_t len) {
-  while (0 < len && isspace((unsigned char)*text)) text++, len--;
-  while (0 < len && isspace((unsigned char)text[len - 1])) len--;
+  while (0 < len && ascii_space((unsigned char)*text)) text++, len--;
+  while (0 < len && ascii_space((unsigned char)text[len - 1])) len--;
   char* out = (char*)malloc(len + 1);
   memcpy(out, text, len);
   out[len] = '\0';
@@ -122,7 +114,7 @@ static char* cookie_pair(const char* wire, voxgig_value* val) {
 
 char* header_lower(const char* name) {
   char* out = strdup(name);
-  for (char* c = out; '\0' != *c; c++) *c = lower_ascii(*c);
+  for (char* c = out; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
   return out;
 }
 
@@ -245,7 +237,7 @@ static char* unescaped(const char* text) {
   char* out = strdup(text);
   size_t len = 0;
   for (const char* c = text; '\0' != *c; c++) {
-    if ('%' == *c && isxdigit((unsigned char)c[1]) && isxdigit((unsigned char)c[2])) {
+    if ('%' == *c && ascii_xdigit((unsigned char)c[1]) && ascii_xdigit((unsigned char)c[2])) {
       const char hex[3] = { c[1], c[2], '\0' };
       out[len++] = (char)strtol(hex, NULL, 16);
       c += 2;

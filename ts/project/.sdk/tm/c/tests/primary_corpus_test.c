@@ -31,8 +31,8 @@
 #include "feature_harness.h" /* test_sdk + Fetcher helpers + ctest.h */
 #include "omni_resolver.h"   /* vendored omni + the voxgig<->omni bridge */
 #include "voxgig_struct.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +77,7 @@ static voxgig_value* mget(voxgig_value* m, const char* k) {
 
 static char* lower_dup(const char* s) {
   char* o = strdup(s ? s : "");
-  for (char* p = o; *p; p++) *p = (char)tolower((unsigned char)*p);
+  for (char* p = o; *p; p++) *p = (char)ascii_lower((unsigned char)*p);
   return o;
 }
 

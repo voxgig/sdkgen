@@ -23,6 +23,11 @@
 
 (def SDK-NAME "ProjectName")
 
+;; Letter case as ASCII has it. clojure.string follows the machine's language:
+;; in Turkish the small letter of I is not i.
+(defn lower [s] (.toLowerCase (str s) java.util.Locale/ROOT))
+(defn upper [s] (.toUpperCase (str s) java.util.Locale/ROOT))
+
 ;; ---------------------------------------------------------------------------
 ;; Minimal JSON reader -> struct nodes (LinkedHashMap / ArrayList / Long /
 ;; Double / String / Boolean / nil). Shared by the live transport and tests.
@@ -552,7 +557,7 @@
 
 (defn- keyname [k] (cond (nil? k) "" (keyword? k) (name k) :else (str k)))
 
-(defn- normkey [k] (str/replace (str/lower-case (keyname k)) #"[-_]" ""))
+(defn- normkey [k] (str/replace (lower (keyname k)) #"[-_]" ""))
 
 (defn clean-values [values]
   (if (instance? java.util.List values) (filterv string? values) []))
@@ -955,7 +960,7 @@
   (let [point (oget ctx :point)
         m (when point (vs/getprop point "method"))]
     (if (and (string? m) (not= "" m))
-      (str/upper-case m)
+      (upper m)
       ;; NO CATCH-ALL "GET". The ts reference returns methodMap[key], which is
       ;; undefined for an op the map does not name, so the request is refused
       ;; rather than issued. Defaulting to GET made every unrecognised op — a
@@ -994,7 +999,7 @@
 (def RAW-BODY "$body")
 
 (defn json-media? [media]
-  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim str/lower-case)]
+  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim lower)]
     (or (= "application/json" m) (= "text/json" m) (str/ends-with? m "+json"))))
 
 (def ^:private TEXT-MEDIA ["json" "xml" "html" "javascript" "ecmascript" "yaml" "urlencoded" "graphql"])
@@ -1002,7 +1007,7 @@
 ;; A type whose body is text: none declared, text/*, or a structured text
 ;; format. A body of any other type is bytes, which no message quotes.
 (defn text-media? [media]
-  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim str/lower-case)]
+  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim lower)]
     (boolean (or (= "" m) (str/starts-with? m "text/") (some #(str/includes? m %) TEXT-MEDIA)))))
 
 ;; A response whose body is bytes: by the model, or by the type it declares.
@@ -1038,8 +1043,8 @@
 (defn chosen-media
   "The declared type a call names with ctrl.accept, in its declared spelling."
   [point accept]
-  (let [want (str/lower-case (str/trim (str accept)))]
-    (first (filter #(= want (str/lower-case %)) (declared-media point)))))
+  (let [want (lower (str/trim (str accept)))]
+    (first (filter #(= want (lower %)) (declared-media point)))))
 
 (defn raw-request? [point]
   (let [body (when point (vs/getprop point "body"))]
@@ -1058,7 +1063,7 @@
     :else body))
 
 (defn- media-header? [^java.util.Map headers name]
-  (boolean (some (fn [k] (and (string? k) (= name (str/lower-case k)))) (vec (.keySet headers)))))
+  (boolean (some (fn [k] (and (string? k) (= name (lower k)))) (vec (.keySet headers)))))
 
 ;; A caller's accept wins. A declared request type replaces each JSON
 ;; content-type, the SDK default, and leaves any other the caller set.
@@ -1071,7 +1076,7 @@
         media (when (vs/ismap body) (vs/getprop body "media"))]
     (when (and (contains? #{"raw" "json"} kind) (string? media) (seq media))
       (doseq [k (vec (.keySet headers))]
-        (when (and (string? k) (= "content-type" (str/lower-case k)) (json-media? (.get headers k)))
+        (when (and (string? k) (= "content-type" (lower k)) (json-media? (.get headers k)))
           (.remove headers k)))
       (when-not (media-header? headers "content-type")
         (.put headers "content-type" media))))
@@ -1103,9 +1108,6 @@
              :when (and (not= "" cookie) (not (contains? names name)))]
          cookie)))
 
-;; A header name in lower case, whatever the process's locale.
-(defn fold-name [name] (.toLowerCase ^String (str name) java.util.Locale/ROOT))
-
 (defn drop-headers!
   "Removes the headers of these lower-case names, whatever their own case.
   headers: a java.util.Map, or nil; names: a collection of strings."
@@ -1113,7 +1115,7 @@
   (when (instance? java.util.Map headers)
     (let [names (set names)]
       (doseq [k (vec (.keySet ^java.util.Map headers))
-              :when (contains? names (fold-name k))]
+              :when (contains? names (lower k))]
         (.remove ^java.util.Map headers k)))))
 
 (defn direct-ctrl
@@ -1125,7 +1127,7 @@
         own (to-map (vs/getprop fetchargs "headers"))]
     (when own
       (let [headers (copied (vs/getprop ctrl "headers"))]
-        (drop-headers! headers (map fold-name (.keySet ^java.util.Map own)))
+        (drop-headers! headers (map lower (.keySet ^java.util.Map own)))
         (.putAll ^java.util.Map headers own)
         (.put ^java.util.Map ctrl "headers" headers)))
     ctrl))
@@ -1137,7 +1139,7 @@
   (let [args (for [[_ wire v] (call-args ctx "header") :when (some? v)] wire)
         call (some-> (oget ctx :ctrl) (oget :headers))
         given (when (vs/ismap call) (filter #(some? (vs/getprop call %)) (vs/keysof call)))]
-    (into #{} (map fold-name) (concat args given))))
+    (into #{} (map lower) (concat args given))))
 
 ;; The sets of schemes the config declares, in order.
 (defn- declared-sets [ctx]
@@ -1154,7 +1156,7 @@
                  (= "hmac" (vs/getprop scheme "kind")) [(vs/getpath scheme "hmac.header")]
                  (= "header" (or (not-empty (vs/getpath scheme "auth.in")) "header"))
                  [(vs/getpath scheme "auth.name") asked]))]
-    (into #{} (comp (mapcat sent) (filter #(and (string? %) (not= "" %))) (map fold-name)) schemes)))
+    (into #{} (comp (mapcat sent) (filter #(and (string? %) (not= "" %))) (map lower)) schemes)))
 
 (defn carries?
   "Whether one of these lower-case header names, a set, is one the scheme
@@ -1181,7 +1183,7 @@
     (when (vs/ismap headers)
       (doseq [k (vs/keysof headers)
               :let [v (vs/getprop headers k)]
-              :when (and (some? v) (contains? names (fold-name k)))]
+              :when (and (some? v) (contains? names (lower k)))]
         (ucall ctx :clean-add (vs/stringify v))))))
 
 (defn u-prepare-headers
@@ -1195,13 +1197,13 @@
             (u-clean-add-sensitive ctx (vs/jm "headers" call))
             (doseq [name (vec (.keySet ^java.util.Map call))]
               (let [v (.get ^java.util.Map call name)]
-                (drop-headers! own [(fold-name name)])
+                (drop-headers! own [(lower name)])
                 (when (some? v) (.put ^java.util.Map own name v)))))
         out (media-headers (oget ctx :point) own)]
     ;; A header argument replaces a default of the same name, whatever its case.
     (doseq [[_ wire v] (call-args ctx "header")]
       (when (some? v)
-        (let [key (fold-name wire)]
+        (let [key (lower wire)]
           (drop-headers! out [key])
           (.put ^java.util.Map out key (vs/stringify v)))))
     ;; A cookie argument travels in the cookie header, form serialized and
@@ -1210,7 +1212,7 @@
     (let [sent (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))]
       (when (seq sent)
         (let [names (set (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) sent))
-              given (vec (filter (fn [k] (and (string? k) (= "cookie" (fold-name k))))
+              given (vec (filter (fn [k] (and (string? k) (= "cookie" (lower k))))
                                  (vec (.keySet ^java.util.Map out))))
               kept (vec (for [k given
                               :let [v (.get ^java.util.Map out k)]
@@ -1595,7 +1597,7 @@
       encoded
       (do (when (instance? java.util.Map headers)
             (doseq [k (vec (.keySet ^java.util.Map headers))]
-              (when (and (string? k) (= "content-type" (str/lower-case k))) (.remove ^java.util.Map headers k)))
+              (when (and (string? k) (= "content-type" (lower k))) (.remove ^java.util.Map headers k)))
             (.put ^java.util.Map headers "content-type" (get encoded "type")))
           (get encoded "body")))))
 
@@ -1687,7 +1689,7 @@
   (let [ext (vs/getprop gqlerr "extensions")
         code (let [c (vs/getprop ext "code")]
                (if (and (string? c) (seq c)) c (vs/getprop ext "type")))
-        raw (str/upper-case (if (string? code) code ""))]
+        raw (upper (if (string? code) code ""))]
     (cond
       (or (str/includes? raw "AUTH") (str/includes? raw "FORBIDDEN")
           (str/includes? raw "UNAUTHENTICATED")) "request_auth"
@@ -2010,7 +2012,7 @@
                                 (if-let [accept (chosen-media point want)]
                                   (let [^java.util.Map headers (oget spec :headers)]
                                     (doseq [k (vec (.keySet headers))]
-                                      (when (= "accept" (str/lower-case (str k))) (.remove headers k)))
+                                      (when (= "accept" (lower (str k))) (.remove headers k)))
                                     (.put headers "accept" accept)
                                     nil)
                                   (let [declared (str/join ", " (declared-media point))]
@@ -2192,7 +2194,7 @@
                                (nil? (vs/getprop transfer "receive")))
                       (let [headers (vs/jm)]
                         (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
-                          (when-not (= "accept-encoding" (str/lower-case (str (vs/getprop item 0))))
+                          (when-not (= "accept-encoding" (lower (str (vs/getprop item 0))))
                             (.put ^java.util.Map headers (vs/getprop item 0) (vs/getprop item 1))))
                         (.put ^java.util.Map headers "accept-encoding" "identity")
                         (.put ^java.util.Map fetchdef "headers" headers)))
@@ -2216,7 +2218,7 @@
   (let [headers (vs/jm)
         size (binary/plan-size plan)]
     (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
-      (when-not (= "content-length" (str/lower-case (str (vs/getprop item 0))))
+      (when-not (= "content-length" (lower (str (vs/getprop item 0))))
         (.put ^java.util.Map headers (vs/getprop item 0) (vs/getprop item 1))))
     (when (some? size) (.put ^java.util.Map headers "content-length" (str size)))
     (.put fetchdef "headers" headers)
@@ -2357,7 +2359,7 @@
 
 (defn header-value [headers name]
   (or (some (fn [item]
-              (when (= name (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+              (when (= name (lower (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
             (or (when (vs/ismap headers) (vs/items headers)) []))
       ""))
 
@@ -2382,7 +2384,7 @@
     (cond
       (sdk-error? failed) (assoc failed :msg (str (:msg failed) " (" detail ")"))
       (some? failed) (ctx-error ctx (or (err-code failed) "") (str (err-msg failed) " (" detail ")"))
-      (or (= "" ctype) (str/includes? (str/lower-case ctype) "json"))
+      (or (= "" ctype) (str/includes? (lower ctype) "json"))
       (ctx-error ctx "response_json_invalid" (str "response: body is not valid JSON (" detail ")"))
       :else
       (ctx-error ctx "response_content_type" (str "response: expected JSON, got " ctype " (" detail ")")))))
@@ -2621,7 +2623,7 @@
      :idle (numeric-option (vs/getprop o "idle") TRANSFER-IDLE)}))
 
 (defn header [headers nm]
-  (or (some (fn [item] (when (= nm (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+  (or (some (fn [item] (when (= nm (lower (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
             (or (when (vs/ismap headers) (vs/items headers)) []))
       ""))
 
@@ -2651,11 +2653,11 @@
 ;; The codings an answer lists, "" where it lists none but identity.
 (defn content-coding [headers]
   (->> (str/split (header headers "content-encoding") #",")
-       (map #(str/lower-case (str/trim %)))
+       (map #(lower (str/trim %)))
        (remove #{"" "identity"})
        (str/join ", ")))
 
-(defn essence [t] (-> (str (or t "")) (str/split #";" 2) first (or "") str/trim str/lower-case))
+(defn essence [t] (-> (str (or t "")) (str/split #";" 2) first (or "") str/trim lower))
 
 ;; A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
 (defn declared-type? [point answered]
@@ -2794,7 +2796,7 @@
 (defn transfer-hosts [ctx]
   (let [l (feature-option ctx "binary" "hosts")]
     (if (vs/islist l)
-      (vec (for [h l :when (and (string? h) (not= "" h))] (str/lower-case (str/trim h))))
+      (vec (for [h l :when (and (string? h) (not= "" h))] (lower (str/trim h))))
       [])))
 
 (defn transfer-streamed? [fetchdef]
@@ -2806,11 +2808,11 @@
 ;; A method whose request may be sent again with the same effect, or one the
 ;; idempotency feature keyed.
 (defn transfer-idempotent? [ctx fetchdef]
-  (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))
+  (let [method (upper (str (or (vs/getprop fetchdef "method") "GET")))
         key (feature-option ctx "idempotency" "header")
-        key (str/lower-case (if (and (string? key) (not= "" key)) key "idempotency-key"))]
+        key (lower (if (and (string? key) (not= "" key)) key "idempotency-key"))]
     (boolean (or (contains? IDEMPOTENT method)
-                 (some #(= key (str/lower-case (str (vs/getprop % 0))))
+                 (some #(= key (lower (str (vs/getprop % 0))))
                        (or (vs/items (vs/getprop fetchdef "headers")) []))))))
 
 (defn- byte-count [v]
@@ -2834,7 +2836,7 @@
          "bytes" (if (number? n) (long n) (byte-count body))}))))
 
 (defn- port-part [^URI uri]
-  (let [port (.getPort uri) scheme (str/lower-case (str (.getScheme uri)))]
+  (let [port (.getPort uri) scheme (lower (str (.getScheme uri)))]
     (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port))))
 
 (declare u-clean-add)
@@ -2868,22 +2870,22 @@
             (transfer-register-capability ctx (str to))))
         (catch Exception _ nil)))))
 
-(defn- loopback? [^URI uri] (contains? LOOPBACK (str/lower-case (str (.getHost uri)))))
+(defn- loopback? [^URI uri] (contains? LOOPBACK (lower (str (.getHost uri)))))
 
 (defn- transfer-origin [^URI uri]
-  [(str/lower-case (str (.getScheme uri))) (str/lower-case (str (.getHost uri))) (str (port-part uri))])
+  [(lower (str (.getScheme uri))) (lower (str (.getHost uri))) (str (port-part uri))])
 
 ;; Why a file transfer may not take a redirect hop, or nil.
 (defn transfer-hop-refusal [ctx transfer fetchdef from-url to-url]
   (let [from (URI/create from-url)
         to (URI/create to-url)
         hosts (transfer-hosts ctx)
-        host (str/lower-case (str (.getHost to)))
+        host (lower (str (.getHost to)))
         listed (boolean (some (hash-set host (str host (port-part to)) (str host ":" (.getPort to))) hosts))
-        scheme (str/lower-case (str (.getScheme to)))]
+        scheme (lower (str (.getScheme to)))]
     (cond
       (not (#{"http" "https"} scheme)) "it leaves http and https"
-      (and (= "https" (str/lower-case (str (.getScheme from)))) (= "http" scheme)) "it leaves https for http"
+      (and (= "https" (lower (str (.getScheme from)))) (= "http" scheme)) "it leaves https for http"
       (= (transfer-origin from) (transfer-origin to)) nil
       (and (transfer-upload? transfer fetchdef) (not listed)) "an upload never follows a redirect to another origin"
       (and (seq hosts) (not listed)) "its host is not one the binary feature's hosts option names"
@@ -3017,7 +3019,7 @@
    (let [text (fn [v] (if (string? v) (str/trim v) ""))
          fingerprint (text fingerprintopt)
          ca (text caopt)
-         pin (-> (str/lower-case fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
+         pin (-> (lower fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
      (cond
        (and (= "" fingerprint) (= "" ca)) nil
        (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
@@ -3091,7 +3093,7 @@
 ;; answer whatever the request asked for. Deflate is zlib-wrapped, or raw as
 ;; some servers send it.
 (defn- decode-body ^bytes [^bytes body encoding]
-  (let [enc (str/lower-case (str/trim (str encoding)))
+  (let [enc (lower (str/trim (str encoding)))
         n (if (nil? body) 0 (alength body))]
     (cond
       (zero? n) body
@@ -3115,7 +3117,7 @@
 (defn- body-publisher [fetchdef clock]
   (let [given (vs/getprop fetchdef "body")
         streamed (and (instance? java.io.InputStream given) (= "half" (vs/getprop fetchdef "duplex")))
-        length (some (fn [item] (when (= "content-length" (str/lower-case (str (vs/getprop item 0))))
+        length (some (fn [item] (when (= "content-length" (lower (str (vs/getprop item 0))))
                                   (Long/parseLong (str (vs/getprop item 1)))))
                      (or (vs/items (vs/getprop fetchdef "headers")) []))]
     (if streamed
@@ -3135,7 +3137,7 @@
 ;; A GET-only live run refuses any other method before it is sent. The error
 ;; names the path alone: the query can carry a credential.
 (defn getonly-refusal [ctx fullurl method-str]
-  (let [method (str/upper-case (str method-str))
+  (let [method (upper (str method-str))
         method (if (= "" method) "GET" method)]
     (when (and (= "TRUE" (System/getenv "VOXGIG_GETONLY_GUARD")) (not= "GET" method))
       (let [rest-url (if (str/includes? fullurl "://")
@@ -3156,7 +3158,7 @@
     (try
       (let [builder (HttpRequest/newBuilder (URI/create fullurl))
             has-ua (atom false)]
-        (.method builder (str/upper-case method-str) (body-publisher fetchdef clock))
+        (.method builder (upper method-str) (body-publisher fetchdef clock))
         ;; A bound in milliseconds, for a caller beneath the timeout feature;
         ;; a file transfer is timed by its clock instead.
         (let [bound (vs/getprop fetchdef "timeout")]
@@ -3164,8 +3166,8 @@
             (.timeout builder (java.time.Duration/ofMillis (long bound)))))
         (doseq [item (or (vs/items headers) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-            (when (and (string? v) (not (RESTRICTED-HEADERS (str/lower-case (str k)))))
-              (when (= (str/lower-case (str k)) "user-agent") (reset! has-ua true))
+            (when (and (string? v) (not (RESTRICTED-HEADERS (lower (str k)))))
+              (when (= (lower (str k)) "user-agent") (reset! has-ua true))
               (.setHeader builder (str k) v))))
         ;; The default User-Agent is recorded with the headers the request sent.
         (when-not @has-ua
@@ -3175,7 +3177,7 @@
         (let [streamed (= "half" (vs/getprop fetchdef "duplex"))
               transfer (vs/getprop fetchdef "transfer")
               reading (and (instance? java.util.Map transfer) (= "read" (vs/getprop transfer "direction"))
-                           (= "GET" (str/upper-case method-str)))
+                           (= "GET" (upper method-str)))
               ;; A streamed body is never sent twice by the client itself.
               client (client-for (or streamed (= "manual" (vs/getprop fetchdef "redirect"))) trust)
               handler (if reading (HttpResponse$BodyHandlers/ofInputStream) (HttpResponse$BodyHandlers/ofByteArray))
@@ -3221,7 +3223,7 @@
 (defn- answer-headers [resp]
   (let [resp-headers (vs/jm)]
     (doseq [[k vlist] (.map (.headers ^java.net.http.HttpResponse resp))]
-      (.put ^java.util.Map resp-headers (str/lower-case k) (str/join "," vlist)))
+      (.put ^java.util.Map resp-headers (lower k) (str/join "," vlist)))
     resp-headers))
 
 ;; A file's 2xx body as the caller takes it: the response's InputStream,

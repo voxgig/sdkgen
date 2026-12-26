@@ -171,7 +171,7 @@ object SdkCleanTestMain {
     val it = m.entrySet().iterator()
     while (it.hasNext) {
       val e = it.next()
-      if (e.getKey.toLowerCase == name.toLowerCase) return e.getValue
+      if (e.getKey.equalsIgnoreCase(name)) return e.getValue
     }
     null
   }
@@ -187,7 +187,7 @@ object SdkCleanTestMain {
     List(
       ("text", text.contains(marker)),
       ("byte values", flat.contains(bytes.mkString(","))),
-      ("hex", flat.toLowerCase.contains(hex)),
+      ("hex", flat.toLowerCase(java.util.Locale.ROOT).contains(hex)),
       ("base64", flat.contains(b64(marker).replace("=", ""))),
     ).filter(f => f._2).map(f => f._1)
   }

@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -160,7 +161,7 @@ final class BinaryHardening {
     out.put("status", status);
     out.put("statusText", 200 == status ? "OK" : "Status " + status);
     Map<String, Object> lower = new LinkedHashMap<>();
-    headers.forEach((k, v) -> lower.put(k.toLowerCase(), v));
+    headers.forEach((k, v) -> lower.put(k.toLowerCase(Locale.ROOT), v));
     out.put("headers", lower);
     if (204 != status && 304 != status && body != null) {
       out.put("body", body instanceof byte[] ? new ByteArrayInputStream((byte[]) body)

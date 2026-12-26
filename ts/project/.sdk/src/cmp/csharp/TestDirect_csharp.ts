@@ -586,7 +586,7 @@ ${loadSkipBlock}        if (setup.Live)
 
             var idmap = new Dictionary<string, object?>();
             var entidRaw = env[${lit(entidEnvVar)}];
-            if (entidRaw is string entidStr && entidStr.StartsWith("{"))
+            if (entidRaw is string entidStr && entidStr.StartsWith('{'))
             {
                 try
                 {

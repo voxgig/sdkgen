@@ -132,11 +132,11 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private static readonly string[] Digests = { "sha-512", "sha-256" };
 
     private static readonly Regex ReservedStem =
-        new("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", RegexOptions.IgnoreCase);
-    private static readonly Regex DigestItem = new("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$", RegexOptions.IgnoreCase);
+        new("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex DigestItem = new("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex DigestValue = new("^:(?:[A-Za-z0-9+/]{4})*" +
         "(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$");
-    private static readonly Regex ExtValue = new("^utf-8'[^']*'(.*)$", RegexOptions.IgnoreCase);
+    private static readonly Regex ExtValue = new("^utf-8'[^']*'(.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private const long MaxBuffer = 16777216L;
     private const long MaxBytes = 1073741824L;
@@ -781,7 +781,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                         yield break;
                     }
                 }
-                catch (ProjectNameError err) when (!err.Message.StartsWith(prefix))
+                catch (ProjectNameError err) when (!err.Message.StartsWith(prefix, StringComparison.Ordinal))
                 {
                     err.SetMessage(prefix + err.Message);
                     throw;

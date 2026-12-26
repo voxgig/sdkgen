@@ -72,6 +72,7 @@
 //     C port holds its declarations in a process arena regardless.
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include "secrets.h"
 
@@ -679,7 +680,7 @@ static int64_t secrets_expiry(voxgig_value* expires) {
   if (voxgig_is_number(expires)) {
     seconds = (double)to_int(expires);
   } else if (voxgig_is_string(expires)) {
-    seconds = strtod(voxgig_as_string(expires), NULL);
+    seconds = voxgig_strtod(voxgig_as_string(expires), NULL);
   }
   if (!(0 < seconds)) return 0;
   double life = seconds - 60 < 1 ? 1 : seconds - 60;
