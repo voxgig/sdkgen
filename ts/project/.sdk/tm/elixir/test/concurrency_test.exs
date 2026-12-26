@@ -282,10 +282,13 @@ defmodule ProjectName.ConcurrencyTest do
       end
 
     # A feature can refuse a request by its shape, as validate refuses a list
-    # missing a required parameter: list an entity it accepts.
+    # missing a required parameter: list an entity it accepts. The limit of a
+    # slow run is left out, as a busy machine passes it.
+    probed = if :slow == run[:answer], do: [], else: Map.get(run, :options, [])
+
     accepted =
       if nil != client,
-        do: first_lister(feature_client(name, S.jm(["active", true] ++ Map.get(run, :options, [])), nil))
+        do: first_lister(feature_client(name, S.jm(["active", true] ++ probed), nil))
 
     if nil != client and nil == accepted,
       do: IO.puts("features: no entity lists with #{name} active")

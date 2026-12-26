@@ -402,6 +402,41 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  # A file read whose definition the transport is given twice, as a retry and
+  # a renewed token send it: each time the redirect is followed.
+  test "fetcher follows the redirect of a file each time the request is sent" do
+    parent = self()
+
+    answer = fn status, headers ->
+      S.jm(["status", status, "statusText", "X", "headers", S.jm(headers), "json", fn -> nil end, "body", ""])
+    end
+
+    fetch = fn url, fetchdef ->
+      send(parent, {:sent, url, S.getprop(fetchdef, "redirect")})
+      {if(String.ends_with?(url, "/landed"), do: answer.(200, []), else: answer.(302, ["location", "/landed"])), nil}
+    end
+
+    base = "http://again.example.test"
+
+    ctx =
+      make_ctx(
+        ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "system", S.jm(["fetch", fetch])]))),
+        "load"
+      )
+
+    fetchdef = S.jm(["method", "GET", "headers", S.jm([]), "transfer", S.jm(["direction", "read"])])
+
+    for _ <- 1..2 do
+      {res, err} = Utility.fetcher(ctx, base <> "/file", fetchdef)
+      assert err == nil
+      assert S.getprop(res, "status") == 200
+      assert_received {:sent, "http://again.example.test/file", "manual"}
+      assert_received {:sent, "http://again.example.test/landed", "manual"}
+    end
+
+    refute S.haskey(fetchdef, "redirect"), "the definition given was changed"
+  end
+
   # A listener standing for one origin, closed with the test process. It
   # answers by `route` and tells the test what each request carried.
   defp origin(tag, route) do

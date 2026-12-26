@@ -425,9 +425,11 @@ public class ConcurrencyTest {
         continue;
       }
       // A feature can refuse a request by its shape, as validate refuses a
-      // list missing a required parameter: list an entity it accepts.
-      String lister = concurrentLister(
-          concurrentFeatureClient(name, new ConcurrentFeature(run.options(), "", null)));
+      // list missing a required parameter: list an entity it accepts. The limit
+      // of a slow run is left out, as a busy machine passes it.
+      ConcurrentFeature probed = "slow".equals(run.answer()) ? PLAIN
+          : new ConcurrentFeature(run.options(), "", null);
+      String lister = concurrentLister(concurrentFeatureClient(name, probed));
       if (null == lister) {
         System.out.println("features: no entity lists with " + name + " active");
         continue;
