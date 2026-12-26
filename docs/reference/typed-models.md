@@ -199,9 +199,10 @@ language:
 | php | left out, and named in the type's comment | kept |
 
 The type's comment also says which of the names it leaves out are required.
-Each of those targets but `php` logs a warning for each name too
-(`point: entity-types-skip-field`), as `go` does for a name that a `json` tag
-cannot hold, such as one with a comma.
+Generation logs one line for each such target with their count
+(`point: entity-types-skipped`), and each name at debug level
+(`point: entity-types-skip-field`). `go` does the same for a name that a `json`
+tag cannot hold, such as one with a comma.
 
 Names that meet in one form are told apart by a number. In `c`, `pageSize`,
 `page[size]` and `page_size` give `page_size2`, `page_size3` and `page_size`,

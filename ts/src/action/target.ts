@@ -20,9 +20,8 @@ import { templateReplacements, provenanceReplace } from '../helpers/stdrep'
 
 import { isJunk, copyOpts } from '../helpers/junk'
 
-import { definitionPathAny, migrateIncludes } from '../helpers/definition'
+import { compileDefinition, definitionPathAny } from '../helpers/definition'
 
-import { Aontu } from 'aontu'
 
 import {
   KIT
@@ -635,15 +634,7 @@ function readTargetFeature(
 
 
 function compiledTargetFeature(fs: any, path: string, name: string): TargetFeature {
-  const errs: any[] = []
-  const src = migrateIncludes(fs.readFileSync(path, 'utf8'))
-  const model = new Aontu().generate(src, { path, errs })
-
-  if (0 < errs.length) {
-    throw new Error(errs.map((e: any) => e.msg || String(e)).join('\n'))
-  }
-
-  const feature = model?.main?.[KIT]?.target?.[name]?.feature ?? {}
+  const feature = compileDefinition(fs, path)?.main?.[KIT]?.target?.[name]?.feature ?? {}
 
   return {
     trim: false !== feature.trim,

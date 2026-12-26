@@ -13,6 +13,7 @@ const types_1 = require("../types");
 const utility_1 = require("../utility");
 const featureSource_1 = require("../helpers/featureSource");
 const applicability_1 = require("../helpers/applicability");
+const definition_1 = require("../helpers/definition");
 const stdrep_1 = require("../helpers/stdrep");
 const junk_1 = require("../helpers/junk");
 const kind_1 = require("./kind");
@@ -87,6 +88,15 @@ async function addFeatures(features, actx) {
         jres
     };
 }
+// Its needs stay unknown where its definition does not compile, which the next build reports.
+function featureDefinition(fs, source) {
+    try {
+        return (0, definition_1.compileDefinition)(fs, source.model)?.main?.[types_1.KIT]?.feature?.[source.origname] ?? {};
+    }
+    catch {
+        return {};
+    }
+}
 const FeatureRoot = (0, jostraca_1.cmp)(function FeatureRoot(props) {
     const { ctx$, features, installed } = props;
     const { model, log } = ctx$;
@@ -135,6 +145,7 @@ const FeatureRoot = (0, jostraca_1.cmp)(function FeatureRoot(props) {
                 });
                 return;
             }
+            let definition;
             (0, jostraca_1.each)(target, (t) => {
                 // The target's OWN tree, under the name it has in ITS source — an
                 // aliased target's templates live at `tm/<origname>`, so searching
@@ -175,6 +186,16 @@ const FeatureRoot = (0, jostraca_1.cmp)(function FeatureRoot(props) {
                         log.info({
                             point: 'feature-not-carried', feature: fname, target: t.name,
                             note: fname + ': target ' + t.name + ' does not carry it'
+                        });
+                        return;
+                    }
+                    // The model in hand was compiled before this add, so it may not hold the feature.
+                    definition = definition ?? featureDefinition(fs, source);
+                    const unmet = (0, applicability_1.unmetNeeds)(definition, t);
+                    if (0 < unmet.length) {
+                        log.info({
+                            point: 'feature-not-applicable', feature: fname, target: t.name, unmet,
+                            note: fname + ': target ' + t.name + ' does not provide ' + unmet.join(', ')
                         });
                         return;
                     }

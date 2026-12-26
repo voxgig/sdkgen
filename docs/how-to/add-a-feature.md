@@ -315,8 +315,9 @@ source, no entry in its configuration, and no mention in its README or
 REFERENCE. Generation warns `feature-not-applicable`, naming the target and
 the feature. `feature add` still copies the source it finds for the target,
 so a project that names the feature later needs no second add. Where it
-finds none for a target that does not carry the feature, it says so at info
-level instead of warning that the source is missing.
+finds none for a target that does not carry the feature, or that does not
+provide what the feature needs, it says so at info level instead of warning
+that the source is missing.
 
 `voxgig-sdkgen package check` warns about a name in the map that neither
 the package nor sdkgen defines, since a name with a typo leaves that

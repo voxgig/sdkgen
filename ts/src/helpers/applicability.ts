@@ -41,21 +41,23 @@ function carries(target: any, feature: any): boolean {
 }
 
 
-// Does this feature apply to this target?
-function featureApplies(feature: any, target: any): boolean {
-  if (!carries(target, feature)) {
-    return false
-  }
-
-  const needs = tags(feature && feature.needs)
+// What the feature needs and the target does not provide.
+function unmetNeeds(feature: any, target: any): string[] {
+  const needs = tags(feature?.needs)
 
   if (0 === needs.length) {
-    return true
+    return []
   }
 
   const provides = providedBy(target)
 
-  return needs.every((need: string) => provides.includes(need))
+  return needs.filter((need: string) => !provides.includes(need))
+}
+
+
+// Does this feature apply to this target?
+function featureApplies(feature: any, target: any): boolean {
+  return carries(target, feature) && 0 === unmetNeeds(feature, target).length
 }
 
 
@@ -160,6 +162,7 @@ export {
   shippedProvides,
   shipsTarget,
   targetFeatures,
+  unmetNeeds,
   tags as featureTags,
   unknownTags,
   TAGS,

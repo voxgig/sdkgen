@@ -54,16 +54,17 @@ function scaffoldLoad(file: string): any {
 }
 
 
-// A capturing logger: warn calls are recorded for assertion.
+// A capturing logger: each call's level and entry, and the warnings by themselves.
 function makeLog() {
   const warnings: any[] = []
-  const noop = () => { }
+  const lines: [string, any][] = []
+  const at = (level: string) => (x: any) => { lines.push([level, x]) }
   const log: any = {
-    info: noop, debug: noop, error: noop, trace: noop, fatal: noop,
-    warn: (x: any) => { warnings.push(x) },
+    info: at('info'), debug: at('debug'), error: at('error'), trace: at('trace'), fatal: at('fatal'),
+    warn: (x: any) => { warnings.push(x); lines.push(['warn', x]) },
     child() { return log },
   }
-  return { log, warnings }
+  return { log, warnings, lines }
 }
 
 
@@ -122,14 +123,14 @@ function makeModel() {
 
 
 async function render(lang: string, target: any, model?: any): Promise<{
-  files: Record<string, string>, warnings: any[],
+  files: Record<string, string>, warnings: any[], lines: [string, any][],
 }> {
   const EntityTypes =
     scaffoldLoad(Path.join(CMP_DIR, lang, `EntityTypes_${lang}.ts`)).EntityTypes
 
   const { fs, vol } = memfs({})
   const jostraca = Jostraca()
-  const { log, warnings } = makeLog()
+  const { log, warnings, lines } = makeLog()
 
   await jostraca.generate(
     { fs: () => fs, folder: '/x', model: model ?? makeModel(), log },
@@ -145,7 +146,7 @@ async function render(lang: string, target: any, model?: any): Promise<{
   for (const k of Object.keys(json)) {
     files[k] = json[k]
   }
-  return { files, warnings }
+  return { files, warnings, lines }
 }
 
 
@@ -216,13 +217,13 @@ describe('EntityTypes emitters — fixture model output', () => {
   })
 
   test('py: TypedDicts with required/optional split and py unions', async () => {
-    const { files, warnings } = await render('py', { name: 'py', ext: 'py' })
+    const { files, lines } = await render('py', { name: 'py', ext: 'py' })
     const out = findFile(files, /demo_types\.py$/)
     ok(out.includes('class Sun'), 'Sun TypedDict')
     ok(out.includes('class Moon'), 'inactive Moon present')
     ok(out.includes('str | int'), 'union renders in python syntax')
     ok(out.includes(`"wave-len": `), 'non-identifier field kept, in the functional form')
-    ok(!warnings.some((w) => 'entity-types-skip-field' === w.point), 'no field skipped')
+    ok(!lines.some(([, x]) => String(x.point).startsWith('entity-types-skip')), 'no field skipped')
   })
 
   test('php: $NULL and unions degrade to mixed — never `?null`', async () => {
@@ -236,8 +237,8 @@ describe('EntityTypes emitters — fixture model output', () => {
     ok(out.includes('public ?int $size = null;'), 'optional int field')
   })
 
-  test('java: boxed component types, non-identifier fields skipped w/ warning', async () => {
-    const { files, warnings } = await render('java', { name: 'java', ext: 'java' })
+  test('java: boxed component types, non-identifier fields left out and named', async () => {
+    const { files } = await render('java', { name: 'java', ext: 'java' })
     const out = findFile(files, /DemoTypes\.java$/)
     ok(out.includes('public record Sun('), 'Sun record')
     ok(out.includes('public record Moon('), 'inactive Moon present')
@@ -245,20 +246,40 @@ describe('EntityTypes emitters — fixture model output', () => {
     ok(!/ wave-len[,)]/.test(out), 'non-identifier field omitted')
     ok(out.includes('  // Also holds these, whose names are not identifiers: "wave-len".\n  public record Sun('),
       'and named on the type')
-    ok(
-      warnings.some((w) => 'entity-types-skip-field' === w.point && 'wave-len' === w.field),
-      'skip warned',
-    )
   })
 
-  test('csharp: nullable optionals, skip warning for non-identifier field', async () => {
-    const { files, warnings } = await render('csharp', { name: 'csharp', ext: 'cs' })
+  test('csharp: nullable optionals', async () => {
+    const { files } = await render('csharp', { name: 'csharp', ext: 'cs' })
     const out = findFile(files, /DemoTypes\.cs$/)
     ok(out.includes('public record Sun'), 'Sun record')
     ok(out.includes('public record Moon'), 'inactive Moon present')
     ok(out.includes('public long? size { get; init; }'), 'optional -> nullable')
-    ok(warnings.some((w) => 'entity-types-skip-field' === w.point), 'skip warned')
   })
+
+  // A comma ends a name in a Go json tag, so go leaves such a name out as the others do `wave-len`.
+  for (const [lang, ext, name] of [
+    ['java', 'java', 'wave-len'], ['csharp', 'cs', 'wave-len'], ['kotlin', 'kt', 'wave-len'],
+    ['scala', 'scala', 'wave-len'], ['cpp', 'hpp', 'wave-len'], ['php', 'php', 'wave-len'],
+    ['go', 'go', 'wave,len'],
+  ]) {
+    test(`${lang}: one line counts the members left out, and warns of none`, async () => {
+      const model: any = makeModel()
+      model.main[KIT].entity.sun.fields.wave = { n: name, t: '`$NUMBER`', r: false }
+      model.main[KIT].entity.moon.fields[name] = { n: name, t: '`$NUMBER`', r: false }
+      if ('wave-len' === name) {
+        delete model.main[KIT].entity.sun.fields.wave
+      }
+      const { warnings, lines } = await render(lang, { name: lang, ext }, model)
+      const about = (point: string) => lines.filter(([, x]) => point === x.point)
+
+      const each = about('entity-types-skip-field')
+      ok(1 < each.length && each.every(([level, x]) => 'debug' === level && lang === x.target && name === x.field),
+        JSON.stringify(each))
+      deepStrictEqual(about('entity-types-skipped').map(([level, x]) => [level, x.target, x.count]),
+        [['info', lang, each.length]])
+      deepStrictEqual(warnings, [])
+    })
+  }
 
   test('rust: OBJECT renders as concrete HashMap, Option<T> optionality', async () => {
     const { files } = await render('rust', { name: 'rust', ext: 'rs' })
@@ -410,11 +431,11 @@ describe('EntityTypes emitters — a field named with a keyword', () => {
   }
 
   async function sunLine(lang: string, ext: string, re: RegExp, decl: RegExp) {
-    const { files, warnings } = await render(lang, { name: lang, ext }, keywordModel())
+    const { files, lines } = await render(lang, { name: lang, ext }, keywordModel())
     const line = findFile(files, re).split('\n').find((l) => decl.test(l))
     ok(line, `${lang}: no Sun declaration`)
-    ok(!warnings.some((w) => 'entity-types-skip-field' === w.point &&
-      ('type' === w.field || 'in' === w.field)), `${lang}: a keyword field was skipped`)
+    ok(!lines.some(([, x]) => 'entity-types-skip-field' === x.point &&
+      ('type' === x.field || 'in' === x.field)), `${lang}: a keyword field was skipped`)
     return line!
   }
 

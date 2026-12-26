@@ -113,6 +113,8 @@ import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, entityNames, matchTypeNames, memberNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
+import { omittedMembers } from './helpers/omitted'
+import type { OmittedMembers } from './helpers/omitted'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import { credentialIds, optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
@@ -1117,6 +1119,7 @@ export type {
   ManifestRead,
   FeatureDoc,
   OptionDoc,
+  OmittedMembers,
   OptionPairs,
 }
 
@@ -1355,6 +1358,7 @@ export {
   constructorNames,
   matchTypeNames,
   memberNames,
+  omittedMembers,
   safeNames,
   typeNames,
   entityCacheField,

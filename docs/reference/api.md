@@ -821,6 +821,10 @@ The typed-model subsystem (full picture:
   each of `names`, in their order, as `form` writes a name in the language: a
   name that is its own form keeps it, and any other takes its form, or the
   form with the lowest number from 2 that no other member has.
+  **`omittedMembers(log, target, why) → { skip(typeName, name), report() }`**
+  — counts the members a target's type module leaves out for their names:
+  `skip` logs one at debug level, and `report` logs their count in one line,
+  with `why`, or nothing where there are none.
 - **`entityTypeCollisions(entityColl) → string[]`** /
   **`warnEntityTypeCollisions(entityColl, log, lang)`** — detect (and
   warn about) duplicate generated type names across entities.

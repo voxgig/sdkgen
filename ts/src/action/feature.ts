@@ -26,7 +26,8 @@ import type {
 import { SdkGenError } from '../utility'
 
 import { findFeatureSources } from '../helpers/featureSource'
-import { carries } from '../helpers/applicability'
+import { carries, unmetNeeds } from '../helpers/applicability'
+import { compileDefinition } from '../helpers/definition'
 
 import { templateReplacements } from '../helpers/stdrep'
 
@@ -145,6 +146,17 @@ async function addFeatures(features: string[], actx: ActionContext): Promise<Act
 }
 
 
+// Its needs stay unknown where its definition does not compile, which the next build reports.
+function featureDefinition(fs: any, source: Source): any {
+  try {
+    return compileDefinition(fs, source.model)?.main?.[KIT]?.feature?.[source.origname] ?? {}
+  }
+  catch {
+    return {}
+  }
+}
+
+
 const FeatureRoot = cmp(function FeatureRoot(props: any) {
   const { ctx$, features, installed } = props
   const { model, log } = ctx$
@@ -204,6 +216,8 @@ const FeatureRoot = cmp(function FeatureRoot(props: any) {
         return
       }
 
+      let definition: any
+
       each(target, (t) => {
         // The target's OWN tree, under the name it has in ITS source — an
         // aliased target's templates live at `tm/<origname>`, so searching
@@ -253,6 +267,17 @@ const FeatureRoot = cmp(function FeatureRoot(props: any) {
             log.info({
               point: 'feature-not-carried', feature: fname, target: t.name,
               note: fname + ': target ' + t.name + ' does not carry it'
+            })
+            return
+          }
+
+          // The model in hand was compiled before this add, so it may not hold the feature.
+          definition = definition ?? featureDefinition(fs, source)
+          const unmet = unmetNeeds(definition, t)
+          if (0 < unmet.length) {
+            log.info({
+              point: 'feature-not-applicable', feature: fname, target: t.name, unmet,
+              note: fname + ': target ' + t.name + ' does not provide ' + unmet.join(', ')
             })
             return
           }
