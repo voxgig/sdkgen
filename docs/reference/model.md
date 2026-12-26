@@ -1582,9 +1582,9 @@ main: kit: config: headers: 'x-api-version': '2025-01-01'
 
 The map is the default of the client's `headers` option, and the REFERENCE
 prints it there. A client made with a `headers` option adds to the map, and
-replaces a header that it spells the same way. A header parameter that the map
-names, in any case, is an optional argument of its operation, and the value a
-call gives it replaces the map's.
+replaces a header of the same name, whatever the case of either. A header
+parameter that the map names, in any case, is an optional argument of its
+operation, and the value a call gives it replaces the map's.
 
 `config.docs_order` is the project's to set too: a list of target names, in
 the order the root README, the changelog, and the security policy list the

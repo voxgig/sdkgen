@@ -1405,12 +1405,13 @@ emitted broken source reached the fleet unchallenged.
   undocumented action is an endpoint no reader can call. A file example reads
   what its README test seeds under the values the example passes (`fileSeed`),
   so one that ends in a `404` fails that test.
-- **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift
-  or clojure must COMPILE.** Their ops return entity handles, so an example
-  that treats the result as a record is a type error; a page that never
-  shows an import its blocks need (swift's `Foundation` for `ProcessInfo`,
-  clojure's `require` of an entity namespace) is one too; and their own
-  README suites only check structure. `generatedcompile.test.ts` compiles
+- **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift,
+  clojure, java, kotlin or go must COMPILE.** Their ops return entity
+  handles, so an example that treats the result as a record is a type error;
+  a page that never shows an import its blocks need (swift's `Foundation` for
+  `ProcessInfo`, clojure's `require` of an entity namespace) is one too; and
+  their own README suites only check structure, but for go's, which builds
+  the blocks as well. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
   entity, since a tutorial shows the first and the root README's quick start
