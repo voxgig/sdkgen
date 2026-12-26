@@ -336,16 +336,9 @@ fn a_post_hashes_its_body_exactly_as_sent() {
     // A list in the definition is hashed as the transport reads it: byte values
     // as those bytes, and any other list as the nothing it sends.
     let (base, seen) = listen();
-    let sdk = ProjectNameSDK::new(at_path(&jo(vec![
-        ("test", jo(vec![("active", Value::Bool(false))])),
-        ("apikey", Value::str(APIKEY)),
-        ("secret", Value::str(SECRET)),
-        ("base", Value::str(base.clone())),
-        ("prefix", Value::str("")),
-        ("suffix", Value::str("")),
-        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
-        ("feature", jo(vec![("hmac", active())])),
-    ]))).map_err(|e| e.msg.clone()).unwrap();
+    let opts = signer(false, APIKEY, SECRET, &base);
+    place(&opts, "feature", jo(vec![("hmac", active())]), false);
+    let sdk = ProjectNameSDK::new(at_path(&opts)).map_err(|e| e.msg.clone()).unwrap();
     signing_as(&sdk, &vendor_format());
     let bytes = vec![0u8, 0xFF, b'\r', b'\n'];
     for (body, arrives) in [
