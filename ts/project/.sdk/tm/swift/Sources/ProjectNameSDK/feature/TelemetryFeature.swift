@@ -14,6 +14,7 @@ public final class TelemetryFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._telemetry record).
+  private let lock = NSLock()
   public var spans: [VMap] = []
   public var activeSpans = 0
 
@@ -47,7 +48,9 @@ public final class TelemetryFeature: BaseFeature {
     span.entries["name"] = .string(entity + "." + opname)
     span.entries["start"] = .int(foptNow(options)())
     ctx.out[TelemetryFeature.spanKey] = span
+    lock.lock()
     activeSpans += 1
+    lock.unlock()
   }
 
   public override func preRequest(_ ctx: Context) {
@@ -97,8 +100,10 @@ public final class TelemetryFeature: BaseFeature {
 
     let finished = fclean(ctx, span)
 
+    lock.lock()
     activeSpans -= 1
     spans.append(finished)
+    lock.unlock()
 
     if let exporter = gp(options, "exporter").asNative as? (VMap) -> Void {
       exporter(finished)

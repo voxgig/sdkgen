@@ -6,7 +6,7 @@
 // SUPPORT ONLY. The runset/match ENGINE that used to live here (and the
 // whole of the retired test/struct_runner.hpp) was replaced by the vendored
 // @voxgig/omni runner — see test/omni_resolver.hpp, which drives it and
-// calls make_ctx_from_map/fixctx below. The file KEEPS ITS NAME because the
+// calls make_ctx_from_map below. The file KEEPS ITS NAME because the
 // generated entity suites (<entity>_direct_test.cpp, <entity>_entity_test.cpp)
 // include it for read_file, load_env_local, env_override,
 // is_control_skipped, live_client_options, entity_list_to_data and now_ms.
@@ -160,7 +160,8 @@ inline std::pair<bool, std::string> is_control_skipped(const std::string& kind,
 // the whole suite, credential included.
 inline Value live_client_options() {
   static const std::vector<std::string> reserved = {
-      "base", "prefix", "suffix", "server", "apikey", "secret"};
+      "base", "path", "server", "apikey", "token", "username", "password", "key",
+      "prefix", "suffix", "secret"};
   Value out = vmap();
   Value test = Helpers::toMapAny(getp(load_test_control(), "test"));
   Value client = test.is_map() ? Helpers::toMapAny(getp(test, "client")) : Value::undef();
@@ -229,9 +230,10 @@ inline Entity* named_entity(const std::string& name) {
   return it->second.get();
 }
 
-// makeCtxFromMap — build a Context from a test-entry ctx/args map.
+// makeCtxFromMap — build a Context from a test-entry ctx/args map, with the
+// options given in place of the entry's.
 inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNameSDK> client,
-                                UtilityPtr utility) {
+                                UtilityPtr utility, const Value& options = Value::undef()) {
   Value ctxmap = ctxmap_.is_map() ? ctxmap_ : vmap();
 
   CtxSpec cs;
@@ -261,8 +263,13 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   // BAKED-IN config and the group asserts against the wrong endpoints.
   Value configMap = Helpers::toMapAny(getp(ctxmap, "config"));
   if (configMap.is_map()) cs.config = configMap;
-  Value optionsMap = Helpers::toMapAny(getp(ctxmap, "options"));
-  if (optionsMap.is_map()) cs.options = sdktest::atPath(optionsMap);
+  Value given = Helpers::toMapAny(getp(ctxmap, "options"));
+  if (options.is_map()) {
+    cs.options = options;
+  } else if (given.is_map()) {
+    // The corpus's options are already where this SDK sets them.
+    cs.options = given;
+  }
   Value entityMap = Helpers::toMapAny(getp(ctxmap, "entity"));
   if (entityMap.is_map()) {
     Value entname = getp(entityMap, "name");
@@ -281,8 +288,7 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   CtxPtr ctx = utility->makeContext(cs, client ? client->getRootCtx() : nullptr);
 
   // A context built by hand reads its own options, not its client's table.
-  if (optionsMap.is_map()) ctx->optable = Value::undef();
-  if (client && !ctx->options.is_map()) ctx->options = client->optionsMap();
+  if (given.is_map()) ctx->optable = Value::undef();
 
   Value specMap = Helpers::toMapAny(getp(ctxmap, "spec"));
   if (specMap.is_map()) ctx->spec = std::make_shared<Spec>(specMap);
@@ -323,12 +329,6 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   }
 
   return ctx;
-}
-
-inline void fixctx(CtxPtr ctx, std::shared_ptr<ProjectNameSDK> client) {
-  if (ctx && ctx->client && !ctx->options.is_map() && client) {
-    ctx->options = client->optionsMap();
-  }
 }
 
 // entityListToData — extract data maps from a list result (maps or entities).

@@ -48,7 +48,8 @@ public class MetricsFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
 
-    // Aggregates (mirrors the ts client._metrics record).
+    // Aggregates (mirrors the ts client._metrics record), changed under _lock.
+    private readonly object _lock = new();
     public MetricsBucket Total = new();
     public Dictionary<string, MetricsBucket> Ops = new();
 
@@ -109,36 +110,53 @@ public class MetricsFeature : BaseFeature
         }
 
         var key = SdkUtility.OpFileKey(ctx);
+        var moved = SdkUtility.TransferMoved(ctx);
+        var sink = Opt(_options, "sink") as Action<Dictionary<string, object?>>;
 
-        if (!Ops.TryGetValue(key, out var op))
+        Dictionary<string, object?>? total = null;
+        var records = new Dictionary<string, Dictionary<string, object?>>();
+        lock (_lock)
         {
-            op = new MetricsBucket();
-            Ops[key] = op;
-        }
-
-        Bump(Total, ok, dur);
-        Bump(op, ok, dur);
-
-        // Bytes a file transfer moved, beside the counts; never the bytes.
-        if (SdkUtility.TransferMoved(ctx) is { Bytes: long count } moved)
-        {
-            foreach (var bucket in new[] { Total, op })
+            if (!Ops.TryGetValue(key, out var op))
             {
-                bucket.Bytes ??= new MetricsBytes();
-                if ("read" == moved.Direction)
+                op = new MetricsBucket();
+                Ops[key] = op;
+            }
+
+            Bump(Total, ok, dur);
+            Bump(op, ok, dur);
+
+            // Bytes a file transfer moved, beside the counts; never the bytes.
+            if (moved is { Bytes: long count } transfer)
+            {
+                foreach (var bucket in new[] { Total, op })
                 {
-                    bucket.Bytes.Read += count;
+                    bucket.Bytes ??= new MetricsBytes();
+                    if ("read" == transfer.Direction)
+                    {
+                        bucket.Bytes.Read += count;
+                    }
+                    else
+                    {
+                        bucket.Bytes.Written += count;
+                    }
                 }
-                else
+            }
+
+            // The sink reads a copy of the counters.
+            if (sink != null)
+            {
+                total = Total.Record();
+                foreach (var entry in Ops)
                 {
-                    bucket.Bytes.Written += count;
+                    records[entry.Key] = entry.Value.Record();
                 }
             }
         }
 
-        if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)
+        if (sink != null && total != null)
         {
-            var counters = Counters(ctx);
+            var counters = Counters(ctx, total, records);
             // A failing sink never changes the operation's outcome.
             try
             {
@@ -152,14 +170,15 @@ public class MetricsFeature : BaseFeature
 
     // Each bucket is cleaned on its own, so a sensitive word in an operation
     // name cannot mask the counters filed under it.
-    private Dictionary<string, object?> Counters(Context ctx)
+    private static Dictionary<string, object?> Counters(Context ctx, Dictionary<string, object?> total,
+        Dictionary<string, Dictionary<string, object?>> records)
     {
         var ops = new Dictionary<string, object?>();
-        foreach (var entry in Ops)
+        foreach (var entry in records)
         {
-            ops[entry.Key] = Fclean(ctx, entry.Value.Record());
+            ops[entry.Key] = Fclean(ctx, entry.Value);
         }
-        return new Dictionary<string, object?> { ["total"] = Fclean(ctx, Total.Record()), ["ops"] = ops };
+        return new Dictionary<string, object?> { ["total"] = Fclean(ctx, total), ["ops"] = ops };
     }
 
     private static void Bump(MetricsBucket bucket, bool ok, long dur)

@@ -143,7 +143,8 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
          Sdk_binary.cancel_response !res;
          p.pt_keep ();
          raise (error "binary_digest_required" ("The server offered no digest of the whole " ^
-                                                "file with the rest of it, and this SDK requires one (option requireDigest)."))
+                                                "file with the rest of it, and this SDK requires one (option " ^
+                                                Sdk_option.feature_path "binary" "requireDigest" ^ ")."))
        end;
        part_of !res;
        set "restarted" (Bool false)

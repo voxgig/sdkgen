@@ -67,9 +67,11 @@ const LANG: Language = {
       NUMBER: 'number',
       BOOLEAN: 'boolean',
       NULL: 'null',
-      ARRAY: 'Array',
+      ARRAY: 'Array<*>',
       OBJECT: 'Object',
       ANY: '*',
+      BINARY: "Uint8Array|ArrayBuffer|globalThis.Blob|" +
+        "InstanceType<typeof import('./utility/BinaryUtility').BinarySourceBase>|string",
     },
     any: '*',
     union: '|',
@@ -86,6 +88,7 @@ const LANG: Language = {
   example: {
     nul: 'null',
     pair: (name, value) => `${jsKey(name)}: ${value}`,
+    bind: (call) => (call.isVoid ? 'await ' : `const ${call.resultVar} = await `) + call.expr,
   },
 
   fence: 'js',

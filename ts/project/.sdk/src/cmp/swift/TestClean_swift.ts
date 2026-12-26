@@ -103,11 +103,18 @@ private let authSuppressed = ${auth.suppressed ? 'true' : 'false'}
 private let authWhere = ${swiftString(auth.where)}
 private let authName = ${swiftString(auth.name)}
 
-private let canaryApikey = "CANARY-APIKEY-k9x2m7q4p1"
+private let canaryCredential = "CANARY-APIKEY-k9x2m7q4p1"
 private let canarySecret = "CANARY-SECRET-w3e8r5t2y6"
 private let canaryHeader = "CANARY-HEADER-z1x4c7v0b3"
 private let canaryValue = "CANARY-VALUE-n5m8b2v9c4"
 private let canaryConfig = "CANARY-CONFIG-h6j3k8l2m5"
+
+// The options the client's set binds, its credential's first.
+private let KEYS: [String] = SdkRunner.setIds(SdkRunner.setOf())
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+private let VALUES: [Value] = [Value.string(canaryValue)] + (KEYS.isEmpty ? [Value.string(canaryCredential)] : [Value]())
 
 private let mask = "[redacted]"
 
@@ -121,15 +128,38 @@ private func percent(_ s: String) -> String {
   s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? s
 }
 
+// Every other credential record holds a canary of its own, which the client
+// registers by the record's secret flag, wherever the model moves it.
+private let FILLED: [String] = {
+  let given = Value.map(SdkRunner.credential(.string(canaryCredential), .string(canarySecret)))
+  return OPTION_ENTRIES.map { $0.id }.filter { !optionWalk(given, SdkRunner.settingPath($0)).isNoval }
+}()
+
+// A record's canary: its place among them, and its id's letters and digits.
+private func recordCanary(_ index: Int, _ id: String) -> String {
+  let token = id.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+  return "CANARY-RECORD\\(index)-\\(token)-q7w3e1"
+}
+
+private let RECORDS: [(id: String, value: String)] = OPTION_ENTRIES
+  .filter { $0.active && $0.secret && !FILLED.contains($0.id) }
+  .enumerated()
+  .map { (id: $0.element.id, value: recordCanary($0.offset, $0.element.id)) }
+
 // Every form a canary can travel in.
 private let forms: [String] = {
   var out: [String] = []
-  for v in [canaryApikey, canarySecret, canaryHeader, canaryValue, canaryConfig] {
+  for v in [canaryCredential, canarySecret, canaryHeader, canaryValue, canaryConfig] {
     out.append(v)
     out.append(base64(v))
     out.append(percent(v))
   }
-  out.append(base64(canaryApikey + ":" + canarySecret))
+  out.append(base64(canaryCredential + ":" + canarySecret))
+  for record in RECORDS {
+    out.append(record.value)
+    out.append(base64(record.value))
+    out.append(percent(record.value))
+  }
   return out
 }()
 
@@ -394,7 +424,7 @@ final class ${Name}CleanTest: XCTestCase {
     }),
     // The SDK's own error, its code quoting a registered value.
     Scenario(name: "coded", respond: { _, _ in
-      throw ${Name}Error("denied_" + canaryApikey, "coded failure", nil)
+      throw ${Name}Error("denied_" + canaryCredential, "coded failure", nil)
     }),
     Scenario(name: "notjson", respond: { _, _ in
       let m = VMap()
@@ -412,20 +442,34 @@ final class ${Name}CleanTest: XCTestCase {
     gp(SdkConfig.makeConfig(), "feature").asMap?.entries[name] != nil
   }
 
-  // Offline, as every generated suite is: the test OPTION resolves a required
-  // server variable to test-<name>, and installs no transport. A construction
-  // that fails traps, which no harness can catch, so the option is the guard.
+  // Offline, as every generated suite is: test mode resolves a required
+  // server variable to test-<name>, and with the test feature off the
+  // scenario's own transport answers.
   static func offline(_ opts: VMap) -> VMap {
     let out = VMap()
     for (k, v) in opts.entries { out.entries[k] = v }
+    if hasFeature("test") {
+      let feature = VMap()
+      for (k, v) in gp(opts, "feature").asMap?.entries ?? [:] { feature.entries[k] = v }
+      let test = vm(("active", .bool(false)))
+      for (k, v) in gp(feature, "test").asMap?.entries ?? [:] { test.entries[k] = v }
+      feature.entries["test"] = .map(test)
+      out.entries["feature"] = .map(feature)
+    }
     out.entries["test"] = .map(vm(("active", .bool(true))))
     return out
   }
 
-  // A signing scheme places no credential in the request: its signature is
-  // written on the transport's own copy, which no diagnostic reads.
+  // A set that only signs places no credential in the request: its signature
+  // is written on the transport's own copy, which no diagnostic reads.
+  static let signing: Bool = {
+    let given = SdkRunner.credential(.string(canaryCredential), .string(canarySecret))
+    let schemes = setSchemes(SdkRunner.setOf(given)?.asMap)
+    return !schemes.isEmpty && schemes.allSatisfy { "hmac" == gp($0, "kind").asString }
+  }()
+
   static func signs() -> Bool {
-    SdkRunner.signs(nil)
+    signing
   }
 
   // Every diagnostic feature this SDK ships, each with a capturing sink.
@@ -442,7 +486,7 @@ final class ${Name}CleanTest: XCTestCase {
       feature.entries["log"] = .map(vm(("active", .bool(true)), ("logger", .nat(logger))))
     }
     if hasFeature("debug") {
-      feature.entries["debug"] = .map(vm(("active", .bool(true)), ("trace", .bool(true)), ("onEntry", .nat(capture("debug")))))
+      feature.entries["debug"] = .map(vm(("active", .bool(true)), ("trace", .bool(true)), ("sink", .nat(capture("debug")))))
     }
     if hasFeature("audit") {
       feature.entries["audit"] = .map(vm(("active", .bool(true)), ("sink", .nat(capture("audit")))))
@@ -466,20 +510,21 @@ ${cost ? `    if hasFeature("cost") {
   static func makeSdk(
     _ scenario: Scenario, _ box: SinkBox, _ cleanopts: VMap? = nil, _ extra: [BaseFeature] = [],
     auth: VMap? = nil
-  ) -> ${Name}SDK {
+  ) throws -> ${Name}SDK {
     let feature = diagnostics(box)
 
     let clean = VMap()
-    clean.entries["values"] = .string(canaryValue)
+    clean.entries["values"] = .list(VALUES)
     if let extra = cleanopts {
       for (k, v) in extra.entries { clean.entries[k] = v }
     }
 
     let fetch: FetcherFunc = { _, url, fetchdef in try scenario.respond(url, fetchdef) }
 
-    let opts = VMap()
-    opts.entries["apikey"] = .string(canaryApikey)
-    opts.entries["secret"] = .string(canarySecret)
+    let opts = SdkRunner.credential(.string(canaryCredential), .string(canarySecret))
+    for record in RECORDS {
+      SdkRunner.place(opts, SdkRunner.settingPath(record.id), .string(record.value))
+    }
     opts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
     opts.entries["clean"] = .map(clean)
     opts.entries["feature"] = .map(feature)
@@ -488,7 +533,7 @@ ${cost ? `    if hasFeature("cost") {
     opts.entries["extend"] = .list(VList(extend))
     opts.entries["utility"] = .map(vm(("fetcher", .nat(fetch))))
     if let a = auth { opts.entries["auth"] = .map(a) }
-    return SdkRunner.extendedClient(${Name}CleanTest.offline(opts))
+    return try SdkRunner.extendedClient(${Name}CleanTest.offline(opts))
   }
 
   // Emitted from the model: every active entity with the operations it
@@ -519,12 +564,11 @@ ${candidateLines}
 
   // The first operation that completes against a plain 200: with no
   // arguments, else with every path parameter its points declare filled in.
-  static func usableOp() -> Target? {
+  static func usableOp() throws -> Target? {
     let fetch: FetcherFunc = { _, _, _ in response(200, .map(vm(("id", .string("i1"))))) }
-    let opts = VMap()
-    opts.entries["apikey"] = .string(canaryApikey)
+    let opts = SdkRunner.credential(.string(canaryCredential))
     opts.entries["utility"] = .map(vm(("fetcher", .nat(fetch))))
-    let plain = ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(opts)))
+    let plain = try ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(opts)))
     for candidate in candidates {
       for op in candidate.ops {
         let filled: [String] = candidate.params[op] ?? []
@@ -663,11 +707,10 @@ ${candidateLines}
   // write is one by its action, and an unnamed one only beside an unnamed
   // read. Any other raw binary write is an operation's own body, or an upload
   // session's append. The handle is reached through CodecEntities.
-  static func binarySlots() -> [CapSlot] {
+  static func binarySlots() throws -> [CapSlot] {
     let entities = gp(SdkConfig.makeConfig(), "entity").asMap?.entries ?? [:]
-    let plainopts = VMap()
-    plainopts.entries["apikey"] = .string(canaryApikey)
-    let plain = ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(plainopts)))
+    let plainopts = SdkRunner.credential(.string(canaryCredential))
+    let plain = try ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(plainopts)))
     var out: [CapSlot] = []
     for name in entities.keys.sorted() {
       guard let make = CodecEntities.entities[name] else { continue }
@@ -753,7 +796,7 @@ ${candidateLines}
   // origin is one a write may follow to when listed.
   static func capabilitySdk(
     _ fetch: @escaping SystemFetch, _ box: SinkBox, _ listed: Bool, _ cleanopts: VMap? = nil
-  ) -> ${Name}SDK {
+  ) throws -> ${Name}SDK {
     let feature = diagnostics(box)
     let hosts: [Value] = listed ? [.string(capHost)] : []
     feature.entries["binary"] = .map(vm(("active", .bool(false)), ("hosts", .list(VList(hosts)))))
@@ -761,17 +804,15 @@ ${candidateLines}
       feature.entries["hmac"] = .map(vm(("active", .bool(true))))
     }
     let clean = VMap()
-    clean.entries["values"] = .string(canaryValue)
+    clean.entries["values"] = .list(VALUES)
     for (k, v) in cleanopts?.entries ?? [:] { clean.entries[k] = v }
-    let opts = VMap()
+    let opts = SdkRunner.credential(.string(canaryCredential), .string(canarySecret))
     opts.entries["base"] = .string("https://api.example.test")
-    opts.entries["apikey"] = .string(canaryApikey)
-    opts.entries["secret"] = .string(canarySecret)
     opts.entries["clean"] = .map(clean)
     opts.entries["feature"] = .map(feature)
     opts.entries["extend"] = .list(VList([.nat(CaptureFeature(box))]))
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
-    return SdkRunner.extendedClient(opts)
+    return try SdkRunner.extendedClient(opts)
   }
 
   static func capTransfer(_ sdk: ${Name}SDK, _ slot: CapSlot, _ ctrl: VMap, _ box: SinkBox) -> Error? {
@@ -806,7 +847,7 @@ ${candidateLines}
   }
 
   func testNoCredentialLeavesTheSdkInAnyForm() throws {
-    guard let target = ${Name}CleanTest.usableOp() else {
+    guard let target = try ${Name}CleanTest.usableOp() else {
       throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
     }
 
@@ -816,7 +857,7 @@ ${candidateLines}
 
     for scenario in ${Name}CleanTest.scenarios {
       for (vname, makeCtrl) in ${Name}CleanTest.variants {
-        let sdk = ${Name}CleanTest.makeSdk(scenario, box)
+        let sdk = try ${Name}CleanTest.makeSdk(scenario, box)
         let ctrl = makeCtrl()
         let err = ${Name}CleanTest.drive(sdk, target, ctrl, box)
         let key = scenario.name + "/" + vname
@@ -827,23 +868,33 @@ ${candidateLines}
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    _ = ${Name}CleanTest.drive(
-      ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
-      target, VMap(), box)
+    // out whichever name prepareAuth placed. A set of several schemes takes
+    // no name.
+    if setSchemes(SdkRunner.setOf()?.asMap).count < 2 {
+      _ = try ${Name}CleanTest.drive(
+        ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
+        target, VMap(), box)
+    }
 
-    // A credential mistyped as a map traps at construction, so the refusal
-    // that trap carries is cleaned here as makeOptions cleans it.
-    let quotectx = Context(["options": SdkRunner.atPath(vm(("apikey", .string(canaryApikey)),
-      ("clean", .map(vm(("values", .string(canaryValue)))))))], nil)
-    quotectx.options = makeOptionsUtil(quotectx)
-    let refusal = cleanUtil(quotectx, .string("invalid options: Expected field apikey to be string, " +
-      "but found map: {\\"value\\":\\"" + canaryApikey + "\\",\\"note\\":\\"" + canaryValue + "\\"}"))
-    box.sinks.append(Sink(name: "rejected", text: refusal.asString ?? ""))
+    // A credential mistyped as a map is refused by validation, whose message
+    // quotes the value it refused; with and without a clean block.
+    let cleanblocks: [VMap] = KEYS.isEmpty ? [] : [vm(("clean", .map(vm(("values", .list([.string(canaryValue)])))))), VMap()]
+    for cleanblock in cleanblocks {
+      let mistyped = SdkRunner.credential(.map(vm(("value", .string(canaryCredential)))))
+      for (k, v) in cleanblock.entries { mistyped.entries[k] = v }
+      var rejected: Error? = nil
+      do {
+        _ = try ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(mistyped)))
+      } catch {
+        rejected = error
+      }
+      XCTAssertNotNil(rejected, "a credential mistyped as a map should be refused")
+      if let e = rejected { box.sinks += ${Name}CleanTest.formsOf("rejected", e) }
+    }
 
     // An error a feature hook raises, quoting the request, skips makeError.
     // A swift hook cannot throw, so no variant fails from PreUnexpected.
-    let hooked = ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, nil, [FailFeature()])
+    let hooked = try ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, nil, [FailFeature()])
     let hookerr = ${Name}CleanTest.drive(hooked, target, vm(("explain", .map(VMap()))), box)
     XCTAssertNotNil(hookerr, "the failing hook should fail the operation")
 
@@ -853,7 +904,7 @@ ${candidateLines}
     let streams: [(String, [BaseFeature])] = [("stream-ok", [StreamOkFeature()]), ("stream-plain", [])]
     for (label, extra) in streams {
       let explain = VMap()
-      let streamed = ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, nil, extra)
+      let streamed = try ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, nil, extra)
       let reqmatch = VMap()
       for p in target.params { reqmatch.entries[p] = .string("p1") }
       XCTAssertNoThrow(try target.candidate.accessor(streamed).stream(
@@ -866,10 +917,10 @@ ${candidateLines}
     // The generated config's own clean block is read beside the caller's,
     // and is not changed by it.
     let config = vm(("options", .map(SdkRunner.atPath(vm(("clean", .map(vm(
-      ("keys", .string("zzsens")), ("values", .string(canaryConfig))))))))))
+      ("keys", .list([.string("zzsens")])), ("values", .list([.string(canaryConfig)]))))))))))
     let cfgctx = Context(["config": config,
-      "options": SdkRunner.atPath(vm(("clean", .map(vm(("values", .string(canaryValue)))))))], nil)
-    cfgctx.options = makeOptionsUtil(cfgctx)
+      "options": SdkRunner.atPath(vm(("clean", .map(vm(("values", .list([.string(canaryValue)])))))))], nil)
+    cfgctx.options = try makeOptionsUtil(cfgctx)
     let seeded = cleanUtil(cfgctx, .string("config " + canaryConfig + " caller " + canaryValue)).asString ?? ""
     box.sinks.append(Sink(name: "config-clean", text: seeded))
     XCTAssertEqual(seeded, "config " + mask + " caller " + mask)
@@ -877,79 +928,69 @@ ${candidateLines}
     XCTAssertEqual(bykey?.entries["my_zzsens"], Value.string(mask))
     XCTAssertEqual(bykey?.entries["other"], Value.string("y"))
     let cfgheld = SdkRunner.atHome(gp(config, "options").asMap)
-    XCTAssertEqual(gpath(cfgheld, "clean", "values"), .string(canaryConfig))
-    XCTAssertEqual(gpath(cfgheld, "clean", "keys"), .string("zzsens"))
+    XCTAssertEqual(gpath(cfgheld, "clean", "values"), .list([.string(canaryConfig)]))
+    XCTAssertEqual(gpath(cfgheld, "clean", "keys"), .list([.string("zzsens")]))
 
     // A coded SDK error inside a structure is cleaned like any other field.
     let nested = cleanUtil(cfgctx, .map(vm(
       ("err", .nat(${Name}Error("denied_" + canaryValue, "coded failure", nil))))))
     box.sinks += ${Name}CleanTest.formsOf("coded-nested", nested)
 
-    // With no clean option at all, or a null one, the schema defaults still apply.
-    for clean in [Value.noval, Value.null] {
-      let fetch404: FetcherFunc = { _, url, fetchdef in
-        try ${Name}CleanTest.scenarios[1].respond(url, fetchdef)
-      }
-      let bareopts = VMap()
-      bareopts.entries["apikey"] = .string(canaryApikey)
-      bareopts.entries["secret"] = .string(canarySecret)
-      bareopts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
-      bareopts.entries["utility"] = .map(vm(("fetcher", .nat(fetch404))))
-      if !clean.isNoval {
-        // A null block goes where the model puts the clean settings.
-        let block = SdkRunner.pathOf("clean.active").split(separator: ".").dropLast().joined(separator: ".")
-        try setpath(.map(bareopts), .string(block), clean)
-      }
-      let bareerr = ${Name}CleanTest.drive(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(bareopts))),
-        target, vm(("explain", .map(VMap()))), box)
-      XCTAssertNotNil(bareerr, "the 404 should fail with clean: " + stringify(clean))
+    // With no clean option at all, the schema defaults still apply.
+    let fetch404: FetcherFunc = { _, url, fetchdef in
+      try ${Name}CleanTest.scenarios[1].respond(url, fetchdef)
     }
+    let bareopts = SdkRunner.credential(.string(canaryCredential), .string(canarySecret))
+    bareopts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
+    bareopts.entries["utility"] = .map(vm(("fetcher", .nat(fetch404))))
+    let bareerr = try ${Name}CleanTest.drive(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(bareopts))),
+      target, vm(("explain", .map(VMap()))), box)
+    XCTAssertNotNil(bareerr, "the 404 should fail")
 
     // A feature's name is not a field name: only the sensitive names inside
-    // its settings register. An entity block, of entity settings or seeded
-    // records keyed by entity name and id, is not read at all, and nor are
-    // rbac's rules, keyed by entity and operation names.
+    // its settings register. The test feature's seeded records, keyed by
+    // entity name and id, are not read at all, and nor are rbac's rules,
+    // keyed by entity and operation names.
     let record = vm(("zztoken", .map(vm(("ZZTOKEN01", .map(vm(("note", .string("PLAINRECORD-t5r3e1w9")))))))))
-    let alias = vm(("zztoken", .map(vm(("alias", .map(vm(("zzkey", .string("PLAINALIAS-m2n4b6v8")))))))))
-    let featopts = VMap()
-    featopts.entries["apikey"] = .string(canaryApikey)
+    let featopts = SdkRunner.credential(.string(canaryCredential))
     featopts.entries["feature"] = .map(vm(
       ("zzsecrets", .map(vm(("active", .bool(false)), ("kind", .string("PLAINSETTING-q8w2e4r6"))))),
       ("zzfeat", .map(vm(("active", .bool(false)), ("apitoken", .string("FEATTOKEN-z9y8x7w6"))))),
       ("rbac", .map(vm(("active", .bool(false)),
         ("rules", .map(vm(("zztoken.load", .string("PLAINRULE-k7j5h3g1")))))))),
       ("test", .map(vm(("active", .bool(false)), ("entity", .map(record)))))))
-    featopts.entries["entity"] = .map(alias)
     let fctx = Context(["options": SdkRunner.atPath(featopts)], nil)
-    fctx.options = makeOptionsUtil(fctx)
+    fctx.options = try makeOptionsUtil(fctx)
     let fplain = cleanUtil(fctx, .string("kind PLAINSETTING-q8w2e4r6")).asString
     let ftoken = cleanUtil(fctx, .string("token FEATTOKEN-z9y8x7w6")).asString
     let frecord = cleanUtil(fctx, .string("record PLAINRECORD-t5r3e1w9")).asString
-    let falias = cleanUtil(fctx, .string("alias PLAINALIAS-m2n4b6v8")).asString
     let frule = cleanUtil(fctx, .string("rule PLAINRULE-k7j5h3g1")).asString
 
     // direct() returns its error rather than throwing it. Only the SDK's own
     // error can be cleaned in place, so the coded transport is the one used.
-    let raw = ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[4], box).direct(vm(("path", .string("raw"))))
+    let raw = try ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[4], box).direct(vm(("path", .string("raw"))))
     XCTAssertEqual(gp(raw, "ok"), .bool(false))
     let rawerr = gp(raw, "err").asNative as? ${Name}Error
     box.sinks += ${Name}CleanTest.formsOf("direct", rawerr)
 
     // The clean registry holds every credential in plain form, and is no option.
-    let heldopts = VMap()
-    heldopts.entries["apikey"] = .string(canaryApikey)
-    let held = SdkRunner.atHome(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(heldopts))).optionsMap())
+    let heldopts = SdkRunner.credential(.string(canaryCredential))
+    let held = try SdkRunner.atHome(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(heldopts))).options())
     var helddump = ""
     dump(held, to: &helddump, maxDepth: 16)
-    XCTAssertEqual(gp(held, "apikey"), .string(canaryApikey))
-    let heldrest = helddump.range(of: canaryApikey).map { helddump.replacingCharacters(in: $0, with: "") } ?? helddump
-    XCTAssertEqual(leaks(heldrest), [], "optionsMap carries a credential beyond the option the caller set: " + helddump)
+    if let key = KEYS.first {
+      XCTAssertEqual(optionWalk(.map(held), key), .string(canaryCredential))
+    }
+    let heldrest = helddump.range(of: canaryCredential).map { helddump.replacingCharacters(in: $0, with: "") } ?? helddump
+    XCTAssertEqual(leaks(heldrest), [], "options() carries a credential beyond the option the caller set: " + helddump)
 
     let leaked = box.sinks
       .map { (name: $0.name, found: leaks($0.text)) }
       .filter { !$0.found.isEmpty }
 
     print("clean: swept \\(box.sinks.count) surface(s), \\(leaked.count) leak(s)")
+    print("clean: \\(RECORDS.count) other credential record(s) carried a canary"
+      + (RECORDS.isEmpty ? "" : ": " + RECORDS.map { SdkRunner.pathOf($0.id) }.joined(separator: ", ")))
 
     XCTAssertEqual(leaked.count, 0, "credential leaked through: " +
       leaked.map { $0.name + " [" + $0.found.joined(separator: ", ") + "]" }.joined(separator: "; "))
@@ -980,7 +1021,6 @@ ${candidateLines}
     XCTAssertEqual(fplain, "kind PLAINSETTING-q8w2e4r6")
     XCTAssertEqual(ftoken, "token " + mask)
     XCTAssertEqual(frecord, "record PLAINRECORD-t5r3e1w9")
-    XCTAssertEqual(falias, "alias PLAINALIAS-m2n4b6v8")
     XCTAssertEqual(frule, "rule PLAINRULE-k7j5h3g1")
     XCTAssertEqual(rawerr?.code, "denied_" + mask)
 
@@ -991,17 +1031,17 @@ ${candidateLines}
   }
 
   func testTheSweepCanSeeALeakCleanSwitchedOffShowsTheCredential() throws {
-    guard let target = ${Name}CleanTest.usableOp() else {
+    guard let target = try ${Name}CleanTest.usableOp() else {
       throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
     }
 
     let box = SinkBox()
-    let sdk = ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[1], box, vm(("active", .bool(false))))
+    let sdk = try ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[1], box, vm(("active", .bool(false))))
     let err = ${Name}CleanTest.drive(sdk, target, VMap(), box)
     XCTAssertNotNil(err, "the 404 scenario must throw")
 
     // Explaining a failure must not cost it its error.
-    let explained = ${Name}CleanTest.drive(
+    let explained = try ${Name}CleanTest.drive(
       ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[1], SinkBox(), vm(("active", .bool(false)))),
       target, vm(("explain", .map(VMap()))), SinkBox())
     XCTAssertEqual(explained.map { errMessage($0) }, err.map { errMessage($0) },
@@ -1012,7 +1052,8 @@ ${candidateLines}
 
     if !authSuppressed, !${Name}CleanTest.signs(), let e = err as? ${Name}Error {
       let text = render(e.specVal)
-      XCTAssertTrue(text.contains(canaryApikey) || text.contains(base64(canaryApikey + ":" + canarySecret)),
+      XCTAssertTrue(text.contains(canaryCredential) || RECORDS.contains { text.contains($0.value) }
+        || text.contains(base64(canaryCredential + ":" + canarySecret)),
         "the raw spec should carry the credential when clean is off")
     }
   }
@@ -1047,12 +1088,12 @@ ${candidateLines}
     XCTAssertFalse(cfg.values.contains("not-a-secret"))
   }
 
-  func testACleanSettingRegistersNothingWhereTheModelPlacesIt() {
+  func testACleanSettingRegistersNothingWhereTheModelPlacesIt() throws {
     let ctx = Context(["config": vm(("options", .map(VMap()))),
-      "options": SdkRunner.atPath(vm(("clean", .map(vm(("keys", .string("key,pass")))))))], nil)
-    ctx.options = makeOptionsUtil(ctx)
+      "options": SdkRunner.atPath(vm(("clean", .map(vm(("keys", .list([.string("key"), .string("pass")])))))))], nil)
+    ctx.options = try makeOptionsUtil(ctx)
 
-    XCTAssertEqual(cleanUtil(ctx, .string("a key,pass b")), .string("a key,pass b"))
+    XCTAssertEqual(cleanUtil(ctx, .string("a key pass b")), .string("a key pass b"))
     XCTAssertEqual(gp(cleanUtil(ctx, .map(vm(("pass", .string("v"))))), "pass"), .string(mask))
   }
 
@@ -1075,7 +1116,7 @@ ${candidateLines}
             sent.bodies[key] = gp(fetchdef, "body")
             return try scenario.respond(url, fetchdef)
           })
-          let sdk = ${Name}CleanTest.makeSdk(seen, box)
+          let sdk = try ${Name}CleanTest.makeSdk(seen, box)
           let ctrl = makeCtrl()
           let err = ${Name}CleanTest.drive(
             sdk, upload.target, ctrl, box, ${Name}CleanTest.uploadData(upload, make()))
@@ -1128,7 +1169,7 @@ ${candidateLines}
     }
 
     let box = SinkBox()
-    let sdk = ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[1], box, vm(("active", .bool(false))))
+    let sdk = try ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[1], box, vm(("active", .bool(false))))
     let err = ${Name}CleanTest.drive(
       sdk, upload.target, vm(("explain", .map(VMap()))), box,
       ${Name}CleanTest.uploadData(upload, .string(canaryContent)))
@@ -1211,7 +1252,7 @@ ${candidateLines}
   }
 
   func testNoResponseOfBytesLeavesTheSdkInAnyForm() throws {
-    guard let target = ${Name}CleanTest.usableOp() else {
+    guard let target = try ${Name}CleanTest.usableOp() else {
       throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
     }
 
@@ -1221,7 +1262,7 @@ ${candidateLines}
     for status in [200, 404, 500] {
       for (vname, makeCtrl) in ${Name}CleanTest.variants {
         let scenario = Scenario(name: "bytes", respond: { _, _ in bytesResponse(status, "audio/wav") })
-        let sdk = ${Name}CleanTest.makeSdk(scenario, box)
+        let sdk = try ${Name}CleanTest.makeSdk(scenario, box)
         let err = ${Name}CleanTest.drive(sdk, target, makeCtrl(), box)
         if let e = err { errors[String(status) + "/" + vname] = e }
         box.sinks += ${Name}CleanTest.formsOf("sdk", sdk)
@@ -1247,13 +1288,13 @@ ${candidateLines}
   }
 
   func testTheSweepCanSeeAResponseCleanSwitchedOffShowsTheBytes() throws {
-    guard let target = ${Name}CleanTest.usableOp() else {
+    guard let target = try ${Name}CleanTest.usableOp() else {
       throw XCTSkip("no operation of this SDK completes against a plain 200; nothing to sweep")
     }
 
     let box = SinkBox()
     let scenario = Scenario(name: "bytes", respond: { _, _ in bytesResponse(200, "audio/wav") })
-    let sdk = ${Name}CleanTest.makeSdk(scenario, box, vm(("active", .bool(false))))
+    let sdk = try ${Name}CleanTest.makeSdk(scenario, box, vm(("active", .bool(false))))
     let err = ${Name}CleanTest.drive(sdk, target, VMap(), box)
     XCTAssertNotNil(err, "a response of bytes must fail the operation")
     let leaked = box.sinks.filter { !contentLeaks($0.text, canaryResponse).isEmpty }
@@ -1261,7 +1302,7 @@ ${candidateLines}
   }
 
   func testNoCapabilityUrlLeavesTheSdkInAnyForm() throws {
-    let slots = ${Name}CleanTest.binarySlots()
+    let slots = try ${Name}CleanTest.binarySlots()
     if slots.isEmpty {
       print("clean: capability skipped, this SDK declares no binary slot")
       print("clean: capability swept 0 surface(s), 0 leak(s)")
@@ -1279,7 +1320,7 @@ ${candidateLines}
           for (vname, makeCtrl) in ${Name}CleanTest.variants {
             let listing = listed ? "listed" : "unlisted"
             let key = "\\(slot.entity)/\\(slot.slot)/\\(slot.way)/\\(listing)/\\(far)/\\(vname)"
-            let sdk = ${Name}CleanTest.capabilitySdk(${Name}CleanTest.capFetch(far, slot, hops), box, listed)
+            let sdk = try ${Name}CleanTest.capabilitySdk(${Name}CleanTest.capFetch(far, slot, hops), box, listed)
             if let e = ${Name}CleanTest.capTransfer(sdk, slot, makeCtrl(), box) { errors[key] = e }
           }
         }
@@ -1305,13 +1346,13 @@ ${candidateLines}
   }
 
   func testTheSweepCanSeeACapabilityUrlCleanSwitchedOffShowsIt() throws {
-    guard let slot = ${Name}CleanTest.binarySlots().first else {
+    guard let slot = try ${Name}CleanTest.binarySlots().first else {
       throw XCTSkip("no slot of this SDK moves bytes; nothing to sweep")
     }
 
     let box = SinkBox()
     let fetch = ${Name}CleanTest.capFetch("transport", slot, HopBox())
-    let sdk = ${Name}CleanTest.capabilitySdk(fetch, box, true, vm(("active", .bool(false))))
+    let sdk = try ${Name}CleanTest.capabilitySdk(fetch, box, true, vm(("active", .bool(false))))
     let err = ${Name}CleanTest.capTransfer(sdk, slot, vm(("explain", .map(VMap()))), box)
     XCTAssertNotNil(err, "a transport failure at the other origin must fail the transfer")
     let leaked = box.sinks.filter { !${Name}CleanTest.capabilityLeaks($0.text).isEmpty }

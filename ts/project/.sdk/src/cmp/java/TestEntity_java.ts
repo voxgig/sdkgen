@@ -165,7 +165,9 @@ const TestEntity = cmp(function TestEntity(props: any) {
     `      Map<String, Object> serveropt = new LinkedHashMap<>();\n` +
     svars.map((v: any) =>
       `      serveropt.put("${v.name}", env.get("${ENVVAR.server[v.name]}"));\n`).join('') +
-    `      liveOpts.put("server", serveropt);\n`
+    `      Map<String, Object> serverwrap = new LinkedHashMap<>();\n` +
+    `      serverwrap.put("variable", serveropt);\n` +
+    `      liveOpts.put("server", serverwrap);\n`
 
   const idnames = [...new Set([...buildIdNames(entity, setupflow),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -428,9 +430,9 @@ ${authActive ? `    envm.put("${ENVVAR.apikey}", "");\n` : ''}${authSecret ? `  
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> liveOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-${authActive ? `      liveOpts.put("apikey", env.get("${ENVVAR.apikey}"));\n` : ''}${authSecret ? `      liveOpts.put("secret", env.get("${ENVVAR.secret}"));\n` : ''}${serverLiveField}      // An empty map, not a null one: merge answers null when its last
+${authActive ? `      liveOpts.putAll(RunnerSupport.credential(env.get("${ENVVAR.apikey}")${authSecret ? `, env.get("${ENVVAR.secret}")` : ''}));\n` : ''}${serverLiveField}      // An empty map, not a null one: merge answers null when its last
       // entry is null, and basicSetup is normally called with no extras -
-      // so a bare null silently discarded the apikey and server values
+      // so a bare null silently discarded the credential and server values
       // above.
       Map<String, Object> extraOpts =
           extra == null ? new LinkedHashMap<>() : extra;

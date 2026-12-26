@@ -305,6 +305,27 @@ static void test_make_request_records_fetchdef_to_ctrl_explain(void) {
   CHECK(!v_is_noval(getp(ctx->ctrl->explain, "fetchdef")), "make_request: explain.fetchdef recorded");
 }
 
+// With no origin in the base, a path that starts with // names a host.
+static void test_make_url_followed_link_is_sent_as_written_and_names_no_host(void) {
+  static const char* CASES[][3] = {
+    {"http://h", "/v1//a", "http://h/v1//a"},
+    {"http://h", "//other.test/a", "http://h//other.test/a"},
+    {"", "//other.test/a", "/other.test/a"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    ctx->spec = spec_new(cmap(2, "base", v_str(CASES[i][0]), "path", v_str(CASES[i][1])));
+    ctx->spec->followed = true;
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK(err == NULL, "make_url: no error for a followed link");
+    CHECK_STR_EQ(url, CASES[i][2], "make_url: a followed link is sent as written, and names no host");
+    free(url);
+  }
+}
+
 static voxgig_value* FX_SENT = NULL;
 static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; *e = NULL;
@@ -428,7 +449,7 @@ static void test_feature_add_ordering_before_after_replace(void) {
 // =============================================================================
 
 static void test_prepare_auth_guards_missing_spec(void) {
-  pl_client(cmap(1, "apikey", v_str("K")));
+  pl_client(credential("K", NULL, NULL));
   Context* ctx = pl_ctx(NULL);
   ctx->spec = NULL;
   PNError* err = NULL;
@@ -456,12 +477,39 @@ static bool pl_cookie_pair(const char* text) {
   return NULL != eq && eq != text && NULL == strchr(text, ';') && 0 == strcmp(eq + 1, "K");
 }
 
-// The options auth block every case passes. `basic: false` is explicit: an
-// HTTP Basic API's config carries `auth.basic: true`, whose branch needs a
-// secret as well and writes nothing without one, which the probe would read
-// as a public API.
+// The scheme the cases run on: the client's own, the first where its options
+// name none, or where it signs, the one keyed pins in its place. Borrowed;
+// NULL where none.
+static voxgig_value* pl_scheme(void) {
+  voxgig_value* given = keyed(NULL, PLACING);
+  voxgig_value* scheme = NULL == given ? NULL : scheme_of(given);
+  return NULL == scheme && NULL != given ? ct_primary() : scheme;
+}
+
+// The scheme the cases run on decides what goes out: a key or a token as it
+// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+static bool pl_basic(void) {
+  voxgig_value* scheme = pl_scheme();
+  return NULL != scheme && v_str_eq(getp(scheme, "kind"), "basic");
+}
+
+// What a credential of key and pass is sent as. Malloc'd.
+static char* pl_sent(const char* key, const char* pass) {
+  if (!pl_basic()) return strdup(key);
+  char pair[256];
+  snprintf(pair, sizeof(pair), "%s:%s", key, pass);
+  return clean_base64(pair);
+}
+
+// Options giving the first scheme's slots key and pass, beside these auth options.
+static voxgig_value* pl_opts(const char* key, const char* pass, voxgig_value* auth) {
+  voxgig_value* opts = credential(key, pass, NULL);
+  if (NULL != auth) place(opts, "auth", auth, false);
+  return opts;
+}
+
 static voxgig_value* pl_auth(const char* prefix) {
-  return cmap(2, "prefix", v_str(prefix), "basic", v_bool(false));
+  return cmap(1, "prefix", v_str(prefix));
 }
 
 static voxgig_value* pl_bag(Spec* spec, bool query) {
@@ -497,14 +545,13 @@ static PlCred pl_auth_probe(voxgig_value* sdkopts) {
 }
 
 static PlCred pl_auth_credential(void) {
-  return pl_auth_probe(fh_keyed(cmap(2, "apikey", v_str("K"), "auth", pl_auth("Bearer"))));
+  return pl_auth_probe(keyed(pl_opts("K", NULL, pl_auth("Bearer")), PLACING));
 }
 
-// Every credential this SDK could place: both credentials and Basic switched
-// on, so whichever branch the API has, something lands unless it is public.
+// Every credential this SDK could place: each slot its scheme binds set, so
+// something lands unless the API is public.
 static PlCred pl_auth_any_credential(void) {
-  return pl_auth_probe(fh_keyed(cmap(3, "apikey", v_str("K"), "secret", v_str("S"),
-    "auth", cmap(2, "prefix", v_str("Bearer"), "basic", v_bool(true)))));
+  return pl_auth_probe(keyed(pl_opts("K", "S", pl_auth("Bearer")), PLACING));
 }
 
 // Runs prepare_auth over a fresh spec, seeding the credential's slot first
@@ -512,7 +559,7 @@ static PlCred pl_auth_any_credential(void) {
 static const char* pl_auth_placed(voxgig_value* sdkopts, const char* seed) {
   PlCred cred = pl_auth_credential();
   if (!cred.found) return NULL;
-  pl_client(fh_keyed(sdkopts));
+  pl_client(keyed(sdkopts, PLACING));
   Context* ctx = pl_ctx(NULL);
   ctx->spec = auth_spec(v_undef());
   if (seed) {
@@ -533,10 +580,14 @@ static const char* pl_auth_placed(voxgig_value* sdkopts, const char* seed) {
 static void test_prepare_auth_probe_finds_the_credential_this_sdk_places(void) {
   CHECK(pl_auth_credential().found == pl_auth_any_credential().found,
         "prepare_auth: the probe missed a credential this SDK places");
+  // A static scheme that does not sign places a credential, so the probe finds one.
+  voxgig_value* scheme = pl_scheme();
+  CHECK(NULL == scheme || !ct_kinded(scheme, PLACING) || pl_auth_credential().found,
+        "prepare_auth: the probe found no credential, where the scheme the cases run on places one");
 }
 
-static void test_prepare_auth_apikey_placed_where_this_api_puts_it(void) {
-  voxgig_value* sdkopts = cmap(2, "apikey", v_str("K"), "auth", pl_auth("Bearer"));
+static void test_prepare_auth_credential_placed_where_this_api_puts_it(void) {
+  voxgig_value* sdkopts = pl_opts("K", NULL, pl_auth("Bearer"));
   PlCred cred = pl_auth_credential();
   if (!cred.found) {
     CHECK(NULL == pl_auth_placed(sdkopts, NULL), "prepare_auth: a public api places nothing");
@@ -548,49 +599,87 @@ static void test_prepare_auth_apikey_placed_where_this_api_puts_it(void) {
     return;
   }
   // A header credential is prefix-joined; a query credential is the raw key.
-  CHECK_STR_EQ(cred.value, cred.query ? "K" : "Bearer K",
-               "prepare_auth: the apikey where this api puts it");
+  char* sent = pl_sent("K", "");
+  char want[300];
+  snprintf(want, sizeof(want), "%s%s", cred.query ? "" : "Bearer ", cred.query ? "K" : sent);
+  CHECK_STR_EQ(cred.value, want, "prepare_auth: the credential where this api puts it");
+  free(sent);
 }
 
-static void test_prepare_auth_raw_apikey_empty_prefix_as_is(void) {
+static void test_prepare_auth_raw_credential_empty_prefix_as_is(void) {
   PlCred cred = pl_auth_credential();
-  const char* placed =
-    pl_auth_placed(cmap(2, "apikey", v_str("K"), "auth", pl_auth("")), NULL);
+  const char* placed = pl_auth_placed(pl_opts("K", NULL, pl_auth("")), NULL);
   if (!cred.found) {
     CHECK(NULL == placed, "prepare_auth: a public api places nothing");
     return;
   }
-  char want[160];
-  snprintf(want, sizeof(want), "%sK", cred.pair);
-  CHECK_STR_EQ(placed, want, "prepare_auth: raw apikey");
+  char* sent = pl_sent("K", "");
+  char want[300];
+  snprintf(want, sizeof(want), "%s%s", cred.pair, sent);
+  CHECK_STR_EQ(placed, want, "prepare_auth: raw credential");
+  free(sent);
 }
 
-static void test_prepare_auth_empty_apikey_drops_credential(void) {
-  CHECK(NULL == pl_auth_placed(cmap(2, "apikey", v_str(""), "auth", pl_auth("Bearer")), "stale"),
-        "prepare_auth: empty apikey drops the credential");
+// Where no credential is placed, a header under the scheme's name is the
+// caller's and goes out; a query or cookie credential is dropped.
+static void pl_auth_left(const char* left, const char* what) {
+  PlCred cred = pl_auth_credential();
+  if (cred.found && !cred.query && '\0' == cred.pair[0]) CHECK_STR_EQ(left, "stale", what);
+  else CHECK(NULL == left, what);
 }
 
-static void test_prepare_auth_missing_apikey_drops_credential(void) {
-  voxgig_value* sdkopts = cmap(1, "auth", pl_auth("Bearer"));
-  pl_client(sdkopts);
-  const char* k = get_str(at_home(sdk_options_map(PL_CLIENT)), "apikey");
-  if (k && k[0] != '\0') {
-    fprintf(stderr, "skip: SDK options carry a configured apikey\n");
+static void test_prepare_auth_empty_credential_places_none(void) {
+  pl_auth_left(pl_auth_placed(pl_opts("", NULL, pl_auth("Bearer")), "stale"),
+               "prepare_auth: an empty credential places none");
+}
+
+static void test_prepare_auth_switched_off_places_no_credential(void) {
+  pl_auth_left(pl_auth_placed(pl_opts("K", NULL, cmap(1, "active", v_bool(false))), "stale"),
+               "prepare_auth: auth switched off places no credential");
+}
+
+static void test_prepare_auth_missing_credential_places_none(void) {
+  voxgig_value* sdkopts = pl_opts(NULL, NULL, pl_auth("Bearer"));
+  pl_client(keyed(sdkopts, PLACING));
+  voxgig_value* options = sdk_options(PL_CLIENT);
+  const char* ids[7];
+  slot_ids(pl_scheme(), ids);
+  for (size_t i = 0; NULL != ids[i]; i++) {
+    char* path = path_of(ids[i]);
+    voxgig_value* held = NULL;
+    bool set = option_lookup(options, path, &held) && voxgig_is_string(held) &&
+      '\0' != voxgig_as_string(held)[0];
+    free(path);
+    if (set) {
+      fprintf(stderr, "skip: this SDK's config sets a credential\n");
+      return;
+    }
+  }
+  pl_auth_left(pl_auth_placed(sdkopts, "stale"), "prepare_auth: a missing credential places none");
+}
+
+// HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
+  PlCred cred = pl_auth_credential();
+  if (pl_basic() && !cred.found) {
+    CHECK(false, "prepare_auth: the scheme the cases run on is HTTP Basic, and the probe found no credential");
     return;
   }
-  CHECK(NULL == pl_auth_placed(sdkopts, "stale"),
-        "prepare_auth: missing apikey drops the credential");
-}
-
-static void test_prepare_auth_public_api_no_auth_block_drops_credential(void) {
-  voxgig_value* sdkopts = cmap(1, "apikey", v_str("K"));
-  pl_client(sdkopts);
-  if (!v_is_noval(getp(at_home(sdk_options_map(PL_CLIENT)), "auth"))) {
-    fprintf(stderr, "skip: options always carry an auth block in this SDK\n");
+  if (!pl_basic() || cred.query || '\0' != cred.pair[0]) {
+    printf("SKIP HTTP Basic: the scheme the cases run on is not HTTP Basic in a header\n");
     return;
   }
-  CHECK(NULL == pl_auth_placed(sdkopts, "stale"),
-        "prepare_auth: public api drops the credential");
+  const char* pairs[][3] = { {"K", "S", "K:S"}, {"K", NULL, "K:"}, {"K", "", "K:"} };
+  for (size_t i = 0; i < 3; i++) {
+    char* encoded = clean_base64(pairs[i][2]);
+    char want[300];
+    snprintf(want, sizeof(want), "Basic %s", encoded);
+    CHECK_STR_EQ(pl_auth_placed(pl_opts(pairs[i][0], pairs[i][1], pl_auth("Basic")), NULL), want,
+      "prepare_auth: HTTP Basic joins the user and the password");
+    free(encoded);
+  }
+  pl_auth_left(pl_auth_placed(pl_opts("", "S", pl_auth("Basic")), "stale"),
+               "prepare_auth: HTTP Basic with no user places none");
 }
 
 // =============================================================================
@@ -675,7 +764,7 @@ static voxgig_value* ap_point(const char* allow, voxgig_value* reqmatch, PNError
   ctx->op = operation_new(cmap(4, "entity", v_str("episode"), "name", v_str("load"),
                                "input", v_str("match"), "points", clist(2, AP_PLAIN, AP_AUDIO)));
   // A context built by hand: its own options, and no table.
-  ctx->options = at_path(cmap(1, "allow", cmap(1, "op", v_str(allow))));
+  ctx->options = at_path(cmap(1, "allow", cmap(1, "op", clist(1, v_str(allow)))));
   ctx->optable = NULL;
   ctx->reqmatch = reqmatch;
   ctx->mtch = v_map();
@@ -733,6 +822,7 @@ int main(void) {
   RUN(test_make_request_nil_transport_result_becomes_response_error);
   RUN(test_make_request_normal_transport_response_wrapped);
   RUN(test_make_request_records_fetchdef_to_ctrl_explain);
+  RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);
@@ -743,18 +833,28 @@ int main(void) {
   RUN(test_feature_order_map_is_test_first);
   RUN(test_feature_order_array_is_explicit);
   RUN(test_feature_order_map_no_test_is_sorted);
-  RUN(test_prepare_auth_guards_missing_spec);
-  // A client that signs leaves the credential to the hmac feature, so the
-  // cases below run on the scheme fh_keyed pins.
-  if (NULL == fh_keyed(NULL)) {
-    printf("SKIP [prepare_auth]: %s\n", FH_UNKEYED);
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  voxgig_list* sets = ct_sets();
+  voxgig_list* firsts = NULL == sets || 0 == sets->len ? NULL : ct_set_schemes(sets->items[0]);
+  if (NULL != firsts && 1 < firsts->len) {
+    printf("SKIP [prepare_auth]: the first set of this SDK sends several schemes, each placed where the API "
+      "declares it\n");
   } else {
-    RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
-    RUN(test_prepare_auth_apikey_placed_where_this_api_puts_it);
-    RUN(test_prepare_auth_raw_apikey_empty_prefix_as_is);
-    RUN(test_prepare_auth_empty_apikey_drops_credential);
-    RUN(test_prepare_auth_missing_apikey_drops_credential);
-    RUN(test_prepare_auth_public_api_no_auth_block_drops_credential);
+    RUN(test_prepare_auth_guards_missing_spec);
+    // A client that signs leaves the credential to the hmac feature, so the
+    // cases below run on the scheme keyed pins.
+    if (NULL == keyed(NULL, PLACING)) {
+      printf("SKIP [prepare_auth]: %s\n", UNKEYED);
+    } else {
+      RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
+      RUN(test_prepare_auth_credential_placed_where_this_api_puts_it);
+      RUN(test_prepare_auth_raw_credential_empty_prefix_as_is);
+      RUN(test_prepare_auth_empty_credential_places_none);
+      RUN(test_prepare_auth_switched_off_places_no_credential);
+      RUN(test_prepare_auth_missing_credential_places_none);
+      RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
+    }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
 

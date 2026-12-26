@@ -2773,31 +2773,65 @@ fn feature_proxy_bypasses_noproxy_hosts() {
     );
 }
 
+// The tests of this binary share one environment, so a single test sets it.
 #[test]
-fn feature_proxy_fromenv_reads_https_proxy() {
+fn feature_proxy_fromenv_reads_the_environment() {
     if !fh_present(&["proxy"]) {
         return;
     }
-    let prev = std::env::var("HTTPS_PROXY").ok();
-    std::env::set_var("HTTPS_PROXY", "http://env-proxy:8080");
+    let vars = [
+        ("HTTPS_PROXY", "http://env-proxy:8080"),
+        ("NO_PROXY", "api.test"),
+    ];
+    let prev = vars.map(|(key, _)| (key, std::env::var(key).ok()));
+    for (key, value) in vars {
+        std::env::set_var(key, value);
+    }
 
+    let route = |mut options: Vec<(&str, Value)>| {
+        options.push(("fromEnv", Value::Bool(true)));
+        let (server, calls) = fh_recorder(None);
+        let f = Rc::new(RefCell::new(ProxyFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(options))]);
+        h.op(opspec("load"));
+        getp(&rec_fetchdef(&calls, 0), "proxy")
+    };
+    let other = || ja(vec![Value::str("other.test")]);
+    let absent = route(vec![("noProxy", other())]);
+    let empty = route(vec![("url", Value::str("")), ("noProxy", ja(vec![]))]);
+    let listed = route(vec![("url", Value::str("")), ("noProxy", other())]);
+
+    for (key, value) in prev {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+
+    let proxy = Value::str("http://env-proxy:8080");
+    assert_eq!(absent, proxy, "an absent url reads HTTPS_PROXY");
+    assert!(empty.is_noval(), "an empty noProxy reads NO_PROXY");
+    assert_eq!(listed, proxy, "an empty url reads HTTPS_PROXY");
+}
+
+#[test]
+fn feature_proxy_an_empty_url_is_no_url() {
+    if !fh_present(&["proxy"]) {
+        return;
+    }
     let (server, calls) = fh_recorder(None);
     let f = Rc::new(RefCell::new(ProxyFeature::new()));
     let h = fh_make(
         Some(server),
-        vec![(fr(&f), jo(vec![("fromEnv", Value::Bool(true))]))],
+        vec![(
+            fr(&f),
+            jo(vec![("url", Value::str("")), ("noProxy", ja(vec![]))]),
+        )],
     );
     h.op(opspec("load"));
-
-    match prev {
-        Some(v) => std::env::set_var("HTTPS_PROXY", v),
-        None => std::env::remove_var("HTTPS_PROXY"),
-    }
-
-    assert_eq!(
-        getp(&rec_fetchdef(&calls, 0), "proxy"),
-        Value::str("http://env-proxy:8080"),
-        "expected env proxy"
+    assert!(
+        getp(&rec_fetchdef(&calls, 0), "proxy").is_noval(),
+        "an empty url must not route"
     );
 }
 
@@ -3281,6 +3315,27 @@ fn feature_retry_sends_a_stream_again_only_from_a_fresh_open() {
     let res = h.op(FhOpSpec { op: "create".into(), method: "POST".into(), body: Value::str("bytes"), ..Default::default() });
     assert!(res.ok, "D5");
     assert_eq!(bodies.borrow().len(), 3);
+}
+
+// An empty header option names the default header, as the idempotency
+// feature reads it.
+#[test]
+fn feature_retry_reads_an_empty_idempotency_header_as_the_default() {
+    let client = RUSTCRATE::test_sdk(Value::Noval, at_path(&jo(vec![(
+        "feature",
+        jo(vec![("idempotency", jo(vec![("header", Value::str(""))]))]),
+    )])));
+    let ctx = client.get_root_ctx();
+    let write = |headers: Value| jo(vec![("method", Value::str("POST")), ("headers", headers)]);
+    assert!(
+        RUSTCRATE::utility::transfer::idempotent(
+            &ctx, &write(jo(vec![("Idempotency-Key", Value::str("k1"))]))),
+        "a write keyed under the default header may be sent again"
+    );
+    assert!(
+        !RUSTCRATE::utility::transfer::idempotent(&ctx, &write(Value::empty_map())),
+        "an unkeyed write may not"
+    );
 }
 
 #[test]

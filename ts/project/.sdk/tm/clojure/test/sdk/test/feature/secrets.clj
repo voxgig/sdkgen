@@ -1,9 +1,9 @@
 ;; ProjectName SDK secrets feature behaviour tests.
 ;;
-;; The contract under test: the `apikey` OPTION keeps its exact old meaning
+;; The contract under test: the credential OPTION keeps its exact old meaning
 ;; and always wins, because the feature places it FIRST in the provider
-;; chain (a `memory` store named `options`) - explicit-beats-lookup falls
-;; out of sekreto's first-hit rule rather than from special-case logic.
+;; chain (a store named `options`) - explicit-beats-lookup falls out of
+;; sekreto's first-hit rule rather than from special-case logic.
 ;; With the feature inactive nothing changes at all. With it active and the
 ;; option unset, the chain supplies the credential instead. A provider MISS
 ;; falls through unauthenticated; a provider ERROR FAILS the operation.
@@ -44,16 +44,25 @@
 ;; Where the API's scheme signs, each client is pinned to one placing a key.
 (defn- keyed-or [opts] (or (t/keyed opts) opts))
 
-;; Where the credential travels, as the config says u-prepare-auth places it,
-;; and under the DEFAULT client's auth.name, a header's lower-cased, else the
-;; name the API declares. Read from a default client because a test's
-;; `auth: nil` leaves no name.
+;; The scheme these clients use, the option it reads its credential from, and
+;; the name a memory store holds it under.
+(def ^:private SCHEME (when (some? (t/keyed)) (t/scheme-of (keyed-or (vs/jm)))))
+(def ^:private CREDID (or (first (t/slot-ids SCHEME)) "apikey"))
+(def ^:private CREDKEY (str/upper-case (str/replace CREDID #"[^A-Za-z0-9]" "_")))
+
+;; The credential at its option, for the scheme these clients use.
+(defn- cred [value second] (t/credential value second SCHEME))
+
+;; Where the credential travels, as the scheme places it, and under the
+;; DEFAULT client's auth.name, a header's lower-cased, else the name the API
+;; declares. Read from a default client because a test's auth switched off
+;; leaves no name.
 (def ^:private CREDIN
-  (let [place (vs/getpath (t/at-home (vs/getprop (config/shared-config) "options")) "auth.in")]
+  (let [place (when (vs/ismap SCHEME) (vs/getpath SCHEME "auth.in"))]
     (if (and (string? place) (not= "" place)) place "header")))
 
 (def ^:private CREDNAME
-  (let [name (vs/getpath (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth.name")]
+  (let [name (vs/getpath (t/at-home (core/client-options (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth.name")]
     (cond
       (not (and (string? name) (not= "" name))) core/HEADER-AUTH
       (= "header" CREDIN) (.toLowerCase ^String name java.util.Locale/ROOT)
@@ -82,7 +91,7 @@
 ;; otherwise turn these into a false RED (the control leg refused before it
 ;; reached the transport), and the rule under test lives at the transport,
 ;; downstream of the allow gate either way.
-(def ^:private ALLOWOP "create,update,load,list,remove,command,direct,graphql")
+(defn- allowop [] (vs/jt "create" "update" "load" "list" "remove" "command" "direct" "graphql"))
 
 
 ;; ---------------------------------------------------------------------------
@@ -93,6 +102,20 @@
 (defn- response [status data]
   (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
          "headers" (vs/jm) "body" "not-used" "json" (fn [] data)))
+
+;; A request's headers as spelled, a map.
+(defn- spelled [fetchdef]
+  (let [headers (vs/getprop fetchdef "headers")]
+    (into {} (map (fn [k] [(str k) (vs/getprop headers k)])) (if (vs/ismap headers) (vs/keysof headers) []))))
+
+;; The values a request carries under a header name, however it is spelled.
+(defn- values-of [call name]
+  (vec (for [[k v] (:headers call) :when (= (core/fold-name k) (core/fold-name name))] (str v))))
+
+;; A header name in lower case, and with its first letter upper case.
+(defn- spellings [name]
+  (let [lower (core/fold-name name)]
+    [lower (str (str/upper-case (subs lower 0 1)) (subs lower 1))]))
 
 
 ;; `reply` is (fn [n url fetchdef] -> [res err]); nil means 200 {ok true}.
@@ -113,6 +136,7 @@
                                    :values (if (vs/ismap headers)
                                              (str/join "\n" (map str (vals headers)))
                                              "")
+                                   :headers (spelled fetchdef)
                                    :method (vs/getprop fetchdef "method")
                                    :body (vs/getprop fetchdef "body")
                                    :redirect (vs/getprop fetchdef "redirect")
@@ -185,16 +209,20 @@
 ;; so core/u-fetcher really does call system.fetch.
 ;; ---------------------------------------------------------------------------
 
-(defn- live-sdk [stub & {:keys [apikey auth auth-nil secret secrets]}]
+(defn- live-sdk [stub & {:keys [credential auth auth-off secret secrets extra]}]
   (let [opts (vs/jm "base" BASE
-                    "allow" (vs/jm "op" ALLOWOP)
+                    "allow" (vs/jm "op" (allowop))
                     "system" (vs/jm "fetch" (:fetch stub)))]
-    (when apikey (.put ^java.util.Map opts "apikey" apikey))
-    (when secret (.put ^java.util.Map opts "secret" secret))
+    (.putAll ^java.util.Map opts (cred credential secret))
     (when auth (.put ^java.util.Map opts "auth" auth))
-    (when auth-nil (.put ^java.util.Map opts "auth" nil))
+    (when auth-off (.put ^java.util.Map opts "auth" (vs/jm "active" false)))
     (when secrets (.put ^java.util.Map opts "feature" (vs/jm "secrets" secrets)))
+    (when extra (.putAll ^java.util.Map opts extra))
     (client/make-sdk (t/at-path (keyed-or opts)))))
+
+
+;; The feature switched off, whatever the project's model says.
+(def ^:private OFF (vs/jm "active" false))
 
 
 (defn- sekopts [& kvs]
@@ -236,9 +264,9 @@
 ;; as it is.
 (defn- credential [token secret]
   (let [auth (when (= "header" CREDIN)
-               (vs/getprop (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth"))
+               (vs/getprop (t/at-home (core/client-options (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth"))
         prefix (let [p (vs/getprop auth "prefix")] (if (string? p) p ""))
-        value (if (= true (vs/getprop auth "basic"))
+        value (if (and (vs/ismap SCHEME) (= "basic" (vs/getprop SCHEME "kind")))
                 (.encodeToString (java.util.Base64/getEncoder)
                                  (.getBytes (str token ":" secret) "UTF-8"))
                 token)]
@@ -274,12 +302,14 @@
   (.clear ^java.util.List (:elsewhere o))
   (.clear ^java.util.List (:seen o))
   (reset! (:answer o) [status location])
-  (let [exchange (vs/jm "active" true "refresh" "REFRESH01")]
+  ;; Pinned, since a scheme holding `refresh` buys where its definition says.
+  (let [exchange (vs/jm "active" true "url" (str (:base o) "/auth/token"))]
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (client/direct (client/make-sdk
                     (t/at-path
                      (keyed-or (vs/jm "base" (:base o)
-                                      "allow" (vs/jm "op" ALLOWOP)
+                                      "refresh" "REFRESH01"
+                                      "allow" (vs/jm "op" (allowop))
                                       "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
                                                                           "exchange" exchange))))))
                    (vs/jm "path" "/thing"))))
@@ -299,7 +329,7 @@
         ctx (core/make-context
              (vs/jm "opname" opname "entity" {:get-name (fn [] "widget")})
              rootctx)
-        opts (t/at-home (core/client-options-map sdk))
+        opts (t/at-home (core/client-options sdk))
         gstr (fn [k] (let [v (vs/getprop opts k)] (if (string? v) v "")))
         spec (core/make-spec (vs/jm "base" (gstr "base") "prefix" (gstr "prefix")
                                     "suffix" (gstr "suffix") "path" "/widget"
@@ -344,29 +374,34 @@
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (sekopts "providers" (vs/jt store) "exchange" exchange)))
 
-;; The token endpoint answers ACCESS0<k> to the k-th purchase, stating
-;; `expires` when set and answering 500 from purchase `fail`; the API answers
-;; `api` of its call number.
-(defn- grant-fetch [& {:keys [expires fail api] :or {api (constantly 200)}}]
+;; The token endpoint, at `path` or else auth/token, answers ACCESS0<k> to the
+;; k-th purchase, stating `expires` when set and answering 500 from purchase
+;; `fail`; the API answers `api` of its call number.
+(defn- grant-fetch [& {:keys [expires fail api path] :or {api (constantly 200)}}]
   (let [issued (atom 0)
-        apicalls (atom 0)]
-    (counting-fetch
-     (fn [_n url _fd]
-       (if (str/ends-with? url "auth/token")
-         (let [k (swap! issued inc)
-               answer (vs/jm "access_token" (str "ACCESS0" k))]
-           (when expires (vs/setprop answer "expires_in" expires))
-           (if (and fail (>= k fail))
-             [(response 500 (vs/jm)) nil]
-             [(response 200 answer) nil]))
-         (let [status (api (swap! apicalls inc))]
-           [(response status (vs/jm "ok" (< status 400))) nil]))))))
+        apicalls (atom 0)
+        tail (str "/" (if (seq path) path "auth/token"))]
+    (assoc
+     (counting-fetch
+      (fn [_n url _fd]
+        (if (str/ends-with? url tail)
+          (let [k (swap! issued inc)
+                answer (vs/jm "access_token" (str "ACCESS0" k))]
+            (when expires (vs/setprop answer "expires_in" expires))
+            (if (and fail (>= k fail))
+              [(response 500 (vs/jm)) nil]
+              [(response 200 answer) nil]))
+          (let [status (api (swap! apicalls inc))]
+            [(response status (vs/jm "ok" (< status 400))) nil]))))
+     :tail tail)))
+
+(defn- token-tail [stub] (or (:tail stub) "/auth/token"))
 
 (defn- token-calls [stub]
-  (filterv #(str/ends-with? (str (:url %)) "auth/token") (deref (:calls stub))))
+  (filterv #(str/ends-with? (str (:url %)) (token-tail stub)) (deref (:calls stub))))
 
 (defn- api-calls [stub]
-  (filterv #(not (str/ends-with? (str (:url %)) "auth/token")) (deref (:calls stub))))
+  (filterv #(not (str/ends-with? (str (:url %)) (token-tail stub))) (deref (:calls stub))))
 
 ;; Every purchase was the grant: this form body, and the client's own Basic
 ;; credentials. Answers how many there were.
@@ -394,7 +429,7 @@
   (let [res (client/direct (client/make-sdk
                             (t/at-path
                              (keyed-or (vs/jm "base" "http://127.0.0.1:9/api"
-                                              "allow" (vs/jm "op" ALLOWOP)
+                                              "allow" (vs/jm "op" (allowop))
                                               "feature" (vs/jm "secrets" (grant-secrets {} (client-store)))))))
                            (vs/jm "path" "/thing"))]
     (str (core/err-msg (vs/getprop res "err")))))
@@ -421,11 +456,12 @@
    rec "secrets-exchange-the-client-credentials-grant"
    (fn []
      (let [probe (vs/jm "path" "/thing")
-           grant-sdk (fn [stub xextra] (live-sdk stub :secrets (grant-secrets xextra (client-store))))
+           grant-sdk (fn [stub xextra & [extra]]
+                       (live-sdk stub :secrets (grant-secrets xextra (client-store)) :extra extra))
            bought (atom 0)]
 
        (let [stub (grant-fetch)
-             res (client/direct (grant-sdk stub {"scope" "payments:read accounts"}) probe)]
+             res (client/direct (grant-sdk stub {} (vs/jm "client" (vs/jm "scope" "payments:read accounts"))) probe)]
          (t/is-eq (vs/getprop res "ok") true (brief res))
          (t/is-eq (count (token-calls stub)) 1 "one purchase")
          (swap! bought + (granted stub (str GRANTFORM "&scope=payments%3Aread+accounts") CLIENTPAIR
@@ -440,10 +476,24 @@
          (swap! bought + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
          (credential-is (:auth (second (api-calls stub))) "ACCESS01" "the token serves the next request"))
 
-       (let [stub (grant-fetch)
-             sdk (grant-sdk stub {"clientid" "EXPLICITID01" "clientsecret" "EXPLICITSECRET01"})]
-         (client/direct sdk probe)
-         (swap! bought + (granted stub GRANTFORM "EXPLICITID01:EXPLICITSECRET01" "explicit options"))
+       ;; The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+       (let [pair #(vs/jm "id" "EXPLICITID01" "secret" "EXPLICITSECRET01")
+             met (t/set-of (vs/jm "client" (pair) "base" BASE))
+             listed (when (vs/ismap met) (vs/getprop met "scheme"))
+             exchange (some #(when (vs/ismap %) (vs/getprop % "exchange")) (when (vs/islist listed) listed))
+             url (when (vs/ismap exchange) (vs/getprop exchange "url"))
+             scope (when (vs/ismap exchange) (vs/getprop exchange "scope"))
+             stub (grant-fetch :path (when (string? url)
+                                       (str/replace (str (.getPath (java.net.URI. ^String url))) #"^/+" "")))
+             sdk (grant-sdk stub {} (vs/jm "client" (pair)))
+             res (client/direct sdk probe)]
+         (t/is-eq (vs/getprop res "ok") true (brief res))
+         (t/is-eq (count (token-calls stub)) 1 "explicit options: one purchase")
+         (when (some? url)
+           (t/is-eq (:url (first (token-calls stub))) url "explicit options: the declared exchange"))
+         (swap! bought + (granted stub (str GRANTFORM (when (some? scope)
+                                                         (str "&scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))))
+                                  "EXPLICITID01:EXPLICITSECRET01" "explicit options"))
          (t/is-eq (sekreto/getfrom (secrets/sek (secrets/of sdk)) "options" "client.id") "EXPLICITID01"
                   "the explicit id seats in the options store"))
 
@@ -472,7 +522,7 @@
              (t/is-eq (vs/getprop res "ok") false (brief res))
              (t/is-true (str/includes? (str (core/err-msg (vs/getprop res "err")))
                                        (str "no client credentials: the provider chain has no 'client.id', "
-                                            "and feature.secrets.exchange.clientid is unset"))
+                                            "and " (t/path-of "client.id") " is unset"))
                         (brief res))
              (t/is-eq (sent stub) 0 (str "nothing went out: " (wire stub)))
 
@@ -494,7 +544,7 @@
                      basic (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String CLIENTPAIR "UTF-8"))
                      cleaned (core/ucall (core/client-root-ctx sdk) :clean
                                          (str "id " CLIENTID ", secret " CLIENTSECRET ", basic " basic))
-                     surfaces [(flat (core/client-options-map sdk))
+                     surfaces [(flat (core/client-options sdk))
                                (brief failed)
                                (brief broken)
                                (str cleaned)]
@@ -520,7 +570,7 @@
                      (let [issued (atom 0)
                            stub (counting-fetch
                                  (fn [_n url _fd]
-                                   (if (str/ends-with? url "auth/token")
+                                   (if (str/ends-with? url "/auth/token")
                                      [(response 200 (vs/jm "access_token"
                                                            (str "ACCESS0" (swap! issued inc)))) nil]
                                      [(response 401 (vs/jm "err" "refused")) nil])))
@@ -531,7 +581,7 @@
                                   (str "expected a bare message, got: " msg))
                        stub))
            counted (fn [i] (swap! seen update i inc))]
-       (let [stub (refused (sekopts "providers" (vs/jt (fixed-provider "apikey" "BAREKEY01"))))]
+       (let [stub (refused (sekopts "providers" (vs/jt (fixed-provider CREDID "BAREKEY01"))))]
          (credential-is (:auth (first (api-calls stub))) "BAREKEY01" "resolved")
          (counted 0))
        (let [stub (refused (sekopts "name" "refresh_token"
@@ -549,6 +599,80 @@
                        ", after a purchase: " b ", with none: " c)))))))
 
 
+;; A header the caller set under the scheme's name: one that a call passes is
+;; kept, and one of the client's headers option gives way to a credential the
+;; client holds. A query or cookie credential has no header to set.
+(defn- caller-header-checks [rec]
+  (let [names (if (= "header" CREDIN) (spellings CREDNAME) [])
+        states ["option" "empty" "key" "token"]
+        ;; A client: the key as its option with the feature off, or the feature
+        ;; on with a chain that resolves nothing, the key, or a refresh token
+        ;; that buys one.
+        client-in (fn [stub state & more]
+                    (apply live-sdk stub
+                           (concat
+                            (case state
+                              "option" [:credential "HELDKEY01" :secret "PASS01"]
+                              "empty" [:secrets (sekopts "providers" (vs/jt))]
+                              "key" [:secrets (sekopts "providers" (vs/jt (fixed-provider CREDID "HELDKEY01")))]
+                              "token" [:secrets (sekopts "name" "refresh_token"
+                                                         "providers" (vs/jt (fixed-provider "refresh_token" "REFRESH01"))
+                                                         "exchange" (vs/jm "active" true))])
+                            more)))
+        ;; A call giving the header as an argument that its operation declares.
+        by-argument (fn [sdk name]
+                      (let [point (vs/jm "args" (vs/jm "header" (vs/jt (vs/jm "name" "own" "orig" name))))
+                            ctx (core/make-context (vs/jm "opname" "load" "point" point
+                                                          "reqmatch" (vs/jm "own" "OWN01"))
+                                                   (core/client-root-ctx sdk))
+                            [_ err] ((core/uget ctx :fetcher) ctx (str BASE "/thing")
+                                                              (vs/jm "method" "GET" "headers" (vs/jm name "OWN01")))]
+                        (t/is-nil err (str (core/err-msg err)))))]
+
+    (t/run-check
+     rec "secrets-a-calls-own-header-goes-out-as-passed-and-its-refusal-buys-nothing"
+     (fn []
+       (let [kept (atom 0)]
+         (doseq [state states name names]
+           (let [stub (grant-fetch :api (constantly 401))
+                 sdk (client-in stub state)]
+             (client/direct sdk (vs/jm "path" "/thing" "ctrl" (vs/jm "headers" (vs/jm name "OWN01"))))
+             (client/direct sdk (vs/jm "path" "/thing" "headers" (vs/jm name "OWN01")))
+             (by-argument sdk name)
+             (t/is-eq (count (token-calls stub)) 0 (str state ": a token was bought"))
+             (t/is-eq (count (api-calls stub)) 3 (str state ": a refusal was retried"))
+             (doseq [call (api-calls stub)]
+               (t/is-eq (values-of call name) ["OWN01"] (str state ": " name ": " (pr-str (:headers call))))
+               (swap! kept inc))))
+         (println (str "secrets: the call's own header kept on " @kept " of "
+                       (* 3 (count states) (count names)) " request(s)")))))
+
+    (t/run-check
+     rec "secrets-the-clients-header-gives-way-to-a-credential-the-client-holds-and-to-nothing-else"
+     (fn []
+       (let [tally (atom {:sent 0 :replaced 0})]
+         (doseq [on [true false] state states name names]
+           (let [stub (grant-fetch :api (constantly 401))
+                 sdk (client-in stub state :auth-off (not on) :extra (vs/jm "headers" (vs/jm name "OWN01")))
+                 which (str "auth " (if on "on" "off") ", " state ": " name)
+                 bought (and on (= "token" state))
+                 held (and on (not= "empty" state))]
+             (client/direct sdk (vs/jm "path" "/thing"))
+             (t/is-eq (count (token-calls stub)) (if bought 2 0) which)
+             (t/is-eq (count (api-calls stub)) (if bought 2 1) which)
+             (doseq [[i call] (map-indexed vector (api-calls stub))
+                     :let [values (values-of call name)
+                           seen (str which ": " (pr-str (:headers call)))]]
+               (t/is-eq (count values) 1 seen)
+               (if held
+                 (credential-is (first values) (if bought (str "ACCESS0" (inc i)) "HELDKEY01") seen
+                                (if (= "option" state) "PASS01" ""))
+                 (t/is-eq values ["OWN01"] seen))
+               (swap! tally update (if held :replaced :sent) inc))))
+         (println (str "secrets: the client's header sent on " (:sent @tally) " request(s), replaced on "
+                       (:replaced @tally))))))))
+
+
 ;; ---------------------------------------------------------------------------
 
 (defn- placement-checks [rec]
@@ -556,10 +680,10 @@
 
     ;; ---- INACTIVE COSTS NOTHING ----
 
-    (chk "secrets-inactive-apikey-unchanged"
+    (chk "secrets-inactive-credential-unchanged"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :apikey "OPTKEY01" :secret "PASS01")
+                 sdk (live-sdk stub :credential "OPTKEY01" :secret "PASS01" :secrets OFF)
                  res (client/direct sdk (vs/jm "path" "/thing"))]
              (t/is-true (= true (vs/getprop res "ok")) (str "direct failed: " (brief res)))
              (t/is-eq (sent stub) 1 "one request")
@@ -567,33 +691,33 @@
              ;; No feature, no instance.
              (t/is-nil (feature-of sdk "secrets") "no secrets feature installed"))))
 
-    (chk "secrets-inactive-no-apikey-no-header"
+    (chk "secrets-inactive-no-credential-no-header"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :auth-nil true)]
+                 sdk (live-sdk stub :auth-off true :secrets OFF)]
              (client/direct sdk (vs/jm "path" "/thing"))
              (t/is-eq (sent stub) 1 "one request")
              (t/is-nil (:auth (call-at stub 0)) "no credential header"))))
 
-    ;; ---- apikey KEEPS ITS MEANING ----
+    ;; ---- the credential option KEEPS ITS MEANING ----
 
-    (chk "secrets-apikey-option-wins-on-the-wire"
+    (chk "secrets-credential-option-wins-on-the-wire"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :apikey "OPTKEY01"
+                 sdk (live-sdk stub :credential "OPTKEY01"
                                :secrets (sekopts "providers"
-                                                 (vs/jt (fixed-provider "apikey" "CHAINKEY01"))))
+                                                 (vs/jt (fixed-provider CREDID "CHAINKEY01"))))
                  res (client/direct sdk (vs/jm "path" "/thing"))]
              (t/is-true (= true (vs/getprop res "ok")) (str "direct failed: " (brief res)))
              (t/is-eq (sent stub) 1 "one request")
-             (credential-is (:auth (call-at stub 0)) "OPTKEY01" "apikey wins")
+             (credential-is (:auth (call-at stub 0)) "OPTKEY01" "the credential option wins")
              ;; The explicit option is a REAL STORE, not a special case: a
              ;; directed read names it like any other provider.
              ;; Reached through the feature's own public accessor, which is
              ;; the clojure spelling of ts's sdk.secrets().
              (let [f (secrets/of sdk)]
                (t/is-some f "secrets feature installed")
-               (t/is-eq (sekreto/getfrom (secrets/sek f) "options" "apikey")
+               (t/is-eq (sekreto/getfrom (secrets/sek f) "options" CREDID)
                         "OPTKEY01" "directed read of the options store")))))
 
     (chk "secrets-a-resolved-key-is-placed-as-prepare-auth-places-it"
@@ -601,16 +725,16 @@
            (let [stub (counting-fetch)
                  sdk (live-sdk stub :secret "PASS01"
                                :secrets (sekopts "providers"
-                                                 (vs/jt (fixed-provider "apikey" "CHAINKEY05"))))
+                                                 (vs/jt (fixed-provider CREDID "CHAINKEY05"))))
                  res (client/direct sdk (vs/jm "path" "/thing"))]
              (t/is-true (= true (vs/getprop res "ok")) (str "direct failed: " (brief res)))
              (credential-is (:auth (call-at stub 0)) "CHAINKEY05" "the secret kept" "PASS01"))))
 
-    (chk "secrets-omitted-apikey-defers-to-the-chain"
+    (chk "secrets-omitted-credential-defers-to-the-chain"
          (fn []
            (let [stub (counting-fetch)
                  sdk (live-sdk stub :secrets (sekopts "providers"
-                                                      (vs/jt (fixed-provider "apikey" "CHAINKEY01"))))
+                                                      (vs/jt (fixed-provider CREDID "CHAINKEY01"))))
                  f (feature-of sdk "secrets")]
              (t/is-some f "secrets feature installed")
              ;; Nothing is resolved before the first operation: init builds
@@ -621,18 +745,18 @@
              (credential-is (:auth (call-at stub 0)) "CHAINKEY01" "chain")
              (t/is-eq (secrets/credential f) "CHAINKEY01" "held in feature state")
              ;; THE SHARED OPTIONS MAP IS NEVER WRITTEN.
-             (t/is-eq (vs/getprop (t/at-home (client/options-map sdk)) "apikey") ""
-                      "the options map is untouched"))))
+             (t/is-true (contains? #{nil ""} (t/walk (t/at-home (client/options sdk)) CREDID))
+                        "the options map is untouched"))))
 
     (chk "secrets-custom-provider-is-asked-for-the-right-name"
          (fn []
            (let [asked (atom [])
                  stub (counting-fetch)
                  sdk (live-sdk stub :secrets (sekopts "providers"
-                                                      (vs/jt (watching-provider asked "apikey" "CUSTOM01"))))]
+                                                      (vs/jt (watching-provider asked CREDID "CUSTOM01"))))]
              (client/direct sdk (vs/jm "path" "/thing"))
              (credential-is (:auth (call-at stub 0)) "CUSTOM01" "custom provider")
-             (t/is-deep (vec @asked) ["apikey"] "asked for the configured secret name"))))
+             (t/is-deep (vec @asked) (t/slot-ids SCHEME) "asked for each of the scheme's records by its id"))))
 
     (chk "secrets-a-miss-everywhere-sends-unauthenticated"
          (fn []
@@ -670,7 +794,7 @@
              (let [control (counting-fetch)
                    ok (client/direct
                        (live-sdk control :secrets (sekopts "providers"
-                                                           (vs/jt (fixed-provider "apikey" "RAWKEY01"))))
+                                                           (vs/jt (fixed-provider CREDID "RAWKEY01"))))
                        (vs/jm "path" "/thing"))]
                (t/is-eq (vs/getprop ok "ok") true (str "the control request failed: " (brief ok)))
                (t/is-eq (sent control) 1
@@ -693,7 +817,7 @@
              (let [control (counting-fetch)
                    ok (client/graphql
                        (live-sdk control :secrets (sekopts "providers"
-                                                           (vs/jt (fixed-provider "apikey" "RAWKEY01"))))
+                                                           (vs/jt (fixed-provider CREDID "RAWKEY01"))))
                        "{ thing }" nil)]
                (t/is-eq (vs/getprop ok "ok") true (str "the control request failed: " (brief ok)))
                (t/is-eq (sent control) 1
@@ -715,7 +839,7 @@
              (let [control (counting-fetch)
                    ok (entity-op
                        (live-sdk control :secrets (sekopts "providers"
-                                                           (vs/jt (fixed-provider "apikey" "RAWKEY01"))))
+                                                           (vs/jt (fixed-provider CREDID "RAWKEY01"))))
                        "load")]
                (t/is-eq (:ok ok) true (str "the control entity op failed: " (:msg ok)))
                (t/is-eq (sent control) 1
@@ -731,7 +855,7 @@
                  flaky (reify provider/Provider
                          (lookup [_ n]
                            (when @broken (throw (sekreto/sekretoerror "vault unreachable")))
-                           (when (= n "apikey") "RECOVERED01"))
+                           (when (= n CREDID) "RECOVERED01"))
                          (describe [_] "flaky:test"))
                  stub (counting-fetch)
                  sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt flaky)))]
@@ -755,31 +879,28 @@
                  sdk (live-sdk stub :secrets
                                (sekopts "providers"
                                         (vs/jt (vs/jm "kind" "memory" "name" "local"
-                                                      "values" (vs/jm "APIKEY" "MEMKEY01")))))]
+                                                      "values" (vs/jm CREDKEY "MEMKEY01")))))]
              (client/direct sdk (vs/jm "path" "/thing"))
              (credential-is (:auth (call-at stub 0)) "MEMKEY01" "struct-map spec"))))
 
-    ;; A KEYWORD-keyed spec does not survive option validation - it arrives
-    ;; as {":kind" nil}, keys renamed and values dropped. That is refused at
-    ;; the chain build and the transport gate REFUSES THE REQUEST: a
-    ;; misconfigured chain must never degrade into an unauthenticated send,
-    ;; and the message has to name the mistake rather than surface as
-    ;; "unknown provider kind: " with an empty kind.
+    ;; A KEYWORD-keyed spec does not pass option validation: the client is
+    ;; refused as it is built, naming the option, so a misconfigured chain
+    ;; never degrades into an unauthenticated send.
     (chk "secrets-a-keyword-keyed-spec-fails-closed-with-a-clear-message"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :secrets
-                               (sekopts "providers"
-                                        (vs/jt {:kind "memory" :name "local"
-                                                :values {"APIKEY" "KWKEY01"}})))
-                 res (client/direct sdk (vs/jm "path" "/thing"))]
-             (t/is-eq (vs/getprop res "ok") false (str "expected a failure, got " (brief res)))
+                 thrown (try (live-sdk stub :secrets
+                                       (sekopts "providers"
+                                                (vs/jt {:kind "memory" :name "local"
+                                                        :values {CREDKEY "KWKEY01"}})))
+                             nil
+                             (catch Throwable e e))
+                 e (when (some? thrown) (core/ex->sdk thrown))]
+             (t/is-eq (:code e) "options_invalid" (str "expected options_invalid, got " (pr-str thrown)))
+             (t/is-true (str/includes? (str (:msg e)) "feature.secrets")
+                        (str "the message names the option: " (pr-str (:msg e))))
              (t/is-eq (sent stub) 0
-                      (str "nothing may reach the wire on a broken chain: " (wire stub)))
-             (t/is-true (str/includes? (core/err-msg (vs/getprop res "err"))
-                                       "unusable provider chain entry")
-                        (str "expected the chain-entry message, got "
-                             (pr-str (core/err-msg (vs/getprop res "err"))))))))
+                      (str "nothing may reach the wire on a broken chain: " (wire stub))))))
 
     ;; ---- THE CACHE OPTION MEANS WHAT IT SAYS ----
 
@@ -787,7 +908,7 @@
          (fn []
            (let [n (atom 0)
                  rotating (reify provider/Provider
-                            (lookup [_ _] (str "ROT0" (swap! n inc)))
+                            (lookup [_ nm] (when (= nm CREDID) (str "ROT0" (swap! n inc))))
                             (describe [_] "rotating:test"))
                  stub (counting-fetch)
                  sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt rotating)))]
@@ -801,7 +922,7 @@
          (fn []
            (let [n (atom 0)
                  rotating (reify provider/Provider
-                            (lookup [_ _] (str "ROT0" (swap! n inc)))
+                            (lookup [_ nm] (when (= nm CREDID) (str "ROT0" (swap! n inc))))
                             (describe [_] "rotating:test"))
                  stub (counting-fetch)
                  sdk (live-sdk stub :secrets (sekopts "cache" false
@@ -823,9 +944,10 @@
            (let [present (atom false)
                  n (atom 0)
                  late (reify provider/Provider
-                        (lookup [_ _]
-                          (swap! n inc)
-                          (when @present "LATEKEY01"))
+                        (lookup [_ nm]
+                          (when (= nm CREDID)
+                            (swap! n inc)
+                            (when @present "LATEKEY01")))
                         (describe [_] "late:test"))
                  stub (counting-fetch)
                  sdk (live-sdk stub :secrets (sekopts "providers" (vs/jt late)))]
@@ -839,22 +961,21 @@
                         "the MISS was cached: a secret that appears later can never be picked up")
                (credential-is (:auth (call-at stub 1)) "LATEKEY01" "late secret")))))
 
-    ;; ---- auth: nil SUPPRESSES, chain or no chain ----
+    ;; ---- auth switched off SUPPRESSES, chain or no chain ----
 
-    (chk "secrets-auth-nil-suppresses-the-credential"
+    (chk "secrets-auth-off-suppresses-the-credential"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :apikey "OPTKEY01" :auth-nil true
+                 sdk (live-sdk stub :credential "OPTKEY01" :auth-off true
                                :secrets (sekopts "providers"
-                                                 (vs/jt (fixed-provider "apikey" "CHAINKEY01"))))]
+                                                 (vs/jt (fixed-provider CREDID "CHAINKEY01"))))]
              (client/direct sdk (vs/jm "path" "/thing"))
              (t/is-eq (sent stub) 1 "the request still goes out")
              (t/is-nil (:auth (call-at stub 0))
                        "nothing on the wire, even though the chain resolved")
-             ;; The suppression SURVIVES option validation rather than being
-             ;; replaced by the optspec's default auth map.
-             (t/is-nil (vs/getprop (t/at-home (client/options-map sdk)) "auth")
-                       "options.auth is a present null"))))
+             ;; The switch SURVIVES option validation.
+             (t/is-eq (t/walk (t/at-home (client/options sdk)) "auth.active") false
+                      "auth off survives validate"))))
 
     ;; ---- THE ACCESS-TOKEN EXCHANGE ----
 
@@ -915,13 +1036,26 @@
                (credential-is (:auth (call-at stub 1)) "ACCESS01" "attempt 1, the secret kept" "PASS01")
                (credential-is (:auth (call-at stub 3)) "ACCESS02" "the retry, the secret kept" "PASS01"))))
 
-      ;; Whichever scheme the client chose, and whatever it says of Basic, the
-      ;; re-placed token is what u-prepare-auth places with it as the credential.
+      ;; Whichever scheme the client chose, the re-placed token is what
+      ;; u-prepare-auth places with it as the credential.
       (chk "secrets-exchange-a-token-bought-on-a-refusal-is-re-placed-as-prepare-auth-places-it-for-the-same-options"
            (fn []
-             (let [auths [(vs/jm) (vs/jm "basic" true)]]
+             (let [where (fn [sch] (let [w (when (vs/ismap sch) (vs/getpath sch "auth.in"))]
+                                     (if (and (string? w) (not= "" w)) w "header")))
+                   schemes (let [l (vs/getprop (config/shared-config) "schemes")]
+                             (if (vs/islist l) (filterv vs/ismap (vec l)) []))
+                   used (when (vs/ismap SCHEME) (vs/getprop SCHEME "name"))
+                   auths (into [(vs/jm)]
+                               (for [sch schemes
+                                     :let [nm (vs/getprop sch "name")]
+                                     :when (and (string? nm) (not= "" nm) (not= nm used)
+                                                (contains? (set t/PLACING) (vs/getprop sch "kind"))
+                                                (= (where sch) (where (first schemes))))]
+                                 (vs/jm "scheme" nm)))]
                (doseq [auth auths]
-                 (let [issued (atom 0)
+                 (let [chosen (or (first (filter #(= (vs/getprop auth "scheme") (vs/getprop % "name")) schemes))
+                                  SCHEME)
+                       issued (atom 0)
                        apicalls (atom 0)
                        stub (counting-fetch
                              (fn [_n url _fd]
@@ -931,12 +1065,12 @@
                                  (if (= 1 (swap! apicalls inc))
                                    [(response 401 (vs/jm "err" "expired")) nil]
                                    [(response 200 (vs/jm "ok" true)) nil]))))
-                       _ (client/direct (live-sdk stub :secret "PASS01" :auth (vs/clone auth) :secrets (xsecrets))
+                       _ (client/direct (live-sdk stub :auth (vs/clone auth) :secrets (xsecrets)
+                                                  :extra (t/credential nil "PASS01" chosen))
                                         (vs/jm "path" "/thing"))
                        fetchdef (client/prepare (client/test-sdk nil (t/at-path
-                                                                         (keyed-or (vs/jm "apikey" "ACCESS02"
-                                                                                          "secret" "PASS01"
-                                                                                          "auth" (vs/clone auth)))))
+                                                                         (keyed-or (doto (t/credential "ACCESS02" "PASS01" chosen)
+                                                                                     (.put "auth" (vs/clone auth))))))
                                                 (vs/jm "path" "/"))]
                    (t/is-eq (:auth (call-at stub 3)) (placed (vs/getprop fetchdef "url") (vs/getprop fetchdef "headers"))
                             (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))
@@ -1000,14 +1134,14 @@
                (println (str "secrets: exchange.url bought " (count (token-calls stub))
                              " token(s) at its endpoint, and construction refused " (count bad) " url(s)")))))
 
-      (chk "secrets-exchange-with-auth-nil-never-buys-or-retries"
+      (chk "secrets-exchange-with-auth-off-never-buys-or-retries"
            (fn []
              (let [stub (counting-fetch
                          (fn [_n url _fd]
                            (if (str/ends-with? url tokenpath)
                              [(response 200 (vs/jm "access_token" "ACCESS01")) nil]
                              [(response 401 (vs/jm "err" "expired")) nil])))
-                   sdk (live-sdk stub :auth-nil true :secrets (xsecrets))]
+                   sdk (live-sdk stub :auth-off true :secrets (xsecrets))]
                (client/direct sdk (vs/jm "path" "/thing"))
                ;; NOTHING IS BOUGHT, and the API request goes out ONCE.
                ;;
@@ -1015,7 +1149,7 @@
                ;; WAS bought at resolution, because resolve! ran before
                ;; with-refresh's suppression check. A purchase is a
                ;; credential-bearing call - the refresh token travels to the
-               ;; token endpoint in the request body - so `auth: nil` was
+               ;; token endpoint in the request body - so auth switched off was
                ;; only ever half-held, and stopping the retry could not
                ;; unsend it. The suppression is now honoured before the
                ;; first purchase.
@@ -1113,15 +1247,457 @@
     (refusal-reads-bare rec)))
 
 
+;; ---------------------------------------------------------------------------
+;; Sets of schemes. The chain is asked for each record of the chosen set by
+;; its own id, and a scheme that buys its token buys where its definition
+;; says. Each check skips, by name, on an SDK without such a set.
+;; ---------------------------------------------------------------------------
+
+(def ^:private SETS
+  (let [s (vs/getprop (config/shared-config) "sets")]
+    (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
+
+(defn- set-schemes [s]
+  (let [l (vs/getprop s "scheme")] (if (vs/islist l) (filterv vs/ismap (vec l)) [])))
+
+;; The first set that sends one scheme alone, of this kind, as `also` allows.
+(defn- lone-set
+  ([kind] (lone-set kind (constantly true)))
+  ([kind also]
+   (first (filter #(let [l (set-schemes %)]
+                     (and (= 1 (count l)) (= kind (vs/getprop (first l) "kind")) (also (first l))))
+                  SETS))))
+
+;; The header a scheme sends its credential in; nil where it sends it in none.
+(defn- header-of [scheme]
+  (let [where (vs/getpath scheme "auth.in")
+        name (vs/getpath scheme "auth.name")]
+    (when (and (not= "hmac" (vs/getprop scheme "kind")) (not (#{"query" "cookie"} where)))
+      (if (and (string? name) (seq name)) name "Authorization"))))
+
+;; What a request carries under one scheme of a set, where that scheme places it.
+(defn- carried [call scheme]
+  (let [where (let [w (vs/getpath scheme "auth.in")] (if (#{"query" "cookie"} w) w "header"))
+        name (let [n (vs/getpath scheme "auth.name")] (if (and (string? n) (seq n)) n "Authorization"))
+        decode (fn [s] (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
+        found (case where
+                "query" (let [url (str (:url call))
+                              at (str/index-of url "?")]
+                          (for [pair (if (nil? at) [] (str/split (subs url (inc at)) #"&"))
+                                :let [[k v] (str/split pair #"=" 2)]
+                                :when (= name (decode k))]
+                            (decode v)))
+                "cookie" (for [piece (str/split (str/join ";" (values-of call "cookie")) #";")
+                               :let [[k v] (str/split (str/trim piece) #"=" 2)]
+                               :when (= name k)]
+                           (str v))
+                (values-of call name))]
+    (when (seq found) (str/join ", " found))))
+
+(defn- formed [scheme value]
+  (let [where (let [w (vs/getpath scheme "auth.in")] (if (string? w) w "header"))
+        prefix (vs/getpath scheme "auth.prefix")]
+    (if (and (= "header" where) (string? prefix) (seq prefix)) (str prefix " " value) value)))
+
+(defn- base64 [^String text]
+  (.encodeToString (java.util.Base64/getEncoder) (.getBytes text "UTF-8")))
+
+;; A transport that keeps each request as it was sent, answering the token
+;; endpoint at `path` with ACCESS01 and the API with each status in turn.
+(defn- set-fetch [& {:keys [path statuses] :or {path "auth/token" statuses [200]}}]
+  (let [calls (atom [])
+        apicalls (atom 0)
+        token? (fn [url] (str/ends-with? (str url) (str "/" path)))]
+    {:calls calls
+     :token token?
+     :fetch (fn [url fetchdef]
+              (swap! calls conj {:url (str url) :headers (spelled fetchdef) :body (vs/getprop fetchdef "body")})
+              (if (token? url)
+                [(response 200 (vs/jm "access_token" "ACCESS01")) nil]
+                (let [n (swap! apicalls inc)
+                      status (nth statuses (dec (min n (count statuses))))]
+                  [(response status (vs/jm "ok" (< status 400))) nil])))}))
+
+(defn- api-of [stub] (filterv #(not ((:token stub) (:url %))) @(:calls stub)))
+(defn- bought-of [stub] (filterv #((:token stub) (:url %)) @(:calls stub)))
+
+;; The chain: a memory store holding each value under the name it is asked by.
+(defn- chain [entries & kvs]
+  (apply sekopts "providers"
+         (vs/jt (vs/jm "kind" "memory" "name" "chain"
+                       "values" (apply vs/jm (mapcat (fn [[id v]] [(sekreto/envkey id) v]) entries))))
+         kvs))
+
+;; A live client of the named set, holding each given value at its record.
+(defn- set-sdk [stub setname base given secrets]
+  (let [opts (vs/jm "base" base
+                    "allow" (vs/jm "op" (allowop))
+                    "auth" (vs/jm "scheme" setname)
+                    "system" (vs/jm "fetch" (:fetch stub))
+                    "feature" (vs/jm "secrets" secrets))]
+    (doseq [[id v] given] (t/place opts (t/setting-path id) v))
+    (client/make-sdk (t/at-path opts))))
+
+;; The token endpoint a declared exchange names, as the transport sees it.
+(defn- token-path [exchange]
+  (let [url (vs/getprop exchange "url")]
+    (if (string? url) (str/replace (.getPath (java.net.URI. ^String url)) #"^/+" "") "auth/token")))
+
+(defn- set-skip [why]
+  (println (str "SKIP secrets: " why))
+  :skipped)
+
+;; The kinds of scheme that send a key as given, and those that buy a token.
+(def ^:private RAWKINDS #{"apikey" "bearer"})
+(def ^:private BUYING #{"client" "refresh"})
+
+;; A set of several schemes, each placing a key as given.
+(defn- raw-set? [s]
+  (let [l (set-schemes s)] (and (< 1 (count l)) (every? #(RAWKINDS (vs/getprop % "kind")) l))))
+
+(defn- distinct-env? [s]
+  (let [ids (t/set-ids s)] (= (count ids) (count (distinct (map sekreto/envkey ids))))))
+
+;; A field of a form-encoded body.
+(defn- form-field [body name]
+  (let [decode (fn [s] (java.net.URLDecoder/decode (str s) "UTF-8"))]
+    (some (fn [pair] (let [[k v] (str/split pair #"=" 2)] (when (= name (decode k)) (decode (or v "")))))
+          (str/split (str body) #"&"))))
+
+(defn- set-checks [rec]
+  (let [seen (atom {:records 0 :several 0 :basic 0 :signing 0 :first 0 :refresh 0 :credname 0
+                    :given 0 :scope 0 :again 0 :beside 0 :gave 0 :stood 0})
+        count! (fn [& kvs] (doseq [[k n] (partition 2 kvs)] (swap! seen update k + n)))]
+
+    (t/run-check
+     rec "secrets-sets-each-record-of-a-set-of-several-schemes-is-asked-of-the-chain-by-its-own-id"
+     (fn []
+       ;; Records that meet as environment names are one key in a memory store.
+       (if-let [set (first (filter #(and (raw-set? %) (distinct-env? %)) SETS))]
+         (let [ids (t/set-ids set)
+               value (fn [id] (str "CHAINED0" (.indexOf ^java.util.List ids id)))
+               stub (set-fetch)
+               res (client/direct (set-sdk stub (vs/getprop set "name") BASE []
+                                           (chain (map (fn [id] [id (value id)]) ids)))
+                                  (vs/jm "path" "/thing"))]
+           (t/is-eq (vs/getprop res "ok") true (brief res))
+           (doseq [scheme (set-schemes set)]
+             (t/is-eq (carried (first @(:calls stub)) scheme)
+                      (formed scheme (value (first (t/slot-ids scheme)))) (vs/getprop scheme "name")))
+           (count! :records (count ids) :several 1))
+         (set-skip "no set of this SDK sends several schemes that each place a key"))))
+
+    (t/run-check
+     rec "secrets-sets-feature-secrets-name-is-refused-where-the-chosen-set-asks-for-several-records"
+     (fn []
+       (if-let [set (first (filter #(< 1 (count (set-schemes %))) SETS))]
+         (let [thrown (try (set-sdk (set-fetch) (vs/getprop set "name") BASE [] (chain [] "name" "zzname"))
+                           nil
+                           (catch Throwable e e))
+               err (when thrown (core/ex->sdk thrown))]
+           (t/is-some err "the client was refused")
+           (t/is-eq (core/err-code err) "secrets_name" (str (core/err-msg err)))
+           (t/is-true (str/includes? (str (core/err-msg err)) (str "'" (vs/getprop set "name") "'"))
+                      (str (core/err-msg err))))
+         (set-skip "every set of this SDK holds one scheme"))))
+
+    (t/run-check
+     rec "secrets-sets-a-basic-set-asks-the-chain-for-its-user-and-its-password-by-their-ids"
+     (fn []
+       (if-let [set (lone-set "basic")]
+         (let [scheme (first (set-schemes set))
+               [user pass] (t/slot-ids scheme)
+               stub (set-fetch)
+               res (client/direct (set-sdk stub (vs/getprop set "name") BASE []
+                                           (chain [[user "CHAINUSER01"] [pass "CHAINPASS01"]]))
+                                  (vs/jm "path" "/thing"))]
+           (t/is-eq (vs/getprop res "ok") true (brief res))
+           (t/is-eq (carried (first @(:calls stub)) scheme)
+                    (formed scheme (base64 "CHAINUSER01:CHAINPASS01")) "the pair the chain holds")
+           (count! :records 2 :basic 1))
+         (set-skip "no set of this SDK sends HTTP Basic alone"))))
+
+    (t/run-check
+     rec "secrets-sets-the-signer-asks-the-chain-for-its-key-by-each-records-id"
+     (fn []
+       (let [set (lone-set "hmac")
+             config (config/shared-config)]
+         (if (or (nil? set) (nil? (vs/getpath config "feature.hmac")))
+           (set-skip "no set of this SDK signs alone with the hmac feature generated")
+           (let [scheme (first (set-schemes set))
+                 [id secret] (t/slot-ids scheme)
+                 header (let [h (vs/getpath scheme "hmac.header")]
+                          (core/fold-name (if (string? h) h "authorization")))
+                 ;; What a client sends: each request's headers.
+                 signed-by (fn [given secrets]
+                             (let [sent (atom [])
+                                   fetch (fn [_url fetchdef]
+                                           (swap! sent conj {:headers (spelled fetchdef)})
+                                           [(response 200 (vs/jm)) nil])
+                                   feature (vs/jm "hmac" (vs/jm "active" true))
+                                   opts (vs/jm "test" (vs/jm "active" true)
+                                               "base" "http://sign.test" "path" (vs/jm "prefix" "" "suffix" "")
+                                               "allow" (vs/jm "op" (allowop))
+                                               "auth" (vs/jm "scheme" (vs/getprop set "name"))
+                                               "system" (vs/jm "fetch" fetch "now" 1664932648 "nonce" "n0")
+                                               "feature" feature)]
+                               (when secrets (.put feature "secrets" secrets))
+                               (when (some? (vs/getpath config "feature.test"))
+                                 (.put feature "test" (vs/jm "active" false)))
+                               (doseq [[k v] given] (t/place opts k v))
+                               (client/direct (client/make-sdk (t/at-path opts)) (vs/jm "method" "GET" "path" "/thing"))
+                               @sent))
+                 signature (fn [requests] (first (values-of (first requests) header)))
+                 given (signed-by [[id "SIGNID01"] [secret "SIGNSECRET01"]] nil)
+                 chained (signed-by [] (chain [[id "SIGNID01"] [secret "SIGNSECRET01"]]))
+                 ;; With the exchange on, the set has no scheme to place a bought
+                 ;; token: it buys none, and its request goes out signed as before.
+                 exchanged (signed-by [[id "SIGNID01"] [secret "SIGNSECRET01"] ["refresh" "REFRESH01"]]
+                                      (vs/jm "active" true "exchange" (vs/jm "active" true)))
+                 requests (concat given chained exchanged)
+                 beside (vec (for [request requests
+                                   [k v] (:headers request)
+                                   :let [name (core/fold-name k)]
+                                   :when (and (not= header name)
+                                              (or (= "authorization" name)
+                                                  (some #(str/includes? (str v) %) ["SIGNID01" "SIGNSECRET01" "ACCESS"])))]
+                               name))]
+             (t/is-true (seq (signature given)) "the signer signed nothing with its key given")
+             (t/is-eq (signature chained) (signature given) "the chain's key signs as the given one")
+             (t/is-eq (signature exchanged) (signature given)
+                      "with the exchange on, the signing set did not sign as without it")
+             (t/is-eq (count requests) 3 "one request of each client")
+             (t/is-eq beside [] "a header beside the signature carried a credential")
+             (println (str "secrets: signed " (count requests) " request(s) in " header ", " (count beside)
+                           " credential header(s) beside it"))
+             (count! :records 2 :signing 1))))))
+
+    (t/run-check
+     rec "secrets-sets-a-client-scheme-spends-the-callers-token-first-then-buys-with-its-declared-exchange"
+     (fn []
+       (if-let [set (lone-set "client" #(vs/ismap (vs/getprop % "exchange")))]
+         (let [scheme (first (set-schemes set))
+               exchange (vs/getprop scheme "exchange")
+               url (vs/getprop exchange "url")
+               slot (vs/getprop scheme "slot")
+               stub (set-fetch :path (token-path exchange) :statuses [401 200])
+               res (client/direct (set-sdk stub (vs/getprop set "name") "http://grant.test/api"
+                                           [[(vs/getprop slot "token") "CALLER01"]
+                                            [(vs/getprop slot "id") "CLIENT01"]
+                                            [(vs/getprop slot "secret") "SECRET01"]]
+                                           (sekopts "providers" (vs/jt) "exchange" (vs/jm "active" true)))
+                                  (vs/jm "path" "/thing"))
+               api (api-of stub)
+               bought (bought-of stub)]
+           (t/is-eq (vs/getprop res "ok") true (brief res))
+           (t/is-eq (count api) 2 "the refused request and its retry")
+           (t/is-eq (carried (first api) scheme) (formed scheme "CALLER01") "the caller's token")
+           (t/is-eq (carried (second api) scheme) (formed scheme "ACCESS01") "the bought token")
+           (t/is-eq (count bought) 1 "one purchase, on the refusal")
+           (when (string? url) (t/is-eq (:url (first bought)) url "the declared exchange"))
+           (t/is-true (str/starts-with? (str (:body (first bought))) "grant_type=client_credentials")
+                      (str (:body (first bought))))
+           (t/is-eq (get (:headers (first bought)) "authorization") (str "Basic " (base64 "CLIENT01:SECRET01"))
+                    "the client's own Basic credentials")
+           (count! :first 1))
+         (set-skip "no set of this SDK sends a client credentials scheme with a declared exchange"))))
+
+    (t/run-check
+     rec "secrets-sets-a-refresh-scheme-asks-the-chain-for-its-refresh-token-by-that-records-id"
+     (fn []
+       (if-let [set (lone-set "refresh" #(and (vs/ismap (vs/getprop % "exchange"))
+                                             (string? (vs/getpath % "slot.refresh"))))]
+         (let [scheme (first (set-schemes set))
+               exchange (vs/getprop scheme "exchange")
+               token (vs/getpath scheme "slot.token")
+               refresh (vs/getpath scheme "slot.refresh")
+               field (let [r (vs/getprop exchange "request")] (if (string? r) r "refresh_token"))
+               sent (fn [call] (vs/getprop (core/json-parse (str (:body call))) field))
+               buy (fn [entries]
+                     (let [stub (set-fetch :path (token-path exchange) :statuses [401 200])
+                           res (client/direct (set-sdk stub (vs/getprop set "name") "http://grant.test/api"
+                                                       [[token "CALLER01"]]
+                                                       (chain entries "exchange" (vs/jm "active" true)))
+                                              (vs/jm "path" "/thing"))]
+                       (t/is-eq (vs/getprop res "ok") true (brief res))
+                       (t/is-eq (count (bought-of stub)) 1 "one purchase, on the refusal")
+                       stub))
+               stub (buy [[refresh "CHAINREFRESH01"] [token "WRONGREFRESH01"]])
+               api (api-of stub)]
+           (t/is-eq (count api) 2 "the refused request and its retry")
+           (t/is-eq (carried (first api) scheme) (formed scheme "CALLER01") "the caller's token")
+           (t/is-eq (carried (second api) scheme) (formed scheme "ACCESS01") "the bought token")
+           (t/is-eq (sent (first (bought-of stub))) "CHAINREFRESH01" "bought with the refresh record's own")
+           (count! :refresh 1)
+           ;; Where the chain holds it under the credential's name alone, as
+           ;; 5.1.0 asked for it, the exchange still finds it.
+           (let [stub (buy [[token "OLDREFRESH01"]])]
+             (t/is-eq (sent (first (bought-of stub))) "OLDREFRESH01" "bought with the credential's name")
+             (count! :credname 1)))
+         (set-skip "no set of this SDK sends a refresh scheme with a declared exchange"))))
+
+    (t/run-check
+     rec "secrets-sets-each-value-given-in-code-reaches-its-own-scheme-where-two-records-meet-as-environment-names"
+     (fn []
+       (if-let [set (first (filter #(and (raw-set? %) (not (distinct-env? %))) SETS))]
+         (let [ids (t/set-ids set)
+               value (fn [id] (str "GIVEN0" (.indexOf ^java.util.List ids id)))
+               stub (set-fetch)
+               res (client/direct (set-sdk stub (vs/getprop set "name") BASE (map (fn [id] [id (value id)]) ids)
+                                           (sekopts "providers" (vs/jt)))
+                                  (vs/jm "path" "/thing"))]
+           (t/is-eq (vs/getprop res "ok") true (brief res))
+           (doseq [scheme (set-schemes set)]
+             (t/is-eq (carried (first @(:calls stub)) scheme)
+                      (formed scheme (value (first (t/slot-ids scheme)))) (vs/getprop scheme "name")))
+           (count! :given (count ids)))
+         (set-skip "no set of this SDK sends two keys whose records meet as environment names"))))
+
+    (t/run-check
+     rec "secrets-sets-each-client-scheme-asks-for-its-token-with-the-scope-its-own-exchange-declares"
+     (fn []
+       (let [sets (filterv (fn [s] (let [l (set-schemes s)]
+                                     (and (= 1 (count l)) (= "client" (vs/getprop (first l) "kind"))
+                                          (let [scope (vs/getpath (first l) "exchange.scope")]
+                                            (and (string? scope) (seq scope))))))
+                           SETS)]
+         (if (empty? sets)
+           (set-skip "no set of this SDK sends a client scheme whose exchange declares a scope")
+           (doseq [set sets]
+             (let [scheme (first (set-schemes set))
+                   exchange (vs/getprop scheme "exchange")
+                   label (vs/getprop set "name")
+                   stub (set-fetch :path (token-path exchange))
+                   res (client/direct (set-sdk stub label "http://grant.test/api"
+                                               [[(vs/getpath scheme "slot.id") "CLIENT01"]
+                                                [(vs/getpath scheme "slot.secret") "SECRET01"]]
+                                               (sekopts "providers" (vs/jt) "exchange" (vs/jm "active" true)))
+                                      (vs/jm "path" "/thing"))
+                   bought (bought-of stub)]
+               (t/is-eq (vs/getprop res "ok") true (str label ": " (brief res)))
+               (t/is-eq (count bought) 1 (str label ": expected one purchase"))
+               (t/is-eq (form-field (:body (first bought)) "scope") (vs/getprop exchange "scope")
+                        (str label ": " (:body (first bought))))
+               (count! :scope 1)))))))
+
+    (t/run-check
+     rec "secrets-sets-a-set-the-chain-resolves-in-part-is-asked-again-on-the-next-request"
+     (fn []
+       (let [sets (filterv (fn [s] (let [l (set-schemes s)]
+                                     (and (= 2 (count l))
+                                          (some #(and (BUYING (vs/getprop % "kind"))
+                                                      (vs/ismap (vs/getprop % "exchange")))
+                                                l)
+                                          (some #(RAWKINDS (vs/getprop % "kind")) l))))
+                           SETS)]
+         (if (empty? sets)
+           (set-skip "no set of this SDK sends a key beside a scheme that buys its token")
+           (doseq [set sets]
+             (let [schemes (set-schemes set)
+                   buyer (first (filter #(BUYING (vs/getprop % "kind")) schemes))
+                   key (first (filter #(RAWKINDS (vs/getprop % "kind")) schemes))
+                   keyid (first (t/slot-ids key))
+                   label (vs/getprop set "name")
+                   given (if (= "client" (vs/getprop buyer "kind"))
+                           [[(vs/getpath buyer "slot.id") "CLIENT01"] [(vs/getpath buyer "slot.secret") "SECRET01"]]
+                           [[(vs/getpath buyer "slot.refresh") "REFRESH01"]])
+                   ;; The JVM cannot set an environment variable, so the key reaches
+                   ;; the chain through a provider of the test's own between the requests.
+                   late (atom nil)
+                   chained (reify provider/Provider
+                             (lookup [_ n] (when (= n keyid) @late))
+                             (describe [_] "late:test"))
+                   stub (set-fetch :path (token-path (vs/getprop buyer "exchange")))
+                   sdk (set-sdk stub label "http://grant.test/api" given
+                                (sekopts "providers" (vs/jt chained) "exchange" (vs/jm "active" true)))
+                   one (client/direct sdk (vs/jm "path" "/one"))
+                   _ (reset! late "LATEKEY01")
+                   two (client/direct sdk (vs/jm "path" "/two"))
+                   api (api-of stub)]
+               (t/is-eq (vs/getprop one "ok") true (str label ": " (brief one)))
+               (t/is-eq (vs/getprop two "ok") true (str label ": " (brief two)))
+               (t/is-eq (count api) 2 (str label ": expected two requests"))
+               (t/is-nil (carried (first api) key) label)
+               (t/is-eq (carried (second api) key) (formed key "LATEKEY01") (str label ": the second request"))
+               (t/is-eq (carried (second api) buyer) (formed buyer "ACCESS01") label)
+               (count! :again 1)))))))
+
+    ;; As u-prepare-auth has it for the options' own credentials: the caller's
+    ;; header stands in for the scheme it names, and under the first set's name
+    ;; gives way to another set the chain resolves.
+    (t/run-check
+     rec "secrets-sets-the-callers-header-goes-out-beside-a-set-the-chain-resolves-in-part-and-not-beside-another"
+     (fn []
+       (let [headers-of (fn [s] (keep header-of (set-schemes s)))
+             first-names (vec (headers-of (first SETS)))
+             lower (set (map core/fold-name first-names))
+             raw (filterv #(and (distinct-env? %) (every? (fn [x] (RAWKINDS (vs/getprop x "kind"))) (set-schemes %)))
+                          SETS)
+             several (filterv #(< 1 (count (set-schemes %))) raw)
+             others (filterv (fn [s] (and (seq first-names)
+                                          (not-any? #(contains? lower (core/fold-name %)) (headers-of s))))
+                             raw)
+             ;; The one request of a client of a set, with the caller's header
+             ;; and a chain that holds these options.
+             called (fn [s own ids]
+                      (let [stub (set-fetch)
+                            res (client/direct (set-sdk stub (vs/getprop s "name") BASE
+                                                        [["headers" (vs/jm own "CALLER01")]]
+                                                        (chain (map (fn [id] [id "CHAINED01"]) ids)))
+                                               (vs/jm "path" "/thing"))]
+                        (t/is-eq (vs/getprop res "ok") true (brief res))
+                        (t/is-eq (count (api-of stub)) 1 "one request")
+                        (first (api-of stub))))]
+         (if (and (empty? several) (empty? others))
+           (set-skip "no set of this SDK leaves a header for the caller to set")
+           (do
+             (doseq [s several
+                     [at scheme] (map-indexed vector (set-schemes s))
+                     :let [name (header-of scheme)
+                           partners (vec (keep-indexed (fn [i x] (when (not= i at) x)) (set-schemes s)))]
+                     :when name
+                     own (spellings name)
+                     :let [call (called s own (mapcat t/slot-ids partners))
+                           label (str own ": " (pr-str (:headers call)))]]
+               (t/is-eq (values-of call own) ["CALLER01"] label)
+               (doseq [partner partners]
+                 (t/is-eq (carried call partner) (formed partner "CHAINED01") label))
+               (count! :beside 1))
+             (doseq [s others own (mapcat spellings first-names)]
+               (let [call (called s own (t/set-ids s))]
+                 (t/is-eq (values-of call own) [] (str own " beside the set: " (pr-str (:headers call))))
+                 (count! :gave 1))
+               (let [call (called s own [])]
+                 (t/is-eq (values-of call own) ["CALLER01"] (str own ": " (pr-str (:headers call))))
+                 (count! :stood 1))))))))
+
+    (let [s @seen]
+      (println (str "secrets: sets asked the chain for " (:records s) " record(s) of " (:several s)
+                    " set(s) of several schemes, " (:basic s) " Basic set(s) and " (:signing s)
+                    " signing set(s), and spent the caller's token first in " (:first s) " client set(s)"))
+      (println (str "secrets: refresh sets asked the chain for the refresh token by its own id in "
+                    (:refresh s) " set(s), and by the credential's name where that held none in "
+                    (:credname s)))
+      (println (str "secrets: " (:given s) " value(s) given in code reached their own scheme, "
+                    (:scope s) " token request(s) carried their scheme's scope, and " (:again s)
+                    " set(s) resolved in part were asked again"))
+      (println (str "secrets: the caller's header went out beside " (:beside s)
+                    " set(s) resolved in part, gave way to " (:gave s) " other set(s), and went out for "
+                    (:stood s) " that resolved none")))))
+
+
 ;; An SDK whose clients sign, and that declares no scheme to pin, places no key.
 (defn- run-checks [rec]
   (if (nil? (t/keyed))
     (println (str "SKIP secrets: " t/UNKEYED))
-    (placement-checks rec)))
+    (do (placement-checks rec)
+        (caller-header-checks rec)
+        (set-checks rec))))
 
 
-;; Off by the config where it declares no auth, else by `auth: nil`: either
-;; way the feature places no credential, buys no token and retries nothing.
+;; Off by the config where it declares no auth, else by the auth.active option:
+;; either way the feature places no credential, buys no token and retries
+;; nothing.
 (defn- auth-off [rec declared]
   (t/run-check
    rec "secrets-auth-off-places-no-credential-and-buys-no-token"
@@ -1133,21 +1709,30 @@
                                               secrets))))
            tokenpath "auth/token"
            token? (fn [c] (str/ends-with? (str (:url c)) tokenpath))
+           ;; An unnamed exchange names its secret as with auth on, by the
+           ;; scheme's credential option, or not at all where the API declares
+           ;; no scheme.
            scenarios [["a key the chain resolves" nil
-                       (sekopts "providers" (vs/jt (fixed-provider "apikey" "OFFKEY01"))) 200]
-                      ["an explicit apikey" "OFFKEY02" (sekopts) 200]
+                       (sekopts "providers" (vs/jt (fixed-provider CREDID "OFFKEY01"))) 200]
+                      ["an explicit credential" "OFFKEY02" (sekopts) 200]
                       ["a refusal" nil
                        (sekopts "name" "refresh_token"
                                 "providers" (vs/jt (fixed-provider "refresh_token" "OFFREFRESH01"))
-                                "exchange" (vs/jm "active" true)) 401]]
-           totals (atom {:sent [] :bought 0})]
-       (doseq [[what apikey secrets-opts status] scenarios]
+                                "exchange" (vs/jm "active" true)) 401]
+                      ["an unnamed refresh exchange" nil
+                       (sekopts "exchange" (vs/jm "active" true)) 401
+                       (vs/jm "refresh" "OFFREFRESH01")]
+                      ["an unnamed client credentials exchange" nil
+                       (sekopts "exchange" (vs/jm "active" true "grant" "client_credentials")) 401
+                       (vs/jm "client" (vs/jm "id" "OFFKEY01" "secret" "OFFKEY02"))]]
+           totals (atom {:sent [] :bought 0 :unnamed 0})]
+       (doseq [[what given secrets-opts status extra] scenarios]
          (let [stub (counting-fetch
                      (fn [_n url _fd]
                        (if (str/ends-with? url tokenpath)
                          [(response 200 (vs/jm "access_token" "ACCESS01")) nil]
                          [(response status (vs/jm "ok" (< status 400))) nil])))
-               sdk (live-sdk stub :apikey apikey :auth-nil declared :secrets secrets-opts)]
+               sdk (live-sdk stub :credential given :auth-off declared :secrets secrets-opts :extra extra)]
            (client/direct sdk (vs/jm "path" "/thing"))
            (let [calls (deref (:calls stub))
                  api (remove token? calls)
@@ -1156,11 +1741,13 @@
              (t/is-eq bought 0 (str what ": no token bought"))
              (t/is-true (not-any? carries api) (str what ": no credential sent: " (wire stub)))
              (t/is-eq (secrets/credential (secrets/of sdk)) "" (str what ": nothing resolved"))
-             (swap! totals (fn [t] (-> t (update :sent into api) (update :bought + bought)))))))
+             (swap! totals (fn [t] (-> t (update :sent into api) (update :bought + bought)
+                                       (update :unnamed + (if (str/starts-with? what "an unnamed") 1 0))))))))
        (println (str "secrets: auth off by " (if declared "option" "config") ": "
                      (count (:sent @totals)) " request(s), "
                      (count (filter carries (:sent @totals))) " credential(s), "
-                     (:bought @totals) " token(s)"))))))
+                     (:bought @totals) " token(s)"))
+       (println (str "secrets: auth off with an unnamed exchange: " (:unnamed @totals) " client(s) built"))))))
 
 
 ;; Read from the config, never from a probe: an SDK whose config declares no

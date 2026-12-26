@@ -101,8 +101,18 @@ VALIDATE_GROUPS = {
     "range": False,
     "rest": False,
     "like": False,
+    "keys": False,
+    "match": False,
+    "contains": False,
+    "unique": False,
+    "if": False,
+    "defs": False,
     "unknown": False,
 }
+
+# A project corpus older than these groups lacks them, so each is skipped by
+# name there rather than failed.
+NEWER_GROUPS = ("keys", "match", "contains", "unique", "if", "defs")
 
 
 class TestStructUtility(unittest.TestCase):
@@ -679,9 +689,20 @@ class TestStructUtility(unittest.TestCase):
 
     def test_validate_groups(self):
         for name, nullflag in VALIDATE_GROUPS.items():
+            if name in NEWER_GROUPS and name not in validateSpec:
+                continue
             with self.subTest(group=name):
                 runsetflags(validateSpec[name], {"null": nullflag},
                             lambda vin: validate(vin.get("data"), vin.get("spec"), vin.get("inj")))
+
+    # The newer groups test_validate_groups passes over, named in a skip.
+    def test_validate_newer_groups(self):
+        absent = [name for name in NEWER_GROUPS if name not in validateSpec]
+        if absent:
+            self.skipTest(
+                "corpus predates "
+                + ", ".join("struct.validate." + name for name in absent)
+                + " - refresh .sdk/test/struct from create-sdkgen")
 
     def test_validate_every_group(self):
         groups = [name for name, group in validateSpec.items() if isinstance(group, dict)]

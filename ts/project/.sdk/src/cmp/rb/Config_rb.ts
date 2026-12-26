@@ -88,7 +88,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
@@ -106,16 +105,15 @@ const Config = cmp(async function Config(props: any) {
   // runtime can substitute {name} placeholders in base (see make_options).
   // `#` is escaped so a default can never open a Ruby interpolation.
   const rbs = (s: string) => JSON.stringify(s).replace(/#/g, '\\#')
-  const serverBlock = null == server ? '' :
-    '        "server" => {\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `          ${rbs(name)} => ${rbs(dflt)},\n`).join('') +
-    '        },\n'
+  const rbHash = (obj: any, pad: string): string => '{\n' +
+    Object.entries(obj).map(([key, val]: [string, any]) => `${pad}  ${rbs(key)} => ${
+      null != val && 'object' === typeof val ? rbHash(val, pad + '  ') : rbs(val)},\n`).join('') +
+    pad + '}'
+  const serverBlock = null == server ? '' : `        "server" => ${rbHash(server, '        ')},\n`
 
   const authBlock = null != auth
     ? `        "auth" => {
-          "prefix" => "${auth.prefix}",${auth.basic ? `
-          "basic" => true,` : ''}${null == auth.in ? '' : `
-          "in" => "${auth.in}",`}${null == auth.name ? '' : `
+          "prefix" => "${auth.prefix}",${null == auth.name ? '' : `
           "name" => "${auth.name}",`}
         },\n`
     : ''
@@ -201,15 +199,6 @@ ${featurePluginsBlock}  # Return the process-wide config, built once on first us
       "options" => {
         "base" => "${baseUrl}",
 ${serverBlock}${authBlock}        "headers" => ${formatRubyHash(headers, 4)},
-        "entity" => {
-`)
-
-    each(entity, (entity: any) => {
-      Content(`          "${entity.name}" => {},
-`)
-    })
-
-    Content(`        },
       },
       "entity" => ${templateSafe(LANG, formatRubyHash(
 configDef.entity, 3))},
@@ -240,7 +229,9 @@ function constructEntries(configDef: any): string {
     (null == configDef.needs ? '' :
       `      "needs" => ${formatRubyHash(configDef.needs, 3)},\n`) +
     (null == configDef.schemes ? '' :
-      `      "schemes" => ${templateSafe(LANG, formatRubyHash(configDef.schemes, 3))},\n`)
+      `      "schemes" => ${templateSafe(LANG, formatRubyHash(configDef.schemes, 3))},\n`) +
+    (null == configDef.sets ? '' :
+      `      "sets" => ${templateSafe(LANG, formatRubyHash(configDef.sets, 3))},\n`)
 }
 
 

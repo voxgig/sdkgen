@@ -20,15 +20,10 @@
 #include "../utility/make_options.hpp"
 #include "../utility/media.hpp"
 #include "../utility/option.hpp"
+#include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "hmac/HmacCrypto.hpp"
 #include "options.hpp"
-
-// The secrets feature is trimmed with its source where the model leaves it off.
-#if __has_include("secrets.hpp")
-#include "secrets.hpp"
-#define SDK_HMAC_HELD_CREDENTIAL 1
-#endif
 
 namespace sdk {
 
@@ -84,35 +79,49 @@ public:
                                                         hmaccrypto::tobytes(data)));
   }
 
+  // The hmac scheme of the client's set; none where it signs with none.
+  static Value signingScheme(const CtxPtr& ctx) {
+    Value schemes = getp(util::authSet(ctx), "scheme");
+    if (schemes.is_list()) {
+      for (const Value& scheme : *schemes.as_list()) {
+        if ("hmac" == as_str(getp(scheme, "kind"))) return scheme;
+      }
+    }
+    return Value::undef();
+  }
+
+  // The signing scheme's format, as the signer holds it.
+  static Value signingFormat(const CtxPtr& ctx) {
+    Value format = getp(signingScheme(ctx), "hmac");
+    return format.is_map() ? format : Value::undef();
+  }
+
 private:
   Value format_ = Value::undef();
 
-  // The chosen scheme's format; none where the client authenticates some other way.
-  static Value signingFormat(const CtxPtr& ctx) {
-    Value scheme = util::option(ctx, util::DERIVED().scheme);
-    if (is_nullish(util::option(ctx, util::OPTION("auth"))) ||
-        "hmac" != as_str(getp(scheme, "kind"))) {
-      return Value::undef();
-    }
-    return getp(scheme, "hmac");
+  // The path of the option a slot of the scheme reads.
+  static std::string slotPath(const Value& scheme, const std::string& slot) {
+    std::string id = util::slotId(scheme, slot);
+    return util::optionPath(id.empty() ? slot : id);
   }
 
   Value sign(CtxPtr ctx, const std::string& url, const Value& fetchdef) {
     const Value& format = format_;
     bool testmode = is_true(util::option(ctx, util::DERIVED().testmode));
 
-    std::string id = held();
-    if (id.empty()) id = as_str(util::option(ctx, util::OPTION("apikey")));
-    std::string secret = as_str(util::option(ctx, util::OPTION("password")));
+    Value scheme = signingScheme(ctx);
+    std::string idpath = slotPath(scheme, "id");
+    std::string secretpath = slotPath(scheme, "secret");
+    // Each read as the secrets feature resolved it, where it is on.
+    std::string id = as_str(util::heldOption(ctx, util::slotId(scheme, "id")));
+    std::string secret = as_str(util::heldOption(ctx, util::slotId(scheme, "secret")));
     if (id.empty() || secret.empty()) {
       if (testmode) return fetchdef;
       refuse(ctx, "hmac_credential",
-             "the hmac scheme signs with the " + util::optionPath("apikey") + " and " +
-                 util::optionPath("password") + " options, and " +
-                 util::optionPath(id.empty() ? "apikey" : "password") + " is not set");
+             "the hmac scheme signs with the " + idpath + " and " + secretpath +
+                 " options, and " + (id.empty() ? idpath : secretpath) + " is not set");
     }
 
-    Value scheme = util::option(ctx, util::DERIVED().scheme);
     std::string digest = util::uncarriedDigest(scheme);
     if (!digest.empty()) {
       std::string sdkname = as_str(Struct::getpath(ctx->config, {"main", "name"}), "SDK");
@@ -122,8 +131,7 @@ private:
     std::string decode = text(format, "decode");
     std::string key;
     if (!keyBytes(secret, decode, key)) {
-      refuse(ctx, "hmac_secret", "the " + util::optionPath("password") + " option is not " +
-                                     decode);
+      refuse(ctx, "hmac_secret", "the " + secretpath + " option is not " + decode);
     }
 
     std::vector<std::string> signParts = parts(format, "sign");
@@ -169,14 +177,6 @@ private:
 
     signedCount++;
     return withHeader(fetchdef, text(format, "header"), fill(valueParts, values));
-  }
-
-  std::string held() {
-#ifdef SDK_HMAC_HELD_CREDENTIAL
-    auto secrets = SecretsFeature::of(client);
-    if (secrets) return secrets->credential();
-#endif
-    return "";
   }
 
   [[noreturn]] void refuse(CtxPtr ctx, const std::string& code, const std::string& why) {
@@ -365,9 +365,7 @@ private:
     Value given = getp(fetchdef, "headers");
     if (given.is_map()) {
       for (const auto& kv : *given.as_map()) {
-        std::string lk = kv.first;
-        for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
-        if (lk != name) map_put(headers, kv.first, kv.second);
+        if (util::headerLower(kv.first) != name) map_put(headers, kv.first, kv.second);
       }
     }
     map_put(headers, name, Value(value));

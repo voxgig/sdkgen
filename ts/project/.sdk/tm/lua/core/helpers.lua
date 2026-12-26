@@ -247,6 +247,176 @@ function helpers.cookie_keep(header, names)
 end
 
 
+-- ASCII rules, as a field name is ASCII: lower-casing in the string library
+-- follows the C locale.
+---@param name any
+---@return string
+function helpers.fold(name)
+  return (string.gsub(tostring(name), "[A-Z]", function(c) return string.char(c:byte() + 32) end))
+end
+
+
+---@param headers any
+---@param names string[] in lower case
+function helpers.drop_headers(headers, names)
+  if type(headers) ~= "table" then
+    return
+  end
+  local drop = {}
+  for _, name in ipairs(names) do
+    drop[name] = true
+  end
+  for key in pairs(headers) do
+    if drop[helpers.fold(key)] then
+      headers[key] = nil
+    end
+  end
+end
+
+-- The control of a direct call, with the headers it passes beside it over the control's own.
+---@param fetchargs table|nil
+---@return table
+function helpers.direct_ctrl(fetchargs)
+  local ctrl = {}
+  for key, val in pairs(helpers.to_map(vs.getprop(fetchargs, "ctrl")) or {}) do
+    ctrl[key] = val
+  end
+  local own = vs.getprop(fetchargs, "headers")
+  if type(own) == "table" then
+    local headers, names = {}, {}
+    for key, val in pairs(helpers.to_map(ctrl.headers) or {}) do
+      headers[key] = val
+    end
+    for key in pairs(own) do
+      names[#names + 1] = helpers.fold(key)
+    end
+    helpers.drop_headers(headers, names)
+    for key, val in pairs(own) do
+      headers[key] = val
+    end
+    ctrl.headers = headers
+  end
+  return ctrl
+end
+
+
+-- The lower-case names of the headers a call passes itself, as a set.
+---@param ctx ProjectNameContext
+---@return table<string, boolean>
+function helpers.own_headers(ctx)
+  local own = {}
+  for _, arg in ipairs(helpers.call_args(ctx, "header")) do
+    if arg.val ~= nil then
+      own[helpers.fold(arg.wire)] = true
+    end
+  end
+  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
+  for name, val in pairs(type(call) == "table" and call or {}) do
+    if val ~= false then
+      own[helpers.fold(name)] = true
+    end
+  end
+  return own
+end
+
+
+---@param set any
+---@return table[]
+function helpers.set_schemes(set)
+  local out = {}
+  local list = type(set) == "table" and set.scheme or nil
+  for _, scheme in ipairs(type(list) == "table" and list or {}) do
+    if type(scheme) == "table" then
+      out[#out + 1] = scheme
+    end
+  end
+  return out
+end
+
+
+---@param ctx ProjectNameContext
+---@return table[]
+function helpers.config_sets(ctx)
+  local sets = type(ctx.config) == "table" and ctx.config.sets or nil
+  return type(sets) == "table" and sets or {}
+end
+
+
+-- The lower-case names of the headers the schemes send a credential in.
+---@param ctx ProjectNameContext
+---@param schemes table[]
+---@param lone boolean
+---@return string[]
+function helpers.scheme_headers(ctx, schemes, lone)
+  local asked = lone and optionmod.option(ctx, optionmod.OPTION["auth.name"]) or nil
+  local out = {}
+  local function add(name)
+    if type(name) == "string" and name ~= "" then
+      out[#out + 1] = helpers.fold(name)
+    end
+  end
+  for _, scheme in ipairs(schemes) do
+    local auth = type(scheme.auth) == "table" and scheme.auth or {}
+    if scheme.kind == "hmac" then
+      add(type(scheme.hmac) == "table" and scheme.hmac.header or nil)
+    elseif (auth["in"] or "header") == "header" then
+      add(auth.name)
+      add(asked)
+    end
+  end
+  return out
+end
+
+
+-- Beside a credential of the client's, a caller's header under a scheme's name
+-- stays only where the call passes it or its scheme lacks a credential.
+---@param ctx ProjectNameContext
+---@param headers any
+---@param own table<string, boolean>
+---@param lacking table[]
+function helpers.drop_caller_headers(ctx, headers, own, lacking)
+  local schemes = helpers.set_schemes(optionmod.declared_set(ctx))
+  local lone = #schemes == 1
+  local kept = {}
+  for _, name in ipairs(helpers.scheme_headers(ctx, lacking, lone)) do
+    kept[name] = true
+  end
+  local names = {}
+  for _, each in ipairs({
+    helpers.scheme_headers(ctx, helpers.set_schemes(helpers.config_sets(ctx)[1]), false),
+    helpers.scheme_headers(ctx, schemes, lone),
+  }) do
+    for _, name in ipairs(each) do
+      if not own[name] and not kept[name] then
+        names[#names + 1] = name
+      end
+    end
+  end
+  helpers.drop_headers(headers, names)
+end
+
+
+-- A redirect to another origin drops only the headers the registry knows.
+---@param ctx ProjectNameContext
+function helpers.register_headers(ctx)
+  local schemes = helpers.set_schemes(optionmod.declared_set(ctx))
+  local named = {}
+  for _, name in ipairs(helpers.scheme_headers(ctx, schemes, #schemes == 1)) do
+    named[name] = true
+  end
+  for _, set in ipairs(helpers.config_sets(ctx)) do
+    for _, name in ipairs(helpers.scheme_headers(ctx, helpers.set_schemes(set), false)) do
+      named[name] = true
+    end
+  end
+  local headers = type(ctx.spec) == "table" and ctx.spec.headers or nil
+  for name, val in pairs(type(headers) == "table" and headers or {}) do
+    if val ~= false and named[helpers.fold(name)] then
+      ctx.utility.clean_add(ctx, vs.stringify(val))
+    end
+  end
+end
+
 
 -- Whether a comma-separated allow option names the item: whole names, any case.
 ---@param names any
@@ -266,9 +436,9 @@ function helpers.allowed(names, item)
 end
 
 
--- The secrets feature supplies the credential at the transport, after the
--- construction check and the auth step. Given an options map, it is read
--- as make_options reads it.
+-- The secrets and station features supply the credential at the transport,
+-- after the construction check and the auth step. Given an options map, it is
+-- read as make_options reads it.
 function helpers.secrets_active(options)
   return optionmod.secrets_active({ options = options })
 end

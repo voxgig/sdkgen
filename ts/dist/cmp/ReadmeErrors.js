@@ -30,36 +30,74 @@ HTTP status (for error responses) and \`err\` holds the error.
 
 `,
 };
+// The features that place the credential after the auth step, so it leaves no mark.
+const PLACERS = ['secrets', 'station'];
+function noneActive(names) {
+    const quoted = names.map((name) => '`' + name + '`');
+    return 1 === quoted.length ? 'the ' + quoted[0] + ' feature is not active' :
+        2 === quoted.length ? 'neither the ' + quoted[0] + ' nor the ' + quoted[1] + ' feature is active' :
+            'none of the ' + quoted.slice(0, -1).join(', ') + ' and ' + quoted[quoted.length - 1] +
+                ' features is active';
+}
+// The endings of a request whose set needs a feature the client has off, where
+// the target builds such a client and the feature is the SDK's.
+function featureEndings(kit, carried, lang) {
+    const need = new Set((0, facts_1.fact)(kit, 'sets').flatMap((s) => s.feature ?? []));
+    const needed = (name) => true === lang.feature && carried(name) && need.has(name);
+    const placers = PLACERS.filter(carried);
+    return (needed('hmac') ? `
+Where ${noneActive(['hmac', ...placers])}, a request of a set that signs goes
+unsigned, and the message ends
+\`request: 401: Unauthorized: the hmac feature is not active\`.` : '') +
+        (needed('secrets') ? `
+Where ${noneActive(placers)} and the client holds no token, a
+request of a set that buys its token goes without one, and the message ends
+by naming the option and the feature.` : '');
+}
 // The paragraph on a 401 or 403 to a request sent without a credential. None
-// for a scheme that takes none from the caller, nor for a primary scheme
-// that signs: its signature is written after the auth step.
-function unauthenticated(kit, secrets) {
-    const needs = (0, facts_1.fact)(kit, 'auth').needs;
-    const schemes = (0, facts_1.fact)(kit, 'schemes');
-    if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
+// for a scheme that takes none from the caller.
+function unauthenticated(kit, carried, lang) {
+    const placers = PLACERS.filter(carried);
+    const auth = (0, facts_1.fact)(kit, 'auth');
+    const needs = auth.needs;
+    if (0 === needs.length) {
         return '';
     }
+    const schemes = (0, facts_1.fact)(kit, 'schemes');
     const named = needs.map((need) => '`' + need + '`').join(' and ');
     const all = 'the ' + needs.join(' and ') + (1 < needs.length ? ' options are' : ' option is') + ' not set';
     const signs = schemes.some((s) => 'hmac' === s.kind);
-    const secretsLine = secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : '';
-    // Construction refuses a client without its credential, outside test mode
-    // and the secrets feature, so no request goes out with an option unset.
-    if (0 < (0, facts_1.fact)(kit, 'auth').credential.length) {
+    const signed = schemes.some((s) => s.primary && 'hmac' === s.kind);
+    const required = 0 < auth.credential.length;
+    const endings = required ? '' : featureEndings(kit, carried, lang);
+    const features = placers.map((name) => '`' + name + '`').join(' or ');
+    // Station places nothing under a primary scheme that signs: the hmac feature does.
+    const unplaced = signed && placers.includes('station');
+    const placed = 0 === placers.length ? '' : unplaced ? `
+Nor does a client whose ${features} feature is active.` : 1 === placers.length ? `
+Nor does a client whose ${features} feature is active, since the feature
+places its credential after the step that decides the ending.` : `
+Nor does a client whose ${features} feature is active,
+since either feature places its credential after the step that decides
+the ending.`;
+    // The one ending a client of the primary scheme can get: construction refuses
+    // one without a required credential, outside test mode and the features that
+    // place it, and the auth step leaves no mark on a signed request.
+    if (required || signed) {
         return `An operation answered \`401\` or \`403\` fails with the code
-\`request_status\` and that status. A client made with its
-${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
-            ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
-is for a client with auth switched off:
+\`request_status\` and that status. ${required ? `A client made with its
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0 < placers.length
+            ? ' unless its ' + features + ' feature\nis active' : ''}, so outside test mode the one ending the message can gain
+is for a client with auth switched off:` : `Where the client has auth
+switched off, the message ends by saying so:`}
 \`request: 401: Unauthorized: auth is switched off for this client\`.
 The ending states a fact about the client's options, not about what
 reached the server, so a credential added another way, such as another
 header, a cookie, a hook or the caller's own transport, does not change
-it. A request gets no ending where it carries a header the caller set in
-the \`headers\` option under the scheme's own header name.${signs ? `
-A request under a scheme that signs gets no ending.` : ''}${secretsLine}
+it. A request gets no ending where ${signed ? `the caller set the
+\`${auth.name}\` header in the \`headers\` option` : `it carries a header the caller set in
+the \`headers\` option under the scheme's own header name`}.${signs ? `
+A signed request gets no ending.` : ''}${placed}${endings}
 
 `;
     }
@@ -79,7 +117,7 @@ change it. A request gets neither ending where the client put a credential
 on it, from its options or from a header the call passed, or where it
 carries a header the caller set in the \`headers\` option under the
 scheme's own header name.${signs ? `
-A request under a scheme that signs gets neither ending.` : ''}${secretsLine}
+A signed request gets neither ending.` : ''}${placed}${endings}
 
 `;
 }
@@ -111,9 +149,9 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
         const idF = (0, opShape_1.entityIdField)(ex);
         const call = (0, opExample_1.primaryOpCall)(language, eName, eLower, primaryOp, idF, ex);
         (0, jostraca_1.Content)(lang.entity({ model, ent: ex, op: primaryOp, idF, call }));
-        const secrets = Object.values((0, applicability_1.targetFeatures)(model, target))
-            .some((f) => 'secrets' === f?.name && false !== f.active);
-        (0, jostraca_1.Content)(unauthenticated(model.main[types_1.KIT], secrets));
+        const features = Object.values((0, applicability_1.targetFeatures)(model, target));
+        const carried = (name) => features.some((f) => name === f?.name && false !== f.active);
+        (0, jostraca_1.Content)(unauthenticated(model.main[types_1.KIT], carried, lang));
     }
     if (!(0, ReadmeAgentSetup_1.hasDirect)(model, target.name)) {
         (0, jostraca_1.Content)(`This SDK has no low-level \`direct\` method, so every failure comes from

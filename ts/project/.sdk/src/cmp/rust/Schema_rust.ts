@@ -39,7 +39,7 @@ const Schema = cmp(async function Schema(props: any) {
 // entity \`fields{}.type\` for the entity specs.
 
 use crate::utility::jsonparse::json_parse;
-use crate::utility::option::OptionEntry;
+use crate::utility::option::{OptionEarlier, OptionEntry};
 use crate::utility::voxgigstruct::Value;
 
 const OPTSPEC_DATA: &str = ${rustRawString(JSON.stringify(optspec))};
@@ -47,7 +47,7 @@ const OPTSPEC_DATA: &str = ${rustRawString(JSON.stringify(optspec))};
 const ENTITYSPEC_DATA: &str = ${rustRawString(JSON.stringify(entityspec))};
 
 /// Each option in slot order: the path a caller sets it at, the earlier
-/// paths a caller is refused at, and its flags.
+/// paths and forms a caller is refused at, and its flags.
 pub const OPTION: &[OptionEntry] = &[
 ${option}];
 
@@ -103,6 +103,12 @@ function optionEntry(entry: any): string {
     if (true === entry[flag]) fields.push(flag + ': true')
   }
   if (null != entry.retired) fields.push('retired: ' + some(entry.retired))
+  if (null != entry.unused) fields.push('unused: ' + some(entry.unused))
+  if (null != entry.earlier) {
+    const earlier = entry.earlier
+    fields.push('earlier: Some(OptionEarlier { at: ' + text(earlier.at) + ', from: ' +
+      text(earlier.from) + ', code: ' + text(earlier.code) + ', text: ' + text(earlier.text) + ' })')
+  }
   if (undefined !== entry.default) fields.push('default: ' + some(JSON.stringify(entry.default)))
   if (null != entry.feature) fields.push('feature: ' + some(entry.feature))
   if (null != entry.key) fields.push('key: ' + some(entry.key))

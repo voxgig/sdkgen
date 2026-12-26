@@ -75,7 +75,7 @@ static voxgig_value* read_bounded(Context* ctx, size_t max, const char* code, PN
 
 // The core read of a slot's bytes holds the rules the feature holds, by the
 // same functions: only a 200 carries the file; uncoded, of a declared type;
-// exactly its declared length, within maxBuffer; a read that fails is
+// exactly its declared length, within limit.buffer; a read that fails is
 // binary_truncated.
 static voxgig_value* read_file(Context* ctx, size_t max, PNError** err) {
   Response* response = ctx->response;

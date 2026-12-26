@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -26,6 +27,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        # The store and the activity tracking (mirrors the ts client._cache
+        # record) change under the lock.
+        self._lock = threading.Lock()
         self.store = {}
         self.secret = b""
 
@@ -56,7 +60,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         method = "GET"
         if isinstance(fetchdef, dict) and fetchdef.get("method") is not None:
             method = str(fetchdef.get("method")).upper()
-        methods = self.options.get("methods") or ["GET"]
+        methods = self.options.get("methods")
+        if methods is None:
+            methods = ["GET"]
 
         if method not in methods:
             if method in SAFE_METHODS:
@@ -69,7 +75,8 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
         key = method + " " + url + " " + self._digest(headers)
         now = self._now()
-        hit = self.store.get(key)
+        with self._lock:
+            hit = self.store.get(key)
 
         if hit is not None and hit["expiry"] > now:
             self._track("hit")
@@ -84,9 +91,11 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             if ttl <= 0:
                 self._track("bypass")
                 return self._replay(snapshot), None
-            self.store.pop(key, None)
-            self._evict()
-            self.store[key] = {"expiry": now + ttl, "scope": url_scope(url), "snapshot": snapshot}
+            entry = {"expiry": now + ttl, "scope": url_scope(url), "snapshot": snapshot}
+            with self._lock:
+                self.store.pop(key, None)
+                self._evict()
+                self.store[key] = entry
             self._track("miss")
             return self._replay(snapshot), None
 
@@ -105,9 +114,10 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
     def _invalidate(self, url):
         path = url_scope(url)
         collection = url_parent(path)
-        for key in [k for k, e in self.store.items()
-                    if scope_under(e["scope"], path) or e["scope"] == collection]:
-            del self.store[key]
+        with self._lock:
+            for key in [k for k, e in self.store.items()
+                        if scope_under(e["scope"], path) or e["scope"] == collection]:
+                del self.store[key]
 
     # A body the transport could not read as JSON passes through, for the operation to report.
     def _cacheable(self, res):
@@ -158,6 +168,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             "headers": dict(snapshot.get("headers") or {}),
         }
 
+    # Runs under the lock.
     def _evict(self):
         mx = 256 if self.options.get("max") is None else self.options.get("max")
         while len(self.store) >= mx:
@@ -174,11 +185,12 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
 
     def _track(self, kind):
         client = self.client
-        track = getattr(client, "_cache", None)
-        if track is None:
-            track = {"hit": 0, "miss": 0, "bypass": 0}
-            client._cache = track
-        track[kind] += 1
+        with self._lock:
+            track = getattr(client, "_cache", None)
+            if track is None:
+                track = {"hit": 0, "miss": 0, "bypass": 0}
+                client._cache = track
+            track[kind] += 1
 
 
 # The configured ttl capped by the response's Cache-Control; zero when the

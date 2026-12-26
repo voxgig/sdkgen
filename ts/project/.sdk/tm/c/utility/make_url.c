@@ -155,12 +155,22 @@ char* make_url_util(Context* ctx, PNError** err) {
   char* joined = voxgig_join_v(parts, sep, v_bool(true));
   char* url = str_append(NULL, joined ? joined : "");
   free(joined);
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if (spec->followed) {
+    const char* base = NULL == spec->base ? "" : spec->base;
+    const char* path = NULL == spec->path ? "" : spec->path;
+    if ('/' == path[0]) path++;
+    while ('\0' == base[0] && '/' == path[0]) path++;
+    free(url);
+    url = str_append(str_append(str_append(NULL, base), "/"), path);
+  }
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
+  // A followed link keeps its own ending, whatever the route's.
   voxgig_value* orig = getp(ctx->point, "orig");
   if (NULL == spec->suffix || '\0' == spec->suffix[0]) {
-    const char* o = voxgig_is_string(orig) ? voxgig_as_string(orig) : "";
+    const char* o = !spec->followed && voxgig_is_string(orig) ? voxgig_as_string(orig) : "";
     const char* p = NULL == spec->path ? "" : spec->path;
     size_t olen = strlen(o), plen = strlen(p), ulen = strlen(url);
     if (((0 < olen && '/' == o[olen - 1]) || (0 < plen && '/' == p[plen - 1])) &&

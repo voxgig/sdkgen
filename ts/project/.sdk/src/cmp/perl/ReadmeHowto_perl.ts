@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,24 +7,12 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { perlObject, perlStringLiteral } from './utility_perl'
+import { perlObject, perlStringLiteral, testExample } from './utility_perl'
 
 import { LANG } from './Language_perl'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct Perl literal for a field's canonical type.
-function perlLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'undef'
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return '1'
-  if ('ARRAY' === k) return '[]'
-  if ('OBJECT' === k) return '{}'
-  return "'example'"
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -34,8 +22,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `$ENV{'${env}'}`])
   // One option per line, a nested block on its key's line.
   const fetchClient = `${model.const.Name}SDK->new({` + optionPairs(model, [...credential,
@@ -49,33 +38,13 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = eName.toLowerCase()
-  // Model-driven id key: null when the entity has no id-like field, so a
-  // match op takes no argument.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = ''
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `{ ${items.map((it: any) => `${perlStringLiteral(it.name)} => ${it.name === idF ? "'test01'" : perlLit(it.type)}`).join(', ')} }`
-      : ''
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = primaryOp
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''}; they die on error.
-my $${eVar} = $client->${eName}->${primaryOp}(${testArg});
+my $${eVar} = $client->${eName}->${primaryOp}(${test.arg});
 # data_get on an entity reads its mock response record`
     : `my $result = $client->direct({ 'path' => '/api/resource', 'method' => 'GET' });
 print $result->{ok}, "\\n";`
@@ -134,10 +103,11 @@ print $fetchdef->{headers}, "\\n";
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`perl
-my $client = ${model.const.Name}SDK->test(undef, undef);
+my $client = ${test.client};
 
 ${testModeExample}
 \`\`\`

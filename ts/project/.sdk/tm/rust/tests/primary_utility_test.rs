@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use common::*;
-use omni_resolver::{entrycount, jpath, tostruct, Json, Run};
+use omni_resolver::{entrycount, jpath, toomni, tostruct, Json, Run};
 
 use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, to_map, vfn};
 use RUSTCRATE::utility::voxgigstruct as vs;
@@ -23,12 +23,55 @@ const PENDING_SECTIONS: &[&str] = &[
 ];
 
 fn primary_run() -> Run {
-    let run = Run::section("primary");
+    let mut run = Run::section("primary");
     assert!(
         run.spec.ismap(),
         "primary section not found in test.json"
     );
+    let spec = tostruct(&run.spec);
+    translated_corpus(&spec);
+    run.spec = toomni(&spec);
     run
+}
+
+// The options a case gives, by id or by a former path, where this SDK sets
+// them, with what make_options returns; an error naming an option by a former
+// name names it by today's.
+fn translated_corpus(spec: &Value) {
+    let sections: Vec<(String, Value)> = match spec {
+        Value::Map(map) => map.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        _ => return,
+    };
+    for (name, section) in sections {
+        let setup = getp(&getp(&section, "DEF"), "setup");
+        let keys: Vec<String> = setup.as_map().map_or_else(Vec::new, |m| m.borrow().keys().cloned().collect());
+        for key in keys {
+            let opts = getp(&setup, &key);
+            setp(&setup, &key, translated(&opts));
+        }
+        let groups: Vec<Value> = section.as_map().map_or_else(Vec::new, |m| m.borrow().values().cloned().collect());
+        for group in groups {
+            let cases: Vec<Value> = match getp(&group, "set") {
+                Value::List(list) => list.borrow().clone(),
+                _ => continue,
+            };
+            for kase in cases {
+                for keys in [&["ctx"][..], &["in"], &["in", "config"]] {
+                    let holder = keys.iter().fold(kase.clone(), |node, key| getp(&node, key));
+                    if let opts @ Value::Map(_) = getp(&holder, "options") {
+                        setp(&holder, "options", translated(&opts));
+                    }
+                }
+                let matched = getp(&kase, "match");
+                if let ("makeOptions", out @ Value::Map(_)) = (name.as_str(), getp(&matched, "out")) {
+                    setp(&matched, "out", translated(&out));
+                }
+                if let Value::Str(err) = getp(&kase, "err") {
+                    setp(&kase, "err", Value::str(renamed_text(&err)));
+                }
+            }
+        }
+    }
 }
 
 fn runsection<F>(run: &mut Run, name: &str, subject: F)
@@ -115,8 +158,19 @@ fn primary_utility_exists() {
     assert!(matches!(utility.prepare_headers(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_query(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_params(&ctx), Value::Map(_)));
-    *ctx.options.borrow_mut() = at_path(&jo(vec![("auth", Value::Null)]));
-    assert!(matches!(utility.make_options(&ctx), Ok(Value::Map(_))));
+    let optctx = utility.make_context(
+        CtxSpec {
+            options: Some(at_path(&jo(vec![
+                ("base", Value::str("http://localhost:8080")),
+                ("auth", jo(vec![("active", Value::Bool(false))])),
+            ]))),
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
+            ..Default::default()
+        },
+        Some(&client.get_root_ctx()),
+    );
+    assert!(matches!(utility.make_options(&optctx), Ok(Value::Map(_))));
     let _ = utility.clean(&ctx, &Value::str("x"));
 }
 
@@ -138,7 +192,6 @@ fn primary_done_basic() {
     let mut run = primary_run();
     runsection(&mut run, "done", move |args| {
         let ctx = make_ctx_from_map(&args[0], &client, &utility);
-        fixctx(&ctx, &client);
         utility.done(&ctx)
     });
 }
@@ -151,7 +204,6 @@ fn primary_make_error_basic() {
         let arglist = Value::list(args.clone());
         let ctxmap = vs::get_elem(&arglist, &Value::Num(0.0), Value::empty_map());
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
 
         let err = match vs::get_elem(&arglist, &Value::Num(1.0), Value::Noval) {
             Value::Map(m) => err_from_map(&Value::Map(m)),
@@ -318,7 +370,7 @@ fn primary_feature_init_inactive() {
 fn primary_fetcher_live() {
     let calls: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
     let c = calls.clone();
-    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("auth", Value::Null), ("base", Value::str("http://localhost:8080")), (
+    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("auth", jo(vec![("active", Value::Bool(false))])), ("base", Value::str("http://localhost:8080")), (
         "system",
         jo(vec![(
             "fetch",
@@ -359,7 +411,7 @@ fn primary_fetcher_blocked_test_mode() {
     // A live SDK then set mode to test (not using test_sdk, which installs
     // the test feature's mock transport).
     let blocked_client = ProjectNameSDK::new(at_path(&jo(vec![
-        ("auth", Value::Null),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
         ("base", Value::str("http://localhost:8080")),
         ("system", jo(vec![("fetch", vfn(|_args| Value::empty_map()))])),
     ]))).unwrap();
@@ -427,7 +479,7 @@ fn primary_fetcher_redirect() {
         }
     });
 
-    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str(&base)), ("auth", Value::Null)]))).unwrap();
+    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str(&base)), ("auth", jo(vec![("active", Value::Bool(false))]))]))).unwrap();
     let live_utility = live_client.get_utility();
     let ctx = live_utility.make_context(
         CtxSpec {
@@ -549,8 +601,21 @@ fn redirect_origins() -> (String, Arrivals) {
     (apibase, log)
 }
 
-// A live client holding the secret as its apikey, as a caller's would, sends
-// it under each name a credential travels by.
+// Options holding the secret as a caller's credential, or among the values
+// clean masks where this SDK takes no credential.
+fn holding_secret(others: Vec<(&str, Value)>) -> Value {
+    let opts = credential(Value::str(REDIRECT_SECRET), Value::Noval, None);
+    if opts.as_map().is_some_and(|map| map.borrow().is_empty()) {
+        place(&opts, "clean.values", ja(vec![Value::str(REDIRECT_SECRET)]), false);
+    }
+    for (path, value) in others {
+        place(&opts, path, value, false);
+    }
+    at_path(&opts)
+}
+
+// A live client holding the secret, as a caller's would, sends it under each
+// name a credential travels by.
 fn redirect_fetch(
     base: &str,
     clean: bool,
@@ -558,12 +623,11 @@ fn redirect_fetch(
     path: &str,
     body: Option<&str>,
 ) -> Result<Value, ProjectNameError> {
-    let client = ProjectNameSDK::new(at_path(&jo(vec![
+    let client = ProjectNameSDK::new(holding_secret(vec![
         ("base", Value::str(base)),
-        ("apikey", Value::str(REDIRECT_SECRET)),
-        ("auth", Value::Null),
-        ("clean", jo(vec![("active", Value::Bool(clean))])),
-    ]))).unwrap();
+        ("auth.active", Value::Bool(false)),
+        ("clean.active", Value::Bool(clean)),
+    ])).unwrap();
     let utility = client.get_utility();
     let ctx = utility.make_context(
         CtxSpec {
@@ -699,12 +763,11 @@ fn primary_fetcher_redirect_limit() {
 fn primary_clean_secret() {
     let encoded = RUSTCRATE::utility::clean::base64_encode(REDIRECT_SECRET.as_bytes());
     for clean in [true, false] {
-        let client = ProjectNameSDK::new(at_path(&jo(vec![
+        let client = ProjectNameSDK::new(holding_secret(vec![
             ("base", Value::str("http://localhost:8080")),
-            ("apikey", Value::str(REDIRECT_SECRET)),
-            ("auth", Value::Null),
-            ("clean", jo(vec![("active", Value::Bool(clean))])),
-        ]))).unwrap();
+            ("auth.active", Value::Bool(false)),
+            ("clean.active", Value::Bool(clean)),
+        ])).unwrap();
         let utility = client.get_utility();
         let ctx = client.get_root_ctx();
         assert!(utility.clean_secret(&ctx, "X-Api-Key", "anything"));
@@ -718,7 +781,7 @@ fn primary_clean_secret() {
 #[test]
 fn primary_fetcher_getonly_guard() {
     let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
-    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str("http://127.0.0.1:9")), ("auth", Value::Null)]))).unwrap();
+    let live_client = ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str("http://127.0.0.1:9")), ("auth", jo(vec![("active", Value::Bool(false))]))]))).unwrap();
     let live_utility = live_client.get_utility();
     let ctx = live_utility.make_context(
         CtxSpec {
@@ -921,19 +984,13 @@ fn primary_make_options_basic() {
     runsection(&mut run, "makeOptions", move |args| {
         let vin = args[0].clone();
         let config = match getp(&vin, "config") {
-            Value::Map(m) => {
-                let config = vs::clone(&Value::Map(m));
-                if let Value::Map(_) = getp(&config, "options") {
-                    setp(&config, "options", at_path(&getp(&config, "options")));
-                }
-                Some(config)
-            }
+            Value::Map(m) => Some(vs::clone(&Value::Map(m))),
             _ => None,
         };
         let ctx = utility.make_context(
             CtxSpec {
                 options: match getp(&vin, "options") {
-                    Value::Map(m) => Some(at_path(&Value::Map(m))),
+                    Value::Map(m) => Some(Value::Map(m)),
                     _ => None,
                 },
                 config,
@@ -943,7 +1000,7 @@ fn primary_make_options_basic() {
             },
             None,
         );
-        utility.make_options(&ctx).map(|opts| at_home(&opts))
+        utility.make_options(&ctx)
     });
 }
 
@@ -953,8 +1010,7 @@ fn primary_make_request_basic() {
     let mut run = primary_run();
     runsection(&mut run, "makeRequest", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        *ctx.options.borrow_mut() = client.options_map();
+        let ctx = make_ctx_with(&ctxmap, &client, &utility, Some(client.options()));
 
         utility.make_request(&ctx)?;
 
@@ -979,7 +1035,6 @@ fn primary_make_response_basic() {
     runsection(&mut run, "makeResponse", move |args| {
         let ctxmap = args[0].clone();
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
 
         utility.make_response(&ctx)?;
 
@@ -1069,13 +1124,12 @@ fn primary_make_result_no_result() {
 fn primary_make_spec_basic() {
     let mut run = primary_run();
     let setup_opts = tostruct(&jpath(&run.spec, &["makeSpec", "DEF", "setup", "a"]));
-    let spec_client = test_sdk(Value::Noval, at_path(&setup_opts));
+    let spec_client = test_sdk(Value::Noval, setup_opts);
     let spec_utility = spec_client.get_utility();
 
     runsection(&mut run, "makeSpec", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_from_map(&ctxmap, &spec_client, &spec_utility);
-        *ctx.options.borrow_mut() = spec_client.options_map();
+        let ctx = make_ctx_with(&ctxmap, &spec_client, &spec_utility, Some(spec_client.options()));
 
         spec_utility.make_spec(&ctx)?;
 
@@ -1233,24 +1287,18 @@ fn primary_param_basic() {
     });
 }
 
-// Where this SDK's prepare_auth puts the credential, probed once over empty
-// headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-// credential, which rides the header bag under "cookie". A `scheme` given is
-// the one the section's own client was pinned to.
+// Where a client's prepare_auth puts the credential, probed once over empty
+// headers and query. `pair` is the `<name>=` lead-in of a cookie credential,
+// which rides the header bag under "cookie".
 struct AuthCred {
     query: bool,
     name: String,
     pair: String,
 }
 
-fn auth_credential(scheme: &Value) -> Option<AuthCred> {
-    let auth = jo(vec![("prefix", Value::str("")), ("basic", Value::Bool(false))]);
-    if !matches!(scheme, Value::Noval) {
-        setp(&auth, "scheme", scheme.clone());
-    }
-    let client = test_sdk(Value::Noval, at_path(&jo(vec![("apikey", Value::str("PROBE")), ("auth", auth)])));
+fn auth_credential(client: &Rc<ProjectNameSDK>) -> Option<AuthCred> {
     let utility = client.get_utility();
-    let ctx = make_test_ctx(&client, &utility);
+    let ctx = make_test_ctx(client, &utility);
     let spec = Rc::new(RefCell::new(Spec::new(&jo(vec![("step", Value::str("s"))]))));
     *ctx.spec.borrow_mut() = Some(spec.clone());
     utility.prepare_auth(&ctx).ok()?;
@@ -1260,10 +1308,9 @@ fn auth_credential(scheme: &Value) -> Option<AuthCred> {
             .map(|k| { let v = vs::lookup(&bag, &vs::Value::str(k.clone())); (k, v) });
         if let Some((name, value)) = first {
             let text = value.as_str().unwrap_or("");
-            let pair = if !query && "cookie" == name && text.ends_with("=PROBE") {
-                text[..text.len() - "PROBE".len()].to_string()
-            } else {
-                String::new()
+            let pair = match text.find('=') {
+                Some(at) if !query && "cookie" == name => text[..=at].to_string(),
+                _ => String::new(),
             };
             return Some(AuthCred { query, name, pair });
         }
@@ -1320,28 +1367,31 @@ fn primary_prepare_auth_basic() {
         println!("SKIP prepareAuth: this SDK's config declares no auth, so it places no credential");
         return;
     }
+    // The case sends its key as given: a scheme that encodes or signs it cannot.
     let mut run = primary_run();
-    let setup_opts = match keyed(tostruct(&jpath(&run.spec, &["prepareAuth", "DEF", "setup", "a"]))) {
+    let setup = tostruct(&jpath(&run.spec, &["prepareAuth", "DEF", "setup", "a"]));
+    let setup_opts = match keyed(&setup, &RAW) {
         Some(opts) => opts,
         None => {
-            println!("SKIP prepareAuth: {}", UNKEYED);
+            println!("SKIP prepareAuth: {}", if keyed(&setup, &PLACING).is_none() { UNKEYED } else { UNRAW });
             return;
         }
     };
-    let cred = auth_credential(&getp(&getp(&setup_opts, "auth"), "scheme"))
+    let auth_client = test_sdk(Value::Noval, setup_opts);
+    let cred = auth_credential(&auth_client)
         .expect("prepare_auth placed no credential in headers or query");
     if let Json::Map(sections) = &mut run.spec {
         if let Some(section) = sections.get_mut("prepareAuth") {
             *section = auth_retarget(section, &cred);
         }
     }
-    let auth_client = test_sdk(Value::Noval, at_path(&setup_opts));
     let auth_utility = auth_client.get_utility();
+    let cases = entrycount(&run.set(&["prepareAuth", "basic"]));
 
     runsection(&mut run, "prepareAuth", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_from_map(&ctxmap, &auth_client, &auth_utility);
-        fixctx(&ctx, &auth_client);
+        // The client's own option table, scheme and all.
+        let ctx = make_ctx_with(&ctxmap, &auth_client, &auth_utility, Some(Value::Noval));
 
         auth_utility.prepare_auth(&ctx)?;
 
@@ -1357,6 +1407,7 @@ fn primary_prepare_auth_basic() {
 
         Ok(Value::Noval)
     });
+    println!("prepareAuth: {} case(s) passed", cases);
 }
 
 #[test]
@@ -1365,7 +1416,6 @@ fn primary_prepare_body_basic() {
     let mut run = primary_run();
     runsection(&mut run, "prepareBody", move |args| {
         let ctx = make_ctx_from_map(&args[0].clone(), &client, &utility);
-        fixctx(&ctx, &client);
         utility.prepare_body(&ctx)
     });
 }
@@ -1436,7 +1486,6 @@ fn primary_result_basic_basic() {
     let mut run = primary_run();
     runsection(&mut run, "resultBasic", move |args| {
         let ctx = make_ctx_from_map(&args[0].clone(), &client, &utility);
-        fixctx(&ctx, &client);
 
         let result = utility.result_basic(&ctx);
 
@@ -1555,10 +1604,11 @@ fn primary_transform_response_basic() {
 #[test]
 fn primary_new_sdk_smoke() {
     // A client with no options is refused where the base URL is templated with
-    // no default, or where the API requires a credential.
+    // no default, where the API requires a credential, or where it signs and
+    // the client has no signer switched on.
     match new_sdk() {
         Ok(client) => assert_eq!(*client.mode.borrow(), "live"),
-        Err(err) => assert!(["server_var_required", "auth_required"].contains(&err.code.as_str()),
+        Err(err) => assert!(["server_var_required", "auth_required", "hmac_inactive"].contains(&err.code.as_str()),
             "{}", err.code),
     }
     let _ = to_map(&Value::Noval);
@@ -1687,7 +1737,6 @@ fn body_codec(kind: &'static str) {
         let (reqdata, sources) = sourced_data(&getp(&ctxmap, "reqdata"));
         setp(&ctxmap, "reqdata", reqdata);
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
         *ctx.passed.borrow_mut() = sources;
         *ctx.spec.borrow_mut() =
             Some(Rc::new(RefCell::new(Spec::new(&jo(vec![("headers", Value::empty_map())])))));
@@ -1726,9 +1775,6 @@ fn primary_resbody_raw() {
             setp(&response, "body", sourced_bytes(&getp(&response, "body")));
         }
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        if let Value::Map(_) = getp(&ctxmap, "options") {
-            *ctx.options.borrow_mut() = at_path(&getp(&ctxmap, "options"));
-        }
         let result = utility.result_body(&ctx).expect("a result");
         if let Some(err) = result.borrow().err.clone() {
             return Err(err);
@@ -1751,7 +1797,6 @@ fn primary_fetchdef_encoded() {
         let spec = getp(&ctxmap, "spec");
         setp(&spec, "body", sourced_bytes(&getp(&spec, "body")));
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
         let fetchdef = utility.make_fetch_def(&ctx)?;
         setp(&fetchdef, "body", latin1_of(&getp(&fetchdef, "body")));
         Ok(fetchdef)

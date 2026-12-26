@@ -63,9 +63,10 @@ function clientNeeds(model: any): OptionPairs {
   const auth = fact(model.main[KIT], 'auth')
   const key = fact(model.main[KIT], 'quick').top.key
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [first, second] = Object.values(auth.slot ?? {}) as string[]
   return optionPairs(model, [
-    ...(key ? [['apikey', '...'] as [string, any]] : []),
-    ...(key && auth.secret ? [['password', '...'] as [string, any]] : []),
+    ...(key && null != first ? [[first, '...'] as [string, any]] : []),
+    ...(key && auth.secret && null != second ? [[second, '...'] as [string, any]] : []),
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, '...'])] as [string, any]]),
   ])
@@ -244,7 +245,7 @@ const ReadmeTopEntityModel = cmp(function ReadmeTopEntityModel(props: any) {
     const seeEntities = inlineNames
       ? ''
       : ' See the [Entities](#entities) table below for the full list.'
-    const exEnt = activeEntities[0]
+    const exEnt = model.main[KIT].entity[fact(model.main[KIT], 'quick').top.entity]
     const opList = introOps(model).map((o) => '`' + o + '`').join(', ')
 
     // In the language of the target whose rank is lowest among those that
@@ -345,13 +346,20 @@ const ReadmeTopPackages = cmp(function ReadmeTopPackages(props: any) {
 })
 
 
+// What to set before the root README's quick starts, where anything must be.
+function setBefore(model: any): string {
+  const { text } = fact(model.main[KIT], 'quick').top.before
+  return '' === text ? '' : text + '\n\n'
+}
+
+
 const ReadmeTopQuickstart = cmp(function ReadmeTopQuickstart(props: any) {
   const { model, ctx$, leadTarget } = props.s
 
   if (leadTarget) {
     Content(`## Quickstart
 
-### ${fact(leadTarget, 'title')}
+${setBefore(model)}### ${fact(leadTarget, 'title')}
 
 `)
     const LeadQuick =
@@ -494,13 +502,13 @@ own list above for exactly which it supports.
 
 
 const ReadmeTopOtherLanguages = cmp(function ReadmeTopOtherLanguages(props: any) {
-  const { ctx$, sdkTargets, leadTarget } = props.s
+  const { model, ctx$, sdkTargets, leadTarget } = props.s
 
   const otherTargets = sdkTargets.filter((t: any) => leadTarget && t.name !== leadTarget.name)
   if (otherTargets.length > 0) {
     Content(`## Quickstart in other languages
 
-`)
+${setBefore(model)}`)
     otherTargets.forEach((tgt: any) => {
       const Quick =
         optionalComponent(ctx$, tgt, 'ReadmeTopQuick')

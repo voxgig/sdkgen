@@ -15,15 +15,17 @@ public class CacheFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
-    private Dictionary<string, CacheEntry> _store = new();
-    private List<string> _order = new();
     private byte[] _secret = Array.Empty<byte>();
 
     private static readonly string[] SafeMethods = { "GET", "HEAD" };
     private static readonly string[] Unstored = { "no-store", "private", "no-cache" };
     private static readonly Regex MaxAge = new("^max-age\\s*=\\s*\"?(\\d+)\"?$");
 
-    // Activity tracking (mirrors the ts client._cache record).
+    // The store, its order and the activity tracking (mirrors the ts
+    // client._cache record) change under _lock.
+    private readonly object _lock = new();
+    private Dictionary<string, CacheEntry> _store = new();
+    private List<string> _order = new();
     public int Hit;
     public int Miss;
     public int Bypass;
@@ -102,10 +104,13 @@ public class CacheFeature : BaseFeature
         var key = method + " " + url + " " + Digest(headers);
         var now = FoptNow(_options)();
 
-        if (_store.TryGetValue(key, out var hit) && hit.Expiry > now)
+        lock (_lock)
         {
-            Hit++;
-            return Replay(hit.Snapshot);
+            if (_store.TryGetValue(key, out var hit) && hit.Expiry > now)
+            {
+                Hit++;
+                return Replay(hit.Snapshot);
+            }
         }
 
         object? res = null;
@@ -122,7 +127,10 @@ public class CacheFeature : BaseFeature
         // A body that declares another type than JSON passes by, unread.
         if (err == null && Storable(res) && !Json(res))
         {
-            Bypass++;
+            lock (_lock)
+            {
+                Bypass++;
+            }
             return res;
         }
 
@@ -130,20 +138,28 @@ public class CacheFeature : BaseFeature
         {
             var snapshot = Snapshot(res);
             var ttl = Lifetime(snapshot.Headers, FoptInt(_options, "ttl", 5000));
-            if (ttl <= 0)
+            lock (_lock)
             {
-                Bypass++;
-                return Replay(snapshot);
+                if (ttl <= 0)
+                {
+                    Bypass++;
+                }
+                else
+                {
+                    Drop(key);
+                    Evict();
+                    _store[key] = new CacheEntry { Expiry = now + ttl, Scope = UrlScope(url), Snapshot = snapshot };
+                    _order.Add(key);
+                    Miss++;
+                }
             }
-            Drop(key);
-            Evict();
-            _store[key] = new CacheEntry { Expiry = now + ttl, Scope = UrlScope(url), Snapshot = snapshot };
-            _order.Add(key);
-            Miss++;
             return Replay(snapshot);
         }
 
-        Bypass++;
+        lock (_lock)
+        {
+            Bypass++;
+        }
         if (err != null)
         {
             throw err;
@@ -176,13 +192,17 @@ public class CacheFeature : BaseFeature
     {
         var path = UrlScope(url);
         var collection = UrlParent(path);
-        foreach (var key in _store.Where(kv => Under(kv.Value.Scope, path) || kv.Value.Scope == collection)
-            .Select(kv => kv.Key).ToList())
+        lock (_lock)
         {
-            Drop(key);
+            foreach (var key in _store.Where(kv => Under(kv.Value.Scope, path) || kv.Value.Scope == collection)
+                .Select(kv => kv.Key).ToList())
+            {
+                Drop(key);
+            }
         }
     }
 
+    // Drop and Evict run under _lock.
     private void Drop(string key)
     {
         if (_store.Remove(key))

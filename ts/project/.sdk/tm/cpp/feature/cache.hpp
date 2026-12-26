@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <random>
 #include <string>
 #include <utility>
@@ -30,7 +31,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._cache record).
+  // Activity tracking (mirrors the ts client._cache record), changed under
+  // the lock with the store and its order.
   int hit = 0;
   int miss = 0;
   int bypass = 0;
@@ -110,6 +112,7 @@ private:
     CacheSnapshot snapshot;
   };
 
+  std::mutex lock;
   std::map<std::string, CacheEntry> store;
   std::vector<std::string> order;
   uint8_t secret[16] = {0};
@@ -153,16 +156,20 @@ private:
     std::string key = method + " " + url + " " + digest(getp(fetchdef, "headers"));
     long long now = fopt::foptNow(options)();
 
-    auto it = store.find(key);
-    if (it != store.end() && it->second.expiry > now) {
-      hit++;
-      return replay(it->second.snapshot);
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      auto it = store.find(key);
+      if (it != store.end() && it->second.expiry > now) {
+        hit++;
+        return replay(it->second.snapshot);
+      }
     }
 
     Value res;
     try {
       res = inner(ctx, url, fetchdef);
     } catch (const SdkErrorPtr& err) {
+      std::lock_guard<std::mutex> hold(lock);
       bypass++;
       throw err;
     }
@@ -170,6 +177,7 @@ private:
     if (storable(res) && json(res)) {
       CacheSnapshot snap = snapshot(res);
       long long ttl = lifetime(snap.headers, fopt::foptInt(options, "ttl", 5000));
+      std::lock_guard<std::mutex> hold(lock);
       if (ttl <= 0) {
         bypass++;
         return replay(snap);
@@ -186,6 +194,7 @@ private:
       return replay(snap);
     }
 
+    std::lock_guard<std::mutex> hold(lock);
     bypass++;
     return res;
   }
@@ -233,6 +242,7 @@ private:
   void invalidate(const std::string& url) {
     std::string path = urlScope(url);
     std::string collection = urlParent(path);
+    std::lock_guard<std::mutex> hold(lock);
     std::vector<std::string> dropped;
     for (const auto& kv : store) {
       if (under(kv.second.scope, path) || kv.second.scope == collection) dropped.push_back(kv.first);
@@ -240,6 +250,7 @@ private:
     for (const auto& key : dropped) drop(key);
   }
 
+  // drop and evict run under the lock.
   void drop(const std::string& key) {
     if (store.erase(key) > 0) {
       order.erase(std::remove(order.begin(), order.end(), key), order.end());

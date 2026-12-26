@@ -145,8 +145,8 @@ on an SDK error now also match the caller's fetcher error.
 The server decides whether a request needs a credential, so the client
 sends every request it is asked to send and reports the server's answer.
 The auth step runs while the spec is built and puts the credential on the
-request under the scheme's name, from the `apikey` option or a header the
-call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
+request under the scheme's name, from the option the scheme reads, such as
+`apikey` or `token`, or a header the call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
 feature's mark uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
 `ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
 the options the scheme takes, read from the scheme's facts in the generated
@@ -160,7 +160,7 @@ auth switched off it says so:
 
 ```text
 request: 401: Unauthorized: the apikey option is not set
-request: 403: Forbidden: the apikey and secret options are not set
+request: 403: Forbidden: the username and password options are not set
 request: 401: Unauthorized: auth is switched off for this client
 ```
 
@@ -170,13 +170,16 @@ another header, a cookie or a transport of its own, does not change it.
 
 The error keeps its code, its status, and its leading text. A call with no
 mark reads as before. The auth step leaves none for an API with no scheme,
-and for a spec that a `PreSpec` hook supplied. A scheme that signs gets no
+and for a spec that a `PreSpec` hook supplied. A signed request gets no
 ending: the `hmac` feature writes the signature on each attempt, after the
-auth step, so that step places nothing and decides nothing. The auth step
-leaves no mark for a client whose `secrets` feature is active either: the feature places the
-credential after the auth step, at the transport in most targets, and a
-mark written there could be wrong, since an attempt the `timeout` feature
-abandons can keep running with the caller's context on another thread. A
+auth step, so that step places nothing and decides nothing. Where the scheme
+signs and the feature is off, the request goes unsigned and the message ends
+`the hmac feature is not active`, and a scheme whose token the `secrets`
+feature buys, with the feature off and no token set, names that feature in
+the same way. The auth step leaves no mark for a client whose `secrets` or
+`station` feature is active either: each places the credential after the
+auth step, `secrets` at the transport in most targets and `station` in its
+transport wrap, and neither writes a mark of its own. A
 scheme that takes no option from the caller, such as a cookie the API sets
 itself or an `oauth2` scheme, reads as before too. `direct()` returns a
 `401` as a status with no error, so it carries no ending. Nor does the failure of a
@@ -191,13 +194,12 @@ the call's first request. So does a request the transport redirects to
 another origin, which may not carry the credential header.
 
 A credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still gets the ending. Under the scheme's own
-header name, the message is bare where that header goes out: the auth step
-leaves no mark where the request already carries it. The step writes the
-header's name in lower case, and where it places no credential it clears
-that key. A header the caller set under exactly that name, all in lower
-case, is cleared with it, so the request goes without it and the message
-has the ending. In any other case the caller's header goes out.
+header name, or as a cookie, still gets the ending. One under the scheme's
+own header name, in any case, counts as sent, so the message is bare. That
+header goes out as the caller wrote it while the client places no credential
+of its own, and gives way to one it places, so the request carries one
+header of that name. In a set of several schemes the same holds for each, as
+[the model reference](../reference/model.md#sets-of-schemes) describes.
 
 ## Beyond the pipeline: lifecycle and state hooks
 
@@ -243,7 +245,7 @@ there rather than at the end.
 
 A feature's `config.options` in the model are the defaults its options
 start from at construction: the caller's own options for that feature sit
-on top, key by key. So a feature whose model sets `active: true` is on
+on top, key by key at every depth. So a feature whose model sets `active: true` is on
 without a caller option, and a caller turns it off with `active: false`.
 
 `test` is special: every generated target depends on it (the generated

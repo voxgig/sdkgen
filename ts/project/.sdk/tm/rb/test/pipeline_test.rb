@@ -26,7 +26,7 @@ class PipelineTest < Minitest::Test
       @options = options
     end
 
-    def options_map
+    def options
       out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
@@ -39,7 +39,7 @@ class PipelineTest < Minitest::Test
       "client" => client || @client,
       "utility" => utility,
     }, nil)
-    ctx.options = ctx.client.options_map if ctx.options.nil? && ctx.client.respond_to?(:options_map)
+    ctx.options = ctx.client.options if ctx.options.nil? && ctx.client.respond_to?(:options)
     ctx
   end
 
@@ -169,7 +169,7 @@ class PipelineTest < Minitest::Test
       ctx = make_ctx
       ctx.op = ProjectNameOperation.new({
         "name" => "load", "entity" => "episode", "input" => "match", "points" => [plain, audio] })
-      own(ctx, { "allow" => { "op" => allow } })
+      own(ctx, { "allow" => { "op" => [allow] } })
       ctx.reqmatch = reqmatch
       ctx.match = {}
       out, err = @utility.make_point.call(ctx)
@@ -191,7 +191,7 @@ class PipelineTest < Minitest::Test
     ctx = make_ctx
     ctx.op = ProjectNameOperation.new({ "name" => "load", "entity" => "episode", "input" => "match",
                                         "points" => [{ "parts" => ["a"] }] })
-    own(ctx, { "allow" => { "op" => "list" } })
+    own(ctx, { "allow" => { "op" => ["list"] } })
     ctx.reqmatch = { "$action" => "audio" }
     _, err = @utility.make_point.call(ctx)
     assert_includes err.message, "Operation \"load:audio\""
@@ -583,6 +583,23 @@ class PipelineTest < Minitest::Test
   end
 
 
+  # === make_url ===
+
+  # With no origin in the base, a path that starts with // names a host.
+  def test_make_url_a_followed_link_is_sent_as_written_and_names_no_host
+    [
+      ["http://h", "/v1//a", "http://h/v1//a"],
+      ["http://h", "//other.test/a", "http://h//other.test/a"],
+      ["", "//other.test/a", "/other.test/a"],
+    ].each do |base, path, url|
+      ctx = make_ctx
+      ctx.result = ProjectNameResult.new({})
+      ctx.spec = spec_of("base" => base, "path" => path, "followed" => true)
+      assert_equal [url, nil], @utility.make_url.call(ctx)
+    end
+  end
+
+
   # === make_error + done ===
 
   def test_done_returns_resdata_on_success
@@ -710,14 +727,39 @@ class PipelineTest < Minitest::Test
 
   # === prepare_auth ===
 
+  # A first set of several schemes places each where the API declares it, and
+  # takes no auth.prefix. Minitest has no skip for a group, so each test skips.
+  SEVERAL = (((ProjectNameConfig.shared_config["sets"] || [])[0] || {})["scheme"] || [nil]).length > 1 ?
+    "the first set of this SDK sends several schemes, each placed where the API declares it" : nil
+
   # A cookie credential as prepare_auth writes it: `<scheme>=K` for the probe
   # key, with no scheme prefix and nothing else in the bag.
   COOKIE_PAIR = /\A[^=;]+=K\z/
 
+  # The first scheme decides what goes out: a key or a token as it is, HTTP
+  # Basic the user and password joined and base64-encoded (RFC 7617).
+  BASIC = "basic" == (((ProjectNameConfig.shared_config["schemes"] || [])[0]) || {})["kind"]
+
+  # A key, a token or a Basic pair: a static scheme that does not sign, so
+  # prepare_auth places it.
+  STATIC = %w[apikey bearer basic].include?(
+    (((ProjectNameConfig.shared_config["schemes"] || [])[0]) || {})["kind"])
+
+  def b64(text)
+    [text].pack("m0")
+  end
+
+  def auth_sent(key, password = nil)
+    BASIC ? b64("#{key}:#{password}") : key
+  end
+
+  # A client of these exact options: the context reads its client's, and the
+  # primary scheme from the config, as a client's root context does.
   def auth_ctx(options, spec)
     ctx = ProjectNameContext.new({
       "client" => OptClient.new(ProjectNameTestRunner.at_path(options)),
       "utility" => @utility,
+      "config" => ProjectNameConfig.shared_config,
       "opname" => "load",
     }, nil)
     ctx.spec = spec
@@ -733,12 +775,8 @@ class PipelineTest < Minitest::Test
     "query" == where ? spec.query : spec.headers
   end
 
-  # `basic: false` is explicit: an HTTP Basic API's generated config carries
-  # `auth.basic: true`, and a client that merges it in takes a branch that
-  # needs a secret as well. With none supplied that branch deliberately writes
-  # nothing, which the probe would read as a public API.
-  def auth_block(prefix)
-    { "prefix" => prefix, "basic" => false }
+  def cred(value, second = nil)
+    ProjectNameTestRunner.credential(value, second)
   end
 
   # Run prepare_auth with both containers present and see which one the
@@ -765,30 +803,29 @@ class PipelineTest < Minitest::Test
   end
 
   def auth_credential
-    auth_probe({ "apikey" => "K", "auth" => auth_block("Bearer") })
+    auth_probe(cred("K").merge("auth" => { "prefix" => "Bearer" }))
   end
 
-  # Every credential this SDK could possibly place: both credentials and Basic
-  # switched on, so whichever branch the API has, something lands unless the
-  # API is public.
+  # Every credential this SDK could place: each slot its scheme binds set, so
+  # something lands unless the API is public.
   def auth_any_credential
-    auth_probe({ "apikey" => "K", "secret" => "S",
-                 "auth" => { "prefix" => "Bearer", "basic" => true } })
+    auth_probe(cred("K", "S").merge("auth" => { "prefix" => "Bearer" }))
   end
 
   def auth_placed(options, seed = nil)
-    cred = auth_credential
+    found = auth_credential
     spec = auth_bags
-    # Seed what prepare_auth would have written: cred["pair"] is the
+    # Seed what prepare_auth would have written: found["pair"] is the
     # "<scheme>=" lead-in for a cookie and "" for a header or query.
-    auth_bag(spec, cred["where"])[cred["name"]] = cred["pair"] + seed if !cred.nil? && !seed.nil?
+    auth_bag(spec, found["where"])[found["name"]] = found["pair"] + seed if !found.nil? && !seed.nil?
     ctx = auth_ctx(options, spec)
     @utility.prepare_auth.call(ctx)
-    cred.nil? ? nil : auth_bag(ctx.spec, cred["where"])[cred["name"]]
+    found.nil? ? nil : auth_bag(ctx.spec, found["where"])[found["name"]]
   end
 
   def test_prepare_auth_guards_a_missing_spec
-    ctx = auth_ctx({ "auth" => auth_block(""), "apikey" => "K" }, nil)
+    skip(SEVERAL) unless SEVERAL.nil?
+    ctx = auth_ctx({ "auth" => { "prefix" => "" } }.merge(cred("K")), nil)
     _, err = @utility.prepare_auth.call(ctx)
     assert_equal "auth_no_spec", err.code
   end
@@ -796,45 +833,77 @@ class PipelineTest < Minitest::Test
   # Without this the cases below cannot fail for an SDK whose credential the
   # probe misses: every one of them takes the public-API path instead.
   def test_prepare_auth_probe_finds_the_credential_this_sdk_places
-    assert_equal auth_credential.nil?, auth_any_credential.nil?
+    skip(SEVERAL) unless SEVERAL.nil?
+    found = auth_credential
+    assert_equal found.nil?, auth_any_credential.nil?
+    assert(!found.nil? || !STATIC, "the probe found nothing where the primary scheme places a credential")
   end
 
-  def test_prepare_auth_places_the_apikey_where_this_api_puts_it
-    cred = auth_credential
-    if cred.nil?
+  def test_prepare_auth_places_the_credential_where_this_api_puts_it
+    skip(SEVERAL) unless SEVERAL.nil?
+    found = auth_credential
+    if found.nil?
       # A public API places nothing, and that is the whole assertion.
-      assert_nil auth_placed({ "apikey" => "K", "auth" => auth_block("Bearer") })
+      assert_nil auth_placed(cred("K").merge("auth" => { "prefix" => "Bearer" }))
       return
     end
-    assert_includes ["headers", "query"], cred["where"]
-    if "" != cred["pair"]
+    assert_includes ["headers", "query"], found["where"]
+    if "" != found["pair"]
       # A cookie credential is a `<scheme>=<key>` pair, and the scheme name
       # leaves no room for the option's prefix.
-      assert_match COOKIE_PAIR, cred["value"]
+      assert_match COOKIE_PAIR, found["value"]
       return
     end
     # A header credential is prefix-joined; a query credential is the raw
     # key, because a query parameter has nowhere to put a scheme name.
-    assert_equal("query" == cred["where"] ? "K" : "Bearer K", cred["value"])
+    assert_equal("headers" == found["where"] ? "Bearer #{auth_sent("K")}" : "K", found["value"])
   end
 
-  def test_prepare_auth_a_raw_apikey_goes_in_as_is
-    cred = auth_credential
-    placed = auth_placed({ "apikey" => "K", "auth" => auth_block("") })
-    return assert_nil placed if cred.nil?
-    assert_equal cred["pair"] + "K", placed
+  def test_prepare_auth_a_raw_credential_goes_in_as_is
+    skip(SEVERAL) unless SEVERAL.nil?
+    found = auth_credential
+    placed = auth_placed(cred("K").merge("auth" => { "prefix" => "" }))
+    return assert_nil placed if found.nil?
+    assert_equal found["pair"] + auth_sent("K"), placed
   end
 
-  def test_prepare_auth_an_empty_apikey_drops_the_credential
-    assert_nil auth_placed({ "apikey" => "", "auth" => auth_block("Bearer") }, "stale")
+  # Where no credential is placed, a header under the scheme's name is the
+  # caller's and goes out; a query or cookie credential is dropped.
+  def assert_none_placed(options)
+    found = auth_credential
+    placed = auth_placed(options, "stale")
+    return assert_equal "stale", placed if !found.nil? && "headers" == found["where"] && "" == found["pair"]
+    assert_nil placed
   end
 
-  def test_prepare_auth_a_public_api_drops_the_credential
-    assert_nil auth_placed({ "apikey" => "K" }, "stale")
+  def test_prepare_auth_an_empty_credential_places_none
+    skip(SEVERAL) unless SEVERAL.nil?
+    assert_none_placed cred("").merge("auth" => { "prefix" => "Bearer" })
   end
 
-  def test_prepare_auth_a_missing_apikey_option_drops_the_credential
-    assert_nil auth_placed({ "auth" => auth_block("Bearer") }, "stale")
+  def test_prepare_auth_auth_switched_off_places_no_credential
+    skip(SEVERAL) unless SEVERAL.nil?
+    assert_none_placed cred("K").merge("auth" => { "active" => false })
+  end
+
+  def test_prepare_auth_a_missing_credential_option_places_no_credential
+    skip(SEVERAL) unless SEVERAL.nil?
+    assert_none_placed({ "auth" => { "prefix" => "Bearer" } })
+  end
+
+  # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  # Lob documents its key as the user with a blank password.
+  def test_prepare_auth_http_basic_sends_the_user_with_a_blank_password
+    skip(SEVERAL) unless SEVERAL.nil?
+    return unless BASIC
+    found = auth_credential
+    assert(!found.nil? && "headers" == found["where"] && "" == found["pair"],
+      "the probe did not find the Basic credential in the headers: #{found.inspect}")
+    basic = { "auth" => { "prefix" => "Basic" } }
+    assert_equal "Basic #{b64("K:S")}", auth_placed(cred("K", "S").merge(basic))
+    assert_equal "Basic #{b64("K:")}", auth_placed(cred("K").merge(basic))
+    assert_equal "Basic #{b64("K:")}", auth_placed(cred("K", "").merge(basic))
+    assert_equal "stale", auth_placed(cred("", "S").merge(basic), "stale")
   end
 
 
@@ -975,8 +1044,8 @@ class ProjectNameTransferTest < Minitest::Test
   end
 
   def ctx_for(binary = {}, extra = {})
-    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil,
-      "clean" => { "values" => SECRET }, "feature" => { "binary" => binary } }.merge(extra)))
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false },
+      "clean" => { "values" => [SECRET] }, "feature" => { "binary" => binary } }.merge(extra)))
     utility = client.get_utility
     ctx = utility.make_context.call({ "opname" => "load", "client" => client, "utility" => utility },
       client.get_root_ctx)

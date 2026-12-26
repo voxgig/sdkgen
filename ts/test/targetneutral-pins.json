@@ -47,21 +47,7 @@
       "file": "src/helpers/opShape.ts",
       "reason": "not a target: `rb` and `rs` are a point's request body and response",
       "names": {
-        "rb": 5
-      }
-    },
-    {
-      "file": "src/helpers/option.ts",
-      "reason": "pending: an option default is validated with the struct port vendored into the js templates; the published struct package gives other verdicts, so the generator needs a copy of its own",
-      "names": {
-        "js": 1
-      }
-    },
-    {
-      "file": "src/helpers/surface.ts",
-      "reason": "pending: the surface vocabulary is closed and holds the word of one packaged target; a target should supply the word and noun of a surface the generator does not branch on",
-      "names": {
-        "seneca-provider": 3
+        "rb": 11
       }
     },
     {

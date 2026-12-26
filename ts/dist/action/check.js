@@ -7,11 +7,13 @@ exports.cmd_package_check = cmd_package_check;
 exports.checkPackage = checkPackage;
 const kindCollection_1 = require("../helpers/kindCollection");
 const applicability_1 = require("../helpers/applicability");
-const surface_1 = require("../helpers/surface");
+const optioncontract_1 = require("../helpers/optioncontract");
+const term_1 = require("../helpers/term");
 const facts_1 = require("../helpers/facts");
 const semver_1 = require("../helpers/semver");
 const shipped_1 = require("../helpers/shipped");
 const targetguard_1 = require("../helpers/targetguard");
+const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const types_1 = require("../types");
 const utility_1 = require("../utility");
@@ -106,8 +108,12 @@ function checkManifest(fs, sdk, read) {
 function checkItems(fs, sdk, manifest) {
     const found = [];
     // The bundled scaffold ships inside this generator, so no other release reads it.
-    const range = manifest?.engines?.sdkgen ??
-        (node_path_1.default.resolve(sdk) === node_path_1.default.resolve((0, shipped_2.scaffoldFolder)()) ? shipped_1.SDKGEN_VERSION : undefined);
+    const self = node_path_1.default.resolve(sdk) === node_path_1.default.resolve((0, shipped_2.scaffoldFolder)());
+    const range = manifest?.engines?.sdkgen ?? (self ? shipped_1.SDKGEN_VERSION : undefined);
+    const features = Array.from(new Set([
+        ...(0, definition_1.definitionNames)(fs, sdk, 'feature'),
+        ...(0, definition_1.definitionNames)(node_fs_1.default, (0, shipped_2.scaffoldFolder)(), 'feature'),
+    ]));
     for (const kind of Object.keys(kind_1.KINDS).sort()) {
         const claimed = claims(manifest?.provides, kind);
         const ondisk = (0, definition_1.definitionNames)(fs, sdk, kind);
@@ -121,6 +127,8 @@ function checkItems(fs, sdk, manifest) {
                 manifest: node_path_1.default.join(sdk, '..', manifest_1.MANIFEST),
                 tier: manifest?.parity?.[name],
                 range,
+                self,
+                features,
             }));
         }
     }
@@ -223,6 +231,21 @@ function checkDefinition(fs, kind, name, file, pkg) {
     }
     if ('target' === kind) {
         found.push(...checkTargetModel(checked, name, file, at));
+        const contract = null == declared ? '' : (0, optioncontract_1.optionContractProblem)(declared.provides?.option);
+        if ('' !== contract) {
+            found.push(at('error', 'target-option-contract', contract + ', and sdkgen ' + optioncontract_1.OPTION_CONTRACT + ' refuses to generate a target that ' +
+                'reads another release\'s table. Port the target to the table of sdkgen ' +
+                optioncontract_1.OPTION_CONTRACT + ', declare `provides: { option: ' + optioncontract_1.OPTION_CONTRACT + ' }`, and raise ' +
+                'the manifest\'s `engines.sdkgen` to `>=' + optioncontract_1.OPTION_CONTRACT + '.0.0`'));
+        }
+        const carried = Object.keys(declared?.feature?.carries ?? {});
+        const stray = null == pkg?.features ? [] :
+            carried.filter((f) => !pkg.features?.includes(f));
+        if (0 < stray.length) {
+            found.push(at('warn', 'target-carries-unknown', 'names feature(s) in `feature.carries` that neither this package nor sdkgen ' +
+                'defines: ' + stray.join(', ') + ' (a name with a typo leaves that feature out of ' +
+                'this target)'));
+        }
         if (0 === unified.errors.length && null != declared) {
             found.push(...checkTargetSurface(unified.model, name, pkg, at));
         }
@@ -239,8 +262,9 @@ function checkDefinition(fs, kind, name, file, pkg) {
     return found;
 }
 // The surface the fact rules give the target, against its parity tier, and
-// its declared word against the releases that read it. Generation reads a
-// word it does not know as unknown, so no word fails it.
+// its declared word and term against the releases that read them. Generation
+// reads a word it does not know, and the target does not word, as unknown, so
+// no word fails it.
 function checkTargetSurface(model, name, pkg, at) {
     let surface;
     try {
@@ -260,18 +284,29 @@ function checkTargetSurface(model, name, pkg, at) {
     if ('string' !== typeof word || '' === word) {
         return found;
     }
-    const since = surface_1.SURFACE_SINCE[word];
-    if (null == since) {
-        found.push(at('warn', 'target-surface-unknown', 'declares surface `' + word + '`, which sdkgen ' + shipped_1.SDKGEN_VERSION +
-            ' does not know (' + surface_1.SURFACES.join(', ') + '): generation reads it as unknown ' +
-            'and names the target by its title. A release that introduces the word reads it, ' +
-            'from that release on; otherwise it is a misspelling'));
+    const floor = null == pkg?.range ? 'the manifest declares no `engines.sdkgen`, so it' :
+        '`engines.sdkgen` `' + pkg.range + '`';
+    const older = (since) => true !== pkg?.self && false !== (0, semver_1.admitsBelow)(pkg?.range ?? '', since);
+    const known = term_1.SURFACE_TERM.get(word);
+    const own = (0, term_1.ownTerm)(target);
+    if (null != known) {
+        if (null != own) {
+            found.push(at('warn', 'target-term-ignored', 'declares surface `' + word + '`, which sdkgen words itself, so its `term` is ignored'));
+        }
+        if (older(known.since)) {
+            found.push(at('info', 'target-surface-since', 'declares surface `' + word + '`, which sdkgen reads from ' + known.since + '; ' +
+                floor + ' admits older releases, which ignore the slot'));
+        }
     }
-    else if (false !== (0, semver_1.admitsBelow)(pkg?.range ?? '', since)) {
-        found.push(at('info', 'target-surface-since', 'declares surface `' + word + '`, which sdkgen reads from ' + since + '; ' +
-            (null == pkg?.range ? 'the manifest declares no `engines.sdkgen`, so it' :
-                '`engines.sdkgen` `' + pkg.range + '`') +
-            ' admits older releases, which ignore the slot'));
+    else if (null == own) {
+        found.push(at('warn', 'target-surface-unknown', 'declares surface `' + word + '`, which sdkgen ' + shipped_1.SDKGEN_VERSION +
+            ' does not word itself (' + [...term_1.SURFACE_TERM.keys()].join(', ') + '), and no `term` words it: ' +
+            'generation reads it as unknown and names the target by its title. Give a surface of ' +
+            'the target\'s own a `term: { word, noun }`; otherwise it is a misspelling'));
+    }
+    else if (older(term_1.TERM_SINCE)) {
+        found.push(at('info', 'target-term-since', 'words surface `' + word + '` with its own `term`, which sdkgen reads from ' +
+            term_1.TERM_SINCE + '; ' + floor + ' admits older releases, which ignore it'));
     }
     return found;
 }

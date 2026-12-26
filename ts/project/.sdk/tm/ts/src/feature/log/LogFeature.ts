@@ -5,7 +5,10 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 
 
-const LEVELS: Record<string, number> = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 }
+// A Map, since the name looked up is the caller's.
+const LEVELS = new Map<string, number>([
+  ['trace', 10], ['debug', 20], ['info', 30], ['warn', 40], ['error', 50], ['fatal', 60],
+])
 
 
 
@@ -50,6 +53,10 @@ class LogFeature extends BaseFeature {
 
   GetData(this: any, ctx: any) {
     this._loghook('GetData', ctx)
+  }
+
+  SetMatch(this: any, ctx: any) {
+    this._loghook('SetMatch', ctx)
   }
 
   GetMatch(this: any, ctx: any) {
@@ -97,12 +104,12 @@ class LogFeature extends BaseFeature {
 
 // One JSON line per record on stdout, with the conventional level numbers.
 function consoleLogger(level: string): any {
-  if (null == LEVELS[level] && 'silent' !== level) {
+  if (!LEVELS.has(level) && 'silent' !== level) {
     throw new Error('log: unknown level: ' + level)
   }
 
   const logger: any = { level, isLevelEnabled: (name: string) => writes(level, name) }
-  for (const [name, num] of Object.entries(LEVELS)) {
+  for (const [name, num] of LEVELS) {
     logger[name] = !writes(level, name) ? () => { } :
       (rec: any) => console.log(jsonLine({ level: num, time: Date.now(), name: 'log', ...rec }))
   }
@@ -113,8 +120,8 @@ function consoleLogger(level: string): any {
 // The built-in logger picks its methods by this comparison, and answers
 // isLevelEnabled by it.
 function writes(threshold: string, level: string): boolean {
-  const floor = LEVELS[threshold]
-  return null != floor && !(LEVELS[level] < floor)
+  const floor = LEVELS.get(threshold)
+  return null != floor && floor <= (LEVELS.get(level) ?? floor)
 }
 
 
@@ -126,7 +133,7 @@ function levelEnabled(logger: any, level: string): boolean {
       return false !== logger.isLevelEnabled(level)
     }
     const threshold = logger.level
-    return !('silent' === threshold || 'number' === typeof LEVELS[threshold]) ||
+    return !('silent' === threshold || LEVELS.has(threshold)) ||
       writes(threshold, level)
   }
   catch (_e) {

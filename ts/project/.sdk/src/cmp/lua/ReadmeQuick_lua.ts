@@ -195,8 +195,9 @@ ${printRecord(eVar, printCols, '')}
 \`\`\`lua
 `)
       if (opnames.includes('create')) {
+        const given = examplePairs('create').join(', ')
         Content(`-- Create
-local created, err = client:${eName}():create({ ${examplePairs('create').join(', ')} })
+local created, err = client:${eName}():create({${given && ` ${given} `}})
 if err then error(err) end
 
 `)

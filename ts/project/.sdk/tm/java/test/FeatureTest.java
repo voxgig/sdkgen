@@ -34,10 +34,13 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -126,7 +129,7 @@ public class FeatureTest {
             "body", new ByteArrayInputStream("abcdefghij".getBytes()));
     JAVAPACKAGE.core.ProjectNameSDK client =
         new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
-        "base", "http://api.test", "auth", null, "system", fhMap("fetch", fetch),
+        "base", "http://api.test", "auth", fhMap("active", false), "system", fhMap("fetch", fetch),
         "feature", fhMap("netsim", fhMap("active", true,
             "body", fhMap("cut", fhMap("after", 4)))))));
     Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"),
@@ -391,6 +394,48 @@ public class FeatureTest {
     assumeFeatures("timeout");
     FhHarness h = fhMake(null, fhF(new TimeoutFeature(), fhMap("ms", 0)));
     FhOpResult res = h.op(fhOp("load"));
+    assertTrue(res.ok, "expected success: " + res.err);
+  }
+
+  // The attempt the deadline gave up on is priced with no answer to read.
+  @Test
+  public void timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+    assumeFeatures("timeout", "cost", "retry");
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger sent = new AtomicInteger();
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMake(
+        (ctx, url, fetchdef) -> {
+          if (1 == sent.incrementAndGet()) {
+            try {
+              release.await();
+            }
+            catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          }
+          return fhResponse(200, fhMap("ok", true), fhMap("x-cost", "2"));
+        },
+        fhF(f, fhMap("header", "x-cost", "perUnit", 1, "unit", 5)),
+        fhF(new TimeoutFeature(), fhMap("ms", 250)),
+        fhF(new RetryFeature(), fhMap("retries", 1, "minDelay", 0)));
+    try {
+      FhOpResult res = h.op(fhOp("load"));
+      assertTrue(res.ok, "expected the second attempt to answer: " + res.err);
+      assertEquals("header 7.0 2",
+          f.last.get("source") + " " + f.last.get("amount") + " " + f.last.get("attempts"));
+    }
+    finally {
+      release.countDown();
+    }
+  }
+
+  @Test
+  public void timeout_leavesAnExplainMapNoTransportWrote() {
+    assumeFeatures("timeout");
+    FhHarness h = fhMake(null, fhF(new TimeoutFeature(), fhMap("ms", 1000)));
+    FhOpResult res = h.op(fhOp("load").ctrl(
+        fhMap("explain", Collections.unmodifiableMap(fhMap("mark", 1)))));
     assertTrue(res.ok, "expected success: " + res.err);
   }
 
@@ -872,6 +917,11 @@ public class FeatureTest {
     return fhMap("$action", AK_SECRET, "id", "e1");
   }
 
+  // The secret is registered as a caller's is: a clean value, which every SDK takes.
+  static Map<String, Object> akSecretOpts() {
+    return fhMap("clean", fhMap("values", List.of(AK_SECRET)));
+  }
+
   static void akNoSecret(String what, Iterable<String> keys) {
     for (String key : keys) {
       assertFalse(key.contains(AK_SECRET), what + " names the secret: " + key);
@@ -882,7 +932,7 @@ public class FeatureTest {
   public void actionKeys_rbacCleansTheRecordedAction() {
     assumeFeatures("rbac");
     RbacFeature f = new RbacFeature();
-    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, fhMap(
+    FhHarness h = fhMakeWith(akSecretOpts(), null, fhF(f, fhMap(
         "rules", fhMap("episode.load:" + AK_SECRET, "audio"),
         "permissions", akList())));
     assertEquals("rbac_denied",
@@ -896,7 +946,7 @@ public class FeatureTest {
   public void actionKeys_metricsCleansTheBucketName() {
     assumeFeatures("metrics");
     MetricsFeature f = new MetricsFeature();
-    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, null));
+    FhHarness h = fhMakeWith(akSecretOpts(), null, fhF(f, null));
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()));
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
     akNoSecret("metrics.ops", f.ops.keySet());
@@ -908,7 +958,7 @@ public class FeatureTest {
   public void actionKeys_costCleansTheBucketName() {
     assumeFeatures("cost");
     CostFeature f = new CostFeature();
-    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, fhMap(
+    FhHarness h = fhMakeWith(akSecretOpts(), null, fhF(f, fhMap(
         "rates", fhMap("episode.load:" + AK_SECRET, 7, "episode.load", 1))));
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()));
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
@@ -923,7 +973,7 @@ public class FeatureTest {
     RbacFeature rbac = new RbacFeature();
     MetricsFeature metrics = new MetricsFeature();
     CostFeature cost = new CostFeature();
-    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "action")), null,
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", List.of("action"))), null,
         fhF(rbac, fhMap("rules", fhMap("episode.load:audio", "audio"),
             "permissions", akList("audio"))),
         fhF(metrics, null),
@@ -933,6 +983,27 @@ public class FeatureTest {
     assertEquals("[redacted]", rbac.last.get("action"));
     assertEquals(1, metrics.ops.get("episode.load:[redacted]").count);
     assertEquals(5.0, cost.ops.get("episode.load:[redacted]").amount);
+  }
+
+  // The sequence number is cleaned with the record it numbers.
+  @Test
+  public void actionKeys_auditSequenceUnderSensitiveKeyIsMasked() {
+    assumeFeatures("audit");
+    AuditFeature f = new AuditFeature();
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", List.of("seq"))), null, fhF(f, null));
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    assertEquals(1, f.records.size(), "expected one record");
+    assertEquals("[redacted]", f.records.get(0).get("seq"));
+  }
+
+  @Test
+  public void actionKeys_costSequenceUnderSensitiveKeyIsMasked() {
+    assumeFeatures("cost");
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", List.of("seq"))), null,
+        fhF(f, fhMap("rates", fhMap("*", 1))));
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    assertEquals("[redacted]", f.last.get("seq"));
   }
 
   // --- metrics --------------------------------------------------------------------
@@ -1507,6 +1578,44 @@ public class FeatureTest {
         "noProxy", noProxy)));
     h.op(fhOp("load"));
     assertNull(rec.fetchdef(0).get("proxy"), "expected noProxy bypass");
+  }
+
+  // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  @Test
+  public void proxy_fromEnvFillsAnEmptyOption() throws Exception {
+    assumeFeatures("proxy");
+    ProcessBuilder pb = new ProcessBuilder(
+        ProcessHandle.current().info().command().orElse("java"),
+        "-Xmx" + Runtime.getRuntime().maxMemory() / 1048576 + "m", "-XX:+UseSerialGC",
+        "-XX:TieredStopAtLevel=1",
+        "-cp", System.getProperty("java.class.path"), FeatureTest.class.getName());
+    pb.environment().put("HTTPS_PROXY", "http://env-proxy:8080");
+    pb.environment().put("NO_PROXY", "api.test");
+    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+    Process proc = pb.start();
+    String out = new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+    assertEquals(0, proc.waitFor(), out);
+    assertEquals("[] null\n[other.test] http://env-proxy:8080\n", out);
+  }
+
+  public static void main(String[] args) {
+    for (List<Object> noProxy : List.of(List.<Object>of(), List.<Object>of("other.test"))) {
+      FhRecorder rec = new FhRecorder();
+      FhHarness h = fhMake(rec::fetch, fhF(new ProxyFeature(), fhMap(
+          "fromEnv", true, "url", "", "noProxy", new ArrayList<>(noProxy))));
+      h.op(fhOp("load"));
+      System.out.print(noProxy + " " + rec.fetchdef(0).get("proxy") + "\n");
+    }
+  }
+
+  @Test
+  public void proxy_anEmptyUrlIsNoUrl() {
+    assumeFeatures("proxy");
+    FhRecorder rec = new FhRecorder();
+    FhHarness h = fhMake(rec::fetch, fhF(new ProxyFeature(), fhMap(
+        "url", "", "noProxy", new ArrayList<>())));
+    h.op(fhOp("load"));
+    assertNull(rec.fetchdef(0).get("proxy"), "an empty url must not route");
   }
 
   @Test

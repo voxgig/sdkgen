@@ -149,7 +149,7 @@ defmodule ProjectName.MakePoint do
            Context.make_error(ctx, "point_op_allow",
              "Operation \"" <> opname <> if(action == nil, do: "", else: ":" <> action) <>
                "\" not allowed by SDK option " <> allow_op["path"] <> " value: \"" <>
-               H.str_or(O.option(ctx, allow_op), "") <> "\"")}
+               O.listed(O.option(ctx, allow_op)) <> "\"")}
 
         npoints == 0 ->
           {nil,

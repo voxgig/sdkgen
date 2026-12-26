@@ -10,7 +10,8 @@ use crate::core::helpers::{call_json, get_str, getp, getpath, jo, setp, to_int, 
 use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn};
 use crate::core::utility_type::Utility;
-use crate::utility::option::{allows, entry, feature_option, feature_path, option, path, DERIVED};
+use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
+use crate::utility::prepare_headers::direct_ctrl;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -117,7 +118,7 @@ impl ProjectNameSDK {
         Ok(sdk)
     }
 
-    pub fn options_map(&self) -> Value {
+    pub fn options(&self) -> Value {
         vs::clone(&self.options.borrow())
     }
 
@@ -159,15 +160,10 @@ impl ProjectNameSDK {
             _ => Value::empty_map(),
         };
 
-        let ctrl = match to_map(&getp(&fetchargs, "ctrl")) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
-
         let ctx = utility.make_context(
             CtxSpec {
                 opname: Some("prepare".to_string()),
-                ctrl: Some(ctrl),
+                ctrl: Some(direct_ctrl(&fetchargs)),
                 ..Default::default()
             },
             Some(&self.get_root_ctx()),
@@ -186,10 +182,7 @@ impl ProjectNameSDK {
                     "Method \"{}\" not allowed by SDK option {} value: \"{}\"",
                     method,
                     path("allow.method"),
-                    match option(&ctx, entry("allow.method")) {
-                        Value::Str(s) => s,
-                        _ => String::new(),
-                    }
+                    allow_text(&option(&ctx, entry("allow.method")))
                 ),
             ));
         }
@@ -216,14 +209,6 @@ impl ProjectNameSDK {
         ]);
         let spec = Rc::new(RefCell::new(Spec::new(&specmap)));
         *ctx.spec.borrow_mut() = Some(spec.clone());
-
-        // Merge user-provided headers.
-        if let Value::Map(uh) = getp(&fetchargs, "headers") {
-            let spec_headers = spec.borrow().headers.clone();
-            for (k, v) in uh.borrow().iter() {
-                setp(&spec_headers, k, v.clone());
-            }
-        }
 
         // A raw request has no point to declare its response type, so it
         // asks for the JSON it reads: an API that negotiates on Accept
@@ -262,10 +247,7 @@ impl ProjectNameSDK {
     }
 
     fn op_denied(&self, op: &str) -> Value {
-        let allow = match option(&self.get_root_ctx(), entry("allow.op")) {
-            Value::Str(s) => s,
-            _ => String::new(),
-        };
+        let allow = allow_text(&option(&self.get_root_ctx(), entry("allow.op")));
         jo(vec![
             ("ok", Value::Bool(false)),
             ("err", Value::str(format!(
@@ -291,15 +273,10 @@ impl ProjectNameSDK {
             }
         };
 
-        let ctrl = match to_map(&getp(&fetchargs, "ctrl")) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
-
         let ctx = utility.make_context(
             CtxSpec {
                 opname: Some("direct".to_string()),
-                ctrl: Some(ctrl),
+                ctrl: Some(direct_ctrl(&fetchargs)),
                 ..Default::default()
             },
             Some(&self.get_root_ctx()),

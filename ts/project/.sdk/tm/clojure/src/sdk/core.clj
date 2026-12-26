@@ -188,12 +188,6 @@
 ;; ctx.make_error(code, msg)
 (defn ctx-error [ctx code msg] (make-error-obj code msg ctx))
 
-;; Whether a comma-separated allow option names the item: whole names, any case.
-(defn allowed? [names item]
-  (and (string? names) (string? item) (not= "" item)
-       (boolean (some #(.equalsIgnoreCase ^String (str/trim %) ^String item)
-                      (str/split names #"," -1)))))
-
 ;; ---------------------------------------------------------------------------
 ;; Client accessors. A client is a plain map holding atoms (so it is shared by
 ;; reference; the atoms carry the mutable slots).
@@ -203,7 +197,7 @@
 (defn client-set-mode! [client m] (reset! (:mode client) m))
 (defn client-features [client] (:features client)) ;; atom of vector
 ;; A copy of what the caller set: the client's own map, made at construction.
-(defn client-options-map [client]
+(defn client-options [client]
   (let [held (or (:_options client) (:options client))
         o (vs/clone (when (instance? clojure.lang.IDeref held) @held))]
     (if (vs/ismap o) o (vs/jm))))
@@ -288,7 +282,9 @@
            :path    (g "path" "")
            ;; The query parameters prepare-auth placed: the credential, which
            ;; the request sends and the entity's match leaves out.
-           :authquery (g "authquery" [])})))
+           :authquery (g "authquery" [])
+           ;; Whether the path is a followed link's, not the route's.
+           :followed (g "followed" false)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Result (atom-map).
@@ -558,17 +554,25 @@
 
 (defn- normkey [k] (str/replace (str/lower-case (keyname k)) #"[-_]" ""))
 
-(defn- splitkeys [keys]
-  (->> (str/split (str (or keys "")) #"\s*,\s*") (map normkey) (remove empty?) vec))
+(defn clean-values [values]
+  (if (instance? java.util.List values) (filterv string? values) []))
 
-(defn splitvalues [values]
-  (if (or (vs/islist values) (sequential? values))
-    (filterv string? (vec values))
-    (->> (str/split (str (or values "")) #"\s*,\s*") (remove empty?) vec)))
+(defn- clean-keys [keys]
+  (->> (clean-values keys) (map normkey) (remove empty?) vec))
 
-(defn- count-opt [v dflt]
-  (let [n (try (long (Math/floor (Double/parseDouble (str v)))) (catch Exception _ nil))]
-    (if (and n (<= 0 n)) n dflt)))
+(defn- clean-count [v dflt]
+  (if (and (number? v) (not (and (float? v) (Double/isInfinite (double v))))
+           (== v (Math/floor (double v))) (<= 0 v))
+    (long v)
+    dflt))
+
+;; Each clean setting's default: the table's where the spec holds a type, else the spec's.
+(defn clean-defaults []
+  (into {} (for [k ["active" "keys" "values" "mask" "hint" "min"]]
+             (let [entry (OPTION (str "clean." k))]
+               [k (if (contains? entry :default)
+                    (:default entry)
+                    (vs/getpath @optspec-parsed (or (:path entry) (str "clean." k))))]))))
 
 ;; The clean registry: a java.util.Map, held on the context as :cleancfg,
 ;; whose `values` list can be replaced after make-options - features
@@ -577,24 +581,22 @@
 (defn make-clean-config [cleanopts]
   (let [o (fn [k] (mget cleanopts k))
         keys (vs/jt)]
-    (doseq [k (splitkeys (o "keys"))] (.add ^java.util.List keys k))
+    (doseq [k (clean-keys (o "keys"))] (.add ^java.util.List keys k))
     (doto (java.util.concurrent.ConcurrentHashMap.)
       (.put "active" (not= false (o "active")))
       (.put "keys" keys)
       (.put "values" (vs/jt))
       (.put "mask" (let [m (o "mask")] (if (string? m) m "[redacted]")))
-      (.put "hint" (count-opt (o "hint") 0))
-      (.put "min" (max 1 (count-opt (o "min") 4))))))
+      (.put "hint" (clean-count (o "hint") 0))
+      (.put "min" (max 1 (clean-count (o "min") 4))))))
 
 ;; A context without a registry (make-error accepts a bare one) still masks
-;; by the schema defaults, read where the option records put them.
+;; by the defaults.
 (defn- clean-config [ctx]
   (let [cfg (when (instance? clojure.lang.IDeref ctx) (oget ctx :cleancfg))]
     (if (vs/ismap cfg)
       cfg
-      (make-clean-config
-        (into {} (for [k ["active" "keys" "mask" "hint" "min"]]
-                   [k (vs/getpath @optspec-parsed (or (:path (OPTION (str "clean." k))) (str "clean." k)))]))))))
+      (make-clean-config (clean-defaults)))))
 
 ;; The encoded forms a value travels in.
 (defn- clean-forms [^String value]
@@ -1101,6 +1103,87 @@
              :when (and (not= "" cookie) (not (contains? names name)))]
          cookie)))
 
+;; A header name in lower case, whatever the process's locale.
+(defn fold-name [name] (.toLowerCase ^String (str name) java.util.Locale/ROOT))
+
+(defn drop-headers!
+  "Removes the headers of these lower-case names, whatever their own case.
+  headers: a java.util.Map, or nil; names: a collection of strings."
+  [headers names]
+  (when (instance? java.util.Map headers)
+    (let [names (set names)]
+      (doseq [k (vec (.keySet ^java.util.Map headers))
+              :when (contains? names (fold-name k))]
+        (.remove ^java.util.Map headers k)))))
+
+(defn direct-ctrl
+  "The control of a direct call, with the headers it passes beside it over the
+  control's own. fetchargs: a java.util.Map, or nil."
+  [fetchargs]
+  (let [copied (fn [given] (java.util.LinkedHashMap. ^java.util.Map (or (to-map given) {})))
+        ctrl (copied (vs/getprop fetchargs "ctrl"))
+        own (to-map (vs/getprop fetchargs "headers"))]
+    (when own
+      (let [headers (copied (vs/getprop ctrl "headers"))]
+        (drop-headers! headers (map fold-name (.keySet ^java.util.Map own)))
+        (.putAll ^java.util.Map headers own)
+        (.put ^java.util.Map ctrl "headers" headers)))
+    ctrl))
+
+(defn own-headers
+  "The lower-case names of the headers a call passes itself, a set. ctx: the
+  context atom."
+  [ctx]
+  (let [args (for [[_ wire v] (call-args ctx "header") :when (some? v)] wire)
+        call (some-> (oget ctx :ctrl) (oget :headers))
+        given (when (vs/ismap call) (filter #(some? (vs/getprop call %)) (vs/keysof call)))]
+    (into #{} (map fold-name) (concat args given))))
+
+;; The sets of schemes the config declares, in order.
+(defn- declared-sets [ctx]
+  (let [sets (vs/getprop (oget ctx :config) "sets")] (if (vs/islist sets) (vec sets) [])))
+
+;; The schemes of the API's first set.
+(defn- first-schemes [ctx] (set-schemes (first (declared-sets ctx))))
+
+;; The lower-case names of the headers the schemes send a credential in.
+(defn- scheme-headers [ctx schemes lone]
+  (let [asked (when lone (option ctx (OPTION "auth.name")))
+        sent (fn [scheme]
+               (cond
+                 (= "hmac" (vs/getprop scheme "kind")) [(vs/getpath scheme "hmac.header")]
+                 (= "header" (or (not-empty (vs/getpath scheme "auth.in")) "header"))
+                 [(vs/getpath scheme "auth.name") asked]))]
+    (into #{} (comp (mapcat sent) (filter #(and (string? %) (not= "" %))) (map fold-name)) schemes)))
+
+(defn carries?
+  "Whether one of these lower-case header names, a set, is one the scheme
+  sends its credential in."
+  [ctx scheme lone held]
+  (boolean (some held (scheme-headers ctx [scheme] lone))))
+
+;; Beside a credential of the client's, a caller's header under a scheme's name
+;; stays only where the call passes it or its scheme lacks a credential.
+(defn drop-caller-headers! [ctx headers own lacking]
+  (let [schemes (set-schemes (declared-set ctx))
+        lone (= 1 (count schemes))
+        kept (into own (scheme-headers ctx lacking lone))]
+    (drop-headers! headers (remove kept (concat (scheme-headers ctx (first-schemes ctx) false)
+                                                (scheme-headers ctx schemes lone))))))
+
+;; A redirect to another origin drops only the headers the registry knows.
+(defn- register-headers! [ctx]
+  (let [schemes (set-schemes (declared-set ctx))
+        names (into (scheme-headers ctx schemes (= 1 (count schemes)))
+                    (mapcat #(scheme-headers ctx (set-schemes %) false))
+                    (declared-sets ctx))
+        headers (some-> (oget ctx :spec) (oget :headers))]
+    (when (vs/ismap headers)
+      (doseq [k (vs/keysof headers)
+              :let [v (vs/getprop headers k)]
+              :when (and (some? v) (contains? names (fold-name k)))]
+        (ucall ctx :clean-add (vs/stringify v))))))
+
 (defn u-prepare-headers
   "The request headers, a java.util.Map from name to string. ctx: the
   context atom."
@@ -1111,20 +1194,15 @@
         _ (when (vs/ismap call)
             (u-clean-add-sensitive ctx (vs/jm "headers" call))
             (doseq [name (vec (.keySet ^java.util.Map call))]
-              (let [lower (str/lower-case (str name))
-                    v (.get ^java.util.Map call name)]
-                (doseq [k (vec (.keySet ^java.util.Map own))]
-                  (when (and (string? k) (= lower (str/lower-case k)))
-                    (.remove ^java.util.Map own k)))
+              (let [v (.get ^java.util.Map call name)]
+                (drop-headers! own [(fold-name name)])
                 (when (some? v) (.put ^java.util.Map own name v)))))
         out (media-headers (oget ctx :point) own)]
     ;; A header argument replaces a default of the same name, whatever its case.
     (doseq [[_ wire v] (call-args ctx "header")]
       (when (some? v)
-        (let [key (str/lower-case wire)]
-          (doseq [k (vec (.keySet ^java.util.Map out))]
-            (when (and (string? k) (= key (str/lower-case k)))
-              (.remove ^java.util.Map out k)))
+        (let [key (fold-name wire)]
+          (drop-headers! out [key])
           (.put ^java.util.Map out key (vs/stringify v)))))
     ;; A cookie argument travels in the cookie header, form serialized and
     ;; percent-encoded, replacing a cookie of the same name among those the
@@ -1132,7 +1210,7 @@
     (let [sent (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))]
       (when (seq sent)
         (let [names (set (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) sent))
-              given (vec (filter (fn [k] (and (string? k) (= "cookie" (str/lower-case k))))
+              given (vec (filter (fn [k] (and (string? k) (= "cookie" (fold-name k))))
                                  (vec (.keySet ^java.util.Map out))))
               kept (vec (for [k given
                               :let [v (.get ^java.util.Map out k)]
@@ -1439,10 +1517,12 @@
            ["header" "cookie" "query"]))))
 
 ;; A header, cookie or query argument travels where u-prepare-headers or
-;; u-prepare-query sends it, so the body is built from the request data
-;; without it, unless the point marks it as a field the body keeps.
+;; u-prepare-query sends it, and a `path` one in the URL, so the body is built
+;; from the request data without it, unless the point marks it as a field the
+;; body keeps.
 (defn- routed-arg-names [ctx]
-  (->> (concat (call-args ctx "header") (call-args ctx "cookie") (call-args ctx "query"))
+  (->> ["header" "cookie" "query" "path"]
+       (mapcat (partial call-args ctx))
        (map first)
        (remove (partial field-arg? ctx))
        vec))
@@ -1675,17 +1755,16 @@
         (oset! result :ok false)
         true))))
 
-;; WHERE THE CREDENTIAL GOES IS A FACT ABOUT THE API, so HEADER-AUTH and
-;; u-prepare-auth are GENERATED into src/sdk/prepare_auth.clj rather than
-;; written here.
+;; WHERE THE CREDENTIAL GOES IS A FACT ABOUT THE API, so u-prepare-auth is
+;; GENERATED into src/sdk/prepare_auth.clj rather than written here.
 ;;
 ;; apidef resolves the security scheme's `in` and `name` into
 ;; main.kit.info.security - joplin's says `in: "query", name: "token"` - and
 ;; this file used to hardcode an `authorization` HEADER, so an
 ;; apiKey-in-query API got a header it does not read and never got the query
-;; parameter it does. Header, query and cookie need three different bodies
-;; and a hand-written file has to pick one, so cmp/clojure/PrepareAuth_
-;; clojure.ts emits the branch the API actually uses and nothing else.
+;; parameter it does. cmp/clojure/PrepareAuth_clojure.ts emits the code for
+;; each placement the API's schemes use, header, query or cookie, and nothing
+;; else.
 ;;
 ;; `load`, NOT `require`: the generated file opens with `(in-ns 'sdk.core)`
 ;; and is read INTO THIS NAMESPACE, right here, where the defn used to be.
@@ -1693,8 +1772,7 @@
 ;; while base-utility-map below needs its u-prepare-auth -
 ;; a load cycle, which Clojure refuses. This is the idiom clojure.core itself
 ;; uses to split across files, every helper above is already in scope, and
-;; both `:prepare-auth u-prepare-auth` below and `core/HEADER-AUTH` (read by
-;; feature/secrets) go on resolving exactly as before.
+;; `:prepare-auth u-prepare-auth` below goes on resolving exactly as before.
 (load "prepare_auth")
 
 ;; Whether the call or its entity holds a select.exist key of a point: one of
@@ -1757,7 +1835,7 @@
             [nil (ctx-error ctx "point_op_allow"
                             (str "Operation \"" (op-name op) (when action (str ":" action))
                                  "\" not allowed by SDK option " (:path (OPTION "allow.op")) " value: \""
-                                 (if (string? given) given "") "\""))])
+                                 (listed given) "\""))])
           (zero? (vs/size (op-points op)))
           [nil (ctx-error ctx "point_no_points"
                           (str "Operation \"" (op-name op) "\" has no endpoint definitions."))]
@@ -1909,7 +1987,7 @@
           [nil (ctx-error ctx "spec_method_allow"
                           (str "Method \"" (oget spec :method) "\" not allowed by SDK option "
                                (:path (OPTION "allow.method")) " value: \""
-                               (if (string? allow-method) allow-method "") "\""))]
+                               (listed allow-method) "\""))]
           (do
             (oset! spec :params (ucall ctx :prepare-params))
             (oset! spec :query (ucall ctx :prepare-query))
@@ -2011,14 +2089,20 @@
       (nil? spec) ["" (ctx-error ctx "url_no_spec" "Expected context spec property to be defined.")]
       (nil? result) ["" (ctx-error ctx "url_no_result" "Expected context result property to be defined.")]
       :else
-      (let [url (atom (vs/join (vs/jt (oget spec :base) (oget spec :prefix) (oget spec :path) (oget spec :suffix)) "/" true))
+      (let [;; join merges the // a followed link may hold; with no origin before it,
+            ;; a leading // names a host.
+            url (atom (if (oget spec :followed)
+                        (str (oget spec :base) "/"
+                             (str/replace-first (oget spec :path) (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
+                        (vs/join (vs/jt (oget spec :base) (oget spec :prefix) (oget spec :path) (oget spec :suffix)) "/" true)))
             resmatch (vs/jm)
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
-            orig (when point (vs/getprop point "orig"))]
+            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))]
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
+        ;; A followed link keeps its own ending, whatever the route's.
         (when (and (or (and (string? orig) (str/ends-with? orig "/"))
                        (str/ends-with? (str (oget spec :path)) "/"))
                    (empty? (str (oget spec :suffix)))
@@ -2163,7 +2247,9 @@
                                                                 (vary-meta (make-error-obj "fetch_transport"
                                                                                            (str "The request failed (" (.getSimpleName (class e)) ")."))
                                                                            assoc :cause e))])
-                                                     (finally (release-sources! ctx))))
+                                                     (finally
+                                                       (when (binary/plan? (oget spec :body)) (binary/plan-over (oget spec :body)))
+                                                       (release-sources! ctx))))
                         ;; A source that failed while the transport read it
                         ;; says why; the transport's own report names only itself.
                         plan (oget spec :body)
@@ -2191,8 +2277,9 @@
                     [resp nil]))))))))
 
 ;; A 401 or 403 to a request the auth step marked as sent without a
-;; credential names the options the scheme takes that the client has not set,
-;; or says auth is switched off. No mark, no hint.
+;; credential names the options the set takes that the client has not set,
+;; then the feature it needs that is off, or says auth is switched off. No
+;; mark, no hint.
 (defn- credential-hint [ctx status]
   (let [mark (when (some-> (ctx-out ctx) deref) (out-get ctx "credential"))
         needs (vs/getprop mark "needs")
@@ -2203,9 +2290,16 @@
       (or (not (and (number? status) (or (== 401 status) (== 403 status))))
           (not= false (vs/getprop mark "sent")) (empty? needs)) ""
       (= true (vs/getprop mark "off")) ": auth is switched off for this client"
-      (empty? unset) ""
-      :else (str ": the " (str/join " and " unset)
-                 (if (< 1 (count unset)) " options are" " option is") " not set"))))
+      :else
+      (let [n (count unset)
+            named (if (< 2 n)
+                    (str (str/join ", " (butlast unset)) " and " (last unset))
+                    (str/join " and " unset))
+            feature (vs/getprop mark "feature")
+            missing (cond-> []
+                      (pos? n) (conj (str "the " named (if (< 1 n) " options are" " option is") " not set"))
+                      (string? feature) (conj (str "the " feature " feature is not active")))]
+        (if (empty? missing) "" (str ": " (str/join (if (< 1 n) ", and " " and ") missing)))))))
 
 (defn u-result-basic
   "Copies the status and error of the response onto the result. ctx: the

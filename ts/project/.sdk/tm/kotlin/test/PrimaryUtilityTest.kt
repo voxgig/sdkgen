@@ -64,9 +64,37 @@ class PrimaryUtilityTest {
         UTILITY = client.getUtility()
         r = OmniResolver.makeRunner(TEST_JSON_FILE, client).runner("primary", null)
         assertNotNull(r.spec, "primary section not found in test.json")
+        translatedCorpus(r.spec)
         RUN = r
       }
       return r
+    }
+
+    // The options a case gives, by id or by an earlier path, where this SDK sets
+    // them, with what makeOptions returns; an error naming an option by an
+    // earlier name names it by today's.
+    private fun translatedCorpus(spec: MutableMap<String, Any?>) {
+      for ((name, section) in spec) {
+        val sect = section as? MutableMap<String, Any?> ?: continue
+        val setup = Helpers.toMapAny(sect["DEF"])?.get("setup") as? MutableMap<String, Any?>
+        setup?.keys?.toList()?.forEach { key -> setup[key] = RunnerSupport.translated(Helpers.toMapAny(setup[key])) }
+        for (group in sect.values) {
+          val set = Helpers.toMapAny(group)?.get("set") as? List<*> ?: continue
+          for (kase in set.filterIsInstance<MutableMap<String, Any?>>()) {
+            for (keys in listOf(listOf("ctx"), listOf("in"), listOf("in", "config"))) {
+              val holder = keys.fold(kase as Any?) { node, key -> (node as? Map<*, *>)?.get(key) }
+                as? MutableMap<String, Any?>
+              val options = holder?.get("options")
+              if (options is Map<*, *>) holder["options"] = RunnerSupport.translated(options as Map<String, Any?>)
+            }
+            val match = kase["match"] as? MutableMap<String, Any?>
+            val out = match?.get("out")
+            if ("makeOptions" == name && out is Map<*, *>) match["out"] = RunnerSupport.translated(out as Map<String, Any?>)
+            val err = kase["err"]
+            if (err is String) kase["err"] = RunnerSupport.renamedText(err)
+          }
+        }
+      }
     }
 
     fun client(): ProjectNameSDK {
@@ -85,7 +113,7 @@ class PrimaryUtilityTest {
     }
 
     fun getOnlyProbe(): String {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://127.0.0.1:9", "auth", null)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://127.0.0.1:9", "auth", mapOf("active" to false))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "create", "client", liveClient, "utility", liveUtility), null)
@@ -359,7 +387,7 @@ class PrimaryUtilityTest {
     // templated base URL declares; a literal base sidesteps the requirement.
     val liveClient = ProjectNameSDK(
       RunnerSupport.atPath(fhMap(
-        "auth", null,
+        "auth", mapOf("active" to false),
         "base", "http://localhost:8080",
         "system",
         fhMap(
@@ -392,7 +420,7 @@ class PrimaryUtilityTest {
     // templated base URL declares; a literal base sidesteps the requirement.
     val blockedClient = ProjectNameSDK(
       RunnerSupport.atPath(fhMap(
-        "auth", null,
+        "auth", mapOf("active" to false),
         "base", "http://localhost:8080",
         "system",
         fhMap("fetch", BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ -> linkedMapOf() }),
@@ -438,7 +466,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", mapOf("active" to false))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -479,7 +507,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", mapOf("active" to false))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -538,11 +566,13 @@ class PrimaryUtilityTest {
       return server
     }
 
-    // Sent by a live client that holds the secret as its apikey, which is
-    // how a caller's reaches the registry.
+    // Sent by a live client that holds the secret as a caller's is registered:
+    // as its credential, and as a value to clean where this SDK binds none.
     fun send(cleanactive: Boolean, method: String, path: String, body: String?): Map<*, *> {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap(
-        "base", apibase, "apikey", SECRET, "auth", null, "clean", fhMap("active", cleanactive))))
+      val opts = RunnerSupport.credential(SECRET, SECRET)
+      opts.putAll(fhMap("base", apibase, "auth", mapOf("active" to false),
+        "clean", fhMap("active", cleanactive, "values", listOf(SECRET))))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(opts))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(fhMap("opname", "load"), liveClient.getRootCtx())
       val headers = fhMap(
@@ -789,9 +819,6 @@ class PrimaryUtilityTest {
     }
   }
 
-  private fun placed(options: Any?): Any? =
-    if (options is Map<*, *>) RunnerSupport.atPath(options as Map<String, Any?>) else options
-
   @Test
   fun makeFetchDefNumberDigits() {
     val client = client()
@@ -817,18 +844,13 @@ class PrimaryUtilityTest {
       val inm = Helpers.toMapAny(args.getOrNull(0))
       val ctxmap = linkedMapOf<String, Any?>()
       if (inm != null) {
-        ctxmap["options"] = placed(inm["options"])
-        var config = Helpers.toMapAny(inm["config"])
-        if (config != null && config["options"] is Map<*, *>) {
-          config = LinkedHashMap(config)
-          config["options"] = placed(config["options"])
-        }
-        ctxmap["config"] = config ?: inm["config"]
+        ctxmap["options"] = inm["options"]
+        ctxmap["config"] = inm["config"]
       }
       val ctx = utility().makeContext(ctxmap, null)
       ctx.client = client()
       ctx.utility = utility()
-      RunnerSupport.atHome(utility().makeOptions(ctx))
+      utility().makeOptions(ctx)
     }
   }
 
@@ -836,7 +858,7 @@ class PrimaryUtilityTest {
   fun makeRequestBasic() {
     runsection("makeRequest") { args ->
       val ctx = OmniResolver.omniCtx(args[0], client(), utility())
-      ctx.options = client().optionsMap()
+      ctx.options = client().options()
 
       utility().makeRequest(ctx)
 
@@ -932,7 +954,7 @@ class PrimaryUtilityTest {
 
     runsection("makeSpec") { args ->
       val ctx = OmniResolver.omniCtx(args[0], specClient, specUtility)
-      ctx.options = specClient.optionsMap()
+      ctx.options = specClient.options()
 
       specUtility.makeSpec(ctx)
 
@@ -1035,9 +1057,11 @@ class PrimaryUtilityTest {
       "this SDK's config declares no auth, so it places no credential",
     )
 
-    val setupOpts = RunnerSupport.keyed(
-      RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"))
-    Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED)
+    // The case sends its key as given: a scheme that encodes or signs it cannot.
+    val setup = RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a")
+    val setupOpts = RunnerSupport.keyed(setup, RunnerSupport.RAW)
+    Assumptions.assumeTrue(null != setupOpts,
+      if (null == RunnerSupport.keyed(setup)) RunnerSupport.UNKEYED else RunnerSupport.UNRAW)
     val authClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts!!))
     val authUtility = authClient.getUtility()
 
@@ -1045,6 +1069,8 @@ class PrimaryUtilityTest {
     val scheme = Helpers.toMapAny(setupOpts!!["auth"])?.get("scheme")
     runsection("prepareAuth", scheme) { args ->
       val ctx = OmniResolver.omniCtx(args[0], authClient, authUtility)
+      // The client's own option table, scheme and all.
+      ctx.optable = authClient.getRootCtx().optable
 
       authUtility.prepareAuth(ctx)
 

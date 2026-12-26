@@ -33,13 +33,13 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', and `list` a `Value` list of entities,\none per record' : ''
 
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${SDK}
 
 \`\`\`swift
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 Creates a new SDK client. \`options\` is a \`VMap\` of \`Value\`.
@@ -50,7 +50,7 @@ ${optionRows}
 ### testSDK
 
 \`\`\`swift
-let client = ${SDK}.testSDK(testopts, sdkopts)
+let client = try ${SDK}.testSDK(testopts, sdkopts)
 \`\`\`
 
 Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
@@ -59,7 +59,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`optionsMap\` | \`() -> VMap\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> VMap\` | Deep copy of current SDK options. |
 | \`getUtility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) throws -> VMap\` | Build an HTTP request definition without sending. Throws on error. |
 | \`direct\` | \`(fetchargs) -> VMap\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |

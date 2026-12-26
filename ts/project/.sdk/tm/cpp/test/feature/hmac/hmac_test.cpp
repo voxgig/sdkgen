@@ -149,9 +149,37 @@ struct Over {
   std::vector<int> statuses = {200};
   Value seam = vmap({{"now", Value(NOW)}, {"nonce", Value(NONCE)}});
   bool live = false;
-  std::string apikey = APIKEY;
+  std::string id = APIKEY;
   std::string secret = SECRET;
 };
+
+// The options of a client signing with the hmac scheme's id and secret.
+static Value signer(bool test, const std::string& id, const std::string& secret, const std::string& base) {
+  Value opts = sdktest::credential(id.c_str(), secret.c_str(), scheme());
+  sdktest::placeAt(opts, "test", vmap({{"active", Value(test)}}));
+  sdktest::placeAt(opts, "base", Value(base));
+  sdktest::placeAt(opts, "path", vmap({{"prefix", Value(std::string(""))}, {"suffix", Value(std::string(""))}}));
+  sdktest::placeAt(opts, "allow", vmap({{"op", vlist({Value(std::string("direct")), Value(std::string("graphql"))})}}));
+  sdktest::placeAt(opts, "auth", vmap({{"scheme", Value(as_str(getp(scheme(), "name")))}}));
+  return opts;
+}
+
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+static Value unmocked(const Value& feature) {
+  if (!getp(getp(sharedConfig(), "feature"), "test").is_map()) return feature;
+  Value off = vmap({{"active", Value(false)}});
+  if (feature.is_list()) {
+    Value items = Struct::clone(feature);
+    map_put(off, "name", Value(std::string("test")));
+    items.as_list()->push_back(off);
+    return items;
+  }
+  if (!feature.is_map()) return feature;
+  Value out = vmap({{"test", off}});
+  for (const auto& kv : *feature.as_map()) map_put(out, kv.first, kv.second);
+  return out;
+}
 
 // A client of the hmac scheme whose transport records what it is sent and
 // answers with the statuses given.
@@ -162,17 +190,10 @@ static std::shared_ptr<ProjectNameSDK> client(const Over& o, std::shared_ptr<Wir
     for (const auto& kv : *o.seam.as_map()) map_put(system, kv.first, kv.second);
   }
   map_put(system, "fetch", wireFetch(w));
-  return std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
-    {"test", vmap({{"active", Value(!o.live)}})},
-    {"apikey", Value(o.apikey)},
-    {"secret", Value(o.secret)},
-    {"base", Value(BASE)},
-    {"prefix", Value(std::string(""))},
-    {"suffix", Value(std::string(""))},
-    {"allow", vmap({{"op", Value(std::string("direct,graphql"))}})},
-    {"auth", vmap({{"scheme", Value(as_str(getp(scheme(), "name")))}})},
-    {"system", system},
-    {"feature", o.feature}})));
+  Value opts = signer(!o.live, o.id, o.secret, BASE);
+  map_put(opts, "system", system);
+  map_put(opts, "feature", unmocked(o.feature));
+  return std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
 }
 
 static Value direct(std::shared_ptr<ProjectNameSDK> sdk, const std::string& method,
@@ -207,7 +228,7 @@ static int refusedOf(std::shared_ptr<ProjectNameSDK> sdk) {
 }
 
 static Value retry() {
-  return vmap({{"active", Value(true)}, {"minDelay", Value(1)}, {"maxDelay", Value(1)},
+  return vmap({{"active", Value(true)}, {"delay", vmap({{"min", Value(1)}, {"max", Value(1)}})},
                {"jitter", Value(false)}});
 }
 
@@ -218,7 +239,7 @@ static Value named(const std::string& name, Value opts) {
 
 // The client signing with the format given in place of its API's.
 static void signingAs(std::shared_ptr<ProjectNameSDK> sdk, const Value& format) {
-  Value held = getp(util::option(sdk->getRootCtx(), util::DERIVED().scheme), "hmac");
+  Value held = HmacFeature::signingFormat(sdk->getRootCtx());
   for (const auto& kv : *format.as_map()) map_put(held, kv.first, kv.second);
 }
 
@@ -392,17 +413,10 @@ static void t_redirect_left_never_signed_again() {
     }
     return fhResponse(307, Value::undef(), vmap({{"location", Value(to)}}));
   };
-  auto sdk = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
-    {"test", vmap({{"active", Value(false)}})},
-    {"apikey", Value(APIKEY)},
-    {"secret", Value(SECRET)},
-    {"base", Value(home)},
-    {"prefix", Value(std::string(""))},
-    {"suffix", Value(std::string(""))},
-    {"allow", vmap({{"op", Value(std::string("direct,graphql"))}})},
-    {"auth", vmap({{"scheme", Value(as_str(getp(scheme(), "name")))}})},
-    {"system", vmap({{"fetch", Value(fetch)}})},
-    {"feature", vmap({{"hmac", vmap({{"active", Value(true)}})}})}})));
+  Value opts = signer(false, APIKEY, SECRET, home);
+  map_put(opts, "system", vmap({{"fetch", Value(fetch)}}));
+  map_put(opts, "feature", vmap({{"hmac", vmap({{"active", Value(true)}})}}));
+  auto sdk = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
   signingAs(sdk, vs::parse_json(VENDOR_FORMAT));
   Value res = sdk->direct(vmap({
     {"method", Value(std::string("GET"))},
@@ -516,7 +530,7 @@ static void t_seam_in_test_mode_only() {
 static void t_test_client_unsigned() {
   if (skipped(noScheme())) return;
   Over o;
-  o.apikey = "";
+  o.id = "";
   o.secret = "";
   auto w = std::make_shared<Wire>();
   auto sdk = client(o, w);
@@ -526,27 +540,69 @@ static void t_test_client_unsigned() {
   ASSERT_EQ(refusedOf(sdk), 0, "unsigned: refused none");
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+static bool required() {
+  std::string name = as_str(getp(scheme(), "name"));
+  Value sets = getp(sharedConfig(), "sets");
+  if (!sets.is_list()) return false;
+  for (const Value& set : *sets.as_list()) {
+    Value held = getp(set, "scheme");
+    if (!held.is_list() || 1 != held.as_list()->size() ||
+        name != as_str(getp((*held.as_list())[0], "name"))) {
+      continue;
+    }
+    Value ids = getp(set, "credential");
+    return ids.is_list() && !ids.as_list()->empty();
+  }
+  return false;
+}
+
 // Switched off by name: an empty map keeps a model default that turns it on.
-static void t_live_without_feature_refused() {
+// Where the project requires the credential the client is refused; else it
+// sends the request unsigned, and the refusal names the feature.
+static void t_live_without_feature_refused_only_where_required() {
   if (skipped(noScheme())) return;
   Over o;
   o.live = true;
   o.feature = vmap({{"hmac", vmap({{"active", Value(false)}})}});
-  std::string msg;
-  try {
-    client(o, std::make_shared<Wire>());
-  } catch (const SdkErrorPtr& e) {
-    msg = e->msg;
+  if (required()) {
+    std::string msg;
+    try {
+      client(o, std::make_shared<Wire>());
+    } catch (const SdkErrorPtr& e) {
+      msg = e->msg;
+    }
+    ASSERT_TRUE(!msg.empty(), "inactive: refused at construction");
+    ASSERT_TRUE(contains(msg, "signs every request"), msg.empty() ? "(no error)" : msg);
+    return;
   }
-  ASSERT_TRUE(!msg.empty(), "inactive: refused at construction");
-  ASSERT_TRUE(contains(msg, "signs every request"), msg.empty() ? "(no error)" : msg);
+  o.statuses = {401};
+  auto w = std::make_shared<Wire>();
+  auto sdk = client(o, w);
+  UtilityPtr utility = sdk->getUtility();
+  CtxSpec cs;
+  cs.setOpname("list");
+  cs.point = vmap({{"parts", vlist()}, {"args", vmap({{"params", vlist()}})}, {"params", vlist()},
+                   {"alias", vmap()}, {"transform", vmap()}});
+  CtxPtr ctx = utility->makeContext(cs, sdk->getRootCtx());
+  utility->makeSpec(ctx);
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  ASSERT_EQ(w->sent.size(), size_t(1), "inactive: one request sent");
+  ASSERT_FALSE(w->hasHeader(0, header()), "inactive: the request went unsigned");
+  ASSERT_EQ(ctx->result ? ctx->result->status : 0, 401, "inactive: the request answered 401");
+  std::string said = ctx->result && ctx->result->err ? ctx->result->err->getMessage() : "";
+  const std::string ending = ": the hmac feature is not active";
+  ASSERT_TRUE(said.size() >= ending.size() &&
+              0 == said.compare(said.size() - ending.size(), ending.size(), ending), said);
+  std::printf("hmac: a client without the feature constructed and its 401 named the feature\n");
 }
 
 static void t_nothing_reaches_a_diagnostic() {
   if (skipped(noScheme())) return;
   const std::string canary[2] = {"CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4"};
   Over o;
-  o.apikey = canary[0];
+  o.id = canary[0];
   o.secret = canary[1];
   o.statuses = {200, 401, 200, 401};
   auto w = std::make_shared<Wire>();
@@ -582,7 +638,7 @@ int main() {
   RUN(t_multipart_refused);
   RUN(t_seam_in_test_mode_only);
   RUN(t_test_client_unsigned);
-  RUN(t_live_without_feature_refused);
+  RUN(t_live_without_feature_refused_only_where_required);
   RUN(t_nothing_reaches_a_diagnostic);
 
   // The generator's lane reads this line: a suite that RAN fewer cases than

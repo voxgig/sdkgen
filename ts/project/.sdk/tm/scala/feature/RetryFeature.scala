@@ -11,6 +11,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
 
+  private val lock = new Object()
   var attempts: Int = 0
   var retries: JList[JMap[String, Object]] = new ArrayList[JMap[String, Object]]()
 
@@ -114,14 +115,16 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
   }
 
   private def track(attempt: Int, res: Object, err: RuntimeException, wait: Int): Unit = {
-    this.attempts += 1
     val entry = new LinkedHashMap[String, Object]()
     entry.put("attempt", java.lang.Integer.valueOf(attempt))
     entry.put("wait", java.lang.Integer.valueOf(wait))
     val status = FeatureOptions.fresStatus(res)
     if (status >= 0) entry.put("status", java.lang.Integer.valueOf(status))
     if (err != null) entry.put("error", err.getMessage)
-    this.retries.add(entry)
+    lock.synchronized {
+      this.attempts += 1
+      this.retries.add(entry)
+    }
   }
 }
 

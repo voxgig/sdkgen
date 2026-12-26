@@ -18,21 +18,21 @@ class NetsimTest < Minitest::Test
   end
 
   def test_fail_status_simulation_surfaces_the_error_status
-    sdk = ProjectNameSDK.test({ "net" => { "failTimes" => 1, "failStatus" => 503 } }, nil)
+    sdk = ProjectNameSDK.test({ "net" => { "fail" => { "times" => 1, "status" => 503 } } }, nil)
     res = sdk.direct({ "path" => "/ping" })
     assert_equal false, res["ok"]
     assert_equal 503, res["status"], "simulated failure status is surfaced"
   end
 
   def test_the_mock_offers_no_text
-    [nil, { "net" => { "failTimes" => 1, "failStatus" => 503 } }].each do |opts|
+    [nil, { "net" => { "fail" => { "times" => 1, "status" => 503 } } }].each do |opts|
       res = ProjectNameSDK.test(opts, nil).direct({ "path" => "/ping" })
       refute res.key?("text"), "a test-mode result has no text"
     end
   end
 
   def test_error_times_simulation_yields_a_connection_error
-    sdk = ProjectNameSDK.test({ "net" => { "errorTimes" => 1 } }, nil)
+    sdk = ProjectNameSDK.test({ "net" => { "error" => { "times" => 1 } } }, nil)
     res = sdk.direct({ "path" => "/ping" })
     assert_equal false, res["ok"]
     assert_match(/connection error/i, res["err"].to_s)
@@ -40,7 +40,7 @@ class NetsimTest < Minitest::Test
 
   def test_latency_simulation_delays_the_request
     delay = 60
-    sdk = ProjectNameSDK.test({ "net" => { "latency" => delay } }, nil)
+    sdk = ProjectNameSDK.test({ "net" => { "latency" => { "min" => delay, "max" => delay } } }, nil)
     start = Time.now.to_f
     sdk.direct({ "path" => "/ping" })
     elapsed = ((Time.now.to_f - start) * 1000).to_i

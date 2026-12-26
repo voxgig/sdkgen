@@ -23,8 +23,7 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
   bool hasLogger = false;
-  // java.util.logging levels: FINE=500, INFO=800, WARNING=900, SEVERE=1000.
-  int levelThreshold = 800;
+  int levelThreshold = 0;
 
   LogFeature() : BaseFeature("log", "0.0.1", true) {}
 
@@ -38,16 +37,8 @@ public:
     if (active) {
       hasLogger = true;
       logger = getp(options, "logger");
-      Value lvl = getp(options, "level");
-      if (lvl.is_string()) {
-        std::string s = lvl.as_string();
-        if (s == "debug") levelThreshold = 500;
-        else if (s == "warn") levelThreshold = 900;
-        else if (s == "error") levelThreshold = 1000;
-        else levelThreshold = 800;
-      } else {
-        levelThreshold = 800;
-      }
+      // The level is the built-in logger's: a supplied one takes every record.
+      levelThreshold = logger.is_injector() ? 0 : levelOf(as_str(getp(options, "level"))).num;
     }
   }
 
@@ -66,6 +57,22 @@ public:
 private:
   Value logger = Value::undef();
 
+  // A level's number, and the tag java.util.logging gives its lines.
+  struct LogLevel {
+    int num;
+    std::string tag;
+  };
+
+  static LogLevel levelOf(const std::string& name) {
+    if (name == "trace") return {10, "FINER"};
+    if (name == "debug") return {20, "FINE"};
+    if (name == "warn") return {40, "WARNING"};
+    if (name == "error") return {50, "SEVERE"};
+    if (name == "fatal") return {60, "FATAL"};
+    if (name == "silent") return {70, "OFF"};
+    return {30, "INFO"}; // as is any other name
+  }
+
   // A log line leaves the pipeline, so it carries the cleaned record: the
   // spec after auth holds the credential, and a logger serialises whatever
   // it is handed.
@@ -74,15 +81,8 @@ private:
 
     if (level.empty()) level = "info";
 
-    // The per-call level (always "info" here) is emitted iff it clears the
-    // configured threshold (mirrors Logger.info() vs Logger.setLevel()).
-    int callLevel = 800;
-    std::string tag = "INFO";
-    if (level == "debug") { callLevel = 500; tag = "FINE"; }
-    else if (level == "warn") { callLevel = 900; tag = "WARNING"; }
-    else if (level == "error") { callLevel = 1000; tag = "SEVERE"; }
-
-    if (callLevel < levelThreshold) return;
+    const LogLevel at = levelOf(level);
+    if (at.num < levelThreshold) return;
 
     Value record = vmap();
     map_put(record, "hook", Value(hook));
@@ -103,7 +103,7 @@ private:
       Value spec = getp(record, "spec");
       msg += " spec=" + as_str(getp(spec, "method")) + " " + as_str(getp(spec, "path"));
     }
-    std::cerr << "ProjectNameSDK.log " << tag << ": " << msg << "\n";
+    std::cerr << "ProjectNameSDK.log " << at.tag << ": " << msg << "\n";
   }
 };
 

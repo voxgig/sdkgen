@@ -10,6 +10,7 @@ const quoted = (v: string) => JSON.stringify(v)
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: ({ call, op }) => `Entity operations raise on failure, so rescue them:
 
 \`\`\`ruby
@@ -74,6 +75,8 @@ const station: StationWording = {
   registers: true,
   checkout: 'ruby',
   loader: (Name) => Name + '_sdk',
+  options: 'options',
+  prepare: 'prepare',
 }
 
 

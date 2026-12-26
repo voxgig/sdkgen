@@ -118,7 +118,7 @@ secrets() {
               Content({ indent }, `
 if (null != this._secrets) {
   try {
-    await this._secrets.resolve()
+    await this._secrets.PreSpec(ctx)
   }
   catch (err: any) {
     return err instanceof Error ? err : new Error(String(err))

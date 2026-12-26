@@ -537,6 +537,18 @@ int main() {
     run("validate", name, false,
         [](const Value& in) { return validate(getp(in, "data"), getp(in, "spec")); });
   }
+  // A project corpus older than these groups lacks them, so each is skipped
+  // by name there rather than failed.
+  for (const char* name : {"keys", "match", "contains", "unique", "if", "defs"}) {
+    Value category = structRun().set("validate");
+    if (category.is_map() && !sdk::getp(category, Value(name)).is_map()) {
+      std::cout << "SKIP validate." << name << ": corpus predates struct.validate." << name
+                << " - refresh .sdk/test/struct from create-sdkgen\n";
+      continue;
+    }
+    run("validate", name, false,
+        [](const Value& in) { return validate(getp(in, "data"), getp(in, "spec")); });
+  }
   runs_every_group("validate");
 
   // ===== select =====

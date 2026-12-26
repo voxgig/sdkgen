@@ -46,9 +46,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const binary = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     optionPairs(model, [['feature.binary.active', 'true']]) : []
   const sdkopts = 0 === binary.length ? '{}' : luaObject(binary)
-  const auth = optionPath(model, 'auth')
-  const credhint = 'Pass the credential it names' + (null == auth ? '.' :
-    ', or ' + auth + ' = false for a client that calls only operations needing none.')
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = 'Pass the credential it names' + (null == authActive ? '.' :
+    ', or set ' + authActive + ' to false for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -63,12 +63,15 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 --   1. Syntax: each block must compile with Lua's load().
 --   2. Offline run: every runnable block (one that builds a client or
 --      references \`client\`) is EXECUTED with the mock transport (no
---      network). Each client constructor is rewritten to the seeded
+--      network). A mock client the block makes itself, sdk.test(...), runs
+--      as printed; any other constructor is rewritten to the seeded
 --      test-mode form, and fragments that only use \`client\` get a seeded
 --      test client injected. A call to a method that does not exist raises
 --      "call a nil value" and FAILS the test, as does an SDK module that
 --      does not load. A seeded-fixture miss surfaces
---      as a tolerated (nil, err) not-found domain error, not a raised error.
+--      as a tolerated (nil, err) not-found domain error, not a raised error,
+--      except in a block that makes its own mock client, which must seed what
+--      it loads, or in a file example, whose record and content are seeded.
 --      A block that writes a file names it relative, and runs with that
 --      name moved into a temporary directory of its own, removed after.
 --      A block that drives an upload session is compiled only: the mock
@@ -77,7 +80,7 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 --      own error FAILS the block: a reader running it would get that error.
 --      An environment variable the block reads, unset here, and a credential
 --      option it names empty, hold a placeholder for that build. A
---      construction whose one argument is a name the block never assigns is a
+--      construction whose arguments are all names the block never assigns is a
 --      signature, and runs seeded only; one whose arguments cannot be
 --      evaluated here, or that fails with any other error, is not judged.
 --   3. Completeness: total == executed + session + illustration per doc. A
@@ -88,7 +91,7 @@ local SDK_MODULE = "${model.name}_sdk"
 
 -- A test-mode client seeded with a fixture for every entity. The constructor
 -- of each runnable snippet is rewritten to this form so the offline mock has
--- data to return.
+-- data to return, but for a mock client the snippet makes itself.
 local TEST_SEED = '${seedLiteral}'
 local TEST_CTOR = "sdk.test(" .. TEST_SEED .. ", ${sdkopts})"
 
@@ -262,16 +265,21 @@ local function env_read(block)
   return read
 end
 
--- A construction whose whole argument list is one name the block never
--- assigns is a signature, the parameter named under its heading.
+-- A construction whose arguments are all names the block never assigns is a
+-- signature, the parameters named under its heading.
 local function is_signature(inner, block)
-  local name = inner:match("^%s*([%a_][%w_]*)%s*$")
-  if name == nil or name == "nil" or name == "true" or name == "false" then
-    return false
+  for arg in (inner .. ","):gmatch("([^,]*),") do
+    local name = arg:match("^%s*([%a_][%w_]*)%s*$")
+    if name == nil or name == "nil" or name == "true" or name == "false" then
+      return false
+    end
+    local at = "%f[%w_]" .. name .. "%f[^%w_]"
+    if block:find(at .. "%s*=[^=]") or block:find("local%s+[^\\n=]*" .. at)
+      or block:find("for%s[^\\n]-" .. at) or block:find("function[^\\n]*%([^)]*" .. at) then
+      return false
+    end
   end
-  local at = "%f[%w_]" .. name .. "%f[^%w_]"
-  return not (block:find(at .. "%s*=[^=]") or block:find("local%s+[^\\n=]*" .. at)
-    or block:find("for%s[^\\n]-" .. at) or block:find("function[^\\n]*%([^)]*" .. at))
+  return true
 end
 
 -- A constructor's argument text, as a call to readme_as_written: the
@@ -298,21 +306,30 @@ local function refusal(err)
       "Change the options as the error says.")
 end
 
--- Transform a README block into an executable offline snippet: rewrite any
--- client constructor to the seeded test-mode form, each sdk.new but a
+-- Transform a README block into an executable offline snippet: keep a mock
+-- client it makes itself, sdk.test, as printed, rewrite any other client
+-- constructor to the seeded test-mode form, each sdk.new but a
 -- signature built as written first, inject a seeded client for bare
--- fragments, and ensure \`sdk\` is in scope. Answers the snippet and how many
--- signatures it holds.
+-- fragments, and ensure \`sdk\` is in scope. Answers the snippet, how many
+-- signatures it holds, and how many mock clients of its own.
 local function make_runnable(block)
   local src = block
   local signatures = 0
+  local mocks = 0
 
   local constructs = block:find("sdk%s*%.%s*new") ~= nil
     or block:find("sdk%s*%.%s*test") ~= nil
 
   if constructs then
     -- %b() matches a balanced ( ... ) argument list, so nested tables/parens
-    -- in the original constructor call are replaced wholesale.
+    -- in the original constructor call are replaced wholesale. The mock clients
+    -- go first: what replaces an sdk.new holds an sdk.test of its own.
+    src = src:gsub("sdk%s*%.%s*test%s*(%b())", function(args)
+      if is_signature(args:sub(2, -2), block) then
+        return TEST_CTOR
+      end
+      mocks = mocks + 1
+    end)
     src = src:gsub("sdk%s*%.%s*new%s*(%b())", function(args)
       if is_signature(args:sub(2, -2), block) then
         signatures = signatures + 1
@@ -320,7 +337,6 @@ local function make_runnable(block)
       end
       return as_written(args)
     end)
-    src = src:gsub("sdk%s*%.%s*test%s*%b()", function() return TEST_CTOR end)
   end
 
   local prelude = {}
@@ -334,7 +350,7 @@ local function make_runnable(block)
   if #prelude > 0 then
     src = table.concat(prelude, "\\n") .. "\\n" .. src
   end
-  return src, signatures
+  return src, signatures, mocks
 end
 
 -- All three docs are checked identically. relpath is resolved against this
@@ -389,7 +405,7 @@ for _, doc in ipairs(DOCS) do
             doc.label .. " session block #" .. i .. " failed to compile: " .. tostring(err))
           checked[#checked + 1] = i
         elseif is_runnable(block) and not is_illustration(block) then
-          local runnable, signatures = make_runnable(block)
+          local runnable, signatures, mocks = make_runnable(block)
           tally.signatures = tally.signatures + signatures
           local src, dir = in_tmpdir(runnable)
           local chunk, err = load(src, "=" .. doc.label .. "-run-" .. i)
@@ -438,12 +454,16 @@ for _, doc in ipairs(DOCS) do
                 "\\n----\\n" .. src .. "\\n----")
             end
             -- The one error a snippet may leave uncaught: the not-found a
-            -- test-mode call gets for a record the mock does not hold.
+            -- test-mode call gets for a record the mock does not hold. A block
+            -- that makes its own mock client seeds what it loads, and a file
+            -- example's record is seeded.
             local notfound = (type(e) == "table" and e.status == 404)
               or msg:lower():find("not found", 1, true) or msg:find("%f[%d]404%f[%D]")
-            assert.is_true(notfound and true or false,
+            local file = block:find(":binary(", 1, true)
+            assert.is_true(notfound and not file and mocks == 0 and true or false,
               doc.label .. " runnable block #" .. i .. " raised an error a " ..
-              "test-mode call cannot get (only a not-found is expected): " .. msg ..
+              "test-mode call cannot get (only a not-found is expected, and none " ..
+              "in a file example or from a mock client the block makes): " .. msg ..
               "\\n----\\n" .. src .. "\\n----")
           end
           ran = ran + 1

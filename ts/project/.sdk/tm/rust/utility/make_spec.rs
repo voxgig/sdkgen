@@ -6,7 +6,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, setp};
 use crate::core::spec::Spec;
 use crate::core::types::OutVal;
-use crate::utility::option::{allows, entry, option, path, DERIVED};
+use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
 use crate::utility::voxgigstruct::Value;
 
 pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNameError> {
@@ -38,10 +38,7 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     spec.borrow_mut().method = method.clone();
 
     if !allows(&option(ctx, &DERIVED.allowmethod), &method) {
-        let allow_method = match option(ctx, entry("allow.method")) {
-            Value::Str(s) => s,
-            _ => String::new(),
-        };
+        let allow_method = allow_text(&option(ctx, entry("allow.method")));
         return Err(ctx.make_error(
             "spec_method_allow",
             &format!(

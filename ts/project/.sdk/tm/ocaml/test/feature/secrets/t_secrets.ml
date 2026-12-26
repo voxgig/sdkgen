@@ -1,11 +1,12 @@
 (* Behavioural tests for the secrets feature (vendored @voxgig/sekreto).
  *
- * The contract under test: the `apikey` OPTION keeps its exact old meaning
- * and always wins, because the feature seats it FIRST in the provider chain
- * (a `memory` store named `options`) - explicit-beats-lookup falls out of
- * sekreto's first-hit rule rather than from special-case logic. With the
- * feature inactive nothing changes at all. With it active and the option
- * unset, the chain supplies the credential instead.
+ * The contract under test: the credential OPTION, the one the client's
+ * scheme binds, keeps its meaning and always wins, because the feature seats
+ * it FIRST in the provider chain (a store named `options`) -
+ * explicit-beats-lookup falls out of sekreto's first-hit rule rather than
+ * from special-case logic. With the feature inactive nothing changes at all.
+ * With it active and the option unset, the chain supplies the credential
+ * instead.
  *
  * THE SHAPE OF EVERY FAIL-CLOSED CASE HERE, and why. A test that passes
  * whether or not the thing it names is present is worthless, so:
@@ -52,6 +53,24 @@ let () = if places_credential && keyless then print_endline ("SKIP secrets: " ^ 
 
 let keyed_or (opts : value) : value = match keyed opts with Some o -> o | None -> opts
 
+(* The scheme these clients send by, and the option its credential slot binds:
+ * the name the provider chain is asked for. *)
+let cred_scheme : value Lazy.t = lazy (scheme_of (keyed_or (empty_map ())))
+
+let cred_id () : string =
+  match Sdk_option.slot_id (Lazy.force cred_scheme) with Some id -> id | None -> ""
+
+(* Where an env or memory store holds a secret: `key.id` as `KEY_ID`. *)
+let env_key (name : string) : string =
+  String.uppercase_ascii (String.map (fun c -> if '.' = c then '_' else c) name)
+
+(* Top-level options with the credential at the option the scheme binds, and
+ * a Basic password where the scheme takes one. *)
+let with_cred ?key ?pass (sdkopts : (string * value) list) : (string * value) list =
+  match bound ?key ?pass (keyed_or (jo sdkopts)) with
+  | Map m -> m.entries
+  | _ -> sdkopts
+
 (* Executed-case count, for the line the lane reads. *)
 let ran = ref 0
 let test (name : string) (f : unit -> unit) : unit =
@@ -66,13 +85,12 @@ let envprefix = "PROJECTENV_TEST_SECRETS_"
 
 (* The DEFAULT client's options, where the generator sets them. *)
 let default_options () : value =
-  at_home (client_options_map (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
+  at_home (client_options (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
 
-(* Where the credential travels, as the config says prepare_auth places it,
- * and under the DEFAULT client's auth.name, a header's lower-cased. Read from
- * a default client because a test's `auth: null` leaves no name to read. *)
+(* Where the credential travels, as the scheme these clients send by places
+ * it, and under the DEFAULT client's auth.name, a header's lower-cased. *)
 let credin : string =
-  match getpath_s (at_home (getp (Sdk_config.make_config ()) "options")) "auth.in" with
+  match getpath_s (Lazy.force cred_scheme) "auth.in" with
   | Str s when s <> "" -> s
   | _ -> "header"
 
@@ -149,15 +167,16 @@ type recorder = {
   calls : value list ref;
   (* (call number, url, fetchdef) -> the transport-shaped response *)
   mutable reply : (int -> string -> value -> value) option;
+  (* How the token endpoint's URL ends. *)
+  mutable tokenpath : string;
 }
 
-let is_token (url : string) : bool =
-  let suffix = "/auth/token" in
-  let lu = String.length url and ls = String.length suffix in
-  lu >= ls && String.sub url (lu - ls) ls = suffix
+let is_token ?(path = "/auth/token") (url : string) : bool =
+  let lu = String.length url and ls = String.length path in
+  lu >= ls && String.sub url (lu - ls) ls = path
 
 let recorder () : recorder * value =
-  let r = { calls = ref []; reply = None } in
+  let r = { calls = ref []; reply = None; tokenpath = "/auth/token" } in
   let fetch = Func (fun _ args _ _ ->
       let (url, fd) = match args with
         | List l -> (match !l with
@@ -166,7 +185,8 @@ let recorder () : recorder * value =
             | _ -> ("", Noval))
         | _ -> ("", Noval) in
       r.calls := !(r.calls) @ [jo [("url", Str url); ("fetchdef", fd);
-                                   ("auth", placed url (getp fd "headers"))]];
+                                   ("auth", placed url (getp fd "headers"));
+                                   ("headers", clone (getp fd "headers"))]];
       match r.reply with
       | Some f -> f (List.length !(r.calls)) url fd
       | None -> ok200 (jo [("id", Str "r01")])) in
@@ -174,10 +194,50 @@ let recorder () : recorder * value =
 
 (* The API calls (not the token endpoint) the recorder saw, in order. *)
 let api_calls (r : recorder) : value list =
-  List.filter (fun c -> not (is_token (match getp c "url" with Str u -> u | _ -> ""))) !(r.calls)
+  List.filter (fun c -> not (is_token ~path:r.tokenpath (match getp c "url" with Str u -> u | _ -> "")))
+    !(r.calls)
 
 let token_calls (r : recorder) : value list =
-  List.filter (fun c -> is_token (match getp c "url" with Str u -> u | _ -> "")) !(r.calls)
+  List.filter (fun c -> is_token ~path:r.tokenpath (match getp c "url" with Str u -> u | _ -> "")) !(r.calls)
+
+let split_at (sep : char) (s : string) : string * string =
+  match String.index_opt s sep with
+  | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
+  | None -> (s, "")
+
+(* The path of a URL, without its query. *)
+let url_path (url : string) : string =
+  let rest = match String.index_opt url ':' with
+    | Some i when i + 2 < String.length url && String.sub url (i + 1) 2 = "//" ->
+      let after = String.sub url (i + 3) (String.length url - i - 3) in
+      (match String.index_opt after '/' with
+       | Some j -> String.sub after j (String.length after - j)
+       | None -> "/")
+    | _ -> url in
+  fst (split_at '?' rest)
+
+let exchange_path (exchange : value) : string =
+  match getp exchange "url" with Str url -> url_path url | _ -> "/auth/token"
+
+(* The exchange the set these options meet declares, from the first of its
+ * schemes that declares one; Noval where none does. *)
+let declared_exchange (sdkopts : (string * value) list) : value =
+  let meets = jo (("base", Str "http://secrets.test/api") :: List.map (fun (k, v) -> (k, clone v)) sdkopts) in
+  match List.find_opt (fun s -> match getp s "exchange" with Map _ -> true | _ -> false)
+          (schemes_of (set_of meets)) with
+  | Some s -> getp s "exchange"
+  | None -> Noval
+
+(* A value as a form body writes it, by the rules URLSearchParams follows. *)
+let form (text : string) : string =
+  let out = Buffer.create (String.length text) in
+  String.iter (fun c ->
+      match c with
+      | '0' .. '9' | 'A' .. 'Z' | 'a' .. 'z' | '*' | '-' | '.' | '_' -> Buffer.add_char out c
+      | ' ' -> Buffer.add_char out '+'
+      | c -> Buffer.add_string out (Printf.sprintf "%%%02X" (Char.code c)))
+    text;
+  Buffer.contents out
 
 (* The credential the i-th API call carried, read as it left, or Noval. *)
 let auth_of (r : recorder) (i : int) : value =
@@ -186,14 +246,14 @@ let auth_of (r : recorder) (i : int) : value =
   | None -> Noval
 
 (* The value prepare_auth writes for a token, in the form the DEFAULT
- * client's auth gives: under Basic the token is the key half of the encoded
- * pair, and a prefix is space-joined. The query and the cookie take the key
- * as it is. *)
+ * client's scheme gives: under Basic the token is the user half of the
+ * encoded pair, and a prefix is space-joined. The query and the cookie take
+ * the key as it is. *)
 let credential ?(secret = "") (token : string) : string =
   let opts = default_options () in
-  let value = match getpath_s opts "auth.basic" with
-    | Bool true when "header" = credin -> base64_encode (token ^ ":" ^ secret)
-    | _ -> token in
+  let value =
+    if "header" = credin && getp (Lazy.force cred_scheme) "kind" = Str "basic"
+    then base64_encode (token ^ ":" ^ secret) else token in
   match getpath_s opts "auth.prefix" with
   | Str p when p <> "" && "header" = credin -> p ^ " " ^ value
   | _ -> value
@@ -210,7 +270,7 @@ let absent (header : value) : bool = is_nullish header
 (* ---------------------------------------------------------------------- *)
 
 (* A LIVE client with the secrets feature active and the recorder as its
- * transport. `sdkopts` are extra top-level options (apikey, auth, name...). *)
+ * transport. `sdkopts` are extra top-level options (a credential, auth...). *)
 let live ?(sdkopts : (string * value) list = []) ?(base = "http://secrets.test/api")
     (fetch : value) (fopts : (string * value) list) : sdk_client =
   Sdk_client.make (at_path (keyed_or (jo ([
@@ -219,12 +279,16 @@ let live ?(sdkopts : (string * value) list = []) ?(base = "http://secrets.test/a
       ("feature", jo [("secrets", jo (("active", Bool true) :: fopts))]);
     ] @ sdkopts))))
 
+(* The feature switched off, whatever the project's model says. *)
+let off () : string * value =
+  ("feature", jo [("secrets", jo [("active", Bool false)])])
+
 (* The same construction with the feature declared INACTIVE. *)
 let inactive ?(sdkopts : (string * value) list = []) (fetch : value) : sdk_client =
   Sdk_client.make (at_path (keyed_or (jo ([
       ("base", Str "http://secrets.test/api");
       ("system", jo [("fetch", fetch)]);
-      ("feature", jo [("secrets", jo [("active", Bool false)])]);
+      off ();
     ] @ sdkopts))))
 
 let direct (client : sdk_client) : value =
@@ -295,11 +359,13 @@ let drive_entity (client : sdk_client) (r : recorder) : (unit, string) Stdlib.re
   go (entity_names ());
   !out
 
-(* Custom (Func) providers: asked the secret name, answer a string, a miss
- * (Null) or raise. `asked` counts lookups. *)
+(* Custom (Func) providers: asked a record's name, answer a string, a miss
+ * (Null) or raise. They answer the credential's own record and miss every
+ * other; `asked` counts the lookups of that record. *)
 let custom (answer : int -> value) : value * int ref =
   let asked = ref 0 in
-  let fn = vfunc1 (fun _name -> incr asked; answer !asked) in
+  let fn = vfunc1 (fun name ->
+      if name = Str (cred_id ()) then (incr asked; answer !asked) else Null) in
   (fn, asked)
 
 let working (v : string) : value = fst (custom (fun _ -> Str v))
@@ -315,9 +381,9 @@ let memory ?(name = "options2") (values : (string * value) list) : value =
 (* ---------------------------------------------------------------------- *)
 
 let () =
-  test "inactive.apikey_option_behaves_as_before" (fun () ->
+  test "inactive.the_credential_option_behaves_as_before" (fun () ->
       let (r, fetch) = recorder () in
-      let client = inactive ~sdkopts:[("apikey", Str "OPTKEY01"); ("secret", Str "PASS01")] fetch in
+      let client = inactive ~sdkopts:(with_cred ~key:"OPTKEY01" ~pass:"PASS01" []) fetch in
       check "ok" (res_ok (direct client));
       check_int "one call" (List.length (api_calls r)) 1;
       (* THE FEATURE IS INACTIVE HERE, so what reaches the wire is exactly
@@ -326,35 +392,37 @@ let () =
          and not a header. *)
       check "carries OPTKEY01" (credential_is ~secret:"PASS01" (auth_of r 0) "OPTKEY01"));
 
-  test "inactive.no_apikey_no_header" (fun () ->
-      let (r, fetch) = recorder () in
-      let client = inactive ~sdkopts:[("auth", Null)] fetch in
-      check "ok" (res_ok (direct client));
-      check "no header" (absent (auth_of r 0)));
+  (* prepare returns the fetchdef the transport would receive, in test mode,
+   * which a project requiring its credential exempts. *)
+  test "inactive.no_credential_option_no_credential" (fun () ->
+      let fd = Sdk_client.prepare (Sdk_client.test_with Noval (at_path (keyed_or (jo [off ()]))))
+          (jo [("path", Str "/")]) in
+      check "no header"
+        (absent (placed (match getp fd "url" with Str u -> u | _ -> "") (getp fd "headers"))));
 
   (* ---------------------------------------------------------------------- *)
   (* the chain                                                              *)
   (* ---------------------------------------------------------------------- *)
 
-  Unix.putenv (envprefix ^ "APIKEY") "ENVKEY01";
+  Unix.putenv (envprefix ^ env_key (cred_id ())) "ENVKEY01";
 
-  test "chain.apikey_option_still_wins" (fun () ->
+  test "chain.the_credential_option_still_wins" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("apikey", Str "OPTKEY01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"OPTKEY01" []) fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check "carries OPTKEY01, not ENVKEY01" (credential_is (auth_of r 0) "OPTKEY01"));
 
-  test "chain.omitted_apikey_defers_to_the_chain" (fun () ->
+  test "chain.an_omitted_credential_option_defers_to_the_chain" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check "carries ENVKEY01" (credential_is (auth_of r 0) "ENVKEY01"));
 
-  test "chain.explicitly_empty_apikey_defers_to_the_chain" (fun () ->
+  test "chain.an_explicitly_empty_credential_option_defers_to_the_chain" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("apikey", Str "")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"" []) fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check "carries ENVKEY01" (credential_is (auth_of r 0) "ENVKEY01"));
@@ -362,20 +430,29 @@ let () =
   test "chain.custom_provider_accepted_verbatim" (fun () ->
       let (r, fetch) = recorder () in
       let names = ref [] in
-      let fn = vfunc1 (fun name -> names := !names @ [name]; Str "CUSTOM01") in
+      let fn = vfunc1 (fun name ->
+          names := !names @ [name];
+          if name = Str (cred_id ()) then Str "CUSTOM01" else Null) in
       let client = live fetch [("providers", ja [fn])] in
       check "ok" (res_ok (direct client));
       check "carries CUSTOM01" (credential_is (auth_of r 0) "CUSTOM01");
-      check "asked for the configured secret name" (!names = [Str "apikey"]));
+      check "asked for each record of the scheme by its id"
+        (!names = List.map (fun id -> Str id) (Sdk_option.slot_ids (Lazy.force cred_scheme))));
 
   test "chain.custom_provider_asked_for_the_configured_name" (fun () ->
       let (r, fetch) = recorder () in
       let names = ref [] in
-      let fn = vfunc1 (fun name -> names := !names @ [name]; Str "CUSTOM02") in
+      let fn = vfunc1 (fun name ->
+          names := !names @ [name];
+          if name = Str "api.token" then Str "CUSTOM02" else Null) in
       let client = live fetch [("providers", ja [fn]); ("name", Str "api.token")] in
       check "ok" (res_ok (direct client));
       check "carries CUSTOM02" (credential_is (auth_of r 0) "CUSTOM02");
-      check "asked api.token" (!names = [Str "api.token"]));
+      (* The name renames the credential's record alone; any other is asked by its id. *)
+      check "asked api.token"
+        (!names = Str "api.token" :: List.filter_map (fun id ->
+             if id = cred_id () then None else Some (Str id))
+             (Sdk_option.slot_ids (Lazy.force cred_scheme))));
 
   test "chain.miss_everywhere_leaves_the_header_off" (fun () ->
       let (r, fetch) = recorder () in
@@ -391,7 +468,7 @@ let () =
   test "chain.miss_falls_through_to_the_next_provider" (fun () ->
       let (r, fetch) = recorder () in
       let (fn, _) = custom (fun _ -> Null) in
-      let client = live fetch [("providers", ja [fn; memory [("APIKEY", Str "MEM01")]])] in
+      let client = live fetch [("providers", ja [fn; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       check "ok" (res_ok (direct client));
       check "carries MEM01" (credential_is (auth_of r 0) "MEM01"));
 
@@ -449,7 +526,7 @@ let () =
   test "error.fails_even_though_a_later_provider_has_the_secret" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch
-          [("providers", ja [broken "vault unreachable"; memory [("APIKEY", Str "MEM01")]])] in
+          [("providers", ja [broken "vault unreachable"; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check "the provider's message" (contains (res_err res) "vault unreachable");
@@ -472,7 +549,7 @@ let () =
       let dir = Filename.get_temp_dir_name () in
       let client = live fetch
           [("providers", ja [jo [("kind", Str "dotenv"); ("file", Str dir)];
-                            memory [("APIKEY", Str "MEM01")]])] in
+                            memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check ("sekreto's message: " ^ res_err res)
@@ -487,7 +564,7 @@ let () =
   test "gate.a_bare_kind_name_is_refused_not_dropped" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch
-          [("providers", ja [Str "hashicorp"; memory [("APIKEY", Str "MEM01")]])] in
+          [("providers", ja [Str "hashicorp"; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check ("sekreto's wording: " ^ res_err res)
@@ -497,7 +574,7 @@ let () =
 
   test "gate.a_number_is_refused_not_dropped" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live fetch [("providers", ja [Num 42.; memory [("APIKEY", Str "MEM01")]])] in
+      let client = live fetch [("providers", ja [Num 42.; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check "sekreto's wording" (contains (res_err res) "not a provider or a provider spec");
@@ -505,7 +582,7 @@ let () =
 
   test "gate.a_null_hole_does_not_shorten_the_chain" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live fetch [("providers", ja [Null; memory [("APIKEY", Str "MEM01")]])] in
+      let client = live fetch [("providers", ja [Null; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check "sekreto's wording" (contains (res_err res) "not a provider or a provider spec");
@@ -522,7 +599,7 @@ let () =
 
   test "gate.an_invalid_secret_name_is_refused_not_skipped" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("apikey", Str "OPTKEY01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"OPTKEY01" []) fetch
           [("providers", ja [working "CUSTOM01"]); ("name", Str "not a name!")] in
       let res = direct client in
       check "refused" (not (res_ok res));
@@ -554,35 +631,35 @@ let () =
   (* auth suppression                                                       *)
   (* ---------------------------------------------------------------------- *)
 
-  test "auth.null_suppresses_the_credential_chain_or_no_chain" (fun () ->
+  test "auth.off_suppresses_the_credential_chain_or_no_chain" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("auth", Null)] fetch
+      let client = live ~sdkopts:[("auth", auth_off ())] fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check_int "one call" (List.length (api_calls r)) 1;
       check "nothing placed, though the chain resolved" (absent (auth_of r 0));
-      (* The suppression survives option validation as a present null. *)
-      check "options.auth survives as a present null"
-        (getprop_raw (at_home (client_options_map client)) "auth" = Null));
+      (* auth.active survives option validation as the caller set it. *)
+      check "auth.active survives as false"
+        (getpath_s (at_home (client_options client)) "auth.active" = Bool false));
 
   test "chain.a_resolved_key_is_placed_as_prepare_auth_places_it" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("secret", Str "PASS01")] fetch
+      let client = live ~sdkopts:(with_cred ~pass:"PASS01" []) fetch
           [("providers", ja [working "CHAINKEY05"])] in
       check "ok" (res_ok (direct client));
       check "carries CHAINKEY05, the secret kept"
         (credential_is ~secret:"PASS01" (auth_of r 0) "CHAINKEY05"));
 
-  test "auth.null_suppresses_an_explicit_apikey_too" (fun () ->
+  test "auth.off_suppresses_an_explicit_credential_too" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("auth", Null); ("apikey", Str "OPTKEY01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"OPTKEY01" [("auth", auth_off ())]) fetch
           [("providers", ja [working "CUSTOM01"])] in
       check "ok" (res_ok (direct client));
       check "nothing placed" (absent (auth_of r 0)));
 
-  test "auth.null_suppresses_on_the_entity_path" (fun () ->
+  test "auth.off_suppresses_on_the_entity_path" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("auth", Null)] fetch [("providers", ja [working "CUSTOM01"])] in
+      let client = live ~sdkopts:[("auth", auth_off ())] fetch [("providers", ja [working "CUSTOM01"])] in
       (match drive_entity client r with
        | Ok () -> ()
        | Error msg -> failwith ("entity op failed: " ^ msg));
@@ -698,7 +775,7 @@ let () =
       token_server r (fun token ->
           sent := !sent @ [Str token];
           if credential_is ~secret:"PASS01" (Str token) "ACCESS1" then 401 else 200);
-      let client = live ~sdkopts:[("secret", Str "PASS01")] fetch
+      let client = live ~sdkopts:(with_cred ~pass:"PASS01" []) fetch
           [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
       check_int "two API calls: the refusal and the retry" (List.length (api_calls r)) 2;
@@ -708,29 +785,35 @@ let () =
       check "the retry carries ACCESS2, the secret kept"
         (credential_is ~secret:"PASS01" (nth 1) "ACCESS2"));
 
-  (* Whichever scheme the client chose, and whatever it says of Basic, the
-   * re-placed token is what prepare_auth places with it as the credential. *)
+  (* Whichever scheme the client chose, Basic or not, the re-placed token is
+   * what prepare_auth places with it as the credential. *)
   test "exchange.a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it" (fun () ->
-      let auths = [("{}", (fun () -> empty_map ())); ("{basic: true}", (fun () -> jo [("basic", Bool true)]))] in
-      List.iter (fun (what, auth) ->
+      let name_of s = match getpath_s s "auth.name" with Str n -> n | _ -> "" in
+      let placement s = match getpath_s s "auth.in" with Str i when i <> "" -> i | _ -> "header" in
+      let schemes = match getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
+      let alike = List.filter (fun s ->
+          getp s "kind" <> Str "hmac" && placement s = credin
+          && name_of s = name_of (Lazy.force cred_scheme)) schemes in
+      List.iter (fun scheme ->
+          let what = stringify (getp scheme "name") in
+          let auth () = jo [("scheme", getp scheme "name")] in
           let (r, fetch) = recorder () in
           let sent = ref [] in
           token_server r (fun token ->
               sent := !sent @ [Str token];
               if 1 = List.length !sent then 401 else 200);
-          let sdkopts () = [("secret", Str "PASS01"); ("auth", auth ())] in
-          let client = live ~sdkopts:(sdkopts ()) fetch
+          let client = live ~sdkopts:(with_cred ~pass:"PASS01" [("auth", auth ())]) fetch
               [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
           ignore (direct client);
-          let fd = Sdk_client.prepare
-              (Sdk_client.test_with Noval (at_path (keyed_or (jo (("apikey", Str "ACCESS2") :: sdkopts ())))))
+          let held = with_cred ~key:"ACCESS2" ~pass:"PASS01" [("auth", auth ())] in
+          let fd = Sdk_client.prepare (Sdk_client.test_with Noval (at_path (jo held)))
               (jo [("path", Str "/")]) in
           let expected = placed (match getp fd "url" with Str u -> u | _ -> "") (getp fd "headers") in
-          check ("auth " ^ what ^ ": the re-placed token differs from prepare_auth's")
+          check ("scheme " ^ what ^ ": the re-placed token differs from prepare_auth's")
             (veq (match List.nth_opt !sent 1 with Some v -> v | None -> Noval) expected))
-        auths;
+        alike;
       Printf.printf "secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n"
-        (List.length auths) credin);
+        (List.length alike) credin);
 
   (* The refresh grant renews a token past its expires_in before it is sent,
    * as the client grant does, and keeps one still in its life. *)
@@ -791,9 +874,10 @@ let () =
             match live spare [refresh_chain "R1"; ("name", Str "refresh_token");
                               xchg [("url", Str b)]] with
             | _ -> ""
-            | exception Struct_error m -> m in
+            | exception Sdk_error_exc e -> e.err_code ^ ": " ^ e.err_msg in
           check ("exchange.url " ^ b ^ " was not refused at construction: " ^ message)
-            (contains message "feature.secrets" && contains message ("url:" ^ b))) bad;
+            (starts_with message "options_invalid: " && contains message "feature.secrets"
+             && contains message ("url:" ^ b))) bad;
       Printf.printf "secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n"
         (List.length (token_calls r)) (List.length bad));
 
@@ -818,15 +902,18 @@ let () =
   test "exchange.refresh_option_seats_first_as_the_explicit_credential" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
-      let client = live fetch [refresh_chain "R2"; ("name", Str "refresh_token"); xchg [("refresh", Str "R1")]] in
+      (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
+      let client = live ~sdkopts:[("refresh", Str "R1")] fetch
+          [refresh_chain "R2"; ("name", Str "refresh_token");
+           xchg [("url", Str "http://secrets.test/api/auth/token")]] in
       check "ok" (res_ok (direct client));
       check "the explicit refresh token was spent, not the chain's"
         (getp (body_of (List.hd (token_calls r))) "refresh_token" = Str "R1"));
 
-  test "exchange.a_held_apikey_is_spent_before_anything_is_bought" (fun () ->
+  test "exchange.a_held_credential_is_spent_before_anything_is_bought" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
-      let client = live ~sdkopts:[("apikey", Str "HELD01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"HELD01" []) fetch
           [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
       check_int "nothing bought" (List.length (token_calls r)) 0;
@@ -940,8 +1027,10 @@ let () =
           let base = "http://127.0.0.1:" ^ string_of_int oport ^ "/api" in
           let client = Sdk_client.make (at_path (keyed_or (jo [
               ("base", Str base);
+              ("refresh", Str "REFRESH01");
+              (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
               ("feature", jo [("secrets", jo [("active", Bool true); ("name", Str "refresh_token");
-                                              xchg [("refresh", Str "REFRESH01")]])])]))) in
+                                              xchg [("url", Str (base ^ "/auth/token"))]])])]))) in
           let message = res_err (direct client) in
           let stop = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
           (try
@@ -971,7 +1060,9 @@ let () =
                 ("headers", jo [("location", Str location)]); ("body", Str "");
                 ("json", json_thunk Noval)]);
         let base = "http://secrets.test/api" in
-        let client = live ~base fetch [("name", Str "refresh_token"); xchg [("refresh", Str "REFRESH01")]] in
+        (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
+        let client = live ~sdkopts:[("refresh", Str "REFRESH01")] ~base fetch
+            [("name", Str "refresh_token"); xchg [("url", Str (base ^ "/auth/token"))]] in
         let message = res_err (direct client) in
         let want = "token exchange failed: " ^ string_of_int status ^ " from " ^ base ^ "/auth/token" in
         let calls = !(r.calls) in
@@ -1023,9 +1114,10 @@ let () =
               else if api url then ok200 (jo [("id", Str "r01")])
               else if on_origin url then ok200 (jo [("access_token", Str "MOVED01")])
               else ok200 (jo [("access_token", Str "ELSEWHERE01")]));
-          let client = live ~base fetch [("name", Str "refresh_token");
-                                         xchg [("refresh", Str "REFRESH01");
-                                               ("redirect", Str "same-origin")]] in
+          (* Pinned, since a scheme holding `refresh` buys where its definition says. *)
+          let client = live ~sdkopts:[("refresh", Str "REFRESH01")] ~base fetch
+              [("name", Str "refresh_token");
+               xchg [("redirect", Str "same-origin"); ("url", Str (base ^ "/auth/token"))]] in
           let res = direct client in
           let message = res_err res in
           let asked = List.filter (fun c -> not (api (url_of c))) !(r.calls) in
@@ -1114,14 +1206,14 @@ let () =
           | Str "client.id" -> Str clientid
           | Str "client.secret" -> Str clientsecret
           | _ -> Null) in
-      let grant_opts extra =
-        [("providers", ja [store]); xchg (("grant", Str "client_credentials") :: extra)] in
+      let grant_opts () =
+        [("providers", ja [store]); xchg [("grant", Str "client_credentials")]] in
       (* The token endpoint answers ACCESS0<k> to the k-th purchase, stating
        * `expires` when set and answering 500 from purchase `fail`; the API
        * answers `api` of its call number. *)
       let serve ?(expires = 0.) ?(fail = 0) (r : recorder) (api : int -> int) : unit =
         r.reply <- Some (fun _ url _ ->
-            if is_token url then begin
+            if is_token ~path:r.tokenpath url then begin
               let k = List.length (token_calls r) in
               if fail > 0 && k >= fail then status_res 500 (empty_map ())
               else ok200 (jo ([("access_token", Str ("ACCESS0" ^ string_of_int k))]
@@ -1146,7 +1238,8 @@ let () =
       let (r, fetch) = recorder () in
       serve r (fun _ -> 200);
       check "grant: ok"
-        (res_ok (direct (live fetch (grant_opts [("scope", Str "payments:read accounts")]))));
+        (res_ok (direct (live ~sdkopts:[("client", jo [("scope", Str "payments:read accounts")])]
+                           fetch (grant_opts ()))));
       check_int "grant: one purchase" (List.length (token_calls r)) 1;
       granted r (grant ^ "&scope=payments%3Aread+accounts") pair "grant: with a scope";
       check_int "grant: one API call" (List.length (api_calls r)) 1;
@@ -1154,22 +1247,31 @@ let () =
 
       let (r, fetch) = recorder () in
       serve ~expires:3600. r (fun _ -> 200);
-      let client = live fetch (grant_opts []) in
+      let client = live fetch (grant_opts ()) in
       ignore (direct client);
       ignore (direct client);
       check_int "grant: a token still in its life is not rebought" (List.length (token_calls r)) 1;
       granted r grant pair "grant: without a scope";
       check "grant: the token serves the next request" (credential_is (auth_of r 1) "ACCESS01");
 
+      let explicit = [("client", jo [("id", Str "EXPLICITID01"); ("secret", Str "EXPLICITSECRET01")])] in
+      (* The pair can meet a set whose scheme declares its own exchange: the purchase goes there. *)
+      let exchange = declared_exchange explicit in
       let (r, fetch) = recorder () in
+      r.tokenpath <- exchange_path exchange;
       serve r (fun _ -> 200);
-      ignore (direct (live fetch (grant_opts [("clientid", Str "EXPLICITID01");
-                                              ("clientsecret", Str "EXPLICITSECRET01")])));
-      granted r grant "EXPLICITID01:EXPLICITSECRET01" "grant: explicit client credentials win";
+      check "grant: explicit client credentials: ok"
+        (res_ok (direct (live ~sdkopts:explicit fetch (grant_opts ()))));
+      check_int "grant: explicit client credentials: one purchase" (List.length (token_calls r)) 1;
+      (match getp exchange "url", token_calls r with
+       | Str url, c :: _ -> check "grant: explicit client credentials: the declared exchange" (getp c "url" = Str url)
+       | _ -> ());
+      let scope = match getp exchange "scope" with Str sc -> "&scope=" ^ form sc | _ -> "" in
+      granted r (grant ^ scope) "EXPLICITID01:EXPLICITSECRET01" "grant: explicit client credentials win";
 
       let (r, fetch) = recorder () in
       serve r (fun n -> if 1 = n then 401 else 200);
-      check "grant 401: the retried request succeeds" (res_ok (direct (live fetch (grant_opts []))));
+      check "grant 401: the retried request succeeds" (res_ok (direct (live fetch (grant_opts ()))));
       check_int "grant 401: a second purchase" (List.length (token_calls r)) 2;
       granted r grant pair "grant 401: the purchases";
       check_int "grant 401: the request was retried" (List.length (api_calls r)) 2;
@@ -1178,7 +1280,7 @@ let () =
 
       let (r, fetch) = recorder () in
       serve ~expires:1. r (fun _ -> 200);
-      let client = live fetch (grant_opts []) in
+      let client = live fetch (grant_opts ()) in
       ignore (direct client);
       let before = List.length (token_calls r) in
       Unix.sleepf 1.1;
@@ -1197,7 +1299,8 @@ let () =
                                     xchg [("grant", Str "client_credentials")]]) in
       check "grant: no client credentials fails the request" (not (res_ok res));
       check ("grant: with the feature's message: " ^ res_err res)
-        (contains (res_err res) "no client credentials: the provider chain has no 'client.id'");
+        (contains (res_err res) ("no client credentials: the provider chain has no 'client.id', and "
+                                 ^ Sdk_option.path "client.id" ^ " is unset"));
       check_int "grant: nothing went out" (List.length !(r.calls)) 0;
 
       (* No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1207,7 +1310,7 @@ let () =
       Unix.putenv "VOXGIG_GETONLY_GUARD" "TRUE";
       let res = direct (Sdk_client.make (at_path (keyed_or (jo [
           ("base", Str "http://127.0.0.1:9/api");
-          ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts []))])])))) in
+          ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts ()))])])))) in
       Unix.putenv "VOXGIG_GETONLY_GUARD" prior;
       check ("grant: a GET-only run refuses the purchase before anything is sent: " ^ res_err res)
         (not (res_ok res)
@@ -1218,13 +1321,13 @@ let () =
        * answer. Then the first purchase fails. *)
       let (r, fetch) = recorder () in
       serve ~fail:2 r (fun _ -> 401);
-      let client = live fetch (grant_opts []) in
+      let client = live fetch (grant_opts ()) in
       let failed = direct client in
       check_int "grant: bought, then the second purchase failed" (List.length (token_calls r)) 2;
       check "grant: the refusal is the answer" (not (res_ok failed));
       let (rb, brokenfetch) = recorder () in
       serve ~fail:1 rb (fun _ -> 200);
-      let broken = direct (live brokenfetch (grant_opts [])) in
+      let broken = direct (live brokenfetch (grant_opts ())) in
       check "grant: a failed first purchase is the error"
         (not (res_ok broken) && contains (res_err broken) "token exchange failed: 500");
 
@@ -1232,7 +1335,7 @@ let () =
       let rootctx = match client.cl_rootctx with Some c -> c | None -> failwith "no root context" in
       let cleaned = (cu rootctx).u_clean rootctx
           (Str ("id " ^ clientid ^ ", secret " ^ clientsecret ^ ", basic " ^ basic)) in
-      let surfaces = [ stringify (client_options_map client); stringify failed; stringify broken;
+      let surfaces = [ stringify (client_options client); stringify failed; stringify broken;
                        res_err broken; stringify cleaned ] in
       let leaks = List.length (List.filter (fun s ->
           List.exists (contains s) [clientid; clientsecret; basic]) surfaces) in
@@ -1243,6 +1346,124 @@ let () =
         !bought !refusal !expiry !getonly leaks);
 
   ()
+
+(* An API that refuses every request, and a token endpoint selling ACCESS01 and on. *)
+let refusing () : recorder * value =
+  let (r, fetch) = recorder () in
+  r.reply <- Some (fun _ url _ ->
+      if is_token url then
+        ok200 (jo [("access_token", Str ("ACCESS0" ^ string_of_int (List.length (token_calls r))))])
+      else status_res 401 (jo [("id", Str "r01")]));
+  (r, fetch)
+
+(* The headers a call carried as it left: a retry re-places on the same map. *)
+let headers_of (call : value) : value =
+  match getp call "headers" with Map _ as h -> h | _ -> empty_map ()
+
+(* ---------------------------------------------------------------------- *)
+(* the caller's own header                                                *)
+(* ---------------------------------------------------------------------- *)
+
+(* One that a call passes is kept, and one of the client's headers option
+ * gives way to a credential the client holds. A query or cookie credential
+ * has no header to set. *)
+
+(* A header name in lower case, and with its first letter upper case. *)
+let spellings (name : string) : string list =
+  let lower = String.lowercase_ascii name in
+  [lower; String.capitalize_ascii lower]
+
+let header (name : string) (v : string) : value = jo [(name, Str v)]
+
+(* The values a request carries under a header name, however it is spelled. *)
+let values_of (call : value) (name : string) : string list =
+  let lower = String.lowercase_ascii name in
+  let headers = headers_of call in
+  List.filter_map (fun key ->
+      match getp headers key with
+      | Str v when String.lowercase_ascii key = lower -> Some v
+      | _ -> None) (keysof headers)
+
+let owned () : string list = if "header" = credin then spellings credname else []
+
+let states = ["option"; "empty"; "key"; "token"]
+
+(* A client: the key as its option with the feature off, or the feature on with
+ * a chain that resolves nothing, the key, or a refresh token that buys one. *)
+let client_in (fetch : value) (state : string) (sdkopts : (string * value) list) : sdk_client =
+  match state with
+  | "option" -> inactive ~sdkopts:(with_cred ~key:"HELDKEY01" ~pass:"PASS01" sdkopts) fetch
+  | "key" ->
+    live ~sdkopts fetch [("providers", ja [memory [(env_key (cred_id ()), Str "HELDKEY01")]])]
+  | "token" ->
+    live ~sdkopts fetch
+      [("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "R1")]]);
+       ("name", Str "refresh_token"); ("exchange", jo [("active", Bool true)])]
+  | _ -> live ~sdkopts fetch [("providers", ja [])]
+
+(* A call giving the header as an argument that its operation declares. *)
+let call_by_argument (client : sdk_client) (name : string) : unit =
+  let u = client.cl_utility in
+  let arg = jo [("name", Str "own"); ("orig", Str name)] in
+  let ctx = u.u_make_context
+      { (Sdk_make_context.default_ctxspec ()) with
+        cs_opname = Some "load"; cs_point = Some (jo [("args", jo [("header", ja [arg])])]);
+        cs_reqmatch = Some (header "own" "OWN01") } client.cl_rootctx in
+  match u.u_fetcher ctx "http://secrets.test/api/thing"
+          (jo [("method", Str "GET"); ("headers", header name "OWN01")]) with
+  | (_, Some e) -> failwith e.err_msg
+  | _ -> ()
+
+let () =
+  test "caller.a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing" (fun () ->
+      let own = ref 0 and kept = ref 0 in
+      List.iter (fun state ->
+          List.iter (fun name ->
+              let (r, fetch) = refusing () in
+              let client = client_in fetch state [] in
+              ignore (Sdk_client.direct client
+                        (jo [("path", Str "/thing"); ("method", Str "GET");
+                             ("ctrl", jo [("headers", header name "OWN01")])]));
+              ignore (Sdk_client.direct client
+                        (jo [("path", Str "/thing"); ("method", Str "GET"); ("headers", header name "OWN01")]));
+              call_by_argument client name;
+
+              check_int (state ^ ": no token bought") (List.length (token_calls r)) 0;
+              check_int (state ^ ": no refusal retried") (List.length (api_calls r)) 3;
+              List.iter (fun call ->
+                  incr own;
+                  check (state ^ ": " ^ name ^ ": " ^ stringify (headers_of call))
+                    (values_of call name = ["OWN01"]);
+                  incr kept) (api_calls r)) (owned ())) states;
+      Printf.printf "secrets: the call's own header kept on %d of %d request(s)\n" !kept !own);
+
+  test "caller.the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else" (fun () ->
+      let sent = ref 0 and replaced = ref 0 in
+      List.iter (fun on ->
+          List.iter (fun state ->
+              List.iter (fun name ->
+                  let (r, fetch) = refusing () in
+                  ignore (direct (client_in fetch state
+                                    (("headers", header name "OWN01")
+                                     :: (if on then [] else [("auth", auth_off ())]))));
+
+                  let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state name in
+                  let bought = on && "token" = state in
+                  let held = on && "empty" <> state in
+                  check_int (which ^ ": tokens") (List.length (token_calls r)) (if bought then 2 else 0);
+                  check_int (which ^ ": requests") (List.length (api_calls r)) (if bought then 2 else 1);
+                  List.iteri (fun i call ->
+                      let label = which ^ ": " ^ stringify (headers_of call) in
+                      match values_of call name with
+                      | [v] when held ->
+                        let secret = if "option" = state then "PASS01" else "" in
+                        check label (credential_is ~secret (Str v)
+                                       (if bought then "ACCESS0" ^ string_of_int (1 + i) else "HELDKEY01"));
+                        incr replaced
+                      | values ->
+                        check label (not held && values = ["OWN01"]);
+                        incr sent) (api_calls r)) (owned ())) states) [true; false];
+      Printf.printf "secrets: the client's header sent on %d request(s), replaced on %d\n" !sent !replaced)
 
 (* With the feature active the auth step leaves no mark, since the
  * credential is placed later, at the transport: a refusal reads as the server
@@ -1258,18 +1479,14 @@ let () =
         | Some j -> not (String.contains (String.sub msg j (lm - j)) ':')
         | None -> false in
       let refused (fopts : (string * value) list) : recorder * bool =
-        let (r, fetch) = recorder () in
-        r.reply <- Some (fun _ url _ ->
-            if is_token url then
-              ok200 (jo [("access_token", Str ("ACCESS0" ^ string_of_int (List.length (token_calls r))))])
-            else status_res 401 (jo [("id", Str "r01")]));
+        let (r, fetch) = refusing () in
         let msg = match drive_entity (live fetch fopts) r with Error m -> m | Ok () -> "" in
         if not (bare msg) then print_endline ("expected a bare message, got: " ^ msg);
         check "the refusal reads as the server sent it" (bare msg);
         (r, bare msg) in
       let seen = Array.make 3 0 in
 
-      let (r, ok) = refused [("providers", ja [memory [("APIKEY", Str "BAREKEY01")]])] in
+      let (r, ok) = refused [("providers", ja [memory [(env_key (cred_id ()), Str "BAREKEY01")]])] in
       check "resolved: the chain's key was sent" (credential_is (auth_of r 0) "BAREKEY01");
       if ok then seen.(0) <- seen.(0) + 1;
 
@@ -1287,11 +1504,14 @@ let () =
       Printf.printf "secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n"
         seen.(0) seen.(1) seen.(2))
 
-(* Off by the config where it declares no auth, else by `auth: null`: either
- * way the feature places no credential, buys no token and retries nothing. *)
+(* Off by the config where it declares no auth, else by `auth.active: false`:
+ * either way the feature places no credential, buys no token and retries
+ * nothing. An unnamed exchange names its secret as with auth on, by the
+ * scheme's credential option, or not at all where the API declares no
+ * scheme. *)
 let () =
   Testutil.test "secrets.auth_off.places_no_credential_and_buys_no_token" (fun () ->
-      let off = if places_credential then [("auth", Null)] else [] in
+      let off = if places_credential then [("auth", auth_off ())] else [] in
       let secrets = ["OFFKEY01"; "OFFKEY02"; "OFFREFRESH01"; "ACCESS01"] in
       (* The credential prepare_auth places, or a header or the URL holding a secret. *)
       let carries (c : value) : bool =
@@ -1303,7 +1523,7 @@ let () =
                        | _ -> []) in
         not (absent (getp c "auth"))
         || List.exists (fun v -> List.exists (contains v) secrets) held in
-      let sent = ref [] and bought = ref 0 in
+      let sent = ref [] and bought = ref 0 and unnamed = ref 0 in
       let refresh = ("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "OFFREFRESH01")]]) in
       List.iter (fun (what, sdkopts, fopts, status) ->
           let (r, fetch) = recorder () in
@@ -1316,14 +1536,476 @@ let () =
           check_int (what ^ ": no token bought") (List.length (token_calls r)) 0;
           check (what ^ ": no credential sent") (not (List.exists carries (api_calls r)));
           sent := !sent @ api_calls r;
-          bought := !bought + List.length (token_calls r))
+          bought := !bought + List.length (token_calls r);
+          if String.starts_with ~prefix:"an unnamed" what then incr unnamed)
         [ ("a key the chain resolves", [], [("providers", ja [working "OFFKEY01"])], 200);
-          ("an explicit apikey", [("apikey", Str "OFFKEY02")], [], 200);
+          ("an explicit credential", with_cred ~key:"OFFKEY02" [], [], 200);
           ("a refusal", [], [refresh; ("name", Str "refresh_token");
-                             ("exchange", jo [("active", Bool true)])], 401) ];
+                             ("exchange", jo [("active", Bool true)])], 401);
+          ("an unnamed refresh exchange", [("refresh", Str "OFFREFRESH01")],
+           [("exchange", jo [("active", Bool true)])], 401);
+          ("an unnamed client credentials exchange",
+           [("client", jo [("id", Str "OFFKEY01"); ("secret", Str "OFFKEY02")])],
+           [("exchange", jo [("active", Bool true); ("grant", Str "client_credentials")])], 401) ];
       Printf.printf "secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n"
         (if places_credential then "option" else "config")
-        (List.length !sent) (List.length (List.filter carries !sent)) !bought)
+        (List.length !sent) (List.length (List.filter carries !sent)) !bought;
+      Printf.printf "secrets: auth off with an unnamed exchange: %d client(s) built\n" !unnamed)
+
+(* ---------------------------------------------------------------------- *)
+(* sets of schemes                                                        *)
+(* ---------------------------------------------------------------------- *)
+
+(* What the set tests asked of the chain, printed once every case has run:
+ * records, sets of several schemes, Basic sets, signing sets, client sets,
+ * refresh tokens by their own id and by the credential's name, values given
+ * in code, scopes sent, sets asked again, and the caller's header beside a
+ * set, given way to another and gone out alone. *)
+let set_seen = Array.make 13 0
+let saw (at : int) (n : int) : unit = set_seen.(at) <- set_seen.(at) + n
+
+(* A set test whose set this SDK lacks says so by name, and passes. *)
+let set_skip (why : string) : unit = print_endline ("SKIP secrets: " ^ why)
+
+let alone (set : value) (kind : string) : bool =
+  match schemes_of set with [one] -> getp one "kind" = Str kind | _ -> false
+
+let exchanging (set : value) (kind : string) : bool =
+  alone set kind && (match getp (List.hd (schemes_of set)) "exchange" with Map _ -> true | _ -> false)
+
+let raw_kinds = [Str "apikey"; Str "bearer"]
+let buying_kinds = [Str "client"; Str "refresh"]
+
+let several_keys (set : value) : bool =
+  let members = schemes_of set in
+  List.length members > 1 && List.for_all (fun m -> List.mem (getp m "kind") raw_kinds) members
+
+(* Whether each record of a set has an environment name of its own. *)
+let apart (set : value) : bool =
+  let keys = List.map env_key (set_ids set) in
+  List.length (List.sort_uniq compare keys) = List.length keys
+
+let index_in (ids : string list) (id : string) : int =
+  let rec at i = function [] -> -1 | x :: rest -> if x = id then i else at (i + 1) rest in
+  at 0 ids
+
+(* A field of a form body, decoded. *)
+let form_field (body : string) (key : string) : string option =
+  let decode s = pct_decode (String.map (fun c -> if '+' = c then ' ' else c) s) in
+  List.find_map (fun pair ->
+      let (k, v) = split_at '=' pair in
+      if decode k = key then Some (decode v) else None)
+    (String.split_on_char '&' body)
+
+let text_at (v : value) (path : string) : string = match getpath_s v path with Str s -> s | _ -> ""
+
+(* The header a scheme sends its credential in, where it goes in one. *)
+let header_of (scheme : value) : string option =
+  match text_at scheme "kind", text_at scheme "auth.in" with
+  | "hmac", _ -> None
+  | _, ("" | "header") ->
+    Some (match text_at scheme "auth.name" with "" -> "Authorization" | name -> name)
+  | _ -> None
+
+(* What a request carries under one scheme of a set, where that scheme places it. *)
+let carried (call : value) (scheme : value) : value =
+  let where = match text_at scheme "auth.in" with "" -> "header" | w -> w in
+  let name = match text_at scheme "auth.name" with "" -> "Authorization" | n -> n in
+  let url = match getp call "url" with Str u -> u | _ -> "" in
+  let found = match where with
+    | "query" ->
+      if not (String.contains url '?') then []
+      else List.filter_map (fun pair ->
+          let (k, v) = split_at '=' pair in
+          if pct_decode k = name then Some (pct_decode v) else None)
+          (String.split_on_char '&' (snd (split_at '?' url)))
+    | "cookie" ->
+      (match Sdk_features.header_ci (headers_of call) "cookie" with
+       | Str raw -> List.filter_map (fun piece ->
+           let (k, v) = split_at '=' (String.trim piece) in
+           if k = name then Some v else None) (String.split_on_char ';' raw)
+       | _ -> [])
+    | _ -> (match Sdk_features.header_ci (headers_of call) name with Str h -> [h] | _ -> []) in
+  if [] = found then Noval else Str (String.concat ", " found)
+
+let formed (scheme : value) (v : string) : value =
+  let prefix = text_at scheme "auth.prefix" in
+  let where = match text_at scheme "auth.in" with "" -> "header" | w -> w in
+  Str (if where = "header" && prefix <> "" then prefix ^ " " ^ v else v)
+
+(* Options naming the set, with each value at its option. *)
+let named_set (set : value) (entries : (string * string) list) : value =
+  let opts = jo [("auth", jo [("scheme", getp set "name")])] in
+  List.iter (fun (id, v) -> place opts (id_home id) (Str v)) entries;
+  opts
+
+let secrets_on (fopts : (string * value) list) : value =
+  jo [("secrets", jo (("active", Bool true) :: fopts))]
+
+(* A live client of these options as written, sending through the fetch given. *)
+let set_client (fetch : value) (base : string) (opts : value) : sdk_client =
+  setp opts "base" (Str base);
+  setp opts "system" (jo [("fetch", fetch)]);
+  Sdk_client.make (at_path opts)
+
+(* A recorder whose API answers these statuses in turn and whose token
+ * endpoint, at this path, sells ACCESS01 under the response field. *)
+let grant_recorder (api : int list) (path : string) (field : string) : recorder * value * (value -> bool) =
+  let (r, fetch) = recorder () in
+  let buys c = String.ends_with ~suffix:path (url_path (match getp c "url" with Str u -> u | _ -> "")) in
+  r.reply <- Some (fun _ url _ ->
+      if String.ends_with ~suffix:path (url_path url) then ok200 (jo [(field, Str "ACCESS01")])
+      else
+        let n = List.length (List.filter (fun c -> not (buys c)) !(r.calls)) in
+        status_res (List.nth api (min n (List.length api) - 1)) (jo [("id", Str "r01")]));
+  (r, fetch, buys)
+
+let exchange_field (exchange : value) : string =
+  match getp exchange "response" with Str f when f <> "" -> f | _ -> "access_token"
+
+(* The signature a client of the set sends, signing in test mode with the
+ * seams fixed, with the headers of each request kept in sent. *)
+let signed_by (sent : value list ref) (set : value) (header : string) (opts : value) : value =
+  let before = List.length !sent in
+  let fetch = Func (fun _ args _ _ ->
+      let fd = match args with List l -> (match !l with _ :: fd :: _ -> fd | _ -> Noval) | _ -> Noval in
+      sent := !sent @ [clone (getp fd "headers")];
+      jo [("status", Num 200.); ("statusText", Str "OK");
+          ("headers", jo [("content-type", Str "application/json")]);
+          ("body", Str "{}"); ("json", json_thunk (empty_map ()))]) in
+  let feature = match getp opts "feature" with Map _ as m -> m | _ -> empty_map () in
+  setp feature "hmac" (jo [("active", Bool true)]);
+  (match getpath_s (Sdk_config.make_config ()) "feature.test" with
+   | Map _ -> setp feature "test" (jo [("active", Bool false)])
+   | _ -> ());
+  setp opts "feature" feature;
+  setp opts "test" (jo [("active", Bool true)]);
+  setp opts "base" (Str "http://sign.test");
+  setp opts "path" (jo [("prefix", Str ""); ("suffix", Str "")]);
+  place opts (id_home "auth.scheme") (getp set "name");
+  setp opts "system" (jo [("fetch", fetch); ("now", Num 1664932648.); ("nonce", Str "n0")]);
+  let client = Sdk_client.make (at_path opts) in
+  ignore (Sdk_client.direct client (jo [("method", Str "GET"); ("path", Str "/thing")]));
+  match List.nth_opt !sent before with
+  | Some (Map _ as headers) -> Sdk_features.header_ci headers header
+  | _ -> Noval
+
+let () =
+  (* Records that meet as environment names share a variable there. *)
+  test "sets.each_record_of_a_set_of_several_schemes_is_asked_by_its_own_id" (fun () ->
+      match List.find_opt (fun set -> several_keys set && apart set) (sets ()) with
+      | None -> set_skip "no set of this SDK sends several schemes that each place a key"
+      | Some set ->
+        let ids = set_ids set in
+        let value_of id =
+          let rec at i = function [] -> -1 | x :: rest -> if x = id then i else at (i + 1) rest in
+          "CHAINED0" ^ string_of_int (at 0 ids) in
+        let (r, fetch) = recorder () in
+        let opts = named_set set [] in
+        setp opts "feature" (secrets_on [("providers", ja [memory (List.map (fun id ->
+            (env_key id, Str (value_of id))) ids)])]);
+        let res = direct (set_client fetch "http://secrets.test/api" opts) in
+        check ("ok: " ^ res_err res) (res_ok res);
+        (match api_calls r with
+         | call :: _ ->
+           List.iter (fun scheme ->
+               let want = formed scheme (value_of (List.hd (slot_ids scheme))) in
+               check ("each record: " ^ stringify (carried call scheme) ^ " for " ^ stringify (getp scheme "name"))
+                 (veq (carried call scheme) want)) (schemes_of set)
+         | [] -> failwith "each record: no request was sent");
+        saw 0 (List.length ids);
+        saw 1 1);
+
+  test "sets.feature_secrets_name_is_refused_where_the_set_asks_for_several_records" (fun () ->
+      match List.find_opt (fun set -> List.length (schemes_of set) > 1) (sets ()) with
+      | None -> set_skip "every set of this SDK holds one scheme"
+      | Some set ->
+        let opts = named_set set [] in
+        setp opts "feature" (secrets_on [("providers", ja []); ("name", Str "zzname")]);
+        (match Sdk_client.test_with Noval (at_path opts) with
+         | _ -> failwith "secrets_name: a name for several records built a client"
+         | exception Sdk_error_exc e ->
+           check_str ("secrets_name: " ^ e.err_msg) e.err_code "secrets_name";
+           check ("secrets_name names the set: " ^ e.err_msg)
+             (contains e.err_msg ("'" ^ text_at set "name" ^ "'"))));
+
+  test "sets.a_basic_set_asks_the_chain_for_its_user_and_its_password_by_their_ids" (fun () ->
+      match List.find_opt (fun set -> alone set "basic") (sets ()) with
+      | None -> set_skip "no set of this SDK sends HTTP Basic alone"
+      | Some set ->
+        let scheme = List.hd (schemes_of set) in
+        (match slot_ids scheme with
+         | user :: pass :: _ ->
+           let (r, fetch) = recorder () in
+           let opts = named_set set [] in
+           setp opts "feature" (secrets_on [("providers", ja [memory [
+               (env_key user, Str "CHAINUSER01"); (env_key pass, Str "CHAINPASS01")]])]);
+           let res = direct (set_client fetch "http://secrets.test/api" opts) in
+           check ("ok: " ^ res_err res) (res_ok res);
+           (match api_calls r with
+            | call :: _ ->
+              check ("basic: " ^ stringify (carried call scheme))
+                (veq (carried call scheme) (formed scheme (base64_encode "CHAINUSER01:CHAINPASS01")))
+            | [] -> failwith "basic: no request was sent");
+           saw 0 2;
+           saw 2 1
+         | _ -> failwith "basic: the scheme binds no user and password"));
+
+  test "sets.the_signer_asks_the_chain_for_its_key_by_each_records_id" (fun () ->
+      let set = List.find_opt (fun set -> alone set "hmac") (sets ()) in
+      match set, getpath_s (Sdk_config.make_config ()) "feature.hmac" with
+      | Some set, Map _ ->
+        let scheme = List.hd (schemes_of set) in
+        (match slot_ids scheme with
+         | id :: secret :: _ ->
+           let header = String.lowercase_ascii
+               (match text_at scheme "hmac.header" with "" -> "authorization" | h -> h) in
+           let sent = ref [] in
+           let signed = signed_by sent set header in
+           let given = signed (named_set set [(id, "SIGNID01"); (secret, "SIGNSECRET01")]) in
+           let withchain = named_set set [] in
+           setp withchain "feature" (secrets_on [("providers", ja [memory [
+               (env_key id, Str "SIGNID01"); (env_key secret, Str "SIGNSECRET01")]])]);
+           let chained = signed withchain in
+           (* With the exchange on, the set has no scheme to place a bought
+            * token: it buys none, and its request goes out signed as before. *)
+           let exchanging = named_set set [(id, "SIGNID01"); (secret, "SIGNSECRET01")] in
+           setp exchanging "refresh" (Str "REFRESH01");
+           setp exchanging "feature" (secrets_on [("exchange", jo [("active", Bool true)])]);
+           let exchanged = signed exchanging in
+           check "the signer signed with its key given" (match given with Str g -> g <> "" | _ -> false);
+           check ("the signer signed alike from the chain: " ^ stringify chained) (veq chained given);
+           check ("with the exchange on, the signing set did not sign as without it: " ^ stringify exchanged)
+             (veq exchanged given);
+           let beside = List.concat_map (fun headers ->
+               List.filter (fun name ->
+                   let lower = String.lowercase_ascii name in
+                   let held = match getp headers name with Str v -> v | _ -> "" in
+                   lower <> header
+                   && ("authorization" = lower
+                       || List.exists (contains held) ["SIGNID01"; "SIGNSECRET01"; "ACCESS"]))
+                 (keysof headers)) !sent in
+           check_int "the signer: one request of each client" (List.length !sent) 3;
+           check ("a header beside the signature carried a credential: " ^ String.concat ", " beside)
+             ([] = beside);
+           Printf.printf "secrets: signed %d request(s) in %s, %d credential header(s) beside it\n"
+             (List.length !sent) header (List.length beside);
+           saw 0 2;
+           saw 3 1
+         | _ -> failwith "signer: the scheme binds no id and secret")
+      | _ -> set_skip "no set of this SDK signs alone with the hmac feature generated");
+
+  test "sets.a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange" (fun () ->
+      match List.find_opt (fun set -> exchanging set "client") (sets ()) with
+      | None -> set_skip "no set of this SDK sends a client credentials scheme with a declared exchange"
+      | Some set ->
+        let scheme = List.hd (schemes_of set) in
+        let exchange = getp scheme "exchange" in
+        let (r, fetch, buys) = grant_recorder [401; 200] (exchange_path exchange) (exchange_field exchange) in
+        let opts = named_set set [(text_at scheme "slot.token", "CALLER01"); (text_at scheme "slot.id", "CLIENT01");
+                                  (text_at scheme "slot.secret", "SECRET01")] in
+        setp opts "feature" (secrets_on [("providers", ja []); ("exchange", jo [("active", Bool true)])]);
+        let res = direct (set_client fetch "http://grant.test/api" opts) in
+        check ("ok: " ^ res_err res) (res_ok res);
+        let api = List.filter (fun c -> not (buys c)) !(r.calls) in
+        let bought = List.filter buys !(r.calls) in
+        check_int "client: the refused request and its retry" (List.length api) 2;
+        check_int "client: one purchase, on the refusal" (List.length bought) 1;
+        (match api, bought with
+         | [first; second], [buy] ->
+           check "client: the caller's token went first" (veq (carried first scheme) (formed scheme "CALLER01"));
+           check "client: the bought token went on the retry" (veq (carried second scheme) (formed scheme "ACCESS01"));
+           (match getp exchange "url" with
+            | Str url -> check ("client: bought at " ^ url) (getp buy "url" = Str url)
+            | _ -> ());
+           check "client: the grant" (match getp (getp buy "fetchdef") "body" with
+               | Str b -> String.starts_with ~prefix:"grant_type=client_credentials" b | _ -> false);
+           check "client: the client's own Basic credentials"
+             (Sdk_features.header_ci (headers_of buy) "authorization"
+              = Str ("Basic " ^ base64_encode "CLIENT01:SECRET01"))
+         | _ -> ());
+        saw 4 1);
+
+  test "sets.a_refresh_scheme_asks_the_chain_for_its_refresh_token_by_that_records_id" (fun () ->
+      match List.find_opt (fun set ->
+          exchanging set "refresh" && text_at (List.hd (schemes_of set)) "slot.refresh" <> "") (sets ()) with
+      | None -> set_skip "no set of this SDK sends a refresh scheme with a declared exchange"
+      | Some set ->
+        let scheme = List.hd (schemes_of set) in
+        let exchange = getp scheme "exchange" in
+        let tok = text_at scheme "slot.token" and refresh = text_at scheme "slot.refresh" in
+        let field = match getp exchange "request" with Str f when f <> "" -> f | _ -> "refresh_token" in
+        let bought held =
+          let (r, fetch, buys) = grant_recorder [401; 200] (exchange_path exchange) (exchange_field exchange) in
+          let opts = named_set set [(tok, "CALLER01")] in
+          setp opts "feature" (secrets_on [("providers", ja [memory held]); ("exchange", jo [("active", Bool true)])]);
+          let res = direct (set_client fetch "http://grant.test/api" opts) in
+          check ("ok: " ^ res_err res) (res_ok res);
+          let api = List.filter (fun c -> not (buys c)) !(r.calls) in
+          check_int "refresh: the refused request and its retry" (List.length api) 2;
+          (match api with
+           | [first; second] ->
+             check "refresh: the caller's token went first" (veq (carried first scheme) (formed scheme "CALLER01"));
+             check "refresh: the bought token went on the retry" (veq (carried second scheme) (formed scheme "ACCESS01"))
+           | _ -> ());
+          match List.filter buys !(r.calls) with
+          | [buy] -> (match getp (getp buy "fetchdef") "body" with
+              | Str b -> (try getp (Sdk_json.json_read b) field with _ -> Noval)
+              | _ -> Noval)
+          | other -> failwith ("refresh: expected one purchase, on the refusal, saw " ^ string_of_int (List.length other)) in
+        check "refresh: asked by its own id"
+          (bought [(env_key refresh, Str "CHAINREFRESH01"); (env_key tok, Str "WRONGREFRESH01")] = Str "CHAINREFRESH01");
+        saw 5 1;
+        (* Where the chain holds it under the credential's name alone, as 5.1.0
+         * asked for it, the exchange still finds it. *)
+        check "refresh: else by the credential's name" (bought [(env_key tok, Str "OLDREFRESH01")] = Str "OLDREFRESH01");
+        saw 6 1);
+
+  (* The feature places what it resolved at the transport, so the wire is read. *)
+  test "sets.each_value_given_in_code_reaches_its_own_scheme_where_two_records_meet_as_environment_names" (fun () ->
+      match List.find_opt (fun set -> several_keys set && not (apart set)) (sets ()) with
+      | None -> set_skip "no set of this SDK sends two keys whose records meet as environment names"
+      | Some set ->
+        let ids = set_ids set in
+        let value_of id = "GIVEN0" ^ string_of_int (index_in ids id) in
+        let (r, fetch) = recorder () in
+        let opts = named_set set (List.map (fun id -> (id, value_of id)) ids) in
+        setp opts "feature" (secrets_on [("providers", ja [])]);
+        let res = direct (set_client fetch "http://secrets.test/api" opts) in
+        check ("ok: " ^ res_err res) (res_ok res);
+        (match api_calls r with
+         | call :: _ ->
+           List.iter (fun scheme ->
+               let want = formed scheme (value_of (List.hd (slot_ids scheme))) in
+               check ("each value: " ^ stringify (carried call scheme) ^ " for " ^ stringify (getp scheme "name"))
+                 (veq (carried call scheme) want)) (schemes_of set)
+         | [] -> failwith "each value: no request was sent");
+        saw 7 (List.length ids));
+
+  test "sets.each_client_scheme_asks_for_its_token_with_the_scope_its_own_exchange_declares" (fun () ->
+      match List.filter (fun set ->
+          alone set "client" && text_at (List.hd (schemes_of set)) "exchange.scope" <> "") (sets ()) with
+      | [] -> set_skip "no set of this SDK sends a client scheme whose exchange declares a scope"
+      | found ->
+        List.iter (fun set ->
+            let scheme = List.hd (schemes_of set) in
+            let exchange = getp scheme "exchange" in
+            let (r, fetch, buys) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
+            let opts = named_set set [(text_at scheme "slot.id", "CLIENT01"); (text_at scheme "slot.secret", "SECRET01")] in
+            setp opts "feature" (secrets_on [("providers", ja []); ("exchange", jo [("active", Bool true)])]);
+            let res = direct (set_client fetch "http://grant.test/api" opts) in
+            check ("ok: " ^ res_err res) (res_ok res);
+            (match List.filter buys !(r.calls) with
+             | [buy] ->
+               let body = match getp (getp buy "fetchdef") "body" with Str b -> b | _ -> "" in
+               check_str ("scope: " ^ text_at set "name" ^ ": " ^ body)
+                 (Option.value (form_field body "scope") ~default:"") (text_at exchange "scope")
+             | other -> failwith ("scope: expected one purchase, saw " ^ string_of_int (List.length other)));
+            saw 8 1) found);
+
+  test "sets.a_set_the_chain_resolves_in_part_is_asked_again_on_the_next_request" (fun () ->
+      match List.filter (fun set ->
+          let members = schemes_of set in
+          List.length members = 2
+          && List.exists (fun m -> List.mem (getp m "kind") buying_kinds
+                                   && (match getp m "exchange" with Map _ -> true | _ -> false)) members
+          && List.exists (fun m -> List.mem (getp m "kind") raw_kinds) members) (sets ()) with
+      | [] -> set_skip "no set of this SDK sends a key beside a scheme that buys its token"
+      | found ->
+        List.iter (fun set ->
+            let members = schemes_of set in
+            let buyer = List.find (fun m -> List.mem (getp m "kind") buying_kinds) members in
+            let key = List.find (fun m -> List.mem (getp m "kind") raw_kinds) members in
+            let exchange = getp buyer "exchange" in
+            let name = text_at set "name" in
+            let given = if getp buyer "kind" = Str "client"
+              then [(text_at buyer "slot.id", "CLIENT01"); (text_at buyer "slot.secret", "SECRET01")]
+              else [(text_at buyer "slot.refresh", "REFRESH01")] in
+            (* OCaml cannot unset an environment variable, so the chain's value
+             * changes between the requests in a provider of the case's own. *)
+            let late = ref Null in
+            let keyid = List.hd (slot_ids key) in
+            let provider = vfunc1 (fun asked -> if asked = Str keyid then !late else Null) in
+            let (r, fetch, buys) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
+            let opts = named_set set given in
+            setp opts "feature" (secrets_on [("providers", ja [provider]); ("exchange", jo [("active", Bool true)])]);
+            let client = set_client fetch "http://grant.test/api" opts in
+            let first = Sdk_client.direct client (jo [("path", Str "/one"); ("method", Str "GET")]) in
+            late := Str "LATEKEY01";
+            let second = Sdk_client.direct client (jo [("path", Str "/two"); ("method", Str "GET")]) in
+            check (name ^ ": ok: " ^ res_err first) (res_ok first);
+            check (name ^ ": ok: " ^ res_err second) (res_ok second);
+            (match List.filter (fun c -> not (buys c)) !(r.calls) with
+             | [one; two] ->
+               check (name ^ ": the first request carried no key: " ^ stringify (carried one key))
+                 (is_nullish (carried one key));
+               check (name ^ ": the second request: " ^ stringify (carried two key))
+                 (veq (carried two key) (formed key "LATEKEY01"));
+               check (name ^ ": the bought token: " ^ stringify (carried two buyer))
+                 (veq (carried two buyer) (formed buyer "ACCESS01"))
+             | other -> failwith (name ^ ": expected two requests, saw " ^ string_of_int (List.length other)));
+            saw 9 1) found);
+
+  (* As the auth step has it for the options' own credentials: the caller's
+   * header stands in for the scheme it names, and under the first set's name
+   * gives way to another set the chain resolves. *)
+  test "sets.the_callers_header_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another" (fun () ->
+      let named set = List.map String.lowercase_ascii (List.filter_map header_of (schemes_of set)) in
+      let first = match sets () with set :: _ -> named set | [] -> [] in
+      let raw = List.filter (fun set ->
+          apart set && List.for_all (fun m -> List.mem (getp m "kind") raw_kinds) (schemes_of set)) (sets ()) in
+      let several = List.filter (fun set -> List.length (schemes_of set) > 1) raw in
+      let others = List.filter (fun set ->
+          [] <> first && not (List.exists (fun name -> List.mem name first) (named set))) raw in
+      if [] = several && [] = others then
+        set_skip "no set of this SDK leaves a header for the caller to set"
+      else begin
+        (* The one request of a client of a set, with the caller's header and a
+         * chain that holds these options. *)
+        let called set own ids =
+          let (r, fetch) = recorder () in
+          let opts = named_set set [] in
+          place opts (id_home "headers") (header own "CALLER01");
+          setp opts "feature" (secrets_on [("providers", ja [memory (List.map (fun id ->
+              (env_key id, Str "CHAINED01")) ids)])]);
+          let res = direct (set_client fetch "http://secrets.test/api" opts) in
+          check ("ok: " ^ res_err res) (res_ok res);
+          match api_calls r with
+          | [call] -> call
+          | calls -> failwith ("sets: expected one request, saw " ^ string_of_int (List.length calls)) in
+        List.iter (fun set ->
+            let held = schemes_of set in
+            List.iteri (fun i scheme ->
+                let rest = List.filteri (fun j _ -> i <> j) held in
+                List.iter (fun own ->
+                    let call = called set own (List.concat_map slot_ids rest) in
+                    let label = own ^ ": " ^ stringify (headers_of call) in
+                    check label (values_of call own = ["CALLER01"]);
+                    List.iter (fun other ->
+                        check label (veq (carried call other) (formed other "CHAINED01"))) rest;
+                    saw 10 1)
+                  (List.concat_map spellings (Option.to_list (header_of scheme)))) held) several;
+        List.iter (fun set ->
+            List.iter (fun own ->
+                let call = called set own (set_ids set) in
+                check (own ^ " beside the set: " ^ stringify (headers_of call)) (values_of call own = []);
+                saw 11 1;
+                let call = called set own [] in
+                check (own ^ ": " ^ stringify (headers_of call)) (values_of call own = ["CALLER01"]);
+                saw 12 1) (List.concat_map spellings first)) others
+      end)
+
+let () =
+  if places_credential && not keyless then begin
+    Printf.printf "secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, %d Basic set(s) and %d signing set(s), and spent the caller's token first in %d client set(s)\n"
+      set_seen.(0) set_seen.(1) set_seen.(2) set_seen.(3) set_seen.(4);
+    Printf.printf "secrets: refresh sets asked the chain for the refresh token by its own id in %d set(s), and by the credential's name where that held none in %d\n"
+      set_seen.(5) set_seen.(6);
+    Printf.printf "secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their scheme's scope, and %d set(s) resolved in part were asked again\n"
+      set_seen.(7) set_seen.(8) set_seen.(9);
+    Printf.printf "secrets: the caller's header went out beside %d set(s) resolved in part, gave way to %d other set(s), and went out for %d that resolved none\n"
+      set_seen.(10) set_seen.(11) set_seen.(12)
+  end
 
 (* Printed from EXECUTIONS, for the generator's lane. *)
 let () = Printf.printf "feature.secrets: ran %d check(s)\n" !ran

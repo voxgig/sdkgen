@@ -75,6 +75,10 @@ local function make_url_util(ctx)
   end
 
   local url = vs.join({ spec.base, spec.prefix, spec.path, spec.suffix }, "/", true)
+  -- join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if spec.followed then
+    url = spec.base .. "/" .. string.gsub(spec.path, spec.base == "" and "^/+" or "^/", "")
+  end
   local resmatch = {}
 
   -- Sent with the request, never recorded as the entity's match.
@@ -85,7 +89,8 @@ local function make_url_util(ctx)
 
   -- A route ending in a slash keeps it, as defined or as passed to direct(), for
   -- Django, and a host with no path takes /, or luasocket reads a query as the host.
-  local orig = ctx.point ~= nil and vs.getprop(ctx.point, "orig") or nil
+  -- A followed link keeps its own ending, whatever the route's.
+  local orig = not spec.followed and ctx.point ~= nil and vs.getprop(ctx.point, "orig") or nil
   local slashed = (type(orig) == "string" and orig:sub(-1) == "/")
     or (type(spec.path) == "string" and spec.path:sub(-1) == "/")
   if slashed and (spec.suffix == nil or spec.suffix == "") and url:sub(-1) ~= "/" then

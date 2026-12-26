@@ -2,9 +2,9 @@
 // the c port of tm/ts/test/feature/secrets/Secrets.test.ts, in the shape
 // of tm/js/test/feature/secrets/Secrets.test.js and kotlin's SecretsTest.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
+// The contract under test: the credential's OPTION keeps its exact old meaning
 // and always wins, because the feature places it FIRST in the provider
-// chain (a `memory` store named `options`) - explicit-beats-lookup falls
+// chain (a provider named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic. With
 // the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (a memory store, a custom provider, a vault)
@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
@@ -67,9 +68,52 @@
 static int CASES = 0;
 
 // Where the API's scheme signs, each client is pinned to one placing a key.
+// opts are at this SDK's model paths.
 static voxgig_value* keyed_or(voxgig_value* opts) {
-  voxgig_value* pinned = fh_keyed(opts);
+  voxgig_value* pinned = keyed(opts, PLACING);
   return NULL == pinned ? opts : pinned;
+}
+
+// The scheme these clients use, the option it reads its credential from, and
+// the name a memory provider holds it under.
+static voxgig_value* sc_scheme(void) {
+  static bool done = false;
+  static voxgig_value* scheme = NULL;
+  if (!done) {
+    voxgig_value* opts = keyed(v_map(), PLACING);
+    scheme = NULL == opts ? NULL : scheme_of(opts);
+    done = true;
+  }
+  return scheme;
+}
+
+static const char* cred_id(void) {
+  const char* ids[7];
+  slot_ids(sc_scheme(), ids);
+  return NULL == ids[0] ? "apikey" : ids[0];
+}
+
+static const char* cred_env(void) {
+  static char env[64];
+  const char* id = cred_id();
+  size_t i = 0;
+  for (; '\0' != id[i] && i < sizeof(env) - 1; i++) {
+    env[i] = '.' == id[i] ? '_' : (char)toupper((unsigned char)id[i]);
+  }
+  env[i] = '\0';
+  return env;
+}
+
+// The credential at its options, for the scheme these clients use.
+static voxgig_value* cred(const char* value, const char* second) {
+  return credential(value, second, sc_scheme());
+}
+
+// Client options: the credential at the options its scheme binds, and the rest.
+static voxgig_value* with_cred(voxgig_value* given, voxgig_value* rest) {
+  voxgig_map* m = voxgig_is_map(rest) ? voxgig_as_map(rest) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) place(given, m->entries[i].key, m->entries[i].value, false);
+  return given;
 }
 #define RUN(fn)                                                                 \
   do {                                                                         \
@@ -77,18 +121,19 @@ static voxgig_value* keyed_or(voxgig_value* opts) {
     fn();                                                                      \
   } while (0)
 
-// Where the credential travels, as the config says prepare_auth places it,
+// Where the credential travels, as the scheme says prepare_auth places it,
 // and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: null` leaves no name to read.
+// a default client because a test's auth switched off leaves no name to read.
 // Computed once, held for the run.
 static const char* cred_in(void) {
-  return fh_placement(getp(at_home(getp(shared_config(), "options")), "auth"));
+  const char* at = get_str(getp(sc_scheme(), "auth"), "in");
+  return NULL != at && (0 == strcmp(at, "query") || 0 == strcmp(at, "cookie")) ? at : "header";
 }
 
 static const char* cred_name(void) {
   static char* name = NULL;
   if (NULL != name) return name;
-  voxgig_value* v = getpath2(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))),
+  voxgig_value* v = getpath2(at_home(sdk_options(test_sdk(NULL, keyed_or(at_path(v_map()))))),
     "auth", "name");
   const char* given = voxgig_is_string(v) ? voxgig_as_string(v) : "";
   name = strdup('\0' == given[0] ? "authorization" : given);
@@ -133,13 +178,11 @@ static void found_add(char** found, const char* text, size_t n) {
   *found = next;
 }
 
-// The credential a request carries where the scheme places it, or undef. A
-// request carrying it more than once reads as every copy, joined, so one still
-// holding the refused credential fails.
-static voxgig_value* placed(const char* url, voxgig_value* headers) {
-  const char* name = cred_name();
+// What a request carries under a name where it is placed: every copy, joined,
+// so one still holding the refused credential fails. Malloc'd; NULL where none.
+static char* found_at(const char* url, voxgig_value* headers, const char* where, const char* name) {
   char* found = NULL;
-  if (0 == strcmp(cred_in(), "query")) {
+  if (0 == strcmp(where, "query")) {
     const char* at = NULL == url ? NULL : strchr(url, '?');
     for (const char* pair = NULL == at ? NULL : at + 1; NULL != pair;) {
       size_t plen = strcspn(pair, "&");
@@ -154,7 +197,7 @@ static voxgig_value* placed(const char* url, voxgig_value* headers) {
       free(key);
       pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
     }
-  } else if (0 == strcmp(cred_in(), "cookie")) {
+  } else if (0 == strcmp(where, "cookie")) {
     for (const char* piece = get_str(headers, "cookie"); NULL != piece;) {
       size_t plen = strcspn(piece, ";");
       size_t from = 0;
@@ -173,6 +216,12 @@ static voxgig_value* placed(const char* url, voxgig_value* headers) {
     const char* value = get_str(headers, name);
     if (NULL != value) found_add(&found, value, strlen(value));
   }
+  return found;
+}
+
+// The credential a request carries where the scheme places it, or undef.
+static voxgig_value* placed(const char* url, voxgig_value* headers) {
+  char* found = found_at(url, headers, cred_in(), cred_name());
   voxgig_value* out = NULL == found ? v_undef() : v_str(found);
   free(found);
   return out;
@@ -268,10 +317,9 @@ static const char* call_auth(Rec* r, int i, bool* present) {
 static bool paired_is(const char* header, const char* token, const char* secret) {
   if (NULL == header) return false;
   voxgig_value* auth = 0 != strcmp(cred_in(), "header") ? v_map() :
-    getp(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))), "auth");
+    getp(at_home(sdk_options(test_sdk(NULL, keyed_or(at_path(v_map()))))), "auth");
   const char* prefix = get_str(auth, "prefix");
-  bool basic = false;
-  get_bool(auth, "basic", &basic);
+  bool basic = 0 == strcmp(cred_in(), "header") && v_str_eq(getp(sc_scheme(), "kind"), "basic");
 
   char* value = NULL;
   if (basic) {
@@ -303,8 +351,8 @@ static bool credential_is(const char* header, const char* token) {
 
 // A live-mode client whose system.fetch is the recorder. `secretsopts` is
 // the feature's option map (active is forced true unless the map says
-// otherwise); `extra` entries are merged into the top-level options
-// (apikey, auth, ...).
+// otherwise); `extra` is client options at their ids beside the feature's
+// own (the credential's options, auth, ...).
 static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* extra,
                                PNError** err) {
   voxgig_value* fopts = voxgig_is_map(secretsopts) ? secretsopts : v_map();
@@ -313,11 +361,8 @@ static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* 
     "base", v_str("http://api.test"),
     "system", cmap(1, "fetch", vfn(live_fetch, r)),
     "feature", cmap(1, "secrets", fopts));
-  if (voxgig_is_map(extra)) {
-    voxgig_map* m = voxgig_as_map(extra);
-    for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
-  }
-  return projectname_sdk_new(at_path(keyed_or(opts)), err);
+  if (voxgig_is_map(extra)) with_cred(opts, extra);
+  return projectname_sdk_new(keyed_or(at_path(opts)), err);
 }
 
 static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
@@ -349,27 +394,45 @@ static voxgig_value* memory(const char* name, const char* key, const char* value
   return spec;
 }
 
-// A scripted custom provider: counts lookups, records the last name asked,
-// fails the first `failfirst` lookups with its own message, then answers
-// `value` (a miss when NULL).
+#define CUSTOM_NAMES 8
+
+// A scripted custom provider: records the names it is asked for, fails the
+// first `failfirst` lookups with its own message, then answers `value` for
+// the credential alone (a miss when NULL), counting those asks. The chain is
+// asked for every record of the set, so a store answering every name would
+// stand in for the other records too.
 typedef struct {
+  int calls;
   int asked;
-  char lastname[128];
+  char names[CUSTOM_NAMES][128];
+  int nnames;
   int failfirst;
   const char* value;
   const char* message;
+  const char* want; // the name it holds the credential under; the credential's id when NULL
 } Custom;
 
 static voxgig_value* custom_lookup(void* ud, voxgig_value* arg) {
   Custom* c = (Custom*)ud;
-  c->asked++;
-  snprintf(c->lastname, sizeof(c->lastname), "%s",
-           voxgig_is_string(arg) ? voxgig_as_string(arg) : "(not a name)");
-  if (c->asked <= c->failfirst) {
+  const char* name = voxgig_is_string(arg) ? voxgig_as_string(arg) : "(not a name)";
+  c->calls++;
+  if (c->nnames < CUSTOM_NAMES) snprintf(c->names[c->nnames++], sizeof(c->names[0]), "%s", name);
+  if (c->calls <= c->failfirst) {
     return cmap(1, "__err__", v_str(c->message ? c->message : "vault unreachable"));
   }
+  if (0 != strcmp(name, NULL == c->want ? cred_id() : c->want)) return v_undef();
+  c->asked++;
   if (NULL == c->value) return v_undef();
   return v_str(c->value);
+}
+
+// Whether the store was asked for these names, and only these, in order.
+static bool asked_for(Custom* c, const char** names) {
+  int n = 0;
+  for (; NULL != names[n]; n++) {
+    if (n >= c->nnames || 0 != strcmp(c->names[n], names[n])) return false;
+  }
+  return n == c->nnames;
 }
 
 static Custom* custom_new(const char* value, int failfirst) {
@@ -389,95 +452,97 @@ static voxgig_value* providers1(voxgig_value* a) { return cmap(1, "providers", c
 
 // ---- inactive ---------------------------------------------------------------
 
-static void t_inactive_apikey_as_before(void) {
+static void t_inactive_credential_as_before(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)),
-                             cmap(2, "apikey", v_str("OPTKEY01"), "secret", v_str("PASS01")));
+  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cred("OPTKEY01", "PASS01"));
   CHECK(NULL == sdk_feature_secrets(sdk), "inactive: no secrets feature is installed");
   voxgig_value* res = direct(sdk);
   CHECK(res_ok(res), "inactive: the request succeeds");
   CHECK_INT_EQ(r->api, 1, "inactive: the recorder IS the wire (control)");
   CHECK(paired_is(call_auth(r, 0, NULL), "OPTKEY01", "PASS01"),
-        "inactive: apikey option is sent as before");
+        "inactive: the credential option is sent as before");
 }
 
-static void t_inactive_no_apikey_no_header(void) {
+static void t_inactive_no_credential_no_header(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cmap(1, "auth", v_null()));
+  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cmap(1, "auth", cmap(1, "active", v_bool(false))));
   direct(sdk);
   bool present = true;
   call_auth(r, 0, &present);
   CHECK_INT_EQ(r->api, 1, "inactive: one call");
-  CHECK(!present, "inactive: no apikey means no credential header");
+  CHECK(!present, "inactive: no credential option means no credential header");
 }
 
 // ---- active: the chain ------------------------------------------------------
 
-static void t_apikey_wins_over_chain(void) {
+static void t_credential_wins_over_chain(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory("store", "APIKEY", "CHAIN01")),
-                             cmap(1, "apikey", v_str("OPTKEY01")));
+  ProjectNameSDK* sdk = live(r, providers1(memory("store", cred_env(), "CHAIN01")), cred("OPTKEY01", NULL));
   Feature* f = sdk_feature_secrets(sdk);
   CHECK(NULL != f, "active: the feature is installed");
   CHECK(NULL == feature_secrets_initerr(f), "active: the chain built");
   direct(sdk);
   CHECK_INT_EQ(r->api, 1, "active: one call");
-  CHECK(credential_is(call_auth(r, 0, NULL), "OPTKEY01"), "active: the apikey option wins over the chain");
+  CHECK(credential_is(call_auth(r, 0, NULL), "OPTKEY01"), "active: the credential option wins over the chain");
 
   // The seat is a REAL store, not a special case: a directed read finds it.
   sek_sekreto* sek = feature_secrets_sekreto(f);
   char* got = NULL;
-  sek_err e = sek_getfrom(sek, "options", "apikey", &got);
+  sek_err e = sek_getfrom(sek, "options", cred_id(), &got);
   CHECK(NULL == e, "active: the `options` store can be read directly");
   CHECK_STR_EQ(got, "OPTKEY01", "active: the `options` store holds the option");
 }
 
-static void t_omitted_apikey_defers(void) {
+static void t_omitted_credential_defers(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   direct(sdk);
-  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an OMITTED apikey defers to the chain");
+  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an OMITTED credential defers to the chain");
   // The options map is FROZEN: the feature never writes the credential
   // into it, so the raw paths and the entity path agree by construction.
-  voxgig_value* opts = at_home(sdk_options_map(sdk));
-  const char* held = get_str(opts, "apikey");
-  CHECK(NULL == held || '\0' == held[0], "active: options.apikey is never written by the feature");
+  voxgig_value* held = NULL;
+  char* hpath = path_of(cred_id());
+  bool written = option_lookup(sdk_options(sdk), hpath, &held) && voxgig_is_string(held) &&
+    '\0' != voxgig_as_string(held)[0];
+  free(hpath);
+  CHECK(!written, "active: the credential option is never written by the feature");
   CHECK_STR_EQ(feature_secrets_credential(sdk_feature_secrets(sdk)), "CHAIN01",
                "active: the resolved credential is held by the feature");
 }
 
-static void t_empty_apikey_defers(void) {
+static void t_empty_credential_defers(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")),
-                             cmap(1, "apikey", v_str("")));
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), cred("", NULL));
   direct(sdk);
-  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an explicitly EMPTY apikey also defers");
+  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an explicitly EMPTY credential also defers");
 }
 
 static void t_resolved_key_paired(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN05")),
-                             cmap(1, "secret", v_str("PASS01")));
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN05")), cred(NULL, "PASS01"));
   direct(sdk);
   CHECK(paired_is(call_auth(r, 0, NULL), "CHAIN05", "PASS01"),
         "active: a resolved key is placed as prepare_auth places it, the secret kept");
 }
 
-static void t_auth_null_suppresses(void) {
-  // Chain AND explicit apikey both set: suppression beats both.
+static void t_auth_off_suppresses(void) {
+  // Chain AND explicit credential both set: suppression beats both.
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")),
-                             cmap(2, "apikey", v_str("OPTKEY01"), "auth", voxgig_new_null()));
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")),
+                             with_cred(cred("OPTKEY01", NULL), cmap(1, "auth", cmap(1, "active", v_bool(false)))));
   voxgig_value* res = direct(sdk);
-  CHECK(res_ok(res), "auth null: the request still goes out");
-  CHECK_INT_EQ(r->api, 1, "auth null: one call");
+  CHECK(res_ok(res), "auth off: the request still goes out");
+  CHECK_INT_EQ(r->api, 1, "auth off: one call");
   bool present = true;
   call_auth(r, 0, &present);
-  CHECK(!present, "auth null: suppresses the credential, chain or no chain");
-  // ...and the suppression survives make_options as a present null.
-  voxgig_value* opts = at_home(sdk_options_map(sdk));
-  voxgig_value* auth = voxgig_map_get(voxgig_as_map(opts), "auth");
-  CHECK(NULL != auth && voxgig_is_null(auth), "auth null: options.auth survives as a present null");
+  CHECK(!present, "auth off: suppresses the credential, chain or no chain");
+  // ...and the switch survives option validation.
+  char* apath = path_of("auth.active");
+  voxgig_value* active = NULL;
+  bool off = option_lookup(sdk_options(sdk), apath, &active) && voxgig_is_bool(active) &&
+    !voxgig_as_bool(active);
+  free(apath);
+  CHECK(off, "auth off: auth.active survives as false");
 }
 
 static void t_custom_provider_verbatim(void) {
@@ -493,10 +558,16 @@ static void t_custom_provider_verbatim(void) {
   CHECK(NULL == feature_secrets_initerr(f), "custom: both entries joined the chain");
   direct(sdk);
   CHECK(credential_is(call_auth(r, 0, NULL), "CUSTOM01"), "custom: the provider's value reaches the wire");
-  CHECK_STR_EQ(named->lastname, "apikey", "custom: asked for the configured secret name");
+  const char* ids[7];
+  slot_ids(sc_scheme(), ids);
+  if (NULL == ids[0]) {
+    ids[0] = cred_id();
+    ids[1] = NULL;
+  }
+  CHECK(asked_for(named, ids), "custom: asked for each record of the scheme by its option's id");
   CHECK_INT_EQ(bare->asked, 1, "custom: the bare FUNC was asked first (a miss, so the chain went on)");
   char* got = NULL;
-  sek_err e = sek_getfrom(feature_secrets_sekreto(f), "mine", "apikey", &got);
+  sek_err e = sek_getfrom(feature_secrets_sekreto(f), "mine", cred_id(), &got);
   CHECK(NULL == e && NULL != got && 0 == strcmp(got, "CUSTOM01"), "custom: addressable by its store name");
 }
 
@@ -567,7 +638,7 @@ static void t_provider_error_fails_entity_op(void) {
   Custom* broken = custom_new("NEVER", 99);
   broken->message = "vault unreachable";
   FhFeat feats[1] = {{feature_secrets_new(), providers1(custom_spec(broken, NULL))}};
-  FhHarness h = fh_make_opts(keyed_or(NULL), server, feats, 1);
+  FhHarness h = fh_make_opts(keyed_or(v_map()), server, feats, 1);
   FhOpSpec o;
   memset(&o, 0, sizeof(o));
   FhOpResult res = fh_op(&h, o);
@@ -579,7 +650,7 @@ static void t_provider_error_fails_entity_op(void) {
   voxgig_value* calls2 = NULL;
   Fetcher* server2 = fh_recorder(NULL, NULL, &calls2);
   FhFeat feats2[1] = {{feature_secrets_new(), providers1(custom_spec(custom_new("CUSTOM01", 0), NULL))}};
-  FhHarness h2 = fh_make_opts(keyed_or(NULL), server2, feats2, 1);
+  FhHarness h2 = fh_make_opts(keyed_or(v_map()), server2, feats2, 1);
   FhOpResult res2 = fh_op(&h2, o);
   CHECK(res2.ok, "control: the entity op with a working chain succeeds");
   CHECK_INT_EQ(rec_count(calls2), 1, "control: the entity op reached the transport once");
@@ -638,11 +709,13 @@ static void t_cache_false_miss_retracts(void) {
 static void t_secret_name_configurable(void) {
   Rec* r = rec_new();
   Custom* c = custom_new("TOKEN01", 0);
+  c->want = "api.token";
   voxgig_value* fopts = providers1(custom_spec(c, NULL));
   setp(fopts, "name", v_str("api.token"));
   ProjectNameSDK* sdk = live(r, fopts, v_map());
   direct(sdk);
-  CHECK_STR_EQ(c->lastname, "api.token", "name: the configured secret name is what the chain is asked for");
+  CHECK_STR_EQ(0 < c->nnames ? c->names[0] : NULL, "api.token",
+               "name: the configured secret name is what the chain is asked for");
   CHECK(credential_is(call_auth(r, 0, NULL), "TOKEN01"), "name: and its value is the credential");
 }
 
@@ -650,7 +723,7 @@ static void t_sekreto_is_live(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r,
     providers1(cmap(2, "kind", v_str("memory"),
-      "values", cmap(2, "APIKEY", v_str("CHAIN01"), "OTHER_SECRET", v_str("sesame-open")))),
+      "values", cmap(2, cred_env(), v_str("CHAIN01"), "OTHER_SECRET", v_str("sesame-open")))),
     v_map());
   sek_sekreto* sek = feature_secrets_sekreto(sdk_feature_secrets(sdk));
   CHECK(NULL != sek, "live: the sekreto instance is exposed");
@@ -675,7 +748,7 @@ static void t_unknown_kind_refused(void) {
   CHECK(res_ok(graphql(sdk)) == false && r->api == 0, "init: graphql is refused too");
 
   Rec* r2 = rec_new();
-  ProjectNameSDK* ok = live(r2, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* ok = live(r2, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   CHECK(res_ok(direct(ok)) && 1 == r2->api, "control: a known kind reaches the wire once");
 }
 
@@ -684,7 +757,7 @@ static void t_malformed_entry_never_dropped(void) {
   // chain must not be quietly shortened to the working store.
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r,
-    cmap(1, "providers", clist(2, memory(NULL, "APIKEY", "CHAIN01"), v_str("hashicorp"))),
+    cmap(1, "providers", clist(2, memory(NULL, cred_env(), "CHAIN01"), v_str("hashicorp"))),
     v_map());
   const char* ie = feature_secrets_initerr(sdk_feature_secrets(sdk));
   CHECK(NULL != ie && NULL != strstr(ie, "not a provider or a provider spec"),
@@ -703,7 +776,7 @@ static void t_malformed_entry_never_dropped(void) {
   CHECK(!res_ok(direct(nolookup)) && 0 == r3->api, "malformed: a custom entry without a lookup is refused");
 
   Rec* r4 = rec_new();
-  ProjectNameSDK* ok = live(r4, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* ok = live(r4, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   CHECK(res_ok(direct(ok)) && 1 == r4->api, "control: the well-formed store alone reaches the wire once");
 }
 
@@ -717,7 +790,7 @@ static void t_selected_kinds_in_vocabulary(void) {
   size_t n = 0;
   void** defs = feature_plugins("secrets", &n);
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   Catalog* cat = sek_catalog(feature_secrets_sekreto(sdk_feature_secrets(sdk)));
   CHECK(catalog_has(cat, "memory") && catalog_has(cat, "env"), "vocabulary: the built-ins are always there");
   for (size_t i = 0; i < n; i++) {
@@ -731,7 +804,7 @@ static void t_selected_kinds_in_vocabulary(void) {
 
 static void t_raw_paths_get_chain_credential(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   CHECK(res_ok(direct(sdk)), "raw: direct succeeds");
   CHECK(res_ok(graphql(sdk)), "raw: graphql succeeds");
   CHECK_INT_EQ(r->api, 2, "raw: both raw paths reached the wire");
@@ -750,7 +823,7 @@ static voxgig_value* exchange_opts(voxgig_value* providers, voxgig_value* xextra
   return cmap(2, "providers", providers, "exchange", x);
 }
 
-static voxgig_value* refresh_store(void) { return clist(1, memory(NULL, "APIKEY", "REFRESH01")); }
+static voxgig_value* refresh_store(void) { return clist(1, memory(NULL, cred_env(), "REFRESH01")); }
 
 static const char* call_body(Rec* r, int i) {
   const char* b = get_str(call_fetchdef(r, i), "body");
@@ -771,9 +844,11 @@ static void t_exchange_buys_and_carries(void) {
 
 static void t_exchange_explicit_refresh_wins(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), cmap(1, "refresh", v_str("REFRESH-OPT"))), v_map());
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), cmap(1, "url", v_str("http://api.test/auth/token"))),
+                             cmap(1, "refresh", v_str("REFRESH-OPT")));
   direct(sdk);
-  CHECK(NULL != strstr(call_body(r, 0), "REFRESH-OPT"), "exchange: exchange.refresh seats first and wins over the chain");
+  CHECK(NULL != strstr(call_body(r, 0), "REFRESH-OPT"), "exchange: the refresh option seats first and wins over the chain");
 }
 
 static void t_exchange_one_purchase_many_requests(void) {
@@ -797,44 +872,61 @@ static void t_exchange_401_rebuys_and_retries(void) {
   CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "401: the retry carried the fresh token, rebuilt from auth.prefix");
 }
 
-// Whichever scheme the client chose, and whatever it says of Basic, the
-// re-placed token is what prepare_auth places with it as the credential.
+// Whichever scheme the client chose, the re-placed token is what
+// prepare_auth places with it as the credential.
 static void t_exchange_retry_as_prepare_auth(void) {
   int fails = CT_FAILS;
-  int auths = 2;
-  for (int basic = 0; basic < auths; basic++) {
-    const char* what = basic ? "auth {basic: true}" : "auth {}";
+  voxgig_list* all = ct_schemes();
+  const char* primary = NULL == all || 0 == all->len ? "header" : ct_placed(all->items[0]);
+  const char* ours = get_str(sc_scheme(), "name");
+  voxgig_value* auths = clist(1, v_map());
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    const char* name = get_str(all->items[i], "name");
+    if (NULL != name && '\0' != name[0] && (NULL == ours || 0 != strcmp(name, ours)) &&
+        ct_kinded(all->items[i], PLACING) && 0 == strcmp(ct_placed(all->items[i]), primary)) {
+      voxgig_list_push(voxgig_as_list(auths), cmap(1, "scheme", v_str(name)));
+    }
+  }
+  int count = (int)voxgig_list_len(voxgig_as_list(auths));
+  for (int a = 0; a < count; a++) {
+    voxgig_value* auth = voxgig_getelem(auths, v_int(a), voxgig_new_undef());
+    const char* named = get_str(auth, "scheme");
+    voxgig_value* chosen = sc_scheme();
+    for (size_t i = 0; NULL != named && NULL != all && i < all->len; i++) {
+      if (v_str_eq(getp(all->items[i], "name"), named)) chosen = all->items[i];
+    }
     Rec* r = rec_new();
     r->script[0] = 401;
-    ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()),
-                               cmap(2, "secret", v_str("PASS01"),
-                                    "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map()));
+    // Named, as ts does: unnamed, the chain is asked under the chosen scheme's own id.
+    voxgig_value* fopts = exchange_opts(clist(1, memory(NULL, "REFRESH_TOKEN", "REFRESH01")), v_undef());
+    setp(fopts, "name", v_str("refresh_token"));
+    ProjectNameSDK* sdk = live(r, fopts,
+      with_cred(credential(NULL, "PASS01", chosen), cmap(1, "auth", v_clone(auth))));
     direct(sdk);
     PNError* pe = NULL;
     voxgig_value* fetchdef = sdk_prepare(
-      test_sdk(NULL, at_path(keyed_or(cmap(3, "secret", v_str("PASS01"),
-        "apikey", v_str("ACCESS02"),
-        "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map())))),
+      test_sdk(NULL, keyed_or(at_path(with_cred(credential("ACCESS02", "PASS01", chosen),
+        cmap(1, "auth", v_clone(auth)))))),
       cmap(1, "path", v_str("/")), &pe);
-    char why[128];
-    snprintf(why, sizeof(why), "%s: the re-placed token differs from prepare_auth's", what);
+    char why[160];
+    snprintf(why, sizeof(why), "auth {%s%s}: the re-placed token differs from prepare_auth's",
+             NULL == named ? "" : "scheme: ", NULL == named ? "" : named);
     CHECK_INT_EQ(r->api, 2, "re-placed: the request was tried again once");
-    CHECK_STR_EQ(call_auth(r, 3, NULL),
-                 NULL == pe ? placed_str(get_str(fetchdef, "url"), getp(fetchdef, "headers"))
-                            : NULL,
-                 why);
+    const char* got = call_auth(r, 3, NULL);
+    const char* want = NULL == pe ? placed_str(get_str(fetchdef, "url"), getp(fetchdef, "headers")) : NULL;
+    // Both absent, as ts compares them, where the chosen scheme places under another name.
+    if (NULL != got || NULL != want) CHECK_STR_EQ(got, want, why);
   }
   if (fails == CT_FAILS) {
     printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
-           auths, cred_in());
+           count, cred_in());
   }
 }
 
 static void t_exchange_retry_paired(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()),
-                             cmap(1, "secret", v_str("PASS01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred(NULL, "PASS01"));
   direct(sdk);
   CHECK_INT_EQ(r->api, 2, "paired 401: the request was tried again once");
   // calls: 0 token, 1 api(401), 2 token, 3 api(200)
@@ -959,18 +1051,18 @@ static void t_exchange_fields_configurable(void) {
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "fields: the response field name is configurable");
 }
 
-static void t_exchange_explicit_apikey_spent_first(void) {
+static void t_exchange_explicit_credential_spent_first(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "apikey", v_str("HELD01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("HELD01", NULL));
   CHECK(res_ok(direct(sdk)), "held: the request succeeds");
-  CHECK_INT_EQ(r->token, 0, "held: an explicit apikey is spent before anything is bought");
+  CHECK_INT_EQ(r->token, 0, "held: an explicit credential is spent before anything is bought");
   CHECK(credential_is(call_auth(r, 0, NULL), "HELD01"), "held: the held access token went out");
 }
 
-static void t_exchange_expired_apikey_falls_through(void) {
+static void t_exchange_expired_credential_falls_through(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "apikey", v_str("STALE01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
   CHECK(res_ok(direct(sdk)), "expired: the retry succeeds");
   CHECK_INT_EQ(r->token, 1, "expired: a stale held token falls through to ONE purchase");
   CHECK(credential_is(call_auth(r, 0, NULL), "STALE01"), "expired: the stale token was spent first");
@@ -994,7 +1086,7 @@ static void t_exchange_no_refresh_is_error(void) {
 
 static void t_exchange_failing_endpoint_surfaces_refusal(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "apikey", v_str("STALE01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
   r->script[0] = 401;
   r->tokenstatus = 500;
   voxgig_value* res = direct(sdk);
@@ -1004,23 +1096,23 @@ static void t_exchange_failing_endpoint_surfaces_refusal(void) {
   CHECK_INT_EQ(r->api, 1, "endpoint down: no retry without a token");
 }
 
-static void t_exchange_auth_null_suppresses(void) {
+static void t_exchange_auth_off_suppresses(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "auth", voxgig_new_null()));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "auth", cmap(1, "active", v_bool(false))));
   voxgig_value* res = direct(sdk);
-  CHECK(!res_ok(res), "auth null + exchange: the refusal stands");
-  CHECK_INT_EQ(r->api, 1, "auth null + exchange: a refusal of a deliberately unauthenticated request is not retried");
-  CHECK_INT_EQ(r->token, 0, "auth null + exchange: no token is bought");
+  CHECK(!res_ok(res), "auth off + exchange: the refusal stands");
+  CHECK_INT_EQ(r->api, 1, "auth off + exchange: a refusal of a deliberately unauthenticated request is not retried");
+  CHECK_INT_EQ(r->token, 0, "auth off + exchange: no token is bought");
   bool present = true;
   call_auth(r, r->token, &present); // the first API call follows any purchase
-  CHECK(!present, "auth null + exchange: no credential on the wire, refusal or not");
+  CHECK(!present, "auth off + exchange: no credential on the wire, refusal or not");
 }
 
 static void t_exchange_off_leaves_feature_as_before(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r,
-    cmap(2, "providers", clist(1, memory(NULL, "APIKEY", "CHAIN01")), "exchange", cmap(1, "active", v_bool(false))),
+    cmap(2, "providers", clist(1, memory(NULL, cred_env(), "CHAIN01")), "exchange", cmap(1, "active", v_bool(false))),
     v_map());
   CHECK(res_ok(direct(sdk)), "exchange off: succeeds");
   CHECK_INT_EQ(r->token, 0, "exchange off: nothing bought");
@@ -1035,7 +1127,7 @@ static void t_exchange_test_mode_buys_nothing(void) {
   voxgig_value* calls = NULL;
   Fetcher* server = fh_recorder(NULL, NULL, &calls);
   FhFeat feats[1] = {{feature_secrets_new(), exchange_opts(refresh_store(), v_undef())}};
-  FhHarness h = fh_make_opts(keyed_or(NULL), server, feats, 1);
+  FhHarness h = fh_make_opts(keyed_or(v_map()), server, feats, 1);
   FhOpSpec o;
   memset(&o, 0, sizeof(o));
   FhOpResult res = fh_op(&h, o);
@@ -1072,10 +1164,12 @@ static voxgig_value* query_fetch(void* ud, voxgig_value* args) {
 
 static void t_exchange_redirect_query_supplied(void) {
   QueryFetch q = { v_list(), "http://api.test/auth/token", "http://api.test/auth/token?step=2" };
-  voxgig_value* exchange = cmap(3, "active", v_bool(true), "refresh", v_str("REFRESH01"),
-                                "redirect", v_str("same-origin"));
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(keyed_or(cmap(3,
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
+  voxgig_value* exchange = cmap(3, "active", v_bool(true), "redirect", v_str("same-origin"),
+                                "url", v_str(q.exchange));
+  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(at_path(cmap(4,
     "base", v_str("http://api.test"),
+    "refresh", v_str("REFRESH01"),
     "system", cmap(1, "fetch", vfn(query_fetch, &q)),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
@@ -1235,10 +1329,14 @@ static void redirect_run(int status, int where, const char* redirect, RedirectRu
   close(count[1]);
 
   snprintf(r->base, sizeof(r->base), "http://127.0.0.1:%d/api", port);
-  voxgig_value* exchange = cmap(2, "active", v_bool(true), "refresh", v_str("REFRESH01"));
+  // Pinned, since a scheme holding `refresh` buys where its definition says.
+  char endpoint[sizeof(r->base) + 16];
+  snprintf(endpoint, sizeof(endpoint), "%s/auth/token", r->base);
+  voxgig_value* exchange = cmap(2, "active", v_bool(true), "url", v_str(endpoint));
   if (NULL != redirect) setp(exchange, "redirect", v_str(redirect));
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(keyed_or(cmap(2,
+  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(at_path(cmap(3,
     "base", v_str(r->base),
+    "refresh", v_str("REFRESH01"),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
       "name", v_str("refresh_token"),
@@ -1383,6 +1481,51 @@ static voxgig_value* grant_opts(voxgig_value* xextra) {
   return cmap(2, "providers", clist(1, store), "exchange", x);
 }
 
+// The index in the recorder of the i-th API call, or -1.
+static int api_call(Rec* r, int i) {
+  int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
+  for (int k = 0; k < n; k++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(k), voxgig_new_undef()), "url");
+    if (NULL != url && NULL == strstr(url, r->tokenpath) && 0 == i--) return k;
+  }
+  return -1;
+}
+
+// The index in the recorder of the first purchase, or -1.
+static int token_call(Rec* r) {
+  int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
+  for (int k = 0; k < n; k++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(k), voxgig_new_undef()), "url");
+    if (NULL != url && NULL != strstr(url, r->tokenpath)) return k;
+  }
+  return -1;
+}
+
+// Where a declared exchange buys, as the recorder marks a purchase: its URL's
+// path, else the default.
+static const char* token_path(voxgig_value* exchange, char* out, size_t size) {
+  const char* url = get_str(exchange, "url");
+  const char* rest = NULL == url ? NULL : strstr(url, "://");
+  const char* path = NULL == rest ? NULL : strchr(rest + 3, '/');
+  if (NULL == path) return "/auth/token";
+  size_t n = strcspn(path, "?#");
+  snprintf(out, size, "%.*s", (int)n, path);
+  return out;
+}
+
+// The form codec's serialisation of one value, as the grant body carries it.
+static const char* form_part(const char* in, char* out, size_t size) {
+  size_t n = 0;
+  for (const unsigned char* p = (const unsigned char*)in; '\0' != *p && n + 4 < size; p++) {
+    if (('0' <= *p && *p <= '9') || ('A' <= *p && *p <= 'Z') || ('a' <= *p && *p <= 'z') ||
+        '*' == *p || '-' == *p || '.' == *p || '_' == *p) out[n++] = (char)*p;
+    else if (' ' == *p) out[n++] = '+';
+    else n += (size_t)snprintf(out + n, size - n, "%%%02X", *p);
+  }
+  out[n] = '\0';
+  return out;
+}
+
 // Every purchase was the grant: this form body, and the client's own Basic
 // credentials. Answers the purchases counted.
 static int granted(Rec* r, const char* body, const char* pair, const char* what) {
@@ -1422,7 +1565,8 @@ static void t_exchange_client_credentials(void) {
   // The grant posts a form body with Basic client authentication, and the
   // request carries the token.
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, grant_opts(cmap(1, "scope", v_str("payments:read accounts"))), v_map());
+  ProjectNameSDK* sdk = live(r, grant_opts(v_undef()),
+                             cmap(1, "client", cmap(1, "scope", v_str("payments:read accounts"))));
   CHECK(res_ok(direct(sdk)), "grant: the request succeeds");
   CHECK_INT_EQ(r->token, 1, "grant: one purchase");
   bought += granted(r, GRANT "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
@@ -1440,12 +1584,35 @@ static void t_exchange_client_credentials(void) {
   bought += granted(r, GRANT, pair, "grant: without a scope");
   CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "grant: the token serves the next request");
 
-  // An explicit clientid and clientsecret win over the chain.
+  // An explicit client.id and client.secret win over the chain.
+  voxgig_value* explicit_pair = cmap(1, "client", cmap(2, "id", v_str("EXPLICITID01"),
+                                                       "secret", v_str("EXPLICITSECRET01")));
+  // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+  voxgig_list* pairschemes =
+    ct_set_schemes(set_of(at_path(with_cred(cmap(1, "base", v_str("http://api.test")), explicit_pair))));
+  voxgig_value* exchange = NULL;
+  for (size_t i = 0; NULL != pairschemes && NULL == exchange && i < pairschemes->len; i++) {
+    voxgig_value* x = getp(pairschemes->items[i], "exchange");
+    if (voxgig_is_map(x)) exchange = x;
+  }
+  char xpath[256];
   r = rec_new();
-  sdk = live(r, grant_opts(cmap(2, "clientid", v_str("EXPLICITID01"),
-                                "clientsecret", v_str("EXPLICITSECRET01"))), v_map());
-  direct(sdk);
-  bought += granted(r, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
+  r->tokenpath = token_path(exchange, xpath, sizeof(xpath));
+  sdk = live(r, grant_opts(v_undef()), explicit_pair);
+  voxgig_value* xres = direct(sdk);
+  CHECK(res_ok(xres), res_err(xres));
+  CHECK_INT_EQ(r->token, 1, "grant: explicit client credentials, one purchase");
+  const char* xurl = get_str(exchange, "url");
+  if (NULL != xurl) {
+    CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(token_call(r)), voxgig_new_undef()), "url"), xurl,
+                 "grant: explicit client credentials, the purchase goes to the declared exchange");
+  }
+  const char* xscope = get_str(exchange, "scope");
+  char xscoped[256];
+  char xbody[320];
+  snprintf(xbody, sizeof(xbody), "%s%s%s", GRANT, NULL == xscope ? "" : "&scope=",
+           NULL == xscope ? "" : form_part(xscope, xscoped, sizeof(xscoped)));
+  bought += granted(r, xbody, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   char* seated = NULL;
   sek_err serr = sek_getfrom(feature_secrets_sekreto(sdk_feature_secrets(sdk)), "options", "client.id", &seated);
   CHECK(NULL == serr, "grant: the options store can be read");
@@ -1501,7 +1668,7 @@ static void t_exchange_client_credentials(void) {
 #endif
   voxgig_value* guardopts = grant_opts(v_undef());
   setp(guardopts, "active", v_bool(true));
-  ProjectNameSDK* guarded = projectname_sdk_new(at_path(keyed_or(cmap(2,
+  ProjectNameSDK* guarded = projectname_sdk_new(keyed_or(at_path(cmap(2,
     "base", v_str("http://127.0.0.1:9/api"),
     "feature", cmap(1, "secrets", guardopts)))), NULL);
   res = direct(guarded);
@@ -1534,7 +1701,7 @@ static void t_exchange_client_credentials(void) {
   CHECK(NULL != strstr(res_err(broken), "token exchange failed: 500"), "grant: with the exchange's message");
 
   char* shown[4] = {
-    voxgig_stringify(sdk_options_map(sdk), 0),
+    voxgig_stringify(sdk_options(sdk), 0),
     voxgig_stringify(failed, 0),
     voxgig_stringify(broken, 0),
     clean_str(sdk->rootctx, "id " CLIENTID ", secret " CLIENTSECRET
@@ -1578,25 +1745,36 @@ static bool carries(Rec* r, int i) {
   return false;
 }
 
+// An unnamed exchange names its secret as with auth on, by the scheme's
+// credential option, or not at all where the API declares no scheme.
 static void t_auth_off(void) {
   bool declared = voxgig_is_map(getp(at_home(getp(shared_config(), "options")), "auth"));
   int sent = 0;
   int credentials = 0;
   int bought = 0;
+  int unnamed = 0;
 
-  for (int scenario = 0; scenario < 3; scenario++) {
+  for (int scenario = 0; scenario < 5; scenario++) {
     Rec* r = rec_new();
     voxgig_value* fopts = v_map();
     voxgig_value* extra = v_map();
     if (0 == scenario) {
-      fopts = providers1(memory(NULL, "APIKEY", "OFFKEY01"));
+      fopts = providers1(memory(NULL, cred_env(), "OFFKEY01"));
     } else if (1 == scenario) {
-      setp(extra, "apikey", v_str("OFFKEY02"));
+      with_cred(extra, cred("OFFKEY02", NULL));
+    } else if (2 == scenario) {
+      r->script[0] = 401;
+      fopts = exchange_opts(clist(1, memory(NULL, cred_env(), "OFFREFRESH01")), v_undef());
+    } else if (3 == scenario) {
+      r->script[0] = 401;
+      fopts = exchange_opts(v_list(), v_undef());
+      setp(extra, "refresh", v_str("OFFREFRESH01"));
     } else {
       r->script[0] = 401;
-      fopts = exchange_opts(clist(1, memory(NULL, "APIKEY", "OFFREFRESH01")), v_undef());
+      fopts = exchange_opts(v_list(), cmap(1, "grant", v_str("client_credentials")));
+      setp(extra, "client", cmap(2, "id", v_str("OFFKEY01"), "secret", v_str("OFFKEY02")));
     }
-    if (declared) setp(extra, "auth", voxgig_new_null());
+    if (declared) setp(extra, "auth", cmap(1, "active", v_bool(false)));
 
     ProjectNameSDK* sdk = live(r, fopts, extra);
     direct(sdk);
@@ -1612,10 +1790,12 @@ static void t_auth_off(void) {
     }
     sent += r->api;
     bought += r->token;
+    if (3 <= scenario) unnamed++;
   }
 
   printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
          declared ? "option" : "config", sent, credentials, bought);
+  printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed);
 }
 
 // A list call through the whole pipeline: the auth step, the secrets transport
@@ -1653,7 +1833,7 @@ static void t_refusal_reads_bare(void) {
 
   Rec* r = rec_new();
   r->script[0] = 401;
-  const char* msg = refusal(live(r, providers1(memory(NULL, "APIKEY", "BAREKEY01")), v_map()));
+  const char* msg = refusal(live(r, providers1(memory(NULL, cred_env(), "BAREKEY01")), v_map()));
   if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
   CHECK(bare(msg), "bare: resolved: the refusal reads as the server sent it");
   CHECK(credential_is(call_auth(r, 0, NULL), "BAREKEY01"), "bare: resolved: the chain's key was sent");
@@ -1662,7 +1842,7 @@ static void t_refusal_reads_bare(void) {
   r = rec_new();
   r->script[0] = 401;
   r->script[1] = 401;
-  msg = refusal(live(r, exchange_opts(clist(1, memory(NULL, "APIKEY", "BAREREFRESH01")), v_undef()), v_map()));
+  msg = refusal(live(r, exchange_opts(clist(1, memory(NULL, cred_env(), "BAREREFRESH01")), v_undef()), v_map()));
   if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
   CHECK(bare(msg), "bare: purchased: the refusal reads as the server sent it");
   CHECK_INT_EQ(r->token, 2, "bare: purchased: the first purchase and one on the refusal");
@@ -1685,6 +1865,798 @@ static void t_refusal_reads_bare(void) {
          seen[0], seen[1], seen[2]);
 }
 
+// ---- the caller's own header --------------------------------------------------
+//
+// One that a call passes is kept, and one of the client's headers option gives
+// way to a credential the client holds. A query or cookie credential has no
+// header to set.
+
+// The values call i carried under a header name, however it was spelled,
+// joined. Malloc'd; NULL where none.
+static char* values_of(Rec* r, int i, const char* name) {
+  char* found = NULL;
+  voxgig_value* headers = getp(call_fetchdef(r, i), "headers");
+  voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t k = 0; NULL != hm && k < hm->len; k++) {
+    voxgig_value* value = hm->entries[k].value;
+    if (0 != strcasecmp(hm->entries[k].key, name) || !voxgig_is_string(value)) continue;
+    found_add(&found, voxgig_as_string(value), strlen(voxgig_as_string(value)));
+  }
+  return found;
+}
+
+static const char* const STATES[] = { "option", "empty", "key", "token" };
+
+// A client: the key as its option with the feature off, or the feature on with
+// a chain that resolves nothing, the key, or a refresh token that buys one. The
+// API answers each request 401.
+static ProjectNameSDK* sdk_in(Rec* r, int state, voxgig_value* given) {
+  for (int i = 0; i < MAX_CALLS; i++) r->script[i] = 401;
+  voxgig_value* fopts = 0 == state ? cmap(1, "active", v_bool(false))
+    : 1 == state ? cmap(1, "providers", v_list())
+    : 2 == state ? providers1(memory(NULL, cred_env(), "HELDKEY01"))
+    : exchange_opts(refresh_store(), v_undef());
+  return live(r, fopts, 0 == state ? with_cred(cred("HELDKEY01", "PASS01"), given) : given);
+}
+
+// A call giving the header as an argument that its operation declares.
+static void call_by_argument(ProjectNameSDK* sdk, const char* name) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  cs.point = cmap(1, "args", cmap(1, "header", clist(1, cmap(2, "name", v_str("own"), "orig", v_str(name)))));
+  cs.reqmatch = cmap(1, "own", v_str("OWN01"));
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  voxgig_value* fetchdef = cmap(2, "method", v_str("GET"), "headers", cmap(1, name, v_str("OWN01")));
+  PNError* err = NULL;
+  ctx->utility->fetcher->fn(ctx->utility->fetcher, ctx, "http://api.test/thing", fetchdef, &err);
+  CHECK(NULL == err, NULL == err ? "" : err->msg);
+}
+
+static int owned(void) {
+  return 0 == strcmp(cred_in(), "header") ? 2 : 0;
+}
+
+static void t_calls_own_header_goes_out_as_passed(void) {
+  int own = 0, kept = 0;
+  char which[256];
+  for (int state = 0; state < 4; state++) {
+    for (int k = 0; k < owned(); k++) {
+      char* name = spelled(cred_name(), 1 == k);
+      snprintf(which, sizeof(which), "own header: %s: %s", STATES[state], name);
+      Rec* r = rec_new();
+      ProjectNameSDK* sdk = sdk_in(r, state, v_map());
+      voxgig_value* ctrl = cmap(1, "headers", cmap(1, name, v_str("OWN01")));
+      PNError* err = NULL;
+      sdk_direct(sdk, cmap(3, "path", v_str("/thing"), "method", v_str("GET"), "ctrl", ctrl), &err);
+      CHECK(NULL == err, which);
+      sdk_direct(sdk, cmap(3, "path", v_str("/thing"), "method", v_str("GET"),
+        "headers", cmap(1, name, v_str("OWN01"))), &err);
+      CHECK(NULL == err, which);
+      call_by_argument(sdk, name);
+
+      CHECK_INT_EQ(r->token, 0, which);
+      CHECK_INT_EQ(r->api, 3, which);
+      for (int i = 0; i < r->api; i++) {
+        char* values = values_of(r, api_call(r, i), name);
+        CHECK_STR_EQ(values, "OWN01", which);
+        own++;
+        if (NULL != values && 0 == strcmp(values, "OWN01")) kept++;
+        free(values);
+      }
+      free(name);
+    }
+  }
+  printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, own);
+}
+
+static void t_clients_header_gives_way_to_a_credential_alone(void) {
+  int sent = 0, replaced = 0;
+  char which[256];
+  for (int on = 1; 0 <= on; on--) {
+    for (int state = 0; state < 4; state++) {
+      for (int k = 0; k < owned(); k++) {
+        char* name = spelled(cred_name(), 1 == k);
+        snprintf(which, sizeof(which), "client's header: auth %s, %s: %s", on ? "on" : "off", STATES[state], name);
+        voxgig_value* given = cmap(1, "headers", cmap(1, name, v_str("OWN01")));
+        if (!on) place(given, "auth", cmap(1, "active", v_bool(false)), false);
+        Rec* r = rec_new();
+        direct(sdk_in(r, state, given));
+
+        bool bought = on && 3 == state;
+        bool held = on && 1 != state;
+        CHECK_INT_EQ(r->token, bought ? 2 : 0, which);
+        CHECK_INT_EQ(r->api, bought ? 2 : 1, which);
+        for (int i = 0; i < r->api; i++) {
+          char* values = values_of(r, api_call(r, i), name);
+          char token[32];
+          snprintf(token, sizeof(token), bought ? "ACCESS0%d" : "HELDKEY0%d", bought ? i + 1 : 1);
+          if (held) {
+            bool right = paired_is(values, token, 0 == state ? "PASS01" : "");
+            CHECK(right, which);
+            replaced += right ? 1 : 0;
+          } else {
+            CHECK_STR_EQ(values, "OWN01", which);
+            sent += NULL != values && 0 == strcmp(values, "OWN01") ? 1 : 0;
+          }
+          free(values);
+        }
+        free(name);
+      }
+    }
+  }
+  printf("secrets: the client's header sent on %d request(s), replaced on %d\n", sent, replaced);
+}
+
+// ---- sets ---------------------------------------------------------------------
+//
+// These cases send real requests through the recorder, not sdk_prepare: this
+// port resolves the chain at the transport, where it places each scheme of the set.
+
+typedef struct {
+  int records;
+  int several;
+  int basic;
+  int signing;
+  int first;
+  int refresh;
+  int credname;
+  int given;
+  int scope;
+  int again;
+  int beside;
+  int gave;
+  int alone;
+} SetsSeen;
+
+// The kinds of scheme that buy a token.
+static const char* const BUYING[] = { "client", "refresh", NULL };
+
+// The name a record is held under in an environment-keyed store. Malloc'd.
+static char* env_of(const char* id) {
+  char* env = strdup(id);
+  for (char* c = env; '\0' != *c; c++) *c = '.' == *c ? '_' : (char)toupper((unsigned char)*c);
+  return env;
+}
+
+// Whether each record of a set has an environment name of its own.
+static bool env_apart(voxgig_value* set) {
+  const char* ids[CT_SET_IDS + 1];
+  size_t n = set_ids(set, ids);
+  bool apart = true;
+  for (size_t i = 0; apart && i < n; i++) {
+    char* one = env_of(ids[i]);
+    for (size_t j = i + 1; apart && j < n; j++) {
+      char* other = env_of(ids[j]);
+      apart = 0 != strcmp(one, other);
+      free(other);
+    }
+    free(one);
+  }
+  return apart;
+}
+
+// The feature's options: active, its chain a memory store holding each record
+// under its id. ids and values are NULL-terminated together.
+static voxgig_value* chained(const char** ids, const char** values) {
+  voxgig_value* held = v_map();
+  for (size_t i = 0; NULL != ids[i]; i++) {
+    char* env = env_of(ids[i]);
+    setp(held, env, v_str(values[i]));
+    free(env);
+  }
+  return cmap(2, "active", v_bool(true),
+    "providers", clist(1, cmap(2, "kind", v_str("memory"), "values", held)));
+}
+
+// Options holding each value at the path of its option.
+static voxgig_value* holding(const char** ids, const char** values) {
+  voxgig_value* opts = v_map();
+  for (size_t i = 0; NULL != ids[i]; i++) {
+    char* path = path_of(ids[i]);
+    place(opts, path, v_str(values[i]), false);
+    free(path);
+  }
+  return opts;
+}
+
+// The set of one scheme of this kind that passes the check, or NULL.
+static voxgig_value* lone_set(const char* kind, bool (*check)(voxgig_value* scheme)) {
+  voxgig_list* all = ct_sets();
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_list* held = ct_set_schemes(all->items[i]);
+    if (NULL != held && 1 == held->len && v_str_eq(getp(held->items[0], "kind"), kind) &&
+        (NULL == check || check(held->items[0]))) {
+      return all->items[i];
+    }
+  }
+  return NULL;
+}
+
+// What call i carried under one scheme of a set, where that scheme places it.
+// Malloc'd; NULL where none.
+static char* carried(Rec* r, int i, voxgig_value* scheme) {
+  voxgig_value* call = voxgig_getelem(r->calls, v_int(i), voxgig_new_undef());
+  voxgig_value* auth = getp(scheme, "auth");
+  const char* in = get_str(auth, "in");
+  const char* where = NULL != in && (0 == strcmp(in, "query") || 0 == strcmp(in, "cookie")) ? in : "header";
+  const char* given = get_str(auth, "name");
+  char* name = strdup(NULL == given || '\0' == given[0] ? "Authorization" : given);
+  if (0 == strcmp(where, "header")) {
+    for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+  }
+  char* found = found_at(get_str(call, "url"), getp(getp(call, "fetchdef"), "headers"), where, name);
+  free(name);
+  return found;
+}
+
+// The value a scheme places for a credential: a header's prefix, space-joined.
+// Malloc'd.
+static char* formed(voxgig_value* scheme, const char* value) {
+  voxgig_value* auth = getp(scheme, "auth");
+  const char* in = get_str(auth, "in");
+  const char* prefix = NULL == in || 0 == strcmp(in, "header") ? get_str(auth, "prefix") : NULL;
+  if (NULL == prefix || '\0' == prefix[0]) return strdup(value);
+  size_t n = strlen(prefix) + 1 + strlen(value) + 1;
+  char* out = (char*)malloc(n);
+  snprintf(out, n, "%s %s", prefix, value);
+  return out;
+}
+
+static void carried_is(Rec* r, int i, voxgig_value* scheme, const char* value, const char* what) {
+  char* got = carried(r, i, scheme);
+  char* want = formed(scheme, value);
+  CHECK_STR_EQ(got, want, what);
+  free(got);
+  free(want);
+}
+
+// A client naming a set, not pinned to a key, its options at the paths this
+// SDK sets them, the secrets feature's own beside them.
+static ProjectNameSDK* set_client(Rec* r, const char* base, voxgig_value* set, voxgig_value* given,
+                                  voxgig_value* fopts, PNError** err) {
+  voxgig_value* opts = cmap(4,
+    "base", v_str(base),
+    "system", cmap(1, "fetch", vfn(live_fetch, r)),
+    "auth", cmap(1, "scheme", v_str(get_str(set, "name"))),
+    "feature", cmap(1, "secrets", fopts));
+  return projectname_sdk_new(at_path(with_cred(given, opts)), err);
+}
+
+static bool sent_ok(ProjectNameSDK* sdk, const char* path) {
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(sdk, cmap(2, "path", v_str(path), "method", v_str("GET")), &err);
+  bool ok = NULL == err && res_ok(res);
+  CHECK(ok, NULL != err ? err->msg : res_err(res));
+  return ok;
+}
+
+static bool keys_only(voxgig_value* set) {
+  voxgig_list* held = ct_set_schemes(set);
+  bool keys = NULL != held && 1 < held->len;
+  for (size_t j = 0; keys && j < held->len; j++) {
+    keys = v_str_eq(getp(held->items[j], "kind"), "apikey") || v_str_eq(getp(held->items[j], "kind"), "bearer");
+  }
+  return keys;
+}
+
+// Each record of a set of several schemes is asked of the chain by its own id.
+static void sets_several(SetsSeen* seen) {
+  voxgig_value* set = NULL;
+  voxgig_list* all = ct_sets();
+  // Records that meet as environment names are one variable there.
+  for (size_t i = 0; NULL == set && NULL != all && i < all->len; i++) {
+    if (keys_only(all->items[i]) && env_apart(all->items[i])) set = all->items[i];
+  }
+  if (NULL == set) {
+    printf("SKIP [secrets]: no set of this SDK sends several schemes that each place a key\n");
+    return;
+  }
+  const char* ids[CT_SET_IDS + 1];
+  size_t n = set_ids(set, ids);
+  char held[CT_SET_IDS][16];
+  const char* values[CT_SET_IDS + 1];
+  for (size_t i = 0; i < n; i++) {
+    snprintf(held[i], sizeof(held[i]), "CHAINED0%zu", i);
+    values[i] = held[i];
+  }
+  values[n] = NULL;
+  Rec* r = rec_new();
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = set_client(r, "http://api.test", set, v_map(), chained(ids, values), &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL == sdk || !sent_ok(sdk, "/")) return;
+  voxgig_list* schemes = ct_set_schemes(set);
+  for (size_t s = 0; s < schemes->len; s++) {
+    const char* each[7];
+    slot_ids(schemes->items[s], each);
+    size_t at = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (NULL != each[0] && 0 == strcmp(ids[i], each[0])) at = i;
+    }
+    carried_is(r, api_call(r, 0), schemes->items[s], held[at], get_str(schemes->items[s], "name"));
+  }
+  seen->records += (int)n;
+  seen->several++;
+}
+
+// feature.secrets.name is refused where the chosen set asks for several records.
+static void sets_name_refused(void) {
+  voxgig_value* set = NULL;
+  voxgig_list* all = ct_sets();
+  for (size_t i = 0; NULL == set && NULL != all && i < all->len; i++) {
+    voxgig_list* held = ct_set_schemes(all->items[i]);
+    if (NULL != held && 1 < held->len) set = all->items[i];
+  }
+  if (NULL == set) {
+    printf("SKIP [secrets]: every set of this SDK holds one scheme\n");
+    return;
+  }
+  const char* none[1] = { NULL };
+  voxgig_value* fopts = chained(none, none);
+  setp(fopts, "name", v_str("zzname"));
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = set_client(rec_new(), "http://api.test", set, v_map(), fopts, &err);
+  CHECK(NULL == sdk && NULL != err, "sets: a client naming one secret for a set of several schemes was made");
+  if (NULL == err) return;
+  CHECK_STR_EQ(err->code, "secrets_name", err->msg);
+  char quoted[256];
+  snprintf(quoted, sizeof(quoted), "'%s'", get_str(set, "name"));
+  CHECK(NULL != strstr(err->msg, quoted), err->msg);
+}
+
+// A Basic set asks the chain for its user and its password by their ids.
+static void sets_basic(SetsSeen* seen) {
+  voxgig_value* set = lone_set("basic", NULL);
+  if (NULL == set) {
+    printf("SKIP [secrets]: no set of this SDK sends HTTP Basic alone\n");
+    return;
+  }
+  voxgig_value* scheme = ct_set_schemes(set)->items[0];
+  const char* ids[7];
+  slot_ids(scheme, ids);
+  const char* records[3] = { ids[0], ids[1], NULL };
+  const char* values[3] = { "CHAINUSER01", "CHAINPASS01", NULL };
+  Rec* r = rec_new();
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = set_client(r, "http://api.test", set, v_map(), chained(records, values), &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL == sdk || !sent_ok(sdk, "/")) return;
+  char* pair = clean_base64("CHAINUSER01:CHAINPASS01");
+  carried_is(r, api_call(r, 0), scheme, pair, "sets: the Basic pair the chain held");
+  free(pair);
+  seen->records += 2;
+  seen->basic++;
+}
+
+// The signature a signing set's client sends in the one request it makes, its
+// options and its feature's own given. Malloc'd; NULL where it sent none.
+static char* signed_by(Rec* r, voxgig_value* set, const char* header, voxgig_value* given, voxgig_value* fopts) {
+  int at = (int)voxgig_list_len(voxgig_as_list(r->calls));
+  voxgig_value* feature = cmap(2, "hmac", cmap(1, "active", v_bool(true)), "secrets", fopts);
+  if (v_is_map(getpath2(shared_config(), "feature", "test"))) {
+    setp(feature, "test", cmap(1, "active", v_bool(false)));
+  }
+  voxgig_value* opts = cmap(6,
+    "test", cmap(1, "active", v_bool(true)),
+    "base", v_str("http://sign.test"),
+    "path", cmap(2, "prefix", v_str(""), "suffix", v_str("")),
+    "auth", cmap(1, "scheme", v_str(get_str(set, "name"))),
+    "system", cmap(3, "fetch", vfn(live_fetch, r), "now", v_num(1664932648.0), "nonce", v_str("n0")),
+    "feature", feature);
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(with_cred(given, opts)), &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no signing client");
+  if (NULL == sdk) return NULL;
+  PNError* derr = NULL;
+  sdk_direct(sdk, cmap(2, "method", v_str("GET"), "path", v_str("/thing")), &derr);
+  const char* sig = get_str(getp(call_fetchdef(r, at), "headers"), header);
+  return NULL == sig ? NULL : strdup(sig);
+}
+
+// The signer asks the chain for its key by each record's id.
+static void sets_signing(SetsSeen* seen) {
+  voxgig_value* set = lone_set("hmac", NULL);
+  if (NULL == set || !v_is_map(getpath2(shared_config(), "feature", "hmac"))) {
+    printf("SKIP [secrets]: no set of this SDK signs alone with the hmac feature generated\n");
+    return;
+  }
+  voxgig_value* scheme = ct_set_schemes(set)->items[0];
+  const char* ids[7];
+  slot_ids(scheme, ids);
+  const char* named = get_str(getp(scheme, "hmac"), "header");
+  char header[128];
+  snprintf(header, sizeof(header), "%s", NULL == named ? "authorization" : named);
+  for (char* c = header; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+  const char* records[3] = { ids[0], ids[1], NULL };
+  const char* values[3] = { "SIGNID01", "SIGNSECRET01", NULL };
+  Rec* r = rec_new();
+  char* given = signed_by(r, set, header, holding(records, values), cmap(1, "active", v_bool(false)));
+  char* from = signed_by(r, set, header, v_map(), chained(records, values));
+  // With the exchange on, the set has no scheme to place a bought token: it
+  // buys none, and its request goes out signed as before.
+  voxgig_value* keyed = holding(records, values);
+  setp(keyed, "refresh", v_str("REFRESH01"));
+  char* exchanged = signed_by(r, set, header, keyed,
+    cmap(2, "active", v_bool(true), "exchange", cmap(1, "active", v_bool(true))));
+  CHECK(NULL != given && '\0' != given[0], "sets: the signer signed nothing with its key given");
+  CHECK_STR_EQ(from, given, "sets: the signature from the chain's key");
+  CHECK_STR_EQ(exchanged, given, "sets: with the exchange on, the signing set did not sign as without it");
+  free(given);
+  free(from);
+  free(exchanged);
+  int sent = (int)voxgig_list_len(voxgig_as_list(r->calls));
+  int beside = 0;
+  const char* const held[] = { "SIGNID01", "SIGNSECRET01", "ACCESS" };
+  for (int i = 0; i < sent; i++) {
+    voxgig_value* headers = getp(call_fetchdef(r, i), "headers");
+    voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
+    for (size_t k = 0; NULL != hm && k < hm->len; k++) {
+      const char* name = hm->entries[k].key;
+      const char* value = voxgig_is_string(hm->entries[k].value) ? voxgig_as_string(hm->entries[k].value) : "";
+      bool credential_in = 0 == strcasecmp(name, "authorization");
+      for (int s = 0; s < 3; s++) credential_in = credential_in || NULL != strstr(value, held[s]);
+      if (!credential_in || 0 == strcasecmp(name, header)) continue;
+      CHECK(false, name);
+      beside++;
+    }
+  }
+  CHECK_INT_EQ(sent, 3, "sets: one request of each signing client");
+  printf("secrets: signed %d request(s) in %s, %d credential header(s) beside it\n", sent, header, beside);
+  seen->records += 2;
+  seen->signing++;
+}
+
+// The one request of a client of a set, with the caller's header and a chain
+// that holds these options.
+static Rec* called(voxgig_value* set, const char* own, const char** ids) {
+  const char* values[CT_SET_IDS + 1] = { NULL };
+  for (size_t i = 0; NULL != ids[i]; i++) values[i] = "CHAINED01";
+  Rec* r = rec_new();
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = set_client(r, "http://api.test", set, cmap(1, "headers", cmap(1, own, v_str("CALLER01"))),
+    chained(ids, values), &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL != sdk) sent_ok(sdk, "/thing");
+  CHECK_INT_EQ(r->api, 1, own);
+  return r;
+}
+
+static void carries_callers(Rec* r, const char* own) {
+  char* values = values_of(r, api_call(r, 0), own);
+  CHECK_STR_EQ(values, "CALLER01", own);
+  free(values);
+}
+
+// As the auth step has it for the options' own credentials: the caller's
+// header stands in for the scheme it names, and under the first set's name
+// gives way to another set the chain resolves.
+static void sets_beside(SetsSeen* seen) {
+  voxgig_list* all = ct_sets();
+  voxgig_list* first = NULL == all || 0 == all->len ? NULL : ct_set_schemes(all->items[0]);
+  bool leaves = false;
+  for (size_t i = 0; NULL != first && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    bool raw = NULL != held && env_apart(set);
+    for (size_t s = 0; raw && s < held->len; s++) raw = ct_kinded(held->items[s], RAW);
+    if (!raw) continue;
+
+    leaves = leaves || 1 < held->len;
+    for (size_t s = 0; 1 < held->len && s < 2 * held->len; s++) {
+      const char* name = declared_header(held->items[s / 2]);
+      if (NULL == name) continue;
+      const char* rest[CT_SET_IDS + 1];
+      size_t n = 0;
+      for (size_t o = 0; o < held->len; o++) {
+        if (o != s / 2) n += slot_ids(held->items[o], rest + n);
+      }
+      char* own = spelled(name, 1 == s % 2);
+      Rec* r = called(set, own, rest);
+      carries_callers(r, own);
+      for (size_t o = 0; o < held->len; o++) {
+        if (o != s / 2) carried_is(r, api_call(r, 0), held->items[o], "CHAINED01", own);
+      }
+      free(own);
+      seen->beside++;
+    }
+
+    for (size_t s = 0; !shares_header(first, held) && s < 2 * first->len; s++) {
+      const char* name = declared_header(first->items[s / 2]);
+      if (NULL == name) continue;
+      leaves = true;
+      const char* ids[CT_SET_IDS + 1];
+      set_ids(set, ids);
+      char* own = spelled(name, 1 == s % 2);
+      Rec* r = called(set, own, ids);
+      char* values = values_of(r, api_call(r, 0), own);
+      CHECK(NULL == values, own);
+      free(values);
+      seen->gave++;
+      ids[0] = NULL;
+      carries_callers(called(set, own, ids), own);
+      seen->alone++;
+      free(own);
+    }
+  }
+  if (!leaves) printf("SKIP [secrets]: no set of this SDK leaves a header for the caller to set\n");
+}
+
+static bool exchanges(voxgig_value* scheme) {
+  return v_is_map(getp(scheme, "exchange"));
+}
+
+static bool exchanges_refresh(voxgig_value* scheme) {
+  return exchanges(scheme) && NULL != get_str(getp(scheme, "slot"), "refresh");
+}
+
+// A client scheme spends the caller's token first, then buys with its declared exchange.
+static void sets_client(SetsSeen* seen) {
+  voxgig_value* set = lone_set("client", exchanges);
+  if (NULL == set) {
+    printf("SKIP [secrets]: no set of this SDK sends a client credentials scheme with a declared exchange\n");
+    return;
+  }
+  voxgig_value* scheme = ct_set_schemes(set)->items[0];
+  voxgig_value* exchange = getp(scheme, "exchange");
+  voxgig_value* slot = getp(scheme, "slot");
+  char path[256];
+  Rec* r = rec_new();
+  r->script[0] = 401;
+  r->tokenpath = token_path(exchange, path, sizeof(path));
+  const char* records[4] = { get_str(slot, "token"), get_str(slot, "id"), get_str(slot, "secret"), NULL };
+  const char* values[4] = { "CALLER01", "CLIENT01", "SECRET01", NULL };
+  voxgig_value* fopts = cmap(3, "active", v_bool(true), "providers", v_list(),
+    "exchange", cmap(1, "active", v_bool(true)));
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(records, values), fopts, &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL == sdk || !sent_ok(sdk, "/thing")) return;
+  CHECK_INT_EQ(r->api, 2, "sets: the refused request and its retry");
+  carried_is(r, api_call(r, 0), scheme, "CALLER01", "sets: the caller's token went first");
+  carried_is(r, api_call(r, 1), scheme, "ACCESS01", "sets: the retry carried the bought token");
+  CHECK_INT_EQ(r->token, 1, "sets: one purchase, on the refusal");
+  int at = token_call(r);
+  voxgig_value* bought = getp(voxgig_getelem(r->calls, v_int(at), voxgig_new_undef()), "fetchdef");
+  const char* url = get_str(exchange, "url");
+  if (NULL != url) {
+    CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(at), voxgig_new_undef()), "url"), url,
+                 "sets: bought where the scheme declares");
+  }
+  const char* body = get_str(bought, "body");
+  CHECK(NULL != body && 0 == strncmp(body, "grant_type=client_credentials", 29), NULL == body ? "(no body)" : body);
+  char* pair = clean_base64("CLIENT01:SECRET01");
+  char authz[128];
+  snprintf(authz, sizeof(authz), "Basic %s", pair);
+  free(pair);
+  CHECK_STR_EQ(get_str(getp(bought, "headers"), "authorization"), authz, "sets: the client's own Basic pair");
+  seen->first++;
+}
+
+// The refresh token a refresh set's exchange sent, the chain holding these records.
+// Malloc'd; NULL where it sent none.
+static char* bought_with(voxgig_value* set, const char** records, const char** values) {
+  voxgig_value* scheme = ct_set_schemes(set)->items[0];
+  voxgig_value* exchange = getp(scheme, "exchange");
+  char path[256];
+  Rec* r = rec_new();
+  r->script[0] = 401;
+  r->tokenpath = token_path(exchange, path, sizeof(path));
+  voxgig_value* fopts = chained(records, values);
+  setp(fopts, "exchange", cmap(1, "active", v_bool(true)));
+  const char* token[2] = { get_str(getp(scheme, "slot"), "token"), NULL };
+  const char* caller[2] = { "CALLER01", NULL };
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(token, caller), fopts, &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL == sdk || !sent_ok(sdk, "/thing")) return NULL;
+  CHECK_INT_EQ(r->api, 2, "sets: the refused request and its retry");
+  carried_is(r, api_call(r, 0), scheme, "CALLER01", "sets: the caller's token went first");
+  carried_is(r, api_call(r, 1), scheme, "ACCESS01", "sets: the retry carried the bought token");
+  CHECK_INT_EQ(r->token, 1, "sets: one purchase, on the refusal");
+  const char* field = get_str(exchange, "request");
+  const char* body = get_str(getp(voxgig_getelem(r->calls, v_int(token_call(r)), voxgig_new_undef()),
+                                  "fetchdef"), "body");
+  const char* sent = NULL == body ? NULL : get_str(json_parse(body), NULL == field ? "refresh_token" : field);
+  return NULL == sent ? NULL : strdup(sent);
+}
+
+// A refresh scheme asks the chain for its refresh token by that record's id,
+// and where the chain holds it under the credential's name alone, as 5.1.0
+// asked for it, the exchange still finds it.
+static void sets_refresh(SetsSeen* seen) {
+  voxgig_value* set = lone_set("refresh", exchanges_refresh);
+  if (NULL == set) {
+    printf("SKIP [secrets]: no set of this SDK sends a refresh scheme with a declared exchange\n");
+    return;
+  }
+  voxgig_value* slot = getp(ct_set_schemes(set)->items[0], "slot");
+  const char* both[3] = { get_str(slot, "refresh"), get_str(slot, "token"), NULL };
+  const char* held[3] = { "CHAINREFRESH01", "WRONGREFRESH01", NULL };
+  char* sent = bought_with(set, both, held);
+  CHECK_STR_EQ(sent, "CHAINREFRESH01", "sets: the refresh token asked for by its own id");
+  free(sent);
+  seen->refresh++;
+  const char* named[2] = { get_str(slot, "token"), NULL };
+  const char* old[2] = { "OLDREFRESH01", NULL };
+  sent = bought_with(set, named, old);
+  CHECK_STR_EQ(sent, "OLDREFRESH01", "sets: the refresh token asked for by the credential's name");
+  free(sent);
+  seen->credname++;
+}
+
+// Each value given in code reaches its own scheme where records meet as
+// environment names.
+static void sets_given(SetsSeen* seen) {
+  voxgig_value* set = NULL;
+  voxgig_list* all = ct_sets();
+  for (size_t i = 0; NULL == set && NULL != all && i < all->len; i++) {
+    if (keys_only(all->items[i]) && !env_apart(all->items[i])) set = all->items[i];
+  }
+  if (NULL == set) {
+    printf("SKIP [secrets]: no set of this SDK sends two keys whose records meet as environment names\n");
+    return;
+  }
+  const char* ids[CT_SET_IDS + 1];
+  size_t n = set_ids(set, ids);
+  char held[CT_SET_IDS][16];
+  const char* values[CT_SET_IDS + 1];
+  for (size_t i = 0; i < n; i++) {
+    snprintf(held[i], sizeof(held[i]), "GIVEN0%zu", i);
+    values[i] = held[i];
+  }
+  values[n] = NULL;
+  Rec* r = rec_new();
+  PNError* err = NULL;
+  voxgig_value* fopts = cmap(2, "active", v_bool(true), "providers", v_list());
+  ProjectNameSDK* sdk = set_client(r, "http://api.test", set, holding(ids, values), fopts, &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL == sdk || !sent_ok(sdk, "/")) return;
+  voxgig_list* schemes = ct_set_schemes(set);
+  for (size_t s = 0; s < schemes->len; s++) {
+    const char* each[7];
+    slot_ids(schemes->items[s], each);
+    size_t at = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (NULL != each[0] && 0 == strcmp(ids[i], each[0])) at = i;
+    }
+    carried_is(r, api_call(r, 0), schemes->items[s], held[at], get_str(schemes->items[s], "name"));
+  }
+  seen->given += (int)n;
+}
+
+// One field of a form body, decoded. Malloc'd; NULL where the body has none.
+static char* form_value(const char* body, const char* key) {
+  if (NULL == body) return NULL;
+  size_t n = strlen(body);
+  char* query = (char*)malloc(n + 2);
+  query[0] = '?';
+  for (size_t i = 0; i <= n; i++) query[i + 1] = '+' == body[i] ? ' ' : body[i];
+  char* found = found_at(query, NULL, "query", key);
+  free(query);
+  return found;
+}
+
+// Each client scheme asks for its token with the scope its own exchange declares.
+static void sets_scope(SetsSeen* seen) {
+  voxgig_list* all = ct_sets();
+  int found = 0;
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    voxgig_value* scheme = NULL != held && 1 == held->len ? held->items[0] : NULL;
+    if (NULL == scheme || !v_str_eq(getp(scheme, "kind"), "client")) continue;
+    voxgig_value* exchange = getp(scheme, "exchange");
+    const char* declared = get_str(exchange, "scope");
+    if (NULL == declared || '\0' == declared[0]) continue;
+    found++;
+    voxgig_value* slot = getp(scheme, "slot");
+    char path[256];
+    Rec* r = rec_new();
+    r->tokenpath = token_path(exchange, path, sizeof(path));
+    const char* records[3] = { get_str(slot, "id"), get_str(slot, "secret"), NULL };
+    const char* values[3] = { "CLIENT01", "SECRET01", NULL };
+    voxgig_value* fopts = cmap(3, "active", v_bool(true), "providers", v_list(),
+      "exchange", cmap(1, "active", v_bool(true)));
+    PNError* err = NULL;
+    ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(records, values), fopts, &err);
+    CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+    if (NULL == sdk || !sent_ok(sdk, "/thing")) continue;
+    CHECK_INT_EQ(r->token, 1, "sets: one purchase");
+    const char* body = get_str(call_fetchdef(r, token_call(r)), "body");
+    char* scope = form_value(body, "scope");
+    CHECK_STR_EQ(scope, declared, NULL == body ? "(no body)" : body);
+    free(scope);
+    seen->scope++;
+  }
+  if (0 == found) {
+    printf("SKIP [secrets]: no set of this SDK sends a client scheme whose exchange declares a scope\n");
+  }
+}
+
+// A set the chain resolves in part is asked again on the next request.
+static void sets_again(SetsSeen* seen) {
+  voxgig_list* all = ct_sets();
+  int found = 0;
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    voxgig_value* buyer = NULL;
+    voxgig_value* key = NULL;
+    bool buys = false;
+    for (size_t s = 0; NULL != held && 2 == held->len && s < held->len; s++) {
+      voxgig_value* scheme = held->items[s];
+      if (ct_kinded(scheme, BUYING)) {
+        buys = buys || exchanges(scheme);
+        if (NULL == buyer) buyer = scheme;
+      }
+      if (ct_kinded(scheme, RAW) && NULL == key) key = scheme;
+    }
+    if (!buys || NULL == key) continue;
+    found++;
+    const char* name = get_str(set, "name");
+    voxgig_value* slot = getp(buyer, "slot");
+    bool client = v_str_eq(getp(buyer, "kind"), "client");
+    const char* records[3] = {
+      client ? get_str(slot, "id") : get_str(slot, "refresh"), client ? get_str(slot, "secret") : NULL, NULL };
+    const char* values[3] = { client ? "CLIENT01" : "REFRESH01", client ? "SECRET01" : NULL, NULL };
+    // No environment here, as in the rest of this suite: a provider whose
+    // value changes between the requests stands in for it.
+    const char* each[7];
+    slot_ids(key, each);
+    Custom* late = custom_new(NULL, 0);
+    late->want = each[0];
+    char path[256];
+    Rec* r = rec_new();
+    r->tokenpath = token_path(getp(buyer, "exchange"), path, sizeof(path));
+    voxgig_value* fopts = cmap(3, "active", v_bool(true), "providers", clist(1, custom_spec(late, NULL)),
+      "exchange", cmap(1, "active", v_bool(true)));
+    PNError* err = NULL;
+    ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(records, values), fopts, &err);
+    CHECK(NULL != sdk, NULL != err ? err->msg : name);
+    if (NULL == sdk || !sent_ok(sdk, "/one")) continue;
+    late->value = "LATEKEY01";
+    if (!sent_ok(sdk, "/two")) continue;
+    CHECK_INT_EQ(r->api, 2, name);
+    char* first = carried(r, api_call(r, 0), key);
+    CHECK(NULL == first, NULL == first ? name : first);
+    free(first);
+    carried_is(r, api_call(r, 1), key, "LATEKEY01", name);
+    carried_is(r, api_call(r, 1), buyer, "ACCESS01", name);
+    seen->again++;
+  }
+  if (0 == found) {
+    printf("SKIP [secrets]: no set of this SDK sends a key beside a scheme that buys its token\n");
+  }
+}
+
+static void t_sets(void) {
+  SetsSeen seen;
+  memset(&seen, 0, sizeof(seen));
+  sets_several(&seen);
+  sets_name_refused();
+  sets_basic(&seen);
+  sets_signing(&seen);
+  sets_beside(&seen);
+  sets_client(&seen);
+  sets_refresh(&seen);
+  sets_given(&seen);
+  sets_scope(&seen);
+  sets_again(&seen);
+  printf("secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, %d Basic set(s) and "
+         "%d signing set(s), and spent the caller's token first in %d client set(s)\n",
+         seen.records, seen.several, seen.basic, seen.signing, seen.first);
+  printf("secrets: refresh sets asked the chain for the refresh token by its own id in %d set(s), and by the "
+         "credential's name where that held none in %d\n",
+         seen.refresh, seen.credname);
+  printf("secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their "
+         "scheme's scope, and %d set(s) resolved in part were asked again\n",
+         seen.given, seen.scope, seen.again);
+  printf("secrets: the caller's header went out beside %d set(s) resolved in part, gave way to %d other set(s), "
+         "and went out for %d that resolved none\n",
+         seen.beside, seen.gave, seen.alone);
+}
+
 int main(void) {
   // Read from the config, never from a probe: an SDK whose config declares no
   // auth places no credential, and these tests assert on the one it places.
@@ -1695,17 +2667,17 @@ int main(void) {
   }
 
   // Where the API's scheme signs, each client is pinned to one placing a key.
-  if (NULL == fh_keyed(NULL)) {
-    printf("SKIP [secrets]: %s\n", FH_UNKEYED);
+  if (NULL == keyed(v_map(), PLACING)) {
+    printf("SKIP [secrets]: %s\n", UNKEYED);
   }
   else {
-    RUN(t_inactive_apikey_as_before);
-    RUN(t_inactive_no_apikey_no_header);
-    RUN(t_apikey_wins_over_chain);
-    RUN(t_omitted_apikey_defers);
-    RUN(t_empty_apikey_defers);
+    RUN(t_inactive_credential_as_before);
+    RUN(t_inactive_no_credential_no_header);
+    RUN(t_credential_wins_over_chain);
+    RUN(t_omitted_credential_defers);
+    RUN(t_empty_credential_defers);
     RUN(t_resolved_key_paired);
-    RUN(t_auth_null_suppresses);
+    RUN(t_auth_off_suppresses);
     RUN(t_custom_provider_verbatim);
     RUN(t_miss_everywhere_no_header);
     RUN(t_provider_error_fails_direct);
@@ -1725,6 +2697,8 @@ int main(void) {
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);
     RUN(t_refusal_reads_bare);
+    RUN(t_calls_own_header_goes_out_as_passed);
+    RUN(t_clients_header_gives_way_to_a_credential_alone);
     RUN(t_exchange_retry_paired);
     RUN(t_exchange_retry_as_prepare_auth);
     RUN(t_exchange_renews_on_expiry);
@@ -1733,17 +2707,18 @@ int main(void) {
     RUN(t_exchange_other_status_not_expiry);
     RUN(t_exchange_statuses_configurable);
     RUN(t_exchange_fields_configurable);
-    RUN(t_exchange_explicit_apikey_spent_first);
-    RUN(t_exchange_expired_apikey_falls_through);
+    RUN(t_exchange_explicit_credential_spent_first);
+    RUN(t_exchange_expired_credential_falls_through);
     RUN(t_exchange_no_refresh_is_error);
     RUN(t_exchange_failing_endpoint_surfaces_refusal);
-    RUN(t_exchange_auth_null_suppresses);
+    RUN(t_exchange_auth_off_suppresses);
     RUN(t_exchange_off_leaves_feature_as_before);
     RUN(t_exchange_test_mode_buys_nothing);
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);
     RUN(t_exchange_client_credentials);
+    RUN(t_sets);
   }
   RUN(t_auth_off);
 

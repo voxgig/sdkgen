@@ -7,6 +7,7 @@ import { LANG } from './Language_swift'
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const body = 'list' === x.op ? `    let ${v}List = try ${factory}.list(${arg}, nil)

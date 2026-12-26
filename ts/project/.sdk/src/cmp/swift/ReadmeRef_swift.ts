@@ -1,6 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityClassName, entityCollection } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -89,13 +91,13 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`swift
 import ${MODULE}
 
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 Create a new SDK client instance. \`options\` is a \`VMap\` of \`Value\`.
@@ -120,7 +122,7 @@ Create a new SDK client instance. \`options\` is a \`VMap\` of \`Value\`.
 Create a test client with mock features active. Both arguments may be \`nil\`.
 
 \`\`\`swift
-let client = ${SDK}.testSDK(nil, nil)
+let client = try ${SDK}.testSDK(nil, nil)
 \`\`\`
 
 `)
@@ -145,7 +147,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`optionsMap() -> VMap\`
+    Content(`#### \`options() -> VMap\`
 
 Return a deep copy of the current SDK options.
 
@@ -226,31 +228,7 @@ let ${eVar} = client.${accessor}()
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -395,25 +373,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`swift
+        Content(`\`\`\`swift
 let feature = VMap()
 `)
-      activeFeatures.map((f: any) => {
-        Content(`feature.entries["${f.name}"] = .map([("active", .bool(true))])
+        off.map((f: any) => {
+          Content(`feature.entries["${f.name}"] = .map([("active", .bool(true))])
 `)
-      })
-      Content(`let options = VMap()
+        })
+        Content(`let options = VMap()
 options.entries["feature"] = .map(feature)
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

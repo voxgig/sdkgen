@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,7 @@ import {
 
 import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
 
-import { javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMapItems, javaMapOf } from './Language_java'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -19,25 +19,26 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   const options = quickOptions(model, showKey, showSecret)
 
-  const shown = null == exampleEntity ? [] :
-    ['list', 'load'].filter((op: string) => entityOps(exampleEntity).includes(op))
-  const imports = [
-    ...(shown.includes('list') ? ['java.util.List'] : []),
-    ...(0 < options.length || shown.includes('load') ? ['java.util.Map'] : []),
-    `${javaPackage(model)}.core.${SDK}`,
-    ...(0 < shown.length ? [`${javaPackage(model)}.core.SdkEntity`] : []),
-  ]
+  const primary = entityPrimaryOp(exampleEntity)
+  const written = null == primary || 'list' === primary || 'load' === primary ? null : {
+    op: primary,
+    ...exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF: entityIdField(exampleEntity) }),
+  }
 
+  // For the whole page, whose other blocks show no import.
   Content(`\`\`\`java
-${imports.map((i: string) => 'import ' + i + ';').join('\n')}
-
+import java.util.List;
+import java.util.Map;
+import ${javaPackage(model)}.core.${SDK};
+${null == primary ? '' : `import ${javaPackage(model)}.core.SdkEntity;\n`}
 `)
 
   Content(`${quickClient(model, options)}
@@ -72,6 +73,14 @@ for (Object ${eVar}Item : ${eVar}List) {
 // Load a specific ${eNameLower} (returns the entity, raises on error)
 SdkEntity ${eVar} = (SdkEntity) client.${accessor}(null).load(${loadArg}, null);
 System.out.println(${eVar}.data());
+`)
+    }
+
+    if (null != written) {
+      const { op, v, factory, arg } = written
+      Content(`// ${entityOpPhrase(op, eNameLower)} (returns the entity, raises on error)
+SdkEntity ${v} = (SdkEntity) ${factory}.${op}(${arg}, null);
+System.out.println(${v}.data());
 `)
     }
   }

@@ -52,7 +52,10 @@ function IdempotencyFeature:PreRequest(ctx)
     return
   end
 
-  local header = self.options["header"] or "Idempotency-Key"
+  local header = self.options["header"]
+  if type(header) ~= "string" or header == "" then
+    header = "Idempotency-Key"
+  end
   if spec.headers == nil then
     spec.headers = {}
   end

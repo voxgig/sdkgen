@@ -50,7 +50,9 @@ defmodule ProjectName.Spec do
       "path", d.("path", ""),
       # The query parameters prepare_auth placed: the credential, which the
       # request sends and the entity's match leaves out.
-      "authquery", d.("authquery", S.jt([]))
+      "authquery", d.("authquery", S.jt([])),
+      # Whether the path is a followed link's, not the route's.
+      "followed", d.("followed", false)
     ])
   end
 end

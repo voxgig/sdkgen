@@ -29,10 +29,10 @@ class ProjectNameSDK implements \JsonSerializable
     public string $mode;
     public array $features;
 
-    // The options as construction validated them. The client reads each one
-    // once, at construction: a change written into this map, or a new map
-    // assigned here, changes no request, so build another client for other options.
-    public ?array $options;
+    // The options as construction validated them, read-only. The client reads
+    // each one once, at construction, from a map of its own, so build another
+    // client for other options.
+    public readonly array $options;
 
     private $_utility;
 
@@ -46,7 +46,6 @@ class ProjectNameSDK implements \JsonSerializable
     {
         $this->mode = "live";
         $this->features = [];
-        $this->options = null;
 
         $utility = new ProjectNameUtility();
         $this->_utility = $utility;
@@ -132,15 +131,8 @@ class ProjectNameSDK implements \JsonSerializable
         ($utility->feature_hook)($this->_rootctx, "PostConstruct");
     }
 
-    // What the client reads, not the copy a caller may have written into.
-    public function options_map(): array
-    {
-        $out = Struct::clone($this->_options);
-        return is_array($out) ? $out : [];
-    }
-
     // The options hold the credential, so the default print and json form
-    // name the client and nothing more; options_map() is the way to read
+    // name the client and nothing more; $client->options is the way to read
     // them back.
     public function jsonSerialize(): array
     {
@@ -173,11 +165,9 @@ class ProjectNameSDK implements \JsonSerializable
         $utility = $this->_utility;
         $fetchargs = $fetchargs ?? [];
 
-        $ctrl = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "ctrl")) ?? [];
-
         $ctx = ($utility->make_context)([
             "opname" => "prepare",
-            "ctrl" => $ctrl,
+            "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
 
         $path = Struct::getprop($fetchargs, "path") ?? "";
@@ -190,7 +180,7 @@ class ProjectNameSDK implements \JsonSerializable
             return ($utility->make_error)($ctx, $ctx->make_error("spec_method_allow",
                 "Method \"" . $method_val . "\" not allowed by SDK option " .
                 ProjectNameOption::path("allow.method") . " value: \"" .
-                (is_string($allow_method) ? $allow_method : "") . "\""));
+                ProjectNameOption::listed($allow_method) . "\""));
         }
         $params = ProjectNameParam::directParams($ctx, $path,
             ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "params")));
@@ -211,14 +201,6 @@ class ProjectNameSDK implements \JsonSerializable
             "body" => Struct::getprop($fetchargs, "body"),
             "step" => "start",
         ]);
-
-        // Merge user-provided headers.
-        $uh = Struct::getprop($fetchargs, "headers");
-        if (is_array($uh)) {
-            foreach ($uh as $k => $v) {
-                $ctx->spec->headers[$k] = $v;
-            }
-        }
 
         // A raw request has no point to declare its response type, so it asks
         // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -273,7 +255,7 @@ class ProjectNameSDK implements \JsonSerializable
             "err" => new ProjectNameError($op . "_allow",
                 "ProjectNameSDK: " . $op . ": operation not allowed by" .
                 " SDK option " . ProjectNameOption::path("allow.op") . " value: \"" .
-                (is_string($allow_op) ? $allow_op : "") . "\""),
+                ProjectNameOption::listed($allow_op) . "\""),
         ];
     }
 
@@ -294,12 +276,9 @@ class ProjectNameSDK implements \JsonSerializable
             return ["ok" => false, "err" => $err];
         }
 
-        $fetchargs = $fetchargs ?? [];
-        $ctrl = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "ctrl")) ?? [];
-
         $ctx = ($utility->make_context)([
             "opname" => "direct",
-            "ctrl" => $ctrl,
+            "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
 
         $url = $fetchdef["url"] ?? "";
@@ -430,12 +409,10 @@ class ProjectNameSDK implements \JsonSerializable
 
     public static function test(?array $testopts = null, ?array $sdkopts = null): self
     {
-        $sdkopts = $sdkopts ?? [];
-        $sdkopts = Struct::clone($sdkopts);
+        $sdkopts = self::copy($sdkopts ?? []);
         $sdkopts = is_array($sdkopts) ? $sdkopts : [];
 
-        $testopts = $testopts ?? [];
-        $testopts = Struct::clone($testopts);
+        $testopts = self::copy($testopts ?? []);
         $testopts = is_array($testopts) ? $testopts : [];
         $testopts["active"] = true;
 
@@ -447,6 +424,20 @@ class ProjectNameSDK implements \JsonSerializable
         $sdk = new ProjectNameSDK($sdkopts);
         $sdk->mode = "test";
         return $sdk;
+    }
+
+    // Copies maps and lists and keeps any other object, as ts's struct clone
+    // does: php's Struct::clone makes a map of an object, so a feature given
+    // in extend would be lost.
+    private static function copy(mixed $val): mixed
+    {
+        if (is_array($val)) {
+            return array_map([self::class, 'copy'], $val);
+        }
+        if ($val instanceof \stdClass) {
+            return (object)array_map([self::class, 'copy'], get_object_vars($val));
+        }
+        return $val;
     }
 
     // Sets a value at a path, making the maps on the way.

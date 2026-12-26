@@ -32,7 +32,7 @@ class ProxyFeature extends BaseFeature {
     if (true === this._options.fromEnv && 'undefined' !== typeof process && process.env) {
       this._url = this._url || process.env.HTTPS_PROXY || process.env.https_proxy ||
         process.env.HTTP_PROXY || process.env.http_proxy
-      noProxy = noProxy || process.env.NO_PROXY || process.env.no_proxy
+      noProxy = noProxy?.length ? noProxy : process.env.NO_PROXY || process.env.no_proxy
     }
 
     this._noProxy = ('string' === typeof noProxy ? noProxy.split(/\s*,\s*/) : (noProxy || []))
@@ -66,7 +66,7 @@ class ProxyFeature extends BaseFeature {
 
 
   _route(this: any, url: string, fetchdef: any): any {
-    if (null == this._url || this._bypass(url)) {
+    if (!this._url || this._bypass(url)) {
       return fetchdef
     }
 

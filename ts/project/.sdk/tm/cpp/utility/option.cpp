@@ -55,6 +55,12 @@ struct Registry {
         entry.required = is_true(mapget(e, "required"));
         entry.secret = is_true(mapget(e, "secret"));
         if (map_contains(e, "retired")) entry.retired = mapget(e, "retired");
+        if (map_contains(e, "unused")) entry.unused = mapget(e, "unused");
+        Value earlier = mapget(e, "earlier");
+        if (earlier.is_map()) {
+          entry.earlier = OptionEarlier{text(mapget(earlier, "at")), text(mapget(earlier, "from")),
+                                        text(mapget(earlier, "code")), text(mapget(earlier, "text"))};
+        }
         if (map_contains(e, "default")) entry.dflt = mapget(e, "default");
         entry.feature = text(mapget(e, "feature"));
         entry.key = text(mapget(e, "key"));
@@ -64,7 +70,7 @@ struct Registry {
     std::sort(entries.begin(), entries.end(),
               [](const OptionEntry& a, const OptionEntry& b) { return a.slot < b.slot; });
 
-    const char* names[] = {"featureorder", "testmode", "scheme", "allowmethod", "allowop"};
+    const char* names[] = {"featureorder", "testmode", "set", "allowmethod", "allowop"};
     for (size_t i = 0; i < 5; i++) {
       OptionEntry slot;
       slot.id = names[i];
@@ -110,18 +116,111 @@ Value slotValue(const Value& table, size_t slot) {
 // make-options would read it, else its client's table, else its client's options.
 Value untabled(const CtxPtr& ctx, const OptionEntry* entry) {
   SdkClient* client = ctx->client;
-  if (is_nullish(ctx->options) && nullptr != client && client->getRootCtx() &&
+  Value own = ctx->options();
+  if (is_nullish(own) && nullptr != client && client->getRootCtx() &&
       client->getRootCtx()->optable.is_list()) {
     return slotValue(client->getRootCtx()->optable, entry->slot);
   }
-  Value options = !is_nullish(ctx->options) ? ctx->options :
-      nullptr != client ? client->optionsMap() : Value::undef();
+  Value options = !is_nullish(own) ? own :
+      nullptr != client ? client->options() : Value::undef();
   return optionRead(options, entry);
 }
 
 std::string upper(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   return s;
+}
+
+std::vector<std::string> keysOf(const std::string& path) {
+  std::vector<std::string> keys;
+  size_t start = 0;
+  for (;;) {
+    size_t dot = path.find('.', start);
+    keys.push_back(path.substr(start, std::string::npos == dot ? std::string::npos : dot - start));
+    if (std::string::npos == dot) return keys;
+    start = dot + 1;
+  }
+}
+
+// A copy of a map without the value at a path, and without a map that held only it.
+Value without(const Value& map, const std::vector<std::string>& keys, size_t at = 0) {
+  if (!map.is_map() || !map_contains(map, keys[at])) return map;
+  Value out = vmap();
+  for (const auto& kv : *map.as_map()) map_put(out, kv.first, kv.second);
+  Value inner = at + 1 == keys.size() ? Value::undef() : without(mapget(map, keys[at]), keys, at + 1);
+  if (inner.is_undef() || (inner.is_map() && inner.as_map()->empty())) {
+    map_remove(out, keys[at]);
+  } else {
+    map_put(out, keys[at], inner);
+  }
+  return out;
+}
+
+// A copy of a map with a value at a path, making the maps on the way.
+Value within(const Value& map, const std::vector<std::string>& keys, const Value& val, size_t at = 0) {
+  Value out = vmap();
+  if (map.is_map()) {
+    for (const auto& kv : *map.as_map()) map_put(out, kv.first, kv.second);
+  }
+  map_put(out, keys[at], at + 1 == keys.size() ? val : within(mapget(out, keys[at]), keys, val, at + 1));
+  return out;
+}
+
+size_t depth(const std::string& path) {
+  return 1 + static_cast<size_t>(std::count(path.begin(), path.end(), '.'));
+}
+
+// The value at a path, null included; nothing where a key is missing.
+bool lookup(const Value& node, const std::string& path, Value* out) {
+  Value cur = node;
+  for (const auto& key : keysOf(path)) {
+    if (!cur.is_map() || !map_contains(cur, key)) return false;
+    cur = mapget(cur, key);
+  }
+  if (nullptr != out) *out = cur;
+  return true;
+}
+
+// A value of the kind an option's former form took. A map where the options
+// now sit beneath the same path is the former form only with a key of its own.
+bool former(const Value& opts, const std::string& at, const std::string& from) {
+  Value val;
+  if (!lookup(opts, at, &val) || kindOf(val) != from) return false;
+  if ("map" != from) return true;
+  std::vector<std::string> keys;
+  for (const OptionEntry* entry : registry().order) {
+    if (entry->active && 0 == entry->path.rfind(at + ".", 0)) {
+      keys.push_back(keysOf(entry->path.substr(at.size() + 1))[0]);
+    }
+  }
+  if (keys.empty()) return true;
+  for (const auto& kv : *val.as_map()) {
+    if (keys.end() == std::find(keys.begin(), keys.end(), kv.first)) return true;
+  }
+  return false;
+}
+
+// Where an option set at a former path is set now: each option that names it.
+std::string movedTo(const std::string& at) {
+  std::vector<std::string> paths;
+  for (const OptionEntry* entry : registry().order) {
+    if (entry->active && entry->was.end() != std::find(entry->was.begin(), entry->was.end(), at)) {
+      paths.push_back(entry->path);
+    }
+  }
+  std::sort(paths.begin(), paths.end());
+  std::string out;
+  for (const auto& p : paths) out += (out.empty() ? "" : " or ") + p;
+  return out;
+}
+
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+std::string credentialSlot(const std::string& kind) {
+  if ("apikey" == kind) return "key";
+  if ("bearer" == kind || "client" == kind || "refresh" == kind) return "token";
+  if ("basic" == kind) return "user";
+  if ("hmac" == kind) return "id";
+  return "";
 }
 
 }  // namespace
@@ -195,10 +294,11 @@ std::string featurePath(const std::string& name, const std::string& key) {
 
 // One predicate for the constructor's credential check and the mark a call carries.
 bool secretsActive(const CtxPtr& ctx) {
-  return is_true(featureOption(ctx, "secrets", "active"));
+  return is_true(featureOption(ctx, "secrets", "active")) ||
+         is_true(featureOption(ctx, "station", "active"));
 }
 
-// A feature's options in the shape its own model declares, wherever a project sets them.
+// A feature's options by the keys its source reads, a dotted key as a member.
 Value featureOptions(const CtxPtr& ctx, const std::string& name) {
   Value given = mapget(option(ctx, OPTION("feature")), name);
   Value out = vmap();
@@ -209,16 +309,15 @@ Value featureOptions(const CtxPtr& ctx, const std::string& name) {
   auto own = by.find(name);
   if (own != by.end()) {
     const std::string prefix = optionPath("feature") + "." + name + ".";
-    // Every moved key goes before any is restored, since options may swap paths.
+    // Every path a key replaces goes before any key is placed: a key may be another's path.
     for (const OptionEntry* entry : own->second) {
       if (0 == entry->path.rfind(prefix, 0) && entry->path != prefix + entry->key) {
-        std::string rest = entry->path.substr(prefix.size());
-        map_remove(out, rest.substr(0, rest.find('.')));
+        out = without(out, keysOf(entry->path.substr(prefix.size())));
       }
     }
     for (const OptionEntry* entry : own->second) {
       Value val = option(ctx, entry);
-      if (!val.is_undef()) map_put(out, entry->key, val);
+      if (!val.is_undef()) out = within(out, keysOf(entry->key), val);
     }
   }
   return out;
@@ -233,41 +332,137 @@ Value makeOptionTable(const Value& opts, const OptionDerived& derived) {
   }
   list->push_back(derived.featureorder);
   list->push_back(Value(derived.testmode));
-  list->push_back(derived.scheme);
+  list->push_back(derived.set);
   list->push_back(derived.allowmethod);
   list->push_back(derived.allowop);
   return table;
 }
 
-// Where a caller set a moved or retired option: the first, by id.
+// The refusal for the deepest path a caller set in a former form or path, or at
+// all where retired, the first by id of paths as deep.
 OptionRefusal refusedOption(const Value& opts) {
+  OptionRefusal refused;
+  auto deeper = [&refused](const std::string& at) {
+    return refused.code.empty() || depth(refused.at) < depth(at);
+  };
   for (const OptionEntry* entry : optionEntries()) {
-    for (const std::string& at : entry->was) {
-      if (!optionWalk(opts, at).is_undef()) return {entry, at, true};
+    if (entry->earlier && deeper(entry->earlier->at) &&
+        former(opts, entry->earlier->at, entry->earlier->from)) {
+      refused = {entry->earlier->code, entry->earlier->at, entry->earlier->text};
     }
-    if (!is_nullish(entry->retired) && !optionWalk(opts, entry->path).is_undef()) {
-      return {entry, entry->path, false};
+    for (const std::string& at : entry->active ? entry->was : std::vector<std::string>{}) {
+      if (deeper(at) && lookup(opts, at, nullptr)) {
+        refused = {"option_moved", at, "has moved: set " + movedTo(at) + " instead"};
+      }
+    }
+    if (!is_nullish(entry->retired) && deeper(entry->path) && lookup(opts, entry->path, nullptr)) {
+      refused = {"option_retired", entry->path, "is retired: " + as_str(entry->retired)};
+    }
+    if (!is_nullish(entry->unused)) {
+      std::vector<std::string> paths{entry->path};
+      paths.insert(paths.end(), entry->was.begin(), entry->was.end());
+      for (const std::string& at : paths) {
+        if (deeper(at) && lookup(opts, at, nullptr) && movedTo(at).empty()) {
+          refused = {"option_unused", at, "is not used: " + as_str(entry->unused)};
+        }
+      }
     }
   }
-  return {};
+  return refused;
 }
 
-// The names a comma-separated allow option lists, upper-cased, as the keys of a map.
+// A value's kind as the table's former forms name it.
+std::string kindOf(const Value& val) {
+  if (val.is_null()) return "null";
+  if (val.is_list()) return "list";
+  if (val.is_map()) return "map";
+  if (val.is_string()) return "string";
+  if (val.is_number()) return "number";
+  if (val.is_bool()) return "boolean";
+  return "other";
+}
+
+Value authSet(const CtxPtr& ctx) {
+  Value active = option(ctx, OPTION("auth.active"));
+  if (active.is_bool() && !active.as_bool()) return Value::undef();
+  return declaredSet(ctx);
+}
+
+Value declaredSet(const CtxPtr& ctx) {
+  Value set = option(ctx, DERIVED().set);
+  if (set.is_map()) return set;
+  Value sets = ctx ? getp(ctx->config, "sets") : Value::undef();
+  return sets.is_list() && !sets.as_list()->empty() ? (*sets.as_list())[0] : Value::undef();
+}
+
+Value heldOption(const CtxPtr& ctx, const std::string& id) {
+  if (id.empty() || !ctx) return Value::undef();
+  SdkClient* client = ctx->client;
+  if (nullptr != client) {
+    for (const auto& f : client->features) {
+      if (!f || "secrets" != f->getName()) continue;
+      Value held = f->heldCredential(id);
+      if (held.is_string() && !held.as_string().empty()) return held;
+    }
+  }
+  return option(ctx, OPTION(id));
+}
+
+std::string slotId(const Value& scheme, const std::string& slot) {
+  if (!scheme.is_map()) return "";
+  Value id = getp(getp(scheme, "slot"), slot.empty() ? credentialSlot(as_str(getp(scheme, "kind"))) : slot);
+  return id.is_string() ? id.as_string() : "";
+}
+
+Value authScheme(const CtxPtr& ctx) {
+  Value active = option(ctx, OPTION("auth.active"));
+  if (active.is_bool() && !active.as_bool()) return Value::undef();
+  return declaredScheme(ctx);
+}
+
+Value declaredScheme(const CtxPtr& ctx) {
+  Value held = getp(declaredSet(ctx), "scheme");
+  Value first = held.is_list() && !held.as_list()->empty() ? (*held.as_list())[0] : Value::undef();
+  Value schemes = ctx ? getp(ctx->config, "schemes") : Value::undef();
+  if (schemes.is_list()) {
+    for (const Value& s : *schemes.as_list()) {
+      if (first.is_map() && as_str(getp(s, "name")) == as_str(getp(first, "name"))) return s;
+    }
+  }
+  return first;
+}
+
+Value slotOption(const CtxPtr& ctx, const Value& scheme, const std::string& slot) {
+  std::string id = slotId(scheme, slot);
+  return id.empty() ? Value::undef() : option(ctx, OPTION(id));
+}
+
+// The names an allow option lists, upper-cased, as the keys of a map.
 Value allowSet(const Value& list) {
   Value set = vmap();
-  if (!list.is_string()) return set;
-  const std::string names = list.as_string();
-  size_t start = 0;
-  for (;;) {
-    size_t end = names.find(',', start);
-    size_t s = start;
-    size_t e = std::string::npos == end ? names.size() : end;
-    while (s < e && std::isspace(static_cast<unsigned char>(names[s]))) s++;
-    while (e > s && std::isspace(static_cast<unsigned char>(names[e - 1]))) e--;
-    if (e > s) map_put(set, upper(names.substr(s, e - s)), Value(true));
-    if (std::string::npos == end) return set;
-    start = end + 1;
+  if (!list.is_list()) return set;
+  for (const auto& item : *list.as_list()) {
+    if (!item.is_string()) continue;
+    const std::string& name = item.as_string();
+    size_t s = 0;
+    size_t e = name.size();
+    while (s < e && std::isspace(static_cast<unsigned char>(name[s]))) s++;
+    while (e > s && std::isspace(static_cast<unsigned char>(name[e - 1]))) e--;
+    if (e > s) map_put(set, upper(name.substr(s, e - s)), Value(true));
   }
+  return set;
+}
+
+// An allow option as a refusal quotes it: its names joined by commas.
+std::string allowText(const Value& list) {
+  std::string out;
+  if (!list.is_list()) return out;
+  bool first = true;
+  for (const auto& item : *list.as_list()) {
+    out += (first ? "" : ",") + (item.is_string() ? item.as_string() : std::string());
+    first = false;
+  }
+  return out;
 }
 
 bool allows(const Value& set, const std::string& item) {

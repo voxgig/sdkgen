@@ -8,6 +8,7 @@ const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
 const { directParams } = require('./utility/ParamUtility')
+const { directCtrl } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
@@ -140,7 +141,7 @@ class ProjectNameSDK {
 
     let ctx = makeContext({
       opname: 'prepare',
-      ctrl: fetchargs.ctrl || {},
+      ctrl: directCtrl(fetchargs),
     }, this._rootctx)
 
     const method = String(fetchargs.method || 'GET').toUpperCase()
@@ -166,14 +167,6 @@ class ProjectNameSDK {
     }
 
     ctx.spec = spec
-
-    // Merge user-provided headers over SDK defaults.
-    if (fetchargs.headers) {
-      const uheaders = fetchargs.headers
-      for (let key in uheaders) {
-        spec.headers[key] = uheaders[key]
-      }
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -228,7 +221,7 @@ class ProjectNameSDK {
 
     let ctx = makeContext({
       opname: 'direct',
-      ctrl: (fetchargs || {}).ctrl || {},
+      ctrl: directCtrl(fetchargs),
     }, this._rootctx)
 
     try {

@@ -819,8 +819,15 @@ class StructUtilityTest extends TestCase
      */
     private const VALIDATE_GROUPS = [
         'basic', 'child', 'nof', 'exact', 'invalid', 'special',
-        'directive', 'all', 'len', 'range', 'rest', 'like', 'unknown',
+        'directive', 'all', 'len', 'range', 'rest', 'like',
+        'keys', 'match', 'contains', 'unique', 'if', 'defs', 'unknown',
     ];
+
+    /**
+     * A project corpus older than these groups lacks them, so each is
+     * skipped by name there rather than failed.
+     */
+    private const NEWER_GROUPS = ['keys', 'match', 'contains', 'unique', 'if', 'defs'];
 
     public static function validateGroups(): array
     {
@@ -839,6 +846,11 @@ class StructUtilityTest extends TestCase
     #[\PHPUnit\Framework\Attributes\DataProvider('validateGroups')]
     public function testValidate(string $name): void
     {
+        if (in_array($name, self::NEWER_GROUPS, true)
+            && !array_key_exists($name, $this->sect('validate'))) {
+            $this->markTestSkipped("corpus predates struct.validate.{$name}"
+                . ' - refresh .sdk/test/struct from create-sdkgen');
+        }
         $this->runsection($this->sect('validate', $name), function ($input) {
             return Struct::validate(
                 self::vin($input, 'data'), self::vin($input, 'spec'), self::vin($input, 'inj'));

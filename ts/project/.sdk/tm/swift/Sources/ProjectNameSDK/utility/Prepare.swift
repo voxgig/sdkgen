@@ -59,10 +59,7 @@ func prepareHeadersUtil(_ ctx: Context) -> VMap {
   if let call = ctx.ctrl.headers {
     cleanAddSensitiveUtil(ctx, .map(VMap([("headers", .map(call))])))
     for (name, val) in call.entries {
-      let lower = name.lowercased()
-      for key in own.entries.keys where key.lowercased() == lower {
-        own.entries.removeValue(forKey: key)
-      }
+      dropHeaders(own, [name])
       if !isNil(val) {
         own.entries[name] = val
       }
@@ -73,11 +70,8 @@ func prepareHeadersUtil(_ ctx: Context) -> VMap {
 
   // A header argument replaces a default of the same name, whatever its case.
   for arg in callArgs(ctx, "header") where !isNil(arg.val) {
-    let key = arg.wire.lowercased()
-    for k in out.entries.keys where k.lowercased() == key {
-      _ = out.entries.removeValue(forKey: k)
-    }
-    out.entries[key] = .string(stringify(arg.val))
+    dropHeaders(out, [arg.wire])
+    out.entries[arg.wire.lowercased()] = .string(stringify(arg.val))
   }
 
   // A cookie argument travels in the cookie header, form serialized and
@@ -128,6 +122,89 @@ func cookieKeep(_ header: String, _ names: [String]) -> [String] {
     if !cookie.isEmpty && !names.contains(name) { kept.append(cookie) }
   }
   return kept
+}
+
+// Removes every header of these names, whatever its case.
+func dropHeaders(_ headers: VMap, _ names: [String]) {
+  let drop = names.map { $0.lowercased() }
+  for key in headers.entries.keys where drop.contains(key.lowercased()) {
+    headers.entries.removeValue(forKey: key)
+  }
+}
+
+// The control of a direct call, with the headers it passes beside it over the control's own.
+func directCtrl(_ fetchargs: VMap?) -> VMap {
+  let ctrl = VMap()
+  for (k, v) in gp(fetchargs, "ctrl").asMap?.entries ?? [:] {
+    ctrl.entries[k] = v
+  }
+  if let own = gp(fetchargs, "headers").asMap {
+    let headers = VMap()
+    for (k, v) in ctrl.entries["headers"]?.asMap?.entries ?? [:] {
+      headers.entries[k] = v
+    }
+    dropHeaders(headers, own.entries.keys)
+    for (k, v) in own.entries {
+      headers.entries[k] = v
+    }
+    ctrl.entries["headers"] = .map(headers)
+  }
+  return ctrl
+}
+
+// The lower-case names of the headers a call passes itself.
+func ownHeaders(_ ctx: Context) -> [String] {
+  var own = callArgs(ctx, "header").filter { !isNil($0.val) }.map { $0.wire }
+  for (name, val) in ctx.ctrl.headers?.entries ?? [:] where !isNil(val) {
+    own.append(name)
+  }
+  return own.map { $0.lowercased() }
+}
+
+// The lower-case names of the headers the schemes send a credential in.
+func schemeHeaders(_ ctx: Context?, _ schemes: [VMap], _ lone: Bool) -> [String] {
+  let asked: Value = lone ? option(ctx, OPTION["auth.name"]) : .noval
+  var names: [Value] = []
+  for scheme in schemes {
+    let auth = gp(scheme, "auth")
+    if "hmac" == gp(scheme, "kind").asString {
+      names.append(gpath(scheme, "hmac", "header"))
+    } else if "header" == (gp(auth, "in").asString ?? "header") {
+      names += [gp(auth, "name"), asked]
+    }
+  }
+  return names.compactMap { $0.asString }.filter { !$0.isEmpty }.map { $0.lowercased() }
+}
+
+// Beside a credential of the client's, a caller's header under a scheme's name
+// stays only where the call passes it or its scheme lacks a credential.
+func dropCallerHeaders(_ ctx: Context?, _ headers: VMap, _ own: [String], _ lacking: [VMap]) {
+  let set = setSchemes(declaredSet(ctx))
+  let lone = 1 == set.count
+  let kept = own + schemeHeaders(ctx, lacking, lone)
+  let names = schemeHeaders(ctx, firstSchemes(ctx), false) + schemeHeaders(ctx, set, lone)
+  dropHeaders(headers, names.filter { !kept.contains($0) })
+}
+
+// A redirect to another origin drops only the headers the registry knows.
+func registerHeaders(_ ctx: Context) {
+  let set = setSchemes(declaredSet(ctx))
+  var names = schemeHeaders(ctx, set, 1 == set.count)
+  for each in configSets(ctx) {
+    names += schemeHeaders(ctx, setSchemes(each), false)
+  }
+  for (name, val) in ctx.spec?.headers.entries ?? [:] where !isNil(val) && names.contains(name.lowercased()) {
+    ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
+  }
+}
+
+// The schemes of the API's first set.
+func firstSchemes(_ ctx: Context?) -> [VMap] {
+  setSchemes(configSets(ctx).first)
+}
+
+private func configSets(_ ctx: Context?) -> [VMap] {
+  (gp(ctx?.config, "sets").asList?.items ?? []).compactMap { $0.asMap }
 }
 
 func prepareParamsUtil(_ ctx: Context) -> VMap {

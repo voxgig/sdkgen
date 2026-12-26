@@ -91,7 +91,7 @@ module leaves it out.
 | Part | Holds | When left out |
 | --- | --- | --- |
 | `name` | the language's short name, as a message prints it | required |
-| `type.canon` | the type name for each canonical type: `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `NULL`, `ARRAY`, `OBJECT`, `ANY` | every type reads as `type.any` |
+| `type.canon` | the type name for each canonical type: `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `NULL`, `ARRAY`, `OBJECT`, `ANY`, and `BINARY` for the content of a file | every type reads as `type.any`, and `BINARY` alone as `STRING` |
 | `type.any` | the type of a value of unknown type | `any` |
 | `type.union` | the text that joins the members of a union type | a union reads as `type.any` |
 | `type.fold` | `true` where type names compare without regard to case | names compare as written |
@@ -109,8 +109,8 @@ module leaves it out.
 | `sdk` | what the generated client offers | each part reads as below |
 | `commands` | the commands a guide for agents gives for the target's directory | `make build` and `make test` |
 
-The parts of `example`, which `litFor`, `matchArg`, `dataArg` and
-`primaryOpCall` read:
+The parts of `example`. `litFor`, `matchArg`, `dataArg` and `primaryOpCall`
+read them, and docgen reads `bind` for the examples on an entity's page:
 
 | Part | Holds | When left out |
 | --- | --- | --- |
@@ -127,6 +127,7 @@ The parts of `example`, which `litFor`, `matchArg`, `dataArg` and
 | `sep` | the text between an entity and its method | `.` |
 | `noArg` | the argument of an operation that takes none | no argument |
 | `args` | a function from the argument to the whole argument list | the argument alone |
+| `bind` | a function from a call, as `primaryOpCall` returns it, to the statement that makes the call and keeps its result in the call's `resultVar` | docgen shows no example in the language |
 
 The parts of `package`, which `packageName`, `installCommand` and the
 release files read. A function among them takes the name and a
@@ -180,11 +181,11 @@ section whose part is left out is written in neutral prose with no code.
 | `errors.entity` | a function from an entity's example call to the error handling section's example | the section shows no entity example |
 | `errors.direct` | the `direct` paragraph and its example, as text or as a function of the direct route | required where `errors` is given |
 | `explanation.featureKind` | the paragraph on what a feature is in the language | required where `explanation` is given |
-| `explanation.entityState` | a function from an entity's example to the paragraph on entity state | the paragraph is left out |
+| `explanation.entityState` | a function from an entity's example, with the match that the entity then holds, to the paragraph on entity state | the paragraph is left out |
 | `explanation.direct` | the paragraph on `direct` and `prepare` | the neutral paragraph |
-| `station` | flags for what the language's station port does, and functions for its install, loader and bootstrap lines; `port: false` leaves the section out | the section is written with each flag at its default |
+| `station` | flags for what the language's station port does, functions for its install, loader and bootstrap lines, and the names of the client's `options` and `prepare` methods; `port: false` leaves the section out | the section is written with each flag at its default, naming `options()` and `prepare()` |
 | `intro.rank` | the target's place among those that can write the root README's first example, lowest first | the target never writes it |
-| `intro.example` | a function from the first entity and its operation to that example | the target never writes it |
+| `intro.example` | a function from the entity the root README's examples call, and its operation, to that example | the target never writes it |
 
 ## An sdkgen package
 

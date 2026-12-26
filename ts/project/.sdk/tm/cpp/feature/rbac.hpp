@@ -7,6 +7,7 @@
 #define SDK_FEATURE_RBAC_HPP
 
 #include <map>
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -22,6 +23,7 @@ public:
   Value options = Value::undef();
   std::map<std::string, bool> granted;
 
+  // Activity tracking, changed under the lock.
   int allowed = 0;
   int denied = 0;
   Value last = Value::undef();
@@ -61,6 +63,8 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   bool requiredPerm(CtxPtr ctx, std::string& out) {
     Value rules = fopt::foptMap(options, "rules");
     if (!rules.is_map()) return false;
@@ -88,8 +92,6 @@ private:
   }
 
   void track(CtxPtr ctx, const std::string& required, bool wasAllowed) {
-    if (wasAllowed) allowed++;
-    else denied++;
     std::string opname = "";
     if (ctx->op) opname = ctx->op->name;
     Value rec = vmap();
@@ -98,7 +100,12 @@ private:
     map_put(rec, "op", Value(opname));
     std::string action = util::opAction(ctx);
     if (!action.empty()) map_put(rec, "action", Value(action));
-    last = ctx->utility->clean(ctx, rec);
+    rec = ctx->utility->clean(ctx, rec);
+
+    std::lock_guard<std::mutex> hold(lock);
+    if (wasAllowed) allowed++;
+    else denied++;
+    last = rec;
   }
 };
 

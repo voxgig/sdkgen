@@ -8,7 +8,7 @@ import Path from 'node:path'
 import { cmp } from 'jostraca'
 
 import {
-  ROOT, PROJECT, makeProject, recordLog, targetRef, target_add,
+  KIT, ROOT, PROJECT, makeProject, recordLog, targetRef, target_add,
 } from './actionharness'
 
 import { doctor, copyCheck } from '../dist/action/doctor.js'
@@ -16,6 +16,7 @@ import { package_update } from '../dist/action/package.js'
 import { kind_remove } from '../dist/action/remove.js'
 import { COPY_LOG, fingerprint, readCopies } from '../dist/action/copies.js'
 import { SdkGen, projectConst } from '../dist/sdkgen.js'
+import { OPTION_CONTRACT } from '../dist/helpers/optioncontract.js'
 
 
 const SHIPPED = JSON.parse(
@@ -42,6 +43,8 @@ async function addedAsTheCli(target = 'ts'): Promise<any> {
   project.actx.model.name = 'demo'
   project.actx.model.const = projectConst(project.actx.model)
   await target_add([targetRef(target)], project.actx)
+  // The option table its model file declares, which a compiled project holds.
+  project.actx.model.main[KIT].target[target].provides = { option: OPTION_CONTRACT }
   return project
 }
 

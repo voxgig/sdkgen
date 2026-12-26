@@ -32,7 +32,9 @@ public final class Context {
   public var point: VMap?
   public var config: VMap?
   public var entopts: VMap?
-  public var options: VMap?
+  // Set only inside this SDK. The root context's is a copy, so a write into
+  // the map reaches no request.
+  public internal(set) var options: VMap?
   // The table make-options builds: each option by its slot.
   public var optable: [Value]?
   // The clean registry, beside the options rather than in them.
@@ -157,6 +159,36 @@ public final class Context {
     // Resolve operation
     let opname = ctxProp(ctxmap, "opname") as? String ?? ""
     op = resolveOp(opname)
+  }
+
+  // Field for field: what a field holds is shared, but `out` is a value.
+  init(copying live: Context) {
+    id = live.id
+    out = live.out
+    ctrl = live.ctrl
+    meta = live.meta
+    heldClient = live.client
+    owned = live.owned
+    utility = live.utility
+    op = live.op
+    point = live.point
+    config = live.config
+    entopts = live.entopts
+    options = live.options
+    optable = live.optable
+    cleancfg = live.cleancfg
+    opmap = live.opmap
+    response = live.response
+    result = live.result
+    spec = live.spec
+    data = live.data
+    reqdata = live.reqdata
+    match = live.match
+    reqmatch = live.reqmatch
+    sources = live.sources
+    transfer = live.transfer
+    entity = live.entity
+    shared = live.shared
   }
 
   private func resolveOp(_ opname: String) -> Operation {

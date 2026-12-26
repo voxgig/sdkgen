@@ -1,6 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -94,7 +96,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const optionKeys = 0 === optionDocs(model).length ? '' :
+    const optionKeys = 0 === optionDocs(model, [], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     Content(`\`\`\`clojure
@@ -145,7 +147,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`(api/options-map client) -> map\`
+    Content(`#### \`(api/options client) -> map\`
 
 Return a deep copy of the current SDK options.
 
@@ -224,31 +226,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -404,26 +382,29 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`clojure
+        Content(`\`\`\`clojure
 (def client
   (api/make-sdk
     (vs/jm "feature"
       (vs/jm
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        "${f.name}" (vs/jm "active" true)
+        off.map((f: any) => {
+          Content(`        "${f.name}" (vs/jm "active" true)
 `)
-      })
-      Content(`        ))))
+        })
+        Content(`        ))))
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

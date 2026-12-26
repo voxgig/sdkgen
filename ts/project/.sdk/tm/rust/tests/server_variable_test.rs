@@ -1,5 +1,5 @@
-// A templated base URL takes each {name} from the `server` option. A missing
-// or empty value refuses construction; test mode fills in test-<name>.
+// A templated base URL takes each {name} from the `server.variable` option. A
+// missing or empty value refuses construction; test mode fills in test-<name>.
 
 mod common;
 
@@ -11,13 +11,14 @@ use RUSTCRATE::{test_sdk, ProjectNameSDK, Value};
 const BASE: &str = "https://api.example.test/bot{zzvar}";
 
 fn base_of(sdk: &ProjectNameSDK) -> String {
-    get_str(&at_home(&sdk.options_map()), "base").unwrap_or_default()
+    get_str(&at_home(&sdk.options()), "base").unwrap_or_default()
 }
 
 #[test]
 fn server_variable_missing_or_empty_refuses_construction() {
-    for server in [Value::empty_map(), jo(vec![("zzvar", Value::str(""))])] {
-        let err = match ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str(BASE)), ("server", server), ("auth", Value::Null)]))) {
+    let variable = |pairs| jo(vec![("variable", jo(pairs))]);
+    for server in [Value::empty_map(), variable(vec![]), variable(vec![("zzvar", Value::str(""))])] {
+        let err = match ProjectNameSDK::new(at_path(&jo(vec![("base", Value::str(BASE)), ("server", server), ("auth", jo(vec![("active", Value::Bool(false))]))]))) {
             Ok(_) => panic!("construction should refuse without a value for zzvar"),
             Err(err) => err,
         };
@@ -31,8 +32,8 @@ fn server_variable_missing_or_empty_refuses_construction() {
 fn server_variable_fills_the_base() {
     let sdk = ProjectNameSDK::new(at_path(&jo(vec![
         ("base", Value::str(BASE)),
-        ("server", jo(vec![("zzvar", Value::str("T1"))])),
-        ("auth", Value::Null),
+        ("server", jo(vec![("variable", jo(vec![("zzvar", Value::str("T1"))]))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
     ])))
     .unwrap();
     assert_eq!(base_of(&sdk), "https://api.example.test/botT1");

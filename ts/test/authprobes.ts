@@ -30,8 +30,9 @@ type AuthModel = {
 }
 
 
-const auth = { prefix: 'Bearer', basic: false }
+const auth = { prefix: 'Bearer' }
 const renamed = (name: string) => ({ ...auth, name })
+const off = { active: false }
 
 
 // COOKIE: the credential is the `session` pair inside the shared cookie header.
@@ -50,12 +51,12 @@ const COOKIE_CASES: AuthCase[] = [
     cookieStep({ auth, apikey: 'FIRST' }, 'theme=dark; session=FIRST'),
     cookieStep({ auth, apikey: 'FIRST' }, 'theme=dark; session=FIRST'),
     cookieStep({ auth, apikey: 'SECOND' }, 'theme=dark; session=SECOND'),
-    cookieStep({ auth: null, apikey: 'SECOND' }, 'theme=dark'),
+    cookieStep({ auth: off, apikey: 'SECOND' }, 'theme=dark'),
     cookieStep({ auth, apikey: 'THIRD' }, 'theme=dark; session=THIRD'),
     cookieStep({ auth, apikey: '' }, 'theme=dark'),
   ]),
   ...[
-    { auth: null, apikey: 'K' },
+    { auth: off, apikey: 'K' },
     { auth },
     { auth, apikey: '' },
     { auth, apikey: null },
@@ -66,7 +67,7 @@ const COOKIE_CASES: AuthCase[] = [
     cookieStep({ auth }, null),
     cookieStep({ auth }, null),
     cookieStep({ auth, apikey: 'K' }, 'session=K'),
-    cookieStep({ auth: null }, null),
+    cookieStep({ auth: off }, null),
   ]),
   cookieCase('exact case-sensitive names and semicolon whitespace',
     ' session=OLD;theme=dark;\tsession=OTHER ; session_extra=keep; Session=keep; other=a=b;; session ', [
@@ -85,11 +86,11 @@ const COOKIE_CASES: AuthCase[] = [
   // A cookie is one ;-delimited piece: nothing inside its value is read.
   cookieCase('keep an opaque cookie whose value holds pairs', 'other=a=b&session=OLD; session=OLD2', [
     cookieStep({ auth, apikey: 'K' }, 'other=a=b&session=OLD; session=K'),
-    cookieStep({ auth: null }, 'other=a=b&session=OLD'),
+    cookieStep({ auth: off }, 'other=a=b&session=OLD'),
   ]),
   cookieCase('keep an opaque cookie value with ampersands', 'other=a&&b; session=OLD', [
     cookieStep({ auth, apikey: 'K' }, 'other=a&&b; session=K'),
-    cookieStep({ auth: null }, 'other=a&&b'),
+    cookieStep({ auth: off }, 'other=a&&b'),
   ]),
   cookieCase('a run-time name replaces the declared cookie', 'theme=dark; session=OLD', [
     cookieStep({ auth: renamed('token'), apikey: 'K' }, 'theme=dark; token=K'),
@@ -109,25 +110,41 @@ const headerKeep = { accept: 'application/json', session: 'unrelated-header' }
 const headerQuery = { session: 'unrelated-query' }
 const headerStep = (options: any, cred: Record<string, string>): AuthStep =>
   ({ options, headers: { ...headerKeep, ...cred }, query: { ...headerQuery } })
+const headerCase = (name: string, cred: Record<string, string>, steps: AuthStep[]): AuthCase =>
+  ({ name, headers: { ...headerKeep, ...cred }, query: { ...headerQuery }, steps })
 
 const HEADER_CASES: AuthCase[] = [
-  {
-    name: 'a run-time name replaces the declared header',
-    headers: { ...headerKeep, 'x-api-key': 'Bearer OLD' },
-    query: { ...headerQuery },
-    steps: [
+  headerCase('a run-time name replaces the declared header', { 'x-api-key': 'Bearer OLD' }, [
+    headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
+    headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
+    headerStep({ auth: renamed('Authorization'), apikey: 'K2' }, { authorization: 'Bearer K2' }),
+  ]),
+  headerCase('the declared name in another case gives way to the credential', { 'X-Api-Key': 'Bearer OWN' }, [
+    headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+  ]),
+  headerCase('a run-time name in any case names the same header', { 'x-api-key': 'Bearer OLD' }, [
+    headerStep({ auth: renamed('X-API-KEY'), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    headerStep({ auth: renamed(''), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    headerStep({ auth: { prefix: '', name: 'Authorization' }, apikey: 'K' }, { authorization: 'K' }),
+  ]),
+  headerCase('either name in any case gives way to a renamed credential',
+    { 'X-API-KEY': 'Bearer OLD', Authorization: 'Bearer OWN' }, [
       headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
-      headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
-      headerStep({ auth: renamed('Authorization'), apikey: '' }, {}),
-      headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: renamed('X-API-KEY'), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: renamed(''), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: { prefix: '', basic: false, name: 'Authorization' }, apikey: 'K' },
-        { authorization: 'K' }),
-      headerStep({ auth: renamed('Authorization'), apikey: null }, {}),
-      headerStep({ auth: null, apikey: 'K' }, {}),
-    ],
-  },
+    ]),
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's, and goes out as set.
+  ...['x-api-key', 'X-Api-Key'].flatMap((own) => [
+    { auth },
+    { auth, apikey: '' },
+    { auth, apikey: null },
+    { auth: off, apikey: 'K' },
+    { auth: renamed('Authorization') },
+    { auth: renamed('Authorization'), apikey: '' },
+  ].map((options, i) => headerCase('a caller header ' + own + ' goes out, shape ' + i, { [own]: 'Bearer OWN' }, [
+    headerStep(options, { [own]: 'Bearer OWN' }),
+    headerStep(options, { [own]: 'Bearer OWN' }),
+  ]))),
   {
     name: 'a declared credential argument is sent as the call passes it',
     headers: { ...headerKeep, 'x-api-key': 'Basic OWN' },
@@ -138,7 +155,7 @@ const HEADER_CASES: AuthCase[] = [
         reqmatch: { x_api_key: 'Basic OWN' } },
       { ...headerStep({ auth, apikey: '' }, { 'x-api-key': 'Basic OWN' }),
         reqdata: { x_api_key: 'Basic OWN' } },
-      { ...headerStep({ auth: null, apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
+      { ...headerStep({ auth: off, apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
         reqmatch: { x_api_key: 'Basic OWN' } },
       { ...headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
         reqmatch: { x_api_key: 'Basic OWN' } },
@@ -156,14 +173,6 @@ const HEADER_CASES: AuthCase[] = [
       headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
     ],
   },
-  {
-    name: 'a run-time name drops the declared header when no key is set',
-    headers: { ...headerKeep, 'x-api-key': 'Bearer OLD' },
-    query: { ...headerQuery },
-    steps: [
-      headerStep({ auth: renamed('Authorization') }, {}),
-    ],
-  },
 ]
 
 
@@ -176,13 +185,20 @@ const SESSION_CASES: AuthCase[] = [
     query: { ...headerQuery },
     point: { args: { header: [{ name: 'x_session_id', orig: 'X-Session-ID' }] } },
     steps: [
-      { ...headerStep({ auth: { prefix: '', basic: false }, apikey: 'CLIENT-CREDENTIAL' },
+      { ...headerStep({ auth: { prefix: '' }, apikey: 'CLIENT-CREDENTIAL' },
         { 'x-session-id': 'CALL-CREDENTIAL' }),
       reqmatch: { x_session_id: 'CALL-CREDENTIAL' }, secret: ['x-session-id', 'CALL-CREDENTIAL'] },
-      { ...headerStep({ auth: null }, { 'x-session-id': 'CALL-CREDENTIAL' }),
+      { ...headerStep({ auth: off }, { 'x-session-id': 'CALL-CREDENTIAL' }),
         reqdata: { x_session_id: 'CALL-CREDENTIAL' }, secret: ['x-session-id', 'CALL-CREDENTIAL'] },
     ],
   },
+  ...['x-session-id', 'X-Session-ID'].map((own): AuthCase => ({
+    name: 'a credential of the client\'s headers is registered as a secret, set as ' + own,
+    headers: { ...headerKeep, [own]: 'HEADER-CREDENTIAL' },
+    query: { ...headerQuery },
+    steps: [{ auth: { prefix: '' } }, { auth: off }].map((options) =>
+      ({ ...headerStep(options, { [own]: 'HEADER-CREDENTIAL' }), secret: [own, 'HEADER-CREDENTIAL'] })),
+  })),
 ]
 
 
@@ -204,10 +220,43 @@ const QUERY_CASES: AuthCase[] = [
       queryStep({ auth: renamed('API_KEY'), apikey: 'K' }, { API_KEY: 'K' }),
       queryStep({ auth: renamed('API_KEY'), apikey: null }, {}),
       queryStep({ auth: renamed(''), apikey: 'K' }, { api_key: 'K' }),
-      queryStep({ auth: null, apikey: 'K' }, {}),
+      queryStep({ auth: off, apikey: 'K' }, {}),
     ],
   },
 ]
+
+
+// PAIR: a set whose keys share one name, sent as a query parameter and as a
+// header. A call's own header of that name is kept, and the
+// parameter stays this step's to place or clear.
+const pairHeaders = { accept: 'application/json', key: 'OWN' }
+const pairStep = (options: any, query: Record<string, string>, own: boolean): AuthStep =>
+  ({ options, headers: { ...pairHeaders, ...(own ? {} : { key: 'H' }) }, query: { page: '2', ...query },
+    ...(own ? { reqmatch: { key: 'OWN' } } : {}) })
+
+const PAIR_CASES: AuthCase[] = [
+  {
+    name: 'a call header leaves a parameter of its name to this step',
+    headers: { ...pairHeaders },
+    query: { key: 'OLD', page: '2' },
+    point: { args: { header: [{ name: 'key' }] } },
+    steps: [
+      pairStep({ hkey: 'H' }, {}, true),
+      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, true),
+      pairStep({ hkey: 'H' }, {}, true),
+      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, false),
+    ],
+  },
+]
+
+const PAIR_MODEL = `
+main: kit: info: scheme: {
+  qkey: { type: 'apiKey', in: 'query', name: 'key', prefix: '' }
+  hkey: { type: 'apiKey', in: 'header', name: 'key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'qkey', 'hkey' ] ]
+main: kit: config: auth: active: true
+`
 
 
 const AUTH_MODELS: AuthModel[] = [
@@ -231,6 +280,11 @@ const AUTH_MODELS: AuthModel[] = [
     extra: "main: kit: config: auth: { active: true, in: header, name: 'X-Session-ID', prefix: '' }",
     cases: SESSION_CASES,
   },
+  {
+    name: 'pair',
+    extra: PAIR_MODEL,
+    cases: PAIR_CASES,
+  },
 ]
 
 
@@ -241,6 +295,7 @@ const Http = require('node:http')
 const cases = require('./auth-cases.json')
 const prepare = './PREPARE_AUTH'
 const { prepareAuth } = require(prepare)
+const { config } = require(prepare + '/../../Config')
 const clean = require(prepare + '/../CleanUtility')
 const { fetcher } = require(prepare + '/../FetcherUtility')
 const struct = require('@voxgig/struct')
@@ -262,7 +317,7 @@ const listen = (handler) => new Promise((resolve) => {
   for (const c of cases) {
     const spec = { headers: c.headers, query: c.query }
     for (const s of c.steps) {
-      const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata,
+      const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata, config,
         cleancfg: clean.makeCleanConfig({}),
         utility: { struct, cleanAdd: clean.cleanAdd, cleanSecret: clean.cleanSecret },
         client: { options: () => s.options } }
@@ -295,6 +350,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from demo_sdk.config import shared_config
 from demo_sdk.utility.clean import clean_add_util, clean_secret_util, make_clean_config
 from demo_sdk.utility.fetcher import fetcher_util
 from demo_sdk.utility.prepare_auth import prepare_auth_util
@@ -338,9 +394,10 @@ for c in cases:
         opts = s['options']
         ctx = SimpleNamespace(spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
                               reqdata=s.get('reqdata'), cleancfg=make_clean_config({}),
+                              config=shared_config(),
                               utility=SimpleNamespace(clean_add=clean_add_util,
                                                       clean_secret=clean_secret_util),
-                              client=SimpleNamespace(options_map=lambda opts=opts: opts))
+                              client=SimpleNamespace(options=opts))
         secret = s.get('secret')
         assert not secret or not clean_secret_util(ctx, *secret), c['name']
         result, err = prepare_auth_util(ctx)
@@ -349,7 +406,7 @@ for c in cases:
         assert spec.query == s['query'], (c['name'], spec.query, s['query'])
         if not secret:
             continue
-        ctx.client = SimpleNamespace(mode='live', options_map=lambda: {})
+        ctx.client = SimpleNamespace(mode='live', options={})
         del seen[:]
         res, err = fetcher_util(ctx, 'http://127.0.0.1:%d/home' % home.server_port,
                                 {'method': 'GET', 'headers': dict(spec.headers)})
@@ -365,19 +422,20 @@ print('auth-probe: ran %d cases' % len(cases))
 `,
   rb: String.raw`
 require 'json'
+require_relative 'config'
 require_relative 'utility/prepare_auth'
 require_relative 'utility/clean'
 ProbeSpec = Struct.new(:headers, :query)
-ProbeClient = Struct.new(:options_map)
+ProbeClient = Struct.new(:options)
 ProbeUtility = Struct.new(:clean_add, :clean_secret)
-ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg)
+ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg, :config)
 cases = JSON.parse(File.read('auth-cases.json', encoding: 'UTF-8'))
 cases.each do |c|
   spec = ProbeSpec.new(c['headers'], c['query'])
   c['steps'].each do |s|
     ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']), c['point'], s['reqmatch'], s['reqdata'],
       ProbeUtility.new(DemoUtilities::CleanAdd, DemoUtilities::CleanSecret),
-      DemoUtilities::CleanSupport.make_config({}))
+      DemoUtilities::CleanSupport.make_config({}), DemoConfig.shared_config)
     secret = s['secret']
     raise "#{c['name']}: a secret before the call" if secret && DemoUtilities::CleanSecret.call(ctx, *secret)
     result, err = DemoUtilities::PrepareAuth.call(ctx)
@@ -396,12 +454,12 @@ foreach ($cases as $c) {
     $spec = new DemoSpec(['headers' => $c['headers'], 'query' => $c['query']]);
     foreach ($c['steps'] as $s) {
         $client = new class($s['options']) {
-            public function __construct(private array $opts) {}
-            public function options_map(): array { return $this->opts; }
+            public function __construct(public array $options) {}
         };
         $ctx = new DemoContext(['spec' => $spec, 'client' => $client, 'point' => $c['point'] ?? null,
             'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null,
-            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([])]);
+            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([]),
+            'config' => DemoConfig::shared_config()]);
         $secret = $s['secret'] ?? null;
         if (null !== $secret && DemoClean::secret($ctx, ...$secret)) {
             throw new Exception($c['name'] . ': a secret before the call');
@@ -424,15 +482,18 @@ use warnings;
 use JSON::PP;
 require './utility/prepare_auth.pm';
 require './utility/clean.pm';
-{ package AuthProbeClient; sub options_map { $_[0]->{opts} } }
-open my $fh, '<', 'auth-cases.json' or die $!;
-my $cases = decode_json(do { local $/; <$fh> });
+require './config.pm';
+{ package AuthProbeClient; sub options { $_[0]->{opts} } }
+# Read as the SDK's own runners read the corpus, booleans as a client holds them.
+open my $fh, '<:encoding(UTF-8)', 'auth-cases.json' or die $!;
+my $cases = Voxgig::Struct::parse_json(do { local $/; <$fh> });
 my $json = JSON::PP->new->canonical;
+my $config = DemoConfig::make_config();
 for my $c (@$cases) {
   my $spec = { headers => $c->{headers}, query => $c->{query} };
   for my $s (@{$c->{steps}}) {
     my $client = bless { opts => $s->{options} }, 'AuthProbeClient';
-    my $ctx = { spec => $spec, client => $client, point => $c->{point},
+    my $ctx = { spec => $spec, client => $client, point => $c->{point}, config => $config,
       reqmatch => $s->{reqmatch}, reqdata => $s->{reqdata},
       utility => \%DemoUtilities::REGISTRY, cleancfg => DemoCleanSupport::make_config({}) };
     my $secret = $s->{secret};
@@ -537,7 +598,7 @@ public class AuthProbe {
 `,
   rust: String.raw`
 use std::{cell::RefCell, rc::Rc};
-use demo_sdk::{Context, CtxSpec, Spec, json_parse};
+use demo_sdk::{Context, CtxSpec, Spec, json_parse, make_config};
 use demo_sdk::core::helpers::{getp, jo};
 use demo_sdk::utility::clean::{clean_secret, make_clean_config};
 use demo_sdk::utility::{prepare_auth::prepare_auth_util, voxgigstruct::Value};
@@ -554,7 +615,7 @@ fn auth_probe() {
         for s in steps.borrow().iter() {
             let given = |v: Value| if v.is_noval() { None } else { Some(v) };
             let ctx = Context::new(CtxSpec {
-                spec: Some(spec.clone()), options: Some(getp(s, "options")),
+                spec: Some(spec.clone()), options: Some(getp(s, "options")), config: Some(make_config()),
                 point: given(getp(c, "point")), reqmatch: given(getp(s, "reqmatch")),
                 reqdata: given(getp(s, "reqdata")),
                 cleancfg: Some(make_clean_config(&Value::Noval)),
@@ -597,6 +658,7 @@ int main(void) {
       voxgig_value* s = voxgig_list_get(steps, j);
       CtxSpec cs = {0};
       cs.options = getp(s, "options");
+      cs.config = shared_config();
       if (!v_is_noval(getp(c, "point"))) cs.point = getp(c, "point");
       if (!v_is_noval(getp(s, "reqmatch"))) cs.reqmatch = getp(s, "reqmatch");
       if (!v_is_noval(getp(s, "reqdata"))) cs.reqdata = getp(s, "reqdata");
@@ -767,17 +829,20 @@ public static class AuthProbe
             {
                 var options = (Dictionary<string, object?>)s["options"]!;
                 options.TryGetValue("apikey", out var apikey);
-                // Construct with a valid key. A client's options are fixed at construction, so the
-                // raw missing/null values reach prepareAuth through a context with no option table.
-                var client = new DemoSDK(new(options)
-                    { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" });
+                var keyed = SdkOption.OPTION["apikey"] is { Active: true };
+                // Construct with a valid key where the SDK takes one. A client's options are fixed at
+                // construction, so the raw missing/null values reach prepareAuth through a context with
+                // no option table.
+                var client = new DemoSDK(keyed
+                    ? new(options) { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" }
+                    : new(options));
                 var ctx = new Context(new()
                 {
                     ["client"] = client, ["spec"] = spec, ["point"] = c.GetValueOrDefault("point"),
                     ["reqmatch"] = s.GetValueOrDefault("reqmatch"), ["reqdata"] = s.GetValueOrDefault("reqdata"),
                     ["options"] = options,
                 }, client.GetRootCtx()) { Optable = null };
-                if (!Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
+                if (keyed && !Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
                     throw new Exception("API key fixture was not applied: " + c["name"]);
                 var utility = client.GetUtility();
                 var secret = s.GetValueOrDefault("secret") as List<object?>;

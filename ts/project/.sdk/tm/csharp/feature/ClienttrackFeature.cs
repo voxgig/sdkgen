@@ -14,6 +14,7 @@ public class ClienttrackFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._clienttrack record).
     public string Session = "";
@@ -42,8 +43,11 @@ public class ClienttrackFeature : BaseFeature
         {
             return;
         }
-        Session = FoptStr(_options, "sessionId", Genid("session"));
-        ClientName = NameVersion();
+        lock (_lock)
+        {
+            Session = FoptStr(_options, "sessionId", Genid("session"));
+            ClientName = NameVersion();
+        }
     }
 
     public override void PreRequest(Context ctx)
@@ -60,22 +64,28 @@ public class ClienttrackFeature : BaseFeature
         }
         spec.Headers ??= new Dictionary<string, object?>();
 
-        // Lazily establish the session when PostConstruct never fired.
-        if (Session == "")
+        // Requests at once share the session the first of them sets, and the
+        // last request id is the one generated last.
+        string session;
+        string requestId;
+        lock (_lock)
         {
-            Session = FoptStr(_options, "sessionId", Genid("session"));
+            // Lazily establish the session when PostConstruct never fired.
+            if (Session == "")
+            {
+                Session = FoptStr(_options, "sessionId", Genid("session"));
+            }
+            session = Session;
+            Requests++;
+            requestId = Genid("request");
+            LastRequestID = requestId;
+            ClientName = NameVersion();
         }
 
         var h = FoptMap(_options, "headers");
-        Requests++;
-        var requestId = Genid("request");
-
         FheaderSetDefault(spec.Headers, FoptStr(h, "agent", "User-Agent"), NameVersion());
-        FheaderSetDefault(spec.Headers, FoptStr(h, "client", "X-Client-Id"), Session);
+        FheaderSetDefault(spec.Headers, FoptStr(h, "client", "X-Client-Id"), session);
         spec.Headers[FoptStr(h, "request", "X-Request-Id")] = requestId;
-
-        LastRequestID = requestId;
-        ClientName = NameVersion();
     }
 
     private string NameVersion()

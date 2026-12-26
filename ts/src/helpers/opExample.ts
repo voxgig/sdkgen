@@ -1,10 +1,15 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
-import { opRequestShape, opParams, exampleRequired } from './opShape'
+import {
+  activeArgs, entityDataIdField, entityIdField, exampleReach, exampleRequired, opParams, opRequestShape,
+  ownPoint, selectablePoints, withMore,
+} from './opShape'
 import type { OpShapeItem } from './opShape'
+import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
 import { stringLiteral } from './sourcestring'
 import type { Language } from './language'
+import type { OptionPairs } from './optionkey'
 import type { IntroExample } from './wording'
 
 
@@ -47,9 +52,18 @@ function requiredItems(ent: any, op: string): any[] {
 
 
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// A member the model only assumes is never shown as part of the request.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
-  const required = new Set(requiredItems(ent, op).map((it: any) => it.name))
-  return opRequestShape(ent, op).items.map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) }))
+  const needed = requiredItems(ent, op)
+  const required = new Set(needed.map((it: any) => it.name))
+  return withMore(opRequestShape(ent, op).items.filter((it: OpShapeItem) => !it.assumed)
+    .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried))
+}
+
+
+// Sent as a header or a cookie, so no part of a record.
+function carried(it: OpShapeItem): boolean {
+  return null != it.wire
 }
 
 
@@ -60,24 +74,45 @@ function sendsId(ent: any, op: string, idF: string | null): idF is string {
 
 // A load or remove example's members: requiredItems and the id, in shape order.
 function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
+  const needed = requiredItems(ent, op)
   const required: Record<string, any> = Object.create(null)
-  requiredItems(ent, op).forEach((it: any) => { required[it.name] = it })
-  return opRequestShape(ent, op).items
+  needed.forEach((it: any) => { required[it.name] = it })
+  return withMore(opRequestShape(ent, op).items
     .filter((it: any) => null != required[it.name] || it.name === idF)
-    .map((it: any) => required[it.name] || it)
+    .map((it: any) => required[it.name] || it), needed.filter(carried))
 }
 
 
 function matchArg(
   language: Language, ent: any, op: string, idF: string | null, idLit: string
 ): string {
-  const ex = language.example ?? {}
   const items = requiredItems(ent, op)
-  if (0 === items.length) return ex.noMatch ?? ''
-  const pairs = items.map((it: any) =>
-    litPair(language, it.name, it.name === idF ? idLit : litFor(language, it.type)))
-  const [open, close] = ex.match ?? ['{ ', ' }']
-  return open + pairs.join(', ') + close
+  return 0 === items.length ? language.example?.noMatch ?? '' :
+    matchLiteral(language, items.map((it: any) =>
+      [it.name, it.name === idF ? idLit : litFor(language, it.type)]))
+}
+
+
+function matchLiteral(language: Language, pairs: OptionPairs): string {
+  const [open, close] = language.example?.match ?? ['{ ', ' }']
+  return open + pairs.map(([name, value]) => litPair(language, name, value)).join(', ') + close
+}
+
+
+// What an entity's match holds after the call matchArg writes, null where that is nothing: a
+// query parameter by the name it is sent under, and no null, header or cookie.
+function heldMatch(
+  language: Language, ent: any, op: string, idF: string | null, idLit: string
+): string | null {
+  const { params = [], query = [] } = activeArgs(exampleReach(ent, op).pt?.g)
+  const inPath = params.map((p: any) => p.n)
+  const wire = new Map<string, string>(query.filter((q: any) => !inPath.includes(q.n))
+    .map((q: any) => [q.n, q.or || q.n]))
+  const pairs = requiredItems(ent, op)
+    .filter((it: OpShapeItem) => null == it.in && 'NULL' !== canonScalarKey(it.type))
+    .map((it: OpShapeItem): [string, string] =>
+      [wire.get(it.name) ?? it.name, it.name === idF ? idLit : litFor(language, it.type)])
+  return 0 === pairs.length ? null : matchLiteral(language, pairs)
 }
 
 
@@ -96,7 +131,8 @@ function seededList(language: Language, ent: any, idF: string | null, key: strin
   const lit = (it: any): string =>
     litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example')
   const record = new Map<string, string>(null == idF ? [] : [[idF, `"${key}"`]])
-  items.forEach((it: any) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)))
+  items.filter((it: any) => !carried(it))
+    .forEach((it: any) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)))
   return {
     call: items.map((it: any) => litPair(language, it.name, lit(it))),
     record: [...record].map(([name, value]) => litPair(language, name, value)),
@@ -108,13 +144,14 @@ function seededList(language: Language, ent: any, idF: string | null, key: strin
 function dataItems(ent: any, op: string, idF: string | null): any[] {
   const routed = new Set(opParams(ent?.op?.[op]).map((p: any) => p.n))
   const addresses = (it: any) => it.name === idF || it.name === 'id' || routed.has(it.name)
-  const items = requestExampleItems(ent, op)
-    .filter((it: any) =>
-      (it.name !== idF && it.name !== 'id') || !it.optional)
+  const all = requestExampleItems(ent, op)
+  const items = all
+    .filter((it: any) => !carried(it) &&
+      ((it.name !== idF && it.name !== 'id') || !it.optional))
   const required = items.filter((it: any) => !it.optional)
   const changed = ('update' === op || 'patch' === op) && required.every(addresses) ?
     items.filter((it: any) => it.optional && !addresses(it)).slice(0, 1) : []
-  return required.length ? [...required, ...changed] : items.slice(0, 3)
+  return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(carried)]
 }
 
 
@@ -122,7 +159,8 @@ function dataArg(language: Language, ent: any, op: string, idF: string | null): 
   const chosen = dataItems(ent, op, idF)
   const pairs = chosen.map((it: any) => litPair(language, it.name, litFor(language, it.type)))
   const [open, close] = language.example?.data ?? ['{ ', ' }']
-  return open + pairs.join(', ') + close
+  return 0 === pairs.length ? open.trimEnd() + close.trimStart() :
+    open + pairs.join(', ') + close
 }
 
 
@@ -147,6 +185,107 @@ function exampleArgItems(ent: any, op: string, idF: string | null): ArgItem[] {
     return dataItems(ent, op, idF).map((it: any) => item(it, false))
   }
   return []
+}
+
+
+// A member a test-mode example writes. `id` marks one that holds the seed's key, and `text`
+// is what its literal says where its type is a text.
+type MockItem = ArgItem & { text: string }
+
+// The record a test-mode example seeds under `key`, null where its call reads none, and
+// what the call sends, null where that is nothing.
+type MockExample = {
+  key: string
+  record: OptionPairs | null
+  call: OptionPairs | null
+}
+
+
+function isNumeric(type: any): boolean {
+  return ['INTEGER', 'NUMBER'].includes(canonScalarKey(type))
+}
+
+
+// The parameter that names one record on the entity's own route, which the mock sets to a
+// seeded record's key: the last in a path that ends in one, the only query parameter
+// required, or else the last in a path that ends in a literal.
+function ownRouteParam(ent: any): string | undefined {
+  const lastInPath = (pt: any): string | undefined =>
+    pointSegments(pt).map((seg) => seg.var).filter((name) => null != name).pop()
+  const own = ['load', 'remove', 'update', 'patch'].map((op) =>
+    ownPoint(selectablePoints(ent?.op?.[op]).filter((pt: any) => false !== pt?.a)))
+
+  for (const pt of own) {
+    if (pointTerminalParam(pt)) {
+      return lastInPath(pt)
+    }
+    const query = (activeArgs(pt?.g).query || []).filter((q: any) => true === q.r)
+    if (1 === query.length) {
+      return query[0].n
+    }
+  }
+  return own.map(lastInPath).find((name) => null != name)
+}
+
+
+// The members of a record that holds these: its id first, with the type its field declares,
+// and where it would hold nothing, the first field with a plain value.
+function recordItems(ent: any, held: any[]): any[] {
+  const fields = (ent?.fields ? each(ent.fields) : []).filter((f: any) => false !== f?.a)
+  const idF = entityIdField(ent) ?? entityDataIdField(ent)
+  if (null != idF) {
+    const id = [...fields.map((f: any) => ({ name: f.n, type: f.t })),
+      ...['load', 'remove'].flatMap((op) => opRequestShape(ent, op).items)]
+      .find((it: any) => idF === it.name)
+    return withMore([{ name: idF, type: id?.type, optional: false }], held)
+  }
+  const plain = fields.find((f: any) => isNumeric(f.t) ||
+    ['STRING', 'BOOLEAN'].includes(canonScalarKey(f.t)))
+  return 0 < held.length ? held : [{ name: plain?.n ?? 'id', type: plain?.t, optional: false }]
+}
+
+
+// A test-mode example in the literals `lit` writes; one it answers null for is left out. The
+// mock finds a record by its key and by each parameter the route requires, so the record
+// holds those as the call sends them, and up to `more` of the fields a create requires.
+function mockExample(
+  ent: any, op: string | null | undefined, lit: (it: MockItem) => string | null, more: number = 0
+): MockExample {
+  if (null == ent || null == op) {
+    return { key: '', record: null, call: null }
+  }
+  const idF = entityIdField(ent)
+  const own = new Set([idF, 'id', ent?.id?.field, ownRouteParam(ent)])
+  const isKey = (it: any): boolean => own.has(it.name) && !carried(it)
+  const isMatch = 'list' === op || 'load' === op || 'remove' === op
+
+  const sent = [...('list' === op ? requiredItems(ent, op) :
+    isMatch ? matchExampleItems(ent, op, idF) : dataItems(ent, op, idF))]
+    .sort((a: any, b: any) => Number(isKey(b)) - Number(isKey(a)))
+  const routed = new Set(selectablePoints(ent?.op?.[op]).map((pt: any) => activeArgs(pt?.g))
+    .flatMap((g: any) => [...(g.params || []), ...(g.query || [])]).map((p: any) => p.n))
+  const record = 'create' === op ? [] : withMore(
+    recordItems(ent, sent.filter((it: any) => !carried(it) &&
+      (isMatch || isKey(it) || routed.has(it.name)))),
+    requestExampleItems(ent, 'create').filter((it) => !it.optional && !carried(it)).slice(0, more))
+
+  const numeric = [...record, ...sent].some((it: any) => isKey(it) && isNumeric(it.type))
+  const key = numeric ? '1' : 'test01'
+  const pairs = (items: any[]): OptionPairs => items.flatMap((it: any): OptionPairs => {
+    const id = isKey(it)
+    const value = lit({
+      name: it.name,
+      type: id && isNumeric(it.type) ? '`$INTEGER`' : it.type,
+      id,
+      text: id ? key : 'example',
+    })
+    return null == value ? [] : [[it.name, value]]
+  })
+  return {
+    key,
+    record: 'create' === op ? null : pairs(record),
+    call: isMatch && 0 === sent.length ? null : pairs(sent),
+  }
 }
 
 
@@ -215,11 +354,13 @@ export {
   sendsId,
   matchExampleItems,
   matchArg,
+  heldMatch,
   listMatchArg,
   seededList,
   dataArg,
   dataItems,
   exampleArgItems,
+  mockExample,
   litFor,
   litPair,
   litString,
@@ -227,5 +368,7 @@ export {
 
 export type {
   ArgItem,
+  MockExample,
+  MockItem,
   PrimaryCall,
 }

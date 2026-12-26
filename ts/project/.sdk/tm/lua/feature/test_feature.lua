@@ -510,7 +510,7 @@ function TestFeature:init(ctx, options)
   end
 
   -- Optional network behaviour simulation over the mock transport. Enable
-  -- per test via `SDK.test({ net = { latency = ..., failTimes = ... } })`.
+  -- per test via `SDK.test({ net = { latency = ..., fail = { times = ... } } })`.
   -- When `net` is absent the mock behaves exactly as before (no wrapping),
   -- so existing generated tests are unaffected.
   local net = own.net
@@ -874,20 +874,25 @@ function TestFeature:build_args(ctx, op, args)
         ka = vs.getprop(op.alias, key)
       end
 
-      local qor = { { [key] = v } }
-      if ka ~= nil and type(ka) == "string" then
-        table.insert(qor, { [ka] = v })
-      end
-
-      -- An alternative, never a replacement: a seed keeping the parameter
-      -- flat is still found.
       local kf = idfrom ~= nil and vs.getprop(idfrom, key) or nil
-      if type(kf) == "string" and kf ~= key then
-        local segs = {}
-        for seg in string.gmatch(kf, "[^.]+") do table.insert(segs, seg) end
-        local nest = v
-        for i = #segs, 1, -1 do nest = { [segs[i]] = nest } end
-        table.insert(qor, nest)
+
+      local qor = {}
+      -- A record's id is its map key, so a number is also tried as its text.
+      for _, form in ipairs(type(v) == "number" and { v, tostring(v) } or { v }) do
+        table.insert(qor, { [key] = form })
+        if ka ~= nil and type(ka) == "string" then
+          table.insert(qor, { [ka] = form })
+        end
+
+        -- An alternative, never a replacement: a seed keeping the parameter
+        -- flat is still found.
+        if type(kf) == "string" and kf ~= key then
+          local segs = {}
+          for seg in string.gmatch(kf, "[^.]+") do table.insert(segs, seg) end
+          local nest = form
+          for i = #segs, 1, -1 do nest = { [segs[i]] = nest } end
+          table.insert(qor, nest)
+        end
       end
 
       table.insert(qand, { ["`$OR`"] = qor })

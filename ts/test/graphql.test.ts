@@ -448,8 +448,8 @@ describe('graphql-makespec', () => {
       utility,
       options: {
         base: 'https://api.example.test/graphql',
-        prefix: '', suffix: '',
-        allow: { method: 'GET,PUT,POST,PATCH,DELETE,OPTIONS' },
+        path: { prefix: '', suffix: '' },
+        allow: { method: ['GET', 'PUT', 'POST', 'PATCH', 'DELETE', 'OPTIONS'] },
       },
       error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
     }
@@ -562,7 +562,7 @@ describe('graphql-own-point', () => {
       const ctx: any = {
         out: {},
         op: { name: opname, input: 'match', points: op.points },
-        options: { allow: { op: opname } },
+        options: { allow: { op: [opname] } },
         match,
         reqmatch: match,
         utility: { struct },

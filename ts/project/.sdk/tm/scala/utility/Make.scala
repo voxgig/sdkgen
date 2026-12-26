@@ -171,10 +171,7 @@ object MakePoint {
     val allowop = OptionUtility.option(ctx, OptionUtility.DERIVED.allowop)
     if (!Helpers.opKeys(ctx).stream().anyMatch(key => OptionUtility.allows(allowop, key))) {
       val action = Helpers.opAction(ctx)
-      val allowOp = OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")) match {
-        case s: String => s
-        case _ => ""
-      }
+      val allowOp = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")))
       throw ctx.makeError("point_op_allow",
         "Operation \"" + op.name + (if (action == null) "" else ":" + action) + "\" not allowed by SDK option " +
           OptionUtility.path("allow.op") + " value: \"" + allowOp + "\"")
@@ -550,10 +547,15 @@ object MakeUrl {
     joinParts.add(spec.path)
     joinParts.add(spec.suffix)
     var url = Struct.join(joinParts, "/", true)
+    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    if (spec.followed) {
+      url = spec.base + "/" + (if (spec.base.isEmpty) spec.path.dropWhile(_ == '/') else spec.path.stripPrefix("/"))
+    }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
-    val orig = if (ctx.point == null) null else Struct.getprop(ctx.point, "orig", null)
+    // A followed link keeps its own ending, whatever the route's.
+    val orig = if (spec.followed || ctx.point == null) null else Struct.getprop(ctx.point, "orig", null)
     val slashed = (orig match {
       case o: String => o.endsWith("/")
       case _ => false

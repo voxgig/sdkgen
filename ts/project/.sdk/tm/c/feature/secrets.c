@@ -3,12 +3,12 @@
 // tm/ts/src/feature/secrets/SecretsFeature.ts, following the GO port's
 // structure (tm/go/feature/secrets_feature.go) - same contract, c idiom.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option keeps exactly its old meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider - a store named `options` - so an explicit value always wins, by
+// sekreto's own first-hit rule rather than by special-case logic.
 //
 // MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 // op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -28,10 +28,10 @@
 // alike, with one implementation.
 //
 // WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
-// every port, this feature never writes `options.apikey`. prepare_auth
+// every port, this feature never writes the credential option. prepare_auth
 // places the credential from the client's options on every request, and
 // this feature re-places it at the seam from a value it holds itself -
-// same construction, same suppression rules - so `sdk_options_map` stays
+// same construction, same suppression rules - so `sdk_options` stays
 // exactly what the caller passed, and the raw paths and the entity path
 // cannot disagree about it. (go's structural rule, kept here for the same
 // reason even though c is single threaded.)
@@ -125,17 +125,27 @@ typedef struct {
   // The client's shared map, where a signer reads the held credential.
   voxgig_value* shared;
 
-  // What prepare_auth was generated from: the config declares auth only
-  // where it places a credential, and composes Basic where the primary or a
-  // scheme the caller may choose is Basic.
+  // What prepare_auth places: the config declares auth only where it places
+  // a credential, and the client's set gives each scheme's kind and
+  // placement. A bought token goes to the scheme at target, -1 for none.
   bool declared;
-  bool basic;
-  // Where it places the credential, "header", "query" or "cookie", and the
-  // name the config declares for it.
-  const char* where;
-  char* credname;
+  voxgig_value* schemes;
+  long target;
+  bool lone;
+  const char* tokenid;
+
+  // Each record's id and the name the chain is asked for it by, and the ids
+  // a scheme sends, which decide a hit; what the chain resolved, by id.
+  const char** ids;
+  const char** names;
+  size_t nnames;
+  const char** sends;
+  size_t nsends;
+  voxgig_value* held;
 
   const char* secretname;
+  const char* refreshname;
+  const char* clientnames[2];
   bool cache;
 
   sek_pool* pool;
@@ -203,6 +213,20 @@ static sek_provider* custom_provider(sek_pool* pool, voxgig_value* fn) {
   d->fn = v_share(fn);
   d->pool = pool;
   return sek_provider_new(pool, custom_lookup, custom_describe, d);
+}
+
+// ---- the values given in code ----------------------------------------------
+
+static sek_err given_lookup(sek_provider* self, const char* name, char** out) {
+  sek_map* given = (sek_map*)self->data;
+  const char* found = sek_map_get(given, name);
+  *out = NULL == found ? NULL : sek_strdup(given->pool, found);
+  return NULL;
+}
+
+static const char* given_describe(sek_provider* self) {
+  (void)self;
+  return "options";
 }
 
 // ---- options map -> sek_spec ------------------------------------------------
@@ -300,11 +324,12 @@ static bool spec_of_map(sek_pool* pool, voxgig_value* m, sek_spec* spec, const c
 
 // ---- credential injection ---------------------------------------------------
 
-// prepare_auth's decision: auth the config declares, not suppressed by
-// `auth: null`.
+// prepare_auth's decision: auth the config declares, not switched off by the caller.
 static bool secrets_authon(SecretsFeature* f) {
-  voxgig_value* auth = option_value(f->rootctx, option_entry("auth"));
-  return f->declared && !v_is_noval(auth) && !v_is_null(auth);
+  voxgig_value* active = option_value(f->rootctx, option_entry("auth.active"));
+  bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
+  voxgig_release(active);
+  return f->declared && !off;
 }
 
 static const char* secrets_text(SecretsFeature* f, const char* id) {
@@ -312,81 +337,62 @@ static const char* secrets_text(SecretsFeature* f, const char* id) {
   return voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
 }
 
-// Write the resolved credential into THIS request's credential header,
-// the way prepare_auth builds it (same options auth name and prefix, same
-// suppression rule), so the two cannot drift.
-//
-// `auth: null` is the documented way to send NO credential, and
-// prepare_auth honours it by removing the header; so does this, and it
-// never writes one - which is what keeps the exchange from transmitting
-// exactly the credential the caller suppressed on a retry. An EMPTY
-// credential leaves prepare_auth's header alone: nothing was resolved, so
-// there is nothing to inject and nothing to retract that prepare_auth did
-// not already decide.
-static void secrets_reheader(SecretsFeature* f, voxgig_value* fetchdef) {
-  voxgig_value* headers = getp(fetchdef, "headers");
-  if (!voxgig_is_map(headers)) return;
+static size_t secrets_count(voxgig_value* list) {
+  return v_is_list(list) ? voxgig_as_list(list)->len : 0;
+}
 
-  // The header prepare_auth writes: auth.name, lower-cased into a copy this
-  // function frees.
-  const char* given = secrets_text(f, "auth.name");
-  if (NULL == given) given = "";
-  char* name = strdup('\0' == given[0] ? "authorization" : given);
-  if (NULL == name) return;
-  for (char* c = name; '\0' != *c; c++) {
-    if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
-  }
+static voxgig_value* secrets_item(voxgig_value* list, size_t i) {
+  return voxgig_as_list(list)->items[i];
+}
 
-  if (!secrets_authon(f)) {
-    voxgig_value* k = voxgig_new_string(name);
-    voxgig_delprop(headers, k);
-    voxgig_release(k);
-    free(name);
-    return;
-  }
+// The scheme a bought token goes to; NULL where the set has none.
+static voxgig_value* secrets_target(SecretsFeature* f) {
+  return 0 <= f->target ? secrets_item(f->schemes, (size_t)f->target) : NULL;
+}
 
-  if (NULL == f->cred || '\0' == f->cred[0]) {
-    free(name);
-    return;
-  }
+// Whether the target is a scheme this feature buys a token for.
+static bool secrets_buys(SecretsFeature* f, voxgig_value* scheme) {
+  return NULL != scheme && v_str_eq(getp(scheme, "feature"), f->name);
+}
 
-  // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
-  voxgig_value* basic = option_value(f->rootctx, option_entry("auth.basic"));
-  bool want_basic = f->basic && voxgig_is_bool(basic) && voxgig_as_bool(basic);
-  char* value = NULL;
-  if (want_basic) {
-    const char* secret = secrets_text(f, "password");
-    if (NULL == secret) secret = "";
-    size_t n = strlen(f->cred) + 1 + strlen(secret) + 1;
-    char* pair = (char*)malloc(n);
-    if (NULL == pair) {
-      free(name);
-      return;
-    }
-    snprintf(pair, n, "%s:%s", f->cred, secret);
-    value = clean_base64(pair);
-    free(pair);
-    if (NULL != value) clean_add_cfg(f->cleancfg, value);
-  } else {
-    value = strdup(f->cred);
-  }
-  if (NULL == value) {
-    free(name);
-    return;
-  }
+// A record's option, as the caller set it.
+static const char* secrets_option(SecretsFeature* f, const char* id) {
+  voxgig_value* v = NULL == id ? NULL : option_value(f->rootctx, option_entry(id));
+  return voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
+}
 
-  const char* prefix = secrets_text(f, "auth.prefix");
-  if (NULL == prefix || '\0' == prefix[0]) {
-    setp(headers, name, v_str(value));
-  } else {
-    size_t n = strlen(prefix) + 1 + strlen(value) + 1;
-    char* buf = (char*)malloc(n);
-    snprintf(buf, n, "%s %s", prefix, value);
-    setp(headers, name, v_str(buf));
-    free(buf);
-  }
-  free(value);
-  free(name);
+// The option a slot of the target reads; the credential's by default.
+static const char* secrets_slot(SecretsFeature* f, const char* slot) {
+  voxgig_value* target = secrets_target(f);
+  return NULL == target ? NULL : secrets_option(f, option_slot_id(target, slot));
+}
+
+// What the signer and option_held read: the token held, and each record the
+// chain resolved. The feature is gated, so its state travels in the shared map.
+static void secrets_share(SecretsFeature* f) {
+  if (!v_is_map(f->shared)) return;
+  setp(f->shared, "secrets", cmap(3,
+    "credential", v_str(f->cred),
+    "tokenid", v_str(NULL == f->tokenid ? "" : f->tokenid),
+    "held", f->held));
+}
+
+static bool secrets_holds(SecretsFeature* f, const char* id) {
+  return NULL != id && NULL != get_str(f->held, id);
+}
+
+// Under Basic the token is the user half: prepare_auth's pair. Malloc'd.
+static char* secrets_pair(SecretsFeature* f, voxgig_value* scheme, const char* token) {
+  voxgig_value* held = option_held(f->rootctx, get_str(getp(scheme, "slot"), "pass"));
+  const char* pass = voxgig_is_string(held) ? voxgig_as_string(held) : "";
+  size_t n = strlen(token) + 1 + strlen(pass) + 1;
+  char* pair = (char*)malloc(n);
+  if (NULL == pair) return NULL;
+  snprintf(pair, n, "%s:%s", token, pass);
+  char* value = clean_base64(pair);
+  free(pair);
+  if (NULL != value) clean_add_cfg(f->cleancfg, value);
+  return value;
 }
 
 static char* secrets_escurl(const char* text) {
@@ -466,25 +472,24 @@ static void secrets_recookie(voxgig_value* headers, const char* name, const char
   free(out);
 }
 
-// Place the resolved credential where prepare_auth places it for the declared
-// scheme: a header, the query of the URL sent, or the cookie. Answers the URL
+// A scheme's credential where prepare_auth places it: a set of one scheme
+// takes the client's auth.name and auth.prefix options. With auth off a query
+// parameter or cookie is removed, as prepare_auth places none. Answers the URL
 // to send; one rebuilt here replaces *owned, which the caller frees.
-static const char* secrets_reauth(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
-                                  char** owned) {
-  if (0 == strcmp(f->where, "header")) {
-    secrets_reheader(f, fetchdef);
-    return url;
-  }
+static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
+                                   voxgig_value* scheme, const char* token, char** owned) {
+  voxgig_value* auth = getp(scheme, "auth");
+  const char* in = get_str(auth, "in");
+  const char* where = NULL == in ? "header" : 0 == strcmp("query", in) ? "query"
+    : 0 == strcmp("cookie", in) ? "cookie" : "header";
+  const char* declared = get_str(auth, "name");
+  if (NULL == declared || '\0' == declared[0]) declared = "Authorization";
+  const char* asked = f->lone ? secrets_text(f, "auth.name") : NULL;
+  const char* name = NULL != asked && '\0' != asked[0] ? asked : declared;
+  const char* sent = secrets_authon(f) ? token : NULL;
 
-  // As in a header: removed with auth off, left alone when nothing resolved.
-  bool on = secrets_authon(f);
-  if (on && (NULL == f->cred || '\0' == f->cred[0])) return url;
-  const char* token = on ? f->cred : NULL;
-  const char* given = secrets_text(f, "auth.name");
-  const char* name = NULL == given || '\0' == given[0] ? f->credname : given;
-
-  if (0 == strcmp(f->where, "query")) {
-    char* next = secrets_requery(url, name, token);
+  if (0 == strcmp(where, "query")) {
+    char* next = secrets_requery(url, name, sent);
     if (NULL == next) return url;
     free(*owned);
     *owned = next;
@@ -492,8 +497,90 @@ static const char* secrets_reauth(SecretsFeature* f, const char* url, voxgig_val
   }
 
   voxgig_value* headers = getp(fetchdef, "headers");
-  if (voxgig_is_map(headers)) secrets_recookie(headers, name, token);
+  if (!voxgig_is_map(headers)) return url;
+  if (0 == strcmp(where, "cookie")) {
+    secrets_recookie(headers, name, sent);
+    return url;
+  }
+
+  if (NULL == sent) return url;
+
+  char* lower = header_lower(name);
+  drop_header(headers, lower);
+  char* value = v_str_eq(getp(scheme, "kind"), "basic") ? secrets_pair(f, scheme, sent) : strdup(sent);
+  const char* prefix = f->lone ? secrets_text(f, "auth.prefix") : get_str(auth, "prefix");
+  if (NULL != value) {
+    // Empty prefix (a raw apiKey credential) must not add a leading space.
+    if (NULL == prefix || '\0' == prefix[0]) {
+      setp(headers, lower, v_str(value));
+    } else {
+      size_t n = strlen(prefix) + 1 + strlen(value) + 1;
+      char* buf = (char*)malloc(n);
+      snprintf(buf, n, "%s %s", prefix, value);
+      setp(headers, lower, v_str(buf));
+      free(buf);
+    }
+  }
+  free(value);
+  free(lower);
   return url;
+}
+
+// prepare_auth runs before the chain is asked here, at the transport, so each
+// scheme of the set whose credential the chain resolved, or the exchange
+// holds, is placed again where prepare_auth places it. A signing scheme is the
+// hmac feature's, which reads the resolved key itself.
+static const char* secrets_place(SecretsFeature* f, const HeaderNames* own, const char* url,
+                                 voxgig_value* fetchdef, char** owned) {
+  if (!secrets_authon(f)) return url;
+  voxgig_value* on = feature_option(f->rootctx, "hmac", "active");
+  bool signing = voxgig_is_bool(on) && voxgig_as_bool(on);
+  size_t n = secrets_count(f->schemes);
+  const char** tokens = (const char**)calloc(n + 1, sizeof(char*));
+  voxgig_value** lacking = (voxgig_value**)calloc(n + 1, sizeof(voxgig_value*));
+  size_t nlacking = 0;
+  bool held = false;
+  for (size_t i = 0; i < n; i++) {
+    voxgig_value* scheme = secrets_item(f->schemes, i);
+    bool signs = v_str_eq(getp(scheme, "kind"), "hmac");
+    if ((signs && signing) || scheme_carried(f->rootctx, scheme, f->lone, own)) continue;
+    const char* token = NULL;
+    if (NULL != f->exchange && (long)i == f->target) {
+      token = f->cred;
+    } else if (v_str_eq(getp(scheme, "kind"), "basic")) {
+      voxgig_value* slot = getp(scheme, "slot");
+      if (secrets_holds(f, get_str(slot, "user")) || secrets_holds(f, get_str(slot, "pass"))) {
+        voxgig_value* user = option_held(f->rootctx, get_str(slot, "user"));
+        token = voxgig_is_string(user) ? voxgig_as_string(user) : NULL;
+      }
+    } else if (!signs) {
+      const char* id = option_slot_id(scheme, NULL);
+      token = NULL == id ? NULL : get_str(f->held, id);
+    }
+    if (NULL != token && '\0' != token[0]) {
+      tokens[i] = token;
+      held = true;
+    } else {
+      lacking[nlacking++] = scheme;
+    }
+  }
+
+  if (held) drop_caller_headers(f->rootctx, getp(fetchdef, "headers"), own, lacking, nlacking);
+  const char* sent = url;
+  for (size_t i = 0; i < n; i++) {
+    if (NULL == tokens[i]) continue;
+    sent = secrets_replace(f, sent, fetchdef, secrets_item(f->schemes, i), tokens[i], owned);
+  }
+  free(tokens);
+  free(lacking);
+  return sent;
+}
+
+// Where prepare_auth placed the credential the API refused: the target's.
+static const char* secrets_reauth(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
+                                  char** owned) {
+  voxgig_value* target = secrets_target(f);
+  return NULL == target ? url : secrets_replace(f, url, fetchdef, target, f->cred, owned);
 }
 
 // Every value this feature resolves or buys is a secret the SDK handles,
@@ -504,7 +591,7 @@ static void secrets_setcred(SecretsFeature* f, const char* value) {
   free(f->cred);
   f->cred = strdup(NULL == value ? "" : value);
   if ('\0' != f->cred[0]) clean_add_cfg(f->cleancfg, f->cred);
-  if (v_is_map(f->shared)) setp(f->shared, "secrets", cmap(1, "credential", v_str(f->cred)));
+  secrets_share(f);
 }
 
 // ---- the exchange -----------------------------------------------------------
@@ -651,6 +738,13 @@ static voxgig_value* secrets_grantdef(SecretsFeature* f) {
     "redirect", v_str("manual"));
 }
 
+// Where a caller sets what buys a token: the record's option where the scheme
+// names one, else the feature's own. Malloc'd.
+static char* secrets_at(voxgig_value* slot, const char* key, const char* fkey) {
+  const char* id = NULL == slot ? NULL : get_str(slot, key);
+  return NULL != id && NULL != option_entry(id) ? strdup(option_path(id)) : feature_path("secrets", fkey);
+}
+
 // Buy an access token by the exchange's grant. Answers sekreto-style: a
 // pool-owned message, or NULL for success with the token in f->cred.
 static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
@@ -673,26 +767,32 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     return NULL;
   }
 
-  char* xpath = feature_path("secrets", "exchange");
+  // Each named by the option the caller sets it with.
+  voxgig_value* target = secrets_target(f);
+  voxgig_value* slot = secrets_buys(f, target) ? getp(target, "slot") : NULL;
   const char* missing = NULL;
   if (x->client) {
-    const char* held[2][3] = {
-      {f->clientid, SECRETS_CLIENT_ID, "clientid"},
-      {f->clientsecret, SECRETS_CLIENT_SECRET, "clientsecret"},
+    const char* held[2][4] = {
+      {f->clientid, f->clientnames[0], "id", "exchange.clientid"},
+      {f->clientsecret, f->clientnames[1], "secret", "exchange.clientsecret"},
     };
     for (int i = 0; i < 2 && NULL == missing; i++) {
       if (NULL == held[i][0] || '\0' == held[i][0][0]) {
+        char* at = secrets_at(slot, held[i][2], held[i][3]);
         missing = sek_fmt(f->pool,
           "secrets: no client credentials: the provider chain has no '%s', and "
-          "%s.%s is unset", held[i][1], xpath, held[i][2]);
+          "%s is unset", held[i][1], at);
+        free(at);
       }
     }
   } else if (NULL == f->refresh || '\0' == f->refresh[0]) {
+    char* at = secrets_at(slot, "refresh", "exchange.refresh");
+    bool or = '\0' != f->secretname[0] && 0 != strcmp(f->secretname, f->refreshname);
     missing = sek_fmt(f->pool,
-      "secrets: no refresh token: the provider chain has no '%s', and "
-      "%s.refresh is unset", f->secretname, xpath);
+      "secrets: no refresh token: the provider chain has no '%s%s%s', and "
+      "%s is unset", f->refreshname, or ? "' or '" : "", or ? f->secretname : "", at);
+    free(at);
   }
-  free(xpath);
   if (NULL != missing) return missing;
 
   // Without exchange.url the token endpoint is RELATIVE to the base, which
@@ -793,7 +893,7 @@ static sek_err secrets_refuse(void* ctx, sek_pool* pool, const char* method, con
 // own cache is off with it); a FAILURE is never kept, so a transient vault
 // outage never poisons the client - the next request asks again. Answers
 // the provider's own message, or NULL.
-static const char* secrets_hold(SecretsFeature* f, Context* ctx);
+static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit);
 
 // A value the chain resolved, held by the feature and registered.
 static void secrets_held(SecretsFeature* f, char** slot, const char* value) {
@@ -802,75 +902,98 @@ static void secrets_held(SecretsFeature* f, char** slot, const char* value) {
   if ('\0' != (*slot)[0]) clean_add_cfg(f->cleancfg, *slot);
 }
 
+static bool secrets_sends(SecretsFeature* f, const char* id) {
+  for (size_t i = 0; i < f->nsends; i++) {
+    if (0 == strcmp(f->sends[i], id)) return true;
+  }
+  return false;
+}
+
 static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   if (NULL != f->initerr) return f->initerr;
   if (f->cache && f->resolved) return NULL;
   if (NULL == f->sek || !secrets_authon(f)) return NULL;
 
-  // The client-credentials grant asks the chain for the client's pair, not
-  // for `name`.
+  // A miss after a hit, with caching off, withdraws the credential. A
+  // credential each scheme sends decides the hit. A provider ERROR fails the
+  // op (via the transport gate); only a MISS falls through.
+  bool hit = true;
+  f->refused = NULL;
+  for (size_t i = 0; i < f->nnames; i++) {
+    char* found = NULL;
+    sek_err err = sek_try(f->sek, f->names[i], &found);
+    if (NULL != err) return err;
+    if (NULL == found) {
+      if (secrets_sends(f, f->ids[i])) hit = false;
+      voxgig_map_erase(voxgig_as_map(f->held), f->ids[i]);
+    } else {
+      clean_add_cfg(f->cleancfg, found);
+      setp(f->held, f->ids[i], v_str(found));
+    }
+  }
+  secrets_share(f);
+
+  // The client-credentials grant asks the chain for the client's pair.
   if (NULL != f->exchange && f->exchange->client) {
     char* id = NULL;
     char* secret = NULL;
-    f->refused = NULL;
-    sek_err cerr = sek_try(f->sek, SECRETS_CLIENT_ID, &id);
-    if (NULL == cerr) cerr = sek_try(f->sek, SECRETS_CLIENT_SECRET, &secret);
+    sek_err cerr = sek_try(f->sek, f->clientnames[0], &id);
+    if (NULL == cerr) cerr = sek_try(f->sek, f->clientnames[1], &secret);
     if (NULL != cerr) return cerr;
     f->track.resolves++;
     secrets_held(f, &f->clientid, id);
     secrets_held(f, &f->clientsecret, secret);
-    return secrets_hold(f, ctx);
+    return secrets_hold(f, ctx, hit);
   }
-
-  char* found = NULL;
-  f->refused = NULL;
-  sek_err err = sek_try(f->sek, f->secretname, &found);
-  if (NULL != err) {
-    // A provider ERROR fails the op (via the transport gate); only a MISS
-    // falls through.
-    return err;
-  }
-  f->track.resolves++;
 
   if (NULL == f->exchange) {
-    // A hit is the credential. An UNCACHED miss after an earlier hit is a
-    // revocation: the chain now says no provider has the secret, so the
-    // resolved value must not keep going out on the wire. (An explicit
-    // apikey OPTION is never lost here - it seats FIRST in the chain as a
-    // memory provider, so the chain HITS while one is set.)
-    secrets_setcred(f, found);
-    f->resolved = true;
+    // An UNCACHED miss after an earlier hit is a revocation: the chain now
+    // says no provider has the secret, so the resolved value must not keep
+    // going out on the wire, and only a hit is kept.
+    f->track.resolves++;
+    secrets_setcred(f, NULL == f->tokenid ? NULL : get_str(f->held, f->tokenid));
+    f->resolved = hit;
     return NULL;
   }
 
+  // A refresh token is asked for by its record's id, else the credential's name.
+  char* found = NULL;
+  sek_err err = sek_try(f->sek, f->refreshname, &found);
+  if (NULL == err && NULL == found && '\0' != f->secretname[0] &&
+      0 != strcmp(f->secretname, f->refreshname)) {
+    err = sek_try(f->sek, f->secretname, &found);
+  }
+  if (NULL != err) return err;
+  f->track.resolves++;
+
   // Exchanging: what the chain resolved is the REFRESH token, kept for
-  // every later purchase. A miss is not fatal here - an explicit `apikey`
-  // may already hold a usable access token, and the API is what gets to
-  // say whether it does.
+  // every later purchase. A miss is not fatal here - the credential the
+  // caller set may already be a usable access token, and the API is what
+  // gets to say whether it does.
   free(f->refresh);
   f->refresh = strdup(found ? found : "");
   if ('\0' != f->refresh[0]) clean_add_cfg(f->cleancfg, f->refresh);
 
-  return secrets_hold(f, ctx);
+  return secrets_hold(f, ctx, hit);
 }
 
-static const char* secrets_hold(SecretsFeature* f, Context* ctx) {
+static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit) {
   if ('\0' == f->cred[0]) {
     // A starting access token supplied as the OPTION: read from the frozen
     // options map (no feature ever writes it).
-    const char* held = secrets_text(f, "apikey");
+    const char* held = secrets_slot(f, NULL);
     if (NULL != held && '\0' != held[0]) secrets_setcred(f, held);
   }
   if ('\0' != f->cred[0]) {
     // Spend it: if it is stale the API answers with an expiry status and
     // the wrapper buys another, which is the same path expiry takes anyway.
-    f->resolved = true;
+    f->resolved = hit;
     return NULL;
   }
 
   const char* berr = secrets_buy(f, ctx);
   if (NULL != berr) return berr;
-  f->resolved = true;
+  f->resolved = hit;
   return NULL;
 }
 
@@ -901,8 +1024,18 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     *err = context_make_error(ctx, "secrets_init", f->initerr);
     return NULL;
   }
+  // A call that passes the client's one credential itself needs nothing
+  // resolved or bought for it.
+  HeaderNames own = own_headers(ctx);
+  voxgig_value* target = secrets_target(f);
+  bool mine = NULL != target && scheme_carried(f->rootctx, target, f->lone, &own);
+  if (mine && f->lone) {
+    header_names_free(&own);
+    return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  }
   const char* rerr = secrets_resolve(f, ctx);
   if (NULL != rerr) {
+    header_names_free(&own);
     f->track.refused++;
     *err = NULL != f->refused ? f->refused : context_make_error(ctx, "secrets_resolve", rerr);
     f->refused = NULL;
@@ -911,15 +1044,17 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
 
   secrets_renew(f, ctx);
 
-  // Inject the resolved credential into THIS request (prepare_auth placed it
-  // from the options apikey; the chain-resolved value lives in feature state
-  // instead). A credential in the query rides in the URL sent.
+  // Inject what the chain resolved into THIS request (prepare_auth placed the
+  // options; the chain-resolved values live in feature state instead). A
+  // credential in the query rides in the URL sent.
   char* owned = NULL;
-  const char* sent = secrets_reauth(f, url, fetchdef, &owned);
+  const char* sent = secrets_place(f, &own, url, fetchdef, &owned);
+  header_names_free(&own);
 
-  // A refusal of an unauthenticated request is not an expired token, and
-  // retrying would transmit the credential that auth off withholds.
-  if (NULL == f->exchange || !secrets_authon(f)) {
+  // A refusal of an unauthenticated request, or of the call's own credential,
+  // is not an expired token, and retrying would transmit the credential that
+  // auth off withholds.
+  if (NULL == f->exchange || !secrets_authon(f) || mine) {
     voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, err);
     free(owned);
     return out;
@@ -977,6 +1112,24 @@ static void secrets_fail(SecretsFeature* f, const char* msg) {
   if (NULL == f->initerr) f->initerr = strdup(msg);
 }
 
+// The name the chain is asked for a record by: its id, or for the credential
+// of a set of one scheme the name the caller gives.
+static const char* secrets_name_of(SecretsFeature* f, const char* named, voxgig_value* scheme,
+                                   const char* id) {
+  const char* sends = option_slot_id(scheme, NULL);
+  return f->lone && '\0' != named[0] && NULL != sends && 0 == strcmp(id, sends) ? named : id;
+}
+
+// A value the caller set joins the first store under its name. Registered
+// even with no name to ask by, since it is a secret the SDK handles.
+static void secrets_give(SecretsFeature* f, sek_map** given, const char* name, const char* value) {
+  if (NULL == value || '\0' == value[0]) return;
+  clean_add_cfg(f->cleancfg, value);
+  if (NULL == name || '\0' == name[0]) return;
+  if (NULL == *given) *given = sek_map_new(f->pool);
+  sek_map_set(*given, name, value);
+}
+
 // Init is sync by feature contract: build the chain, never look anything up
 // here.
 static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
@@ -990,20 +1143,23 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   f->cleancfg = ctx->cleancfg;
   f->shared = ctx->shared;
 
+  // What prepare_auth places: the config declares auth only where it places a
+  // credential, and the client's set gives each scheme's kind and placement,
+  // with auth on or off. A bought token goes to the scheme that buys one,
+  // else to the set's first that sends a credential.
+  voxgig_value* schemes = getp(option_declared_set(ctx), "scheme");
+  f->schemes = v_is_list(schemes) ? schemes : v_list();
+  size_t nschemes = secrets_count(f->schemes);
+  for (size_t i = 0; i < nschemes && 0 > f->target; i++) {
+    if (secrets_buys(f, secrets_item(f->schemes, i))) f->target = (long)i;
+  }
+  for (size_t i = 0; i < nschemes && 0 > f->target; i++) {
+    if (!v_str_eq(getp(secrets_item(f->schemes, i), "kind"), "hmac")) f->target = (long)i;
+  }
+  voxgig_value* tscheme = secrets_target(f);
+  f->lone = 1 == nschemes;
   f->declared = voxgig_is_map(config_option(ctx, option_entry("auth")));
-  voxgig_value* basic = config_option(ctx, option_entry("auth.basic"));
-  f->basic = voxgig_is_bool(basic) && voxgig_as_bool(basic);
-  voxgig_value* schemes = NULL == ctx->config ? NULL : getp(ctx->config, "schemes");
-  for (size_t i = 0; v_is_list(schemes) && i < voxgig_as_list(schemes)->len; i++) {
-    if (v_str_eq(getp(voxgig_as_list(schemes)->items[i], "kind"), "basic")) f->basic = true;
-  }
-  voxgig_value* where = config_option(ctx, option_entry("auth.in"));
-  f->where = v_str_eq(where, "query") ? "query" : v_str_eq(where, "cookie") ? "cookie" : "header";
-  voxgig_value* credname = config_option(ctx, option_entry("auth.name"));
-  if (voxgig_is_string(credname) && '\0' != voxgig_as_string(credname)[0]) {
-    free(f->credname);
-    f->credname = strdup(voxgig_as_string(credname));
-  }
+  f->tokenid = option_slot_id(tscheme, NULL);
 
   // WRAP FIRST. The fail-closed gate needs the seam whatever happens
   // below - a chain that fails to build must still refuse to send - so the
@@ -1020,14 +1176,21 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   wrapped->state = st;
   util->fetcher = wrapped;
 
-  f->secretname = fopt_str(options, "name", "apikey");
+  // The provider chain is asked for each credential by its option's id, or
+  // for the one of a set of one scheme by the name the caller gives.
+  const char* named = fopt_str(options, "name", "");
+  f->secretname = NULL == f->tokenid ? named : secrets_name_of(f, named, tscheme, f->tokenid);
+  // A refresh token is asked for by its record's id, else the credential's name.
+  const char* refreshid = secrets_buys(f, tscheme) ? get_str(getp(tscheme, "slot"), "refresh") : NULL;
+  f->refreshname = NULL == refreshid ? f->secretname : f->lone && '\0' != named[0] ? named : refreshid;
   f->cache = fopt_bool(options, "cache", true);
   f->pool = sek_pool_new();
 
   // Exchange config, normalised once. NULL when off, so every later
-  // decision is a NULL check.
+  // decision is a NULL check. A set with no scheme to place a bought token
+  // buys none.
   voxgig_value* xopts = fopt_map(options, "exchange");
-  if (fopt_bool(xopts, "active", false)) {
+  if (0 <= f->target && fopt_bool(xopts, "active", false)) {
     SecretsExchange* x = (SecretsExchange*)calloc(1, sizeof(SecretsExchange));
     x->client = 0 == strcmp(SECRETS_GRANT_CLIENT, fopt_str(xopts, "grant", "refresh_token"));
     x->scope = fopt_str(xopts, "scope", "");
@@ -1054,36 +1217,6 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     f->exchange = x;
   }
 
-  // The explicit credential, when set, is the first store in the chain.
-  //
-  // WHICH option that is depends on the exchange. Without one, the secret
-  // being resolved IS the credential the transport sends, so `apikey` is
-  // it. With one, the secret is a REFRESH token and `apikey` means the
-  // opposite thing - an access token the caller already holds - so the
-  // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-  // to serve as the starting access token (see secrets_resolve).
-  //
-  // Read DIRECTLY, not through fopt_str, which answers its default for an
-  // empty string: an explicitly EMPTY apikey means "defer to the chain". The
-  // client grant seats its client id and secret there instead.
-  const char* seatname[2] = {f->secretname, NULL};
-  const char* seatvalue[2] = {NULL, NULL};
-  if (NULL == f->exchange) {
-    seatvalue[0] = secrets_text(f, "apikey");
-  } else if (f->exchange->client) {
-    seatname[0] = SECRETS_CLIENT_ID;
-    seatvalue[0] = get_str(xopts, "clientid");
-    seatname[1] = SECRETS_CLIENT_SECRET;
-    seatvalue[1] = get_str(xopts, "clientsecret");
-  } else {
-    seatvalue[0] = get_str(xopts, "refresh");
-  }
-  for (int i = 0; i < 2; i++) {
-    if (NULL != seatvalue[i] && '\0' != seatvalue[i][0]) {
-      clean_add_cfg(f->cleancfg, seatvalue[i]);
-    }
-  }
-
   size_t cap = 4;
   size_t count = 0;
   sek_spec* specs = (sek_spec*)calloc(cap, sizeof(sek_spec));
@@ -1092,21 +1225,71 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     specs[count++] = (s); \
   } while (0)
 
-  sek_spec seat = sek_spec_new("memory");
-  seat.name = "options";
-  for (int i = 0; i < 2; i++) {
-    const char* explicit = seatvalue[i];
-    if (NULL == explicit || '\0' == explicit[0]) continue;
-    char* key = NULL;
-    sek_err kerr = sek_envkey(f->pool, seatname[i], "", &key);
-    if (NULL != kerr) {
-      secrets_fail(f, kerr);
-      continue;
-    }
-    if (NULL == seat.values) seat.values = sek_map_new(f->pool);
-    sek_map_set(seat.values, key, sek_own(f->pool, explicit));
+  // The explicit values, when set, are the first store in the chain: each
+  // record under the name the chain is asked for it by. Read DIRECTLY, not
+  // through fopt_str, which answers its default for an empty string: an
+  // explicitly EMPTY value means "defer to the chain".
+  sek_map* given = NULL;
+
+  // A scheme that buys its token is asked for that token alone, and with the
+  // exchange on, the chain holds what buys it instead.
+  size_t records = 0;
+  for (size_t i = 0; i < nschemes; i++) {
+    voxgig_value* slot = getp(secrets_item(f->schemes, i), "slot");
+    records += v_is_map(slot) ? voxgig_as_map(slot)->len : 0;
   }
-  if (NULL != seat.values) SPEC_PUSH(seat);
+  f->ids = (const char**)calloc(records + 1, sizeof(char*));
+  f->names = (const char**)calloc(records + 1, sizeof(char*));
+  f->sends = (const char**)calloc(records + 1, sizeof(char*));
+  for (size_t i = 0; i < nschemes; i++) {
+    voxgig_value* scheme = secrets_item(f->schemes, i);
+    if (NULL != f->exchange && (long)i == f->target) continue;
+    bool buys = secrets_buys(f, scheme);
+    const char* sends = option_slot_id(scheme, NULL);
+    voxgig_value* slot = getp(scheme, "slot");
+    voxgig_map* sm = v_is_map(slot) ? voxgig_as_map(slot) : NULL;
+    size_t nids = buys ? (NULL == sends ? 0 : 1) : NULL == sm ? 0 : sm->len;
+    for (size_t j = 0; j < nids; j++) {
+      voxgig_value* entry = buys ? NULL : sm->entries[j].value;
+      const char* id = buys ? sends : voxgig_is_string(entry) ? voxgig_as_string(entry) : NULL;
+      bool known = false;
+      for (size_t k = 0; NULL != id && k < f->nnames && !known; k++) known = 0 == strcmp(f->ids[k], id);
+      if (NULL == id || known) continue;
+      const char* name = secrets_name_of(f, named, scheme, id);
+      f->ids[f->nnames] = id;
+      f->names[f->nnames++] = name;
+      secrets_give(f, &given, name, secrets_option(f, id));
+      if (NULL != sends && 0 == strcmp(id, sends)) f->sends[f->nsends++] = id;
+    }
+  }
+
+  // The exchange reads the records of the scheme it buys for, where the set
+  // has one, else the feature's own options.
+  voxgig_value* xslot = secrets_buys(f, tscheme) ? getp(tscheme, "slot") : v_map();
+  if (NULL != f->exchange && f->exchange->client) {
+    const char* id = get_str(xslot, "id");
+    const char* secret = get_str(xslot, "secret");
+    if (NULL != id) f->clientnames[0] = id;
+    if (NULL != secret) f->clientnames[1] = secret;
+    secrets_give(f, &given, f->clientnames[0],
+      NULL != id ? secrets_option(f, id) : get_str(xopts, "clientid"));
+    secrets_give(f, &given, f->clientnames[1],
+      NULL != secret ? secrets_option(f, secret) : get_str(xopts, "clientsecret"));
+    const char* scope = get_str(xslot, "scope");
+    if (NULL != scope) {
+      const char* given = secrets_option(f, scope);
+      f->exchange->scope = NULL == given ? "" : given;
+    }
+  } else if (NULL != f->exchange) {
+    const char* refresh = get_str(xslot, "refresh");
+    secrets_give(f, &given, f->refreshname,
+      NULL != refresh ? secrets_option(f, refresh) : get_str(xopts, "refresh"));
+  }
+  if (NULL != given) {
+    sek_spec seat = sek_spec_new(NULL);
+    seat.provider = sek_provider_new(f->pool, given_lookup, given_describe, given);
+    SPEC_PUSH(seat);
+  }
 
   voxgig_value* providers = fopt_list(options, "providers");
   if (voxgig_is_list(providers)) {
@@ -1205,8 +1388,13 @@ Feature* feature_secrets_new(void) {
   f->active = true; // overridden by init from options
   f->add_opts = NULL;
   f->options = voxgig_new_undef();
-  f->where = "header";
-  f->credname = strdup("Authorization");
+  f->target = -1;
+  f->schemes = v_list();
+  f->held = v_map();
+  f->secretname = "";
+  f->refreshname = "";
+  f->clientnames[0] = SECRETS_CLIENT_ID;
+  f->clientnames[1] = SECRETS_CLIENT_SECRET;
   f->cred = strdup("");
   f->refresh = strdup("");
   f->clientid = strdup("");

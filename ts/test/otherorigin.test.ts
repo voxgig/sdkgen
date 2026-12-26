@@ -38,6 +38,16 @@ const STATED = 'STATED-canary-l1k5m3'
 
 const HMAC_SCHEME = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, header: 'x-hmac' } }
 
+// The scheme a bought token goes to, beside the one that signs.
+const BEARER_TOKEN = {
+  name: 'bearer', kind: 'bearer', slot: { token: 'token' }, credential: ['token'],
+  auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' },
+}
+
+function credentialSet(...schemes: any[]): any {
+  return { name: schemes.map((s) => s.name).join('+'), scheme: schemes, option: [], credential: [] }
+}
+
 const CREDENTIAL_NAMES = ['authorization', 'cookie', 'x-api-key', 'x-hmac']
 
 
@@ -72,7 +82,7 @@ function core(lang: Lang): any {
 }
 
 
-// The memory provider sekreto reads the values the options gave from.
+// The provider chain the feature builds from the options, asked in order.
 const envkey = (name: string) => String(name).toUpperCase().replace(/[^A-Z0-9]/g, '_')
 
 class MemorySekreto {
@@ -82,7 +92,7 @@ class MemorySekreto {
   }
   async try(name: string): Promise<any> {
     for (const provider of this.providers) {
-      const value = provider?.values?.[envkey(name)]
+      const value = 'function' === typeof provider?.lookup ? provider.lookup(name) : undefined
       if (undefined !== value) {
         return value
       }
@@ -113,14 +123,13 @@ type Stack = { client: any, utility: any, rootctx: any, core: any, clean: any,
 // clean registry, and the features' wrappers over the base transport.
 function stack(lang: Lang, spec: {
   features?: { name: string, options?: any }[], base?: any, wrap?: (inner: any) => any,
-  options?: any,
+  options?: any, set?: any,
 } = {}): Stack {
   const mods = core(lang)
   const cleanmod = utilityModule(lang, 'CleanUtility')
   const options: any = {
     base: apibase,
-    apikey: KEY,
-    secret: HSECRET,
+    key: { id: KEY, secret: HSECRET },
     headers: { 'x-opt': OPT, cookie: 'sid=' + COOKIE },
     auth: { prefix: 'Bearer' },
     system: { fetch: globalThis.fetch },
@@ -129,7 +138,7 @@ function stack(lang: Lang, spec: {
   }
   const optmod = optionUtility(lang)
   const optable = optmod.makeOptionTable(options, {
-    featureorder: [], testmode: false, scheme: HMAC_SCHEME,
+    featureorder: [], testmode: false, set: spec.set ?? credentialSet(HMAC_SCHEME),
     allowmethod: optmod.allowSet('GET,HEAD,PUT,POST,PATCH,DELETE'), allowop: optmod.allowSet(''),
   })
   const utility: any = {
@@ -391,14 +400,16 @@ describe('otherorigin: a bare request', () => {
           { name: 'secrets', options: {
             exchange: { active: true, url: apibase + '/token', statuses: [403], refresh: REFRESH } } },
         ],
+        set: credentialSet(HMAC_SCHEME, BEARER_TOKEN),
       })
     }
 
     test(lang + ': the API itself is sent every credential, and a 403 there buys a token', async () => {
       arrivals.length = 0
-      tokens = 0
       const s = signed()
+      // The chain buys the scheme's first token as it resolves.
       await s.feature('secrets').resolve()
+      tokens = 0
       const res = await s.utility.fetcher(s.ctx(), apibase + '/guarded', { method: 'GET', headers: apiHeaders() })
       assert.equal(res.status, 200)
       assert.equal(tokens, 1)
@@ -413,9 +424,9 @@ describe('otherorigin: a bare request', () => {
 
     test(lang + ': another origin is sent no credential, and its 403 buys nothing', async () => {
       arrivals.length = 0
-      tokens = 0
       const s = signed()
       await s.feature('secrets').resolve()
+      tokens = 0
       await s.utility.fetcher(s.ctx(), apibase + '/guarded', { method: 'GET', headers: apiHeaders() })
       assert.equal(tokens, 1)
       const count = s.client._hmac.signed
@@ -688,7 +699,7 @@ describe('otherorigin: what a generated client sends to another origin', () => {
   for (const lang of LANGS) {
     test(lang + ': direct() with an absolute URL and no base sends the credential to that origin', async () => {
       arrivals.length = 0
-      const client = new SDK[lang]({ apikey: BEARER, headers: headers() })
+      const client = new SDK[lang]({ token: BEARER, headers: headers() })
       const res = await client.direct({ path: otherhost + '/direct', method: 'GET' })
       assert.equal(res.ok, true)
       assert.equal(at('api').length, 0)
@@ -702,7 +713,7 @@ describe('otherorigin: what a generated client sends to another origin', () => {
 
     test(lang + ': direct() with an absolute URL and a base stays on the base origin', async () => {
       arrivals.length = 0
-      const client = new SDK[lang]({ apikey: BEARER, base: apibase, headers: headers() })
+      const client = new SDK[lang]({ token: BEARER, base: apibase, headers: headers() })
       await client.direct({ path: otherhost + '/direct', method: 'GET' })
       assert.equal(at('other').length, 0)
       assert.deepEqual(at('api').map((a) => a.url), ['/' + otherhost.replace('//', '/') + '/direct'])
@@ -710,7 +721,7 @@ describe('otherorigin: what a generated client sends to another origin', () => {
 
     test(lang + ': an operation redirected to its point\'s declared server carries the credential', async () => {
       arrivals.length = 0
-      const client = new SDK[lang]({ apikey: BEARER, base: apibase, headers: headers() })
+      const client = new SDK[lang]({ token: BEARER, base: apibase, headers: headers() })
       await client.Planet().load({ id: 'declared' })
       const got = at('other')
       assert.deepEqual(got.map((a) => a.origin + a.url), [declared + '/planet/landed'])
@@ -723,7 +734,7 @@ describe('otherorigin: what a generated client sends to another origin', () => {
       async () => {
         for (const call of [(c: any) => c.Planet().load({ id: 'elsewhere' }), (c: any) => c.Planet().list()]) {
           arrivals.length = 0
-          const client = new SDK[lang]({ apikey: BEARER, base: apibase, headers: headers() })
+          const client = new SDK[lang]({ token: BEARER, base: apibase, headers: headers() })
           await call(client)
           const got = at('other')
           assert.equal(got.length, 1)

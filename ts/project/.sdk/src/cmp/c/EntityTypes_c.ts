@@ -6,7 +6,7 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,7 +15,7 @@ import {
 
 import { cVarName } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cTypeName } from './Language_c'
 
 
 // One C struct member line. `optional` -> a trailing marker (C has no
@@ -24,7 +24,9 @@ function memberLine(name: string, sentinel: any, optional: boolean, requiredBy?:
   const ct = canonToType(sentinel, LANG)
   const sep = ct.endsWith('*') ? '' : ' '
   const by = null == requiredBy ? '' : '; required by ' + requiredBy.join(', ')
-  return `  ${ct}${sep}${cVarName(name)};${optional ? '  // optional' + by : ''}\n`
+  const notes = [optional ? 'optional' + by : '', /^\w+$/.test(name) ? '' : JSON.stringify(name)]
+    .filter((note) => '' !== note).join('; ')
+  return `  ${ct}${sep}${cVarName(name)};${'' === notes ? '' : '  // ' + notes}\n`
 }
 
 
@@ -92,12 +94,13 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
       entityList.forEach((ent: any) => {
         const Name = ent.Name
+        const TypeName = cTypeName(ent, entityCollection(model))
         const fields = (ent.fields ? each(ent.fields) : [])
           .filter((f: any) => f.a !== false)
 
         emitStruct(
-          `// ${Name} is the typed data model for the ${ent.name} entity.`,
-          Name,
+          `// ${TypeName} is the typed data model for the ${ent.name} entity.`,
+          TypeName,
           fields.map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))
         )
 

@@ -5,7 +5,7 @@ import java.util.concurrent.{ConcurrentHashMap, ThreadLocalRandom}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Per-operation context threaded through the pipeline and feature hooks.
-class Context(ctxmap: JMap[String, Object], basectx: Context) {
+class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable {
 
   var id: String = "C" + (ThreadLocalRandom.current().nextInt(90000000) + 10000000)
   var out: JMap[String, Object] = new LinkedHashMap[String, Object]()
@@ -17,6 +17,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
   var point: JMap[String, Object] = null
   var config: JMap[String, Object] = null
   var entopts: JMap[String, Object] = null
+  // Open, as the tests build contexts by hand outside the SDK's package: the
+  // root context's is a copy, and neither a write nor a new map reaches a request.
   var options: JMap[String, Object] = null
   // The option table makeOptions builds; read it through utility/Option.scala.
   var optable: Array[Object] = null
@@ -182,6 +184,9 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     val stored = opmap.putIfAbsent(cacheKey, newop)
     if (stored != null) stored else newop
   }
+
+  // Field for field: what a field holds is shared.
+  override def clone(): Context = super.clone().asInstanceOf[Context]
 
   def makeError(code: String, msg: String): SdkError = new SdkError(code, msg, this)
 

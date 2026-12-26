@@ -15,6 +15,13 @@ function activeRecord(model: any, id: string): OptionRecord | undefined {
 }
 
 
+// The options the primary scheme binds, by slot: its credential first.
+function credentialIds(model: any): string[] {
+  return Object.values(fact(model.main[KIT], 'auth').slot ?? {})
+    .filter((id): id is string => 'string' === typeof id && null != activeRecord(model, id))
+}
+
+
 // Null where the record is retired or the model has none.
 function optionPath(model: any, id: string): string | null {
   return activeRecord(model, id)?.path ?? null
@@ -81,6 +88,7 @@ export type {
 }
 
 export {
+  credentialIds,
   optionPairs,
   optionMap,
   optionPath,

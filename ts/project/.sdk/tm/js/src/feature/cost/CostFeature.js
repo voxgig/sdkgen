@@ -85,12 +85,9 @@ class CostFeature extends BaseFeature {
 
     // Mark the context as running through the pipeline, so _charge knows a
     // PreDone is coming and does not commit the spend itself.
-    let pending = this._pending.get(ctx)
-    if (null == pending) {
-      pending = this._newPending()
-      this._pending.set(ctx, pending)
+    if (null == this._pending.get(ctx)) {
+      this._pending.set(ctx, this._newPending())
     }
-    pending.piped = true
 
     const limit = this._limit()
     if (0 >= limit) {
@@ -122,6 +119,14 @@ class CostFeature extends BaseFeature {
     let res
     let threw = false
 
+    // PrePoint's record. direct() and graphql() call the transport through
+    // _rawRequest, which dispatches no hook to file it, and an operation that
+    // has ended is filed already: such an attempt is committed below, or it
+    // would never be counted and could run past an onBudget: 'deny' ceiling.
+    const op = this._pending.get(ctx)
+    const pending = null == op || op.closed ? this._newPending() : op
+    pending.open++
+
     // A rejecting transport still costs an attempt. Without this, a run of
     // connection-level failures under `retry` (which catches the throw and
     // tries again) would be charged nothing at all, and an onBudget: 'deny'
@@ -134,15 +139,32 @@ class CostFeature extends BaseFeature {
       res = err
     }
 
-    const priced = this._price(ctx, res)
-    const client = this._client
-    const cost = client._cost
-
-    let pending = this._pending.get(ctx)
-    if (null == pending) {
-      pending = this._newPending()
-      this._pending.set(ctx, pending)
+    // An attempt still open when its operation ended was charged then.
+    if (!pending.closed) {
+      pending.open--
+      this._tally(ctx, pending, res)
     }
+    if (pending !== op) {
+      this._commit(ctx, pending, null == op ?
+        { key: '_.direct', entity: '_', op: 'direct' } : this._call(ctx), op)
+    }
+
+    if (threw) {
+      throw res
+    }
+
+    return res
+  }
+
+
+  _newPending() {
+    return { attempts: 0, amount: 0, reported: 0, estimated: 0, source: 'none', open: 0, closed: false, called: false }
+  }
+
+
+  // Adds one attempt, priced by its answer where one was read.
+  _tally(ctx, pending, res) {
+    const priced = this._price(ctx, res)
 
     pending.attempts++
 
@@ -160,28 +182,7 @@ class CostFeature extends BaseFeature {
       'reported' : 'estimated'] += priced.amount
     pending.source = priced.source
 
-    cost.total.attempts++
-
-    // direct() and graphql() call the transport through _rawRequest, which
-    // dispatches no pipeline hooks at all — no PrePoint to gate on, and no
-    // PreDone to commit. Their spend is committed here instead, or it would
-    // never be counted and could run past an onBudget: 'deny' ceiling
-    // indefinitely. `piped` is set by PrePoint, so its absence is the signal.
-    if (!pending.piped) {
-      this._commit(ctx, pending, { key: '_.direct', entity: '_', op: 'direct' })
-      this._pending.delete(ctx)
-    }
-
-    if (threw) {
-      throw res
-    }
-
-    return res
-  }
-
-
-  _newPending() {
-    return { attempts: 0, amount: 0, reported: 0, estimated: 0, source: 'none', piped: false }
+    this._client._cost.total.attempts++
   }
 
 
@@ -191,11 +192,9 @@ class CostFeature extends BaseFeature {
   }
 
 
-  // A failed operation still spent the money. When the pipeline throws,
-  // PreDone never runs, so without this the attempts are counted and the
-  // spend is not — and a budget could never see the cost of a call that
-  // failed. Committing is once-per-operation either way: whichever hook
-  // fires first consumes the pending entry.
+  // A failed operation still spent the money, and PreDone never runs when the
+  // pipeline throws. Committing is once-per-operation either way: whichever
+  // hook fires first closes the pending entry.
   PreUnexpected(ctx) {
     this._finish(ctx, false)
   }
@@ -206,10 +205,20 @@ class CostFeature extends BaseFeature {
       return
     }
     const pending = this._pending.get(ctx)
-    if (null == pending) {
+    if (null == pending || pending.closed) {
       return
     }
-    this._pending.delete(ctx)
+    pending.closed = true
+
+    // An attempt the deadline gave up on was sent all the same: charged here,
+    // as one that got no answer. It names the source only where no other did.
+    const { source } = pending
+    for (; 0 < pending.open; pending.open--) {
+      this._tally(ctx, pending, undefined)
+    }
+    if ('none' !== source) {
+      pending.source = source
+    }
 
     // A FAILED operation that made no attempt never reached the network:
     // PrePoint creates the pending entry to mark the context as piped, and
@@ -224,20 +233,28 @@ class CostFeature extends BaseFeature {
       return
     }
 
-    this._commit(ctx, pending, {
+    this._commit(ctx, pending, this._call(ctx))
+  }
+
+
+  // What the operation's spend is filed under.
+  _call(ctx) {
+    return {
       key: opFileKey(ctx),
       entity: (ctx.op && ctx.op.entity) || '_',
       op: (ctx.op && ctx.op.name) || '_',
       action: opAction(ctx),
-    })
+    }
   }
 
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
-  // attribution, and the record. Shared by PreDone and the raw-request path
-  // in _charge, which has no PreDone to reach.
+  // attribution, and the record. Shared by PreDone and by the attempts
+  // _charge commits, which have no PreDone to reach.
   // `call` names what the spend is filed under: its key, entity, op and action.
-  _commit(ctx, pending, call) {
+  // `ended` is the operation's own record, for an attempt sent after its end:
+  // it adds its spend, and a call only where the operation counted none.
+  _commit(ctx, pending, call, ended) {
     const client = this._client
     const cost = client._cost
 
@@ -249,7 +266,7 @@ class CostFeature extends BaseFeature {
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it — and, being server-stated, the
     // whole amount counts as reported.
-    const body = this._body(ctx)
+    const body = null == ended ? this._body(ctx) : null
     if (null != body) {
       amount = body
       reported = body
@@ -260,9 +277,12 @@ class CostFeature extends BaseFeature {
     this._spend(cost, amount, reported, estimated)
     const actor = (ctx.ctrl && ctx.ctrl.actor) || this._options.actor || 'anonymous'
 
-    cost.total.calls++
-    this._bump(cost.ops, call.key, amount)
-    this._bump(cost.actors, actor, amount)
+    const filed = ended || pending
+    const calls = filed.called ? 0 : 1
+    filed.called = true
+    cost.total.calls += calls
+    this._bump(cost.ops, call.key, amount, calls)
+    this._bump(cost.actors, actor, amount, calls)
 
     this._seq++
     const entry = {
@@ -359,12 +379,12 @@ class CostFeature extends BaseFeature {
   }
 
 
-  _bump(bucket, key, amount) {
+  _bump(bucket, key, amount, calls) {
     let b = bucket[key]
     if (null == b) {
       b = bucket[key] = { calls: 0, amount: 0 }
     }
-    b.calls++
+    b.calls += calls
     b.amount += amount
   }
 

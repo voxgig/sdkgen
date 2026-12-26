@@ -5,6 +5,7 @@
 -- plain functions, so neither requires the other.
 
 local xfer = require("utility.transfer")
+local optionmod = require("utility.option")
 
 local ATTEMPTS = 5
 
@@ -234,7 +235,8 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
         -- Only a digest of the whole file can stand for it.
         if digest == nil and opts.requireDigest == true then
           leave(ctx:make_error("binary_digest_required", "The server offered no digest of the " ..
-            "whole file with the rest of it, and this SDK requires one (option requireDigest)."))
+            "whole file with the rest of it, and this SDK requires one (option " ..
+            optionmod.feature_path("binary", "requireDigest") .. ")."))
         end
         part_of(res)
         transfer.restarted = false

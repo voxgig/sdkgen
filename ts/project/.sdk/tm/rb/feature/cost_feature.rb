@@ -38,6 +38,8 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @pending = {}
+    # The client's @_cost record and the sequence number change under the lock.
+    @lock = Mutex.new
     @seq = 0
   end
 
@@ -97,35 +99,47 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
 
     cost = @client.instance_variable_get(:@_cost)
     return if cost.nil?
-    return if cost["total"]["amount"] < limit
-
-    cost["budget"]["exceeded"] = true
+    spent = @lock.synchronize do
+      cost["budget"]["exceeded"] = true if cost["total"]["amount"] >= limit
+      cost["total"]["amount"]
+    end
+    return if spent < limit
 
     return unless "deny" == @options["onBudget"]
 
     err = ctx.make_error("cost_budget",
       "Cost budget of #{_numstr(limit)} #{cost['currency']} is spent " \
-      "(#{_numstr(cost['total']['amount'])} #{cost['currency']} used)")
+      "(#{_numstr(spent)} #{cost['currency']} used)")
 
     # Short-circuit endpoint resolution; the pipeline surfaces this error.
     ctx.out["point"] = err
     err
   end
 
+  # A rejecting transport still costs an attempt. Without this, a run of
+  # connection-level failures under "retry" (which rescues and tries again)
+  # would be charged nothing at all, and an onBudget "deny" ceiling could
+  # never stop it. So does an attempt that "timeout" interrupts: Ruby raises
+  # nothing there that a rescue of StandardError sees.
   def charge(ctx, url, fetchdef, inner)
-    # A rejecting transport still costs an attempt. Without this, a run of
-    # connection-level failures under "retry" (which rescues and tries again)
-    # would be charged nothing at all, and an onBudget "deny" ceiling could
-    # never stop it.
-    threw = nil
+    res = nil
+    ended = false
     begin
       res, err = inner.call(ctx, url, fetchdef)
-    rescue StandardError => ex
-      threw = ex
-      res = nil
-      err = ex
+      ended = true
+    rescue StandardError
+      ended = true
+      raise
+    ensure
+      _tally(ctx, res, ended)
     end
 
+    return res, err
+  end
+
+  # Prices one attempt and files it. `res` is nil for one that got no answer.
+  # One cut off before it ended names the source only where no other did.
+  def _tally(ctx, res, ended)
     amount, source = _price(ctx, res)
 
     entry = @pending[ctx]
@@ -146,10 +160,10 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     # category would corrupt the split.
     entry["amount"] += amount
     entry[%w[header body].include?(source) ? "reported" : "estimated"] += amount
-    entry["source"] = source
+    entry["source"] = source if ended || "none" == entry["source"]
 
     cost = @client.instance_variable_get(:@_cost)
-    cost["total"]["attempts"] += 1 unless cost.nil?
+    @lock.synchronize { cost["total"]["attempts"] += 1 } unless cost.nil?
 
     # direct() and graphql() reach the transport without dispatching any
     # pipeline hooks, so there is no PrePoint to gate on and no PreDone to
@@ -159,10 +173,6 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
       _commit(ctx, entry, { "key" => "_.direct", "entity" => "_", "op" => "direct" })
       @pending.delete(ctx)
     end
-
-    raise threw unless threw.nil?
-
-    return res, err
   end
 
   def _new_pending
@@ -234,17 +244,10 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
       source = "body"
     end
 
-    _spend(cost, amount, reported, estimated)
-
     actor = _actor(ctx)
 
-    cost["total"]["calls"] += 1
-    _bump(cost["ops"], call["key"], amount)
-    _bump(cost["actors"], actor, amount)
-
-    @seq += 1
     record_entry = {
-      "seq" => @seq,
+      "seq" => nil,
       "entity" => call["entity"],
       "op" => call["op"],
       "actor" => actor,
@@ -254,8 +257,17 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
       "attempts" => entry["attempts"],
     }
     record_entry["action"] = call["action"] unless call["action"].nil?
-    record = ctx.utility.clean.call(ctx, record_entry)
-    cost["last"] = record
+
+    # The spend, its sequence number and the last record change together.
+    record = @lock.synchronize do
+      _spend(cost, amount, reported, estimated)
+      cost["total"]["calls"] += 1
+      _bump(cost["ops"], call["key"], amount)
+      _bump(cost["actors"], actor, amount)
+      @seq += 1
+      record_entry["seq"] = @seq
+      cost["last"] = ctx.utility.clean.call(ctx, record_entry)
+    end
 
     sink = @options["sink"]
     if sink.is_a?(Proc)
@@ -310,6 +322,7 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     num * _per_unit
   end
 
+  # _spend and _bump run under the lock.
   def _spend(cost, amount, reported, estimated)
     cost["total"]["amount"] += amount
     cost["total"]["reported"] += reported

@@ -13,6 +13,7 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._debug record).
+  private val lock = new Object()
   var entries: JList[JMap[String, Object]] = new ArrayList[JMap[String, Object]]()
 
   private val DEBUG_ENTRY_KEY = "debug_entry"
@@ -194,10 +195,12 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
     // above never saw.
     entry = cleaned(ctx, entry)
 
-    this.entries.add(entry)
-    val max = FeatureOptions.foptInt(this.options, "max", 100)
-    while (this.entries.size() > max) {
-      this.entries.remove(0)
+    lock.synchronized {
+      this.entries.add(entry)
+      val max = FeatureOptions.foptInt(this.options, "max", 100)
+      while (this.entries.size() > max) {
+        this.entries.remove(0)
+      }
     }
 
     this.options.get("onEntry") match {

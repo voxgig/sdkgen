@@ -13,9 +13,11 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
 
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
-  private var seed: Long = 1
   private var faults: (Context, Object, JMap[String, Object]) => Object = (_, res, _) => res
 
+  // The generator's seed and the activity tracking change under the lock.
+  private val lock = new Object()
+  private var seed: Long = 1
   var calls: Int = 0
   var applied: JList[JMap[String, Object]] = new ArrayList[JMap[String, Object]]()
 
@@ -37,8 +39,10 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
 
   private def simulate(ctx: Context, url: String, fetchdef: JMap[String, Object], inner: FetcherFn): Object = {
     val opts = this.options
-    this.calls += 1
-    val call = this.calls
+    val call = lock.synchronized {
+      this.calls += 1
+      this.calls
+    }
 
     val appliedRec = new LinkedHashMap[String, Object]()
 
@@ -111,17 +115,22 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
   }
 
   // Deterministic 0..1 pseudo-random via a linear congruential generator.
-  private def rand(): Double = {
+  private def rand(): Double = lock.synchronized {
     this.seed = (this.seed * 1103515245L + 12345L) & 0x7fffffffL
     this.seed.toDouble / 0x7fffffffL.toDouble
   }
 
   private def track(ctx: Context, appliedRec: JMap[String, Object]): Unit = {
-    this.applied.add(appliedRec)
-    if (ctx.ctrl != null && ctx.ctrl.explain != null) {
-      val rec = new LinkedHashMap[String, Object]()
-      rec.put("calls", java.lang.Integer.valueOf(this.calls))
-      rec.put("applied", this.applied)
+    val explain = ctx.ctrl != null && ctx.ctrl.explain != null
+    val rec = new LinkedHashMap[String, Object]()
+    lock.synchronized {
+      this.applied.add(appliedRec)
+      if (explain) {
+        rec.put("calls", java.lang.Integer.valueOf(this.calls))
+        rec.put("applied", new ArrayList[JMap[String, Object]](this.applied))
+      }
+    }
+    if (explain) {
       ctx.ctrl.explain.put("netsim", rec)
     }
   }

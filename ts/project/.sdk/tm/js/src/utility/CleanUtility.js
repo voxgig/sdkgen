@@ -32,49 +32,50 @@ function normkey(key) {
 }
 
 
+// The names a list of keys gives, each as a key is compared.
 /**
  * @param {any} keys
  * @returns {string[]}
  */
-function splitkeys(keys) {
-  return String(null == keys ? '' : keys)
-    .split(/\s*,\s*/)
-    .map(normkey)
-    .filter((k) => '' !== k)
+function cleanKeys(keys) {
+  return cleanValues(keys).map(normkey).filter((k) => '' !== k)
 }
 
 
-// The comma-separated literal values a caller registers; a list is taken
-// as-is for a caller that has one.
 /**
  * @param {any} values
  * @returns {string[]}
  */
-function splitvalues(values) {
-  if (Array.isArray(values)) {
-    return values.filter((v) => 'string' === typeof v)
-  }
-  return String(null == values ? '' : values)
-    .split(/\s*,\s*/)
-    .filter((v) => '' !== v)
+function cleanValues(values) {
+  return Array.isArray(values) ? values.filter((v) => 'string' === typeof v) : []
 }
 
 
-// The spec carries numbers as strings, so every target reads it alike.
 /**
  * @param {any} val
  * @param {number} dflt
  * @returns {number}
  */
 function count(val, dflt) {
-  const n = Math.floor(Number(val))
-  return Number.isFinite(n) && 0 <= n ? n : dflt
+  return Number.isInteger(val) && 0 <= val ? val : dflt
 }
 
 
-// The derived block makeOptions builds; a context without options (makeError
-// is reached with a bare one) falls back to the schema defaults, read where
-// the option records put them, so nothing leaves raw for want of a constructor.
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+/**
+ * @returns {Record<string, any>}
+ */
+function cleanDefaults() {
+  return Object.fromEntries(['active', 'keys', 'values', 'mask', 'hint', 'min'].map((key) => {
+    const entry = OPTION['clean.' + key]
+    return [key, undefined !== entry?.default ? entry.default :
+      getpath(OPTSPEC, entry?.path ?? 'clean.' + key)]
+  }))
+}
+
+
+// A context without options (makeError accepts a bare one) still masks by
+// the defaults.
 /**
  * @param {Partial<Context>} [ctx]
  * @returns {CleanConfig}
@@ -84,8 +85,7 @@ function cleanConfig(ctx) {
   if (null != derived) {
     return derived
   }
-  return makeCleanConfig(Object.fromEntries(['active', 'keys', 'mask', 'hint', 'min']
-    .map((key) => [key, getpath(OPTSPEC, OPTION['clean.' + key]?.path ?? 'clean.' + key)])))
+  return makeCleanConfig(cleanDefaults())
 }
 
 
@@ -97,7 +97,7 @@ function makeCleanConfig(cleanopts) {
   const opts = cleanopts || {}
   return {
     active: false !== opts.active,
-    keys: splitkeys(opts.keys),
+    keys: cleanKeys(opts.keys),
     values: [],
     mask: 'string' === typeof opts.mask ? opts.mask : '[redacted]',
     hint: count(opts.hint, 0),
@@ -550,9 +550,10 @@ module.exports = {
   clean,
   cleanAdd,
   cleanAddSensitive,
+  cleanDefaults,
   cleanKey,
   cleanSecret,
+  cleanValues,
   makeCleanConfig,
   setMessage,
-  splitvalues,
 }

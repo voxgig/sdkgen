@@ -16,16 +16,17 @@ namespace util {
 struct OptionDerived {
   Value featureorder = Value::undef();
   bool testmode = false;
-  Value scheme = Value::undef();
+  Value set = Value::undef();
   Value allowmethod = Value::undef();
   Value allowop = Value::undef();
 };
 
-// Where a caller set a moved or retired option; no entry where none is set.
+// The refusal of an option set in a former form or path, retired or unused:
+// its code, the path, and the words that follow it. No code where none is set.
 struct OptionRefusal {
-  const OptionEntry* entry = nullptr;
+  std::string code;
   std::string at;
-  bool moved = false;
+  std::string text;
 };
 
 // Each option in slot order.
@@ -38,7 +39,24 @@ Value featureOptions(const CtxPtr& ctx, const std::string& name);
 
 Value makeOptionTable(const Value& opts, const OptionDerived& derived);
 OptionRefusal refusedOption(const Value& opts);
+std::string kindOf(const Value& val);
 Value allowSet(const Value& list);
+
+// The client's set of schemes: none where auth is off, the first for a
+// context built by hand.
+Value authSet(const CtxPtr& ctx);
+// The client's set whether or not auth is off. Undef where the API declares none.
+Value declaredSet(const CtxPtr& ctx);
+// A credential's value: what the secrets feature resolved, else the option's.
+Value heldOption(const CtxPtr& ctx, const std::string& id);
+// The id of the option a slot of a scheme reads; the credential's slot where
+// slot is empty. Empty where the scheme has none.
+std::string slotId(const Value& scheme, const std::string& slot = "");
+
+// Unused here, kept for a project's own code: the set's first scheme, a slot's option.
+Value authScheme(const CtxPtr& ctx);
+Value declaredScheme(const CtxPtr& ctx);
+Value slotOption(const CtxPtr& ctx, const Value& scheme, const std::string& slot = "");
 
 // An option's value in an options map, as a context without a table reads it.
 Value optionRead(const Value& options, const OptionEntry* entry);

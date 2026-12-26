@@ -21,6 +21,7 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._paging record).
+  private val lock = new Object()
   var last: JMap[String, Object] = null
 
   private val LINK_NEXT_RE: Pattern =
@@ -277,7 +278,9 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     }
 
     result.paging = paging
-    this.last = paging
+    lock.synchronized {
+      this.last = paging
+    }
 
     if (ctx.ctrl != null) {
       // The Context shares the caller's paging map by reference, so refill
@@ -422,6 +425,7 @@ object PagingFeature {
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""
+    spec.followed = true
     spec.query = query
   }
 

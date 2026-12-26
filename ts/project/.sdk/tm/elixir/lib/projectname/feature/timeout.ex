@@ -91,7 +91,10 @@ defmodule ProjectName.Feature.Timeout do
 
   defp track(f, ms) do
     client = S.getprop(f, "client")
-    track = F.track_node(client, "_timeout", S.jm(["count", 0, "ms", ms]))
-    S.setprop(track, "count", S.getprop(track, "count") + 1)
+
+    F.locked(f, fn ->
+      track = F.track_node(client, "_timeout", S.jm(["count", 0, "ms", ms]))
+      S.setprop(track, "count", S.getprop(track, "count") + 1)
+    end)
   end
 end

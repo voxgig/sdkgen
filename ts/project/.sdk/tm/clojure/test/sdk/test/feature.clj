@@ -185,6 +185,30 @@
 (defn- rstatus [res] (core/oget (get res "result") :status))
 (defn- rcode [res] (:code (get res "error")))
 
+;; The proxy a call to http://api.test is given under these proxy options.
+(defn- routed-through [& options]
+  (let [[server calls] (recording-server nil)]
+    (h-op (make-harness [(apply fspec "proxy" options)] :server server))
+    (mget (vs/getprop (nth @calls 0) "fetchdef") "proxy")))
+
+(defn proxy-env-probe []
+  (mapv #(routed-through "fromEnv" true "url" "" "noProxy" %) [(vs/jt) (vs/jt "other.test")]))
+
+;; A JVM cannot set its own environment, so the probe runs in a child JVM.
+(defn- proxy-env-child []
+  (let [pb (ProcessBuilder. ^java.util.List
+            [(.orElse (.command (.info (java.lang.ProcessHandle/current))) "java")
+             (str "-Xmx" (quot (.maxMemory (Runtime/getRuntime)) 1048576) "m")
+             "-XX:+UseSerialGC" "-XX:TieredStopAtLevel=1"
+             "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
+             "(require 'sdk.test.feature) (pr (sdk.test.feature/proxy-env-probe)) (flush) (System/exit 0)"])
+        _ (.putAll (.environment pb) {"HTTPS_PROXY" "http://env-proxy:8080" "NO_PROXY" "api.test"})
+        _ (.redirectError pb java.lang.ProcessBuilder$Redirect/INHERIT)
+        proc (.start pb)
+        text (slurp (.getInputStream proc))]
+    (t/is-eq (.waitFor proc) 0 text)
+    text))
+
 (defn- cancelling []
   (let [finish (+ (System/currentTimeMillis) 50)]
     (vs/jm "signal" (fn [] (>= (System/currentTimeMillis) finish)))))
@@ -245,9 +269,10 @@
     [h (h-feature h "test")]))
 
 ;; One request to the mock transport, as an operation on a slot point sends it.
-(defn- slot-call [h way headers & {:keys [body id slot explain] :or {id "d1" slot "file"}}]
+(defn- slot-call [h way headers & {:keys [body id slot explain parts]
+                                   :or {id "d1" slot "file" parts (vs/jt "doc" "{id}" "file")}}]
   (let [[opname side] (if (= "read" way) ["load" "response"] ["update" "body"])
-        point (vs/jm "parts" (vs/jt "doc" "{id}" "file") "select" (vs/jm "$action" slot)
+        point (vs/jm "parts" parts "select" (vs/jm "$action" slot)
                      side (vs/jm "kind" "raw" "binary" true))
         ctx (core/make-context (vs/jm "opname" opname "entity" (fake-entity "doc")
                                       "reqmatch" (vs/jm "id" id) "reqdata" (vs/jm "id" id)
@@ -426,7 +451,13 @@
                (slot-call h "read" {} :explain explain)
                (t/is-eq (sort (vs/keysof (vs/getpath explain "test.slot"))) ["etag" "size" "type"] "explain")
                (t/is-eq (sort (vs/keysof (vs/getpath ((get @f "slots")) "doc.d1.file"))) ["etag" "size" "type"] "slots")
-               (t/is-false (str/includes? (str (vs/jsonify ((get @f "slots"))) (vs/jsonify explain)) "abc") "no content")))))
+               (t/is-false (str/includes? (str (vs/jsonify ((get @f "slots"))) (vs/jsonify explain)) "abc") "no content"))
+             ;; A route with no parameter keeps the explain record it finds,
+             ;; whose map the caller may be reading.
+             (let [earlier (vs/jm "query" "q") explain (vs/jm "test" earlier)]
+               (slot-call h "read" {} :explain explain :parts (vs/jt "doc" "file"))
+               (t/is-eq [(vec (vs/keysof earlier)) (vec (sort (vs/keysof (vs/getprop explain "test"))))]
+                        [["query"] ["query" "slot"]] "the earlier record")))))
   nil)
 
 (defn run [rec]
@@ -583,6 +614,27 @@
            (fn [] (let [server (fn [_fctx _u _fd] (Thread/sleep 50) [(make-response 200 (vs/jm "ok" true) nil) nil])
                         h (make-harness [(fspec "timeout" "ms" 10)] :server server)]
                     (t/is-eq (rcode (h-op h)) "timeout" "timeout"))))
+    ;; The attempt the deadline gave up on is priced with no answer to read.
+    (check "timeout-cost-names-the-source-of-an-answered-attempt" "timeout"
+           (fn [] (when (and (present? "cost") (present? "retry"))
+                    (let [sent (atom 0)
+                          release (promise)
+                          server (fn [_fctx _u _fd]
+                                   (when (= 1 (swap! sent inc)) @release)
+                                   [(make-response 200 (vs/jm "ok" true) (vs/jm "x-cost" "2")) nil])
+                          h (make-harness [(fspec "cost" "header" "x-cost" "perUnit" 1 "unit" 5)
+                                           (fspec "timeout" "ms" 250)
+                                           (fspec "retry" "retries" 1 "minDelay" 0)] :server server)
+                          res (h-op h)
+                          record (mget (h-track h "_cost") "last")]
+                      (deliver release true)
+                      (t/is-eq (get res "ok") true "the second attempt answers")
+                      (t/is-eq [(mget record "source") (double (mget record "amount")) (mget record "attempts")]
+                               ["header" 7.0 2] "last")))))
+    (check "timeout-leaves-an-explain-map-no-transport-wrote" "timeout"
+           (fn [] (let [h (make-harness [(fspec "timeout" "ms" 1000)])
+                        explain (java.util.Collections/unmodifiableMap (vs/jm "mark" 1))]
+                    (t/is-eq (get (h-op h :ctrl (vs/jm "explain" explain)) "ok") true "ok"))))
     (check "timeout-inactive-does-not-wrap" "timeout"
            (fn [] (let [h (make-harness [(fspec "timeout" "active" false)])]
                     (t/is-eq (get (h-op h) "ok") true "ok"))))
@@ -718,6 +770,16 @@
                         h (make-harness [(fspec "idempotency" "keygen" (fn [] "K1"))] :server server)]
                     (h-op h :opname "create" :path "/w")
                     (t/is-eq (mget (vs/getprop (vs/getprop (nth @calls 0) "fetchdef") "headers") "Idempotency-Key") "K1" "K1"))))
+    (check "idempotency-empty-header-reads-as-the-default" "idempotency"
+           (fn [] (let [[server calls] (recording-server nil)
+                        h (make-harness [(fspec "idempotency" "header" "")] :server server)]
+                    (h-op h :opname "create" :path "/w")
+                    (let [headers (vs/getprop (vs/getprop (nth @calls 0) "fetchdef") "headers")]
+                      (t/is-some (mget headers "Idempotency-Key") "key")
+                      (t/is-false (.containsKey ^java.util.Map headers "") "a header with no name"))
+                    (t/is-true (core/transfer-idempotent?
+                                (:rootctx h) (vs/jm "method" "POST" "headers" (vs/jm "Idempotency-Key" "k1")))
+                               "the transfer reads the key the feature sends"))))
 
     ;; ---- rbac (short-circuit) ----
     (check "rbac-denies-before-network" "rbac"
@@ -803,7 +865,8 @@
                              (let [ctx (core/make-context (vs/jm "utility" (core/make-utility)) nil)
                                    cleanopts (vs/jm "active" active)]
                                (when keys (.put ^java.util.Map cleanopts "keys" keys))
-                               (core/oset! ctx :options (t/at-path (vs/jm "apikey" secret "clean" cleanopts)))
+                               (.put cleanopts "values" (vs/jt secret))
+                               (core/oset! ctx :options (t/at-path (vs/jm "clean" cleanopts)))
                                (core/oset! ctx :config (vs/jm "options" (vs/jm)))
                                {:options (core/u-make-options ctx) :cleancfg (core/oget ctx :cleancfg)}))
             secret-harness (fn [specs active]
@@ -835,7 +898,7 @@
                           (t/is-true (holds-secret? (mget (h-track off "_metrics") "ops")) "clean off")))))
         (check "action-keys: an action under a sensitive key name is masked in the record and bucket names" "rbac"
                (fn [] (when (and (present? "metrics") (present? "cost"))
-                        (let [so (secret-options true "apikey,action")
+                        (let [so (secret-options true (vs/jt "action"))
                               mask (mget (:cleancfg so) "mask")
                               h (make-harness [(fspec "rbac" "rules" (vs/jm "episode.load:audio" "audio")
                                                       "permissions" (vs/jt "audio"))
@@ -1020,6 +1083,19 @@
                       (t/is-eq (vs/size recs) 2 "2")
                       (t/is-eq (mget (vs/getelem recs 0) "seq") 2 "seq 2")
                       (t/is-eq (mget (vs/getelem recs 1) "seq") 3 "seq 3")))))
+    ;; Half the calls fail, so each reaches PreDone and then PreUnexpected.
+    (check "audit-keeps-nothing-of-a-finished-call" "audit"
+           (fn [] (when (present? "netsim")
+                    (let [h (make-harness [(fspec "netsim" "failEvery" 2 "failStatus" 500) (fspec "audit")])
+                          calls (mapv (fn [i] (get (h-op h :path (str "/w/" i)) "ctx")) (range 20))
+                          called (set calls)
+                          held (reduce + (map (fn [v] (cond (map? v) (count (filter called (keys v)))
+                                                            (coll? v) (count (filter called v))
+                                                            :else 0))
+                                              (vals @(h-feature h "audit"))))]
+                      (t/is-eq (vs/size (mget (h-track h "_audit") "records")) 20 "one record per call")
+                      (t/is-eq held 0 (str "the feature still holds " held " of 20 finished calls"))
+                      (t/is-true (every? #(true? (core/out-get % "audit_seen")) calls) "each call's context carries the mark")))))
 
     ;; ---- one call, one id ----
     (check "telemetry-debug-audit-one-call-context-id" "telemetry"
@@ -1199,6 +1275,10 @@
                           h2 (make-harness [(fspec "proxy")] :server server2)]
                       (h-op h2)
                       (t/is-nil (mget (vs/getprop (nth @calls2 0) "fetchdef") "proxy") "no proxy no url")))))
+    (check "proxy-from-env-fills-an-empty-option" "proxy"
+           (fn [] (t/is-eq (proxy-env-child) "[nil \"http://env-proxy:8080\"]" "noProxy empty, then listed")))
+    (check "proxy-an-empty-url-is-no-url" "proxy"
+           (fn [] (t/is-nil (routed-through "url" "" "noProxy" (vs/jt)) "no proxy")))
 
     ;; ---- composition ----
     (check "cache-plus-netsim-hit-skips-failure" "cache"

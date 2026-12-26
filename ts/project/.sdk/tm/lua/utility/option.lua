@@ -5,6 +5,9 @@ local schema = require("schema")
 
 local OPTION = schema.OPTION
 
+-- The struct port's spelling of a JSON null, which a lua table cannot hold as nil.
+local NULLMARK = "__NULL__"
+
 
 local function walk(node, path)
   for key in string.gmatch(path, "[^.]+") do
@@ -17,14 +20,60 @@ local function walk(node, path)
 end
 
 
--- The names a comma-separated allow option lists, upper-cased, as a set.
-local function allow_set(names)
+local function split(path)
+  local keys = {}
+  for key in string.gmatch(path, "[^.]+") do
+    keys[#keys + 1] = key
+  end
+  return keys
+end
+
+
+-- A map as a caller writes one: not a list, and not an instance of a class.
+local function is_map(val)
+  if type(val) ~= "table" then
+    return false
+  end
+  local mt = getmetatable(val)
+  if mt ~= nil and not (type(mt) == "table" and mt.__jsontype == "object") then
+    return false
+  end
+  return vs.ismap(val)
+end
+
+
+-- Each option in slot order, then what make_options derives, in the slots after.
+local ENTRIES = {}
+for _, entry in pairs(OPTION) do
+  ENTRIES[#ENTRIES + 1] = entry
+end
+table.sort(ENTRIES, function(a, b) return a.slot < b.slot end)
+local SIZE = #ENTRIES
+
+
+-- The value at an option's path, else the default make_options fills there.
+local function given(options, entry)
+  if entry == nil or entry.path == nil then
+    return nil
+  end
+  local val = walk(options, entry.path)
+  if val == nil and entry.active == true then
+    return vs.clone(entry.default)
+  end
+  return val
+end
+
+
+-- The names an allow option lists, upper-cased, as a set.
+local function allow_set(list)
   local set = {}
-  if type(names) == "string" then
-    for name in string.gmatch(names, "[^,]+") do
-      local upper = string.upper((name:gsub("^%s+", ""):gsub("%s+$", "")))
-      if upper ~= "" then
-        set[upper] = true
+  if type(list) == "table" then
+    for _, name in ipairs(list) do
+      if type(name) == "string" then
+        local upper = string.upper((name:gsub("^%s+", ""):gsub("%s+$", "")))
+        if upper ~= "" then
+          set[upper] = true
+        end
       end
     end
   end
@@ -37,30 +86,45 @@ local function allows(set, item)
 end
 
 
--- Each option in slot order, then what make_options derives, in the slots after.
-local ENTRIES = {}
-for _, entry in pairs(OPTION) do
-  ENTRIES[#ENTRIES + 1] = entry
+-- An option's value as ts writes it into a message: a list joined by commas.
+local function listed(val)
+  if type(val) ~= "table" then
+    return tostring(val == nil and "" or val)
+  end
+  local parts = {}
+  for _, v in ipairs(val) do
+    parts[#parts + 1] = tostring(v)
+  end
+  return table.concat(parts, ",")
 end
-table.sort(ENTRIES, function(a, b) return a.slot < b.slot end)
-local SIZE = #ENTRIES
+
 
 local DERIVED = {
   featureorder = { slot = SIZE },
   testmode = { slot = SIZE + 1 },
-  scheme = { slot = SIZE + 2 },
+  set = { slot = SIZE + 2 },
   allowmethod = { slot = SIZE + 3,
-    derive = function(options) return allow_set(walk(options, OPTION["allow.method"].path)) end },
+    derive = function(options) return allow_set(given(options, OPTION["allow.method"])) end },
   allowop = { slot = SIZE + 4,
-    derive = function(options) return allow_set(walk(options, OPTION["allow.op"].path)) end },
+    derive = function(options) return allow_set(given(options, OPTION["allow.op"])) end },
 }
 
--- Each feature's options by the key its source reads.
+-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+local CREDENTIAL_SLOT = {
+  apikey = "key", bearer = "token", basic = "user", hmac = "id", client = "token", refresh = "token",
+}
+
+-- Each feature's options by the key its source reads, and those keys in slot order.
 local FEATURE = {}
+local FEATURE_KEYS = {}
 for _, entry in ipairs(ENTRIES) do
   if entry.feature ~= nil and entry.key ~= nil then
-    FEATURE[entry.feature] = FEATURE[entry.feature] or {}
+    if FEATURE[entry.feature] == nil then
+      FEATURE[entry.feature] = {}
+      FEATURE_KEYS[entry.feature] = {}
+    end
     FEATURE[entry.feature][entry.key] = entry
+    table.insert(FEATURE_KEYS[entry.feature], entry.key)
   end
 end
 
@@ -83,8 +147,8 @@ local function untabled(ctx, entry)
     if type(root) == "table" and type(root.optable) == "table" then
       return root.optable[entry.slot]
     end
-    if type(client.options_map) == "function" then
-      options = client:options_map()
+    if type(client.options) == "function" then
+      options = client:options()
     end
   end
   if entry.derive ~= nil then
@@ -93,10 +157,7 @@ local function untabled(ctx, entry)
   if entry.active == false then
     return entry.default
   end
-  if entry.path == nil then
-    return nil
-  end
-  return walk(options, entry.path)
+  return given(options, entry)
 end
 
 
@@ -121,7 +182,7 @@ end
 
 -- The option a caller sets at a path, as the config's `needs` names it.
 local function option_at(ctx, path)
-  return option(ctx, AT[path])
+  return option(ctx, path ~= nil and AT[path] or nil)
 end
 
 
@@ -149,39 +210,84 @@ local function feature_path(name, key)
 end
 
 
--- One predicate for the constructor's credential check and the mark a call
--- carries. Given a context holding only an options map, it reads that map as
--- make_options does.
+-- One predicate for the constructor's credential check and the mark a call carries.
 local function secrets_active(ctx)
   return feature_option(ctx, "secrets", "active") == true
+    or feature_option(ctx, "station", "active") == true
 end
 
 
--- A feature's options in the shape its own model declares, wherever a project sets them.
-local function feature_options(ctx, name)
-  local given = walk(option(ctx, OPTION.feature), name)
+-- A copy of a map without the value at a path, and without a map that held only it.
+local function without(map, keys, i)
+  i = i or 1
+  local key = keys[i]
+  if not is_map(map) or map[key] == nil then
+    return map
+  end
   local out = {}
-  if type(given) == "table" then
-    for k, v in pairs(given) do
+  for k, v in pairs(map) do
+    out[k] = v
+  end
+  local inner = nil
+  if i < #keys then
+    inner = without(map[key], keys, i + 1)
+  end
+  if inner == nil or (is_map(inner) and next(inner) == nil) then
+    out[key] = nil
+  else
+    out[key] = inner
+  end
+  return out
+end
+
+
+-- A copy of a map with a value at a path, making the maps on the way.
+local function within(map, keys, val, i)
+  i = i or 1
+  local out = {}
+  if is_map(map) then
+    for k, v in pairs(map) do
       out[k] = v
     end
   end
+  local key = keys[i]
+  if i == #keys then
+    out[key] = val
+  else
+    out[key] = within(out[key], keys, val, i + 1)
+  end
+  return out
+end
+
+
+-- A feature's options by the keys its source reads, a dotted key as a map
+-- member, wherever the records place them.
+local function feature_options(ctx, name)
+  local set = walk(option(ctx, OPTION.feature), name)
+  local out = is_map(set) and set or {}
   local own = FEATURE[name]
   if own ~= nil then
     local prefix = OPTION.feature.path .. "." .. name .. "."
-    -- Every moved key goes before any is restored, since options may swap paths.
-    for key, entry in pairs(own) do
-      local path = entry.path
+    -- Every path a key replaces goes before any key is placed: a key may be another's path.
+    for _, key in ipairs(FEATURE_KEYS[name]) do
+      local path = own[key].path
       if string.sub(path, 1, #prefix) == prefix and path ~= prefix .. key then
-        out[string.match(string.sub(path, #prefix + 1), "^[^.]+")] = nil
+        out = without(out, split(string.sub(path, #prefix + 1)))
       end
     end
-    for _, entry in pairs(own) do
-      local val = option(ctx, entry)
+    for _, key in ipairs(FEATURE_KEYS[name]) do
+      local val = option(ctx, own[key])
       if val ~= nil then
-        out[entry.key] = val
+        out = within(out, split(key), val)
       end
     end
+  end
+  if out == set then
+    local copy = {}
+    for k, v in pairs(out) do
+      copy[k] = v
+    end
+    out = copy
   end
   return out
 end
@@ -204,20 +310,207 @@ local function make_option_table(opts, derived)
 end
 
 
--- Where a caller set a moved or retired option: the first, by id. Returns
--- the entry, the path it was set at, and whether it moved.
-local function refused_option(opts)
-  for _, entry in ipairs(ENTRIES) do
-    for _, at in ipairs(entry.was or {}) do
-      if walk(opts, at) ~= nil then
-        return entry, at, true
-      end
+-- A value's kind as the table's former forms name it.
+local function kind_of(val)
+  if val == NULLMARK then
+    return "null"
+  end
+  local t = type(val)
+  if t == "table" then
+    if vs.islist(val) then
+      return "list"
     end
-    if entry.retired ~= nil and walk(opts, entry.path) ~= nil then
-      return entry, entry.path, false
+    return is_map(val) and "map" or "other"
+  end
+  if t == "string" or t == "number" or t == "boolean" then
+    return t
+  end
+  return "other"
+end
+
+
+-- A value of the kind an option's former form took. A map where the options
+-- now sit beneath the same path is the former form only with a key of its own.
+local function former(val, at, from)
+  -- A lua table cannot hold nil, so the null a caller writes is false.
+  local kind = (from == "null" and val == false) and "null" or kind_of(val)
+  if kind ~= from then
+    return false
+  end
+  if from ~= "map" then
+    return true
+  end
+  local keys = {}
+  local prefix = at .. "."
+  for _, entry in ipairs(ENTRIES) do
+    if entry.active == true and string.sub(entry.path, 1, #prefix) == prefix then
+      keys[string.match(string.sub(entry.path, #prefix + 1), "^[^.]+")] = true
     end
   end
-  return nil
+  if next(keys) == nil then
+    return true
+  end
+  for key in pairs(val) do
+    if not keys[key] then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- Where an option set at a former path is set now: each option that names it.
+local function moved_to(at)
+  local paths = {}
+  for _, entry in ipairs(ENTRIES) do
+    if entry.active == true then
+      for _, was in ipairs(entry.was or {}) do
+        if was == at then
+          paths[#paths + 1] = entry.path
+          break
+        end
+      end
+    end
+  end
+  table.sort(paths)
+  return table.concat(paths, " or ")
+end
+
+
+local function depth(path)
+  local _, dots = string.gsub(path, "%.", "")
+  return dots + 1
+end
+
+
+-- The refusal for the deepest path a caller set in a former form or path, at
+-- all where retired, or as a credential no scheme reads, the first by id of
+-- paths as deep: its code, the path, and the words that follow it. A path an
+-- active option took over is refused as moved.
+local function refused_option(opts)
+  local refused = nil
+  local function deeper(at)
+    return refused == nil or depth(refused.at) < depth(at)
+  end
+  for _, entry in ipairs(ENTRIES) do
+    local earlier = entry.earlier
+    if type(earlier) == "table" and deeper(earlier.at)
+      and former(walk(opts, earlier.at), earlier.at, earlier.from) then
+      refused = { code = earlier.code, at = earlier.at, text = earlier.text }
+    end
+    for _, at in ipairs(entry.active == true and entry.was or {}) do
+      if deeper(at) and walk(opts, at) ~= nil then
+        refused = { code = "option_moved", at = at, text = "has moved: set " .. moved_to(at) .. " instead" }
+      end
+    end
+    if entry.retired ~= nil and deeper(entry.path) and walk(opts, entry.path) ~= nil then
+      refused = { code = "option_retired", at = entry.path, text = "is retired: " .. tostring(entry.retired) }
+    end
+    if entry.unused ~= nil then
+      local paths = { entry.path }
+      for _, at in ipairs(entry.was or {}) do paths[#paths + 1] = at end
+      for _, at in ipairs(paths) do
+        if deeper(at) and walk(opts, at) ~= nil and moved_to(at) == "" then
+          refused = { code = "option_unused", at = at, text = "is not used: " .. tostring(entry.unused) }
+        end
+      end
+    end
+  end
+  if refused == nil then
+    return nil
+  end
+  return refused.code, refused.at, refused.text
+end
+
+
+-- The client's set whether or not auth is off: the API's first where it is.
+local function declared_set(ctx)
+  local set = option(ctx, DERIVED.set)
+  if type(set) == "table" then
+    return set
+  end
+  local config = type(ctx) == "table" and ctx.config or nil
+  local sets = type(config) == "table" and config.sets or nil
+  if type(sets) ~= "table" or type(sets[1]) ~= "table" then
+    return nil
+  end
+  return sets[1]
+end
+
+
+-- The set of schemes the client authenticates with: none where auth is off,
+-- the API's first for a context built by hand.
+local function auth_set(ctx)
+  if option(ctx, OPTION["auth.active"]) == false then
+    return nil
+  end
+  return declared_set(ctx)
+end
+
+
+-- The id of the option a slot of a scheme reads; the credential's slot by default.
+local function slot_id(scheme, slot)
+  if type(scheme) ~= "table" or type(scheme.slot) ~= "table" then
+    return nil
+  end
+  local id = scheme.slot[slot or CREDENTIAL_SLOT[scheme.kind]]
+  return type(id) == "string" and id or nil
+end
+
+
+-- A credential's value: what the secrets feature resolved, else the option's.
+local function held_option(ctx, id)
+  if id == nil then
+    return nil
+  end
+  local client = type(ctx) == "table" and ctx.client or nil
+  local features = type(client) == "table" and client.features or nil
+  for _, f in ipairs(type(features) == "table" and features or {}) do
+    if type(f) == "table" and f.name == "secrets" and type(f.credential) == "function" then
+      local held = f:credential(id)
+      if type(held) == "string" and held ~= "" then
+        return held
+      end
+      break
+    end
+  end
+  return option(ctx, OPTION[id])
+end
+
+
+-- Unused here, kept for a project's own code: the declared set's first scheme
+-- whether or not auth is off.
+local function declared_scheme(ctx)
+  local set = declared_set(ctx)
+  local first = type(set) == "table" and type(set.scheme) == "table" and set.scheme[1] or nil
+  if type(first) ~= "table" then
+    return nil
+  end
+  local config = type(ctx) == "table" and ctx.config or nil
+  local schemes = type(config) == "table" and config.schemes or nil
+  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
+    if type(scheme) == "table" and scheme.name == first.name then
+      return scheme
+    end
+  end
+  return first
+end
+
+
+local function auth_scheme(ctx)
+  if option(ctx, OPTION["auth.active"]) == false then
+    return nil
+  end
+  return declared_scheme(ctx)
+end
+
+
+local function slot_option(ctx, scheme, slot)
+  local id = slot_id(scheme, slot)
+  if id == nil then
+    return nil
+  end
+  return option(ctx, OPTION[id])
 end
 
 
@@ -227,14 +520,24 @@ return {
   DERIVED = DERIVED,
   allow_set = allow_set,
   allows = allows,
+  auth_scheme = auth_scheme,
+  auth_set = auth_set,
   config_option = config_option,
+  declared_scheme = declared_scheme,
+  declared_set = declared_set,
   feature_option = feature_option,
   feature_options = feature_options,
   feature_path = feature_path,
+  held_option = held_option,
+  is_map = is_map,
+  kind_of = kind_of,
+  listed = listed,
   make_option_table = make_option_table,
   option = option,
   option_at = option_at,
   refused_option = refused_option,
   secrets_active = secrets_active,
+  slot_id = slot_id,
+  slot_option = slot_option,
   walk = walk,
 }

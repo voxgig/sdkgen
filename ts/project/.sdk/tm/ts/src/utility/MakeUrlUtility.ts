@@ -23,15 +23,16 @@ function makeUrl(ctx: Context): Error | string {
   }
 
 
-  let url = join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true)
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  let url = spec.followed ? spec.base + '/' + (spec.path || '').replace(spec.base ? /^\// : /^\/+/, '') :
+    join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true)
   let resmatch: Record<string, any> = {}
 
   // Sent with the request, never recorded as the entity's match.
   const authquery: string[] = spec.authquery || []
 
-  // A route ending in a slash keeps it, as defined or as passed to direct(), for
-  // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  const orig = ctx.point?.orig
+  // A route's final / is kept, for Django; a host with no path takes /, or luasocket reads a query as the host.
+  const orig = spec.followed ? undefined : ctx.point?.orig
   const slashed = ('string' === typeof orig && orig.endsWith('/')) ||
     ('string' === typeof spec.path && spec.path.endsWith('/'))
   if (slashed && !spec.suffix && !url.endsWith('/')) {

@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_js'
+import { exampleValue, testExample } from './utility_js'
 
 import { LANG, jsKey, jsObject, jsProp } from './Language_js'
 
@@ -52,9 +52,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const chosen = required.length ? required : items.slice(0, 3)
     const pairs = chosen.map((it: any) =>
       `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name, 'example_' + it.name)}`)
-    return `{ ${pairs.join(', ')} }`
+    return 0 === pairs.length ? '{}' : `{ ${pairs.join(', ')} }`
   }
-  const testCallArg = primaryArg('test01')
+  const test = testExample(model, exampleEntity, primaryOp)
   const stateCallArg = primaryArg('example')
   const stateDataLine = dataIdF
     ? `console.log(${jsProp('data', dataIdF)})`
@@ -64,11 +64,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead
   // and omits the stateful section (there is no op to retain state across).
   const testModeExample = 'list' === primaryOp
-    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testCallArg})
+    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${test.arg})
 // ${entityListVar(eVar, LANG)} is an array of ${eName} entities, one per mock record
 console.log(${entityListVar(eVar, LANG)}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
-    ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
+    ? `const ${eVar} = await client.${eName}().${primaryOp}(${test.arg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record
 console.log(${eVar}.data())`
     : `const result = await client.direct({ path: '/api/resource', method: 'GET' })
@@ -96,9 +96,10 @@ ${stateDataLine}
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
   // A client built over a templated URL needs the variables it has no default for.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const needs: [string, any][] = [
-    ...(authActive ? [['apikey', `'...'`] as [string, any]] : []),
-    ...(authBasic ? [['password', `'...'`] as [string, any]] : []),
+    ...(authActive && null != credId ? [[credId, `'...'`] as [string, any]] : []),
+    ...(authBasic && null != secretId ? [[secretId, `'...'`] as [string, any]] : []),
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]
@@ -160,10 +161,11 @@ console.log(fetchdef.headers)
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`js
-const client = ${model.const.Name}SDK.test()
+const client = ${test.client}
 
 ${testModeExample}
 \`\`\`

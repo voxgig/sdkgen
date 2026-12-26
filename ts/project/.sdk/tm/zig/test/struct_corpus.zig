@@ -1058,6 +1058,12 @@ const VALIDATE_GROUPS = [_]ValidateGroup{
     .{ .name = "range", .null_ = false },
     .{ .name = "rest", .null_ = false },
     .{ .name = "like", .null_ = false },
+    .{ .name = "keys", .null_ = false },
+    .{ .name = "match", .null_ = false },
+    .{ .name = "contains", .null_ = false },
+    .{ .name = "unique", .null_ = false },
+    .{ .name = "if", .null_ = false },
+    .{ .name = "defs", .null_ = false },
     .{ .name = "unknown", .null_ = false },
 };
 

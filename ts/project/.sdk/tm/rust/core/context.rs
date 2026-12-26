@@ -93,9 +93,9 @@ pub struct Context {
     pub point: RefCell<Value>,
     pub config: RefCell<Value>,
     pub entopts: RefCell<Value>,
-    /// The validated options, as a hook sees them. A write here reaches no
-    /// request: a context made from a client reads its table.
-    pub options: RefCell<Value>,
+    // The validated options, which options() copies out. A context built by
+    // hand takes its own in CtxSpec.
+    pub(crate) options: RefCell<Value>,
     // Each option read once by make_options, shared by every context of the client.
     pub(crate) optable: RefCell<Option<Rc<Vec<Value>>>>,
     /// The clean registry, beside the options rather than in them.
@@ -421,6 +421,12 @@ impl Context {
 
     pub fn client(&self) -> Option<Rc<ProjectNameSDK>> {
         self.client.borrow().get()
+    }
+
+    /// The validated options, as a hook sees them: a copy, so a write into it
+    /// reaches no request.
+    pub fn options(&self) -> Value {
+        vs::clone(&self.options.borrow())
     }
 
     // The client, or the error a request through this context ends with.

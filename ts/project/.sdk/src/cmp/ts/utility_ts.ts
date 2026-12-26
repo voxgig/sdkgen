@@ -6,9 +6,12 @@ import {
   canonKey,
   canonScalarKey,
   each,
+  mockExample,
   opParams,
+  opTypeShape,
   envName,
   fact,
+  credentialIds,
   optionPairs,
   serverVariableOption,
   templateSafe,
@@ -38,17 +41,19 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
   }
   const field = (entity && entity.fields ? each(entity.fields) : [])
     .find((f: any) => f && f.n === paramName) as any
-  return field && field.t
+  const opname = Object.keys(entity?.op ?? {}).find((name) => op === entity.op[name]) ?? ''
+  return field ? field.t :
+    opTypeShape(entity, opname).items.find((it: any) => paramName === it.name)?.type
 }
 
 
-function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+function exampleLiteral(type: unknown, placeholder: string): string {
   // canonScalarKey, not canonKey: a nullable field's sentinel is the union
   // ['`$ONE`', ['`$NUMBER`','`$NULL`']], which canonKey stringifies into
   // nothing recognizable — so a `number | null` id fell through to the
   // quoted placeholder and the example failed to compile against the type
   // generated from that very sentinel.
-  const key = canonScalarKey(paramCanonType(entity, op, paramName))
+  const key = canonScalarKey(type)
   if ('INTEGER' === key || 'NUMBER' === key) {
     return '1'
   }
@@ -65,6 +70,27 @@ function exampleValue(entity: any, op: any, paramName: string, placeholder: stri
     return 'null'
   }
   return jsQuote(placeholder)
+}
+
+
+function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+  return exampleLiteral(paramCanonType(entity, op, paramName), placeholder)
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) =>
+    exampleLiteral(it.type, it.id ? it.text : 'example_' + it.name), 3)
+  const seed = null == record ? '' :
+    jsObject([['entity', [[ent.name, [[key, jsObject(record)]]]]]], '')
+  return {
+    client: `${model.const.Name}SDK.test(${seed})`,
+    arg: null == call ? '' : jsObject(call),
+    seeded: null != record,
+  }
 }
 
 
@@ -151,9 +177,12 @@ function parsedJson(value: any): string {
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
-    ...(showSecret ? [['password', `process.env.${envName(model)}_SECRET`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `process.env.${envName(model)}_SECRET`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `'<${v.name}>'`]),
       'Required: this API\'s server URL is templated on these.'] as [string, any, string]]),
@@ -170,4 +199,5 @@ export {
   projectPath,
   exampleValue,
   quickClient,
+  testExample,
 }

@@ -1,15 +1,20 @@
 # ProjectName SDK concurrency test
 #
 # Requests in flight at once on one client, each in its own process, register
-# and clean secrets through the one registry the client holds.
+# and clean secrets through the one registry the client holds, and update the
+# one record each of the client's features keeps.
 
 defmodule ProjectName.ConcurrencyTest do
   use ExUnit.Case
 
-  alias ProjectName.Utility
+  alias ProjectName.{Feature, Utility}
   alias Voxgig.Struct, as: S
 
   @rounds 3
+  @feature_rounds 20
+  @abandoned_rounds 10
+  @signing_rounds 20
+  @purchase_ms 300
   @width 8
   @added 16
   @masked "a [redacted] b [redacted] c"
@@ -72,9 +77,9 @@ defmodule ProjectName.ConcurrencyTest do
     ProjectName.new(
       ProjectName.Omni.at_path(
         S.jm([
-          "auth", nil,
+          "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
-          "allow", S.jm(["op", "direct"]),
+          "allow", S.jm(["op", S.jt(["direct"])]),
           "system", S.jm(["fetch", fetch])
         ])
       )
@@ -175,5 +180,551 @@ defmodule ProjectName.ConcurrencyTest do
       assert [] == raised, "round #{round} raised: #{inspect(raised)}"
       assert_every_secret_masked(root, round)
     end
+  end
+
+  # What a feature's requests need beside active: its options, the transport's
+  # answer (:fail with a 503, :slow after the deadline), the figure in its
+  # record that counts each request once, and the option a record is sunk to.
+  defp feature_run(name) do
+    case name do
+      "audit" -> %{count: ["_audit", "records"], sink: "sink"}
+      "clienttrack" -> %{count: ["_clienttrack", "requests"]}
+      "cost" -> %{count: ["_cost", "total", "calls"], sink: "sink"}
+      "idempotency" -> %{options: ["methods", S.jt(["GET"])], count: ["_idempotency", "issued"]}
+      "log" -> %{options: ["logger", fn _record -> nil end]}
+      "metrics" -> %{count: ["_metrics", "total", "count"]}
+      "netsim" -> %{count: ["_netsim", "calls"]}
+      "proxy" -> %{options: ["url", "http://proxy.concurrency.test:3128"], count: ["_proxy", "routed"]}
+      "ratelimit" -> %{options: ["rate", 1_000_000]}
+      "rbac" -> %{options: ["rules", S.jm(["*", "read"]), "permissions", S.jt(["read"])], count: ["_rbac", "allowed"]}
+      "retry" -> %{options: ["count", 1, "delay", S.jm(["min", 0, "max", 0])], answer: :fail, count: ["_retry", "attempts"]}
+      "streaming" -> %{count: ["_streaming", "opened"]}
+      "telemetry" -> %{count: ["_telemetry", "spans"]}
+      "timeout" -> %{options: ["ms", 1], answer: :slow, count: ["_timeout", "count"]}
+      _ -> %{}
+    end
+  end
+
+  # A list of one record, or as answer says.
+  defp feature_fetch(answer) do
+    fn _url, _fetchdef ->
+      if :slow == answer, do: Process.sleep(50)
+      {status, text} = if :fail == answer, do: {503, "Service Unavailable"}, else: {200, "OK"}
+
+      {S.jm([
+         "status", status,
+         "statusText", text,
+         "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> S.jt([S.jm(["id", "c1"])]) end
+       ]), nil}
+    end
+  end
+
+  # A live client with the named feature active under options, or with none.
+  defp feature_client(name, options, answer) do
+    ProjectName.new(
+      ProjectName.Omni.at_path(
+        S.jm([
+          "auth", ProjectName.Omni.auth_off(),
+          "base", "http://concurrency.test/api",
+          "system", S.jm(["fetch", feature_fetch(answer)]),
+          "feature", if(nil == name, do: S.jm([]), else: S.jm([name, options]))
+        ])
+      )
+    )
+  end
+
+  # A list of the named entity on a client: nil, or what failed.
+  defp list_on(client, entname) do
+    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    res = S.getprop(ent, "_module").list(ent, nil, nil)
+    if S.islist(res), do: nil, else: res
+  rescue
+    err -> err
+  end
+
+  # The first of the SDK's entities whose list succeeds, or nil.
+  defp first_lister, do: first_lister(feature_client(nil, nil, nil))
+
+  # The first of the SDK's entities whose list succeeds on probe, or nil.
+  defp first_lister(probe) do
+    Code.ensure_loaded(ProjectName)
+
+    S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity"))
+    |> Enum.find(fn name ->
+      function_exported?(ProjectName, String.to_atom(name), 2) and nil == list_on(probe, name)
+    end)
+  end
+
+  # The figure at path in the client's record of a feature: a count, or the
+  # length of a list.
+  defp recorded(client, path) do
+    v = Enum.reduce(path, client, &S.getprop(&2, &1))
+    if S.islist(v), do: S.size(v), else: v
+  end
+
+  # Rounds of lists at once on one client with the feature active; false where
+  # the client refuses the feature's options.
+  defp feature_requests(name, run) do
+    {:ok, sunk} = Agent.start_link(fn -> [] end)
+    options = S.jm(["active", true] ++ Map.get(run, :options, []))
+
+    if nil != run[:sink],
+      do: S.setprop(options, run.sink, fn record -> Agent.update(sunk, &[S.getprop(record, "seq") | &1]) end)
+
+    client =
+      try do
+        feature_client(name, options, run[:answer])
+      rescue
+        err ->
+          IO.puts("features: the client refuses #{name}: #{Exception.message(err)}")
+          nil
+      end
+
+    # A feature can refuse a request by its shape, as validate refuses a list
+    # missing a required parameter: list an entity it accepts.
+    accepted =
+      if nil != client,
+        do: first_lister(feature_client(name, S.jm(["active", true] ++ Map.get(run, :options, [])), nil))
+
+    if nil != client and nil == accepted,
+      do: IO.puts("features: no entity lists with #{name} active")
+
+    if nil != accepted do
+      total = @feature_rounds * @width
+
+      raised =
+        Enum.flat_map(1..@feature_rounds, fn _ ->
+          at_once(fn _n ->
+            failed = list_on(client, accepted)
+            if nil != failed, do: raise("a list failed: " <> inspect(failed))
+          end)
+        end)
+
+      if nil == run[:answer] do
+        assert [] == raised, "#{length(raised)} of #{total} requests failed: #{inspect(hd(raised ++ [nil]))}"
+      else
+        assert total == length(raised),
+               "#{total - length(raised)} of #{total} requests succeeded against a #{run.answer} transport"
+      end
+
+      if nil != run[:count] do
+        got = recorded(client, run.count)
+        assert total == got, "#{Enum.join(tl(run.count), ".")} is #{got} after #{total} requests"
+      end
+
+      if nil != run[:sink] do
+        seqs = Agent.get(sunk, & &1)
+        distinct = length(Enum.uniq(seqs))
+        assert total == distinct, "#{length(seqs)} records carry #{distinct} distinct sequence numbers"
+      end
+    end
+
+    Agent.stop(sunk)
+    nil != accepted
+  end
+
+  # Requests at once on one client with each of the SDK's features active: what
+  # a feature keeps for the client is shared by every request, and counts each
+  # request once.
+  @tag timeout: 600_000
+  test "concurrent requests count once in each feature's record" do
+    case first_lister() do
+      nil ->
+        IO.puts("features: skipped, no entity of this SDK lists")
+
+      _ ->
+        names =
+          S.keysof(S.getprop(ProjectName.Config.shared_config(), "feature"))
+          |> Enum.reject(&("test" == &1))
+
+        outcomes =
+          for name <- names do
+            try do
+              if feature_requests(name, feature_run(name)), do: :ran, else: :skipped
+            rescue
+              err in ExUnit.AssertionError -> {:failed, name <> ": " <> err.message}
+            end
+          end
+
+        IO.puts("features: ran #{Enum.count(outcomes, &(:ran == &1))} of #{length(names)}")
+        failed = for {:failed, message} <- outcomes, do: message
+        assert [] == failed, Enum.join(failed, "; ")
+    end
+  end
+
+  # What a transport writes on a call.
+  defp written(ctx), do: [S.getprop(ctx, "out"), S.getprop(S.getprop(ctx, "ctrl"), "explain")]
+
+  # A feature between timeout and cost. An attempt writes on its call through
+  # it, as a wrapper does; its caller, which comes to PreResponse once it has an
+  # answer or has given up, reports how much of that its call holds.
+  defp held_feature(test) do
+    held = Feature.base("held")
+
+    Feature.install(held, "init", fn ctx, _options ->
+      utility = S.getprop(ctx, "utility")
+      inner = S.getprop(utility, "fetcher")
+
+      S.setprop(utility, "fetcher", fn ctx, url, fetchdef ->
+        answer = inner.(ctx, url, fetchdef)
+        for live <- written(ctx), do: S.setprop(live, "x-held", true)
+        answer
+      end)
+    end)
+
+    Feature.install(held, "PreResponse", fn ctx ->
+      send(test, {:marks, Enum.count(written(ctx), &(true == S.getprop(&1, "x-held")))})
+    end)
+
+    held
+  end
+
+  # An entity that lists, on an SDK that takes a feature of the test's own and
+  # these options; nil, saying why, where there is none.
+  defp held_lister(name, options) do
+    table = ProjectName.Schema.option()
+    lacking = Enum.find(["extend" | options], &(nil == table[&1] or nil != table[&1]["retired"]))
+    entname = if nil == lacking, do: first_lister()
+
+    if nil == entname do
+      why = if nil == lacking, do: "no entity of this SDK lists", else: "this SDK takes no #{lacking} option"
+      IO.puts("#{name}: skipped, #{why}")
+    end
+
+    entname
+  end
+
+  # Lists once on a new client whose transport reports each attempt it is sent
+  # and, where hold, answers none. Returns the client, the marks its caller
+  # reported, and the attempt's process: nil where none was sent.
+  defp held_list(entname, ms, hold, cost) do
+    test = self()
+
+    fetch = fn url, fetchdef ->
+      send(test, {:sent, self()})
+      if hold, do: Process.sleep(:infinity)
+      feature_fetch(nil).(url, fetchdef)
+    end
+
+    features =
+      if(cost, do: [S.jm(["name", "cost", "active", true, "unit", 1])], else: []) ++
+        [S.jm(["name", "held", "active", true]), S.jm(["name", "timeout", "active", true, "ms", ms])]
+
+    client =
+      ProjectName.new(
+        ProjectName.Omni.at_path(
+          S.jm([
+            "auth", ProjectName.Omni.auth_off(),
+            "base", "http://concurrency.test/api",
+            "system", S.jm(["fetch", fetch]),
+            "feature", S.jt(features),
+            "extend", S.jt([held_feature(test)])
+          ])
+        )
+      )
+
+    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    S.getprop(ent, "_module").list(ent, nil, S.jm(["explain", S.jm([]), "throw", false]))
+    assert_received {:marks, marks}
+
+    receive do
+      {:sent, attempt} -> {client, marks, attempt}
+    after
+      0 -> {client, marks, nil}
+    end
+  end
+
+  # Lists with a deadline that ends an attempt already sent: one too short for
+  # that is doubled.
+  defp abandon(entname, cost, ms \\ 5) do
+    {client, marks, attempt} = held_list(entname, ms, true, cost)
+
+    if nil == attempt do
+      abandon(entname, cost, 2 * ms)
+    else
+      refute Process.alive?(attempt), "an attempt past its deadline runs on"
+      assert 1 == recorded(client, ["_timeout", "count"])
+      {client, marks}
+    end
+  end
+
+  # An attempt runs in a process of its own, which has ended when the caller of
+  # one past its deadline goes on, so nothing it writes reaches that caller.
+  # What an attempt taken in time wrote does.
+  test "concurrent: an abandoned attempt leaves its call alone" do
+    entname = held_lister("timeout", ["feature.timeout.ms"])
+
+    if nil != entname do
+      seen = Enum.sum(for _ <- 1..@abandoned_rounds, do: elem(abandon(entname, false), 1))
+      IO.puts("timeout: #{@abandoned_rounds} abandoned attempt(s), #{seen} write(s) seen by the caller")
+      assert 0 == seen
+
+      {_client, marks, _attempt} = held_list(entname, 60_000, false, false)
+      assert 2 == marks, "the caller sees #{marks} of the 2 writes of an attempt taken in time"
+    end
+  end
+
+  # The attempts the client's cost feature charged, at a price of 1 each: those
+  # filed under an operation, and those under _.direct.
+  defp charged_attempts(client) do
+    ops = S.getprop(S.getprop(client, "_cost"), "ops")
+    {direct, own} = Enum.split_with(S.keysof(ops), &("_.direct" == &1))
+    amount = fn keys -> Enum.sum(for key <- keys, do: S.getprop(S.getprop(ops, key), "amount")) end
+    {amount.(own), amount.(direct)}
+  end
+
+  # cost files an attempt the deadline gave up on once, under the operation
+  # that sent it.
+  test "concurrent: an abandoned attempt is charged to its operation" do
+    entname = held_lister("cost", ["feature.timeout.ms", "feature.cost.unit"])
+
+    if nil != entname do
+      filed =
+        for _ <- 1..@abandoned_rounds do
+          {client, _marks} = abandon(entname, true)
+          assert 1 == recorded(client, ["_cost", "total", "calls"])
+          charged_attempts(client)
+        end
+
+      charged = Enum.sum(Enum.map(filed, &elem(&1, 0)))
+      direct = Enum.sum(Enum.map(filed, &elem(&1, 1)))
+
+      IO.puts("cost: #{@abandoned_rounds} timed out request(s) charged #{charged} attempt(s) " <>
+                "to their operation, #{direct} to _.direct")
+
+      assert {@abandoned_rounds, 0} == {charged, direct}
+    end
+  end
+
+  # The name of the SDK's hmac scheme, or nil.
+  defp hmac_scheme do
+    schemes = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    n = if S.islist(schemes), do: S.size(schemes), else: 0
+
+    Enum.find_value(0..(n - 1)//1, fn i ->
+      scheme = S.getelem(schemes, i)
+      if "hmac" == S.getprop(scheme, "kind"), do: S.getprop(scheme, "name")
+    end)
+  end
+
+  # Answers a token request with a new access token and an API request with a
+  # list of one record, counting each. While failing is set, a token request
+  # takes the moment a token endpoint takes and is answered 503.
+  defp signing_fetch(bought, sent, failing \\ nil) do
+    fn url, _fetchdef ->
+      {status, body} =
+        cond do
+          not String.ends_with?(url, "/auth/token") ->
+            :atomics.add(sent, 1, 1)
+            {200, S.jt([S.jm(["id", "c1"])])}
+
+          nil != failing and 1 == :atomics.get(failing, 1) ->
+            :atomics.add(bought, 1, 1)
+            Process.sleep(@purchase_ms)
+            {503, nil}
+
+          true ->
+            {200, S.jm(["access_token", "ACCESS#{:atomics.add_get(bought, 1, 1)}"])}
+        end
+
+      {S.jm([
+         "status", status,
+         "statusText", if(200 == status, do: "OK", else: "Service Unavailable"),
+         "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> body end
+       ]), nil}
+    end
+  end
+
+  # The name of the first set without a signing scheme, which the secrets
+  # feature can buy a token for, or nil.
+  defp buying_set do
+    sets = S.getprop(ProjectName.Config.shared_config(), "sets")
+    n = if S.islist(sets), do: S.size(sets), else: 0
+
+    Enum.find_value(0..(n - 1)//1, fn i ->
+      set = S.getelem(sets, i)
+      schemes = S.getprop(set, "scheme")
+      m = if S.islist(schemes), do: S.size(schemes), else: 0
+      signs = Enum.any?(0..(m - 1)//1, &("hmac" == S.getprop(S.getelem(schemes, &1), "kind")))
+      if m > 0 and not signs, do: S.getprop(set, "name")
+    end)
+  end
+
+  # A live client that signs each request with the key and the secret its
+  # secrets feature resolves from its options. Its exchange is on, and its
+  # set has no scheme to place a bought token, so it buys none.
+  defp signing_client(scheme, fetch) do
+    exchange = S.jm(["active", true])
+
+    ProjectName.new(
+      ProjectName.Omni.at_path(
+        ProjectName.Omni.bound(
+          S.jm([
+            "refresh", "CONCURRENCY-REFRESH",
+            "auth", S.jm(["scheme", scheme]),
+            "base", "http://concurrency.test/api",
+            "system", S.jm(["fetch", fetch]),
+            "feature",
+            S.jm([
+              "hmac", S.jm(["active", true]),
+              "secrets", S.jm(["active", true, "exchange", exchange])
+            ])
+          ]),
+          key: "concurrency-signing-id",
+          pass: "concurrency-signing-key"
+        )
+      )
+    )
+  end
+
+  # A live client whose secrets feature buys the credential its set sends,
+  # with the refresh token it is given.
+  defp buying_client(set, fetch) do
+    ProjectName.new(
+      ProjectName.Omni.at_path(
+        S.jm([
+          "refresh", "CONCURRENCY-REFRESH",
+          "auth", S.jm(["scheme", set]),
+          "base", "http://concurrency.test/api",
+          "system", S.jm(["fetch", fetch]),
+          "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
+        ])
+      )
+    )
+  end
+
+  defp listed(client, entname) do
+    failed = list_on(client, entname)
+    if nil != failed, do: raise("a list failed: " <> inspect(failed))
+  end
+
+  # Rounds of first requests at once, each round on two new clients: the
+  # requests of one are each signed once and buy nothing, and those of the
+  # other buy one token between them. A bought token goes to a scheme that
+  # sends a credential and never to one that signs, so no one client does
+  # both.
+  @tag timeout: 600_000
+  test "concurrent first requests buy one token and are each signed once" do
+    features = S.getprop(ProjectName.Config.shared_config(), "feature")
+    entname = first_lister()
+    scheme = hmac_scheme()
+    set = buying_set()
+
+    cond do
+      nil == S.getprop(features, "hmac") or nil == S.getprop(features, "secrets") ->
+        IO.puts("signing: skipped, this SDK lacks the hmac or the secrets feature")
+
+      nil == scheme ->
+        IO.puts("signing: skipped, this SDK declares no hmac scheme")
+
+      nil == set ->
+        IO.puts("signing: skipped, this SDK declares no set a bought token goes to")
+
+      nil == entname ->
+        IO.puts("signing: skipped, no entity of this SDK lists")
+
+      true ->
+        bought = :atomics.new(1, [])
+        unbought = :atomics.new(1, [])
+        sent = :atomics.new(1, [])
+
+        rounds =
+          for _ <- 1..@signing_rounds do
+            signer = signing_client(scheme, signing_fetch(unbought, sent))
+            buyer = buying_client(set, signing_fetch(bought, sent))
+            raised = at_once(fn _n -> listed(signer, entname) end)
+            raised = raised ++ at_once(fn _n -> listed(buyer, entname) end)
+            hmac = Enum.find(S.getprop(signer, "features"), &("hmac" == S.getprop(&1, "name")))
+            {length(raised), S.getprop(hmac, "signed")}
+          end
+
+        total = @signing_rounds * @width
+        failed = rounds |> Enum.map(&elem(&1, 0)) |> Enum.sum()
+        signed = rounds |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+        tokens = :atomics.get(bought, 1)
+
+        IO.puts("signing: #{@signing_rounds} signing clients signed #{signed} of #{total} requests " <>
+                  "and bought #{:atomics.get(unbought, 1)} token(s); " <>
+                  "#{@signing_rounds} buying clients bought #{tokens} token(s)")
+
+        assert 0 == failed, "#{failed} of #{2 * total} requests failed"
+        assert 2 * total == :atomics.get(sent, 1)
+        assert total == signed, "hmac.signed is #{signed} after #{total} requests"
+        assert 0 == :atomics.get(unbought, 1), "the signing clients bought #{:atomics.get(unbought, 1)} tokens"
+        assert @signing_rounds == tokens, "#{@signing_rounds} clients bought #{tokens} tokens"
+    end
+  end
+
+  # First requests at once on one client while its token endpoint fails: they
+  # make one purchase between them and each fails with its error, and the
+  # first request after it buys again.
+  @tag timeout: 120_000
+  test "concurrent first requests share one failed purchase" do
+    features = S.getprop(ProjectName.Config.shared_config(), "feature")
+    entname = first_lister()
+    set = buying_set()
+
+    cond do
+      nil == S.getprop(features, "secrets") ->
+        IO.puts("purchase: skipped, this SDK lacks the secrets feature")
+
+      nil == set ->
+        IO.puts("purchase: skipped, this SDK declares no set a bought token goes to")
+
+      nil == entname ->
+        IO.puts("purchase: skipped, no entity of this SDK lists")
+
+      true ->
+        made = :atomics.new(1, [])
+        sent = :atomics.new(1, [])
+        failing = :atomics.new(1, [])
+        :atomics.put(failing, 1, 1)
+        client = buying_client(set, signing_fetch(made, sent, failing))
+        raised = at_once(fn _n -> listed(client, entname) end)
+
+        shared =
+          Enum.count(raised, &String.contains?(Exception.message(&1), "token exchange failed: 503"))
+
+        first = :atomics.get(made, 1)
+        :atomics.put(failing, 1, 0)
+        after_failure = list_on(client, entname)
+
+        IO.puts("purchase: #{shared} of #{@width} first requests shared #{first} failed purchase(s)")
+
+        assert 1 == first, "#{@width} first requests made #{first} purchases"
+        assert @width == shared, "#{shared} of #{@width} first requests failed with the purchase's error"
+        assert nil == after_failure, "the request after the failure failed: " <> inspect(after_failure)
+        assert 2 == :atomics.get(made, 1)
+    end
+  end
+
+  # An application stops by killing each process its group leader leads, and
+  # the lock server must not be one of them.
+  test "the lock server outlives the application of the process that started it" do
+    leader = spawn(fn -> receive do: (:stop -> :ok) end)
+    parent = self()
+
+    spawn(fn ->
+      Process.group_leader(self(), leader)
+      send(parent, {:started, GenServer.start(ProjectName.Feature.Lock, nil)})
+      receive do: (:stop -> :ok)
+    end)
+
+    server =
+      receive do
+        {:started, {:ok, pid}} -> pid
+      end
+
+    for pid <- Process.list(), {:group_leader, leader} == Process.info(pid, :group_leader) do
+      Process.exit(pid, :kill)
+    end
+
+    alive = Process.alive?(server)
+    IO.puts("lock: the server #{if alive, do: "outlived", else: "died with"} its starter's application")
+    if alive, do: GenServer.stop(server)
+    send(leader, :stop)
+    assert alive
   end
 end

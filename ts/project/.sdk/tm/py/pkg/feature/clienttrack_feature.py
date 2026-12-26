@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import random
+import threading
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -23,6 +24,7 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
         self.session = ""
         self.requests = 0
 
@@ -40,12 +42,13 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
     def PostConstruct(self, ctx):
         if not self.active:
             return
-        self.session = self.options.get("sessionId") or self._genid("session")
-        self.client._clienttrack = {
-            "session": self.session,
-            "requests": 0,
-            "clientName": self._name(),
-        }
+        with self._lock:
+            self.session = self.options.get("sessionId") or self._genid("session")
+            self.client._clienttrack = {
+                "session": self.session,
+                "requests": 0,
+                "clientName": self._name(),
+            }
 
     def PreRequest(self, ctx):
         if not self.active:
@@ -56,24 +59,27 @@ class ProjectNameClienttrackFeature(ProjectNameBaseFeature):
             return
         if spec.headers is None:
             spec.headers = {}
-        if self.session == "":
-            self.session = self.options.get("sessionId") or self._genid("session")
+
+        # Requests at once share the session the first of them sets, and the
+        # last request id is the one generated last.
+        with self._lock:
+            if self.session == "":
+                self.session = self.options.get("sessionId") or self._genid("session")
+            session = self.session
+            self.requests += 1
+            request_id = self._genid("request")
+            client = self.client
+            track = getattr(client, "_clienttrack", None)
+            if track is None:
+                track = {"session": session, "requests": 0, "clientName": self._name()}
+                client._clienttrack = track
+            track["requests"] = self.requests
+            track["lastRequestId"] = request_id
 
         headers = self.options.get("headers") or {}
-        self.requests += 1
-        request_id = self._genid("request")
-
         self._set(spec.headers, headers.get("agent") or "User-Agent", self._name())
-        self._set(spec.headers, headers.get("client") or "X-Client-Id", self.session)
+        self._set(spec.headers, headers.get("client") or "X-Client-Id", session)
         spec.headers[headers.get("request") or "X-Request-Id"] = request_id
-
-        client = self.client
-        track = getattr(client, "_clienttrack", None)
-        if track is None:
-            track = {"session": self.session, "requests": 0, "clientName": self._name()}
-            client._clienttrack = track
-        track["requests"] = self.requests
-        track["lastRequestId"] = request_id
 
     # Do not clobber a caller-provided value (e.g. a custom User-Agent).
     def _set(self, headers, name, value):

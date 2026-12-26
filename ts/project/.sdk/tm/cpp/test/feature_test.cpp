@@ -3,7 +3,9 @@
 // harness (mirrors java test/FeatureTest.java). Each block runs only when
 // its feature is present in this SDK.
 
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <regex>
 #include <thread>
@@ -465,6 +467,32 @@ static void timeout_msZeroDisables() {
   if (!have({"timeout"})) return;
   auto h = fhMake(nullptr, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(0)}}))});
   ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success");
+}
+
+// The attempt the deadline gave up on is priced with no answer to read.
+static void timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+  if (!have({"timeout", "cost", "retry"})) return;
+  auto sent = std::make_shared<std::atomic<int>>(0);
+  std::promise<void> release;
+  std::shared_future<void> released = release.get_future().share();
+  FetcherFn server = [sent, released](CtxPtr, const std::string&, const Value&) -> Value {
+    if (1 == ++*sent) released.wait();
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"x-cost", Value("2")}}));
+  };
+  auto f = std::make_shared<CostFeature>();
+  auto h = fhMake(server,
+      {FF(f, fhMap({{"header", Value("x-cost")}, {"perUnit", Value(1)}, {"unit", Value(5)}})),
+       FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(250)}})),
+       FF(std::make_shared<RetryFeature>(), fhMap({{"retries", Value(1)}, {"minDelay", Value(0)}}))});
+  // The held attempt goes on reading the client after this test.
+  static std::vector<decltype(h)> keep;
+  keep.push_back(h);
+  FhOpResult res = h->op(fhOp("load"));
+  release.set_value();
+  ASSERT_TRUE(res.ok, "expected the second attempt to answer");
+  ASSERT_EQ_VAL(getp(f->last, "source"), Value("header"), "expected the answered attempt's source");
+  ASSERT_EQ_VAL(getp(f->last, "amount"), Value(7.0), "expected both attempts' prices");
+  ASSERT_EQ_VAL(getp(f->last, "attempts"), Value(2), "expected 2 attempts");
 }
 
 static void timeout_inactiveDoesNotWrap() {
@@ -1099,10 +1127,10 @@ static void actionKeys_costPricedApart() {
   ASSERT_EQ_VAL(getp(f->last, "action"), Value("audio"), "expected last.action audio");
 }
 
-// An action that holds a registered secret (the client's apikey) is cleaned
+// An action that holds a registered secret (a value the client cleans) is cleaned
 // wherever a consumer reads it, and still matched raw by a rule or a rate.
 static const std::string AK_SECRET = "ak-secret-action-canary-5d1e";
-static Value akSecretOpts() { return fhMap({{"apikey", Value(AK_SECRET)}}); }
+static Value akSecretOpts() { return fhMap({{"clean", fhMap({{"values", vlist({Value(AK_SECRET)})}})}}); }
 static Value akSecret() { return fhMap({{"$action", Value(AK_SECRET)}, {"id", Value("e1")}}); }
 
 template <typename M>
@@ -1153,7 +1181,7 @@ static void actionKeys_costBucketCleansTheAction() {
 // consumer reads it, and the raw rule still decides.
 static void actionKeys_sensitiveKeyMasksTheAction() {
   if (!have({"rbac", "metrics", "cost"})) return;
-  Value opts = fhMap({{"clean", fhMap({{"keys", Value("action")}})}});
+  Value opts = fhMap({{"clean", fhMap({{"keys", vlist({Value("action")})}})}});
   const std::string masked = "episode.load:[redacted]";
 
   auto rf = std::make_shared<RbacFeature>();
@@ -1568,6 +1596,44 @@ static void proxy_bypassesNoProxyHosts() {
   ASSERT_TRUE(getp(rec->fetchdef(0), "proxy").is_undef(), "expected noProxy bypass");
 }
 
+// MinGW declares neither setenv nor unsetenv.
+static void proxyEnv(const char* key, const char* val) {
+#ifdef _WIN32
+  _putenv_s(key, val);
+#else
+  if (*val) setenv(key, val, 1); else unsetenv(key);
+#endif
+}
+
+static void proxy_fromEnvFillsAnEmptyOption() {
+  if (!have({"proxy"})) return;
+  proxyEnv("HTTPS_PROXY", "http://env-proxy:8080");
+  proxyEnv("NO_PROXY", "api.test");
+  auto route = [](const Value& noProxy) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<ProxyFeature>(),
+        fhMap({{"fromEnv", Value(true)}, {"url", Value("")}, {"noProxy", noProxy}}))});
+    h->op(fhOp("load"));
+    return getp(rec->fetchdef(0), "proxy");
+  };
+  Value empty = route(vlist());
+  Value listed = route(vlist({Value("other.test")}));
+  proxyEnv("HTTPS_PROXY", "");
+  proxyEnv("NO_PROXY", "");
+  ASSERT_TRUE(empty.is_undef(), "an empty noProxy reads NO_PROXY");
+  ASSERT_EQ_VAL(listed, Value("http://env-proxy:8080"), "an empty url reads HTTPS_PROXY");
+}
+
+static void proxy_anEmptyUrlIsNoUrl() {
+  if (!have({"proxy"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<ProxyFeature>(), fhMap({{"url", Value("")}, {"noProxy", vlist()}}))});
+  h->op(fhOp("load"));
+  ASSERT_TRUE(getp(rec->fetchdef(0), "proxy").is_undef(), "an empty url must not route");
+}
+
 static void proxy_noUrlIsNoop() {
   if (!have({"proxy"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -1879,6 +1945,7 @@ int main() {
   T_RUN(timeout_lateFailureTimesOut);
   T_RUN(timeout_fastRequestPasses);
   T_RUN(timeout_msZeroDisables);
+  T_RUN(timeout_costNamesTheSourceOfAnAnsweredAttempt);
   T_RUN(timeout_inactiveDoesNotWrap);
 
   T_RUN(ratelimit_throttlesOnceBurstSpent);
@@ -1975,6 +2042,8 @@ int main() {
 
   T_RUN(proxy_routesThroughProxy);
   T_RUN(proxy_bypassesNoProxyHosts);
+  T_RUN(proxy_fromEnvFillsAnEmptyOption);
+  T_RUN(proxy_anEmptyUrlIsNoUrl);
   T_RUN(proxy_noUrlIsNoop);
   T_RUN(proxy_inactiveDoesNotWrap);
 

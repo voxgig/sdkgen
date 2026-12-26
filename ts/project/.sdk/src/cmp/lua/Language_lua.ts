@@ -36,6 +36,7 @@ const LANG: Language = {
       ARRAY: 'table',
       OBJECT: 'table',
       ANY: 'any',
+      BINARY: 'string|table',
     },
     any: 'any',
     union: '|',
@@ -56,6 +57,7 @@ const LANG: Language = {
     pair: (name, value) => `${luaKey(name)} = ${value}`,
     factory: (Name) => `client:${Name}()`,
     sep: ':',
+    bind: (call) => `local ${call.resultVar}, err = ${call.expr}`,
   },
 
   fence: 'lua',

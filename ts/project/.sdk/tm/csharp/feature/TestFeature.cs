@@ -19,6 +19,8 @@ public class TestFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    // Requests at once share the records and the call count, under _lock.
+    private readonly object _lock = new();
     private int _netcalls;
 
     // A slot's bytes, kept beside the records and never inside one.
@@ -45,7 +47,9 @@ public class TestFeature : BaseFeature
         _client = ctx.Client;
         _options = options;
 
-        var entity = Helpers.ToMapAny(StructUtils.GetProp(options, "entity"))
+        // The mock writes its own copy of the records: every request reads the
+        // client's options, so they stay as the client was built.
+        var entity = Helpers.ToMapAny(StructUtils.Clone(StructUtils.GetProp(options, "entity")))
             ?? new Dictionary<string, object?>();
 
         _client!.Mode = "test";
@@ -258,13 +262,20 @@ public class TestFeature : BaseFeature
                 ["statusText"] = "Unknown operation",
             });
         };
+        FetcherFunc shared = (ctx2, fullurl, fetchdef) =>
+        {
+            lock (_lock)
+            {
+                return testFetcher(ctx2, fullurl, fetchdef);
+            }
+        };
 
         // Optional network behaviour simulation over the mock transport.
         // Enable per test via `TestSDK(new(){["net"]=...}, null)`. When `net`
         // is absent the mock behaves exactly as before (no wrapping), so
         // existing generated tests are unaffected.
         var net = Helpers.ToMapAny(StructUtils.GetProp(options, "net"));
-        ctx.Utility!.Fetcher = net == null ? testFetcher : MakeNetsim(net, testFetcher);
+        ctx.Utility!.Fetcher = net == null ? shared : MakeNetsim(net, shared);
     }
 
     // MakeNetsim wraps a transport with simulated network conditions: latency
@@ -307,8 +318,12 @@ public class TestFeature : BaseFeature
 
         return (ctx, url, fetchdef) =>
         {
-            _netcalls++;
-            var call = _netcalls;
+            int call;
+            lock (_lock)
+            {
+                _netcalls++;
+                call = _netcalls;
+            }
 
             if (net.TryGetValue("offline", out var off) && off is bool netOffline && netOffline)
             {
@@ -820,8 +835,9 @@ public class TestFeature : BaseFeature
     {
         if (ctx.Ctrl?.Explain is { } explain)
         {
-            var test = explain.GetValueOrDefault("test") as Dictionary<string, object?> ??
-                new Dictionary<string, object?>();
+            var test = explain.GetValueOrDefault("test") is Dictionary<string, object?> held
+                ? new Dictionary<string, object?>(held)
+                : new Dictionary<string, object?>();
             test["slot"] = DescribeSlot(stored);
             explain["test"] = test;
         }
@@ -959,26 +975,34 @@ public class TestFeature : BaseFeature
                 var v = SdkUtility.ParamValue(ctx, ctx.Point, key);
                 var ka = StructUtils.GetProp(op.Alias, key);
 
-                var qor = new List<object?>
+                // A record's id is its map key, so a number is also tried as its text.
+                var forms = new List<object?> { v };
+                if (0 != (T.Number & StructUtils.Typify(v)))
                 {
-                    new Dictionary<string, object?> { [key] = v },
-                };
-                if (ka is string kas)
-                {
-                    qor.Add(new Dictionary<string, object?> { [kas] = v });
+                    forms.Add(StructUtils.Stringify(v));
                 }
 
-                // An alternative, never a replacement: a seed keeping the
-                // parameter flat is still found.
-                if (StructUtils.GetProp(idfrom, key) is string kf && kf != key)
+                var qor = new List<object?>();
+                foreach (var form in forms)
                 {
-                    object? nest = v;
-                    var segs = kf.Split('.');
-                    for (var i = segs.Length - 1; 0 <= i; i--)
+                    qor.Add(new Dictionary<string, object?> { [key] = form });
+                    if (ka is string kas)
                     {
-                        nest = new Dictionary<string, object?> { [segs[i]] = nest };
+                        qor.Add(new Dictionary<string, object?> { [kas] = form });
                     }
-                    qor.Add(nest);
+
+                    // An alternative, never a replacement: a seed keeping the
+                    // parameter flat is still found.
+                    if (StructUtils.GetProp(idfrom, key) is string kf && kf != key)
+                    {
+                        object? nest = form;
+                        var segs = kf.Split('.');
+                        for (var i = segs.Length - 1; 0 <= i; i--)
+                        {
+                            nest = new Dictionary<string, object?> { [segs[i]] = nest };
+                        }
+                        qor.Add(nest);
+                    }
                 }
 
                 qand.Add(new Dictionary<string, object?> { ["`$OR`"] = qor });

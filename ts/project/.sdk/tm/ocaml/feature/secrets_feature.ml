@@ -10,20 +10,21 @@
  * selected `secrets`, and what the generated feature/secrets/feature.mk
  * compiles, in dependency order, when it did.
  *
- * The SDK's `apikey` option keeps exactly its old meaning: an explicit
- * credential given in code. This feature makes it ONE SOURCE among several
- * rather than the only one: when active, the credential is resolved through
- * a sekreto chain in which the explicit option (when set) is the FIRST
- * provider - a `memory` store named `options` - so an explicit value always
- * wins, by sekreto's own first-hit rule rather than by special-case logic.
+ * Each credential option of the client's set keeps its old meaning: an
+ * explicit credential given in code. This feature makes it ONE SOURCE among
+ * several rather than the only one: when active, each is resolved through a
+ * sekreto chain, asked by its option's id, in which the explicit options
+ * (when set) are the FIRST provider - a store named `options` - so
+ * an explicit value always wins, by sekreto's own first-hit rule rather than
+ * by special-case logic.
  *
  * WHERE RESOLUTION HAPPENS. The utility record holds the transport as the
  * mutable closure field `u_fetcher`, and every wire path crosses it: entity
  * ops through make_request, and the raw `direct`/`graphql` paths through
  * raw_request, which run NO feature hooks at all. So, as in go, this feature
  * wraps that field and resolves there - the one seam every request must
- * pass - rather than in the PreSpec hook ts uses. The credential was already
- * placed by prepare_auth from options.apikey; the wrapper places it again
+ * pass - rather than in the PreSpec hook ts uses. Each credential was already
+ * placed by prepare_auth from its option; the wrapper places it again
  * from the chain-resolved value, with the same construction and the same
  * suppression rule, on the live fetchdef (whose `headers` map IS the spec's)
  * or in the query of the URL it sends.
@@ -97,6 +98,11 @@ let grant_client = "client_credentials"
 (* An env store holds these as CLIENT_ID and CLIENT_SECRET. *)
 let client_id = "client.id"
 let client_secret = "client.secret"
+
+(* The kind of the store holding what the caller set, under each record's own
+ * name: a `memory` store keys it as an environment variable, where records can
+ * meet. *)
+let given_kind = "sdkgiven"
 
 (* Renewed a minute early, as sekreto renews its own tokens, and never within
  * a second of the purchase. No expires_in sets no expiry (zero). *)
@@ -268,7 +274,9 @@ let make ?(plugins : Defs.definition list = [])
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
 
   let client : sdk_client option ref = ref None in
-  let secretname = ref "apikey" in
+  (* The name the chain is asked for the credential by, and for a refresh token. *)
+  let secretname = ref "" in
+  let refreshname = ref "" in
   let cache = ref true in
   let exchange : xchg option ref = ref None in
   let sek : Sekreto.t option ref = ref None in
@@ -284,18 +292,29 @@ let make ?(plugins : Defs.definition list = [])
   let refresh = ref "" in
   let clientid = ref "" in
   let clientsecret = ref "" in
+  let clientnames = ref (client_id, client_secret) in
   let renewat = ref 0. in
   (* What prepare_auth was generated from: the config declares auth only
-   * where it places a credential, composes Basic where the primary or a
-   * scheme the caller may choose is Basic, and says where and under what
-   * name the credential goes. *)
+   * where it places a credential, and the client's set gives each scheme's
+   * kind and placement. A bought token goes to the scheme that buys one,
+   * else to the set's first that sends a credential. *)
   let declared = ref false in
-  let basic = ref false in
-  let where = ref "header" in
+  let set = ref Noval in
+  let target = ref Noval in
+  let lone = ref true in
+  let tokenid : string option ref = ref None in
   let credname = ref "Authorization" in
+  (* Each record the chain is asked for: its option's id and the name it is
+   * asked by; and what it last resolved, by id. *)
+  let records : (string * string) list ref = ref [] in
+  let held : (string * string) list ref = ref [] in
   (* The transport's refusal of the last purchase, which the gate answers in
    * place of a resolution error. *)
   let refused : sdk_error option ref = ref None in
+  (* Held for each count and each write of this state, and for nothing else:
+   * never across a purchase or a lookup. *)
+  let lock = Atomic.make false in
+  let refuse_with (e : sdk_error option) = locked lock (fun () -> refused := e) in
 
   (* A vault provider's own requests meet the GET-only guard too. sekreto
    * raises the message; the error itself waits for the gate in `refused`. *)
@@ -303,7 +322,7 @@ let make ?(plugins : Defs.definition list = [])
     match !client with
     | Some { cl_rootctx = Some rctx; _ } ->
       (match Sdk_runtime.getonly_refusal rctx url (jo [ ("method", Str meth) ]) with
-       | Some e -> refused := Some e; Some (Failure e.err_msg)
+       | Some e -> refuse_with (Some e); Some (Failure e.err_msg)
        | None -> None)
     | _ -> None in
   let refuse (msg : string) =
@@ -322,14 +341,30 @@ let make ?(plugins : Defs.definition list = [])
     | Some { cl_rootctx = Some rctx; _ } -> Sdk_option.option rctx (Sdk_option.entry id)
     | _ -> Noval in
 
-  (* prepare_auth's decision: auth the config declares, not suppressed by
-   * `auth: null`. *)
-  let authon () : bool =
-    !declared && (match live "auth" with Map _ -> true | _ -> false) in
+  (* prepare_auth's decision: auth the config declares, not switched off. *)
+  let authon () : bool = !declared && live "auth.active" <> Bool false in
 
-  (* Under Basic the token is the key half, as apikey is: prepare_auth's pair. *)
-  let pair (token : string) : string =
-    let secret = match live "password" with Str s -> s | _ -> "" in
+  (* What the chain resolved for a record, or the token held for the
+   * target's credential; empty when none. *)
+  let credential (id : string option) : string =
+    match id with
+    | Some one when Some one <> !tokenid ->
+      (match List.assoc_opt one !held with Some v -> v | None -> "")
+    | _ -> !cred in
+
+  (* The slots of the scheme the exchange buys for, where the set has one. *)
+  let buyer_slot () : value =
+    if getp !target "feature" = Str "secrets" then getp !target "slot" else Noval in
+
+  (* Under Basic the token is the user half: prepare_auth's pair, with the
+   * password as the chain resolved it, else as the caller set it. *)
+  let pair (scheme : value) (token : string) : string =
+    let secret = match Sdk_option.slot_id ~name:"pass" scheme with
+      | None -> ""
+      | Some passid ->
+        (match credential (Some passid) with
+         | "" -> (match live passid with Str s -> s | _ -> "")
+         | resolved -> resolved) in
     let joined = base64_encode (token ^ ":" ^ secret) in
     register joined;
     joined in
@@ -340,18 +375,24 @@ let make ?(plugins : Defs.definition list = [])
         jo [("resolves", Num 0.); ("refusals", Num 0.); ("buys", Num 0.); ("retries", Num 0.)])
     | None -> empty_map () in
 
-  (* Rewrite the credential on THIS request from the resolved credential,
-   * where prepare_auth places it and the way it builds it: `auth: null`
-   * (Noval or a stored Null - the documented way to send NO credential)
-   * means none, else auth.prefix + the token in a header, or the token as
-   * it is in the cookie or the query of the URL returned. *)
-  let reauth (url : string) (fetchdef : value) (token : string) : string =
-    if "header" <> !where then begin
-      let name = match live "auth.name" with
-        | Str s when s <> "" -> s
-        | _ -> !credname in
+  let count key = let b = bucket () in locked lock (fun () -> bump_num b key 1.) in
+
+  (* Rewrite a scheme's credential on THIS request from the resolved
+   * credential, where prepare_auth places it and the way it builds it:
+   * `auth: null` (Noval or a stored Null - the documented way to send NO
+   * credential) means none, else the prefix + the token in a header, or the
+   * token as it is in the cookie or the query of the URL returned. The
+   * caller's auth.name and auth.prefix apply to a set of one scheme alone. *)
+  let reauth (scheme : value) (url : string) (fetchdef : value) (token : string) : string =
+    let auth = getp scheme "auth" in
+    let where = match getp auth "in" with Str ("query" | "cookie" as w) -> w | _ -> "header" in
+    let declared_name = match getp auth "name" with Str s when s <> "" -> s | _ -> !credname in
+    let name = match !lone, live "auth.name" with
+      | true, Str s when s <> "" -> s
+      | _ -> declared_name in
+    if "header" <> where then begin
       let token = if authon () then Some token else None in
-      if "query" = !where then requery url name token
+      if "query" = where then requery url name token
       else begin
         (match getp fetchdef "headers" with
          | Map _ as headers -> recookie headers name token
@@ -361,20 +402,43 @@ let make ?(plugins : Defs.definition list = [])
     end
     else begin
       (match getp fetchdef "headers" with
-       | Map _ as headers ->
-         (* The header prepare_auth writes: auth.name, lower-cased. *)
-         let name = match live "auth.name" with
-           | Str s when s <> "" -> String.lowercase_ascii s
-           | _ -> "authorization" in
-         if authon () then begin
-           let value = if !basic && live "auth.basic" = Bool true then pair token else token in
-           let prefix = match live "auth.prefix" with Str s -> s | _ -> "" in
-           setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
-         end
-         else ignore (delprop headers (Str name))
+       (* As prepare_auth has it, auth switched off leaves the headers as they are. *)
+       | Map _ as headers when authon () ->
+         (* The header prepare_auth writes, lower-cased. *)
+         let name = String.lowercase_ascii name in
+         let value = if getp scheme "kind" = Str "basic" then pair scheme token else token in
+         let prefix = match (if !lone then live "auth.prefix" else getp auth "prefix") with
+           | Str s -> s
+           | _ -> "" in
+         Sdk_runtime.drop_headers headers [name];
+         setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
        | _ -> ());
       url
     end in
+
+  (* Whether a call's own headers hold the one a scheme's credential goes in. *)
+  let owns (scheme : value) (own : string list) : bool =
+    match !client, scheme with
+    | Some { cl_rootctx = Some rctx; _ }, Map _ -> Sdk_runtime.carries rctx scheme !lone own
+    | _ -> false in
+
+  (* Each resolved credential of the set, where prepare_auth placed the
+   * options'. A MISS leaves what prepare_auth built. *)
+  let place (own : string list) (url : string) (fetchdef : value) : string =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } ->
+      let signing = Sdk_option.feature_option rctx "hmac" "active" = Bool true in
+      let (tokens, lacking) = List.fold_left (fun (tokens, lacking) scheme ->
+          let signs = getp scheme "kind" = Str "hmac" in
+          if (signs && signing) || owns scheme own then (tokens, lacking)
+          else match if signs then "" else credential (Sdk_option.slot_id scheme) with
+            | "" -> (tokens, lacking @ [scheme])
+            | token -> (tokens @ [(scheme, token)], lacking))
+          ([], []) (Sdk_option.schemes_of !set) in
+      if [] <> tokens && authon () then
+        Sdk_runtime.drop_caller_headers rctx (getp fetchdef "headers") own lacking;
+      List.fold_left (fun url (scheme, token) -> reauth scheme url fetchdef token) url tokens
+    | _ -> url in
 
   let spent (x : xchg) (res : value) : bool =
     match res with
@@ -391,18 +455,24 @@ let make ?(plugins : Defs.definition list = [])
    * would recurse on the first expiry - and route the exchange through
    * the test mock, which knows nothing about it. *)
   let buyonce (x : xchg) : (string, string) Stdlib.result =
+    (* Each named by the option the caller sets it with. *)
+    let slot = buyer_slot () in
+    let path key own = match getp slot key with
+      | Str id when Hashtbl.mem Sdk_option.by_id id -> Sdk_option.path id
+      | _ -> Sdk_option.feature_path "secrets" own in
     let missing =
       if x.xclient then
-        List.find_map (fun (held, name, option) ->
+        List.find_map (fun (held, name, at) ->
             if "" = held then
               Some ("secrets: no client credentials: the provider chain has no '" ^ name
-                    ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange" ^ "." ^ option
-                    ^ " is unset")
+                    ^ "', and " ^ at ^ " is unset")
             else None)
-          [ (!clientid, client_id, "clientid"); (!clientsecret, client_secret, "clientsecret") ]
+          [ (!clientid, fst !clientnames, path "id" "exchange.clientid");
+            (!clientsecret, snd !clientnames, path "secret" "exchange.clientsecret") ]
       else if "" = !refresh then
-        Some ("secrets: no refresh token: the provider chain has no '" ^ !secretname
-              ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange" ^ ".refresh is unset")
+        Some ("secrets: no refresh token: the provider chain has no '" ^ !refreshname
+              ^ (if "" <> !secretname && !secretname <> !refreshname then "' or '" ^ !secretname else "")
+              ^ "', and " ^ path "refresh" "exchange.refresh" ^ " is unset")
       else None in
     match missing with
     | Some m -> Error m
@@ -434,11 +504,12 @@ let make ?(plugins : Defs.definition list = [])
         | _ -> transport in
       (* Not fetcher_util, as every other target does: the core bundles no
        * client, so only its GET-only guard precedes the vendored one. *)
-      refused := (match sysfetch, !client with
+      let blocked = match sysfetch, !client with
         | Func _, _ -> None
         | _, Some { cl_rootctx = Some rctx; _ } -> Sdk_runtime.getonly_refusal rctx url fetchdef
-        | _ -> None);
-      match !refused, fetch with
+        | _ -> None in
+      refuse_with blocked;
+      match blocked, fetch with
       | Some e, _ -> Error e.err_msg
       | None, None ->
         Error ("secrets: the token exchange has no HTTP transport: this SDK's core bundles "
@@ -470,31 +541,61 @@ let make ?(plugins : Defs.definition list = [])
                   | b -> b in
                 match getp body x.xresponse with
                 | Str t when "" <> t ->
-                  renewat := expiry (getp body "expires_in");
+                  let at = expiry (getp body "expires_in") in
+                  locked lock (fun () -> renewat := at);
                   Ok t
                 | _ -> Error ("secrets: token exchange returned no '" ^ x.xresponse
                               ^ "' field from " ^ url)
               end))
     end in
 
+  (* The purchase in flight, whose result its waiters take; the purchases
+   * ended, and the last one's result. *)
+  let buying : (string, string) Stdlib.result option Atomic.t option ref = ref None in
+  let bought = ref 0 and last : (string, string) Stdlib.result ref = ref (Error "") in
+
   (* Buy an access token by the exchange's grant. TEST MODE BUYS NOTHING:
    * the test feature replaces the transport so no request leaves the
    * process; an exchange here would be the one call it could not stop. A
    * deterministic, obviously-fake token instead - the same answer
    * make_options gives a required server variable, for the same reason. *)
-  let buy (x : xchg) : (string, string) Stdlib.result =
+  let buy (x : xchg) (seen : int) : (string, string) Stdlib.result =
     let mode = match !client with Some c -> c.cl_mode | None -> "live" in
-    bump_num (bucket ()) "buys" 1.;
     if "live" <> mode then begin
+      count "buys";
       let t = "test-" ^ x.xresponse in
-      cred := t;
       register t;
+      locked lock (fun () -> cred := t);
       Ok t
     end
-    else
-      match buyonce x with
-      | Ok t -> cred := t; register t; Ok t
-      | Error m -> Error m in
+    else begin
+      (* A request that needs a purchase while one runs waits for it, sleeping
+       * as `locked` does, and takes its token or its error; so does one that
+       * found it needed a purchase (`seen` had ended then) before one ended. *)
+      let (landed, mine) = locked lock (fun () ->
+          match !buying with
+          | Some landed -> (landed, false)
+          | None when !bought > seen -> (Atomic.make (Some !last), false)
+          | None -> let landed = Atomic.make None in buying := Some landed; (landed, true)) in
+      if mine then begin
+        count "buys";
+        let result = try buyonce x with e -> Error (exn_message e) in
+        (match result with Ok t -> register t | Error _ -> ());
+        locked lock (fun () ->
+            (match result with Ok t -> cred := t | Error _ -> ());
+            last := result;
+            incr bought;
+            buying := None);
+        Atomic.set landed (Some result);
+        result
+      end
+      else
+        let rec wait pause =
+          match Atomic.get landed with
+          | Some result -> result
+          | None -> Unix.sleepf pause; wait (Float.min (2. *. pause) 0.001) in
+        wait 0.00005
+    end in
 
   (* One resolution. sekreto caches a hit itself when `cache` is on, so
    * asking it per request is the cost of a list walk; with `cache: false`
@@ -502,60 +603,87 @@ let make ?(plugins : Defs.definition list = [])
    * provider ERROR is the caller's to refuse with; only a MISS falls
    * through. *)
   let hold (x : xchg) : (unit, string) Stdlib.result =
-    if "" = !cred then
-      cred := (match live "apikey" with Str s -> s | _ -> "");
     if "" <> !cred then Ok ()
-    else (match buy x with Ok _ -> Ok () | Error m -> Error m) in
+    else
+      let (given, seen) = locked lock (fun () ->
+          if "" = !cred then
+            cred := (match !tokenid with
+                | Some id -> (match live id with Str s -> s | _ -> "")
+                | None -> "");
+          (!cred, !bought)) in
+      if "" <> given then Ok ()
+      else (match buy x seen with Ok _ -> Ok () | Error m -> Error m) in
+
+  (* Each record asked of the chain by its name, kept by its id. *)
+  let ask (s : Sekreto.t) : (unit, string) Stdlib.result =
+    match List.fold_left (fun found (id, name) ->
+        match found with
+        | Error _ -> found
+        | Ok found ->
+          (match Sekreto.tryget s name with
+           | exception e -> Error (exn_message e)
+           | Some v -> register v; Ok (found @ [ (id, v) ])
+           | None -> Ok found)) (Ok []) !records with
+    | Error m -> Error m
+    | Ok found -> locked lock (fun () -> held := found); Ok () in
 
   let resolve () : (unit, string) Stdlib.result =
     match !sek with
     | None -> Ok ()
     | Some _ when not (authon ()) -> Ok ()
-    | Some s when (match !exchange with Some x -> x.xclient | None -> false) ->
-      (* The client-credentials grant asks the chain for the client's pair,
-       * not for `name`. *)
-      bump_num (bucket ()) "resolves" 1.;
-      refused := None;
-      (match (Sekreto.tryget s client_id, Sekreto.tryget s client_secret) with
-       | exception e -> Error (exn_message e)
-       | (id, secret) ->
-         clientid := Option.value id ~default:"";
-         clientsecret := Option.value secret ~default:"";
-         List.iter (fun v -> if "" <> v then register v) [ !clientid; !clientsecret ];
-         (match !exchange with Some x -> hold x | None -> Ok ()))
     | Some s ->
-      bump_num (bucket ()) "resolves" 1.;
-      refused := None;
-      (match Sekreto.tryget s !secretname with
-       | exception e -> Error (exn_message e)
-       | found ->
-         (match found with Some v -> register v | None -> ());
-         (match !exchange with
-          | None ->
-            (* An UNCACHED miss after an earlier hit is a revocation: the
-             * chain now says no provider has the secret, so the resolved
-             * value must not keep going out on the wire. (An explicit
-             * apikey OPTION is never lost here - it seats FIRST in the
-             * chain as a memory provider, so the chain HITS while one is
-             * set and the miss branch is unreachable.) *)
-            cred := (match found with Some v -> v | None -> "");
-            Ok ()
-          | Some x ->
-            (* Exchanging: what the chain resolved is the REFRESH token. A
-             * miss is not fatal here - an explicit `apikey` may already hold
-             * a usable access token, and the API gets to say whether it
-             * does: if it is stale the API answers with an expiry status
-             * and the wrapper buys another, the same path expiry takes. *)
-            refresh := (match found with Some v -> v | None -> "");
+      count "resolves";
+      refuse_with None;
+      (match ask s, !exchange with
+       | Error m, _ -> Error m
+       | Ok (), Some x when x.xclient ->
+         (* The client-credentials grant asks the chain for the client's pair. *)
+         (match (Sekreto.tryget s (fst !clientnames), Sekreto.tryget s (snd !clientnames)) with
+          | exception e -> Error (exn_message e)
+          | (id, secret) ->
+            let id = Option.value id ~default:"" and secret = Option.value secret ~default:"" in
+            List.iter (fun v -> if "" <> v then register v) [ id; secret ];
+            locked lock (fun () -> clientid := id; clientsecret := secret);
+            hold x)
+       | Ok (), None ->
+         (* An UNCACHED miss after an earlier hit is a revocation: the
+          * chain now says no provider has the secret, so the resolved
+          * value must not keep going out on the wire. (An explicit
+          * credential OPTION is never lost here - it seats FIRST in the
+          * chain, so the chain HITS while one is set and the miss branch
+          * is unreachable.) *)
+         locked lock (fun () ->
+             cred := (match !tokenid with
+                 | Some id -> (match List.assoc_opt id !held with Some v -> v | None -> "")
+                 | None -> ""));
+         Ok ()
+       | Ok (), Some x ->
+         (* Exchanging: what the chain resolved is the REFRESH token, asked
+          * for by its record's id, else by the credential's name. A miss is
+          * not fatal here - an explicit credential may already hold a
+          * usable access token, and the API gets to say whether it does: if
+          * it is stale the API answers with an expiry status and the
+          * wrapper buys another, the same path expiry takes. *)
+         let again found =
+           if None = found && "" <> !secretname && !secretname <> !refreshname
+           then Sekreto.tryget s !secretname else found in
+         (match again (Sekreto.tryget s !refreshname) with
+          | exception e -> Error (exn_message e)
+          | found ->
+            (match found with Some v -> register v | None -> ());
+            locked lock (fun () -> refresh := (match found with Some v -> v | None -> ""));
             hold x)) in
 
   (* A token past the life its purchase stated is replaced before it is
    * sent. A failed purchase leaves it held for the API to judge, as a failed
    * purchase on a refusal does. *)
   let renew () : unit =
+    let expired () = !renewat > 0. && Unix.gettimeofday () >= !renewat in
     match !exchange with
-    | Some x when !renewat > 0. && Unix.gettimeofday () >= !renewat ->
-      (match buy x with Ok _ -> () | Error _ -> refused := None)
+    | Some x when expired () ->
+      (match locked lock (fun () -> if expired () then Some !bought else None) with
+       | Some seen -> (match buy x seen with Ok _ -> () | Error _ -> refuse_with None)
+       | None -> ())
     | _ -> () in
 
   (* Buy a token and try the request again when the API says the current
@@ -576,17 +704,17 @@ let make ?(plugins : Defs.definition list = [])
         else begin
           (* Another request may have bought a token while this one was in
            * flight (a threaded host): spend what is current before buying. *)
-          let current = !cred in
+          let (current, seen) = locked lock (fun () -> (!cred, !bought)) in
           let token =
             if "" <> current && current <> used then Some current
-            else (match buy x with Ok t -> Some t | Error _ -> refused := None; None) in
+            else (match buy x seen with Ok t -> Some t | Error _ -> refuse_with None; None) in
           match token with
           (* The purchase failed: answer with the API's own refusal rather
            * than this one - the refusal is the more useful of the two. *)
           | None -> (res, err)
           | Some t ->
-            let url = reauth url fetchdef t in
-            bump_num (bucket ()) "retries" 1.;
+            let url = reauth !target url fetchdef t in
+            count "retries";
             attempt (n + 1) url
         end in
       attempt 0 url in
@@ -598,23 +726,28 @@ let make ?(plugins : Defs.definition list = [])
   let transport fctx url fetchdef inner : (value * sdk_error option) =
     match !initerr with
     | Some msg ->
-      bump_num (bucket ()) "refusals" 1.;
+      count "refusals";
       (Noval, Some (ctx_make_error fctx "secrets_init" msg))
     | None ->
-      (match resolve () with
-       | Error msg ->
-         bump_num (bucket ()) "refusals" 1.;
-         let blocked = !refused in
-         refused := None;
-         (Noval, Some (match blocked with
-            | Some e -> e
-            | None -> ctx_make_error fctx "secrets_provider" msg))
-       | Ok () ->
-         renew ();
-         let url = if "" <> !cred then reauth url fetchdef !cred else url in
-         (match !exchange with
-          | None -> inner fctx url fetchdef
-          | Some x -> withrefresh x fctx url fetchdef inner)) in
+      let own = Sdk_runtime.own_headers fctx in
+      let owned = owns !target own in
+      (* A call that passes the client's one credential itself needs nothing
+       * resolved or bought for it. *)
+      if !lone && owned then inner fctx url fetchdef
+      else match resolve () with
+        | Error msg ->
+          count "refusals";
+          let blocked = locked lock (fun () -> let b = !refused in refused := None; b) in
+          (Noval, Some (match blocked with
+             | Some e -> e
+             | None -> ctx_make_error fctx "secrets_provider" msg))
+        | Ok () ->
+          renew ();
+          let url = place own url fetchdef in
+          (match !exchange with
+           (* A refusal of the call's own credential is not one of an expired token. *)
+           | Some x when not owned -> withrefresh x fctx url fetchdef inner
+           | _ -> inner fctx url fetchdef) in
 
   (* Init is sync by feature contract: build the chain, never look anything
    * up here. Construction contacts nothing - a provider opens nothing until
@@ -625,39 +758,68 @@ let make ?(plugins : Defs.definition list = [])
       if f.f_active then begin
         let c = cc ctx in
         client := Some c;
-        (* The hmac feature signs with what this feature holds, without naming it. *)
-        setp ctx.c_shared "secrets" (vfunc0 (fun () -> Str !cred));
+        (* The hmac feature reads what this feature holds, by record,
+         * without naming it. *)
+        setp ctx.c_shared "secrets"
+          (vfunc1 (fun id -> Str (credential (match id with Str one -> Some one | _ -> None))));
         let declared_auth = Sdk_option.config_option ctx (Sdk_option.entry "auth") in
         declared := (match declared_auth with Map _ -> true | _ -> false);
-        basic := Sdk_option.config_option ctx (Sdk_option.entry "auth.basic") = Bool true
-                 || (match getp ctx.c_config "schemes" with
-                     | List r -> List.exists (fun s -> getp s "kind" = Str "basic") !r
-                     | _ -> false);
-        where := (match Sdk_option.config_option ctx (Sdk_option.entry "auth.in") with
-            | Str ("query" | "cookie" as w) -> w
-            | _ -> "header");
-        credname := (match Sdk_option.config_option ctx (Sdk_option.entry "auth.name") with
+        (* The client's set, with auth on or off. *)
+        set := Sdk_option.declared_set ctx;
+        let schemes = Sdk_option.schemes_of !set in
+        target := (match List.find_opt (fun s -> getp s "feature" = Str "secrets") schemes with
+            | Some s -> s
+            | None ->
+              (match List.find_opt (fun s -> getp s "kind" <> Str "hmac") schemes with
+               | Some s -> s
+               | None -> Noval));
+        lone := 1 = List.length schemes;
+        tokenid := Sdk_option.slot_id !target;
+        credname := (match getp (getp !target "auth") "name" with
             | Str s when s <> "" -> s
             | _ -> "Authorization");
-        secretname := (let n = opt_str opts "name" ~default:"apikey" in if "" = n then "apikey" else n);
+        (* The chain is asked for each credential by its option's id, or for
+         * the one of a set of one scheme by the name the caller gives. *)
+        let named = match opt_str opts "name" ~default:"" with "" -> None | n -> Some n in
+        let name_of scheme id =
+          match named with
+          | Some n when !lone && Some id = Sdk_option.slot_id scheme -> n
+          | _ -> id in
+        secretname := (match !target, !tokenid with
+            | Map _, Some id -> name_of !target id
+            | _ -> Option.value named ~default:"");
+        (* A refresh token is asked for by its record's id, else the credential's name. *)
+        refreshname := (match buyer_slot () with
+            | Map _ as slot ->
+              (match getp slot "refresh", named with
+               | Str _, Some n when !lone -> n
+               | Str id, _ -> id
+               | _ -> !secretname)
+            | _ -> !secretname);
         cache := (getp opts "cache" <> Bool false);
 
         (* Exchange config, normalised once. None when off, so every later
-         * decision is an option match. *)
+         * decision is an option match. A set with no scheme to place a
+         * bought token buys none. *)
         let xopts = match to_map (getp opts "exchange") with Map _ as m -> m | _ -> empty_map () in
         exchange :=
-          (if opt_active xopts then begin
+          (if (match !target with Map _ -> true | _ -> false) && opt_active xopts then begin
              let statuses = match getp xopts "statuses" with
                | List r -> List.filter_map (function Num n -> Some (int_of_float n) | _ -> None) !r
                | _ -> [] in
+             let xclient = getp xopts "grant" = Str grant_client in
              Some {
-               xclient = getp xopts "grant" = Str grant_client;
+               xclient;
                xpath = opt_str xopts "path" ~default:"auth/token";
                xurl = opt_str xopts "url" ~default:"";
                xmethod = opt_str xopts "method" ~default:"POST";
                xrequest = opt_str xopts "request" ~default:"refresh_token";
                xresponse = opt_str xopts "response" ~default:"access_token";
-               xscope = (match getp xopts "scope" with Str s -> s | _ -> "");
+               (* The client grant reads the scope of the scheme it buys for, where it has one. *)
+               xscope = (match getp (buyer_slot ()) "scope" with
+                   | Str id when xclient ->
+                     (match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "")
+                   | _ -> (match getp xopts "scope" with Str s -> s | _ -> ""));
                xstatuses = (if [] = statuses then [401] else statuses);
                xretries = opt_int xopts "retries" ~default:1;
               xsameorigin = getp xopts "redirect" = Str "same-origin";
@@ -676,36 +838,59 @@ let make ?(plugins : Defs.definition list = [])
         let inner = u.u_fetcher in
         u.u_fetcher <- (fun fctx url fd -> transport fctx url fd inner);
 
-        (* The explicit credential, when set, is the first store in the
-         * chain. WHICH option that is depends on the exchange: without one
-         * the secret being resolved IS the credential the transport sends,
-         * so `apikey` is it; with one, the secret is a REFRESH token and
-         * `apikey` means the opposite thing - an access token the caller
-         * already holds - so the explicit seat belongs to `exchange.refresh`
-         * and apikey is left alone to serve as the starting access token. *)
+        (* What the caller set, when set, is the first store in the chain. A
+         * scheme that buys its token is asked for that token alone, and with
+         * the exchange on, the chain holds what buys it instead: the
+         * client's own id and secret, or a refresh token. The token option
+         * then means an access token the caller already holds, spent first. *)
         let text v = match v with Str s -> s | _ -> "" in
-        let seated = match !exchange with
-          | None -> [ (!secretname, text (Sdk_option.option ctx (Sdk_option.entry "apikey"))) ]
+        let value id = text (Sdk_option.option ctx (Sdk_option.entry id)) in
+        records := List.fold_left (fun found scheme ->
+            if Option.is_some !exchange && scheme == !target then found
+            else
+              let ids = if getp scheme "feature" = Str "secrets"
+                then Option.to_list (Sdk_option.slot_id scheme)
+                else Sdk_option.slot_ids scheme in
+              List.fold_left (fun found id ->
+                  if List.mem_assoc id found then found else found @ [ (id, name_of scheme id) ])
+                found ids) [] schemes;
+        (* The exchange reads the records of the scheme it buys for, where
+         * the set has one, else the feature's own options. *)
+        let slot = buyer_slot () in
+        let own key fallback xkey = match getp slot key with
+          | Str id -> (id, value id)
+          | _ -> (fallback, text (getp xopts xkey)) in
+        let bought = match !exchange with
+          | None -> []
           | Some x when x.xclient ->
-            [ (client_id, text (getp xopts "clientid"));
-              (client_secret, text (getp xopts "clientsecret")) ]
-          | Some _ -> [ (!secretname, text (getp xopts "refresh")) ] in
+            let (idname, idvalue) = own "id" client_id "clientid" in
+            let (secretkey, secretvalue) = own "secret" client_secret "clientsecret" in
+            clientnames := (idname, secretkey);
+            [ (idname, idvalue); (secretkey, secretvalue) ]
+          | Some _ -> [ (!refreshname, snd (own "refresh" "" "refresh")) ] in
+        let seated = List.map (fun (id, name) -> (name, value id)) !records @ bought in
 
         let specs : Provider.spec list ref = ref [] in
         let synthesized : Defs.definition list ref = ref [] in
 
-        let values = List.filter_map (fun (name, explicit) ->
-            if "" = explicit then None
+        let given = List.fold_left (fun given (name, explicit) ->
+            if "" = explicit then given
             else begin
               register explicit;
-              match Secret.envkey name with
-              | key -> Some (key, explicit)
-              (* An invalid secret `name` is a misconfiguration, and sekreto's
-               * own message says which. Refused at the gate rather than skipped. *)
-              | exception e -> refuse (exn_message e); None
-            end) seated in
-        if [] <> values then
-          specs := [ { Provider.nospec with Provider.kind = "memory"; name = "options"; values } ];
+              if "" = name then given
+              else match Secret.checkname name with
+                (* A later value under the same name replaces the earlier. *)
+                | _ -> List.remove_assoc name given @ [ (name, explicit) ]
+                (* An invalid secret `name` is a misconfiguration, and sekreto's
+                 * own message says which. Refused at the gate rather than skipped. *)
+                | exception e -> refuse (exn_message e); given
+            end) [] seated in
+        if [] <> given then begin
+          let store = { Secret.lookup = (fun name -> List.assoc_opt name given);
+                        describe = (fun () -> "options") } in
+          synthesized := [ Provider.providerplugin given_kind (fun _ -> store) ];
+          specs := [ { Provider.nospec with Provider.kind = given_kind; name = "options" } ]
+        end;
 
         (* The chain, entry by entry - see the header for the three shapes.
          * A list hole (Null) is refused like any other non-provider, so it

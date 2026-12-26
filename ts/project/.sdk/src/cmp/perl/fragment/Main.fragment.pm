@@ -56,9 +56,11 @@ sub new {
 
   $self->{_options} = $utility->{make_options}->($self->{_rootctx});
 
-  # The caller's copy: the client reads _options, so a write here, or a new
-  # map assigned, changes no request and nothing options_map returns.
+  # The caller's copy, which takes no new map. The client reads _options, so
+  # a write inside it changes no request and nothing options returns. It
+  # is not locked, since a locked hash dies on a read of an absent key.
   $self->{options} = Voxgig::Struct::clone($self->{_options});
+  Internals::SvREADONLY($self->{options}, 1);
 
   my $rootctx = $self->{_rootctx};
 
@@ -66,7 +68,10 @@ sub new {
     $self->{mode} = 'test';
   }
 
-  $self->{_rootctx}{options} = $self->{_options};
+  # The root context holds a copy of its own and takes no other map, so no
+  # write into its options reaches the maps the option table reads.
+  $self->{_rootctx}{options} = Voxgig::Struct::clone($self->{_options});
+  $self->{_rootctx}->fix_options;
 
   # Add features in the resolved order (make_options records an explicit
   # array order, else defaults to test-first). Ordering matters: the `test`
@@ -130,7 +135,7 @@ sub new {
   return $self;
 }
 
-sub options_map {
+sub options {
   my ($self) = @_;
   my $out = Voxgig::Struct::clone($self->{_options});
   return Voxgig::Struct::ismap($out) ? $out : {};
@@ -156,7 +161,7 @@ sub binary {
 }
 
 # The options and the root context both hold the credential, so the
-# client's printed form is its name alone; `options_map` is the documented
+# client's printed form is its name alone; `options` is the documented
 # way to read them back.
 sub TO_JSON {
   return { 'name' => 'ProjectName' };
@@ -173,12 +178,9 @@ sub prepare {
   my $utility = $self->{_utility};
   $fetchargs = {} unless defined $fetchargs;
 
-  my $ctrl = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {};
-
   my $ctx = $utility->{make_context}->({
     'opname' => 'prepare',
-    'ctrl' => $ctrl,
+    'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
 
   my $path = ProjectNameHelpers::gp($fetchargs, 'path');
@@ -213,12 +215,6 @@ sub prepare {
     'body' => ProjectNameHelpers::gp($fetchargs, 'body'),
     'step' => 'start',
   });
-
-  # Merge user-provided headers.
-  my $uh = ProjectNameHelpers::gp($fetchargs, 'headers');
-  if (Voxgig::Struct::ismap($uh)) {
-    $ctx->{spec}{headers}{$_} = $uh->{$_} for keys %$uh;
-  }
 
   # A raw request has no point to declare its response type, so it asks
   # for the JSON it reads: an API that negotiates on Accept otherwise
@@ -284,13 +280,9 @@ sub _raw_request {
     return { 'ok' => 0, 'err' => $prep_err };
   }
 
-  $fetchargs = {} unless defined $fetchargs;
-  my $ctrl = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {};
-
   my $ctx = $utility->{make_context}->({
     'opname' => 'direct',
-    'ctrl' => $ctrl,
+    'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
 
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';

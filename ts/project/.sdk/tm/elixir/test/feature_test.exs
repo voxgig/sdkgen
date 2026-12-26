@@ -473,6 +473,33 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The attempt the deadline ended is priced with no answer to read.
+  test "timeout: cost names the source of an answered attempt" do
+    if has?("timeout") and has?("cost") and has?("retry") do
+      sent = :counters.new(1, [])
+
+      server = fn _fctx, _u, _fd ->
+        :counters.add(sent, 1, 1)
+        if :counters.get(sent, 1) == 1, do: :timer.sleep(5000)
+        {FH.make_response(200, H.deep(%{"ok" => true}), H.deep(%{"x-cost" => "2"})), nil}
+      end
+
+      h =
+        harness(
+          [
+            fspec("cost", %{"header" => "x-cost", "perUnit" => 1, "unit" => 5}),
+            fspec("timeout", %{"ms" => 250}),
+            fspec("retry", %{"retries" => 1, "minDelay" => 0})
+          ],
+          %{server: server}
+        )
+
+      assert FH.op(h, %{}).ok == true
+      last = S.getprop(track(h, "_cost"), "last")
+      assert {S.getprop(last, "source"), S.getprop(last, "amount"), S.getprop(last, "attempts")} == {"header", 7, 2}
+    end
+  end
+
   test "timeout inactive does not wrap" do
     if has?("timeout") do
       h = harness([fspec("timeout", %{"active" => false})])
@@ -544,6 +571,16 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("cache")], %{server: server})
       FH.op(h, %{op: "create", path: "/w"})
       FH.op(h, %{op: "create", path: "/w"})
+      assert S.size(calls) == 2
+    end
+  end
+
+  test "cache an empty methods list caches nothing" do
+    if has?("cache") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"methods" => []})], %{server: server})
+      FH.op(h, %{path: "/w"})
+      FH.op(h, %{path: "/w"})
       assert S.size(calls) == 2
     end
   end
@@ -700,6 +737,21 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("idempotency")], %{server: server})
       FH.op(h, %{path: "/w/1"})
       assert fd_header(calls, 0, "Idempotency-Key") == nil
+    end
+  end
+
+  test "idempotency an empty methods or ops list names none" do
+    if has?("idempotency") do
+      for {options, keyed} <- [
+            {%{"methods" => [], "ops" => []}, false},
+            {%{"methods" => []}, true},
+            {%{"ops" => []}, true}
+          ] do
+        {server, calls} = FH.recording_server()
+        h = harness([fspec("idempotency", options)], %{server: server})
+        FH.op(h, %{op: "create", path: "/w"})
+        assert {options, fd_header(calls, 0, "Idempotency-Key") != nil} == {options, keyed}
+      end
     end
   end
 
@@ -1127,9 +1179,9 @@ defmodule ProjectName.FeatureTest do
   defp secret_options(clean \\ true, keys \\ nil) do
     ctx = ProjectName.Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]),
       ProjectName.get_root_ctx(ProjectName.test()))
-    cleanopts = S.jm(["active", clean])
-    if keys != nil, do: S.setprop(cleanopts, "keys", keys)
-    S.setprop(ctx, "options", ProjectName.Omni.at_path(S.jm(["apikey", @action_secret, "clean", cleanopts])))
+    cleanopts = S.jm(["active", clean, "values", H.deep([@action_secret])])
+    if keys != nil, do: S.setprop(cleanopts, "keys", H.deep(keys))
+    S.setprop(ctx, "options", ProjectName.Omni.at_path(S.jm(["clean", cleanopts])))
     S.setprop(ctx, "config", S.jm(["options", S.jm([])]))
     opts = ProjectName.Utility.make_options(ctx)
     %{options: opts, cleancfg: S.getprop(ctx, "cleancfg")}
@@ -1178,7 +1230,7 @@ defmodule ProjectName.FeatureTest do
 
   test "action-keys: an action under a sensitive key name is masked in the record and bucket names" do
     if has?("rbac") and has?("metrics") and has?("cost") do
-      opts = secret_options(true, "apikey,action")
+      opts = secret_options(true, ["action"])
       mask = S.getprop(opts.cleancfg, "mask")
 
       h =
@@ -1434,6 +1486,15 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "paging an empty ops list pages nothing" do
+    if has?("paging") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("paging", %{"ops" => []})], %{server: server})
+      FH.op(h, %{op: "list", path: "/w"})
+      assert not String.match?(call_url(calls, 0), ~r/[?&]page=/)
+    end
+  end
+
   test "paging non-list op is not paged" do
     if has?("paging") do
       {server, calls} = FH.recording_server()
@@ -1490,6 +1551,14 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "streaming an empty ops list streams nothing" do
+    if has?("streaming") do
+      h = harness([fspec("streaming", %{"ops" => []})])
+      res = FH.op(h, %{op: "list", path: "/w"})
+      assert S.getprop(res.result, "streaming") == nil
+    end
+  end
+
   test "streaming non-list op is not streamed" do
     if has?("streaming") do
       h = harness([fspec("streaming")])
@@ -1543,6 +1612,26 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "proxy from env fills an empty option" do
+    if has?("proxy") do
+      vars = %{"HTTPS_PROXY" => "http://env-proxy:8080", "NO_PROXY" => "api.test"}
+      prev = Map.new(vars, fn {k, _} -> {k, System.get_env(k)} end)
+      System.put_env(vars)
+
+      try do
+        for {no_proxy, expected} <- [{[], nil}, {["other.test"], "http://env-proxy:8080"}] do
+          {server, calls} = FH.recording_server()
+          options = %{"fromEnv" => true, "url" => "", "noProxy" => no_proxy}
+          h = harness([fspec("proxy", options)], %{server: server, base: "http://api.test"})
+          FH.op(h, %{})
+          assert fd_prop(calls, 0, "proxy") == expected
+        end
+      after
+        System.put_env(prev)
+      end
+    end
+  end
+
   test "proxy inactive or without url is a no-op" do
     if has?("proxy") do
       {server, calls} = FH.recording_server()
@@ -1554,6 +1643,11 @@ defmodule ProjectName.FeatureTest do
       h2 = harness([fspec("proxy")], %{server: server2})
       FH.op(h2, %{})
       assert fd_prop(calls2, 0, "proxy") == nil
+
+      {server3, calls3} = FH.recording_server()
+      h3 = harness([fspec("proxy", %{"url" => "", "noProxy" => []})], %{server: server3})
+      FH.op(h3, %{})
+      assert fd_prop(calls3, 0, "proxy") == nil
     end
   end
 

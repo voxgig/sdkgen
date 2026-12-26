@@ -1,5 +1,6 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
+import { typeNames } from '@voxgig/sdkgen'
 
 
 const hex = (c: string, width: number) => c.codePointAt(0)!.toString(16).padStart(width, '0')
@@ -68,6 +69,17 @@ const grammar: Grammar = {
 }
 
 
+// What entity/types.rs imports; an entity type spelled as one would declare it
+// twice.
+const RUST_SDK_TYPES = new Set<string>(['Value'])
+function isRustSdkType(Name: string): boolean { return RUST_SDK_TYPES.has(Name) }
+// The data type entity/types.rs declares for an entity.
+function rustTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'rust', isRustSdkType)[ent?.Name] ??
+    (isRustSdkType(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
+}
+
+
 const LANG: Language = {
   name: 'rust',
 
@@ -81,6 +93,7 @@ const LANG: Language = {
       ARRAY: 'Vec<Value>',
       OBJECT: 'std::collections::HashMap<String, Value>',
       ANY: 'Value',
+      BINARY: 'Vec<u8>',
     },
     any: 'Value',
   },
@@ -108,5 +121,5 @@ const LANG: Language = {
 
 
 export {
-  LANG,
+  LANG, isRustSdkType, rustTypeName,
 }

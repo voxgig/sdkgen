@@ -1,36 +1,17 @@
 
-import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
-  nom,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cString, cOptions } from './utility_c'
+import { cIdent, cVarName, cOptions, testExample } from './utility_c'
 
 import { LANG } from './Language_c'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct C expression constructing a voxgig struct Value.
-function cLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'v_null()'
-  if ('INTEGER' === k || 'NUMBER' === k) return 'v_num(1)'
-  if ('BOOLEAN' === k) return 'v_bool(true)'
-  if ('ARRAY' === k) return 'v_list()'
-  if ('OBJECT' === k) return 'v_map()'
-  return 'v_str("example")'
-}
-
-
-// cmap(...) for a set of pairs, or NULL when empty.
-function cmapExpr(pairs: string[]): string {
-  return pairs.length ? `cmap(${pairs.length}, ${pairs.join(', ')})` : 'NULL'
-}
 
 
 // What the SDK's own transport does, which is what a reader needs before
@@ -89,8 +70,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The options a required credential needs, read as the quick start reads them.
   const ENVVAR = fact(model.main[KIT], 'env')
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `v_str(getenv("${env}"))`])
   const fetchClient = cOptions(optionPairs(model, [...credential,
     ['base', 'v_str("http://localhost:8080")'], ['system.fetch', 'vfn(mock_fetch, NULL)']]))
@@ -102,38 +84,20 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const evar = exampleEntity ? cVarName(exampleEntity.name) : 'entity'
   const acc = `${ident}_${evar}`
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'NULL'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = cmapExpr(items.map((it: any) =>
-      `${cString(it.name)}, ${it.name === idF ? 'v_str("test01")' : cLit(it.type)}`))
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = cmapExpr(chosen.map((it: any) => `${cString(it.name)}, ${cLit(it.type)}`))
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = cmapExpr(chosen.map((it: any) => `${cString(it.name)}, ${cLit(it.type)}`))
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line. A direct()-only SDK shows a direct() call.
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per mock record, and sets *err on failure.
 Entity* ${evar} = ${acc}(client, NULL);
-Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${testArg}, NULL, &err);
+Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${test.arg}, NULL, &err);
 // ${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL) is a mock record`
     : primaryOp
     ? `// Entity ops return the entity and set *err on failure.
 Entity* ${evar} = ${acc}(client, NULL);
-Entity* result = ${evar}->vt->${primaryOp}(${evar}, ${testArg}, NULL, &err);
+Entity* result = ${evar}->vt->${primaryOp}(${evar}, ${test.arg}, NULL, &err);
 // result->vt->data(result, NULL) is the mock response record`
     : `voxgig_value* result = sdk_direct(client, cmap(2,
     "path", v_str("/api/resource"),
@@ -180,10 +144,11 @@ printf("%s\\n", voxgig_to_json(getp(fetchdef, "headers")));
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`c
-${model.const.Name}SDK* client = test_sdk(NULL, NULL);
+${model.const.Name}SDK* client = ${test.client};
 PNError* err = NULL;
 
 ${testModeExample}

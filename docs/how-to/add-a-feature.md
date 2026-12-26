@@ -103,7 +103,11 @@ main: kit: feature: retry: {
   active: true
   version: '0.0.1'
 
-  config: options: active: true
+  config: options: {
+    active: *false | boolean
+    retries: *2 | number
+    statuses: *[429, 503] | [&: number]
+  }
 
   hook: {
     PreRequest:  { active: true }
@@ -119,6 +123,12 @@ main: kit: feature: retry: {
 
 Choose hooks from the [hooks reference](../reference/hooks.md). Only hooks
 marked `active: true` fire.
+
+Write each default with a `*`, followed by the type it may take. A project can
+then replace it in its own model. A plain `retries: 2` is fixed: a project that
+sets another number cannot compile its model. A plain list is worse: a project
+that sets only the first few of its values gets your whole list back, and
+nothing reports it.
 
 ### 2. Register it
 
@@ -171,8 +181,8 @@ basic: set: [
   {
     name: 'retries a 503 and succeeds'
     feature: [
-      { name: 'netsim', active: true, failTimes: 1, failStatus: 503 }
-      { name: 'retry', active: true, retries: 2, minDelay: 1 }
+      { name: 'netsim', active: true, fail: { times: 1, status: 503 } }
+      { name: 'retry', active: true, count: 2, delay: { min: 1 } }
     ]
     op: [ { op: '#OP1' } ]
     out: { attempts: 2 }
@@ -181,12 +191,19 @@ basic: set: [
 ```
 
 Everything in a case is data. Features are activated by name through the
-generated config, options are plain JSON, `res` scripts the transport,
-and `out` is asserted as a SUBSET of the client's own record
-(`client._<name>`), so a case states only what it is about. `#OP1` and
+generated config, options are plain JSON at their canonical names, `res`
+scripts the transport, and `out` is asserted as a SUBSET of the client's own
+record (`client._<name>`), so a case states only what it is about. A runner
+also takes an option at the key an earlier release set it at, as cases
+written before 5.0.0 do, and places it where the SDK sets it now. `#OP1` and
 `#OP2` stand for two distinct operations; the runner discovers them from
 the generated client, because no case may name an entity that only some
 SDKs have.
+
+Where the feature acts on some operations alone, as `paging` acts on lists,
+name them in an `ops` option with a default in its model. The runner then
+takes both tokens from those operations, and skips the section, by name, in an
+SDK that has none.
 
 Three conventions matter:
 
@@ -268,6 +285,42 @@ cross-feature tests share the single test entry point) and `zig`
 (`root.zig` imports every feature module, and `build.zig` names the
 feature test explicitly). In the language pack, `haskell` and `lean` say
 the same, because each keeps every feature in one module.
+
+## A target that carries some features
+
+A target that does not yet implement every feature names the ones it does,
+in its own model:
+
+```aontu
+main: kit: target: acme: feature: carries: {
+  test: *true | boolean
+  log: *true | boolean
+  retry: *true | boolean
+}
+```
+
+A feature set to `true` makes the map the whole list, so a feature added
+later, by sdkgen or by a package, stays out of that target until its model
+names it. A feature set to `false` stays out whatever the rest of the map
+says, which lets a project switch one feature off for one target in its own
+model. Write each entry as a default, `*true | boolean`, as the example
+does: a default gives way to a project's `false`, where a plain `true`
+conflicts with it. A target that names no feature carries every one.
+
+An SDK target must carry `test`, which its generated tests and test mode
+need, so generation refuses one whose map leaves it out.
+
+An active feature the target does not carry generates nothing for it: no
+source, no entry in its configuration, and no mention in its README or
+REFERENCE. Generation warns `feature-not-applicable`, naming the target and
+the feature. `feature add` still copies the source it finds for the target,
+so a project that names the feature later needs no second add. Where it
+finds none for a target that does not carry the feature, it says so at info
+level instead of warning that the source is missing.
+
+`voxgig-sdkgen package check` warns about a name in the map that neither
+the package nor sdkgen defines, since a name with a typo leaves that
+feature out.
 
 ## See also
 

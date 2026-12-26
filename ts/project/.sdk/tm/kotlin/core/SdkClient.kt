@@ -3,6 +3,7 @@ package KOTLINPACKAGE.core
 import java.util.function.Supplier
 
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -27,8 +28,11 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   // Signs a redirect hop the transport follows; set by a signing feature.
   var signer: ((Context, String, MutableMap<String, Any?>) -> MutableMap<String, Any?>)? = null
 
+  // What the secrets feature resolved for a record, by the option's id; set by its init.
+  var secrets: ((String) -> String)? = null
+
   protected val util: Utility = Utility()
-  protected var options: MutableMap<String, Any?> = linkedMapOf()
+  private val options: MutableMap<String, Any?>
   protected val rootctx: Context
 
   init {
@@ -54,7 +58,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     }
 
     // A copy, as the context is the caller's to reach: the client reads its
-    // table, and optionsMap copies the map the table was read from.
+    // table, and options() copies the map the table was read from.
     this.rootctx.options = Struct.clone(this.options) as MutableMap<String, Any?>
 
     // Add features in the resolved order (makeOptions puts an explicit list
@@ -114,7 +118,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     return this.javaClass.simpleName + "(mode=" + this.mode + ")"
   }
 
-  fun optionsMap(): MutableMap<String, Any?> {
+  fun options(): MutableMap<String, Any?> {
     val out = Struct.clone(this.options)
     if (out is MutableMap<*, *>) {
       return out as MutableMap<String, Any?>
@@ -135,14 +139,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
 
     val fetchargs = fetchargsIn ?: linkedMapOf()
 
-    var ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"))
-    if (ctrl == null) {
-      ctrl = linkedMapOf()
-    }
-
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "prepare"
-    ctxmap["ctrl"] = ctrl
+    ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
     val pathRaw = Struct.getprop(fetchargs, "path")
@@ -155,10 +154,10 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     method = method.uppercase()
 
     if (!Option.allows(Option.option(ctx, Option.DERIVED.allowmethod), method)) {
-      val allowMethod = Option.option(ctx, Option.OPTION["allow.method"])
+      val allowMethod = Option.listText(Option.option(ctx, Option.OPTION["allow.method"]))
       throw ctx.makeError("spec_method_allow",
         "Method \"" + method + "\" not allowed by SDK option " + Option.path("allow.method") +
-          " value: \"" + ((allowMethod as? String) ?: "") + "\"")
+          " value: \"" + allowMethod + "\"")
     }
 
     val params = directParams(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")))
@@ -185,12 +184,6 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     specmap["body"] = Struct.getprop(fetchargs, "body", null)
     specmap["step"] = "start"
     ctx.spec = Spec(specmap)
-
-    // Merge user-provided headers.
-    val uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
-    if (uheaders != null) {
-      ctx.spec!!.headers.putAll(uheaders)
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -221,12 +214,12 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   }
 
   private fun opDenied(op: String): MutableMap<String, Any?> {
-    val allow = Option.option(this.rootctx, Option.OPTION["allow.op"]) as? String
+    val allow = Option.listText(Option.option(this.rootctx, Option.OPTION["allow.op"]))
     val out = linkedMapOf<String, Any?>()
     out["ok"] = false
     out["err"] = SdkError(op + "_allow",
       "ProjectNameSDK: " + op + ": operation not allowed by" +
-        " SDK option " + Option.path("allow.op") + " value: \"" + (allow ?: "") + "\"", null)
+        " SDK option " + Option.path("allow.op") + " value: \"" + allow + "\"", null)
     return out
   }
 
@@ -292,14 +285,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
 
     val fetchargs = fetchargsIn ?: linkedMapOf()
 
-    var ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"))
-    if (ctrl == null) {
-      ctrl = linkedMapOf()
-    }
-
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "direct"
-    ctxmap["ctrl"] = ctrl
+    ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
     val out = linkedMapOf<String, Any?>()

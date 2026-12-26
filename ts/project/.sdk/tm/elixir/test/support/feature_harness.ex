@@ -127,7 +127,7 @@ defmodule ProjectName.FeatureHarness do
     c = S.jm([])
     S.setprop(c, "mode", mode)
     S.setprop(c, "features", [])
-    S.setprop(c, "options", options)
+    S.setprop(c, "_options", options)
     c
   end
 
@@ -188,7 +188,7 @@ defmodule ProjectName.FeatureHarness do
           Enum.each(H.entries(fspec_opts), fn {k, v} -> S.setprop(fopts, k, v) end)
         end
 
-        S.setprop(S.getpath(S.getprop(client, "options"), ProjectName.Option.path("feature")), S.getprop(feature, "name"), fopts)
+        S.setprop(S.getpath(S.getprop(client, "_options"), ProjectName.Option.path("feature")), S.getprop(feature, "name"), fopts)
         init_fn = S.getprop(feature, "init")
         if S.isfunc(init_fn), do: init_fn.(rootctx, fopts)
         S.setprop(client, "features", S.getprop(client, "features") ++ [feature])

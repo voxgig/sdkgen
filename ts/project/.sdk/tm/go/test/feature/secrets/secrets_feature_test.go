@@ -12,6 +12,7 @@ import (
 	neturl "net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 	feat "GOMODULE/feature"
 	"GOMODULE/test/testsupport"
 )
@@ -40,29 +42,79 @@ func skipWithoutAuth(t *testing.T) {
 }
 
 var (
-	atPath         = testsupport.AtPath
-	atHome         = testsupport.AtHome
-	extendedClient = testsupport.ExtendedClient
-	keyed          = testsupport.Keyed
+	atPath           = testsupport.AtPath
+	atHome           = testsupport.AtHome
+	extendedClient   = testsupport.ExtendedClient
+	keyed            = testsupport.Keyed
+	pathOf           = testsupport.PathOf
+	schemeCredential = testsupport.SchemeCredential
+	schemeOf         = testsupport.SchemeOf
+	setOf            = testsupport.SetOf
+	slotIds          = testsupport.SlotIds
+	walk             = testsupport.Walk
 )
 
 const unkeyed = testsupport.Unkeyed
 
 func keyedNew(opts map[string]any) (*sdk.ProjectNameSDK, error) {
-	return extendedClient(keyed(opts))
+	return extendedClient(keyed(atPath(opts)))
 }
 
 func keyedTest(opts map[string]any) *sdk.ProjectNameSDK {
-	return sdk.TestSDK(nil, atPath(keyed(opts)))
+	return sdk.TestSDK(nil, keyed(atPath(opts)))
 }
 
-// credin is where the credential travels, as the config says prepare_auth
-// places it, and credname its name: the DEFAULT client's auth.name, a
-// header's lower-cased. Read from a default client because a test's
-// `auth: nil` leaves no name to read.
+// The scheme these clients use, the option it reads its credential from, and
+// the variable an env provider finds it in.
+var scheme = func() map[string]any {
+	if pinned := keyed(map[string]any{}); nil != pinned {
+		return schemeOf(pinned)
+	}
+	return nil
+}()
+
+var credid = func() string {
+	if ids := slotIds(scheme); 0 < len(ids) {
+		return ids[0]
+	}
+	return "apikey"
+}()
+
+var credenv = envprefix + strings.ToUpper(strings.ReplaceAll(credid, ".", "_"))
+
+// cred is the credential at its option, for the scheme these clients use.
+func cred(values ...any) map[string]any {
+	return schemeCredential(scheme, values...)
+}
+
+func credOption(client *sdk.ProjectNameSDK) any {
+	return walk(client.Options(), pathOf(credid))
+}
+
+// with is options holding each map's keys, a later map's winning.
+func with(maps ...map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, m := range maps {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// inactive is options with the feature off, whatever the project's model says.
+func inactive(opts map[string]any) map[string]any {
+	return with(opts, map[string]any{
+		"feature": map[string]any{"secrets": map[string]any{"active": false}},
+	})
+}
+
+// credin is where the credential travels, as the scheme places it, and
+// credname its name: the DEFAULT client's auth.name, a header's lower-cased.
+// Read from a default client because a test's auth switched off leaves no
+// name to read.
 var credin = func() string {
-	options, _ := sdk.MakeConfig()["options"].(map[string]any)
-	auth, _ := atHome(options)["auth"].(map[string]any)
+	auth, _ := scheme["auth"].(map[string]any)
 	if in, _ := auth["in"].(string); "" != in {
 		return in
 	}
@@ -70,7 +122,7 @@ var credin = func() string {
 }()
 
 var credname = func() string {
-	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).Options())["auth"].(map[string]any)
 	name, _ := auth["name"].(string)
 	if "" == name {
 		return "authorization"
@@ -142,10 +194,9 @@ var credform = func() authform {
 	if "header" != credin {
 		return authform{}
 	}
-	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).Options())["auth"].(map[string]any)
 	prefix, _ := auth["prefix"].(string)
-	basic, _ := auth["basic"].(bool)
-	return authform{prefix: prefix, basic: basic}
+	return authform{prefix: prefix, basic: "basic" == scheme["kind"]}
 }()
 
 type authform struct {
@@ -167,6 +218,7 @@ type wirecall struct {
 	redirect string
 	ctype    string
 	authz    string
+	headers  map[string]any
 }
 
 type wire struct {
@@ -208,8 +260,12 @@ func (w *wire) fetch(url string, fetchdef map[string]any) (map[string]any, error
 	authz, _ := headers["authorization"].(string)
 	body, _ := fetchdef["body"].(string)
 	redirect, _ := fetchdef["redirect"].(string)
+	sent := map[string]any{}
+	for k, v := range headers {
+		sent[k] = v
+	}
 	w.calls = append(w.calls, wirecall{url: url, auth: auth, has: has, values: values,
-		body: body, redirect: redirect, ctype: ctype, authz: authz})
+		body: body, redirect: redirect, ctype: ctype, authz: authz, headers: sent})
 
 	if strings.HasSuffix(url, "/"+w.tokenpath) {
 		if 0 <= w.tokenok && w.tokenok <= w.issued {
@@ -359,7 +415,7 @@ func secretsFeatureOf(client *sdk.ProjectNameSDK) *feat.SecretsFeature {
 func driveEntityOpUntil(t *testing.T, client *sdk.ProjectNameSDK, what string, stop func() bool) {
 	t.Helper()
 
-	entities, _ := atHome(client.OptionsMap())["entity"].(map[string]any)
+	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
 	clientval := reflect.ValueOf(client)
 
 	for name := range entities {
@@ -417,7 +473,7 @@ func routableOp(t *testing.T) (string, string) {
 		}},
 	})
 
-	entities, _ := atHome(client.OptionsMap())["entity"].(map[string]any)
+	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
 	clientval := reflect.ValueOf(client)
 
 	for name := range entities {
@@ -486,8 +542,8 @@ func driveEntityOp(t *testing.T, client *sdk.ProjectNameSDK, w *wire) {
 func TestSecretsInactive(t *testing.T) {
 	skipWithoutAuth(t)
 
-	t.Run("apikey option behaves exactly as before", func(t *testing.T) {
-		client := keyedTest(map[string]any{"apikey": "OPTKEY01"})
+	t.Run("the credential option behaves exactly as before", func(t *testing.T) {
+		client := keyedTest(inactive(cred("OPTKEY01")))
 		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)
@@ -496,12 +552,12 @@ func TestSecretsInactive(t *testing.T) {
 		credentialIs(t, auth, "OPTKEY01")
 
 		if nil != secretsFeatureOf(client) {
-			t.Fatal("no model activation, no extend: the feature must not be installed")
+			t.Fatal("the feature is switched off: it must not be installed")
 		}
 	})
 
-	t.Run("no apikey means no credential header", func(t *testing.T) {
-		client := keyedTest(nil)
+	t.Run("no credential option means no credential header", func(t *testing.T) {
+		client := keyedTest(inactive(nil))
 		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)
@@ -518,15 +574,14 @@ func TestSecretsInactive(t *testing.T) {
 func TestSecretsChain(t *testing.T) {
 	skipWithoutAuth(t)
 
-	t.Run("apikey option still wins over the chain", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY01")
-		defer os.Unsetenv(envprefix + "APIKEY")
+	t.Run("the credential option still wins over the chain", func(t *testing.T) {
+		os.Setenv(credenv, "ENVKEY01")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
-		client := secretsClient(w, map[string]any{
-			"apikey":  "OPTKEY01",
+		client := secretsClient(w, with(cred("OPTKEY01"), map[string]any{
 			"feature": secretsOpts(nil),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 		call := w.api()[0]
@@ -538,21 +593,21 @@ func TestSecretsChain(t *testing.T) {
 		if nil == sf {
 			t.Fatal("the extend seam did not install the feature")
 		}
-		found, err := sf.Sekreto().GetFrom("options", "apikey")
+		found, err := sf.Sekreto().GetFrom("options", credid)
 		if err != nil || "OPTKEY01" != found {
 			t.Fatalf("directed read of the options store: %q, %v", found, err)
 		}
 	})
 
 	t.Run("an omitted apikey defers to the chain at the transport seam", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY02")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "ENVKEY02")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
 		client := secretsClient(w, map[string]any{"feature": secretsOpts(nil)})
 
 		// Before any op, nothing has been resolved.
-		if v, _ := atHome(client.OptionsMap())["apikey"].(string); "" != v {
+		if v, _ := credOption(client).(string); "" != v {
 			t.Fatalf("apikey resolved before any operation: %q", v)
 		}
 
@@ -562,20 +617,19 @@ func TestSecretsChain(t *testing.T) {
 		if v := secretsFeatureOf(client).Credential(); "ENVKEY02" != v {
 			t.Fatalf("the entity op did not resolve the secret through PreSpec: %q", v)
 		}
-		if v, _ := atHome(client.OptionsMap())["apikey"].(string); "" != v {
+		if v, _ := credOption(client).(string); "" != v {
 			t.Fatalf("the options map must stay unwritten (frozen after construction), got apikey=%q", v)
 		}
 	})
 
 	t.Run("a resolved key is placed as prepare_auth places it, the secret kept", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY04")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "ENVKEY04")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
-		client := secretsClient(w, map[string]any{
-			"secret":  "PASS01",
+		client := secretsClient(w, with(cred(nil, "PASS01"), map[string]any{
 			"feature": secretsOpts(nil),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 		pairedIs(t, w.api()[0].auth, "ENVKEY04", "PASS01")
@@ -591,7 +645,10 @@ func TestSecretsChain(t *testing.T) {
 					&customProvider{
 						lookup: func(name string) (string, bool, error) {
 							asked = append(asked, name)
-							return "CUSTOM01", true, nil
+							if credid == name {
+								return "CUSTOM01", true, nil
+							}
+							return "", false, nil
 						},
 					},
 				},
@@ -600,13 +657,14 @@ func TestSecretsChain(t *testing.T) {
 
 		driveEntityOp(t, client, w)
 		credentialIs(t, w.api()[0].auth, "CUSTOM01")
-		if 1 > len(asked) || "apikey" != asked[0] {
-			t.Fatalf("the custom provider was asked %v, want [apikey ...]", asked)
+		// Each record of the scheme, by its own id.
+		if !reflect.DeepEqual(asked, slotIds(scheme)) {
+			t.Fatalf("the custom provider was asked %v, want %v", asked, slotIds(scheme))
 		}
 	})
 
 	t.Run("a miss everywhere leaves the header off", func(t *testing.T) {
-		os.Unsetenv(envprefix + "APIKEY")
+		os.Unsetenv(credenv)
 
 		w := makewire()
 		client := secretsClient(w, map[string]any{"feature": secretsOpts(nil)})
@@ -657,7 +715,10 @@ func TestSecretsChain(t *testing.T) {
 							if 1 == calls {
 								return "", false, fmt.Errorf("vault unreachable")
 							}
-							return "RECOVERED01", true, nil
+							if credid == name {
+								return "RECOVERED01", true, nil
+							}
+							return "", false, nil
 						},
 					},
 				},
@@ -677,34 +738,27 @@ func TestSecretsChain(t *testing.T) {
 		credentialIs(t, w.api()[0].auth, "RECOVERED01")
 	})
 
-	t.Run("auth nil suppresses the credential, chain or no chain", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY03")
-		defer os.Unsetenv(envprefix + "APIKEY")
+	t.Run("auth switched off suppresses the credential, chain or no chain", func(t *testing.T) {
+		os.Setenv(credenv, "ENVKEY03")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
-		client := secretsClient(w, map[string]any{
-			"auth":    nil,
-			"apikey":  "OPTKEY01",
+		client := secretsClient(w, with(cred("OPTKEY01"), map[string]any{
+			"auth":    map[string]any{"active": false},
 			"feature": secretsOpts(nil),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 
-		// Nothing on the wire, even though the chain would have resolved:
-		// go's vendored struct treats a stored null as "no value"
-		// (fail-OPEN class), and makeOptions captures suppliedness before
-		// validate and restores the null after - the guard this pins.
+		// Nothing on the wire, even though the chain would have resolved.
 		call := w.api()[0]
 		if call.has {
-			t.Fatalf("auth nil must suppress the credential, got header %q", call.auth)
+			t.Fatalf("auth switched off must suppress the credential, got header %q", call.auth)
 		}
 
-		// The suppression survives option validation rather than being
-		// replaced by the optspec's default auth map.
-		opts := atHome(client.OptionsMap())
-		authval, authgiven := opts["auth"]
-		if !authgiven || nil != authval {
-			t.Fatalf("options.auth must stay a present null, got (%v, present=%v)", authval, authgiven)
+		// The switch survives option validation.
+		if active := walk(client.Options(), pathOf("auth.active")); false != active {
+			t.Fatalf("auth.active must stay false, got %v", active)
 		}
 	})
 }
@@ -723,6 +777,9 @@ func TestSecretsCachedMissIsReasked(t *testing.T) {
 					lookup: func(name string) (string, bool, error) {
 						mu.Lock()
 						defer mu.Unlock()
+						if credid != name {
+							return "", false, nil
+						}
 						calls++
 						// Absent on the first ask, present on the second.
 						if 1 < calls {
@@ -767,6 +824,9 @@ func TestSecretsCachedHitIsKept(t *testing.T) {
 					lookup: func(name string) (string, bool, error) {
 						mu.Lock()
 						defer mu.Unlock()
+						if credid != name {
+							return "", false, nil
+						}
 						calls++
 						return "STABLEKEY01", true, nil
 					},
@@ -845,13 +905,12 @@ func TestSecretsExchange(t *testing.T) {
 		w := makewire()
 		w.apistatus = []int{401, 200}
 
-		client := secretsClient(w, map[string]any{
-			"secret": "PASS01",
+		client := secretsClient(w, with(cred(nil, "PASS01"), map[string]any{
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
 				"exchange": map[string]any{"active": true},
 			}),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 
@@ -863,29 +922,50 @@ func TestSecretsExchange(t *testing.T) {
 		pairedIs(t, api[1].auth, "ACCESS02", "PASS01")
 	})
 
-	// Whichever scheme the client chose, and whatever it says of Basic, the
-	// re-placed token is what prepare_auth places with it as the credential.
+	// Whichever scheme the client chose, the re-placed token is what
+	// prepare_auth places with it as the credential.
 	t.Run("a token bought on a refusal is re-placed as prepare_auth places it for the same options", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
 
-		auths := []map[string]any{{}, {"basic": true}}
+		schemes, _ := sdk.MakeConfig()["schemes"].([]any)
+		where := func(s map[string]any) string {
+			auth, _ := s["auth"].(map[string]any)
+			if in, _ := auth["in"].(string); "" != in {
+				return in
+			}
+			return "header"
+		}
+		auths := []map[string]any{{}}
+		for _, one := range schemes {
+			s, _ := one.(map[string]any)
+			kind, _ := s["kind"].(string)
+			if "" != s["name"] && "" != fmt.Sprint(s["name"]) && !reflect.DeepEqual(s, scheme) &&
+				strings.Contains(" apikey bearer basic ", " "+kind+" ") &&
+				where(s) == where(schemes[0].(map[string]any)) {
+				auths = append(auths, map[string]any{"scheme": s["name"]})
+			}
+		}
 		for _, auth := range auths {
+			chosen := scheme
+			for _, one := range schemes {
+				if s, _ := one.(map[string]any); nil != auth["scheme"] && auth["scheme"] == s["name"] {
+					chosen = s
+				}
+			}
 			w := makewire()
 			w.apistatus = []int{401, 200}
-			client := secretsClient(w, map[string]any{
-				"secret": "PASS01",
-				"auth":   auth,
+			client := secretsClient(w, with(schemeCredential(chosen, nil, "PASS01"), map[string]any{
+				"auth": auth,
 				"feature": secretsOpts(map[string]any{
 					"name":     "refresh_token",
 					"exchange": map[string]any{"active": true},
 				}),
-			})
+			}))
 			driveEntityOp(t, client, w)
 
-			fetchdef, err := keyedTest(map[string]any{
-				"secret": "PASS01", "auth": auth, "apikey": "ACCESS02",
-			}).Prepare(map[string]any{"path": "/"})
+			fetchdef, err := keyedTest(with(schemeCredential(chosen, "ACCESS02", "PASS01"),
+				map[string]any{"auth": auth})).Prepare(map[string]any{"path": "/"})
 			if err != nil {
 				t.Fatalf("prepare failed: %v", err)
 			}
@@ -998,7 +1078,7 @@ func TestSecretsExchange(t *testing.T) {
 			len(w.token()), refused)
 	})
 
-	t.Run("auth nil buys no token at all", func(t *testing.T) {
+	t.Run("auth switched off buys no token at all", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
 
@@ -1006,7 +1086,7 @@ func TestSecretsExchange(t *testing.T) {
 		w.apistatus = []int{401}
 
 		client := secretsClient(w, map[string]any{
-			"auth": nil,
+			"auth": map[string]any{"active": false},
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
 				"exchange": map[string]any{"active": true},
@@ -1016,7 +1096,7 @@ func TestSecretsExchange(t *testing.T) {
 		driveEntityOp(t, client, w)
 
 		if 0 != len(w.token()) {
-			t.Fatalf("auth nil suppressed the credential but the refresh "+
+			t.Fatalf("auth off suppressed the credential but the refresh "+
 				"token was still POSTed to the exchange endpoint (%d calls)",
 				len(w.token()))
 		}
@@ -1096,11 +1176,18 @@ func TestSecretsExchangeRawFetch(t *testing.T) {
 	client := withSecrets(func(extend bool) *sdk.ProjectNameSDK {
 		opts := map[string]any{
 			"base": srv.URL + "/api",
+			"refresh": tricky,
 			"feature": map[string]any{"secrets": map[string]any{
-				"active":   true,
-				"name":     "refresh_token",
-				"exchange": map[string]any{"active": true, "refresh": tricky},
+				"active": true,
+				"name":   "refresh_token",
+				// Pinned, since a scheme holding `refresh` buys where its definition says.
+				"exchange": map[string]any{"active": true, "url": srv.URL + "/api/auth/token"},
 			}},
+		}
+		// The suite's scheme, which `refresh` would otherwise move the client off
+		// where a set holding it comes first.
+		if name, _ := scheme["name"].(string); "" != name {
+			opts["auth"] = map[string]any{"scheme": name}
 		}
 		if extend {
 			opts["extend"] = []any{feat.NewSecretsFeature()}
@@ -1189,13 +1276,15 @@ func (o *redirectOrigins) answer(status int, location string) {
 }
 
 func redirectClient(o *redirectOrigins, extra map[string]any) *sdk.ProjectNameSDK {
-	exchange := map[string]any{"active": true, "refresh": "REFRESH01"}
+	// Pinned, since a scheme holding `refresh` buys where its definition says.
+	exchange := map[string]any{"active": true, "url": o.base + "/auth/token"}
 	for k, v := range extra {
 		exchange[k] = v
 	}
 	return withSecrets(func(extend bool) *sdk.ProjectNameSDK {
 		opts := map[string]any{
-			"base": o.base,
+			"base":    o.base,
+			"refresh": "REFRESH01",
 			"feature": map[string]any{"secrets": map[string]any{
 				"active":   true,
 				"name":     "refresh_token",
@@ -1366,7 +1455,7 @@ func TestSecretsUncachedMissRetracts(t *testing.T) {
 					lookup: func(name string) (string, bool, error) {
 						mu.Lock()
 						defer mu.Unlock()
-						if have {
+						if have && credid == name {
 							return "REVOCABLE01", true, nil
 						}
 						return "", false, nil
@@ -1397,12 +1486,12 @@ func TestSecretsUncachedMissRetracts(t *testing.T) {
 // fail-closed refusal) without any entity pipeline involved.
 func TestSecretsDirectPath(t *testing.T) {
 	skipWithoutAuth(t)
-	os.Setenv(envprefix+"APIKEY", "DIRECTKEY01")
-	defer os.Unsetenv(envprefix + "APIKEY")
+	os.Setenv(credenv, "DIRECTKEY01")
+	defer os.Unsetenv(credenv)
 
 	w := makewire()
 	client := secretsClient(w, map[string]any{
-		"allow":   map[string]any{"op": "direct"},
+		"allow":   map[string]any{"op": []any{"direct"}},
 		"feature": secretsOpts(nil),
 	})
 
@@ -1421,7 +1510,7 @@ func TestSecretsDirectPath(t *testing.T) {
 	// And fail-closed holds for raw access too: a broken chain refuses
 	// the Direct call before anything reaches the wire.
 	broken := secretsClient(makewire(), map[string]any{
-		"allow": map[string]any{"op": "direct"},
+		"allow": map[string]any{"op": []any{"direct"}},
 		"feature": map[string]any{"secrets": map[string]any{
 			"active": true,
 			"providers": []any{
@@ -1487,7 +1576,7 @@ func TestSecretsExchangeLetsGo(t *testing.T) {
 			return res, err
 		}
 		client := secretsClient(makewire(), map[string]any{
-			"allow":  map[string]any{"op": "direct"},
+			"allow":  map[string]any{"op": []any{"direct"}},
 			"system": map[string]any{"fetch": counting},
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
@@ -1556,7 +1645,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 			"providers": []any{
 				&customProvider{
 					lookup: func(name string) (string, bool, error) {
-						if "apikey" == name {
+						if credid == name {
 							return value, true, nil
 						}
 						return "", false, nil
@@ -1608,7 +1697,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 		// CONTROL FIRST.
 		control := makewire()
 		res, err := secretsClient(control, map[string]any{
-			"allow":   map[string]any{"op": "direct"},
+			"allow":   map[string]any{"op": []any{"direct"}},
 			"feature": workingchain("INITKEY01"),
 		}).Direct(map[string]any{"path": "/thing"})
 		if nil != err {
@@ -1628,7 +1717,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 		// that can refuse it is the transport gate.
 		w := makewire()
 		out, err := secretsClient(w, map[string]any{
-			"allow":   map[string]any{"op": "direct"},
+			"allow":   map[string]any{"op": []any{"direct"}},
 			"feature": malformedchain,
 		}).Direct(map[string]any{"path": "/thing"})
 		if nil != err {
@@ -1679,6 +1768,9 @@ func TestSecretsGateRecovery(t *testing.T) {
 						if "slow" == m {
 							<-release
 						}
+						if credid != name {
+							return "", false, nil
+						}
 						return "FRESH01", true, nil
 					},
 				},
@@ -1720,14 +1812,14 @@ func TestSecretsGateRecovery(t *testing.T) {
 	}
 }
 
-// authoff is off by the config where it declares no auth, else by `auth:
-// nil`: either way the feature places no credential, buys no token and
-// retries nothing.
+// authoff is off by the config where it declares no auth, else by the
+// auth.active option: either way the feature places no credential, buys no
+// token and retries nothing.
 func authoff() (string, map[string]any) {
 	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == atHome(options)["auth"] {
 		return "config", map[string]any{}
 	}
-	return "option", map[string]any{"auth": nil}
+	return "option", map[string]any{"auth": map[string]any{"active": false}}
 }
 
 // The client-credentials grant: a form body, the client's own Basic
@@ -1749,12 +1841,12 @@ func TestSecretsClientCredentials(t *testing.T) {
 
 	bought, refusal, expiry, getonly, leaks := 0, 0, 0, 0, 0
 
-	grantClient := func(w *wire, base string, extra map[string]any) *sdk.ProjectNameSDK {
+	grantClient := func(w *wire, base string, extra map[string]any, sdkopts ...map[string]any) *sdk.ProjectNameSDK {
 		exchange := map[string]any{"active": true, "grant": "client_credentials"}
 		for k, v := range extra {
 			exchange[k] = v
 		}
-		opts := map[string]any{"feature": secretsOpts(map[string]any{"exchange": exchange})}
+		opts := with(append(sdkopts, map[string]any{"feature": secretsOpts(map[string]any{"exchange": exchange})})...)
 		if nil == w {
 			opts["base"] = base
 			return withSecrets(func(extend bool) *sdk.ProjectNameSDK {
@@ -1798,7 +1890,7 @@ func TestSecretsClientCredentials(t *testing.T) {
 
 	t.Run("the grant posts a form body with Basic client authentication, and the request carries the token", func(t *testing.T) {
 		w := makewire()
-		direct(grantClient(w, "", map[string]any{"scope": "payments:read accounts"}), "/thing")
+		direct(grantClient(w, "", nil, map[string]any{"client": map[string]any{"scope": "payments:read accounts"}}), "/thing")
 
 		if 1 != len(w.token()) {
 			t.Fatalf("expected one purchase, got %d", len(w.token()))
@@ -1824,13 +1916,35 @@ func TestSecretsClientCredentials(t *testing.T) {
 		credentialIs(t, w.api()[1].auth, "ACCESS01")
 	})
 
-	t.Run("an explicit clientid and clientsecret win over the chain", func(t *testing.T) {
+	t.Run("an explicit client id and secret win over the chain", func(t *testing.T) {
+		explicit := map[string]any{"client": map[string]any{"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}}
+		// The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+		var exchange map[string]any
+		for _, s := range schemesOf(setOf(atPath(with(explicit, map[string]any{"base": "http://secrets.test/api"})))) {
+			if nil != s["exchange"] {
+				exchange = core.ToMapAny(s["exchange"])
+				break
+			}
+		}
 		w := makewire()
-		client := grantClient(w, "", map[string]any{
-			"clientid": "EXPLICITID01", "clientsecret": "EXPLICITSECRET01"})
-		direct(client, "/thing")
+		w.tokenpath = tokenPath(exchange)
+		client := grantClient(w, "", nil, explicit)
+		res := direct(client, "/thing")
 
-		granted(t, w, grant, base64.StdEncoding.EncodeToString([]byte("EXPLICITID01:EXPLICITSECRET01")))
+		if true != res["ok"] {
+			t.Fatalf("expected the call to succeed, got %v", res)
+		}
+		if 1 != len(w.token()) {
+			t.Fatalf("expected one purchase, got %d", len(w.token()))
+		}
+		if url, _ := exchange["url"].(string); "" != url && url != w.token()[0].url {
+			t.Fatalf("expected the purchase at the declared exchange %q, got %q", url, w.token()[0].url)
+		}
+		scope := ""
+		if declared, _ := exchange["scope"].(string); "" != declared {
+			scope = "&scope=" + formPart(declared)
+		}
+		granted(t, w, grant+scope, base64.StdEncoding.EncodeToString([]byte("EXPLICITID01:EXPLICITSECRET01")))
 		if v, _ := secretsFeatureOf(client).Sekreto().GetFrom("options", "client.id"); "EXPLICITID01" != v {
 			t.Fatalf("the explicit client id is not the options store's: %q", v)
 		}
@@ -1929,7 +2043,7 @@ func TestSecretsClientCredentials(t *testing.T) {
 			t.Fatalf("expected the failed purchase as the error, got %v", brokenres)
 		}
 
-		optsjson, _ := json.Marshal(client.OptionsMap())
+		optsjson, _ := json.Marshal(client.Options())
 		failedjson, _ := json.Marshal(failed)
 		brokenjson, _ := json.Marshal(brokenres)
 		rootctx := client.GetRootCtx()
@@ -1994,8 +2108,8 @@ func TestAuthOff(t *testing.T) {
 	}
 
 	t.Run("a key the chain resolves is not placed", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "OFFKEY01")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "OFFKEY01")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
 		client := offclient(w, nil, nil)
@@ -2010,9 +2124,9 @@ func TestAuthOff(t *testing.T) {
 		}
 	})
 
-	t.Run("an explicit apikey is not placed", func(t *testing.T) {
+	t.Run("an explicit credential is not placed", func(t *testing.T) {
 		w := makewire()
-		client := offclient(w, map[string]any{"apikey": "OFFKEY02"}, nil)
+		client := offclient(w, testsupport.Credential("OFFKEY02"), nil)
 		driveEntityOp(t, client, w)
 		record(w)
 
@@ -2045,6 +2159,37 @@ func TestAuthOff(t *testing.T) {
 		}
 	})
 
+	// The secret is named as with auth on, by the scheme's credential option, or
+	// not at all where the API declares no scheme: either way the client is built.
+	unnamed := 0
+	t.Run("an unnamed exchange builds a client that sends no credential", func(t *testing.T) {
+		for _, c := range []struct {
+			sdkopts  map[string]any
+			exchange map[string]any
+		}{
+			{map[string]any{"refresh": "OFFREFRESH01"}, map[string]any{"active": true}},
+			{map[string]any{"client": map[string]any{"id": "OFFKEY01", "secret": "OFFKEY02"}},
+				map[string]any{"active": true, "grant": "client_credentials"}},
+		} {
+			w := makewire()
+			w.apistatus = []int{401}
+			client := offclient(w, c.sdkopts, map[string]any{"exchange": c.exchange})
+			driveEntityOp(t, client, w)
+			record(w)
+			unnamed++
+
+			if 0 != len(w.token()) {
+				t.Fatalf("a token was bought with auth off (%d purchases)", len(w.token()))
+			}
+			if 1 != len(w.api()) {
+				t.Fatalf("a refusal was retried with auth off (%d calls)", len(w.api()))
+			}
+			if carries(w.api()[0]) {
+				t.Fatalf("a credential was sent with auth off: %q", w.api()[0].values)
+			}
+		}
+	})
+
 	credentials := 0
 	for _, call := range sent {
 		if carries(call) {
@@ -2053,6 +2198,7 @@ func TestAuthOff(t *testing.T) {
 	}
 	fmt.Printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
 		by, len(sent), credentials, bought)
+	fmt.Printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed)
 }
 
 // With the feature active the auth step leaves no mark, since the credential
@@ -2077,8 +2223,8 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 	resolved, purchased, none := 0, 0, 0
 
 	t.Run("a credential the chain resolved", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "BAREKEY01")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "BAREKEY01")
+		defer os.Unsetenv(credenv)
 		w := makewire()
 		w.apistatus = []int{401}
 		refused(t, w, nil)
@@ -2100,7 +2246,7 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 	})
 
 	t.Run("a chain that resolves nothing", func(t *testing.T) {
-		os.Unsetenv(envprefix + "APIKEY")
+		os.Unsetenv(credenv)
 		w := makewire()
 		w.apistatus = []int{401}
 		refused(t, w, nil)
@@ -2112,4 +2258,807 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 
 	fmt.Printf("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n",
 		resolved, purchased, none)
+}
+
+// The values a request carries under a header name, however it is spelled.
+func valuesOf(headers map[string]any, name string) []string {
+	found := []string{}
+	for key, value := range headers {
+		if strings.EqualFold(key, name) {
+			found = append(found, fmt.Sprint(value))
+		}
+	}
+	return found
+}
+
+// A header name in lower case, and with its first letter upper case.
+func spellings(name string) []string {
+	lower := strings.ToLower(name)
+	return []string{lower, strings.ToUpper(lower[:1]) + lower[1:]}
+}
+
+// The caller's own header under the credential's name. One that a call passes
+// is kept, and one of the client's headers option gives way to a credential
+// the client holds. A query or cookie credential has no header to set.
+func TestSecretsBesideACallersHeader(t *testing.T) {
+	skipWithoutAuth(t)
+	const base = "http://own.test/api"
+	owned := []string{}
+	if "header" == credin {
+		owned = spellings(credname)
+	}
+	states := []string{"option", "empty", "key", "token"}
+
+	// The key as the client's option with the feature off, or the feature on
+	// with a chain that resolves nothing, the key, or a refresh token that buys
+	// one.
+	chained := func(t *testing.T, state string) map[string]any {
+		t.Setenv(credenv, "")
+		t.Setenv(envprefix+"REFRESH_TOKEN", "")
+		os.Unsetenv(credenv)
+		os.Unsetenv(envprefix + "REFRESH_TOKEN")
+		switch state {
+		case "option":
+			return cred("HELDKEY01", "PASS01")
+		case "key":
+			os.Setenv(credenv, "HELDKEY01")
+		case "token":
+			os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+			return map[string]any{"feature": secretsOpts(map[string]any{
+				"name": "refresh_token", "exchange": map[string]any{"active": true}})}
+		}
+		return map[string]any{"feature": secretsOpts(nil)}
+	}
+
+	// A call giving the header as an argument that its operation declares.
+	byArgument := func(t *testing.T, client *sdk.ProjectNameSDK, name string) {
+		t.Helper()
+		utility := client.GetUtility()
+		ctx := utility.MakeContext(map[string]any{
+			"opname": "load",
+			"point": map[string]any{"args": map[string]any{
+				"header": []any{map[string]any{"name": "own", "orig": name}}}},
+			"reqmatch": map[string]any{"own": "OWN01"},
+		}, client.GetRootCtx())
+		if _, err := utility.Fetcher(ctx, base+"/thing",
+			map[string]any{"method": "GET", "headers": map[string]any{name: "OWN01"}}); nil != err {
+			t.Fatal(err)
+		}
+	}
+
+	own, kept := 0, 0
+	t.Run("a call's own header goes out as passed, and its refusal buys nothing", func(t *testing.T) {
+		for _, state := range states {
+			for _, name := range owned {
+				w := makewire()
+				w.apistatus = []int{401}
+				client := secretsClient(w, with(chained(t, state), map[string]any{"base": base}))
+				client.Direct(map[string]any{"path": "/thing",
+					"ctrl": map[string]any{"headers": map[string]any{name: "OWN01"}}})
+				client.Direct(map[string]any{"path": "/thing", "headers": map[string]any{name: "OWN01"}})
+				byArgument(t, client, name)
+
+				if api := w.api(); 0 != len(w.token()) || 3 != len(api) {
+					t.Fatalf("%s: expected no purchase and three calls, got %d and %d", state, len(w.token()), len(api))
+				}
+				for _, call := range w.api() {
+					own++
+					if values := valuesOf(call.headers, name); 1 != len(values) || "OWN01" != values[0] {
+						t.Fatalf("%s: %s: %v", state, name, call.headers)
+					}
+					kept++
+				}
+			}
+		}
+	})
+
+	sent, replaced := 0, 0
+	t.Run("the client's header gives way to a credential the client holds, and to nothing else", func(t *testing.T) {
+		for _, auth := range []map[string]any{{}, {"auth": map[string]any{"active": false}}} {
+			for _, state := range states {
+				for _, name := range owned {
+					w := makewire()
+					w.apistatus = []int{401}
+					client := secretsClient(w, with(auth, chained(t, state),
+						map[string]any{"base": base, "headers": map[string]any{name: "OWN01"}}))
+					client.Direct(map[string]any{"path": "/thing"})
+
+					held := 0 == len(auth) && "empty" != state
+					purchases, calls := 0, 1
+					if held && "token" == state {
+						purchases, calls = 2, 2
+					}
+					which := fmt.Sprintf("%v %s: %s", auth, state, name)
+					if purchases != len(w.token()) || calls != len(w.api()) {
+						t.Fatalf("%s: expected %d purchase(s) and %d call(s), got %d and %d",
+							which, purchases, calls, len(w.token()), len(w.api()))
+					}
+					token, pass := "HELDKEY01", ""
+					if "option" == state {
+						pass = "PASS01"
+					}
+					for i, call := range w.api() {
+						values := valuesOf(call.headers, name)
+						if 1 != len(values) {
+							t.Fatalf("%s: %v", which, call.headers)
+						}
+						if 2 == calls {
+							token = "ACCESS0" + strconv.Itoa(1+i)
+						}
+						switch {
+						case held:
+							pairedIs(t, values[0], token, pass)
+							replaced++
+						case "OWN01" != values[0]:
+							t.Fatalf("%s: %v", which, call.headers)
+						default:
+							sent++
+						}
+					}
+				}
+			}
+		}
+	})
+
+	fmt.Printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, own)
+	fmt.Printf("secrets: the client's header sent on %d request(s), replaced on %d\n", sent, replaced)
+}
+
+// ---------------------------------------------------------------------
+// The sets of schemes this SDK chooses between.
+
+var sets = testsupport.Sets()
+
+// What a request carries under one scheme of a set, where that scheme places it.
+func carried(call wirecall, scheme map[string]any) string {
+	auth, _ := scheme["auth"].(map[string]any)
+	where, _ := auth["in"].(string)
+	name, _ := auth["name"].(string)
+	if "" == name {
+		name = "Authorization"
+	}
+	found := []string{}
+	switch where {
+	case "query":
+		if _, query, has := strings.Cut(call.url, "?"); has {
+			for _, pair := range strings.Split(query, "&") {
+				key, val, _ := strings.Cut(pair, "=")
+				if name == unescape(key) {
+					found = append(found, unescape(val))
+				}
+			}
+		}
+	case "cookie":
+		cookie, _ := call.headers["cookie"].(string)
+		for _, piece := range strings.Split(cookie, ";") {
+			key, val, _ := strings.Cut(strings.TrimSpace(piece), "=")
+			if name == key {
+				found = append(found, val)
+			}
+		}
+	default:
+		if v, has := call.headers[strings.ToLower(name)]; has {
+			found = append(found, fmt.Sprint(v))
+		}
+	}
+	return strings.Join(found, ", ")
+}
+
+func formed(scheme map[string]any, value string) string {
+	auth, _ := scheme["auth"].(map[string]any)
+	where, _ := auth["in"].(string)
+	prefix, _ := auth["prefix"].(string)
+	if ("" != where && "header" != where) || "" == prefix {
+		return value
+	}
+	return prefix + " " + value
+}
+
+func envOf(id string) string {
+	return envprefix + strings.ToUpper(strings.ReplaceAll(id, ".", "_"))
+}
+
+// Options holding each value at its option's path.
+func holding(entries ...[2]string) map[string]any {
+	opts := map[string]any{}
+	for _, entry := range entries {
+		testsupport.Place(opts, core.OPTION[entry[0]].Path, entry[1])
+	}
+	return opts
+}
+
+func schemesOf(set map[string]any) []map[string]any {
+	return core.SetSchemes(set)
+}
+
+func findSet(match func(set map[string]any, schemes []map[string]any) bool) map[string]any {
+	for _, set := range sets {
+		if match(set, schemesOf(set)) {
+			return set
+		}
+	}
+	return nil
+}
+
+func slotOf(scheme map[string]any, slot string) string {
+	id, _ := core.ToMapAny(scheme["slot"])[slot].(string)
+	return id
+}
+
+// A live client of a set, wired to the recording transport.
+func setClient(t *testing.T, w *wire, set map[string]any, more ...map[string]any) *sdk.ProjectNameSDK {
+	t.Helper()
+	opts := with(append([]map[string]any{{
+		"base":   "http://secrets.test/api",
+		"system": map[string]any{"fetch": w.fetch},
+		"auth":   map[string]any{"scheme": set["name"]},
+	}}, more...)...)
+	client, err := extendedClient(atPath(opts))
+	if nil != err {
+		t.Fatalf("%v: the client could not be built: %v", set["name"], err)
+	}
+	return client
+}
+
+func directOk(t *testing.T, client *sdk.ProjectNameSDK) {
+	t.Helper()
+	res, err := client.Direct(map[string]any{"path": "/thing"})
+	if nil != err || true != res["ok"] {
+		t.Fatalf("direct failed: %v %v", err, res)
+	}
+}
+
+// The token endpoint a scheme's declared exchange names, as the wire matches it.
+func tokenPath(exchange map[string]any) string {
+	url, _ := exchange["url"].(string)
+	if "" == url {
+		return "auth/token"
+	}
+	parsed, err := neturl.Parse(url)
+	if nil != err {
+		return "auth/token"
+	}
+	return strings.TrimLeft(parsed.Path, "/")
+}
+
+// A value as the form codec encodes it, as the grant body carries it.
+func formPart(value string) string {
+	return strings.NewReplacer("%2A", "*", "~", "%7E").Replace(neturl.QueryEscape(value))
+}
+
+// The kinds of scheme that send a key as given, and those that buy a token.
+var rawKinds = []string{"apikey", "bearer"}
+var buyingKinds = []string{"client", "refresh"}
+
+func kindIn(scheme map[string]any, kinds []string) bool {
+	kind, _ := scheme["kind"].(string)
+	return slices.Contains(kinds, kind)
+}
+
+// Whether a set's schemes are several, and each sends a key as given.
+func severalRaw(schemes []map[string]any) bool {
+	return 1 < len(schemes) && !slices.ContainsFunc(schemes, func(scheme map[string]any) bool {
+		return !kindIn(scheme, rawKinds)
+	})
+}
+
+// Whether some of the records meet as environment names, which are then one variable.
+func meetAsEnv(ids []string) bool {
+	envs := map[string]bool{}
+	for _, id := range ids {
+		envs[envOf(id)] = true
+	}
+	return len(envs) < len(ids)
+}
+
+// The sets a test asks of, in declared order.
+func setsWhere(match func(schemes []map[string]any) bool) []map[string]any {
+	out := []map[string]any{}
+	for _, set := range sets {
+		if match(schemesOf(set)) {
+			out = append(out, set)
+		}
+	}
+	return out
+}
+
+func TestSecretsSets(t *testing.T) {
+	skipWithoutAuth(t)
+
+	seen := struct {
+		records, several, basic, signing, first, refresh, credname int
+		given, scope, again, beside, gave, alone                   int
+	}{}
+
+	t.Run("each record of a set of several schemes is asked of the chain by its own id", func(t *testing.T) {
+		// Records that meet as environment names are one variable there.
+		set := findSet(func(set map[string]any, schemes []map[string]any) bool {
+			return severalRaw(schemes) && !meetAsEnv(testsupport.SetIds(set))
+		})
+		if nil == set {
+			t.Skip("no set of this SDK sends several schemes that each place a key")
+		}
+		ids := testsupport.SetIds(set)
+		for i, id := range ids {
+			os.Setenv(envOf(id), "CHAINED0"+strconv.Itoa(i))
+			defer os.Unsetenv(envOf(id))
+		}
+		w := makewire()
+		client := setClient(t, w, set, map[string]any{"feature": secretsOpts(nil)})
+		directOk(t, client)
+		for _, scheme := range schemesOf(set) {
+			id := slotIds(scheme)[0]
+			at := -1
+			for i, one := range ids {
+				if id == one {
+					at = i
+				}
+			}
+			if got, want := carried(w.api()[0], scheme), formed(scheme, "CHAINED0"+strconv.Itoa(at)); want != got {
+				t.Errorf("%v: expected %q, got %q", scheme["name"], want, got)
+			}
+		}
+		seen.records += len(ids)
+		seen.several++
+	})
+
+	t.Run("feature.secrets.name is refused where the chosen set asks for several records", func(t *testing.T) {
+		set := findSet(func(_ map[string]any, schemes []map[string]any) bool { return 1 < len(schemes) })
+		if nil == set {
+			t.Skip("every set of this SDK holds one scheme")
+		}
+		_, err := extendedClient(atPath(map[string]any{
+			"test":    map[string]any{"active": true},
+			"auth":    map[string]any{"scheme": set["name"]},
+			"feature": secretsOpts(map[string]any{"name": "zzname"}),
+		}))
+		var se *sdk.ProjectNameError
+		if !errors.As(err, &se) || "secrets_name" != se.Code ||
+			!strings.Contains(se.Msg, "'"+fmt.Sprint(set["name"])+"'") {
+			t.Fatalf("expected secrets_name naming %v, got %v", set["name"], err)
+		}
+	})
+
+	t.Run("a Basic set asks the chain for its user and its password by their ids", func(t *testing.T) {
+		set := findSet(func(_ map[string]any, schemes []map[string]any) bool {
+			return 1 == len(schemes) && "basic" == schemes[0]["kind"]
+		})
+		if nil == set {
+			t.Skip("no set of this SDK sends HTTP Basic alone")
+		}
+		scheme := schemesOf(set)[0]
+		ids := slotIds(scheme)
+		os.Setenv(envOf(ids[0]), "CHAINUSER01")
+		os.Setenv(envOf(ids[1]), "CHAINPASS01")
+		defer os.Unsetenv(envOf(ids[0]))
+		defer os.Unsetenv(envOf(ids[1]))
+		w := makewire()
+		client := setClient(t, w, set, map[string]any{"feature": secretsOpts(nil)})
+		directOk(t, client)
+		want := formed(scheme, base64.StdEncoding.EncodeToString([]byte("CHAINUSER01:CHAINPASS01")))
+		if got := carried(w.api()[0], scheme); want != got {
+			t.Fatalf("expected %q, got %q", want, got)
+		}
+		seen.records += 2
+		seen.basic++
+	})
+
+	t.Run("the signer asks the chain for its key by each record's id", func(t *testing.T) {
+		set := findSet(func(_ map[string]any, schemes []map[string]any) bool {
+			return 1 == len(schemes) && "hmac" == schemes[0]["kind"]
+		})
+		features := core.ToMapAny(sdk.MakeConfig()["feature"])
+		if nil == set || nil == features["hmac"] {
+			t.Skip("no set of this SDK signs alone with the hmac feature generated")
+		}
+		scheme := schemesOf(set)[0]
+		id, secret := slotOf(scheme, "id"), slotOf(scheme, "secret")
+		header, _ := core.ToMapAny(scheme["hmac"])["header"].(string)
+		if "" == header {
+			header = "authorization"
+		}
+		header = strings.ToLower(header)
+		signed, beside := 0, 0
+		signedBy := func(opts map[string]any) string {
+			w := makewire()
+			feature := map[string]any{"hmac": map[string]any{"active": true}}
+			for k, v := range core.ToMapAny(opts["feature"]) {
+				feature[k] = v
+			}
+			if nil != features["test"] {
+				feature["test"] = map[string]any{"active": false}
+			}
+			client := setClient(t, w, set, opts, map[string]any{
+				"test":    map[string]any{"active": true},
+				"base":    "http://sign.test",
+				"path":    map[string]any{"prefix": "", "suffix": ""},
+				"system":  map[string]any{"fetch": w.fetch, "now": 1664932648, "nonce": "n0"},
+				"feature": feature,
+			})
+			client.Direct(map[string]any{"path": "/thing"})
+			signed += len(w.api())
+			for _, call := range w.api() {
+				for name, value := range call.headers {
+					lower := strings.ToLower(name)
+					if header != lower && ("authorization" == lower ||
+						slices.ContainsFunc([]string{"SIGNID01", "SIGNSECRET01", "ACCESS"},
+							func(held string) bool { return strings.Contains(fmt.Sprint(value), held) })) {
+						beside++
+					}
+				}
+			}
+			if 0 == len(w.api()) {
+				return ""
+			}
+			value, _ := w.api()[0].headers[header].(string)
+			return value
+		}
+		given := signedBy(holding([2]string{id, "SIGNID01"}, [2]string{secret, "SIGNSECRET01"}))
+		os.Setenv(envOf(id), "SIGNID01")
+		os.Setenv(envOf(secret), "SIGNSECRET01")
+		defer os.Unsetenv(envOf(id))
+		defer os.Unsetenv(envOf(secret))
+		chained := signedBy(map[string]any{"feature": secretsOpts(nil)})
+		// With the exchange on, the set has no scheme to place a bought token:
+		// it buys none, and its request goes out signed as before.
+		exchanged := signedBy(with(holding([2]string{id, "SIGNID01"}, [2]string{secret, "SIGNSECRET01"}),
+			map[string]any{"refresh": "REFRESH01", "feature": map[string]any{"secrets": map[string]any{
+				"active": true, "exchange": map[string]any{"active": true}}}}))
+		if "" == given {
+			t.Fatal("the signer signed nothing with its key given")
+		}
+		if chained != given {
+			t.Fatalf("expected the chain's key to sign as the given key does: %q, got %q", given, chained)
+		}
+		if exchanged != given {
+			t.Fatalf("with the exchange on, the signing set did not sign as without it: %q, got %q", given, exchanged)
+		}
+		if 3 != signed || 0 != beside {
+			t.Fatalf("expected one request of each client and no credential beside its signature, got %d and %d", signed, beside)
+		}
+		fmt.Printf("secrets: signed %d request(s) in %s, %d credential header(s) beside it\n", signed, header, beside)
+		seen.records += 2
+		seen.signing++
+	})
+
+	// As the auth step has it for the options' own credentials: the caller's
+	// header stands in for the scheme it names, and under the first set's name
+	// gives way to another set the chain resolves.
+	t.Run("the caller's header goes out beside a set the chain resolves in part, and not beside another", func(t *testing.T) {
+		raw := func(set map[string]any) bool {
+			return !slices.ContainsFunc(schemesOf(set), func(s map[string]any) bool { return !kindIn(s, rawKinds) }) &&
+				!meetAsEnv(testsupport.SetIds(set))
+		}
+		named := func(scheme map[string]any) string {
+			auth := core.ToMapAny(scheme["auth"])
+			where, _ := auth["in"].(string)
+			if "hmac" == scheme["kind"] || ("" != where && "header" != where) {
+				return ""
+			}
+			if name, _ := auth["name"].(string); "" != name {
+				return name
+			}
+			return "Authorization"
+		}
+		first := []string{}
+		if 0 < len(sets) {
+			for _, scheme := range schemesOf(sets[0]) {
+				if name := named(scheme); "" != name {
+					first = append(first, name)
+				}
+			}
+		}
+		several, others := []map[string]any{}, []map[string]any{}
+		for i, set := range sets {
+			if raw(set) && 1 < len(schemesOf(set)) {
+				several = append(several, set)
+			}
+			shares := slices.ContainsFunc(schemesOf(set), func(s map[string]any) bool {
+				return slices.ContainsFunc(first, func(name string) bool { return strings.EqualFold(name, named(s)) })
+			})
+			if 0 < i && raw(set) && 0 < len(first) && !shares {
+				others = append(others, set)
+			}
+		}
+		if 0 == len(several)+len(others) {
+			t.Skip("no set of this SDK leaves a header for the caller to set")
+		}
+		send := func(set map[string]any, own string, ids []string) wirecall {
+			t.Helper()
+			for _, id := range ids {
+				os.Setenv(envOf(id), "CHAINED01")
+				defer os.Unsetenv(envOf(id))
+			}
+			w := makewire()
+			directOk(t, setClient(t, w, set, map[string]any{
+				"headers": map[string]any{own: "CALLER01"}, "feature": secretsOpts(nil)}))
+			if 1 != len(w.api()) {
+				t.Fatalf("%v: expected one request, got %d", set["name"], len(w.api()))
+			}
+			return w.api()[0]
+		}
+		stays := func(set map[string]any, own string, call wirecall) {
+			t.Helper()
+			if values := valuesOf(call.headers, own); 1 != len(values) || "CALLER01" != values[0] {
+				t.Fatalf("%v: %s: %v", set["name"], own, call.headers)
+			}
+		}
+
+		for _, set := range several {
+			for i, scheme := range schemesOf(set) {
+				if "" == named(scheme) {
+					continue
+				}
+				rest := slices.Delete(slices.Clone(schemesOf(set)), i, i+1)
+				ids := []string{}
+				for _, other := range rest {
+					ids = append(ids, slotIds(other)...)
+				}
+				for _, own := range spellings(named(scheme)) {
+					call := send(set, own, ids)
+					stays(set, own, call)
+					for _, other := range rest {
+						if got, want := carried(call, other), formed(other, "CHAINED01"); want != got {
+							t.Fatalf("%v: %v: expected %q, got %q", set["name"], other["name"], want, got)
+						}
+					}
+					seen.beside++
+				}
+			}
+		}
+		for _, set := range others {
+			for _, name := range first {
+				for _, own := range spellings(name) {
+					if call := send(set, own, testsupport.SetIds(set)); 0 != len(valuesOf(call.headers, own)) {
+						t.Fatalf("%v: %s beside the set: %v", set["name"], own, call.headers)
+					}
+					seen.gave++
+					stays(set, own, send(set, own, nil))
+					seen.alone++
+				}
+			}
+		}
+	})
+
+	t.Run("a client scheme spends the caller's token first, then buys with its declared exchange", func(t *testing.T) {
+		set := findSet(func(_ map[string]any, schemes []map[string]any) bool {
+			return 1 == len(schemes) && "client" == schemes[0]["kind"] && nil != schemes[0]["exchange"]
+		})
+		if nil == set {
+			t.Skip("no set of this SDK sends a client credentials scheme with a declared exchange")
+		}
+		scheme := schemesOf(set)[0]
+		exchange := core.ToMapAny(scheme["exchange"])
+		w := makewire()
+		w.apistatus = []int{401, 200}
+		w.tokenpath = tokenPath(exchange)
+		client := setClient(t, w, set,
+			holding([2]string{slotOf(scheme, "token"), "CALLER01"}, [2]string{slotOf(scheme, "id"), "CLIENT01"},
+				[2]string{slotOf(scheme, "secret"), "SECRET01"}),
+			map[string]any{
+				"base": "http://grant.test/api",
+				"feature": map[string]any{"secrets": map[string]any{"active": true, "providers": []any{},
+					"exchange": map[string]any{"active": true}}},
+			})
+		directOk(t, client)
+		api := w.api()
+		if 2 != len(api) {
+			t.Fatalf("expected the refused request and its retry, got %d", len(api))
+		}
+		if got, want := carried(api[0], scheme), formed(scheme, "CALLER01"); want != got {
+			t.Errorf("first: expected %q, got %q", want, got)
+		}
+		if got, want := carried(api[1], scheme), formed(scheme, "ACCESS01"); want != got {
+			t.Errorf("retry: expected %q, got %q", want, got)
+		}
+		bought := w.token()
+		if 1 != len(bought) {
+			t.Fatalf("expected one purchase, on the refusal, got %d", len(bought))
+		}
+		if url, _ := exchange["url"].(string); "" != url && url != bought[0].url {
+			t.Errorf("expected the purchase at %s, got %s", url, bought[0].url)
+		}
+		if !strings.HasPrefix(bought[0].body, "grant_type=client_credentials") {
+			t.Errorf("expected a client credentials grant, got %q", bought[0].body)
+		}
+		if want := "Basic " + base64.StdEncoding.EncodeToString([]byte("CLIENT01:SECRET01")); want != bought[0].authz {
+			t.Errorf("expected %q, got %q", want, bought[0].authz)
+		}
+		seen.first++
+	})
+
+	t.Run("a refresh scheme asks the chain for its refresh token by that record's id", func(t *testing.T) {
+		set := findSet(func(_ map[string]any, schemes []map[string]any) bool {
+			return 1 == len(schemes) && "refresh" == schemes[0]["kind"] && nil != schemes[0]["exchange"] &&
+				"" != slotOf(schemes[0], "refresh")
+		})
+		if nil == set {
+			t.Skip("no set of this SDK sends a refresh scheme with a declared exchange")
+		}
+		scheme := schemesOf(set)[0]
+		exchange := core.ToMapAny(scheme["exchange"])
+		field, _ := exchange["request"].(string)
+		if "" == field {
+			field = "refresh_token"
+		}
+		sent := func(call wirecall) any {
+			body := map[string]any{}
+			json.Unmarshal([]byte(call.body), &body)
+			return body[field]
+		}
+		buy := func() wirecall {
+			w := makewire()
+			w.apistatus = []int{401, 200}
+			w.tokenpath = tokenPath(exchange)
+			client := setClient(t, w, set, holding([2]string{slotOf(scheme, "token"), "CALLER01"}),
+				map[string]any{
+					"base":    "http://grant.test/api",
+					"feature": secretsOpts(map[string]any{"exchange": map[string]any{"active": true}}),
+				})
+			directOk(t, client)
+			api := w.api()
+			if 2 != len(api) {
+				t.Fatalf("expected the refused request and its retry, got %d", len(api))
+			}
+			if got, want := carried(api[0], scheme), formed(scheme, "CALLER01"); want != got {
+				t.Errorf("first: expected %q, got %q", want, got)
+			}
+			if got, want := carried(api[1], scheme), formed(scheme, "ACCESS01"); want != got {
+				t.Errorf("retry: expected %q, got %q", want, got)
+			}
+			bought := w.token()
+			if 1 != len(bought) {
+				t.Fatalf("expected one purchase, on the refusal, got %d", len(bought))
+			}
+			return bought[0]
+		}
+		tokenname := envOf(slotOf(scheme, "token"))
+		refreshname := envOf(slotOf(scheme, "refresh"))
+		defer os.Unsetenv(tokenname)
+		defer os.Unsetenv(refreshname)
+		os.Setenv(refreshname, "CHAINREFRESH01")
+		os.Setenv(tokenname, "WRONGREFRESH01")
+		if got := sent(buy()); "CHAINREFRESH01" != got {
+			t.Fatalf("expected the refresh record's token, got %v", got)
+		}
+		seen.refresh++
+
+		// Where the chain holds it under the credential's name alone, as 5.1.0
+		// asked for it, the exchange still finds it.
+		os.Unsetenv(refreshname)
+		os.Setenv(tokenname, "OLDREFRESH01")
+		if got := sent(buy()); "OLDREFRESH01" != got {
+			t.Fatalf("expected the token under the credential's name, got %v", got)
+		}
+		seen.credname++
+	})
+
+	t.Run("each value given in code reaches its own scheme where two records meet as environment names", func(t *testing.T) {
+		set := findSet(func(set map[string]any, schemes []map[string]any) bool {
+			return severalRaw(schemes) && meetAsEnv(testsupport.SetIds(set))
+		})
+		if nil == set {
+			t.Skip("no set of this SDK sends two keys whose records meet as environment names")
+		}
+		ids := testsupport.SetIds(set)
+		given := [][2]string{}
+		for i, id := range ids {
+			given = append(given, [2]string{id, "GIVEN0" + strconv.Itoa(i)})
+		}
+		// The feature places what it resolved at the transport, so the request shows it.
+		w := makewire()
+		client := setClient(t, w, set, holding(given...), map[string]any{
+			"feature": map[string]any{"secrets": map[string]any{"active": true, "providers": []any{}}},
+		})
+		directOk(t, client)
+		for _, scheme := range schemesOf(set) {
+			at := slices.Index(ids, slotIds(scheme)[0])
+			if got, want := carried(w.api()[0], scheme), formed(scheme, "GIVEN0"+strconv.Itoa(at)); want != got {
+				t.Errorf("%v: expected %q, got %q", scheme["name"], want, got)
+			}
+		}
+		seen.given += len(ids)
+	})
+
+	t.Run("each client scheme asks for its token with the scope its own exchange declares", func(t *testing.T) {
+		scoped := setsWhere(func(schemes []map[string]any) bool {
+			if 1 != len(schemes) || "client" != schemes[0]["kind"] {
+				return false
+			}
+			scope, _ := core.ToMapAny(schemes[0]["exchange"])["scope"].(string)
+			return "" != scope
+		})
+		if 0 == len(scoped) {
+			t.Skip("no set of this SDK sends a client scheme whose exchange declares a scope")
+		}
+		for _, set := range scoped {
+			scheme := schemesOf(set)[0]
+			exchange := core.ToMapAny(scheme["exchange"])
+			w := makewire()
+			w.tokenpath = tokenPath(exchange)
+			client := setClient(t, w, set,
+				holding([2]string{slotOf(scheme, "id"), "CLIENT01"}, [2]string{slotOf(scheme, "secret"), "SECRET01"}),
+				map[string]any{
+					"base": "http://grant.test/api",
+					"feature": map[string]any{"secrets": map[string]any{"active": true, "providers": []any{},
+						"exchange": map[string]any{"active": true}}},
+				})
+			directOk(t, client)
+			bought := w.token()
+			if 1 != len(bought) {
+				t.Fatalf("%v: expected one purchase, got %d", set["name"], len(bought))
+			}
+			form, _ := neturl.ParseQuery(bought[0].body)
+			if want, _ := exchange["scope"].(string); want != form.Get("scope") {
+				t.Fatalf("%v: expected the scope %q, got %q", set["name"], want, bought[0].body)
+			}
+			seen.scope++
+		}
+	})
+
+	t.Run("a set the chain resolves in part is asked again on the next request", func(t *testing.T) {
+		parted := setsWhere(func(schemes []map[string]any) bool {
+			return 2 == len(schemes) && slices.ContainsFunc(schemes, func(scheme map[string]any) bool {
+				return kindIn(scheme, buyingKinds) && nil != scheme["exchange"]
+			}) && slices.ContainsFunc(schemes, func(scheme map[string]any) bool { return kindIn(scheme, rawKinds) })
+		})
+		if 0 == len(parted) {
+			t.Skip("no set of this SDK sends a key beside a scheme that buys its token")
+		}
+		for _, set := range parted {
+			schemes := schemesOf(set)
+			buyer := schemes[slices.IndexFunc(schemes, func(s map[string]any) bool { return kindIn(s, buyingKinds) })]
+			key := schemes[slices.IndexFunc(schemes, func(s map[string]any) bool { return kindIn(s, rawKinds) })]
+			keyenv := envOf(slotIds(key)[0])
+			given := [][2]string{{slotOf(buyer, "refresh"), "REFRESH01"}}
+			if "client" == buyer["kind"] {
+				given = [][2]string{{slotOf(buyer, "id"), "CLIENT01"}, {slotOf(buyer, "secret"), "SECRET01"}}
+			}
+			func() {
+				os.Unsetenv(keyenv)
+				defer os.Unsetenv(keyenv)
+				w := makewire()
+				w.tokenpath = tokenPath(core.ToMapAny(buyer["exchange"]))
+				client := setClient(t, w, set, holding(given...), map[string]any{
+					"base":    "http://grant.test/api",
+					"feature": secretsOpts(map[string]any{"exchange": map[string]any{"active": true}}),
+				})
+
+				first, ferr := client.Direct(map[string]any{"path": "/one"})
+				os.Setenv(keyenv, "LATEKEY01")
+				second, serr := client.Direct(map[string]any{"path": "/two"})
+
+				if nil != ferr || true != first["ok"] {
+					t.Fatalf("%v: %v %v", set["name"], ferr, first)
+				}
+				if nil != serr || true != second["ok"] {
+					t.Fatalf("%v: %v %v", set["name"], serr, second)
+				}
+				api := w.api()
+				if 2 != len(api) {
+					t.Fatalf("%v: expected two requests, got %d", set["name"], len(api))
+				}
+				if got := carried(api[0], key); "" != got {
+					t.Errorf("%v: expected no key on the first request, got %q", set["name"], got)
+				}
+				if got, want := carried(api[1], key), formed(key, "LATEKEY01"); want != got {
+					t.Errorf("%v: the second request: expected %q, got %q", set["name"], want, got)
+				}
+				if got, want := carried(api[1], buyer), formed(buyer, "ACCESS01"); want != got {
+					t.Errorf("%v: expected %q, got %q", set["name"], want, got)
+				}
+			}()
+			seen.again++
+		}
+	})
+
+	fmt.Printf("secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, "+
+		"%d Basic set(s) and %d signing set(s), and spent the caller's token first in %d client set(s)\n",
+		seen.records, seen.several, seen.basic, seen.signing, seen.first)
+	fmt.Printf("secrets: refresh sets asked the chain for the refresh token by its own id in %d set(s), "+
+		"and by the credential's name where that held none in %d\n", seen.refresh, seen.credname)
+	fmt.Printf("secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried "+
+		"their scheme's scope, and %d set(s) resolved in part were asked again\n", seen.given, seen.scope, seen.again)
+	fmt.Printf("secrets: the caller's header went out beside %d set(s) resolved in part, gave way to "+
+		"%d other set(s), and went out for %d that resolved none\n", seen.beside, seen.gave, seen.alone)
 }

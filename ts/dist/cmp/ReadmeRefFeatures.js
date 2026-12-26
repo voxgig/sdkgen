@@ -17,6 +17,7 @@ const ReadmeRefFeatures = (0, component_1.cmp)(function ReadmeRefFeatures(props)
     const hooked = features.filter((f) => 'none' === f.transport);
     // Order decides nothing until one wrapping feature sits inside another.
     const nests = 1 < wrapping.length;
+    const dotted = (0, FeatureDocs_1.dottedNote)(features);
     // Emitted INSIDE the per-language `## Features` section, after its summary
     // table and activation snippet, so these are subsections of it rather than
     // a competing heading.
@@ -25,7 +26,7 @@ const ReadmeRefFeatures = (0, component_1.cmp)(function ReadmeRefFeatures(props)
 
 ${0 === on.length ? `Each feature is inactive until switched on, and an SDK with no feature
 configured does no feature work at all.` : `${(0, FeatureDocs_1.codeList)(on)} ${1 === on.length ? 'is' : 'are'} active by default${on.length < features.length ? '; every other feature is inactive until switched on' : ''}.`}
-Every option below keeps its default unless you name it.
+Every option below keeps its default unless you name it.${'' === dotted ? '' : '\n' + dotted}
 
 ${!nests ? '' : (ordered ?
         'The array form of `feature` is significant: several features wrap the\ntransport, and the order you list them in is the order they nest.' :
@@ -43,8 +44,8 @@ wraps whatever is already installed${ordered ?
             '. This SDK fixes that order in its own\ncatalog rather than taking it from the caller.'}
 
 ${(features.some((f) => 'cost' === f.name) && features.some((f) => 'cache' === f.name)) ?
-            `That decides behaviour, not just sequence. \\\`cost\\\` activated before \\\`cache\\\`
-sits inside it, so a response served from the cache never reaches \\\`cost\\\` and is
+            `That decides behaviour, not just sequence. \`cost\` activated before \`cache\`
+sits inside it, so a response served from the cache never reaches \`cost\` and is
 correctly charged nothing; reverse them and every cache hit is billed for money
 that was never spent.
 ` : `That decides behaviour, not just sequence: a feature that short-circuits the
@@ -63,10 +64,11 @@ ${f.title}.
 
 `);
         ReadmeRefFeatureOptions({ feature: f });
-        (0, jostraca_1.Content)(`**Usage**
+        (0, jostraca_1.Content)(`${(0, FeatureDocs_1.outsideNote)(f)}**Usage**
 
-Set \`feature.${f.name}.active\` to true in the client options${0 < f.options.length ?
-            ', and override any option above in the same entry' : ''}. Every option keeps
+${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to false in the client options
+to switch it off${0 < f.options.length ? ', or override any option above in the same entry' : ''}.` :
+            `Set \`feature.${f.name}.active\` to true in the client options${0 < f.options.length ? ', and override any option above in the same entry' : ''}.`} Every option keeps
 its default unless you name it.
 
 **Considerations**

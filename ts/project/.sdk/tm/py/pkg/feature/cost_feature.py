@@ -1,6 +1,7 @@
 # ProjectName SDK cost feature
 
 from __future__ import annotations
+import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -38,6 +39,8 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        # The client._cost record and the sequence number change under the lock.
+        self._lock = threading.Lock()
         self.seq = 0
 
     def init(self, ctx, options):
@@ -104,17 +107,19 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
             return
 
         cost = self.client._cost
-        if cost["total"]["amount"] < limit:
+        with self._lock:
+            spent = cost["total"]["amount"]
+            if spent >= limit:
+                cost["budget"]["exceeded"] = True
+        if spent < limit:
             return
-
-        cost["budget"]["exceeded"] = True
 
         if self.options.get("onBudget") != "deny":
             return
 
         err = ctx.make_error("cost_budget",
             "Cost budget of " + str(limit) + " " + cost["currency"] +
-            " is spent (" + str(cost["total"]["amount"]) + " " +
+            " is spent (" + str(spent) + " " +
             cost["currency"] + " used)")
         # Short-circuit endpoint resolution; the pipeline surfaces this error.
         ctx.out["point"] = err
@@ -154,7 +159,8 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
         pending[key] += amount
         pending["source"] = source
 
-        self.client._cost["total"]["attempts"] += 1
+        with self._lock:
+            self.client._cost["total"]["attempts"] += 1
 
         # direct() and graphql() reach the transport without dispatching any
         # pipeline hooks, so there is no PrePoint to gate on and no PreDone to
@@ -238,21 +244,14 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
             estimated = 0
             source = "body"
 
-        self._spend(cost, amount, reported, estimated)
-
         actor = getattr(ctx.ctrl, "actor", None) if ctx.ctrl is not None else None
         if actor is None:
             actor = self.options.get("actor")
         if actor is None:
             actor = "anonymous"
 
-        cost["total"]["calls"] += 1
-        self._bump(cost["ops"], call["key"], amount)
-        self._bump(cost["actors"], actor, amount)
-
-        self.seq += 1
         entry = {
-            "seq": self.seq,
+            "seq": None,
             "entity": call["entity"],
             "op": call["op"],
             "actor": actor,
@@ -263,8 +262,17 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
         }
         if call.get("action") is not None:
             entry["action"] = call["action"]
-        record = ctx.utility.clean(ctx, entry)
-        cost["last"] = record
+
+        # The spend, its sequence number and the last record change together.
+        with self._lock:
+            self._spend(cost, amount, reported, estimated)
+            cost["total"]["calls"] += 1
+            self._bump(cost["ops"], call["key"], amount)
+            self._bump(cost["actors"], actor, amount)
+            self.seq += 1
+            entry["seq"] = self.seq
+            record = ctx.utility.clean(ctx, entry)
+            cost["last"] = record
 
         sink = self.options.get("sink")
         if callable(sink):
@@ -319,6 +327,7 @@ class ProjectNameCostFeature(ProjectNameBaseFeature):
             return None
         return num * self._per_unit()
 
+    # _spend and _bump run under the lock.
     def _spend(self, cost, amount, reported, estimated):
         cost["total"]["amount"] += amount
         cost["total"]["reported"] += reported

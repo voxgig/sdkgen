@@ -89,13 +89,13 @@ installs with no lockfile a release whose command line fails on every verb
 with `One is not a function`, because it resolves a newer `shape` than it
 was written for. `package update` is one of those verbs, so it cannot move
 the pin. Move it by hand, with the tilde range `package update` writes and
-the floors the release sets for `aontu` and `jostraca`:
+the ranges the release sets for `aontu` and `jostraca`:
 
 ```bash
-npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest 'aontu@>=0.76.3' 'jostraca@>=0.43.0'
+npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest 'aontu@>=0.76.3 <0.77.0' 'jostraca@>=0.43.0'
 ```
 
-Those are the floors of 4.58.0, and `npm view @voxgig/sdkgen
+Those are the ranges of 4.81.0, and `npm view @voxgig/sdkgen
 peerDependencies` lists the current ones. Where the project's own range for
 either library stops below its floor, npm refuses an install that leaves it
 out, with `ERESOLVE`. Then take the safe path.
@@ -306,8 +306,8 @@ A generated feature corpus runner that skipped every case of a section,
 because each composes a feature the SDK does not generate, failed the
 section. It now prints `feature.<name>: inert (every case needs a feature
 this SDK does not generate: <features>)` and skips it, so an SDK generated
-with `timeout` and without `netsim` passes its own suite. Running no case
-for any other reason still fails.
+with `timeout` and without `netsim` passes its own suite. Until 5.1.0,
+running no case for any other reason still failed.
 A section for a feature the SDK does not generate at all prints
 `feature.<name>: inert (this SDK does not generate the feature)` instead,
 and skips the same way.
@@ -859,9 +859,9 @@ step put none on the request. These keep the message they had:
 
 A scheme that signs gets no ending: the `hmac` feature writes the signature
 on each attempt, after the auth step, so that step places nothing and
-decides nothing. The README leaves its paragraph on the message out where
-the API's primary scheme signs, and, where a scheme the caller may choose
-signs, says that a request under it gets neither ending.
+decides nothing. Until 5.1.0 the README left its paragraph on the message
+out where the API's primary scheme signs. Where a scheme the caller may
+choose signs, it says that a request under it gets neither ending.
 
 The `secrets` feature places its credential after the auth step, at the
 transport in most targets, so where the feature is active the auth step
@@ -910,10 +910,11 @@ the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
 own. Where a scheme takes two, the line names each that is unset. With the
 variables set, on any other status, and for an API whose scheme takes no
 option from the caller, neither adds anything. For an API whose primary
-scheme signs each request, neither adds anything. Where the project
-requires its credential, a client with a variable unset is refused before
-any request, and the line follows that refusal: the CLI prints it after
-the SDK's error, and the MCP server logs it after the error and exits. A
+scheme signs each request, neither adds anything after a `401` or `403`.
+Where the project requires its credential, a client with a variable unset
+is refused before any request, and the line follows that refusal: the CLI
+prints it after the SDK's error, and the MCP server logs it after the
+error and exits. Until 5.1.0 neither did where the primary scheme signs. A
 script that reads the error output of the CLI gets the line after the
 error. The `py-data` package's `data()` passes an operation's error on as
 the SDK made it, so it shows the ending with no change of its own. The
@@ -1457,10 +1458,12 @@ next section first.
 
 ### Move apidef to 9 with this release, not before
 
-The generator accepts `@voxgig/apidef` from 8.25.0 up to 10.0.0, which it
-excludes. Each release from 4.66.0 to 4.67.0 accepts 8.x alone, so a project
-that installs one of them beside apidef 9 fails at `npm install` with a peer
-conflict. Move the generator first, or both in one change. A release from
+The generator accepts `@voxgig/apidef` from 8.25.0 up to 11.0.0, which it
+excludes, so apidef 11.0.0, published on npm, is outside the range. 4.68.0
+and 4.69.0 accept versions below 10.0.0 alone. Each release from 4.66.0 to
+4.67.0 accepts 8.x alone, so a project that installs one of them beside
+apidef 9 fails at `npm install` with a peer conflict. Move the generator
+first, or both in one change. A release from
 4.63.0 to 4.65.0 declares no upper bound, so it installs beside apidef 9
 and then cannot read the model: generation stops at a server that names a
 scheme, and without one the SDK is generated with no credential.
@@ -2006,8 +2009,11 @@ SDK's test targets needs no change. The entity and direct tests of a `rust`
 SDK now build as one test target, `entity`. Until now cargo built each of
 their files as a target of its own, with a link of its own. The files keep
 their names and move from `tests/` to `tests/entity/`, beside a generated
-`tests/entity/main.rs` that declares each one as a module, and regeneration
-removes the old files. A test's name now starts with its module, so `cargo
+`tests/entity/main.rs` that declares each one as a module. A regeneration
+can leave the old files in `tests/`, where cargo still builds them; from
+5.0.0 `doctor` reports them, as
+[Delete the `rust` entity tests left under `tests/`](#delete-the-rust-entity-tests-left-under-tests)
+describes. A test's name now starts with its module, so `cargo
 test` reports `planet_entity_test::planet_entity_basic` where 4.74.0 reported
 `planet_entity_basic`.
 
@@ -4035,9 +4041,13 @@ The `secrets` feature changes these files in each target.
 | `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 | `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 
-## Upgrade to 4.79.1
+## Upgrade to 4.80.0
 
-4.79.1 is a release of fixes. Nothing an application calls changes.
+4.80.0 lets a target word a surface of its own with `term`, and carries
+the fixes that follow. Nothing an application calls changes. A project on
+[the safe path](#the-safe-path) needs no edit for `term`. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
 
 The publish workflow of a `ts` or `js` SDK runs its tests with no build step
 before them, as
@@ -4047,11 +4057,45 @@ member, as
 [Expect a copy of the utility to keep every member in `py`, `php` and `lua`](#expect-a-copy-of-the-utility-to-keep-every-member-in-py-php-and-lua)
 describes.
 
-In `ts` and `js`, a redirect from the client's base to a server that an
-operation declares for itself now keeps the client's credential, as a
-redirect on one origin does, as
-[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server)
+Each feature also counts every request that one client makes at once, in
+each target whose client can make them: `java`, `kotlin`, `scala`,
+`csharp`, `cpp`, `swift`, `py`, `rb`, `clojure`, `elixir` and `ocaml`, as
+4.78.0 did in `go`. A program reads a feature's record once the requests it
+describes have returned: read
+[Expect each feature to count requests made at once on one client](#expect-each-feature-to-count-requests-made-at-once-on-one-client).
+A `clojure` client's `audit` feature also stops keeping each call it
+records: read
+[Expect a `clojure` client's `audit` feature to keep no finished call](#expect-a-clojure-clients-audit-feature-to-keep-no-finished-call).
+
+Each SDK target's struct corpus runner runs six more `validate` groups, and
+skips them by name on a project corpus that predates them, as
+[Expect the struct runner to run the newer validate groups](#expect-the-struct-runner-to-run-the-newer-validate-groups)
 describes.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.80.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ### Expect a `ts` or `js` publish workflow to run no build step
 
@@ -4081,6 +4125,2026 @@ a replacement. It now takes every member the client's utility holds, as in
 copy of the `custom` map. Requests are unchanged: the SDK reads the client's
 utility through the context, not through a copy.
 
+### Expect each feature to count requests made at once on one client
+
+4.78.0 gave each feature of a `go` client a lock of its own, as
+[Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once)
+describes. The same features raced in the same way in each other target whose
+client can make requests at once: `java`, `kotlin`, `scala`, `csharp`,
+`cpp`, `swift`, `py`, `rb`, `clojure`, `elixir` and `ocaml`. Each feature
+keeps one record of what it did for the client, and requests made at once
+updated it with no lock between them. In one run of each generated suite,
+twenty rounds of eight list requests at once on one client left `metrics`
+counting 143 of the 160 requests in `java` and `proxy` routing 156 of them in
+`kotlin`, and the 160 records of `audit` in `rb` carried 107 distinct
+sequence numbers. In `ocaml`, 1,600 requests left 1,599 `audit` records. In
+`csharp` a `cost` request could throw, since another request changed the
+table it read, and in `cpp` and `swift` such requests could stop the program.
+
+The features that raced are the ones that raced in `go`: `audit`, `cache`,
+`clienttrack`, `cost`, `debug`, `idempotency`, `metrics`, `netsim`,
+`paging`, `proxy`, `rbac`, `retry`, `streaming`, `telemetry` and `timeout`,
+and `hmac` as well in `kotlin`, `scala`, `csharp`, `elixir` and `ocaml`, with
+`ratelimit` and `secrets` in `elixir` and `ocaml`. A `py` or `rb` client
+keeps no record for `paging`. Each of them now updates its record under a
+lock of its own, and takes a sequence number together with the record it
+numbers, so the records stay in the order of their numbers. A feature calls
+its `sink` outside the lock, and hands it a copy of anything that another
+request can still change. A field that holds a last value holds the value of
+the request that updated the record most recently, which need not be the
+request that started last, and a program reads a record once the requests it
+describes have returned.
+
+In `elixir` and `ocaml` the `secrets` feature now buys one token at a time, as
+in `go`: requests at once that find no token, or find it expired or spent,
+wait for one purchase and send the token it bought, where each of them bought
+a token of its own before. When that purchase fails, each of them fails with
+its error, and no lock is held while the token is bought. An `elixir` SDK
+grants each feature's lock to one process at a time, in the order the
+processes asked, through a process of its own, `<Name>.Feature.Lock`, which it
+starts when a feature first takes a lock. A process that dies holding a lock,
+as the `timeout` feature's worker can, passes it on, and the lock process
+takes `init` as its group leader, so an application that stops does not stop
+it too.
+
+The `test` feature's mock kept the records of a test-mode client where each
+request of the client read and wrote them, so requests made at once on one
+test-mode client could fail with a `404` for a record the mock held. In
+`kotlin`, `scala`, `csharp` and `swift` each request also copies the
+client's options, which held the records of the mock, while another
+request changed them. The mock now answers one request of the client at a
+time, and in those four targets it answers from a copy of the records that it
+keeps itself.
+
+Each of these targets gains at least two tests, as `go` did: one makes
+requests at once on a client with each feature active in turn and checks the
+count each one keeps, and one loads a record from one test-mode client on
+eight threads at once. The table in [Know which generated files change in
+4.80.0](#know-which-generated-files-change-in-4800) names them. A project
+that keeps an edited copy of one of these feature files in its `.sdk/tm/`
+takes this release's change to it, or that feature keeps racing.
+
+The other targets need no change, since in them no two requests run a
+feature's code at the same moment. A `rust` client cannot be sent to another
+thread, and a `zig`, `lua`, `perl` or `php` client runs on one thread, as a
+`ts` or `js` client runs on its event loop. A `c` client is built for one
+thread, and its `timeout` feature waits on the request's own thread.
+
+### Expect a `clojure` client's `audit` feature to keep no finished call
+
+The `audit` feature of a `clojure` client kept the context of each call it
+recorded in a set, so that it records a failed call once, although such a
+call reaches `PreDone` and then `PreUnexpected`. Nothing took a context out
+of the set, so it grew with every call for as long as the client lived. The
+feature now marks the call on the call's own context, as the other targets
+do, and keeps nothing of a call once it has finished.
+
+### Expect the struct runner to run the newer validate groups
+
+`struct`'s `validate` gained the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
+`$IF` and `$DEFS` commands in 4.78.0, and the `struct` corpus pins them in the
+groups `keys`, `match`, `contains`, `unique`, `if` and `defs`. Each SDK
+target's struct corpus runner now names the six groups and runs each with
+`null: false`, as `struct`'s own runners do. The `lua` runner leaves out the 12
+cases that turn on a stored JSON null, which a Lua table cannot hold, as
+`struct`'s own `lua` runner does.
+
+A project corpus from before these groups does not hold them. The runner
+skips each such group by name, with
+`corpus predates struct.validate.<group>`, so the suite passes until a
+re-scaffold refreshes `.sdk/test/struct` from create-sdkgen. A group that a
+corpus holds and the runner does not name still fails the runner, as before.
+
+### Know which generated files change in 4.80.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts`, `js` | the repository's `.github/workflows/publish-ts.yml` and `publish-js.yml` | The `verify` job runs no `npm run build`. |
+| `ts`, `js` | the target's agent guide | Names `make test` alone. |
+| `ts`, `js` | `test/live.test.ts`, `test/live.test.js` and `test/definition.test.js` | Each passes its plan as `JSON.parse` of a JSON string, as the entity tests pass theirs, so the compiler no longer types it key by key. |
+| `ts` | each entity's test in `test/entity/` | The flow steps it passes `runLiveEntity` no longer carry an `index$` key, as in `js`. Nothing read it. |
+| `js` | `src/Context.js` | `resolveOp` keeps an operation it resolves under the entity's name and the operation's, as in `ts`. With the operation's name alone, a context that shared its `opmap` with another entity's would be given that entity's operation. The SDK gives no context an `opmap`, so no request changes. |
+| `ts`, `js` | `test/pipeline.test.ts`, `test/pipeline.test.js` | A new test: contexts that share an `opmap` keep each entity's operation. |
+| `py` | `<name>_sdk/core/utility_type.py` and `test/test_pipeline.py` | The copy of the utility takes every member, and a new test checks that it does. |
+| `php` | `core/UtilityType.php` and `test/PipelineTest.php` | The same as in `py`. |
+| `php` | `test/ReadmeExamplesTest.php` | Parses each code block it does not run with `token_get_all` in the test process, where it started `php -l` once per block. A duplicate declaration within one block, which only `php -l` refuses, now passes this check. |
+| `perl` | `t/readme_examples.t` | Checks the syntax of each code block in the test process, compiling it as the body of a sub that nothing calls, in a package of its own. It started `perl -c` once per block, which for a model of 40 entities took 2.1 seconds for 380 blocks, and takes 0.08 seconds now. |
+| `lua` | `core/utility_type.lua` and `test/pipeline_test.lua` | The same as in `py`. |
+| `java` | `core/Schema.java` | Parses its option spec, entity spec and option table as the config is parsed, so the module holds each distinct key once. The values it returns are unchanged. |
+| `kotlin` | `core/Schema.kt` | The same as in `java`. |
+| `scala` | `core/Schema.scala` | The same as in `java`. |
+| `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
+| `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
+| Each SDK target | its struct corpus runner | Runs the `validate` groups `keys`, `match`, `contains`, `unique`, `if` and `defs`, and skips each one a project's corpus does not hold, by name. |
+| `rust` | `tests/omni_resolver/mod.rs` | Gains `predates`, which records such a group, and `report` names the groups it recorded. |
+| `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
+| `java` | `feature/<Name>Feature.java` for each feature that [Expect each feature to count requests made at once on one client](#expect-each-feature-to-count-requests-made-at-once-on-one-client) names | The feature updates its record under a lock of its own. |
+| `java` | `feature/TestFeature.java` | The mock answers one request of the client at a time. |
+| `java` | `test/ConcurrencyTest.java` | Two new tests: `concurrentFeaturesCountEachRequestOnce` makes requests at once with each feature active, and `concurrentTestModeRequestsSucceed` loads from one test-mode client on eight threads at once. |
+| `java` | `test/FeatureTest.java` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+| `kotlin` | `feature/<Name>Feature.kt` for each feature named there, and `HmacFeature.kt` | As in `java`. |
+| `kotlin` | `feature/TestFeature.kt` | The mock answers one request of the client at a time, from a copy of the records that it keeps itself. |
+| `kotlin` | `test/ConcurrencyTest.kt` | The two tests of `java`, under the same names. |
+| `kotlin` | `test/FeatureTest.kt` | A case checks that a sensitive key named `seq` masks the sequence number of an `audit` record. |
+| `scala` | `feature/<Name>Feature.scala` for each feature named there, and `HmacFeature.scala` | As in `java`. |
+| `scala` | `feature/TestFeature.scala` | As in `kotlin`. |
+| `scala` | `sdktest/ConcurrencyTest.scala` | Two new checks, `concurrency.features` and `concurrency.testmode`, which test what the two tests of `java` test. |
+| `csharp` | `feature/<Name>Feature.cs` for each feature named there, and `HmacFeature.cs` | The feature updates its record under a lock of its own, or with `Interlocked` where the record is one counter. |
+| `csharp` | `feature/TestFeature.cs` | As in `kotlin`. |
+| `csharp` | `test/ConcurrencyTest.cs` | A new test, `ConcurrentFeatures`, makes requests at once with each feature active. |
+| `csharp` | `test/ConcurrencyTestModeTest.cs` | New, where an entity's load takes a path parameter: `ConcurrentTestModeRequests` loads it from one test-mode client on eight threads at once. |
+| `csharp` | `test/FeatureTest.cs` | As in `kotlin`. |
+| `cpp` | `feature/<name>.hpp` for each feature named there | As in `java`. |
+| `cpp` | `feature/test.hpp` | As in `java`. |
+| `cpp` | `test/concurrency_test.cpp` | Two new tests, `concurrent_features` and `concurrent_test_mode_requests`, which test what the two tests of `java` test. |
+| `swift` | `Sources/<Name>Sdk/feature/<Name>Feature.swift` for each feature named there | As in `java`. |
+| `swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | As in `kotlin`. |
+| `swift` | `Tests/<Name>SdkTests/ConcurrencyTest.swift` | Two new tests, `testConcurrentFeaturesCountEachRequestOnce` and `testConcurrentTestModeRequestsSucceed`, which test what the two tests of `java` test. |
+| `py` | `<name>_sdk/feature/<name>_feature.py` for each feature named there but `paging` | As in `java`. |
+| `py` | `<name>_sdk/feature/test_feature.py` | As in `java`. |
+| `py` | `test/test_concurrency.py` | Two new tests, `test_concurrent_features_count_each_request_once` and `test_concurrent_test_mode_requests_succeed`, which test what the two tests of `java` test. |
+| `rb` | `feature/<name>_feature.rb` for each feature named there but `paging` | As in `java`. |
+| `rb` | `feature/test_feature.rb` | As in `java`. |
+| `rb` | `test/concurrency_test.rb` | The two tests of `py`, under the same names. |
+| `clojure` | `src/sdk/features.clj` | Each feature named there updates its record under a lock of its own, and the mock answers as in `kotlin`. The `audit` feature marks a call it records on the call's own context. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
+| `clojure` | `test/sdk/test/concurrency.clj` | Two new checks: one makes requests at once with each feature active, and one runs the check of `test/sdk/test/concurrency_testmode.clj` where the SDK has that file. |
+| `clojure` | `test/sdk/test/concurrency_testmode.clj` | New, where an entity's load takes a path parameter: a check loads it from one test-mode client on eight threads at once. |
+| `clojure` | `test/sdk/test/feature.clj` | A check that twenty calls, half of them failing, leave the `audit` feature holding none of them. |
+| `elixir` | `lib/<name>/feature.ex` | `locked/2` takes a feature's lock from `<Name>.Feature.Lock`, which grants it to one process at a time in the order they asked, and `flight/2` runs a function once for every process that asks while it runs. |
+| `elixir` | `lib/<name>/feature/<feature>.ex` for each feature named there, and `hmac.ex`, `ratelimit.ex` and `secrets.ex` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
+| `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
+| `elixir` | `test/concurrency_test.exs` | Four new tests: "concurrent requests count once in each feature's record" makes requests at once with each feature active, "concurrent first requests buy one token and are each signed once" makes first requests at once on new clients with `hmac` and `secrets` active, "concurrent first requests share one failed purchase" makes them on one client while the token endpoint fails, and "the lock server outlives the application of the process that started it" stops every process of a stand-in group leader. |
+| `elixir` | `test/concurrency_testmode_test.exs` | New, where an entity's load takes a path parameter: "concurrent requests on one test-mode client keep every record" loads it from one test-mode client at once. |
+| `ocaml` | `sdk_helpers.ml` | Gains `locked`, which runs a section holding a lock; a thread that waits for the lock sleeps between tries, so the holder can run. |
+| `ocaml` | `sdk_features.ml` | Each feature named there, and `ratelimit`, updates its record under a lock of its own, and the mock answers as in `java`, reading the body of a write only once it has found the record, outside its lock. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
+| `ocaml` | `feature/hmac_feature.ml` and `feature/secrets_feature.ml` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
+| `ocaml` | `sdk_clean.ml` | The registry takes its lock through `locked`. |
+| `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
+| `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
+
+## Upgrade to 4.80.1
+
+4.80.1 makes the `go` and `kotlin` suites run again when a file they read
+changes. Up to 4.80.0, `make test` in either SDK could report its last
+result after a change to the project's test corpus, its entity test data or
+`.env.local`, because Go and Gradle replay a result while the SDK's own code
+is unchanged, and neither checks a file a test opens outside its sources.
+
+The `go` Makefile's `test` recipe now passes `-count=1`, and so does the live
+test command in the README. A `kotlin` SDK's `test` task now declares what
+its tests read as inputs: the files under `.sdk/test`, `.env.local`,
+`test/sdk-test-control.json` and the README files. Gradle still skips the
+task when none of them changed. [The safe path](#the-safe-path) is the whole
+upgrade.
+
+## Upgrade to 4.81.0
+
+4.81.0 gives a few entities and fields a suffix in `c`, `rust`, `zig`, `java`
+and `scala`, where the name stopped the SDK from compiling, as
+[Expect a suffix on a name the compiler refuses](#expect-a-suffix-on-a-name-the-compiler-refuses)
+describes. A target's language module can also say how a statement keeps the
+result of an example call, as
+[Say how an example keeps its result with `example.bind`](#say-how-an-example-keeps-its-result-with-examplebind)
+describes. [The safe path](#the-safe-path) is the whole upgrade.
+
+The generator's range for `aontu` is now `>=0.76.3 <0.77.0`. The model files
+write a type, `top`, that aontu is renaming to `any`, so a release with the
+new name would not read them. Nothing changes for a project on 0.76.3.
+
+### Expect a suffix on a name the compiler refuses
+
+A generated name can meet one that the language or the SDK already uses. In
+five targets such a name stopped the build, and it now takes a suffix:
+
+| Target | Name in the model | Generated name |
+| --- | --- | --- |
+| `c` | An entity named as a type in the SDK's headers, such as `utility`, `context` or `spec` | The data type takes `Type`, as in `UtilityType`. |
+| `rust` | An entity named `value` | The data type is `ValueType`. |
+| `zig` | An entity named as a member or a variable of the client, or as a primitive type, such as `status`, `query` or `type` | The accessor takes an underscore, as in `client.status_`. |
+| `java` | A field or a parameter named as a method of `Object`, such as `wait` or `notify` | The member of the typed model takes an underscore, as in `wait_`. |
+| `scala` | The same names, and four that a case class holds, such as `productPrefix` | The same as in `java`. The code writes the field as `` `wait_` ``, as Scala asks of a name that ends in an underscore. |
+
+The name on the wire does not change. An SDK that compiled before keeps its
+names, with one exception. A `java` type with more fields than a record takes
+is a class, which may have a field named `wait`. That field is now `wait_`.
+
+### Say how an example keeps its result with `example.bind`
+
+A target's language module can say how a statement keeps the result of an
+example call, as `example.bind`, which
+[the project layout reference](../reference/project-layout.md#the-language-module)
+describes. It is the part docgen needs to write the examples on an entity's
+page from the target's own module rather than a table of its own. The
+bundled `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` targets answer it as
+that table does, so nothing a generated SDK contains changes for it. The
+safe path brings the project's copies of those modules up to the ones that
+answer it.
+
+A target that a package supplies answers `bind` in its own module. Until it
+does, its entity pages show no example, as before.
+
+## Upgrade to 4.82.0
+
+4.82.0 makes the `log` feature's `level` mean the same in every target, as
+[Expect every target to honour the log level](#expect-every-target-to-honour-the-log-level)
+describes. In `ts` and `js` the feature also logs an entity's match being
+set, as
+[Expect a line for an entity's match in `ts` and `js`](#expect-a-line-for-an-entitys-match-in-ts-and-js)
+describes. A next link that the `paging` feature follows keeps the ending the
+server gave it, as
+[Expect a followed link to keep its own ending](#expect-a-followed-link-to-keep-its-own-ending)
+describes. The feature corpus also passes in an SDK that lists nothing, as
+[Read two corpus sections as inert in an SDK that lists nothing](#read-two-corpus-sections-as-inert-in-an-sdk-that-lists-nothing)
+describes. A path parameter no longer goes out in the body as well, as
+[Expect a path parameter in the URL alone](#expect-a-path-parameter-in-the-url-alone)
+describes, and a `go-mcp` tool asks for no `query` where its entity needs none,
+as
+[Leave `query` out where a `go-mcp` load needs none](#leave-query-out-where-a-go-mcp-load-needs-none)
+describes. [The safe path](#the-safe-path) is the whole upgrade.
+
+### Expect every target to honour the log level
+
+The `log` feature writes each of its lines at `info`, so its `level` option
+decides whether an SDK writes them at all: `trace`, `debug` and `info` write
+one line per hook, and `warn`, `error`, `fatal` and `silent` write none. Only
+`ts` and `js` read every one of those names. The other targets now do too, so
+an SDK with one of the levels in this table stops writing the lines it wrote
+before:
+
+| Target | `level` that still wrote every line |
+| --- | --- |
+| `py`, `rb`, `php`, `perl`, `lua`, `elixir`, `clojure`, `ocaml` | `warn`, `error`, `fatal` and `silent`. The option was not read. |
+| `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `fatal` and `silent`. Each was read as `info`. |
+
+Set `level` to `info`, or leave it out, where you want the lines. A name
+outside the seven still reads as `info` in these targets, and `ts` and `js`
+still refuse it.
+
+The option is the built-in logger's. In `rust`, `c` and `cpp` it filtered the
+records handed to a `logger` you supply as well. That logger now receives each
+one, as in the other targets, so filter there.
+
+In `java`, `kotlin` and `scala` every client writes to one `java.util.logging`
+logger, `<Name>SDK.log`, and the client made last set the level of them all.
+Each client now keeps its own, and opens the shared logger to `Level.ALL`. An
+application that sets that logger's level itself does so after it makes its
+clients, as before.
+
+### Expect a line for an entity's match in `ts` and `js`
+
+In `ts` and `js` the `log` feature now writes a line when your code sets an
+entity's match, as `client.Planet().match({ id: 'p1' })` does. Every other
+target already wrote it. A test of the project's own that counts the log lines
+of such code counts one more.
+
+The feature also refuses a `level` that is the name of something every
+JavaScript object has, such as `constructor` or `toString`, as it refuses any
+other name it does not know. It took one for a level and wrote every line.
+
+### Expect a followed link to keep its own ending
+
+Where an operation's route ends in a slash, as the routes of a Django API do,
+an SDK in any target ends the path it sends in one too. The `paging` feature's
+request for a next URL took that slash as well: for a body `next` or a `Link`
+header that names `/v1/items?page=2`, it asked for `/v1/items/?page=2`. The
+request now keeps the path the server wrote. An operation whose route has no
+slash at its end sent the right path before, and still does.
+
+Three templates of each target change together: the request spec, the function
+that builds a request's URL and the `paging` feature. A project that edited its
+own copy of one in `.sdk/tm/` takes the change to all three.
+
+### Read two corpus sections as inert in an SDK that lists nothing
+
+The `paging` and `streaming` features act on the operations that their `ops`
+option names, `list` by default. In an SDK with no list operation the feature
+corpus ran their cases over another operation, on which neither feature acts,
+so all nine `paging` cases failed, and two of the three `streaming` cases. The
+runner of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java` now takes a
+section's operations from those the feature's generated config names in `ops`.
+Where the SDK has none, the section is inert, and a line says so:
+
+```
+feature.paging: inert (this SDK has no usable operation the feature acts on: list)
+```
+
+For the runner to read it, the default of `ops` is now part of both features'
+models. It joins the generated config, and the options tables of each README
+and REFERENCE show it. The features act as before. A feature of your own that
+acts on some operations alone can name them the same way, as
+[Add corpus cases](./add-a-feature.md#4-add-corpus-cases) shows.
+
+### Leave `query` out where a `go-mcp` load needs none
+
+The `load` and `remove` tools of a `go-mcp` server required `query` for every
+entity, so an agent had to send an empty map for a record that nothing names,
+such as the API's status. Where a tool serves an entity like that, `query` is
+now optional, and the tool's help says which entities need none:
+
+```text
+match map naming the record, such as {"id":"example_id"}; status needs none
+```
+
+An empty map still works. A call that leaves out a parameter the entity does
+need fails with an error that names the parameter, as it did when the map was
+empty.
+
+### Expect a path parameter in the URL alone
+
+A create, update or patch fills its path from the call's data, and it sent
+that data whole as the body. So `update({ id: 'p1', title: 'Mars' })` put `id`
+in the URL and in the body, and a server that refuses a property its schema
+does not declare refused the call. The body now leaves each path parameter
+out, together with the record field that the entity keeps its identity in,
+unless the definition's JSON body declares the name. Where the model does not
+say what the body declares, a parameter that is also a field of the record is
+still sent, as before.
+
+A test that compares the whole body of such a call expects one property less.
+Where the server reads the parameter from the body although the definition does
+not say so, declare the property in the definition's request body and
+regenerate.
+
+## Upgrade to 5.0.0
+
+5.0.0 is a major release, and it changes what a caller passes to a
+generated client. Each client and feature option sits at its id unless the
+project's model moves it. Before it validates anything, a constructor
+refuses an option set where an earlier release took it, naming what to pass
+now. [Option keys that 5.0.0 moves, retypes and retires](../reference/option-migration.md)
+lists every key, generated from the option records a constructor refuses
+by.
+
+Generation changes as well: it refuses a target that does not read its
+options through the option table of sdkgen 5, so resync every target first,
+as [Resync every target before you generate](#resync-every-target-before-you-generate)
+describes. The parts after it say what a caller, a test and a project's
+model each change. Each part states the change for every SDK target, then
+the words and forms particular to a target, starting with `ts` and `js`.
+
+### Resync every target before you generate
+
+A target declares the option table it reads in its model file, as
+`provides: { option: 5 }`. 5.0.0 generates the table of sdkgen 5 alone, so
+it refuses to generate an active target that declares the table of sdkgen
+4, `provides: { option: true }`, or none, and names the target:
+
+```text
+Target "ts" reads the option table of sdkgen 4 (`provides: { option: true }`), and this
+release generates the table of sdkgen 5. To generate it, resync it from this release
+(`voxgig-sdkgen target add ts`), or port it to the table and declare
+`provides: { option: 5 }`: the 5.0.0 section of the upgrade guide
+(docs/how-to/upgrade-the-generator.md) lists what changed.
+```
+
+Every bundled target declares `option: 5` in 5.0.0, and
+[the safe path](#the-safe-path) brings that line into the project's copy
+of each. Four kinds of target need more:
+
+- **An alias** (`target add go~go2`) keeps its own model file through an
+  add. Resync its trees with the same `target add`, then change
+  `option: true` to `option: 5` under `provides` in
+  `.sdk/model/target/<alias>.aontu`.
+- **A target from a package** takes a release of that package written for
+  sdkgen 5: run `npx voxgig-sdkgen package update <package>`. Until the
+  package has one, keep the project on 4.x, or set the target
+  `active: false` in the project's model, which keeps it out of the
+  generation.
+- **A target the project defines itself** is ported to the table, as
+  [Port a target to the option table of sdkgen 5](#port-a-target-to-the-option-table-of-sdkgen-5)
+  describes, and then declares `provides: { option: 5 }`.
+- **A consumer target** (`go-cli`, `go-mcp`, `py-data`) follows the target
+  it wraps, so resync both.
+
+4.x warned of such a target with `option-unread` and generated it.
+5.0.0 refuses it, so a release of sdkgen and a release of a package each
+generate the table they declare.
+
+### Set each option at its 5.0.0 key
+
+A client given an option at a key it has left refuses it with
+`option_moved`, naming the key to set now:
+
+```text
+<Name>: the prefix option has moved: set path.prefix instead
+```
+
+The keys that move for every SDK:
+
+| Key before 5.0.0 | Key in 5.0.0 |
+| --- | --- |
+| `prefix`, `suffix` | `path.prefix`, `path.suffix` |
+| `maxBuffer` | `limit.buffer` |
+| `server`, a string | `server.name` |
+| `server`, a map of variables | `server.variable` |
+| `feature.secrets.exchange.clientid`, `clientsecret`, `scope` | `client.id`, `client.secret`, `client.scope` |
+| `feature.secrets.exchange.refresh` | `refresh` |
+
+Each feature option is set at its canonical name: `feature.retry.retries`
+becomes `feature.retry.count`, `feature.paging.pageParam` becomes
+`feature.paging.param.page`, and so on for each key
+[the migration page](../reference/option-migration.md#feature-options)
+lists. A feature's own source reads the keys it always read, so a
+feature, hook or extension that reads a feature's options through that
+feature changes nothing. The array form of `feature` is refused the same
+way: an entry's keys are the feature's options.
+
+Where several options take over one key, the message names each, joined by
+`or`. A client refuses a key only where none of its own options uses it,
+so an SDK whose API declares an API key scheme keeps `apikey`.
+
+### Pass the credential its scheme names
+
+The credential option is named for the kind of the scheme the API
+declares, where 4.x took `apikey`, and `secret` beside it, for all of them:
+
+| Scheme the API declares | Options in 5.0.0 |
+| --- | --- |
+| `apiKey` | `apikey` |
+| `http` with the Basic scheme, sent in a header | `username` and `password` |
+| `http` with any other scheme, `oauth2` or `openIdConnect` | `token` |
+| `hmac`, which signs each request | `key.id` and `key.secret` |
+
+HTTP Basic sent anywhere but a header carries one credential, so its
+option is `apikey`.
+
+An API that declares more than one scheme of a kind gives each scheme
+options of its own, named for the scheme: `<scheme>` for an API key or a
+token, `<scheme>.user` and `<scheme>.pass` for HTTP Basic, and
+`<scheme>.id` and `<scheme>.secret` for a signature, where `<scheme>` is
+the declared name in lower case with only its letters and digits kept. A
+client given `apikey` or `secret` where its own options took the key over
+refuses it with `option_moved`, naming them:
+
+```text
+<Name>: the apikey option has moved: set token instead
+```
+
+A project whose model switches auth on for an API that declares no scheme
+gets the kind its configuration has the shape of: HTTP Basic where it sets
+`basic: true` in a header, a bearer token where its prefix is `Bearer` in
+the `Authorization` header, and an API key otherwise.
+
+Every SDK target refuses a credential option that none of its schemes reads
+with `option_unused`, before it validates anything, in the same words. The
+reason says why:
+
+```text
+<Name>: the apikey option is not used: this API declares no credential
+```
+
+| Reason | When |
+| --- | --- |
+| `this API declares no credential` | The API declares no scheme, and the project's model configures none, so the client takes no credential option at all. |
+| `this API's credential is set with the apikey option` | The scheme reads other options, and the reason names them: `secret` under an API key scheme gives this one, and `token` under HTTP Basic gives `this API's credential is set with the password and username options`. |
+| `this SDK sends no credential` | The project's model switches auth off, so the client sends no credential. |
+
+4.x accepted `apikey` and `secret` in every SDK, whatever its scheme, and
+ignored any the scheme did not read. A key that one of the client's
+own options took over is refused as moved instead, as `apikey` is under a
+bearer scheme.
+
+`auth.scheme` chooses a scheme by its declared name, or by a kind exactly
+one scheme has: `apikey`, `bearer`, `basic` or `hmac`. 4.x named the kind
+of an API key and of a bearer token `key`, and a client given `key` now
+refuses it with `scheme_unknown`, which lists the declared names.
+
+### Give the new form where an option's type changed
+
+An option that took a comma-separated string takes a list, one that took a
+number written as a string takes an integer, and a latency takes a range.
+A client given the earlier form refuses it with `option_retyped`, showing
+both forms:
+
+```text
+<Name>: the allow.method option is a list now: pass ['GET', 'POST'] in place of 'GET,POST'
+```
+
+| Option | Before 5.0.0 | In 5.0.0 |
+| --- | --- | --- |
+| `allow.method` | `'GET,POST'` | `['GET', 'POST']` |
+| `allow.op` | `'load,list'` | `['load', 'list']` |
+| `clean.keys`, `clean.values` | `'key,secret'` | `['key', 'secret']` |
+| `clean.hint`, `clean.min` | `'4'` | `4` |
+| `feature.proxy.bypass` | `'localhost,.internal'` | `['localhost', '.internal']` |
+| `feature.netsim.latency`, `feature.test.net.latency` | `20` | `{ min: 20, max: 20 }` |
+
+`clean.keys` replaces the key names the client masks, as the string did.
+
+### Switch auth off with `auth.active`
+
+`auth: null` switched auth off in 4.x. In 5.0.0, pass
+`auth: { active: false }`; a client given `null` refuses it with
+`option_retyped`:
+
+```text
+<Name>: the auth option is a map now: pass { active: false } in place of null
+```
+
+The refusal of a client made without a credential its project requires,
+`auth_required`, ends with the new switch in every SDK target:
+`set auth.active to false`. 4.x ended with `pass auth: null` in `ts` and
+`js`, and with the same pair in each language's own syntax elsewhere, such
+as `pass "auth": nil` in `go` and `pass auth = false` in `lua`.
+
+`auth.basic` and `auth.in` are retired, because the API definition decides
+whether a scheme is HTTP Basic and where it sends the credential. A client
+given either refuses it with `option_retired`, giving that reason. So are
+`entity` and `test.entity`, which no client read: the `test` feature reads
+its own `entity` option, as `SDK.test()` sets it.
+
+### Expect `test.active` to switch the mock transport on
+
+In 4.x, `test: { active: true }` relaxed construction alone: no credential
+check, and a templated base URL built without its variables. Its requests
+still went to that URL. In 5.0.0 it puts the client in test mode as
+`feature.test.active` does, so the `test` feature's mock transport answers
+them too. A test that passes `test.active` beside a transport of its own
+keeps that transport with `feature: { test: { active: false } }`.
+
+### Expect a feature's maps to merge with the configured ones
+
+A feature's options start from the defaults the generated config holds, and
+the caller's sit on top. In 4.x the caller's replaced the configured ones
+key by key at the first level only, so a map the caller passed, such as the
+`secrets` feature's `exchange`, replaced the configured map whole. In 5.0.0
+maps merge at every depth: `feature: { secrets: { exchange: { active: true } } }`
+keeps the endpoint, the grant and the response field the generated config
+gives. A list still replaces the configured one whole. An option that moved
+to a nested key keeps its configured siblings the same way, so
+`feature: { retry: { delay: { min: 100 } } }` keeps the default `delay.max`,
+as `minDelay` kept `maxDelay` in 4.x.
+
+### Keep the secret store's name
+
+The `secrets` feature asks its provider chain for the credential by the id
+of the option the scheme reads: `token` under a bearer scheme, `username`
+under HTTP Basic, `key.id` under a signature. 4.x asked for `apikey`
+whatever the scheme. A provider reads the id as its own name for a secret:
+the environment provider reads `TOKEN`, after any prefix it is given,
+where it read `APIKEY`. Keep a store's name with
+`feature: { secrets: { name: 'apikey' } }`, or rename the secret.
+
+### Catch a construction refusal by its code
+
+Every SDK target raises each refusal of the preceding parts as the SDK's
+error, which carries its code:
+
+| Target | Catch the refusal | Read its code |
+| --- | --- | --- |
+| `ts`, `js` | `catch (err)` around `new <Name>SDK(options)` | `err.code` |
+| `go` | `err.(*sdk.<Name>Error)` on the error `sdk.New<Name>SDK(options)` returns | `Code` |
+| `py` | `except <Name>Error as err` | `err.code` |
+| `rb` | `rescue <Name>Error => err` | `err.code` |
+| `php` | `catch (<Name>Error $err)` | `$err->sdk_code` |
+| `perl` | `$@` after an `eval` around `<Name>SDK->new($options)` | `$@->code` |
+| `lua` | `pcall(sdk.new, options)`, which returns `false` and the error | `err.code` |
+| `java` | `catch (SdkError err)` | `err.code` |
+| `kotlin` | `catch (err: SdkError)` | `err.code` |
+| `scala` | `case err: SdkError` in a `catch` | `err.code` |
+| `csharp` | `catch (<Name>Error err)` | `err.Code` |
+| `swift` | `catch let err as <Name>Error` around `try <Name>SDK(options)` | `err.code` |
+| `rust` | `Err(err)` from `<Name>SDK::new(options)` | `err.code` |
+| `c` | `<name>_sdk_new(options, &err)`, which returns `NULL` and sets `err` | `err->code` |
+| `cpp` | `catch (const SdkErrorPtr& err)` around `std::make_shared<<Name>SDK>(options)` | `err->code` |
+| `zig` | the `.err` case of what `sdk.<Name>SDK.new(options)` returns | `code` on that error |
+| `ocaml` | `exception Sdk_error_exc e` in a `match` on `Sdk_client.make options` | `e.err_code` |
+| `elixir` | `rescue err in <Name>.Error` around `<Name>.new(options)` | `err.code` |
+| `clojure` | `catch clojure.lang.ExceptionInfo e` around `(api/make-sdk options)` | `(:code (sdk.core/ex->sdk e))` |
+
+Two refusals that were something else in 4.x take that form in every
+target:
+
+- A value the option spec refuses is `options_invalid`, whose message is
+  the spec's, cleaned of any credential. 4.x raised the `struct` library's
+  own error, with no code, in `ts`, `js`, `py`, `rb`, `php`, `perl`, `lua`,
+  `clojure`, `elixir` and `ocaml`. `java` threw `IllegalArgumentException`,
+  `csharp` threw `InvalidOperationException` unless cleaning masked part of
+  the message, and `swift` ended the process. The other targets coded it
+  already. The message no longer starts `invalid options: ` in `c`, nor
+  `<Name>SDK: invalid options: ` in `cpp`, and in `php` it keeps the
+  `Invalid data: ` that its `struct` port writes.
+- A server variable with no value is `server_var_required`, cleaned, whose
+  message shows the variable under `server.variable`, in the words of `ts`:
+
+  ```text
+  <Name>: the server variable 'tenant' is required: the API base URL is 'https://{tenant}.example.com' — pass { server: { variable: { tenant: '...' } } } in the SDK options
+  ```
+
+  `zig`, `ocaml` and `elixir` write that map in their own syntax:
+  `.server = .{ .variable = .{ .tenant = "..." } }`,
+  `jo [("server", jo [("variable", jo [("tenant", Str "...")])])]` and
+  `%{"server" => %{"variable" => %{"tenant" => "..."}}}`. 4.x named the
+  variable directly under `server`, and raised the refusal with no code in
+  `ts` and `js` (a plain `Error`), `py` (`ValueError`), `rb`
+  (`ArgumentError`), `php` (`InvalidArgumentException`), `java` and
+  `clojure` (`IllegalArgumentException`) and `lua` (a string), while
+  `swift` ended the process. Only `php` cleaned its message.
+
+### Construct a `swift` client with `try`
+
+In `swift`, `init` and `<Name>SDK.testSDK` throw, so a refusal is the
+SDK's error, `<Name>Error`, where 4.x ended the process on every refusal.
+Build a client with `try`, and catch the error to read its code:
+
+```swift
+do {
+  let client = try <Name>SDK(options)
+} catch let err as <Name>Error {
+  print(err.code)
+}
+```
+
+The generated README's examples write `try` too. A project that replaces
+`utility.makeOptions` gives it a function that throws: its type is
+`((Context) throws -> VMap)!`.
+
+### Read a client's options through `options`
+
+The accessor that returns the options a client reads is named `options` in
+every SDK target, in the language's own form, and the name it replaces is
+gone, with no alias. It returns what that accessor returned: a copy of the
+validated options, keyed by path, so a write into it changes no request.
+
+| Target | Before 5.0.0 | In 5.0.0 |
+| --- | --- | --- |
+| `ts`, `js` | `client.options()` | `client.options()`, unchanged |
+| `go` | `client.OptionsMap()` | `client.Options()` |
+| `py` | `client.options_map()`, or the `client.options` property | `client.options`, a property with no setter |
+| `rb` | `client.options_map`, or `client.options` | `client.options`, with no writer |
+| `php` | `$client->options_map()`, or `$client->options` | `$client->options`, a `readonly` property |
+| `perl` | `$client->options_map`, or `$client->{options}` | `$client->options`, beside a read-only `$client->{options}` |
+| `lua` | `client:options_map()`, or `client.options` | `client:options()` |
+| `java`, `kotlin`, `scala`, `swift` | `client.optionsMap()` | `client.options()` |
+| `csharp` | `client.OptionsMap()` | `client.Options()` |
+| `rust` | `client.options_map()` | `client.options()` |
+| `zig` | `client.options_map()`, or `client.options` | `client.options()` |
+| `c` | `sdk_options_map(client)`, or `client->options` | `sdk_options(client)` |
+| `cpp` | `client->optionsMap()`, or the member `client->options` | `client->options()` |
+| `ocaml` | `Sdk_helpers.client_options_map client`, or `client.cl_options` | `Sdk_helpers.client_options client` |
+| `elixir` | `<Name>.options_map(client)`, `<Name>.Helpers.opts_map(client)`, or `client["options"]` | `<Name>.options(client)` |
+| `clojure` | `(api/options-map client)`, or `@(:options client)` | `(api/options client)` |
+
+What held the options beside the accessor is gone, or refuses a write.
+Assigning `client.options` raises `AttributeError` in `py`, `NoMethodError`
+in `rb` and `Error` in `php`. In `lua` it raises `the client's options are
+fixed at construction: build another client for other options`, and reading
+`client.options` gives the method. `$client->{options}` in `perl` refuses a
+new map, and `(:options client)` in `clojure` refuses `reset!` and `swap!`
+with `IllegalStateException`. `c`, `cpp`, `zig`, `ocaml` and `elixir` drop
+the field or key. In `java`, `kotlin` and `scala` the client's own map, a
+`protected` member in 4.x, is private, so a subclass reads `options()` as
+any caller does.
+
+A context's options follow. Only the SDK assigns them in `kotlin`,
+`csharp` and `swift`, and in `ocaml` the field is immutable. In `rust` and
+`cpp` they are the SDK's own, and a hook reads a copy with `ctx.options()`
+in `rust` and `ctx->options()` in `cpp`. The root context holds a copy of
+the options in `go`, `py`, `rb`, `perl`, `lua`, `clojure` and `c`, where
+4.x gave it the map the client reads, so a write into the root context's
+options no longer reaches a request. In `py`, `rb`, `perl`, `lua` and
+`clojure` the root context refuses a new map as well.
+
+### Expect two values to read as the default
+
+Two option values that some targets took literally in 4.x read as the
+option's default in 5.0.0, as they do in `ts`:
+
+- An empty `feature.idempotency.header` names the default header,
+  `Idempotency-Key`. In 4.x the `idempotency` feature of `rb`, `perl`,
+  `lua`, `clojure` and `ocaml` sent the key under an empty name. The check
+  the `retry` feature makes before it sends a streamed write again looked
+  for an empty name in `rb`, `php`, `perl`, `lua`, `java`, `kotlin`,
+  `rust`, `zig` and `ocaml`, so it never retried that write.
+- A `limit.buffer` that is not a whole number reads as unset, so the
+  default of 16 MiB applies. In 4.x `go` and `scala` cut it to a whole
+  number where they read a caller's stream into memory before sending it,
+  and `java` and `kotlin` did so where they read a response body.
+
+### Change what a test expects
+
+A generated SDK's own tests are regenerated with it. A test of the
+project's own, and an application's, change where they build a client
+with a 4.x key, catch a 4.x message or error type, read the options
+through the accessor 4.x named, or rely on `test.active` sending live
+requests, as the preceding parts describe. A test that expected a client
+to take a credential option its scheme does not read expects
+`option_unused` now, and a `swift` test builds each client with `try`.
+Options that a project's `sdk-test-control.json` gives the live client
+under `test.client.options` take the 5.0.0 keys too.
+
+A message that names an option names it at its 5.0.0 key:
+
+- The ending a `401` or `403` adds to a `request_status` message names the
+  options the scheme reads: `the token option is not set` under a bearer
+  scheme, and `the username and password options are not set` under HTTP
+  Basic. 4.x named `apikey`, and `secret` beside it under HTTP Basic,
+  whatever the scheme.
+- `hmac_credential` and `hmac_secret` name `key.id` and `key.secret`, where
+  4.x named `apikey` and `secret`.
+- The `secrets` feature's exchange errors name `refresh`, `client.id` and
+  `client.secret`, where 4.x named `feature.secrets.exchange.refresh`,
+  `feature.secrets.exchange.clientid` and
+  `feature.secrets.exchange.clientsecret`.
+- The `binary` feature's errors name `feature.binary.digest.required` and
+  `feature.binary.size.max`, where 4.x named `requireDigest` and
+  `maxBytes`.
+
+The shared corpus names options by id. The corpus runners of `ts`, `js`,
+`go`, `py`, `rb`, `php`, `perl` and `java` translate a case's options to
+the SDK's keys before they build a client, and translate a key or form
+from 4.x as well, so a project's materialised `.sdk/test/test.json` from
+4.x runs unchanged.
+
+### Write each option as a record
+
+A project's model declares a client option as a record under
+`main: kit: option`, and 5.0.0 refuses what 4.x only warned about. Each
+refusal starts `sdkgen options:` and says what to write:
+
+- `main: kit: optspec` and `main: kit: optdoc`, read as records with the
+  `option-adopted` warning, are refused, naming the record to write for
+  each key.
+- A record whose default its type refuses, set under a map whose keys a
+  caller chooses, or at a path segment that is not a word, generated with
+  the `option-deferred` warning, is refused.
+- `required: true` on a credential record is refused. A project that
+  refuses a client made without its credential sets
+  `main: kit: config: auth: required: true`.
+
+A record that moves a credential is keyed by its 5.0.0 id. Under a bearer
+scheme, a 4.x record `apikey: { path: 'login.key' }` becomes
+`token: { path: 'login.key' }`.
+
+A record that moves an option lists each path a caller set it at before in
+`was`, or a client given the option there is not refused but ignored. A
+project's `was` takes the place of the base model's, so it names the base
+model's earlier paths as well as its own:
+
+```aontu
+# .sdk/model/sdk.aontu
+main: kit: option: token: { path: 'access.token', was: ['apikey', 'token'] }
+``` A record for an option the scheme does not
+read is switched off: a client given the option at its path is refused
+with `option_unused`, and generation warns with `credential-unused`.
+
+A project chooses which options a scheme reads with
+`main: kit: config: auth: bind`, which names an option for each slot of a
+scheme. An API that
+declares two key schemes, `ApiKeyHeader` and `ApiKeyQuery`, gets the
+options `apikeyheader` and `apikeyquery`; to keep `apikey` for the first:
+
+```aontu
+# .sdk/model/sdk.aontu
+main: kit: config: auth: bind: ApiKeyHeader: { key: 'apikey' }
+```
+
+A slot is `key` for an API key, `token` for a bearer token, `user` and
+`pass` for HTTP Basic, and `id` and `secret` for a signature. Generation
+warns with `credential-name` where a scheme's options take a number,
+because another option holds the name.
+
+### Port a target to the option table of sdkgen 5
+
+A target in a package, or one a project defines, reads its options through
+the table its `Schema` carries, and declares `provides: { option: 5 }`. A
+package that ships one raises `engines.sdkgen` in its manifest to
+`>=5.0.0`, and its `peerDependencies` and `devDependencies` ranges on
+`@voxgig/sdkgen` with it: `package update` raises a project's
+`@voxgig/sdkgen` only as far as the package's peer range asks, and the
+package's own tests run on the release its development range installs.
+`package check` reports a target that declares another table as the error
+`target-option-contract`.
+
+What a port changes, beside the keys the preceding parts list:
+
+- `clientOptions(model)` gives the rows of `optionDocs(model)`. A
+  component that printed a row's `kind` reads its `type`.
+- `credentialIds(model)` lists the active options the primary scheme
+  binds, in slot order, and leaves out any the model retires. A component
+  that printed `apikey` or `password` reads the ids there, and their keys
+  through `optionPath` or `optionPairs`. A component that needs one slot,
+  such as Basic's user or a signing key's id, reads it from the scheme's
+  `slot` map, not from a position in that list.
+- `optionPath(model, 'apikey')`, `optionPath(model, 'password')` and
+  `optionPairs` name an option only where the model has an active record
+  by that id. The 4.x ids do not read as the primary scheme's slots, so a
+  component reads the scheme's own ids.
+- `configOptions(model)` holds `server.variable` where it held `server`,
+  `auth` with `prefix` and `name` alone, and no `entity`. The generated
+  config, the `def` that `configDefinition(model)` returns, lists under
+  `schemes` every declared scheme, or the implicit one, with its `kind`
+  (`apikey`, `bearer`, `basic` or `hmac`, where 4.x wrote `key` for the
+  first two) and the option each slot reads, under `slot`. The primary
+  scheme's map is also the `slot` of the `auth` fact.
+- The `secrets` feature's exchange takes `client.id`, `client.secret`,
+  `client.scope` and `refresh` as client options. The feature's source
+  reads each at its own key, such as `exchange.clientid`: the table's
+  entry carries the feature and that key, under `feature` and `key`.
+- Each entry of the table may carry `earlier`: a form at a path that the
+  constructor refuses with that entry's `code` and `text`, before the
+  entry's `was` paths and its retirement.
+- An inactive entry may carry `unused`, the reason a credential no scheme
+  reads is refused with `option_unused`, at its path and at its `was`
+  paths. A path an active entry lists in its own `was` is refused as moved
+  instead, so the moved refusal reads `was` from active entries alone.
+
+- The accessor that returns a copy of a client's options is `options`, in
+  the language's own form, as `ts` names it. `optionsMap`, `options_map`,
+  `OptionsMap`, `sdk_options_map` and `client_options_map` are gone, with
+  no alias.
+
+The constructor raises the first refusal it meets, in the order `ts`
+checks them, so every target refuses the same options with the same code:
+
+1. An option the table refuses: a former form with its entry's code, a
+   former path as `option_moved`, a retired option as `option_retired`,
+   and a credential no scheme reads as `option_unused`. Where several
+   apply, the one at the deepest path wins, and at one depth the entry
+   that comes first in the table.
+2. The scheme the caller or the named server chooses: `scheme_ambiguous`,
+   `scheme_unknown` and `scheme_placement`.
+3. The options against their specification: `options_invalid`.
+4. A required option left unset, outside test mode: `option_required`.
+5. A server the caller names that the API does not declare:
+   `server_unknown`. Then a server variable with no value, outside test
+   mode: `server_var_required`.
+6. An active feature the SDK neither generates nor carries in `extend`:
+   `feature_unknown`.
+7. A credential the project requires, unless auth is off, the client is
+   in test mode or its `secrets` feature is active: `auth_required`.
+8. A signing scheme whose `hmac` feature is not active, outside test
+   mode: `hmac_inactive`.
+
+A signing scheme's slots are `key.id` and `key.secret`, and the `hmac`
+feature computes the signature on each request. A consumer target that
+hands credentials to the SDK passes those two options. One that writes
+requests of its own, such as a Postman collection, cannot sign them
+without a script of its own.
+
+A package's tests that set `apikey` on a model that declares no scheme,
+and configures none, fail at construction with `option_unused`. Such a
+test sets no credential, or declares the scheme it means to test.
+
+The `ts` target is the archetype: its `OptionUtility` and
+`MakeOptionsUtility` templates and its `PrepareAuth_ts` component read the
+table as a port does.
+
+### Delete the `rust` entity tests left under `tests/`
+
+A `rust` SDK first generated before 4.75.0 can still hold an entity's
+`tests/<entity>_entity_test.rs` and `tests/<entity>_direct_test.rs` beside
+`tests/entity/`, where a regeneration left them. Cargo builds each as a test
+target of its own, so a test they hold that 5.0.0 no longer supports fails
+`cargo test`. `doctor` reports each as superseded, and `doctor prune`
+deletes them, as [Leftover output and model files](#leftover-output-and-model-files)
+describes.
+
+### Know which generated files change in 5.0.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts` | `src/utility/OptionUtility.ts` | Refuses an option at a key it has left, of a type it no longer takes, retired, or a credential no scheme reads, and reads a scheme's options by slot (`authScheme`, `slotId`, `slotOption`). |
+| `ts` | `src/utility/MakeOptionsUtility.ts` | Refuses before it validates, raises `options_invalid` and `server_var_required` as the SDK's error, switches the `test` feature on with `test.active`, merges a feature's maps at every depth, reads `server.name` and `server.variable`, and places a chosen scheme's options. |
+| `ts` | `src/utility/CleanUtility.ts` | Reads `clean.keys` and `clean.values` as lists, and `clean.hint` and `clean.min` as integers. |
+| `ts` | `src/utility/PrepareAuthUtility.ts` | Places the credential of the client's scheme from the options its slots read, and switches auth off with `auth.active`. |
+| `ts` | `src/Config.ts` | Holds `server.variable`, `auth` with `prefix` and `name`, no `entity`, and each scheme's `kind` and `slot`. |
+| `ts` | `src/types.ts` | `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
+| `ts` | `src/feature/secrets/SecretsFeature.ts` | Asks for the credential by its option's id, and reads `client.id`, `client.secret`, `client.scope` and `refresh`. |
+| `ts` | `src/feature/hmac/HmacFeature.ts` | Reads `key.id` and `key.secret`. |
+| `ts` | `src/feature/binary/BinaryFeature.ts` and `plugin/resume/ResumePlugin.ts` | Name `feature.binary.size.max` and `feature.binary.digest.required` in their errors. |
+| `ts` | `README.md` and `REFERENCE.md` | Examples and tables name each option at its 5.0.0 key. |
+| `ts` | The tests under `test/` | Set each option at its 5.0.0 key, test the refusals, and translate a corpus case's options to the SDK's keys. |
+| `js` | The files of the same names under `src/` and `test/`, as `.js` | The same as in `ts`. |
+| `go` | `core/option.go`, `core/types.go` and `utility/make_options.go` | The same as `OptionUtility.ts`, `types.ts` and `MakeOptionsUtility.ts` in `ts`. |
+| `go` | `core/<name>_sdk.go` | `OptionsMap()` becomes `Options()`, and the root context holds a copy of the options. |
+| `go` | `utility/clean.go`, `utility/prepare_auth.go`, `utility/media.go`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/media.go` reads a `limit.buffer` that is not a whole number as unset. |
+| `py` | `<name>_sdk/utility/option.py` and `<name>_sdk/utility/make_options.py` | The same as `OptionUtility.ts` and `MakeOptionsUtility.ts` in `ts`. |
+| `py` | `<name>_sdk/__init__.py` and `<name>_sdk/core/context.py` | `options_map()` is gone, and `options` is a property with no setter, copied at each read; the root context holds a copy and refuses a new map. |
+| `py` | `<name>_sdk/utility/clean.py`, `<name>_sdk/utility/prepare_auth.py`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `rb` | `utility/option.rb` and `utility/make_options.rb` | The same as in `py`. |
+| `rb` | `<Name>_sdk.rb`, `core/context.rb` and `core/helpers.rb` | `options_map` is gone, and `options` is a method that returns a copy, with no writer; the root context holds a copy and refuses a new map with `FrozenError`. |
+| `rb` | `utility/clean.rb`, `utility/prepare_auth.rb`, `utility/transfer.rb`, the generated config, the `secrets`, `hmac`, `binary` and `idempotency` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/transfer.rb` and the `idempotency` feature read an empty idempotency header as `Idempotency-Key`. |
+| `php` | `utility/Option.php` and `utility/MakeOptions.php` | The same as in `py`. |
+| `php` | `<name>_sdk.php` | `options_map()` is gone, `$options` is a `readonly` property, and `test()` keeps a feature given in `extend`. |
+| `php` | `utility/Clean.php`, `utility/PrepareAuth.php`, `utility/Transfer.php`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/Transfer.php` reads an empty idempotency header as `Idempotency-Key`. |
+| `perl` | `utility/option.pm` and `utility/make_options.pm` | The same as in `py`. |
+| `perl` | `lib/<Name>SDK.pm` and `core/context.pm` | `options_map` becomes `options`, `$client->{options}` is a read-only copy, and the root context holds a copy and refuses a new map. |
+| `perl` | `utility/clean.pm`, `utility/prepare_auth.pm`, `utility/transfer.pm`, the generated config, the `secrets`, `hmac`, `binary` and `idempotency` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `t/` | The same as in `rb`. |
+| `lua` | `utility/option.lua` and `utility/make_options.lua` | The same as in `py`. |
+| `lua` | `<name>_sdk.lua` and `core/context.lua` | `client:options_map()` is gone, `client:options()` returns a copy, and assigning `client.options` raises an error; the root context holds a copy and refuses a new map. |
+| `lua` | `utility/clean.lua`, `utility/prepare_auth.lua`, `utility/transfer.lua`, the generated config, the `secrets`, `hmac`, `binary` and `idempotency` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `rb`. |
+| `clojure` | `src/sdk/option.clj` and `src/sdk/make_options.clj` | The same as in `py`; a `station` feature goes just after `test`, as in `ts`. |
+| `clojure` | `src/sdk/client.clj`, `src/sdk/api.clj` and `src/sdk/core.clj` | `options-map` becomes `options` in `sdk.client` and `sdk.api`, and `client-options-map` becomes `client-options` in `sdk.core`; `(:options client)` and the root context's options refuse a change, and a feature given in `extend` is added only where it is active, in the place `ts` gives it. |
+| `clojure` | `src/sdk/prepare_auth.clj`, `src/sdk/features.clj`, `feature/secrets/sdk/feature/secrets.clj`, the generated config, the other files under `src/sdk/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`, but for the `binary` feature, which does not change; `src/sdk/features.clj` reads an empty idempotency header as `Idempotency-Key`. |
+| `java` | `utility/Option.java`, `core/OptionEntry.java` and `utility/MakeOptions.java` | The same as in `go`. |
+| `java` | `core/SdkClient.java` | `optionsMap()` becomes `options()`, and the client's own map is private. |
+| `java` | `utility/Clean.java`, `utility/PrepareAuth.java`, `utility/Transfer.java`, `utility/codec/RawCodec.java`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/Transfer.java` reads an empty idempotency header as `Idempotency-Key`, and `utility/codec/RawCodec.java` reads a `limit.buffer` that is not a whole number as unset. |
+| `kotlin` | `utility/Option.kt`, `core/OptionEntry.kt` and `utility/MakeOptions.kt` | The same as in `go`. |
+| `kotlin` | `core/SdkClient.kt` and `core/Context.kt` | `optionsMap()` becomes `options()`, the client's own map is private, and only the SDK assigns a context's `options`. |
+| `kotlin` | `utility/Clean.kt`, `utility/PrepareAuth.kt`, `utility/Transfer.kt`, `utility/codec/RawCodec.kt`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `java`. |
+| `scala` | `utility/Option.scala`, `core/Types.scala` and `utility/MakeOptions.scala` | The same as in `go`. |
+| `scala` | `core/SdkClient.scala` | `optionsMap()` becomes `options()`, and the client's own map is private. |
+| `scala` | `utility/Misc.scala`, `utility/PrepareAuth.scala`, `utility/Media.scala`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `sdktest/` | The same as in `ts`; `utility/Media.scala` reads a `limit.buffer` that is not a whole number as unset. |
+| `csharp` | `utility/Option.cs`, `core/Types.cs` and `utility/MakeOptions.cs` | The same as in `go`. |
+| `csharp` | `core/<Name>SDK.cs` and `core/Context.cs` | `OptionsMap()` becomes `Options()`, and only the SDK assigns a context's `Options`. |
+| `csharp` | `<Name>SDK.csproj` | Lets the test project, `<Name>SDKTest`, reach the SDK's internal members. |
+| `csharp` | `utility/Clean.cs`, `utility/PrepareAuth.cs`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `swift` | `Sources/<Name>Sdk/utility/Option.swift`, `core/Types.swift` and `utility/MakeOptions.swift` | The same as in `go`, raising each refusal where 4.x ended the process. |
+| `swift` | `Sources/<Name>Sdk/core/<Name>SDK.swift`, `core/Context.swift` and `core/Utility.swift` | `init` and `testSDK` throw, `optionsMap()` becomes `options()`, only the SDK assigns a context's `options`, and `utility.makeOptions` throws. |
+| `swift` | `Sources/<Name>Sdk/utility/ResultUtil.swift`, `utility/PrepareAuth.swift`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `utility/` and `feature/` that read an option, `README.md`, `REFERENCE.md` and the tests under `Tests/` | The same as in `ts`, with `try` where an example or a test builds a client. |
+| `rust` | `utility/option.rs` and `utility/make_options.rs` | The same as in `go`. |
+| `rust` | `core/sdk.rs` and `core/context.rs` | `options_map()` becomes `options()`, and a context's `options` field is the SDK's own, read through `options()`. |
+| `rust` | `utility/clean.rs`, `utility/prepare_auth.rs`, `utility/transfer.rs`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`; `utility/transfer.rs` reads an empty idempotency header as `Idempotency-Key`. |
+| `c` | `utility/option.c` and `utility/make_options.c` | The same as in `go`; an invalid option's message no longer starts `invalid options: `. |
+| `c` | `core/client.c`, `core/sdk.h` and `core/utility.c` | `sdk_options_map` becomes `sdk_options`, `client->options` is gone, the root context holds a copy of the options, and `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
+| `c` | `utility/clean.c`, `utility/prepare_auth.c`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`. |
+| `cpp` | `utility/option.hpp`, `utility/option.cpp` and `utility/make_options.cpp` | The same as in `go`; an invalid option's message no longer starts `<Name>SDK: invalid options: `. |
+| `cpp` | `core/types.hpp` | The client's member `options` and a context's become the method `options()`, which returns a copy, `optionsMap()` is gone, and `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
+| `cpp` | `utility/clean.cpp`, `utility/prepare_auth.cpp`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `zig` | `utility/option.zig` and `utility/make_options.zig` | The same as in `go`. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
+| `zig` | `core/sdk.zig` | `options_map()` becomes `options()`, the field `options` is gone, and `new` and `new_with` take `options_in`. |
+| `zig` | `core/prepare_auth.zig`, `core/helpers.zig`, `core/transfer.zig`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `core/` and `feature/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `core/transfer.zig` reads an empty idempotency header as `Idempotency-Key`. |
+| `ocaml` | `sdk_option.ml`, `sdk_make_options.ml` and `sdk_types.ml` | The same as in `go`; the client drops `cl_options`, and a context's `c_options` is immutable. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
+| `ocaml` | `sdk_helpers.ml` | `client_options_map` becomes `client_options`. |
+| `ocaml` | `sdk_clean.ml`, `sdk_prepare_auth.ml`, `sdk_features.ml`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `sdk_features.ml` reads an empty idempotency header as `Idempotency-Key`. |
+| `elixir` | `lib/<name>/option.ex` and `lib/<name>/make_options.ex` | The same as in `go`. |
+| `elixir` | `lib/<name>.ex` and `lib/<name>/helpers.ex` | `options_map/1` becomes `options/1`, `Helpers.opts_map/1` is gone, and the client holds no `"options"` key. |
+| `elixir` | `lib/<name>/clean.ex`, `lib/<name>/prepare_auth.ex`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `lib/<name>/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `go-cli`, `go-mcp` | `main.go` and `README.md` | `<NAME>_APIKEY` and `<NAME>_SECRET` set the options the scheme reads, such as `token` under a bearer scheme, where they set `apikey` and `password`. |
+| `py-data` | `<name>_data/__init__.py` | The `token` and `secret` arguments of `data()` set the options the scheme reads, where they set `apikey` and `password`, and its documentation switches auth off with `auth.active`. |
+
+The generated schema of every target changes as well: an option's entry
+carries `earlier` and `unused`, as the
+[port](#port-a-target-to-the-option-table-of-sdkgen-5) describes. In
+`java`, the constructor of the record `OptionEntry` takes both, `unused`
+after `retired` and `earlier` after `dflt`. The refusal a client finds
+before it validates holds its code, the path and the words that follow:
+`refusedOption` in `ts` returns `code`, `at` and `text`, where it returned
+`entry`, `at` and `moved`, and the `OptionRefusal` that `RefusedOption`
+returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
+and `Moved`.
+
+## Upgrade to 5.1.0
+
+5.1.0 types an operation by what its request takes. Up to 5.0.0 the record
+stood in for the request wherever the generator read no names from its body.
+What a call sends does not change, but for a file in a typed `go` call, which
+used to arrive corrupted. A typed call can need an edit, so compile the code
+that calls the SDK once you have taken [the safe path](#the-safe-path).
+
+The data of an upload holds the parts that the definition names and no field
+of the answer, as
+[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes. A part
+that takes a file has the type of the file's content, as
+[Pass a file as its content](#pass-a-file-as-its-content) describes. A list
+or a load that sends a body takes the members of that body, as
+[Pass a search the body it sends](#pass-a-search-the-body-it-sends) describes.
+
+A header or a cookie that an operation declares is an argument of the typed
+call too, and a required one is required. A `ts` call that leaves one out
+compiles only with a control argument beside it: read
+[Pass a header or a cookie as an argument](#pass-a-header-or-a-cookie-as-an-argument).
+A `ts` call that selects an action no longer passes what the plain call
+requires, as
+[Call an action by what its own route takes](#call-an-action-by-what-its-own-route-takes)
+describes.
+
+Three things change in a running client. The `paging` feature asks
+for a followed link's path as the server wrote it, and a link can no longer
+name another host, as
+[Expect a followed link's path as the server wrote it](#expect-a-followed-links-path-as-the-server-wrote-it)
+describes. The `proxy` feature finds the proxy the environment names, as
+[Read the proxy from the environment in every target](#read-the-proxy-from-the-environment-in-every-target)
+describes. A list option set to an empty list names nothing, as
+[Expect an empty `methods` or `ops` list to name none](#expect-an-empty-methods-or-ops-list-to-name-none)
+describes.
+
+Your model can now replace any default of a bundled feature: read
+[Change a feature's defaults in your own model](#change-a-features-defaults-in-your-own-model)
+if it sets one already. The other parts cover the README, the REFERENCE, the
+tests that generation writes, the `logger` option in `zig`, and what `go-cli`
+and `go-mcp` print. None of them asks for a change to the code that calls the
+SDK.
+
+### Pass an upload its own parts
+
+A create whose body is a form or a multipart one took every field of its
+entity as its data. Where such a create answers with a shape of its own, the
+fields of the answer were arguments of the upload. The types required them,
+and the examples of every README and REFERENCE passed them:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  count: 1,
+  files: [],
+  items: [],
+  queued: [],
+})
+```
+
+The data now holds the parts that the definition names, beside the path and
+query parameters:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  files: [],
+})
+```
+
+The examples change in every target, and the types in each target that
+generates them. An update or a patch that sends a form follows the same rule.
+[The typed-models reference](../reference/typed-models.md) says when a part is
+required.
+
+Two calls that compiled before do not compile now:
+
+- A call that passes a field of the answer. The request carried the field as a
+  part that the definition does not have, so take it out of the call.
+- A call that passes a part by the model's name where the definition's is not
+  an identifier, such as `expand` for `expand[]`. The request carried the
+  model's name, so the server never saw the part it declares. Pass
+  `'expand[]'`.
+
+Code that builds the request type itself, as in `java` or `rust`, gives it the
+parts and nothing else.
+
+A body that the definition names no parts of, such as raw bytes, leaves the
+type nothing to hold, and so does a create that takes no body. Their types keep
+the fields of the record, each of them optional, and their examples pass none.
+
+The `validate` feature reads the same names. With it on, an upload that left
+out a required field of the answer was refused, and is now sent. With
+`strict: true`, it admits the parts that the definition names, and refuses a
+field of the answer.
+
+### Pass a file as its content
+
+A part that takes one file had the type of the record's field, which is a
+string. In `go` a typed call wrote that string through JSON, which replaces
+each byte that is not UTF-8, so an image reached the server corrupted and no
+error said so. Bytes in a list of files arrived as base64 text, and a source
+there arrived as a description of itself. A typed call now sends each file as it
+is, and the part has the type of the file's content:
+
+```go
+photos := client.Photo(nil).(*entity.PhotoEntity)
+photo, err := photos.CreateTyped(entity.PhotoCreateData{Title: "a", File: data}, nil)
+```
+
+What to change depends on the target:
+
+- In `go` the part is a `[]byte`, required or not, and a `string` does not
+  compile there any more. Pass `[]byte(text)` where the file is a text. A file
+  that needs a name or a media type goes through the untyped call, with a
+  source.
+- In `java`, `kotlin`, `scala`, `csharp`, `swift` and `rust`, code that builds
+  the request type gives the part the language's bytes. In `c` it gives a
+  `BinarySource`, which `binary_bytes` makes.
+- In `ts`, `js`, `py`, `lua` and `elixir` the part takes bytes or a source as
+  well as a string, so a call needs no change. Code that reads the member back
+  as a string narrows it first.
+
+The request type of every target now names the content of a raw body too, where
+only that of `ts` did. It is the optional `$body`, after every other member. In
+`go` it is the field `Body`. Code that builds such a type in `java` or `rust`
+passes one more value. In `kotlin`, `scala`, `csharp`, `cpp` and `php`, where
+`$body` is not an identifier, the type names it in a comment.
+
+The type of the record does not change, and neither does a file that a JSON
+body carries as text. [File content](../reference/typed-models.md#file-content)
+lists the type in each target.
+
+### Pass a search the body it sends
+
+A list, a load or a remove can send a body, as a search that a project routes
+to `POST` does. The call sent each member that the body declares, and the typed
+request had none of them, so a typed call needed a cast. The typed request now
+has them, in every target that generates one:
+
+```ts
+await client.Trace().list({ project_id, match: { kind: 'none' }, limit: 20 })
+```
+
+Each of them is optional, because the model names what the body holds and not
+what it requires. In a list each is of any type, since the record's field of
+that name is typed by the answer, which can differ from the request. In a load
+or a remove it takes the type of the record's field, where there is one.
+
+A `ts` call that compiled before still compiles. With `strict: true`, the
+`validate` feature admits these members, which it refused before.
+
+### Pass a header or a cookie as an argument
+
+A call could already pass a header or a cookie parameter of its operation, by
+its snake-cased name: `idempotency_key` for `Idempotency-Key`. The call sent
+it, but the typed request did not have it and no document named it. The typed
+request of every target now has it, and requires it where the definition does.
+The REFERENCE lists each one under the entity's "Headers and cookies", with
+the name it goes out as, and an example passes each one its operation requires:
+
+```ts
+await client.Thing().create({ name: 'a', idempotency_key: key })
+```
+
+A header that carries the client's own credential is no argument, because the
+client sends it. One that the model's `main: kit: config: headers` gives to
+every request is an optional one.
+
+In `ts`, a call without a header that its operation requires still compiles
+where it passes a control argument, so a call that gives the header there needs
+no change:
+
+```ts
+await client.Thing().create({ name: 'a' }, { headers: { 'Idempotency-Key': key } })
+```
+
+A call that leaves the header to the client's `headers` option, and passes no
+control argument, does not compile any more. Do one of these:
+
+- Pass the header as the argument, where each call has a value of its own.
+- Pass `{}` as the control argument, which leaves the header to the client.
+- Set the header in the project's `main: kit: config: headers`, where every
+  client sends the same value, which makes the argument optional.
+
+An action that requires a header takes it as the argument alone. The SDK
+refuses the call of an action that lacks an argument its route requires, and it
+does not look for the header elsewhere.
+
+A file is read and written through a handle, such as
+`entity.binary().bytes()`, and a handle takes none of these arguments. Give
+the header in the control object, which each method of a handle takes as its
+last argument, or in the client's `headers` option, as before.
+
+With `strict: true`, the `validate` feature admits these arguments, which it
+refused before.
+
+### Give a request type its new members
+
+In `java`, `kotlin`, `scala` and `rust`, code that builds a request type gives
+every member a value. A type that gains a search's body or a header needs one
+more value for each, which is `null` or `None` for an optional member. The new
+members come last, so a value passed by position keeps its place. In `go`,
+`csharp`, `c` and `cpp`, code that names the members it sets compiles as
+before.
+
+A search can also change the type of a member it had. Where the type held the
+fields of the record, one that the body names too is now of any type: `*any` in
+`go`, `Option<Value>` in `rust`. Code that builds the type passes it that way.
+
+In `py`, a type checker asks the data of a call for each header that its
+operation requires, even where the control argument holds the header. Pass it
+as the argument.
+
+### Call an action by what its own route takes
+
+An operation that has actions beside its plain route had one `ts` type for the
+plain call and for every action. A call that selected an action had to pass
+what the plain call requires, although its own route does not take it. The call
+now passes what the route of its action requires:
+
+```ts
+await client.Job().create({ box_id, $action: 'launch' })
+```
+
+The operation takes either of two types. `JobCreateData` is the type of the
+plain call and does not change, so an action given as a variable, a member of
+your own, and an interface that extends the type compile as before.
+`JobCreateAction` is new, and is a union with one type for each action, which
+holds the parameters, the headers and the body members of that action.
+
+The `validate` feature still checks the call of an action against the plain
+operation. With it on, a call that leaves out what the plain call requires is
+refused before it is sent, as it was.
+
+### Read the root README's example entity from the `quick.top.entity` fact
+
+The root README's quick starts, one per language, used to show the first
+active entity by key. Where that entity had neither a `list` nor a `load`,
+each stopped after the client it had made, and the `ocaml` one did not
+compile. They now show the first entity with a `list`, or failing that the
+first with a `load`. Where no entity reads, they show the first `create` with
+its required members, and then any other operation. Expect a different entity
+in the root README where your first one has no `list`.
+
+The new fact `main.kit.fact.quick.top.entity` names that entity, as
+[the model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
+describes. The safe path brings the project's copies of the
+`ReadmeTopQuick_<target>` components up to the ones that read it. If you
+changed one of them, or keep a target of your own, take the entity from the
+fact. The sentence below the example says whether the calls need the
+credential, and it speaks of that entity alone.
+
+### Expect a quick start to say which variables to set first
+
+This affects a project that sets `main.kit.config.auth.required`. Its clients
+refuse to be made without the credential, and the quick starts made one from
+an environment variable without saying so. A C++ reader who had not set it
+saw the program abort, without the reason. The root README's quick starts and
+each target README's tutorial now say it before the steps, with your SDK's own
+variables: ``Set the `ACME_APIKEY` environment variable first: making a client
+without its credential fails with the code `auth_required`.``
+
+The sentence is [`main.kit.quickdoc.required`](../reference/model.md#mainkitquickdoc),
+which you can replace in your own model. In every project, the `ocaml` README
+now passes an unset variable on as the empty string. Its examples used to stop
+at the variable, with `Not_found`, before the client could say what was
+missing.
+
+### Read the auth-off ending in the README where your scheme signs
+
+This affects an SDK whose primary scheme signs each request. A client of it
+with auth switched off has had an ending on the message of a `401` or `403`
+since 4.65.0, and no target README mentioned it:
+`request: 401: Unauthorized: auth is switched off for this client`. The
+"Error handling" section of each target README now gives that ending, and
+says that a signed request gets none. The SDK itself does not change.
+
+### Read how to switch off a feature that is on by default
+
+This affects an SDK whose model switches a feature on by default, with
+`main: kit: feature: <name>: config: options: active: true`. The README told
+the reader to set `feature.<name>.active` to enable that feature, and the
+REFERENCE to set it to true. Both now say that the feature is on by default,
+and how to switch it off. The "Ordering" section of a REFERENCE that covers
+both `cost` and `cache` no longer prints a backslash before their names.
+
+### Read a feature's options by the names a client takes
+
+The option tables of each feature, in a target's README and its REFERENCE,
+listed 31 options in 5.0.0 under the names the feature's source reads, such
+as `retries` for `retry`, `onEntry` for `debug` and `pageParam` for `paging`.
+A client refuses each of those with `option_moved`. The tables now list the
+names a caller sets, here `count`, `sink` and `param.page`, where a dotted
+name is a key inside a block. An option your model moves is listed under its
+new name, with a sentence on where to set it where that is outside the
+feature's entry. One your model retires, or keeps from the target, is left
+out.
+
+A component of your own that calls `featureDocs`, or reads the `option` fact
+beside a feature, finds each option under the same names.
+
+### Expect test mode to find a record by a number
+
+A seed's keys are text, so in test mode a call with a number found no
+record. Where a route types its id as a number, `load({ id: 8 })` answered
+`404` for the record seeded under `8`. In PHP, which holds such a key as a
+number, the text `'8'` found none instead. Every SDK target's mock now also
+compares a number by its text. A test that relied on that `404` needs an id
+that no seed has.
+
+In TypeScript and JavaScript, the mock also wrote a record's key over the
+parameter that ends its route. It now leaves a seed's own value in place
+where the route takes `{id}` as well, as with `filename` in
+`/files/{id}/{filename}`. The other targets already did.
+
+### Expect a file example that ends in a 404 to fail the SDK's tests
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+run the file examples in the README and the REFERENCE against records they
+seed. They seeded none for a file whose route has no `{id}`, such as
+`GET /boxes/{box_id}/export`. The Go test failed with a `404`, and the other
+six passed without reading the file. Each example now has a record under the
+values it passes, and in all seven a file example that ends in a `404` fails
+the test. If a component of your own writes a file example, let it pass the
+values that the generated example passes.
+
+### Expect `go-cli` and `go-mcp` to name an unset variable where your scheme signs
+
+This affects a project that sets `main.kit.config.auth.required` and whose
+primary scheme signs each request. While a credential variable is unset, its
+`go-cli` and `go-mcp` exit with the SDK's `auth_required` error. They now add
+the line that they add under any other scheme, such as
+`ACME_SECRET is not set`, and the README of each describes it. The error
+itself does not change. A script that reads the error output gets one more
+line.
+
+In a project that requires its credential and has the `secrets` feature on by
+default, a client is made without those variables. Under a scheme that does
+not sign, the README of each said that the client is refused. It now
+describes the line that follows a `401` or `403`, which is what you get.
+
+### Read the proxy from the environment in every target
+
+With `env` on, the `proxy` feature reads `HTTPS_PROXY` or `HTTP_PROXY` where
+its `url` is empty, and `NO_PROXY` where its `bypass` is. Only `go`, `py`,
+`lua` and `elixir` read all three. The other targets took the defaults of
+those two options for a value the caller had set:
+
+| Target | Did not read |
+| --- | --- |
+| `ts`, `js`, `php`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `NO_PROXY` |
+| `ocaml` | `HTTPS_PROXY` and `HTTP_PROXY` |
+| `rb`, `perl`, `clojure` | any of the three |
+
+So a client with `env` on now reaches a host that `NO_PROXY` names without the
+proxy, and in `rb`, `perl`, `clojure` and `ocaml` it finds the proxy the
+environment names. An option you set still comes before the environment.
+
+A client whose `proxy` feature is on and names no proxy now leaves each request
+as it is. In `ts`, `js`, `py`, `rb`, `perl`, `elixir`, `ocaml` and `clojure` it
+put an empty proxy on the request and called your `agent` function with an
+empty address.
+
+### Expect a followed link's path as the server wrote it
+
+A `Link` header or a body's next URL can name a path with a double slash in
+it, such as `/v1//items?page=2`. For one of those the `paging` feature asked
+for `/v1/items?page=2`, in every target but `java`, `kotlin` and `scala`. The
+request now keeps the path as the server wrote it.
+
+The change also keeps the request on the right host where the client's `base`
+names none, as `/api` does in a web page that calls its own server. A next URL
+of `/.//other.example/items` resolves to the path `//other.example/items`,
+which a browser reads as a URL on `other.example`, so the request went there
+with the client's credential. It now starts with one slash, and stays on the
+page's own host.
+
+### Expect an empty `methods` or `ops` list to name none
+
+Five feature options are lists that name what the feature acts on: `methods` of
+`cache`, `methods` and `ops` of `idempotency`, and `ops` of `paging` and
+`streaming`. In `go`, `py` and `elixir` an empty one was read as the option's
+default, so `methods: []` still cached each `GET`. It now names none, as in
+every other target. Leave the option out where you want its default.
+
+### Change a feature's defaults in your own model
+
+A project can now set any default of a bundled feature under
+`main: kit: feature: <name>: config: options:` in its own model, and a list
+it sets replaces the bundled list whole. Before, generation stopped with
+`Cannot unify values` on nearly every number, string and boolean set there,
+the `active` of `binary` included.
+
+A list was worse, because nothing said that it had no effect: one that
+matched the start of the bundled list was read as the bundled list. A model
+that sets `statuses: [408, 425]` for `retry`, for example, now retries those
+two alone. If your model sets a list for `cache`, `debug`, `idempotency`,
+`retry` or `secrets`, check that it names everything you want.
+
+### Pass a `logger` to the `log` feature in `zig`
+
+The `zig` target ignored the `log` feature's `logger` option and wrote its line
+to standard error. A function you pass as `logger` now receives each record
+instead, cleaned of secrets as the line is, and at every `level`, as in the
+other targets.
+
+In `java`, `kotlin` and `scala` the feature asks a logger you supply whether it
+writes the record's level before it builds the record, so a logger that you
+have turned down costs a call nothing.
+[The `log` feature's reference](../reference/features.md#log) lists what
+`logger` takes in each target.
+
+### Read a corpus section as inert where no case of it can run
+
+The feature corpus of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java`
+failed in two kinds of SDK that have nothing wrong with them. One is an SDK
+whose every operation needs an argument, such as a path parameter, so the
+runner has no call to make. The other is an SDK whose project switched an
+option off that a case sets, as `main: kit: option: 'feature.retry.jitter':
+active: false` does. Such a case is now skipped with a line that names what it
+needs, and a section left with no case to run says so:
+
+```text
+skip "a transient failure is retried until the transport answers": needs the feature.retry.jitter option, which this SDK does not have
+feature.retry: inert (this SDK can drive none of its cases)
+```
+
+Where a project's compiled corpus has no `feature` or `option` section, the
+runner's skip now says how to get one: re-scaffold the project with the current
+create-sdkgen.
+
+### Expect the definition suite to check two more kinds of operation
+
+In `ts` and `js`, `test/definition.test.*` holds each operation to the API
+definition, as
+[How to check a generated SDK against its API definition](check-against-the-definition.md)
+describes. It now covers two kinds of operation that it did not:
+
+- **An operation whose security scheme only your guide declares.** The suite
+  expected no credential there, so nothing checked that the SDK sent one. It
+  now checks the credential as your model describes it, and can find a key
+  that goes out in the wrong place.
+- **A file whose endpoint takes a header or a cookie.** The suite reads and
+  writes a file through the entity's `binary(slot)` handle, and it left the
+  header out of the handle's call, so the test failed with `header parameter
+  not sent as a header`. It now gives each header and cookie to the call. If
+  your `test/sdk-test-control.json` skips such an operation, remove the skip.
+
+### Expect a short `Config.d.ts` in `ts`
+
+The declarations that a `ts` package publishes no longer spell out its whole
+configuration as a type, which took 232 KB in an SDK of 38 entities. The
+compiler of every project that installs the package reads that file. Each part
+of the configuration is now declared as a record of `any`.
+
+## Upgrade to 5.2.0
+
+An active `station` feature exempts a client as an active `secrets`
+feature does: a project that requires its credential makes the client
+without it, and the message of a `401` or `403` to its call ends at the
+status. That holds where a caller's `extend` supplies the feature, as
+station's `adopt()` does. Station places the credential after the auth
+step, except under a scheme that signs, where it places nothing and the
+`hmac` feature refuses a call while the key is unset.
+
+In an SDK that carries the feature, the README says which ways of
+building the client keep the key out of its options, names
+`<instance>.secret` beside `<instance>.apikey` under HTTP Basic, and under
+a scheme that signs says the signing key stays with the SDK. Where the
+project requires its credential and switches `station` on by default, the
+quick start no longer says that a client made without it fails, and the
+README of `go-cli` and of `go-mcp` describes the line that follows a `401`
+or `403`, as it does with `secrets` on.
+
+Where a `ts` or `js` SDK writes its config as data, `new Config()` now
+builds the whole config, as it does where the config is a literal. The
+config is written as data where `main.kit.config.repr` is `'data'`, where
+it passes 256 KB of JSON and `repr` is not `'literal'`, and wherever the
+option records move or switch off a default it holds. The SDK's
+shared-config test then runs, where it skipped with `this SDK has no
+entity`.
+
+The [4.68.0 section](#move-apidef-to-9-with-this-release-not-before) now
+gives the `@voxgig/apidef` range the generator declares, from 8.25.0 up to
+11.0.0, which it excludes. apidef 11.0.0 is on npm and outside that range.
+[The safe path](#the-safe-path) is the whole upgrade.
+
+## Upgrade to 5.3.0
+
+Two things change in how a client takes the options it is built with, in
+every target. Construction now refuses a value given where an option takes a
+map, where it used to put a map of defaults in its place and build the
+client: read
+[Pass a map where an option takes one](#pass-a-map-where-an-option-takes-one).
+With auth switched off, the `secrets` feature now names its secret as it does
+with auth on, so a client that exchanges a refresh token is built, as
+[Expect a client with auth off to name its secret](#expect-a-client-with-auth-off-to-name-its-secret)
+describes.
+
+### Pass a map where an option takes one
+
+`allow` and `clean` are maps that hold options with defaults: `allow.method`
+and `allow.op`, and `clean.keys` among others. A value of another kind given
+in place of such a map was replaced by a map of those defaults, so
+`allow: 123` built a client as if `allow` had not been given. Construction now
+refuses such a value where it used to accept it with defaults. The error is
+`options_invalid`, with the validation message that names the option:
+
+```text
+Expected field allow to be map, but found integer: 123.
+```
+
+The map that test mode switches the mock on in is held to the same rule.
+Beside `test: { active: true }`, a `feature` that is not a map, or a
+`feature.test` that is not one, was replaced by the switch, and is now refused
+as well.
+
+A map given there is read as before, an empty one included, and `null` still
+reads as an option left out. Where construction now refuses a value, pass the
+map the option takes, or leave the option out to take its defaults.
+
+### Expect a client with auth off to name its secret
+
+The `secrets` feature asks its provider chain for the credential by the id of
+the option the API's scheme reads it from, such as `apikey`, unless its `name`
+option gives another. With auth switched off it named that secret `''`, so it
+could not seat a refresh token given as the `refresh` option. A client built
+with the refresh grant, auth off and no `name` failed in one of three ways,
+by target: the constructor threw, as the `ts` one did with
+`sekreto: invalid name:`, the client refused every request, or the token was
+left out of the chain.
+
+The secret now has the same name with auth on or off. Auth off still means
+what it did: the feature asks the chain for nothing, buys no access token and
+retries no refusal. An SDK whose config declares no auth, as for an API whose
+spec declares none, has no scheme to name the secret by. There an empty `name`
+names no secret, construction goes ahead, and a `refresh` given in code stays
+out of the chain unless `name` is set, as
+[the `secrets` reference](../reference/features.md#secrets) describes.
+
+## Upgrade to 5.4.0
+
+5.4.0 sends the schemes that an API declares together as one set, where
+5.3.0 sent one scheme, and chooses among the sets where the client names
+none. The generator now needs apidef 9 or 10, as
+[Move apidef to 9 or 10 with the generator](#move-apidef-to-9-or-10-with-the-generator)
+describes. Then take [the safe path](#the-safe-path).
+
+A client of an API that declares one scheme sends what it sent before,
+unless that scheme signs, buys its token, or is one the generator cannot
+send. Where an API declares more than one way to authenticate, four things
+can change what a test of a client expects: the set a client sends where
+it names none, the end of `scheme_placement`, `hmac_inactive` only where
+the project requires its credential, and the words of `auth_required`
+where several sets carry a credential. The parts below describe each, with
+two new refusals and a new ending of the message of a `401`. Every SDK
+target bundled with the generator takes the change in this release. The
+language pack's dart, haskell and lean SDKs take it in the pack's first
+release that requires 5.4.0, and until then behave as in 5.3.0.
+
+### Move apidef to 9 or 10 with the generator
+
+The generator accepts `@voxgig/apidef` from 9.0.0 up to 11.0.0, which it
+excludes, where 5.3.0 accepted it from 8.25.0. `package update` raises a
+project's apidef 8 in the same install, as it raises any library that the
+release's range excludes, and the next `npm run generate` builds the model
+with it. A project that moves from apidef 8 reads
+[Move apidef to 9 with this release, not before](#move-apidef-to-9-with-this-release-not-before)
+first, since apidef 9 writes the API's schemes in another form.
+
+### Expect a client to send the set it holds a credential for
+
+5.3.0 sent the scheme of the server a client chose, else the API's primary
+scheme. A client now sends a set: the one its `auth.scheme`
+option names, else the chosen server's, else the first set whose every
+credential option holds a value, else the API's first set, with whatever
+the client holds. So a client that sets only the option of another scheme,
+such as `token` where the primary scheme reads `apikey`, sends the token,
+where 5.3.0 sent no credential. A set of several schemes sends each of
+them, where 5.3.0 sent the first by name. A client that names its scheme
+sends it as before. [Sets of schemes](../reference/model.md#sets-of-schemes)
+describes the sets.
+
+### Name a set, or a scheme by its new kind
+
+`auth.scheme` names a set: a scheme sent alone, by the name the API
+declares, as before; schemes sent together, by their names joined by `+`
+in any order; or a kind that only one scheme has. A name is matched before
+a kind. A server's `scheme` in the guide may name a set in the same way.
+
+Two kinds are new: `client`, for an `oauth2` scheme whose token the client
+buys with its own id and secret, and `refresh`, for one that buys it with a
+refresh token. 5.3.0 gave such a scheme the kind `bearer`, so a client that
+names it `bearer` is refused with `scheme_unknown`, or sends another bearer
+scheme where the API declares one. Name it by its declared name, or by
+`client`.
+
+`scheme_unknown` and `scheme_ambiguous` list the sets by name. A scheme that
+the API sends only together with another is refused by its own name with
+`scheme_unknown`, naming the sets that hold it: name the set instead. A
+server in the guide whose `scheme` names such a scheme fails generation, as
+in 5.3.0, and the error now names the sets, unless the scheme is the one
+5.3.0 took as primary, as described under
+[Expect no credential from a set the generator cannot send](#expect-no-credential-from-a-set-the-generator-cannot-send).
+
+### Expect each scheme of a set where the API declares it
+
+5.3.0 placed a credential where the primary scheme places it, and refused a
+client that chose a scheme placed elsewhere with `scheme_placement`. A
+client places each scheme where the API declares it, under the
+scheme's own name and with its own prefix, so that refusal is gone, and
+such a client sends its credential where the API reads it.
+
+`auth.name` and `auth.prefix` still apply to a set of one scheme. A client
+whose set holds several schemes, and that sets either option, is refused
+with `set_placement`, naming the set:
+
+```text
+<Name>: the auth set 'apiemail+apikey' places each of its schemes where the API declares it, so it takes no auth.name option
+```
+
+### Expect `hmac_inactive` only where the project requires its credential
+
+5.3.0 refused a client whose scheme signs while the `hmac` feature is off,
+outside test mode, with `hmac_inactive`, although the API can leave an
+operation open. A client is refused so only where the project
+sets `main.kit.config.auth.required`, and there whether or not its
+`secrets` or `station` feature is active. Elsewhere the client is built,
+sends its requests unsigned, and, unless one of those two features is
+active, the message of a `401` or `403` to one ends by naming the feature:
+
+```text
+request: 401: Unauthorized: the hmac feature is not active
+```
+
+A test that expects the refusal from a project that does not require its
+credential expects a client instead. A set whose token the `secrets`
+feature buys gets the same kind of ending where the client holds no token
+and the feature is off, after the options that are not set. The README of
+an SDK says so where one of its sets signs or buys its token.
+Three or more options, which only a set of several schemes takes, read as a
+list:
+
+```text
+request: 401: Unauthorized: the key.id, key.secret and apikey options are not set, and the hmac feature is not active
+```
+
+### Read the refusal that names every set
+
+Where the project requires its credential, a client that names
+no set and holds no set's credential is refused with `auth_required`. Where
+more than one set carries a credential, the refusal now names each of them
+in declared order, sets joined by "or" and options by "and", since any one
+of them would do:
+
+```text
+<Name>: the API requires a credential: set `apiemail` and `apikey`, or `token`, or, for a client that calls only endpoints needing no credential, set auth.active to false
+```
+
+A client that names a set, or whose server names one, gets the options of
+that set that hold no value, in the words of 5.3.0, and so does a client of
+an API with one such set. The exemptions are those of 5.3.0: auth switched
+off, test mode, and an active `secrets` or `station` feature.
+
+### Ask the `secrets` feature for each credential of a set
+
+A client asks the feature's chain for each option its set
+reads, by the option's id, and each scheme sends what the chain resolved for
+its own options, or the option where the chain holds none. A client whose
+set holds several schemes refuses `feature.secrets.name` with
+`secrets_name`, naming the set, since one name cannot stand for several
+options. In a set of one scheme, the name still replaces the id of the
+option that the scheme sends as its credential: an API key, a token, the
+user name of HTTP Basic or the key id of a signature.
+
+5.3.0 asked the chain for that one option alone. Where the chain also holds
+the password of HTTP Basic or the key of a signature, the client now sends
+what the chain holds, and the `hmac` feature signs with it.
+
+A scheme that buys its token reads its own `client.id`, `client.secret`
+and `client.scope` options, spends a `token` given in code before it buys
+one, and takes the exchange that the definition declares for it beneath the
+`exchange` options that the caller sets. Where an API declares one such
+scheme, those are the options 5.3.0 read. 5.3.0 took a declared exchange
+only from the API's primary scheme, though, and placed a bought token as
+that scheme places its credential. So where such a scheme is not the
+primary, a client that sets its `refresh` option, or its `client.id` and
+`client.secret`, now buys from the exchange the definition declares for it
+and sends the token as it declares, where 5.3.0 bought with the feature's
+own `exchange` options and sent the token as the primary scheme's
+credential. A scheme that buys its
+token with a refresh token asks the chain for it by the id of its own
+`refresh` option, then, where the chain holds nothing under that id, by the
+name 5.3.0 asked: the name of the credential.
+
+A set whose schemes all sign has no scheme to send a bought token, so with
+the exchange on, its client buys none, where 5.3.0 bought one, and each
+request goes out as the `hmac` feature signs it.
+
+### Expect no credential from a set the generator cannot send
+
+The fact pass drops a set that holds two schemes which each buy a token,
+and a set that holds a scheme whose name holds `+` where another set has
+the same name once each name is split at `+`, since a client could not tell
+the two apart. Generation warns of each as `security-set-dropped`, in every
+target. Where no set is left, the SDK sends no credential. Unless its set
+is dropped so, every scheme 5.3.0 sent is still sent with the options it
+read. That includes a Digest scheme and a mutual TLS scheme.
+
+A server whose `scheme` names something 5.3.0 accepted and no set holds
+chooses no set: the primary scheme where it opens a set of several, a join
+of declared schemes that matches no set, or a scheme only a dropped set
+holds. Its clients choose as they would with no default there, and
+generation warns of it as `server-scheme-unchosen` rather than failing.
+
+Generation also warns, as `security-set-feature`, where the API's first set
+needs a feature that the project's model leaves off: `hmac` for a set that
+signs, and `secrets` for one that buys its token. Neither warning stops
+generation.
+
+### Read the sets from the model
+
+`main.kit.fact.sets` lists the sets a client can send, in declared order,
+and each server's fact names its `set`. `main.kit.fact.schemes`, each
+scheme's `primary`, `needs` and `credential`, and `main.kit.fact.auth` keep
+their values from 5.3.0, so a component that reads them, a pack's among
+them, reads what it read before. The generated config of an
+SDK carries `sets` beside `schemes`, and each server its `set` where it
+names one.
+
+## Upgrade to 5.4.1
+
+5.4.1 fixes six cases of the credential sets that 5.4.0 introduced, in every
+SDK target bundled with the generator. Each case needs an API that declares
+more than one scheme, or a project that binds a credential to an option of
+its own. It also runs the credential cases of the feature corpus in an SDK
+whose base URL needs a server variable, and makes the generated clean test
+pass for two shapes of API where it could not build a client.
+[The safe path](#the-safe-path) is the whole upgrade.
+
+### Expect no credential from a set of two signing schemes
+
+The fact pass also drops a set that holds two schemes which each sign a
+request, since the `hmac` feature signs with one. 5.4.0 signed such a
+request with the first of the two alone. Generation warns of the set as
+`security-set-dropped`, as it does for the sets that
+[Expect no credential from a set the generator cannot send](#expect-no-credential-from-a-set-the-generator-cannot-send)
+describes, and where no set is left the SDK sends no credential.
+
+### Expect a call's own header to keep only that header
+
+Where a call passes a header of its own under a name that a scheme of the
+client's set sends as a header, 5.4.0 also left on the request a query
+parameter or a cookie of that name that a scheme of the API's first set, or
+of the client's set, sends. 5.4.1 keeps the call's header and removes the
+others, as 5.4.0 did for a call that passes no such header.
+
+### Expect each credential given in code under its own record
+
+The `secrets` feature asks for the credentials that a client is given in
+code before it asks its providers. 5.4.0 kept them under the names that an
+environment variable would take, so two records whose names differ only in
+`.` and `_` read one value. 5.4.1 keeps each under its record's own name.
+The records that the generator binds by default never met so; a project's
+own binding could.
+
+Where code gives a credential under a record name that sekreto refuses,
+as the `auth.name` option can set, the first request that resolves it
+fails with sekreto's error in every target. In ts and js, 5.4.0 refused
+to build such a client.
+
+### Expect the declared scope in the chosen scheme's token request
+
+Where the client's set buys its token with a client credentials scheme
+whose scope has an option of its own, as a second such scheme's does, 5.4.0
+put the scope that the API declares at the `secrets` feature's
+`exchange.scope`, which that scheme does not read, and its token request
+went without a scope. 5.4.1 puts the declared scope at the scheme's own
+scope option, unless the caller set that option.
+
+### Expect a partial resolution to be asked again
+
+Where the client's set buys its token beside a credential that the
+providers supply, and the providers did not supply it, 5.4.0 kept the
+resolution while the feature's `cache` option was on, so the providers were
+not asked again. Zig kept such a resolution for a set that buys no token
+as well. 5.4.1 keeps only a resolution that supplied every credential of
+the set. OCaml keeps no resolution and asks its providers on every
+request, so nothing changes there.
+
+### Read the empty parts of a set's name in Ruby, Lua and C++
+
+`auth.scheme` names a set by its schemes' names joined by `+`, in any
+order. Ruby dropped the empty parts at the end of such a name, and Lua and
+C++ dropped every empty part, so where a scheme's own name ends in `+`, the
+name of its set could choose another set. Every other target kept them
+already, and 5.4.1 keeps them in Ruby, Lua and C++ too.
+
+### Expect the credential cases to run where a server variable is required
+
+The feature corpus runners of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`
+and `java` build a live client for each case that sets `test.active` to
+`false`, as several credential cases in the corpus of create-sdkgen 0.41.0
+do. Where the API's base URL names a server variable with no default, 5.4.0
+built that client without the variable, so construction failed with
+`server_var_required` and the case failed. 5.4.1 gives such a client
+`test-<name>` for each variable that the case leaves out, as test mode does.
+
+### Expect the clean test to pass where a set sends several schemes
+
+Each SDK target generates a clean test, `test/clean.test.<ext>`, that
+builds its client with canary credentials and searches everything that
+leaves the SDK for them. One of its clients renames the credential at run
+time through `auth.name`, which a client whose set sends more than one
+scheme refuses, so for such an API the 5.4.0 test failed before it searched
+anything. 5.4.1 leaves the rename out where the set sends more than one
+scheme.
+
+### Expect the clean test to pass where an option moves a credential
+
+The clean test also gives a canary to each credential record that the
+client's set does not send, so that a record registered as a secret is
+searched for as well. 5.4.0 set each such canary under the record's id,
+which a client refuses where the project's model moves that option to
+another path, so the test failed before it searched anything. 5.4.1 sets
+each canary at the path the client reads.
+
+## Upgrade to 5.5.0
+
+5.5.0 changes what a generated SDK does with a call that times out and with a
+header you set yourself, and corrects documents that did not do what they print.
+Most projects need do nothing beyond [the safe path](#the-safe-path). Three kinds
+of code of your own can need an edit:
+
+- a feature that wraps the transport, where
+  [a timed out call](#a-timed-out-call-holds-nothing-its-attempt-wrote) runs its
+  attempt on another thread,
+- a README component that prints a mock client, which can need
+  [a seed](#expect-a-readme-test-to-run-a-mock-client-as-printed),
+- a JavaScript file that names a type of the `js` SDK, which needs
+  [the new name](#name-a-type-of-the-js-sdk-by-its-import).
+
+### A timed out call is charged to its operation
+
+The `cost` feature priced an attempt when its answer arrived. The `timeout`
+feature gives up on an attempt before that, so a call that timed out ended with
+nothing spent. Its attempt was charged when it landed, as a second call filed
+under `_.direct`, and an attempt that never landed was not charged at all. In
+`elixir` and `rb`, where the deadline ends the attempt, no timed out attempt was
+charged.
+
+An attempt that is still running when its operation ends is now charged at that
+moment, to that operation, at the price in `rates` or at `unit`. An answer that
+arrives later changes nothing. You can notice this where calls time out:
+
+- `total`, `ops` and `actors` hold the spend as soon as the call has failed,
+  and one request counts as one call.
+- `_.direct` holds the calls of `direct()` and `graphql()` alone.
+- With `overrun: 'deny'` a timed out call uses up its share of the budget, so
+  the next call can be refused where it was sent before.
+
+`py`, `php`, `perl`, `lua`, `rust`, `zig`, `c` and `ocaml` charged a timed out
+attempt to its operation already.
+
+### A timed out call holds nothing its attempt wrote
+
+In `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure` the
+`timeout` feature runs each attempt on another thread. An attempt that it gave
+up on went on writing to the call while your code read the error. The attempt
+now works on a copy of the call, and the call takes what it wrote only where
+the answer arrived in time.
+
+So the `explain` record of a call that timed out no longer holds what a feature
+inside the deadline wrote there, such as its `netsim` entry, and the headers on
+the error's request are the ones the call was prepared with.
+
+A feature of your own that wraps the transport in one of these targets reads
+its call from that copy, so two habits need a change:
+
+- State it finds by the context object itself is not there, because the copy is
+  another object. Keep it on the call's `out`, which the copy carries.
+- An object it keeps on `out` and changes in the wrapper is the same object in
+  the copy and in the call, so change it under a lock.
+
+### Tests without a credential skip where a feature supplies it
+
+Two tests of each target's construction suite build a client with no credential.
+One checks that its request carries none, or that construction refuses it, and
+the other reads what a `401` to it says. Where your project's model starts the
+`secrets` feature, or a `station` feature, that feature supplies the credential,
+so both tests could fail on an SDK with nothing wrong in it. They skip there,
+and each names the feature:
+
+```text
+keyless: skipped, the secrets feature resolves the credential
+```
+
+`test_data_keyless`, in the `test/test_keyless.py` of `py-data`, skips the same
+way. A test of the suite that needs a client the SDK refuses switches both
+features off for that client. If your project changed its copy of a construction
+test to get past this, take the change out.
+
+### An upload reports nothing after its call has ended
+
+A server can answer an upload before it has read all of it, with a `413` for
+example, and a transfer can be cancelled or run out of time while the transport
+is reading its source. That last read landed after the call had returned, and
+in `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `swift` and `clojure` it was
+still counted, so `progress` could be called once more. It now changes nothing.
+
+### Expect a test-mode example to seed the record it loads
+
+The example under "Use test mode" in each SDK target's README, and the one
+under "Offline unit testing" in the root README, now seed the mock client
+with the record that they load:
+
+```ts
+const client = DemoSDK.test({
+  entity: {
+    planet: {
+      '1': { id: 1 },
+    },
+  },
+})
+const planet = await client.Planet().load({ id: 1 })
+```
+
+In 5.4.1 most of them made a mock client that holds no record, and the
+TypeScript one in the root README seeded another id than the one it loads,
+so as printed they ended in a `404`. An id has the type that the model gives
+it, and the key of a record is text, as
+[the `test` feature](../reference/features.md#test) says.
+
+### Expect a README test to run a mock client as printed
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+put a seeded client in the place of a mock client that a block makes, and
+took a `404` for a pass. They now run such a block as it is printed, and a
+`404` fails it. `go` used to compile the block without running it. A project
+whose own README component prints a block that makes a mock client, and
+loads a record that the block does not seed, now has a failing README test,
+which quotes the block. Seed the record there, as the generated examples do.
+A block that uses the `client` a page made before it still runs against a
+seeded client, where a `404` passes.
+
+### Read the corrected documents
+
+These parts of a generated SDK's documents did not say what its code does. The
+code is the same, and the documents now agree with it:
+
+- **`REFERENCE.md`, "Field Usage by Operation"** marks each operation whose
+  call takes the field. It used to mark only an operation that gives the field a
+  type or a need of its own, so a field that every create requires showed `-`.
+- **`REFERENCE.md`, "Features"** switches on the features that start off, and
+  no other. Where every feature starts on, it has no such example.
+- **`REFERENCE.md` of `go`, `java`, `js`, `kotlin` and `ts`** shows the imports
+  that its examples use, and so does the root README's quick start in `go` and
+  `java`.
+- **The README of `ts` and `js`, "Entity instances are stateful"**, shows a
+  match that holds the id of the entity's parent too.
+- **`REFERENCE.md` of `ts`, an example that writes a file,** names the record
+  with `match()` where the record has no field for a parameter of the route.
+  With `data()`, as it was, the example did not compile.
+- **The README of `go-cli` and `go-mcp`** says of each credential variable what
+  the API's scheme does with it. Where the scheme signs a request, the secret is
+  the signing key and is never sent.
+
+### Name a type of the `js` SDK by its import
+
+The JSDoc types of the `js` SDK, in `src/DemoTypes.js`, belong to a module now.
+They used to be global to a project that checks the SDK's JavaScript, so an
+entity named `Blob` met the browser's own `Blob`. A file that named a type bare,
+as `{Planet}`, names it by the file that holds it:
+
+```js
+/** @type {import('@voxgig-sdk/demo-sdk-js/src/DemoTypes').Planet} */
+const planet = { id: 'p1', title: 'Mars' }
+```
+
+A list field is typed `Array<*>`, since TypeScript 7 refuses a plain `Array` in
+a checked file. The argument of `patch()` has the type of a patch, where it had
+the type of an update.
+
+### Expect a caller's credential header to go out in any case
+
+An application can set the header its API takes the credential in, such as
+`Authorization`, in the client's `headers` option. The client now compares
+that name without case. Earlier releases looked for the name in lower case
+alone, so two spellings of one header went two ways:
+
+| The client | `authorization` in `headers` | `Authorization` in `headers` |
+| --- | --- | --- |
+| Places no credential: it holds none, `auth.active` is `false`, or its scheme signs and the `hmac` feature is off | Goes out as set. It was removed. | Goes out as set, as before. |
+| Places a credential | Gives way to the credential, as before. | Gives way to the credential. The request held both. |
+
+So a client that holds no credential now sends an `authorization` header you
+give it, and the message of a `401` to that request no longer names an option
+that is not set. A client that places a credential sends one header under
+that name. To send a header of your own in place of the credential, leave the
+credential option unset, or pass the header on the call.
+
+In a set of several schemes, a header named as the header of a scheme that
+the client holds no credential for goes out beside the credentials of the
+others, where a lower-case one was removed. A header named as one of the
+API's first set gives way as soon as the client sends a credential of another
+set. [The model reference](../reference/model.md#sets-of-schemes) gives the
+rule. The client registers the value as a secret under any name the API
+declares, so no error or log line shows it, and a redirect to another origin
+does not carry it.
+
+A credential that the API takes in the query or in a cookie is placed as
+before.
+
+### Expect a direct call's `headers` to replace the client's in any case
+
+A header that you pass in the `headers` of `direct()` or `prepare()` now
+replaces the client's header of that name whatever the case of either, as a
+header of an entity operation's control does. Earlier releases compared the
+two names as written, so a request held both the client's `X-Trace` and the
+call's `x-trace`.
+
+The same holds for the header that carries the credential: one that you pass
+there goes out in place of the client's credential, as one in the call's
+control does. In 5.4.1 the credential replaced a lower-case `authorization`
+passed there, and an `Authorization` was in the request beside it.
+
+### Expect the client's `headers` to replace a default in any case
+
+A header that you set in the client's `headers` option now replaces the
+project's default header of that name whatever the case of either. The default
+is what the model's `main.kit.config.headers` sets, and in most projects it is
+`content-type` alone. Earlier releases compared the two names as written, so
+beside a `Content-Type` of yours the default went out too. In `rb` and `perl`
+the default was the one sent, and in `go` one of the two, by chance.
+
+### Expect the `secrets` feature to leave the header a call passes
+
+A call can pass the credential header itself: as a header argument that its
+operation declares, in the `headers` of its control argument, or in the
+`headers` of `direct()`. With the `secrets` feature active, that header now
+goes out as the call passed it, and the client buys no token when the API
+refuses it. Earlier releases replaced it with a credential of the client's:
+in most targets on every request, and in `ts`, `js`, `py`, `rb` and `php` on
+the request sent again with a token bought after the refusal.
+
+The feature also leaves a header of the `headers` option alone while its
+chain resolves nothing, and with auth off, as a client without the feature
+does. Several targets removed it.
+[The features reference](../reference/features.md#secrets) describes both.
+
+## Upgrade to 5.6.0
+
+5.6.0 changes how a `ts` or `js` client follows a redirect to a server that
+an operation declares for itself: it keeps the client's credential, as a
+redirect on one origin does, as
+[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server)
+describes.
+
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
 A `ts` or `js` client follows a redirect itself. A hop that changes origin
@@ -4090,7 +6154,7 @@ and without any header the SDK holds as a secret, such as the header an
 server of the same API arrived there without the credential.
 
 An operation's definition can declare servers of its own, and apidef records
-them from 10.2.0. The generated config of every SDK target now carries them
+them from 11.0.0. The generated config of every SDK target now carries them
 on the operation's point, as `servers`, each with its `url` and the defaults
 of its variables. In `ts` and `js` those servers are origins of the API for
 that operation's requests: a hop from the client's base to one of them, from
@@ -4100,37 +6164,8 @@ drew it. A hop to any other origin goes without them as before, and a
 `direct()` call, which has no operation, counts the client's base alone.
 
 The operation is still sent to the client's base. A model that an apidef
-older than 10.2.0 built declares no such servers, and the client generated
+older than 11.0.0 built declares no such servers, and the client generated
 from it behaves as before.
-
-### Know which generated files change in 4.79.1
-
-The files of each target change as follows.
-
-| Target | File | What changes |
-| --- | --- | --- |
-| Each SDK target, where apidef 10.2.0 or later built the model | its generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`. Only `ts` and `js` read them. |
-| `ts`, `js` | the repository's `.github/workflows/publish-ts.yml` and `publish-js.yml` | The `verify` job runs no `npm run build`. |
-| `ts`, `js` | the target's agent guide | Names `make test` alone. |
-| `ts`, `js` | `test/live.test.ts`, `test/live.test.js` and `test/definition.test.js` | Each passes its plan as `JSON.parse` of a JSON string, as the entity tests pass theirs, so the compiler no longer types it key by key. |
-| `ts` | each entity's test in `test/entity/` | The flow steps it passes `runLiveEntity` no longer carry an `index$` key, as in `js`. Nothing read it. |
-| `js` | `src/Context.js` | `resolveOp` keeps an operation it resolves under the entity's name and the operation's, as in `ts`. With the operation's name alone, a context that shared its `opmap` with another entity's would be given that entity's operation. The SDK gives no context an `opmap`, so no request changes. |
-| `ts`, `js` | `test/pipeline.test.ts`, `test/pipeline.test.js` | A new test: contexts that share an `opmap` keep each entity's operation. |
-| `ts` | `src/utility/OriginUtility.ts` | New: `apiOrigin`, which returns true where a URL is at one of the API's origins for a request, and the mark that a request to any other origin carries. |
-| `ts` | `src/utility/FetcherUtility.ts` | A redirect between two of the API's origins keeps the credential, and the signature of the request that drew it. New: `bareRequest`, which sends a request to an origin outside the API with only the headers it is given, and no credential, cookie or default user agent; nothing in the SDK calls it yet. The transport refuses such a request with `binary_link_refused` where its headers changed after it was built. |
-| `ts` | `src/Point.ts` | A point holds the servers its operation declares, as `servers`. |
-| `ts` | `src/feature/hmac/HmacFeature.ts` | Signs no request that `bareRequest` built. |
-| `ts` | `src/feature/secrets/SecretsFeature.ts` | Places no credential on a request that `bareRequest` built, and buys no token on its `401` or `403`. |
-| `ts` | `src/feature/binary/BinarySession.ts` | A private method is renamed; nothing a caller reads changes. |
-| `js` | `src/utility/OriginUtility.js`, `src/utility/FetcherUtility.js`, `src/Point.js`, `src/feature/hmac/HmacFeature.js`, `src/feature/secrets/SecretsFeature.js` and `src/feature/binary/BinarySession.js` | As in `ts`. |
-| `py` | `<name>_sdk/core/utility_type.py` and `test/test_pipeline.py` | The copy of the utility takes every member, and a new test checks that it does. |
-| `php` | `core/UtilityType.php` and `test/PipelineTest.php` | The same as in `py`. |
-| `lua` | `core/utility_type.lua` and `test/pipeline_test.lua` | The same as in `py`. |
-| `java` | `core/Schema.java` | Parses its option spec, entity spec and option table as the config is parsed, so the module holds each distinct key once. The values it returns are unchanged. |
-| `kotlin` | `core/Schema.kt` | The same as in `java`. |
-| `scala` | `core/Schema.scala` | The same as in `java`. |
-| `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
-| `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

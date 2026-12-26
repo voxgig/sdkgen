@@ -10,6 +10,7 @@
 #ifndef SDK_FEATURE_PAGING_HPP
 #define SDK_FEATURE_PAGING_HPP
 
+#include <mutex>
 #include <regex>
 #include <string>
 #include <vector>
@@ -25,7 +26,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._paging record).
+  // Activity tracking (mirrors the ts client._paging record), changed under
+  // the lock.
   Value last = Value::undef();
 
   PagingFeature() : BaseFeature("paging", "0.0.1", true) {}
@@ -248,7 +250,10 @@ public:
     }
 
     result->paging = paging;
-    last = paging;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      last = paging;
+    }
 
     if (ctx->ctrl) {
       // Value maps are shared_ptr-backed, so the caller's map is refilled in
@@ -265,6 +270,8 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   // The model records connection/cursor/more as dot paths; Struct::getpath
   // takes pre-split segments.
   static std::vector<std::string> splitDots(const std::string& path) {
@@ -414,6 +421,7 @@ private:
     spec->prefix = "";
     spec->path = path;
     spec->suffix = "";
+    spec->followed = true;
     spec->query = query;
   }
 

@@ -67,8 +67,10 @@
 
 (defn- track-get [fa k] (core/client-track (:client @fa) k))
 (defn- track-set! [fa k v] (core/client-track-set! (:client @fa) k v))
+;; Requests at once share the record the first of them makes.
 (defn- track-ensure! [fa k default]
-  (or (track-get fa k) (track-set! fa k default)))
+  (or (track-get fa k)
+      (get (core/client-track-update! (:client @fa) k #(or % default)) k)))
 
 ;; A feature atom seeded with the common metadata.
 (defn- new-feature [name active version]
@@ -87,6 +89,9 @@
 ;; ---------------------------------------------------------------------------
 ;; log
 ;; ---------------------------------------------------------------------------
+
+(def ^:private log-levels
+  {"trace" 10 "debug" 20 "info" 30 "warn" 40 "error" 50 "fatal" 60 "silent" 70})
 
 (defn log-feature []
   (let [fa (new-feature "log" true "0.0.1")
@@ -113,7 +118,15 @@
                     (swap! fa assoc :client (core/oget ctx :client) :options options
                            :active (opts-active? options))
                     (when (active? fa)
-                      (swap! fa assoc :logger (if (mget options "logger") (mget options "logger") *err*))))
+                      (let [logger (mget options "logger")
+                            supplied (or (fn? logger)
+                                         (and (vs/ismap logger) (fn? (mget logger "info"))))
+                            info (log-levels "info")]
+                        ;; The level is the stderr default's: a supplied logger
+                        ;; takes every record. An unknown name is read as info.
+                        (swap! fa assoc :logger
+                               (when (or supplied (<= (get log-levels (mget options "level") info) info))
+                                 (or logger *err*))))))
            "PostConstruct" (fn [ctx] (loghook ctx "PostConstruct"))
            "PostConstructEntity" (fn [ctx] (loghook ctx "PostConstructEntity"))
            "SetData" (fn [ctx] (loghook ctx "SetData"))
@@ -292,8 +305,10 @@
 
 (defn- explain-slot [fctx stored]
   (when-let [ex (core/oget (core/oget fctx :ctrl) :explain)]
-    (let [t (or (vs/getprop ex "test") (let [m (vs/jm)] (.put ^java.util.Map ex "test" m) m))]
-      (.put ^java.util.Map t "slot" (describe-slot stored)))))
+    (let [t (vs/jm) held (vs/getprop ex "test")]
+      (when (vs/ismap held) (.putAll ^java.util.Map t held))
+      (.put ^java.util.Map t "slot" (describe-slot stored))
+      (.put ^java.util.Map ex "test" t))))
 
 (declare test-build-args)
 
@@ -402,7 +417,8 @@
            "init"
            (fn [ctx options]
              (swap! fa assoc :client (core/oget ctx :client) :options options)
-             (let [entity (let [e (vs/getprop options "entity")] (if (vs/ismap e) e (vs/jm)))]
+             ;; The mock's own records, apart from the options every request copies.
+             (let [entity (let [e (vs/getprop options "entity")] (if (vs/ismap e) (vs/clone e) (vs/jm)))]
                (core/client-set-mode! (core/oget ctx :client) "test")
                ;; Ensure entity ids are correct (id = key at depth 2).
                (vs/walk entity (fn [key val _parent path]
@@ -417,7 +433,7 @@
                       ;; More slots, in the shape of the `binary` option, for a
                       ;; test that reads content it did not write.
                       "seed-slots" (fn [seeds] (swap! fa update :bytes merge (seed-slots seeds))))
-               (let [test-fetcher
+               (let [answer
                      (fn [fctx _fullurl fetchdef]
                        ;; THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
                        ;; `transform.res: `body.item`` describes an API that answers
@@ -513,6 +529,8 @@
                                        (respond 200 (vs/clone ent) nil))
                                    (respond 200 ent nil))))
                            :else (respond 404 nil (vs/jm "statusText" "Unknown operation"))))))
+                     ;; Requests at once read and write the records one at a time.
+                     test-fetcher (fn [fctx fullurl fetchdef] (locking fa (answer fctx fullurl fetchdef)))
                      net (let [nn (vs/getprop options "net")] (when (vs/ismap nn) nn))]
                  (core/oset! (core/oget ctx :utility) :fetcher
                              (if (nil? net) test-fetcher (make-netsim fa net test-fetcher)))))))
@@ -576,13 +594,16 @@
           (let [v (core/param-value ctx (core/oget ctx :point) key)
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
-                qor (vs/jt (vs/jm key v))]
-            (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
-            ;; An alternative, never a replacement: a seed keeping the parameter
-            ;; flat is still found.
-            (when (and (string? kf) (not= kf key))
-              (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) v
-                                                (reverse (clojure.string/split kf #"\.")))))
+                qor (vs/jt)]
+            ;; A record's id is its map key, so a number is also tried as its text.
+            (doseq [form (if (number? v) [v (vs/stringify v)] [v])]
+              (.add ^java.util.List qor (vs/jm key form))
+              (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
+              ;; An alternative, never a replacement: a seed keeping the parameter
+              ;; flat is still found.
+              (when (and (string? kf) (not= kf key))
+                (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
+                                                  (reverse (clojure.string/split kf #"\."))))))
             (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))
@@ -604,8 +625,7 @@
                     (let [[res err] (inner fctx fullurl fetchdef)]
                       [(if (some? res) (faults fctx res fetchdef) res) err])))]
     (fn [fctx fullurl fetchdef]
-      (swap! fa update :netcalls inc)
-      (let [call (:netcalls @fa)
+      (let [call (:netcalls (swap! fa update :netcalls inc))
             do-sleep #(do-sleep % fetchdef)]
         (cond
           (= true (mget net "offline"))
@@ -718,12 +738,13 @@
 
                   :else
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
-                    (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
-                      (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
-                      (.add ^java.util.List (mget track "retries")
-                            (vs/jm "attempt" (inc attempt)
-                                   "status" (when (vs/ismap res) (vs/getprop res "status"))
-                                   "error" (when (some? err) (core/err-msg err)) "wait" wait)))
+                    (let [entry (vs/jm "attempt" (inc attempt)
+                                       "status" (when (vs/ismap res) (vs/getprop res "status"))
+                                       "error" (when (some? err) (core/err-msg err)) "wait" wait)]
+                      (locking fa
+                        (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
+                          (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
+                          (.add ^java.util.List (mget track "retries") entry))))
                     ;; A transport may return an answer beside its error.
                     (when (some? err) (core/cancel-body res))
                     (if (cancel-wait fa wait fetchdef)
@@ -744,11 +765,45 @@
 ;; timeout
 ;; ---------------------------------------------------------------------------
 
+;; Hands back what an attempt changed in its copy of a map: a map the caller
+;; cannot write to is left alone by a transport that writes none.
+(defn- hand-back! [^java.util.Map live ^java.util.Map own]
+  (doseq [k (vec (.keySet live)) :when (not (.containsKey own k))]
+    (.remove live k))
+  (doseq [[k v] own :when (not (and (.containsKey live k) (identical? v (.get live k))))]
+    (.put live k v)))
+
+;; An attempt's own copy of what a transport writes on a call: past the
+;; deadline it goes on writing while the caller reads the call. `keep!` hands
+;; those writes back, once the caller has taken the attempt's answer.
+(defn- apart [ctx fetchdef]
+  (let [kept (atom [])
+        mine (fn [live]
+               (when (vs/ismap live)
+                 (let [own (java.util.LinkedHashMap. ^java.util.Map live)]
+                   (swap! kept conj [live own])
+                   own)))
+        {:keys [out ctrl spec] :as fields} @ctx
+        headers (vs/getprop fetchdef "headers")
+        own-headers (mine headers)
+        own (atom (assoc fields
+                         :out (atom (mine @out))
+                         :ctrl (when ctrl (atom (assoc @ctrl :explain (mine (:explain @ctrl)))))
+                         :spec (when spec
+                                 (atom (if (and own-headers (identical? headers (:headers @spec)))
+                                         (assoc @spec :headers own-headers)
+                                         @spec))))
+                  :meta (meta ctx))
+        sent (java.util.LinkedHashMap. ^java.util.Map fetchdef)]
+    (when own-headers (.put sent "headers" own-headers))
+    [own sent (fn keep! [] (doseq [[live own] @kept] (hand-back! live own)))]))
+
 (defn timeout-feature []
   (let [fa (new-feature "timeout" false "0.0.1")
         track! (fn [ms]
-                 (let [t (track-ensure! fa "_timeout" (vs/jm "count" 0 "ms" ms))]
-                   (.put ^java.util.Map t "count" (inc (long (mget t "count"))))))
+                 (locking fa
+                   (let [t (track-ensure! fa "_timeout" (vs/jm "count" 0 "ms" ms))]
+                     (.put ^java.util.Map t "count" (inc (long (mget t "count")))))))
         with-timeout
         (fn [ctx url fetchdef inner]
           (let [ms (opt fa "ms" 30000)]
@@ -763,17 +818,20 @@
                 (let [now (let [n (opt fa "now")] (if (fn? n) n #(System/currentTimeMillis)))
                       start (now)
                       arrived (atom Long/MAX_VALUE)
-                      fut (future (try (inner ctx url fetchdef) (finally (reset! arrived (now)))))
+                      [own sent keep!] (apart ctx fetchdef)
+                      fut (future (try (inner own url sent) (finally (reset! arrived (now)))))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
                       r (try (deref fut (long remaining) ::timeout)
                              (catch java.util.concurrent.ExecutionException e
-                               (if (late?) ::timeout (throw (or (.getCause e) e)))))]
+                               (if (late?)
+                                 ::timeout
+                                 (do (keep!) (throw (or (.getCause e) e))))))]
                   (if (or (= r ::timeout) (late?))
                     (do (future-cancel fut) (track! ms)
                         (when (and (vector? r) (some? (second r))) (core/cancel-body (first r)))
                         [nil (core/ctx-error ctx "timeout" (str "Request exceeded timeout of " ms "ms"))])
-                    r)))))]
+                    (do (keep!) r))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -871,8 +929,9 @@
 (defn cache-feature []
   (let [fa (new-feature "cache" false "0.0.1")
         track! (fn [kind]
-                 (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
-                   (.put ^java.util.Map t kind (inc (long (mget t kind))))))
+                 (locking fa
+                   (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
+                     (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
         ;; A body the transport could not read as JSON passes through, for the operation to report.
         cacheable? (fn [res] (and (vs/ismap res)
                                   (not (true? (vs/getprop res "unreadable")))
@@ -901,19 +960,21 @@
                           "headers" (if (vs/ismap (mget snap "headers")) (vs/clone (mget snap "headers")) (vs/jm)))))
         evict! (fn []
                  (let [max (opt fa "max" 256)]
-                   (while (>= (count (:store @fa)) max)
-                     (let [oldest (first (keys (:store @fa)))]
-                       (if (nil? oldest) (swap! fa assoc :store {})
-                           (swap! fa update :store dissoc oldest))))))
+                   (loop []
+                     (when (>= (count (:store @fa)) max)
+                       (when-let [oldest (first (keys (:store @fa)))]
+                         (swap! fa update :store dissoc oldest)
+                         (recur))))))
         invalidate! (fn [url]
                       (let [path (cache-scope url)
                             collection (cache-parent path)]
-                        (swap! fa update :store
-                               (fn [store]
-                                 (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
-                                                                (or (cache-under? scope path)
-                                                                    (= scope collection))))
-                                                  store))))))
+                        (locking fa
+                          (swap! fa update :store
+                                 (fn [store]
+                                   (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
+                                                                  (or (cache-under? scope path)
+                                                                      (= scope collection))))
+                                                    store)))))))
         through (fn [ctx url fetchdef inner]
                   (let [method (str/upper-case (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
                         methods (or (opt fa "methods") (vs/jt "GET"))]
@@ -937,11 +998,12 @@
                                 (if (<= ttl 0)
                                   (do (track! "bypass") [(replay snap) nil])
                                   (do
-                                    (swap! fa update :store dissoc key)
-                                    (evict!)
-                                    (swap! fa update :store assoc key
-                                           (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
-                                    (track! "miss")
+                                    (locking fa
+                                      (swap! fa update :store dissoc key)
+                                      (evict!)
+                                      (swap! fa update :store assoc key
+                                             (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
+                                      (track! "miss"))
                                     [(replay snap) nil])))
 
                               :else (do (track! "bypass") [res err])))))
@@ -995,14 +1057,16 @@
                           (when (active? fa)
                             (let [spec (core/oget ctx :spec)]
                               (when (and spec (mutating? ctx))
-                                (let [header (opt fa "header" "Idempotency-Key")]
+                                (let [header (let [h (opt fa "header")]
+                                               (if (and (string? h) (not= "" h)) h "Idempotency-Key"))]
                                   (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
                                   (when (nil? (existing (core/oget spec :headers) header))
                                     (let [key (genkey)]
                                       (.put ^java.util.Map (core/oget spec :headers) header key)
-                                      (let [track (track-ensure! fa "_idempotency" (vs/jm "issued" 0 "last" nil))]
-                                        (.put ^java.util.Map track "issued" (inc (long (mget track "issued"))))
-                                        (.put ^java.util.Map track "last" key))))))))))
+                                      (locking fa
+                                        (let [track (track-ensure! fa "_idempotency" (vs/jm "issued" 0 "last" nil))]
+                                          (.put ^java.util.Map track "issued" (inc (long (mget track "issued"))))
+                                          (.put ^java.util.Map track "last" key)))))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1095,6 +1159,7 @@
     (core/oset! spec :prefix "")
     (core/oset! spec :path (or path ""))
     (core/oset! spec :suffix "")
+    (core/oset! spec :followed true)
     (core/oset! spec :query q)))
 
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model
@@ -1290,12 +1355,13 @@
         ;; Accumulated per context, committed once at PreDone: adding each
         ;; attempt to the running total and subtracting it again when a body
         ;; figure supersedes it loses precision to catastrophic cancellation.
-        pending (fn [ctx]
-                  (let [id (core/oget ctx :id)]
-                    (or (get (:pending @fa) id)
-                        (let [p (vs/jm "attempts" 0 "amount" 0 "reported" 0 "estimated" 0
-                                       "source" "none" "piped" false)]
-                          (swap! fa update :pending assoc id p) p))))
+        ;; `open` counts the attempts sent and not yet charged, `closed` says
+        ;; the operation has ended and `called` that its call is counted. The
+        ;; record changes under the lock alone: an attempt that `timeout` sent
+        ;; has a thread of its own.
+        new-pending (fn [] (vs/jm "attempts" 0 "amount" 0 "reported" 0 "estimated" 0
+                                  "source" "none" "open" 0 "closed" false "called" false))
+        pending (fn [ctx] (core/out-get ctx "cost_pending"))
         price-header (fn [res]
                        (let [name (opt fa "header")]
                          (when (and (string? name) (seq name))
@@ -1335,79 +1401,115 @@
                            (if (> lim 0) (max 0 (- lim spent)) 0))
                      (when (and (> lim 0) (>= spent lim))
                        (.put ^java.util.Map budget "exceeded" true)))))
-        bump-bucket! (fn [bucket key amount]
+        bump-bucket! (fn [bucket key amount calls]
                        (let [b (let [x (vs/getprop bucket key)]
                                  (if (vs/ismap x) x
                                      (let [m (vs/jm "calls" 0 "amount" 0)]
                                        (.put ^java.util.Map bucket key m) m)))]
-                         (bump! b "calls" 1)
+                         (bump! b "calls" calls)
                          (bump! b "amount" amount)))
-        ;; `call` names what the spend is filed under: its key, entity, op and action.
-        commit! (fn [ctx p call]
+        ;; What the operation's spend is filed under.
+        call-of (fn [ctx]
+                  (let [op (core/oget ctx :op)]
+                    {:key (core/op-file-key ctx)
+                     :entity (if (and op (seq (core/op-entity op))) (core/op-entity op) "_")
+                     :op (if (and op (seq (core/op-name op))) (core/op-name op) "_")
+                     :action (core/op-action ctx)}))
+        ;; Adds one attempt, priced by its answer where one was read; runs
+        ;; under the lock.
+        tally! (fn [ctx p res]
+                 (let [[amount source] (price ctx res)]
+                   (bump! p "attempts" 1)
+                   (bump! p "amount" amount)
+                   (bump! p (if (or (= source "header") (= source "body")) "reported" "estimated") amount)
+                   (.put ^java.util.Map p "source" source)
+                   (bump! (mget (record!) "total") "attempts" 1)))
+        ;; `call` names what the spend is filed under: its key, entity, op and
+        ;; action. `ended` is the operation's own record, for an attempt sent
+        ;; after its end: it adds its spend, and a call only where the
+        ;; operation counted none.
+        commit! (fn [ctx p call ended]
                   (let [rec (record!)
-                        body (price-body ctx)
+                        filed (or ended p)
+                        body (when (nil? ended) (price-body ctx))
                         amount (if (some? body) body (or (mget p "amount") 0))
                         reported (if (some? body) body (or (mget p "reported") 0))
                         estimated (if (some? body) 0 (or (mget p "estimated") 0))
                         source (if (some? body) "body" (mget p "source"))
                         actor (or (core/oget (core/oget ctx :ctrl) :actor)
-                                  (opt fa "actor") "anonymous")]
-                    (spend! rec amount reported estimated)
-                    (bump! (mget rec "total") "calls" 1)
-                    (bump-bucket! (mget rec "ops") (:key call) amount)
-                    (bump-bucket! (mget rec "actors") (str actor) amount)
-                    (swap! fa update :seq (fnil inc 0))
-                    (let [entry (vs/jm "seq" (:seq @fa) "entity" (:entity call) "op" (:op call) "actor" (str actor)
-                                       "amount" amount "currency" (mget rec "currency")
-                                       "source" source "attempts" (mget p "attempts"))
-                          _ (when-let [action (:action call)] (.put ^java.util.Map entry "action" action))
-                          last (core/ucall ctx :clean entry)]
-                      (.put ^java.util.Map rec "last" last)
-                      (let [sink (opt fa "sink")]
-                        (when (fn? sink) (try (sink last) (catch Throwable _ nil)))))))
+                                  (opt fa "actor") "anonymous")
+                        ;; The spend, its sequence number and the last record change together.
+                        last (locking fa
+                               (let [calls (if (mget filed "called") 0 1)]
+                                 (.put ^java.util.Map filed "called" true)
+                                 (spend! rec amount reported estimated)
+                                 (bump! (mget rec "total") "calls" calls)
+                                 (bump-bucket! (mget rec "ops") (:key call) amount calls)
+                                 (bump-bucket! (mget rec "actors") (str actor) amount calls))
+                               (let [entry (vs/jm "seq" (:seq (swap! fa update :seq (fnil inc 0)))
+                                                  "entity" (:entity call) "op" (:op call) "actor" (str actor)
+                                                  "amount" amount "currency" (mget rec "currency")
+                                                  "source" source "attempts" (mget p "attempts"))
+                                     _ (when-let [action (:action call)] (.put ^java.util.Map entry "action" action))
+                                     last (core/ucall ctx :clean entry)]
+                                 (.put ^java.util.Map rec "last" last)
+                                 last))]
+                    (let [sink (opt fa "sink")]
+                      (when (fn? sink) (try (sink last) (catch Throwable _ nil))))))
         finish! (fn [ctx done]
                   (when (active? fa)
-                    (let [id (core/oget ctx :id) p (get (:pending @fa) id)]
-                      (when (some? p)
-                        (swap! fa update :pending dissoc id)
-                        ;; A FAILED operation that made no attempt never reached
-                        ;; the network - the budget gate refused it - and must
-                        ;; not be counted. A SUCCEEDED one that made no attempt
-                        ;; was served from the cache: a real call that cost
-                        ;; nothing, which is the point of ordering cost inside
-                        ;; the cache.
-                        (when (or done (> (or (mget p "attempts") 0) 0))
-                          (let [op (core/oget ctx :op)
-                                entity (if (and op (seq (core/op-entity op))) (core/op-entity op) "_")
-                                opname (if (and op (seq (core/op-name op))) (core/op-name op) "_")]
-                            (commit! ctx p {:key (core/op-file-key ctx) :entity entity :op opname
-                                            :action (core/op-action ctx)})))))))
+                    (let [p (pending ctx)
+                          ends? (and (some? p)
+                                     (locking fa
+                                       (when-not (mget p "closed")
+                                         (.put ^java.util.Map p "closed" true)
+                                         ;; An attempt the deadline gave up on
+                                         ;; was sent all the same: charged here,
+                                         ;; as one that got no answer. It names
+                                         ;; the source only where no other did.
+                                         (let [source (mget p "source")]
+                                           (dotimes [_ (mget p "open")] (tally! ctx p nil))
+                                           (when-not (= "none" source)
+                                             (.put ^java.util.Map p "source" source)))
+                                         true)))]
+                      ;; A FAILED operation that made no attempt never reached
+                      ;; the network - the budget gate refused it - and must
+                      ;; not be counted. A SUCCEEDED one that made no attempt
+                      ;; was served from the cache: a real call that cost
+                      ;; nothing, which is the point of ordering cost inside
+                      ;; the cache.
+                      (when (and ends? (or done (> (mget p "attempts") 0)))
+                        (commit! ctx p (call-of ctx) nil)))))
         charge (fn [ctx url fetchdef inner]
-                 ;; A rejecting transport still costs an attempt: without this a
-                 ;; run of connection-level failures under retry would be
-                 ;; charged nothing, and an onBudget "deny" ceiling could never
-                 ;; stop it.
-                 (let [[res err] (inner ctx url fetchdef)
-                       [amount source] (price ctx res)
-                       p (pending ctx)]
-                   (bump! p "attempts" 1)
-                   (bump! p "amount" amount)
-                   (bump! p (if (or (= source "header") (= source "body")) "reported" "estimated") amount)
-                   (.put ^java.util.Map p "source" source)
-                   (bump! (mget (record!) "total") "attempts" 1)
-                   ;; direct() and graphql() dispatch no pipeline hooks, so
-                   ;; their spend is committed here or never. `piped` is set by
-                   ;; PrePoint, so its absence is the signal.
-                   (when (not= true (mget p "piped"))
-                     (swap! fa update :pending dissoc (core/oget ctx :id))
-                     (commit! ctx p {:key "_.direct" :entity "_" :op "direct"}))
+                 ;; PrePoint's record. direct() and graphql() dispatch no hook to
+                 ;; file one, and an operation that has ended is filed already:
+                 ;; such an attempt is committed below, or never.
+                 (let [op (pending ctx)
+                       p (locking fa
+                           (doto (if (or (nil? op) (mget op "closed")) (new-pending) op)
+                             (bump! "open" 1)))
+                       ;; A rejecting transport still costs an attempt: without
+                       ;; this a run of connection-level failures under retry
+                       ;; would be charged nothing, and an onBudget "deny"
+                       ;; ceiling could never stop it.
+                       [res err threw] (try (let [[res err] (inner ctx url fetchdef)] [res err nil])
+                                            (catch Throwable e [nil nil e]))]
+                   ;; An attempt still open when its operation ended was
+                   ;; charged then.
+                   (locking fa
+                     (when-not (mget p "closed")
+                       (bump! p "open" -1)
+                       (tally! ctx p res)))
+                   (when-not (identical? p op)
+                     (commit! ctx p (if (nil? op) {:key "_.direct" :entity "_" :op "direct"} (call-of ctx)) op))
+                   (when threw (throw threw))
                    [res err]))]
-    (swap! fa assoc :pending {} :seq 0)
+    (swap! fa assoc :seq 0)
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
                            :options (if (vs/ismap options) options (vs/jm))
-                           :active (opts-active? options) :pending {} :seq 0)
+                           :active (opts-active? options) :seq 0)
                     (when (active? fa)
                       (record!)
                       (wrap-fetcher! ctx (fn [fctx url fd inner] (charge fctx url fd inner)))))
@@ -1415,13 +1517,15 @@
            (fn [ctx]
              (when (active? fa)
                ;; Mark the context as piped, so charge knows a PreDone follows.
-               (.put ^java.util.Map (pending ctx) "piped" true)
+               (when (nil? (pending ctx)) (core/out-set! ctx "cost_pending" (new-pending)))
                (let [lim (budget-limit)]
                  (when (> lim 0)
                    (let [rec (record!)
-                         spent (or (mget (mget rec "total") "amount") 0)]
+                         spent (locking fa
+                                 (let [spent (or (mget (mget rec "total") "amount") 0)]
+                                   (when (>= spent lim) (.put ^java.util.Map (mget rec "budget") "exceeded" true))
+                                   spent))]
                      (when (>= spent lim)
-                       (.put ^java.util.Map (mget rec "budget") "exceeded" true)
                        (when (= "deny" (opt fa "onBudget"))
                          (let [err (core/ctx-error ctx "cost_budget"
                                      (str "Cost budget of " lim " " (mget rec "currency")
@@ -1469,8 +1573,9 @@
                  (when (and result (nil? (core/oget result :err)))
                    (core/oset! result :streaming true)
                    (core/oset! result :stream (make-stream result))
-                   (let [t (track-ensure! fa "_streaming" (vs/jm "opened" 0))]
-                     (.put ^java.util.Map t "opened" (inc (long (mget t "opened"))))))))))
+                   (locking fa
+                     (let [t (track-ensure! fa "_streaming" (vs/jm "opened" 0))]
+                       (.put ^java.util.Map t "opened" (inc (long (mget t "opened")))))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1494,8 +1599,9 @@
                           (let [made (agent (:url @fa) url)]
                             (.put ^java.util.Map out "dispatcher" made)
                             (.put ^java.util.Map out "agent" made))))
-                      (let [t (track-ensure! fa "_proxy" (vs/jm "routed" 0 "url" (:clean-url @fa)))]
-                        (.put ^java.util.Map t "routed" (inc (long (mget t "routed")))))
+                      (locking fa
+                        (let [t (track-ensure! fa "_proxy" (vs/jm "routed" 0 "url" (:clean-url @fa)))]
+                          (.put ^java.util.Map t "routed" (inc (long (mget t "routed"))))))
                       out)))
         ;; A proxy URL may carry credentials as userinfo, from the option or
         ;; the environment, and neither is under a sensitive key name.
@@ -1515,14 +1621,13 @@
                     (swap! fa assoc :client (core/oget ctx :client)
                            :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options))
                     (when (active? fa)
-                      (let [url0 (opt fa "url")
-                            no-proxy0 (opt fa "noProxy")
-                            from-env (= true (opt fa "fromEnv"))
-                            url (if from-env (or url0 (System/getenv "HTTPS_PROXY") (System/getenv "https_proxy")
-                                                  (System/getenv "HTTP_PROXY") (System/getenv "http_proxy")) url0)
-                            no-proxy1 (if from-env (or no-proxy0 (System/getenv "NO_PROXY") (System/getenv "no_proxy")) no-proxy0)
-                            no-proxy (->> (cond (string? no-proxy1) (str/split no-proxy1 #"\s*,\s*")
-                                                (vs/islist no-proxy1) (vec no-proxy1)
+                      (let [env (fn [name] (when (= true (opt fa "fromEnv")) (System/getenv name)))
+                            filled (fn [option names]
+                                     (first (remove vs/isempty (cons (opt fa option) (map env names)))))
+                            url (filled "url" ["HTTPS_PROXY" "https_proxy" "HTTP_PROXY" "http_proxy"])
+                            no-proxy0 (filled "noProxy" ["NO_PROXY" "no_proxy"])
+                            no-proxy (->> (cond (string? no-proxy0) (str/split no-proxy0 #"\s*,\s*")
+                                                (vs/islist no-proxy0) (vec no-proxy0)
                                                 :else [])
                                           (remove (fn [s] (or (nil? s) (= s "")))))]
                         (register-userinfo! ctx url)
@@ -1561,8 +1666,9 @@
                     (.put ^java.util.Map span "ok" ok)
                     (let [out (core/ucall ctx :clean span)]
                       (when-let [t (telem)]
-                        (.put ^java.util.Map t "active" (dec (long (mget t "active"))))
-                        (.add ^java.util.List (mget t "spans") out))
+                        (locking fa
+                          (.put ^java.util.Map t "active" (dec (long (mget t "active"))))
+                          (.add ^java.util.List (mget t "spans") out)))
                       (let [exporter (opt fa "exporter")]
                         (when (fn? exporter) (try (exporter out) (catch Throwable _ nil))))))))]
     (swap! fa assoc :spans {})
@@ -1582,7 +1688,8 @@
                                  "name" (str (if op (core/op-entity op) "_") "." (if op (core/op-name op) "_"))
                                  "start" (now-ms fa) "end" nil "durationMs" nil "ok" nil)]
                  (swap! fa update :spans assoc ctx span)
-                 (when-let [t (telem)] (.put ^java.util.Map t "active" (inc (long (mget t "active"))))))))
+                 (when-let [t (telem)]
+                   (locking fa (.put ^java.util.Map t "active" (inc (long (mget t "active")))))))))
            "PreRequest"
            (fn [ctx]
              (when (active? fa)
@@ -1634,14 +1741,19 @@
                           m (track-get fa "_metrics")]
                       (when m
                         (let [key (core/op-file-key ctx)
-                              opm (or (mget (mget m "ops") key)
-                                      (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
-                                        (.put ^java.util.Map (mget m "ops") key b) b))
-                              moved (core/transfer-moved ctx)]
-                          (bump! (mget m "total") ok dur moved)
-                          (bump! opm ok dur moved)
-                          (let [sink (opt fa "sink")]
-                            (when (fn? sink) (try (sink (counters ctx m)) (catch Throwable _ nil)))))))))]
+                              moved (core/transfer-moved ctx)
+                              sink (opt fa "sink")
+                              ;; The sink is handed counters copied under the lock and cleaned outside it.
+                              copied (locking fa
+                                       (let [opm (or (mget (mget m "ops") key)
+                                                     (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
+                                                       (.put ^java.util.Map (mget m "ops") key b) b))]
+                                         (bump! (mget m "total") ok dur moved)
+                                         (bump! opm ok dur moved)
+                                         (when (fn? sink) (vs/clone m))))]
+                          (when (some? copied)
+                            (let [sent (counters ctx copied)]
+                              (try (sink sent) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
     (swap! fa assoc
            "init" (fn [ctx options]
@@ -1710,8 +1822,9 @@
                              track (track-ensure! fa "_debug" (vs/jm "entries" (vs/jt)))
                              buf (mget track "entries")
                              max (opt fa "max" 100)]
-                         (.add ^java.util.List buf entry)
-                         (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0))
+                         (locking fa
+                           (.add ^java.util.List buf entry)
+                           (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0)))
                          (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
@@ -1797,13 +1910,14 @@
                 (let [ctrl (core/oget ctx :ctrl)]
                   (if (and ctrl (some? (core/oget ctrl :actor))) (core/oget ctrl :actor)
                       (opt fa "actor" "anonymous"))))
+        ;; One record per call, as a failed call reaches PreDone and then
+        ;; PreUnexpected. The mark ends with the call's own context.
         emit (fn [ctx outcome]
-               (when-not (contains? (:seen @fa) ctx)
-                 (swap! fa update :seen conj ctx)
-                 (swap! fa update :seq inc)
+               (when-not (true? (core/out-get ctx "audit_seen"))
+                 (core/out-set! ctx "audit_seen" true)
                  (let [op (core/oget ctx :op)
                        result (core/oget ctx :result)
-                       entry (vs/jm "seq" (:seq @fa) "ts" (now-ms fa) "actor" (actor ctx)
+                       entry (vs/jm "seq" nil "ts" (now-ms fa) "actor" (actor ctx)
                                     "entity" (if op (core/op-entity op) "_") "op" (if op (core/op-name op) "_")
                                     "outcome" outcome "status" (when result (core/oget result :status))
                                     "correlationId" (core/oget ctx :id))
@@ -1813,18 +1927,22 @@
                            (if (true? (get moved "streamed"))
                              (.put ^java.util.Map entry "streamed" true)
                              (.put ^java.util.Map entry "bytes" (get moved "bytes"))))
-                       record (core/ucall ctx :clean entry)
-                       track (track-ensure! fa "_audit" (vs/jm "records" (vs/jt)))
-                       recs (mget track "records")
-                       max (opt fa "max" 1000)]
-                   (.add ^java.util.List recs record)
-                   (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                       max (opt fa "max" 1000)
+                       ;; The sequence number is taken with the append, so the
+                       ;; records stay in its order when requests run at once.
+                       record (locking fa
+                                (.put ^java.util.Map entry "seq" (:seq (swap! fa update :seq inc)))
+                                (let [record (core/ucall ctx :clean entry)
+                                      recs (mget (track-ensure! fa "_audit" (vs/jm "records" (vs/jt))) "records")]
+                                  (.add ^java.util.List recs record)
+                                  (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                                  record))]
                    (let [sink (opt fa "sink")] (when (fn? sink) (try (sink record) (catch Throwable _ nil)))))))]
-    (swap! fa assoc :seq 0 :seen #{})
+    (swap! fa assoc :seq 0)
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :seq 0 :seen #{})
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :seq 0)
                     (when (active? fa)
                       (when (nil? (track-get fa "_audit")) (track-set! fa "_audit" (vs/jm "records" (vs/jt))))))
            "PreDone" (fn [ctx]
@@ -1868,18 +1986,22 @@
                (let [spec (core/oget ctx :spec)]
                  (when spec
                    (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
-                   (when (= "" (:session @fa)) (swap! fa assoc :session (or (opt fa "sessionId") (gen-id "session"))))
                    (let [h (or (opt fa "headers") (vs/jm))
-                         headers (core/oget spec :headers)]
-                     (swap! fa update :requests inc)
-                     (let [request-id (gen-id "request")]
-                       (setk headers (or (mget h "agent") "User-Agent") (client-name))
-                       (setk headers (or (mget h "client") "X-Client-Id") (:session @fa))
-                       (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)
-                       (let [track (track-ensure! fa "_clienttrack"
-                                                  (vs/jm "session" (:session @fa) "requests" 0 "clientName" (client-name)))]
-                         (.put ^java.util.Map track "requests" (:requests @fa))
-                         (.put ^java.util.Map track "lastRequestId" request-id)))))))))
+                         headers (core/oget spec :headers)
+                         ;; Requests at once share the session the first of them sets.
+                         [session request-id]
+                         (locking fa
+                           (when (= "" (:session @fa)) (swap! fa assoc :session (or (opt fa "sessionId") (gen-id "session"))))
+                           (let [{:keys [session requests]} (swap! fa update :requests inc)
+                                 request-id (gen-id "request")
+                                 track (track-ensure! fa "_clienttrack"
+                                                      (vs/jm "session" session "requests" 0 "clientName" (client-name)))]
+                             (.put ^java.util.Map track "requests" requests)
+                             (.put ^java.util.Map track "lastRequestId" request-id)
+                             [session request-id]))]
+                     (setk headers (or (mget h "agent") "User-Agent") (client-name))
+                     (setk headers (or (mget h "client") "X-Client-Id") session)
+                     (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1892,12 +2014,15 @@
                    (let [rules (or (opt fa "rules") (vs/jm))]
                      (some #(mget rules %) (core/op-keys ctx))))
         track! (fn [ctx req allowed]
-                 (let [t (track-ensure! fa "_rbac" (vs/jm "allowed" 0 "denied" 0 "last" nil))]
-                   (.put ^java.util.Map t (if allowed "allowed" "denied") (inc (long (mget t (if allowed "allowed" "denied")))))
-                   (let [last (vs/jm "required" req "allowed" allowed
-                                     "op" (when (core/oget ctx :op) (core/op-name (core/oget ctx :op))))]
-                     (when-let [action (core/op-action ctx)] (.put ^java.util.Map last "action" action))
-                     (.put ^java.util.Map t "last" (core/ucall ctx :clean last)))))
+                 (let [last (vs/jm "required" req "allowed" allowed
+                                   "op" (when (core/oget ctx :op) (core/op-name (core/oget ctx :op))))
+                       _ (when-let [action (core/op-action ctx)] (.put ^java.util.Map last "action" action))
+                       last (core/ucall ctx :clean last)
+                       k (if allowed "allowed" "denied")]
+                   (locking fa
+                     (let [t (track-ensure! fa "_rbac" (vs/jm "allowed" 0 "denied" 0 "last" nil))]
+                       (.put ^java.util.Map t k (inc (long (mget t k))))
+                       (.put ^java.util.Map t "last" last)))))
         reject (fn [ctx req]
                  (track! ctx req false)
                  (let [op (core/oget ctx :op)
@@ -1932,8 +2057,8 @@
 (defn netsim-feature []
   (let [fa (new-feature "netsim" false "0.0.1")
         lcg-rand (fn []
-                   (swap! fa update :seed (fn [s] (bit-and (+ (* (long s) 1103515245) 12345) 0x7fffffff)))
-                   (/ (double (:seed @fa)) 0x7fffffff))
+                   (/ (double (:seed (swap! fa update :seed (fn [s] (bit-and (+ (* (long s) 1103515245) 12345) 0x7fffffff)))))
+                      0x7fffffff))
         pick-latency (fn []
                        (let [l (opt fa "latency")]
                          (cond (nil? l) 0
@@ -1954,14 +2079,18 @@
                             (.put ^java.util.Map out k v)))))
                     out))
         track! (fn [ctx applied]
-                 (let [t (track-ensure! fa "_netsim" (vs/jm "calls" 0 "applied" (vs/jt)))]
-                   (.put ^java.util.Map t "calls" (inc (long (mget t "calls"))))
-                   (.add ^java.util.List (mget t "applied") applied)
-                   (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "netsim" t))))
+                 (let [ex (core/oget (core/oget ctx :ctrl) :explain)
+                       copied (locking fa
+                                (let [t (track-ensure! fa "_netsim" (vs/jm "calls" 0 "applied" (vs/jt)))]
+                                  (.put ^java.util.Map t "calls" (inc (long (mget t "calls"))))
+                                  (.add ^java.util.List (mget t "applied") applied)
+                                  (when ex
+                                    (vs/jm "calls" (mget t "calls")
+                                           "applied" (java.util.ArrayList. ^java.util.Collection (mget t "applied"))))))]
+                   (when ex (.put ^java.util.Map ex "netsim" copied))))
         simulate
         (fn [ctx url fetchdef inner]
-          (swap! fa update :calls inc)
-          (let [call (:calls @fa) applied (vs/jm)
+          (let [call (:calls (swap! fa update :calls inc)) applied (vs/jm)
                 do-sleep #(cancel-wait fa % fetchdef)]
             (cond
               (= true (opt fa "offline"))
@@ -2260,14 +2389,21 @@
 ;; hmac
 ;; ---------------------------------------------------------------------------
 
-;; The chosen scheme's format; none where the client authenticates some other way.
+;; The chosen set's signing scheme; none where the client authenticates some other way.
+(defn- hmac-signing-scheme [ctx]
+  (first (filter #(= "hmac" (mget % "kind")) (core/set-schemes (core/auth-set ctx)))))
+
 (defn hmac-signing-format [ctx]
-  (let [scheme (core/option ctx (core/DERIVED "scheme"))]
-    (when (and (some? (core/option ctx (core/OPTION "auth"))) (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
-      (let [f (mget scheme "hmac")] (when (vs/ismap f) f)))))
+  (let [f (some-> (hmac-signing-scheme ctx) (mget "hmac"))]
+    (when (vs/ismap f) f)))
+
+;; Where a caller sets the option a slot of the scheme reads.
+(defn- hmac-slot-path [scheme slot]
+  (let [id (or (core/slot-id scheme slot) slot)]
+    (or (:path (core/OPTION id)) id)))
 
 (defn- hmac-header-value [headers name]
-  (or (some (fn [[k v]] (when (= name (str/lower-case (str k))) (if (nil? v) "" (str v))))
+  (or (some (fn [[k v]] (when (= name (core/fold-name k)) (if (nil? v) "" (str v))))
             (when (instance? java.util.Map headers) (seq headers)))
       ""))
 
@@ -2338,7 +2474,7 @@
   (let [out (vs/jm)]
     (when (instance? java.util.Map headers)
       (doseq [[k v] headers]
-        (when (not= name (str/lower-case (str k))) (.put ^java.util.Map out (str k) v))))
+        (when (not= name (core/fold-name k)) (.put ^java.util.Map out (str k) v))))
     (.put ^java.util.Map out name value)
     out))
 
@@ -2350,18 +2486,15 @@
         refuse (fn [ctx code why]
                  (swap! fa update :refused inc)
                  [nil (core/ctx-error ctx code why)])
-        ;; The secrets feature, where this SDK carries it, holds what it resolved or bought.
-        held (fn []
-               (some (fn [f] (when (and (= "secrets" (:name @f)) (true? (:active @f)))
-                               (let [c (:cred @f)] (when (string? c) c))))
-                     (some-> (:client @fa) core/client-features deref)))
         sign
         (fn [ctx url fetchdef inner]
           (let [fmt (:format @fa)
                 testmode (true? (core/option ctx (core/DERIVED "testmode")))
-                h (held)
-                id (if (and (string? h) (seq h)) h (let [k (core/option ctx (core/OPTION "apikey"))] (if (string? k) k "")))
-                secret (let [s (core/option ctx (core/OPTION "password"))] (if (string? s) s ""))
+                scheme (hmac-signing-scheme ctx)
+                ;; Each read as the secrets feature resolved it, where it is on.
+                text (fn [v] (if (string? v) v ""))
+                id (text (core/held-option ctx (core/slot-id scheme "id")))
+                secret (text (core/held-option ctx (core/slot-id scheme "secret")))
                 sign-parts (vec (mget fmt "sign"))
                 value-parts (vec (mget fmt "value"))
                 hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
@@ -2369,13 +2502,13 @@
               (if testmode
                 (inner ctx url fetchdef)
                 (refuse ctx "hmac_credential"
-                        (str "the hmac scheme signs with the " (:path (core/OPTION "apikey")) " and "
-                             (:path (core/OPTION "password")) " options, and "
-                             (:path (core/OPTION (if (not= "" id) "password" "apikey"))) " is not set")))
+                        (str "the hmac scheme signs with the " (hmac-slot-path scheme "id") " and "
+                             (hmac-slot-path scheme "secret") " options, and "
+                             (hmac-slot-path scheme (if (not= "" id) "secret" "id")) " is not set")))
               (let [key (hmac-key-bytes secret (mget fmt "decode"))
                     body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
                 (cond
-                  (nil? key) (refuse ctx "hmac_secret" (str "the " (:path (core/OPTION "password"))
+                  (nil? key) (refuse ctx "hmac_secret" (str "the " (hmac-slot-path scheme "secret")
                                                             " option is not " (mget fmt "decode")))
                   (string? body) (refuse ctx "hmac_body"
                                          (str "the hmac scheme hashes the body it signs, and a " body

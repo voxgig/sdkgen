@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.credentialIds = credentialIds;
 exports.optionPairs = optionPairs;
 exports.optionMap = optionMap;
 exports.optionPath = optionPath;
@@ -10,6 +11,11 @@ const option_1 = require("./option");
 function activeRecord(model, id) {
     const rec = (0, facts_1.fact)(model.main[apidef_1.KIT], 'option')[id];
     return null != rec && true === rec.active ? rec : undefined;
+}
+// The options the primary scheme binds, by slot: its credential first.
+function credentialIds(model) {
+    return Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'auth').slot ?? {})
+        .filter((id) => 'string' === typeof id && null != activeRecord(model, id));
 }
 // Null where the record is retired or the model has none.
 function optionPath(model, id) {

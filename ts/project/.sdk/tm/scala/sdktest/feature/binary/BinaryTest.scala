@@ -53,7 +53,7 @@ object SdkBinaryTestMain {
   // to build the probe is the suite's own.
   private def featured(feature: String): Boolean =
     try {
-      val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> null,
+      val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> om("active" -> B(false)),
         "feature" -> om(feature -> om("active" -> B(true))))))
       sdk.features.toArray.exists {
         case f: SCALAPACKAGE.core.Feature => feature == f.getName()
@@ -361,7 +361,7 @@ object SdkBinaryTestMain {
   private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om()): ProjectNameSDK = {
     val binary = merge(om("active" -> B(true)), opts)
     new ProjectNameSDK(SdkTestSupport.atPath(
-      merge(om("base" -> base, "auth" -> null), sdkopts, om("feature" -> om("binary" -> binary)))))
+      merge(om("base" -> base, "auth" -> om("active" -> B(false))), sdkopts, om("feature" -> om("binary" -> binary)))))
   }
 
   // The runs at once, each on a thread of its own; the first failure is the case's.
@@ -491,14 +491,14 @@ object SdkBinaryTestMain {
       same("code", "binary_truncated", code(bytes(h)))
     }
 
-    add("past maxBuffer is refused in memory") { net =>
-      val (_, h) = handle(client(net.base, om(), om("maxBuffer" -> I(100))), slot)
+    add("past limit.buffer is refused in memory") { net =>
+      val (_, h) = handle(client(net.base, om(), om("limit" -> om("buffer" -> I(100)))), slot)
       same("code", "binary_too_large", code(bytes(h)))
     }
 
-    add("past maxBuffer with no declared length is refused as it arrives") { net =>
+    add("past limit.buffer with no declared length is refused as it arrives") { net =>
       net.fault = "chunked"
-      val (_, h) = handle(client(net.base, om(), om("maxBuffer" -> I(100))), slot)
+      val (_, h) = handle(client(net.base, om(), om("limit" -> om("buffer" -> I(100)))), slot)
       same("code", "binary_too_large", code(bytes(h)))
     }
 
@@ -520,9 +520,9 @@ object SdkBinaryTestMain {
       same("verified", B(has("digest")), prop(info(h).get("digest"), "verified"))
     }
 
-    add("requireDigest refuses a file with no digest") { net =>
+    add("digest.required refuses a file with no digest") { net =>
       net.fault = "nodigest"
-      val (_, h) = handle(client(net.base, om("requireDigest" -> B(true))), slot)
+      val (_, h) = handle(client(net.base, om("digest" -> om("required" -> B(true)))), slot)
       same("code", "binary_digest_required", code(bytes(h)))
     }
 
@@ -554,9 +554,11 @@ object SdkBinaryTestMain {
     add("origins through the handle: a download follows, an upload does not") { net =>
       net.fault = "far"
       net.farMedia = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
-      val sdk = new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.signed(om("base" -> net.base, "apikey" -> "CRED-z7x1",
-        "secret" -> "CRED-z7x1", "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
-        "feature" -> om("binary" -> om("active" -> B(true)))))))
+      val opts = SdkTestSupport.credential("CRED-z7x1", "CRED-z7x1")
+      opts.putAll(om("base" -> net.base, "clean" -> om("values" -> java.util.List.of("CRED-z7x1")),
+        "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
+        "feature" -> om("binary" -> om("active" -> B(true)))))
+      val sdk = new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.signed(opts)))
       val (ent, h) = handle(sdk, slot)
       same("bytes", "FAR-BYTES", new String(bytes(h), StandardCharsets.UTF_8))
       check(net.at(0).headers.contains("authorization"), "the API did not get the credential")
@@ -670,10 +672,10 @@ object SdkBinaryTestMain {
         same("dir", Nil, listing(dir))
       }
 
-      add("an undeclared length past maxBytes fails, and leaves no partial file") { net =>
+      add("an undeclared length past size.max fails, and leaves no partial file") { net =>
         net.fault = "chunked"
         val dir = tmpdir()
-        val (_, h) = handle(client(net.base, om("maxBytes" -> I(100))), slot)
+        val (_, h) = handle(client(net.base, om("size" -> om("max" -> I(100)))), slot)
         same("code", "binary_too_large", code(call(h, "save", dir.resolve("x.bin").toString, null, null)))
         same("dir", Nil, listing(dir))
       }
@@ -775,8 +777,8 @@ object SdkBinaryTestMain {
         check(!String.valueOf(err.getMessage).contains("the source broke mid-send"), String.valueOf(err))
       }
 
-      add("G5 a stream source moves past maxBuffer") { net =>
-        val sdk = client(net.base, om(), om("maxBuffer" -> I(1024)))
+      add("G5 a stream source moves past limit.buffer") { net =>
+        val sdk = client(net.base, om(), om("limit" -> om("buffer" -> I(1024))))
         val (_, h) = handle(sdk, slot)
         call(h, "put", sdk.binary.stream(Iterator.fill(64)(new Array[Byte](512))), null, null)
         same("arrived", I(32768), I(net.at(0).body.length))
@@ -1246,7 +1248,7 @@ object SdkBinaryTestMain {
         for (v <- Seq[Object](I(-1), java.lang.Double.valueOf(Double.NaN), java.lang.Double.valueOf(Double.PositiveInfinity),
             java.lang.Double.valueOf(1.5), java.lang.Long.valueOf(9007199254740992L))) {
           s.answer = (_, _, _) => s.reply(media, Seq(body))
-          val (_, h) = handle(sclient(s, om("maxBytes" -> v)), r)
+          val (_, h) = handle(sclient(s, om("size" -> om("max" -> v))), r)
           same("bytes " + v, body, bytes(h))
           if (has("stream")) {
             val got = new ByteArrayOutputStream()
@@ -1390,7 +1392,7 @@ object SdkBinaryTestMain {
           val feature = om("binary" -> om("active" -> B(true)))
           if (featured("metrics")) feature.put("metrics", om("active" -> B(true), "sink" -> keepM))
           if (featured("audit")) feature.put("audit", om("active" -> B(true), "sink" -> keepA))
-          val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> null,
+          val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> om("active" -> B(false)),
             "system" -> om("fetch" -> s.fetch), "feature" -> feature)))
           val (_, h) = handle(sdk, r)
           readAll(call(h, "stream", null, null).asInstanceOf[InputStream])
@@ -1450,7 +1452,7 @@ object SdkBinaryTestMain {
         same("algorithm", "sha-256", d.get("algorithm"))
         same("unverified", B(false), d.get("verified"))
         same("coded", "coded", d.get("reason"))
-        val (_, h2) = handle(sclient(s, om("identity" -> B(false), "requireDigest" -> B(true))), r)
+        val (_, h2) = handle(sclient(s, om("identity" -> B(false), "digest" -> om("required" -> B(true)))), r)
         same("required", "binary_digest_required", code(bytes(h2)))
         for (enc <- Seq("identity, identity", " IDENTITY ,identity")) {
           s.answer = (_, _, _) => s.reply(media, Seq(body), headers = Seq("content-encoding" -> enc, "repr-digest" -> sha("sha-256", body)))
@@ -1644,6 +1646,50 @@ object SdkBinaryTestMain {
           }
           refused(call(handle(sdk, w)._2, "put", sdk.binary.stream(caller), null, null))
           same("closed", I(1), I(closed.get))
+        }
+
+        add("a read that lands after its call has ended is not reported") { s =>
+          val asked = new CountDownLatch(1)
+          val land = new CountDownLatch(1)
+          val landed = new CountDownLatch(1)
+          val held = new InputStream {
+            private var reads = 0
+            override def read(): Int = throw new UnsupportedOperationException()
+            override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+              reads += 1
+              if (2 == reads) {
+                asked.countDown()
+                land.await(30, TimeUnit.SECONDS)
+              }
+              math.min(len, 1024)
+            }
+          }
+          s.answer = (_, _, d) => {
+            val body = d.get("body").asInstanceOf[InputStream]
+            val reading = new Thread(new Runnable {
+              def run(): Unit =
+                try body.readNBytes(2048)
+                catch { case _: java.io.IOException => }
+                finally landed.countDown()
+            })
+            reading.setDaemon(true)
+            reading.start()
+            asked.await(30, TimeUnit.SECONDS)
+            val json: Supplier[Object] = () => null
+            om("status" -> I(413), "statusText" -> "Content Too Large", "headers" -> om("content-type" -> "application/json"),
+              "json" -> json, "body" -> "{}")
+          }
+          val sdk = sclient(s)
+          val reports = new java.util.concurrent.atomic.AtomicInteger()
+          val e = refused(call(handle(sdk, w)._2, "put", sdk.binary.stream(held), null,
+            om("progress" -> ((_: JMap[String, Object]) => { reports.incrementAndGet(); () }))))
+          same("status", I(413), I(e.status))
+          val during = reports.get
+          // Reports come at most ten a second.
+          Thread.sleep(150)
+          land.countDown()
+          landed.await(30, TimeUnit.SECONDS)
+          same("reports", "1, 1", "" + during + ", " + reports.get)
         }
 
         add("H8: a caller's stream that fails is reported by what failed, never its text") { s =>
@@ -1864,7 +1910,7 @@ object SdkBinaryTestMain {
           om("status" -> I(200), "statusText" -> "OK", "headers" -> om("content-type" -> "application/json"),
             "json" -> json, "body" -> "{\"name\":\"whole\"}")
         } else s.reply(media, Seq(file))
-        val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> null,
+        val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> om("active" -> B(false)),
           "system" -> om("fetch" -> s.fetch), "feature" -> om("binary" -> om("active" -> B(true)), "netsim" -> om("active" -> B(true),
             "body" -> om("cut" -> om("after" -> I(10)), "corrupt" -> om("at" -> I(2))))))))
         val res = sdk.direct(om("path" -> "json"))
@@ -2593,7 +2639,7 @@ object SdkBinaryTestMain {
         check(!Files.exists(k1.file), "destination written")
       }
 
-      one(Seq("content-digest" -> part("sha-256")), om("requireDigest" -> B(true))) match { case (k2, _, e2, b2) =>
+      one(Seq("content-digest" -> part("sha-256")), om("digest" -> om("required" -> B(true)))) match { case (k2, _, e2, b2) =>
         same("a digest of the part stood for the file", "binary_digest_required", if (e2 == null) null else e2.code)
         check(!Files.exists(k2.file), "destination written")
         same("partial", b2, k2.bytes())
@@ -2602,7 +2648,7 @@ object SdkBinaryTestMain {
         same("saved", null, e3)
         check(B(true) != prop(info(h3).get("digest"), "verified"), "a digest of the part verified the file")
       }
-      for (alg <- Seq("sha-256", "sha-512")) one(Seq("repr-digest" -> sha(alg, FULL)), om("requireDigest" -> B(true))) match {
+      for (alg <- Seq("sha-256", "sha-512")) one(Seq("repr-digest" -> sha(alg, FULL)), om("digest" -> om("required" -> B(true)))) match {
         case (k4, h4, e4, _) =>
           same(alg, null, e4)
           same(alg + " file", FULL, Files.readAllBytes(k4.file))

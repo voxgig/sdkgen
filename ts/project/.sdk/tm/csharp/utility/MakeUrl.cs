@@ -20,6 +20,12 @@ public static partial class SdkUtility
 
         var url = StructUtils.Join(
             StructUtils.Jt(spec.Base, spec.Prefix, spec.Path, spec.Suffix), "/", true);
+        // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+        if (spec.Followed)
+        {
+            var path = spec.Path.StartsWith('/') ? spec.Path.Substring(1) : spec.Path;
+            url = spec.Base + "/" + ("" == spec.Base ? path.TrimStart('/') : path);
+        }
         var resmatch = new Dictionary<string, object?>();
 
         // Sent with the request, never recorded as the entity's match.
@@ -27,7 +33,9 @@ public static partial class SdkUtility
 
         // A route ending in a slash keeps it, as defined or as passed to direct(), for
         // Django, and a host with no path takes /, or luasocket reads a query as the host.
-        var slashed = (ctx.Point != null && StructUtils.GetProp(ctx.Point, "orig") is string orig &&
+        // A followed link keeps its own ending, whatever the route's.
+        var slashed = (!spec.Followed && ctx.Point != null &&
+            StructUtils.GetProp(ctx.Point, "orig") is string orig &&
             orig.EndsWith("/")) || (spec.Path?.EndsWith("/") ?? false);
         if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith("/"))
         {

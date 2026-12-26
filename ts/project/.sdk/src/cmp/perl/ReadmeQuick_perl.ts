@@ -183,8 +183,9 @@ else {
 \`\`\`perl
 `)
       if (opnames.includes('create')) {
+        const given = examplePairs('create').join(', ')
         Content(`# Create — returns the ENTITY (call data_get for the record)
-my $created = $client->${eName}->create({ ${examplePairs('create').join(', ')} });
+my $created = $client->${eName}->create({${given && ` ${given} `}});
 
 `)
       }

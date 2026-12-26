@@ -42,8 +42,8 @@ defmodule ProjectName.ResultBasic do
   end
 
   # A 401 or 403 to a request the auth step marked as sent without a
-  # credential names the options the scheme takes that the client has not set,
-  # or says auth is switched off. No mark, no hint.
+  # credential names the options the set takes that the client has not set and
+  # the feature it needs that is off, or says auth is switched off. No mark, no hint.
   defp credential_hint(ctx, status) do
     mark = S.getprop(S.getprop(ctx, "out"), "credential")
     needs = S.getprop(mark, "needs")
@@ -51,6 +51,17 @@ defmodule ProjectName.ResultBasic do
     unset = S.getprop(mark, "unset")
     left = if S.islist(unset), do: S.size(unset), else: 0
     names = if left > 0, do: Enum.map(0..(left - 1), &S.getelem(unset, &1)), else: []
+    feature = S.getprop(mark, "feature")
+
+    named =
+      case names do
+        [_, _, _ | _] -> Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
+        _ -> Enum.join(names, " and ")
+      end
+
+    missing =
+      if(names == [], do: [], else: ["the " <> named <> if(left > 1, do: " options are", else: " option is") <> " not set"]) ++
+        if(is_binary(feature), do: ["the " <> feature <> " feature is not active"], else: [])
 
     cond do
       status not in [401, 403] or S.getprop(mark, "sent") != false or count == 0 ->
@@ -59,12 +70,11 @@ defmodule ProjectName.ResultBasic do
       S.getprop(mark, "off") == true ->
         ": auth is switched off for this client"
 
-      names == [] ->
+      missing == [] ->
         ""
 
       true ->
-        ": the " <> Enum.join(names, " and ") <>
-          if(left > 1, do: " options are", else: " option is") <> " not set"
+        ": " <> Enum.join(missing, if(left > 1, do: ", and ", else: " and "))
     end
   end
 

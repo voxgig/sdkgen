@@ -15,11 +15,26 @@ class ProjectNameContext
   OPMAP_LOCK = Mutex.new
 
   attr_accessor :id, :client, :utility, :ctrl, :meta, :config,
-                :entopts, :options, :optable, :cleancfg, :entity, :shared, :opmap,
+                :entopts, :optable, :cleancfg, :entity, :shared, :opmap,
                 :point,
                 :spec, :result, :response, :op, :unexpected_fired, :sources,
                 :transfer
   attr_writer :out, :data, :reqdata, :match, :reqmatch
+  attr_reader :options
+
+  # A built client's root context takes no other map; a context built by
+  # hand takes one.
+  def options=(value)
+    if @fixed
+      raise FrozenError.new("the client's options are fixed at construction: " \
+        "build another client for other options", receiver: self)
+    end
+    @options = value
+  end
+
+  def fix_options
+    @fixed = true
+  end
 
   # An operation's maps, each made when first read: an entity's context,
   # made for every listed record, reads none of them.

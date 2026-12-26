@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { csVarName, csListMatch, csStringLiteral, quickClient, quickOptions } from './utility_csharp'
+
+import { LANG } from './Language_csharp'
 
 
 // A type-correct C# literal for a param: numeric/boolean/array/object params
@@ -30,14 +32,14 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
 
-  const shown = null != exampleEntity &&
-    ['list', 'load'].some((op: string) => entityOps(exampleEntity).includes(op))
+  const shown = null != exampleEntity && null != entityPrimaryOp(exampleEntity)
 
   Content(`\`\`\`csharp
 using ${model.const.Name}Sdk;
@@ -52,6 +54,7 @@ var client = ${ctor};
     // C# keyword gets a trailing underscore (csVarName) so the snippet compiles.
     const eVar = csVarName(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
@@ -80,6 +83,14 @@ foreach (var ${eVar}Item in ${eVar}List)
 // Load a specific ${eName.toLowerCase()} (returns the entity, raises on error)
 var ${eVar} = (IEntity)client.${eName}().Load(${loadArg})!;
 Console.WriteLine(StructUtils.Jsonify(${eVar}.Data()));
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`// ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity, raises on error)
+var ${v} = (IEntity)${factory}.${primary.charAt(0).toUpperCase() + primary.slice(1)}(${arg})!;
+Console.WriteLine(StructUtils.Jsonify(${v}.Data()));
 `)
     }
   }

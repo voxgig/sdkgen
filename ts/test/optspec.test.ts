@@ -9,12 +9,17 @@ import { isDeepStrictEqual } from 'node:util'
 import { Aontu } from 'aontu'
 
 import {
-  optionSpec, featureOptionSpec, entitySpecMap,
+  optionSpec, optionTable, featureOptionSpec, entitySpecMap,
 } from '../dist/helpers/optspec'
 import { sentinel } from '../dist/helpers/canonSpec'
-import { applyFacts } from '../dist/helpers/facts'
+import { applyFacts, fact } from '../dist/helpers/facts'
+import { configDefinition } from '../dist/sdkgen'
 
 import { CLEAN_DEFAULTS, sandboxLoad, struct, schema } from './featureharness'
+import { API_MODEL, makeModel } from './generateharness'
+
+
+const ctxerror = (code: string, msg: string) => Object.assign(new Error(msg), { code })
 
 
 const MODEL = Path.resolve(__dirname, '..', 'model', 'sdkgen.aontu')
@@ -33,10 +38,41 @@ function baseModel(): any {
 }
 
 
+function isMap(v: any): boolean {
+  return null != v && 'object' === typeof v && !Array.isArray(v)
+}
+
+
+// makeOptions sets, where the caller leaves it out, the default of each
+// option typed apart from its default, before it validates.
+let _typed: any[] | null = null
+function typedDefaults(): any[] {
+  if (null == _typed) {
+    _typed = optionTable(modelWith({}), 'ts').filter((e: any) => e.active && undefined !== e.default)
+  }
+  return _typed
+}
+
+function fillAt(data: any, path: string[], value: any): any {
+  const at = isMap(data) ? data : {}
+  const [key, ...rest] = path
+  if (0 < rest.length) {
+    return { ...at, [key]: fillAt(at[key], rest, value) }
+  }
+  return undefined === at[key] ? { ...at, [key]: JSON.parse(JSON.stringify(value)) } : at
+}
+
+// A client spec is checked as makeOptions checks it.
+function filled(data: any, spec: any): any {
+  return isMap(spec) && isMap(spec.clean) ? typedDefaults().reduce((d: any, e: any) =>
+    fillAt(d, e.path.split('.'), e.default), data ?? {}) : data
+}
+
+
 function check(data: any, spec: any): string[] {
   const errs: string[] = []
   try {
-    struct.validate(data, spec, { errs })
+    struct.validate(filled(data, spec), spec, { errs })
   }
   catch (e: any) {
     errs.push(e && e.message ? e.message : String(e))
@@ -70,12 +106,28 @@ describe('optionSpec: the standard options', () => {
   test('the shipped schema round-trips the options it documents', () => {
     const spec = optionSpec(modelWith({}))
 
-    ok(accepts({ apikey: 'k', base: 'https://api.example.com' }, spec))
+    ok(accepts({ base: 'https://api.example.com' }, spec))
     ok(accepts({ headers: { 'X-Trace': 'abc' } }, spec))
-    ok(accepts({ allow: { method: 'GET' } }, spec))
+    ok(accepts({ allow: { method: ['GET'], op: ['load', 'list'] } }, spec))
+    ok(accepts({ auth: { active: false } }, spec))
+    ok(accepts({ path: { prefix: '/v2' }, limit: { buffer: 1024 } }, spec))
 
-    ok(accepts({ server: { tenant_id: 'acme' } }, spec))
-    ok(accepts({ clean: { keys: 'token' } }, spec))
+    ok(accepts({ server: { name: 'eu', variable: { tenant_id: 'acme' } } }, spec))
+    ok(accepts({ clean: { keys: ['token'], values: ['s3cr3t'], hint: 2, min: 6 } }, spec))
+  })
+
+  // The earlier forms are refused before validation, by name; the spec
+  // refuses them too.
+  test('an earlier type, or a credential no scheme reads, fails the spec', () => {
+    const spec = optionSpec(modelWith({}))
+    ok(!accepts({ allow: { method: 'GET' } }, spec))
+    ok(!accepts({ clean: { keys: 'token' } }, spec))
+    ok(!accepts({ clean: { hint: '2' } }, spec))
+    ok(!accepts({ clean: { hint: 2.5 } }, spec))
+    ok(!accepts({ server: { tenant_id: 'acme' } }, spec))
+    ok(!accepts({ server: 'eu' }, spec))
+    ok(!accepts({ apikey: 'k' }, spec))
+    ok(!accepts({ prefix: '/v2' }, spec))
   })
 
   test('`test` survives the model read', () => {
@@ -84,13 +136,14 @@ describe('optionSpec: the standard options', () => {
     // Filtered out, validate rejected `{ test: { active: true } }` outright.
     const spec = optionSpec(modelWith({}))
     ok(accepts({ test: { active: true } }, spec))
-    ok(accepts({ test: { active: true, entity: { widget: { x: 1 } } } }, spec))
+    ok(!accepts({ test: { active: true, entity: { widget: { x: 1 } } } }, spec),
+      'test.entity is retired')
   })
 
   test('a wrong type is rejected', () => {
     const spec = optionSpec(modelWith({}))
     ok(!accepts({ base: 42 }, spec))
-    ok(!accepts({ allow: { method: [] } }, spec))
+    ok(!accepts({ allow: { method: [1] } }, spec))
   })
 
   test('`extend` passes class instances through', () => {
@@ -98,14 +151,14 @@ describe('optionSpec: the standard options', () => {
     // validate dropped the key and the constructor silently adopted nothing.
     class AFeature { name = 'a' }
     const spec = optionSpec(modelWith({}))
-    const out: any = struct.validate({ extend: [new AFeature()] }, spec, { errs: [] })
+    const out: any = struct.validate(filled({ extend: [new AFeature()] }, spec), spec, { errs: [] })
     ok(Array.isArray(out.extend) && out.extend[0] instanceof AFeature)
   })
 
   test('an unknown feature block gains no `active` default', () => {
     const spec = optionSpec(modelWith({}))
     const out: any = struct.validate(
-      { feature: { mine: { endpoint: '/events' } } }, spec, { errs: [] })
+      filled({ feature: { mine: { endpoint: '/events' } } }, spec), spec, { errs: [] })
     deepStrictEqual(out.feature.mine, { endpoint: '/events' })
     ok(accepts({ feature: { mine: { active: true } } }, spec))
     ok(!accepts({ feature: { mine: { active: 'yes' } } }, spec))
@@ -114,7 +167,7 @@ describe('optionSpec: the standard options', () => {
   test('a caller-supplied fetch survives validation', () => {
     const fetch = async () => ({ status: 200 })
     const spec = optionSpec(modelWith({}))
-    const out: any = struct.validate({ system: { fetch } }, spec, { errs: [] })
+    const out: any = struct.validate(filled({ system: { fetch } }, spec), spec, { errs: [] })
     strictEqual(out.system.fetch, fetch)
   })
 })
@@ -174,7 +227,7 @@ describe('optionSpec: the feature half', () => {
 
   test('a feature is optional, and an absent one stays absent', () => {
     const spec = optionSpec(modelWith(FEATURES))
-    const out: any = struct.validate({}, spec, { errs: [] })
+    const out: any = struct.validate(filled({}, spec), spec, { errs: [] })
     deepStrictEqual(out.feature, {}, 'no sentinel key leaks into the options')
   })
 
@@ -357,13 +410,19 @@ describe('optionSpec: the shipped feature set', () => {
   }
 
 
+  // A caller sets each at its option's path, which is not always the key the
+  // feature's own source reads.
   test('every shipped feature accepts its own declared defaults', () => {
     const fmodel = shippedFeatures()
-    const spec = optionSpec(modelWith(fmodel))
+    const model = modelWith(fmodel)
+    const spec = optionSpec(model)
+    const records = Object.values<any>(fact(model.main.kit, 'option'))
 
-    for (const [name, f] of Object.entries<any>(fmodel)) {
-      const opts = { ...((f.config && f.config.options) || {}), active: true }
-      const data = { feature: { [name]: opts } }
+    for (const name of Object.keys(fmodel)) {
+      const opts = records
+        .filter((rec: any) => name === rec.feature && rec.active && undefined !== rec.default)
+        .reduce((at: any, rec: any) => fillAt(at, rec.path.split('.').slice(2), rec.default), {})
+      const data = { feature: { [name]: { ...opts, active: true } } }
       ok(accepts(data, spec), name + ': ' + check(data, spec).join('; '))
     }
   })
@@ -407,8 +466,8 @@ describe('optionSpec: the shipped feature set', () => {
     { feature: null, headers: { a: 'b' } },
     { feature: [{ name: 'retry', active: true }, { name: 'test', active: true }] },
     { test: { active: true } },
-    { maxBuffer: 'big' },
-    { maxBuffer: 10, bogus: 1 },
+    { limit: { buffer: 'big' } },
+    { limit: { buffer: 10 }, bogus: 1 },
   ]
 
   for (const lang of ['ts', 'js']) {
@@ -462,15 +521,16 @@ describe('optionSpec: the shipped feature set', () => {
         clean: (_c: any, v: any) => v,
         cleanAdd: () => null,
         cleanAddSensitive: () => null,
+        cleanDefaults: () => ({}),
+        cleanValues: () => [],
         makeCleanConfig: (c: any) => c,
-        splitvalues: () => [],
       },
     })
 
     for (const options of calls) {
       const utility = { struct: checked }
       try {
-        makeOptions({ utility, options: base.clone(options), config: {} })
+        makeOptions({ utility, options: base.clone(options), config: {}, error: ctxerror })
       }
       catch (_e: any) {
         // Refused as the full spec refuses it, or recorded in `differ`.
@@ -599,7 +659,7 @@ describe('optionSpec: closed for a known feature, open for an extend name', () =
     const makeOptions = makeOptionsOver(optionSpec(modelWith(RETRY)))
     const config = { feature: { retry: { options: RETRY.retry.config.options } } }
     const station = { name: 'station', active: true }
-    const ctx: any = { utility: { struct }, config, options: {
+    const ctx: any = { utility: { struct }, config, error: ctxerror, options: {
       feature: { station: { active: true } }, extend: [station],
     } }
     const opts = makeOptions(ctx)
@@ -608,10 +668,11 @@ describe('optionSpec: closed for a known feature, open for an extend name', () =
       { '../types': {}, '../Schema': schema() })
     ok(option(ctx, DERIVED.featureorder).includes('station'))
 
-    const bad: any = { utility: { struct }, config, options: {
+    const bad: any = { utility: { struct }, config, error: ctxerror, options: {
       feature: { retry: { active: true, retires: 5 } },
     } }
-    throws(() => makeOptions(bad), /retires/)
+    throws(() => makeOptions(bad), (err: any) =>
+      'options_invalid' === err.code && /retires/.test(err.message))
   })
 
   test('a model default fills the keys a caller leaves out, and a caller list replaces it', () => {
@@ -626,4 +687,53 @@ describe('optionSpec: closed for a known feature, open for an extend name', () =
       options: { feature: [{ name: 'retry', active: false }] } })
     strictEqual(off.feature.retry.active, false)
   })
+})
+
+
+// A project moves a feature's option deeper inside the feature by naming it:
+// the spec types it at its leaf, and each map above it is optional and closed.
+describe('optionSpec: a feature option moved deeper inside its feature', () => {
+
+  const MOVED = "main: kit: feature: audit: option: sink: name: 'hook.sink'\n"
+  const model = makeModel(['ts'], undefined, MOVED, ['test', 'audit'], undefined, API_MODEL)
+  model.const = { name: model.name, Name: 'Demo' }
+  const config = configDefinition(model, 'ts').def
+  const OPTSPEC = optionSpec(model, 'ts')
+  const OPTION = Object.fromEntries(optionTable(model, 'ts').map(({ id, ...entry }: any) => [id, entry]))
+  const sink = () => null
+
+  test('the type is at the leaf, beneath an optional map', () => {
+    deepStrictEqual(struct.getpath(OPTSPEC, 'feature.audit.2.hook'),
+      ['`$NOF`', { min: 1 }, { sink: ['`$NOF`', { min: 1 }, '`$FUNCTION`', '`$NIL`'] }, '`$NIL`'])
+    strictEqual(OPTION['feature.audit.hook.sink'].key, 'sink')
+  })
+
+  for (const lang of ['ts', 'js']) {
+    test(lang + ': makeOptions takes the map with or without the option, and the source reads its key', () => {
+      const dir = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', lang, 'src', 'utility')
+      const sch = schema({ OPTION, OPTSPEC })
+      const media = sandboxLoad(Path.join(dir, 'MediaUtility.' + lang), {})
+      const clean = sandboxLoad(Path.join(dir, 'CleanUtility.' + lang),
+        { '../types': {}, '../Schema': sch, './MediaUtility': media })
+      const option = sandboxLoad(Path.join(dir, 'OptionUtility.' + lang),
+        { '../types': {}, '../Schema': sch, './StructUtility': struct })
+      const { makeOptions } = sandboxLoad(Path.join(dir, 'MakeOptionsUtility.' + lang),
+        { '../types': {}, '../Schema': sch, './CleanUtility': clean, './OptionUtility': option })
+      const make = (audit: any) => {
+        const ctx: any = { utility: { struct }, config: struct.clone(config), error: ctxerror,
+          options: { feature: { audit: { active: true, ...audit } } } }
+        ctx.options = makeOptions(ctx)
+        return option.featureOptions(ctx, 'audit')
+      }
+
+      strictEqual(make({}).sink, undefined)
+      strictEqual(make({ hook: {} }).sink, undefined)
+      strictEqual(make({ hook: { sink } }).sink, sink)
+      for (const hook of [{ sink: 5 }, { other: sink }]) {
+        throws(() => make({ hook }), (err: any) => 'options_invalid' === err.code)
+      }
+      throws(() => make({ sink }), (err: any) => 'option_moved' === err.code &&
+        err.message.includes('the feature.audit.sink option has moved: set feature.audit.hook.sink instead'))
+    })
+  }
 })

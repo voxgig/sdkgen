@@ -1,4 +1,3 @@
-
 import {
   Content,
   File,
@@ -22,27 +21,20 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   const kotlinpackage = kotlinPackage(model)
 
-  const where = authFact.in
-
-  const resolved = authFact.name
-  const name = 'header' === where ? resolved.toLowerCase() : resolved
-
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
-
-  const prefix = authFact.prefix
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
       Content(render({
         kotlinpackage,
         suppressed: authFact.suppressed,
-        where,
-        name,
+        wheres,
         basic,
-        signed,
-        prefix,
       }))
     })
   })
@@ -52,18 +44,21 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 type AuthSpec = {
   kotlinpackage: string
   suppressed: boolean
-  where: string
-  name: string
+  wheres: string[]
   basic: boolean
-  signed: boolean
-  prefix: string
 }
 
 
 function render(spec: AuthSpec): string {
+  const pkg = spec.kotlinpackage
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
+
   if (spec.suppressed) {
-    return head(spec) + `import ${spec.kotlinpackage}.core.Context
-import ${spec.kotlinpackage}.core.Spec
+    return `package ${pkg}.utility
+
+import ${pkg}.core.Context
+import ${pkg}.core.Spec
 
 // This SDK is built with authentication off, so there is no credential
 // to place. The function stays in the pipeline because Register
@@ -76,331 +71,201 @@ fun prepareAuth(ctx: Context): Spec {
 `
   }
 
-  if ('query' === spec.where) return renderQuery(spec)
-  if ('cookie' === spec.where) return renderCookie(spec)
+  return `package ${pkg}.utility
 
-  return renderHeader(spec)
-}
+` + (spec.basic ? `import java.util.Base64
 
-
-function head(spec: AuthSpec): string {
-  return `package ${spec.kotlinpackage}.utility
-
-`
-}
-
-
-const SKIP = `  val skip = apikey == null || "" == apikey
-`
-
-
-// HEADER. The body is the deleted \`fun prepareAuth\` from
-// tm/kotlin/utility/Prepare.kt, character for character, for a scheme that
-// resolves to the defaults (header / Authorization -> "authorization") and
-// is not HTTP Basic. Only the constant's VALUE moves with the model, plus
-// the Basic block, which is emitted only for a Basic scheme.
-function renderHeader(spec: AuthSpec): string {
-  const basicBranch = spec.basic
-
-  return head(spec) + (basicBranch ? `import java.util.Base64
-
-` : '') + `import ${spec.kotlinpackage}.core.Context
-import ${spec.kotlinpackage}.core.Spec
-import ${spec.kotlinpackage}.utility.struct.Struct
-
-private const val HEADER_AUTH = "${ktstr(spec.name)}"
-` + authName('HEADER_AUTH', true) + `
-fun prepareAuth(ctx: Context): Spec {
-  val spec = ctx.spec
-    ?: throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-
-  val headers = spec.headers
-
-  // A call passing the credential header as an argument its operation
-  // declares sends that value, under the declared or the run-time name.
-  val declared = prepareAuthName(ctx)
-  val own = callArgs(ctx, "header").filter { it.v != null &&
-      it.wire.lowercase().let { w -> w == HEADER_AUTH.lowercase() || w == declared } }
-    .map { it.v }.toMutableList()
-  // A call's own header of that name is the caller's credential too.
-  ctx.ctrl.headers?.forEach { (key, value) ->
-    if (value != null && key.lowercase().let { k -> k == HEADER_AUTH.lowercase() || k == declared }) {
-      own.add(value)
-    }
-  }
-  if (own.isNotEmpty()) {
-    // A redirect to another origin drops what the registry knows.
-    own.forEach { ctx.utility!!.cleanAdd(ctx, Struct.stringify(it)) }
-    credentialMark(ctx, true)
-    return spec
-  }
-
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (Option.option(ctx, Option.OPTION["auth"]) == null) {
-    headers.remove(HEADER_AUTH)
-    credentialMark(ctx, false)
-    return spec
-  }
-` + signedBlock(spec.signed, 'headers.remove(HEADER_AUTH)') + `
-  val name = prepareAuthName(ctx)
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if (name != HEADER_AUTH) {
-    headers.remove(HEADER_AUTH)
-  }
-
-  val apikey = Option.option(ctx, Option.OPTION["apikey"])
-` + basicBlock(spec) + `
-` + SKIP + `
-  if (skip) {
-    headers.remove(name)
-  } else {
-    var authPrefix = ""
-    val ap = Option.option(ctx, Option.OPTION["auth.prefix"])
-    if (ap is String) {
-      authPrefix = ap
-    }
-    val apikeyVal = if (apikey is String) apikey else ""
-    // Empty prefix (raw apiKey credential) must not add a leading space.
-    if ("" == authPrefix) {
-      headers[name] = apikeyVal
-    } else {
-      headers[name] = "\$authPrefix \$apikeyVal"
-    }
-  }
-
-  credentialMark(ctx, !skip)
-  return spec
-}
-`
-}
-
-
-function basicBlock(spec: AuthSpec): string {
-  if (!spec.basic) return ''
-
-  return `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  if (true == Option.option(ctx, Option.OPTION["auth.basic"])) {
-    val secret = Option.option(ctx, Option.OPTION["password"])
-    val noApikey = apikey == null || "" == apikey
-    val noSecret = secret == null || "" == secret
-
-    if (noApikey) {
-      headers.remove(name)
-    } else {
-      var basicPrefix = ""
-      val bp = Option.option(ctx, Option.OPTION["auth.prefix"])
-      if (bp is String) {
-        basicPrefix = bp
-      }
-      val b64 = Base64.getEncoder().encodeToString(
-        (apikey.toString() + ":" + (if (noSecret) "" else secret.toString())).toByteArray(Charsets.UTF_8))
-      // The joined, encoded pair is a wire form neither credential's own
-      // registration covers.
-      ctx.utility!!.cleanAdd(ctx, b64)
-      if ("" == basicPrefix) {
-        headers[name] = b64
-      } else {
-        headers[name] = "\$basicPrefix \$b64"
-      }
-    }
-
-    credentialMark(ctx, !noApikey)
-    return spec
-  }
-`
-}
-
-
-function renderQuery(spec: AuthSpec): string {
-  return head(spec) + `import ${spec.kotlinpackage}.core.Context
-import ${spec.kotlinpackage}.core.Spec
-
-private const val QUERY_AUTH = "${ktstr(spec.name)}"
-` + authName('QUERY_AUTH', false) + `
-fun prepareAuth(ctx: Context): Spec {
-  val spec = ctx.spec
-    ?: throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-
-  val query = spec.query
-
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (Option.option(ctx, Option.OPTION["auth"]) == null) {
-    query.remove(QUERY_AUTH)
-    credentialMark(ctx, false)
-    return spec
-  }
-` + signedBlock(spec.signed, 'query.remove(QUERY_AUTH)') + `
-  val name = prepareAuthName(ctx)
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if (name != QUERY_AUTH) {
-    query.remove(QUERY_AUTH)
-  }
-
-  val apikey = Option.option(ctx, Option.OPTION["apikey"])
-
-` + SKIP + `
-  if (skip) {
-    query.remove(name)
-  } else {
-    val apikeyVal = if (apikey is String) apikey else ""
-    // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
-    // thing any API reads; the prefix is a header convention, so
-    // options.auth.prefix is dropped here deliberately rather than silently
-    // concatenated.
-    query[name] = apikeyVal
-  }
-
-  credentialMark(ctx, !skip)
-  return spec
-}
-`
-}
-
-
-function renderCookie(spec: AuthSpec): string {
-  return head(spec) + `import ${spec.kotlinpackage}.core.Context
-import ${spec.kotlinpackage}.core.Spec
-
+` : '') + `import ${pkg}.core.Context
+import ${pkg}.core.Spec
+` + (cookie ? `
 private const val COOKIE_HEADER = "cookie"
-private const val COOKIE_AUTH = "${ktstr(spec.name)}"
-` + authName('COOKIE_AUTH', false) + `
-// The cookie header minus the named pair, every other cookie untouched.
-private fun cookiesWithoutCred(headers: MutableMap<String, Any?>, name: String): String {
-  val existing = headers[COOKIE_HEADER]
-  if (existing !is String || "" == existing) {
-    return ""
-  }
+` : '') + `
+private class AuthPlacement(val where: String, val declared: String, val name: String, val prefix: String)
 
-  return cookieKeep(existing, listOf(name)).joinToString("; ")
+// Where a scheme sends its credential, and under what name. A set of one
+// scheme takes the client's auth.name and auth.prefix options, beneath which
+// make-options sets the scheme's own.
+private fun placement(ctx: Context, scheme: Map<String, Any?>?, lone: Boolean): AuthPlacement {
+  val auth = scheme?.get("auth") as? Map<*, *>
+  val where = auth?.get("in") as? String ?: "header"
+  fun fold(name: String): String = if ("header" == where) name.lowercase() else name
+  val declared = fold(auth?.get("name") as? String ?: "")
+  val asked = if (lone) Option.option(ctx, Option.OPTION["auth.name"]) else null
+  val prefix = if (lone) Option.option(ctx, Option.OPTION["auth.prefix"]) else auth?.get("prefix")
+  return AuthPlacement(where, declared, if (asked is String && "" != asked) fold(asked) else declared,
+    prefix as? String ?: "")
 }
 
-// Set (a value) or remove (null) the named pair, leaving every other cookie
-// in place.
-private fun applyCookie(headers: MutableMap<String, Any?>, name: String, value: String?) {
-  val rest = cookiesWithoutCred(headers, name)
-
-  if (value == null) {
-    if ("" == rest) {
-      headers.remove(COOKIE_HEADER)
+// Sets the credential under a name, or with none removes it.
+private fun authPlace(spec: Spec, where: String, name: String, value: String?) {
+` + (query ? `  if ("query" == where) {
+    if (value == null) {
+      spec.query.remove(name)
     } else {
-      headers[COOKIE_HEADER] = rest
+      spec.query[name] = value
     }
     return
   }
-
-  val pair = "\$name=\$value"
-  headers[COOKIE_HEADER] = if ("" == rest) pair else "\$rest; \$pair"
-}
-
-fun prepareAuth(ctx: Context): Spec {
-  val spec = ctx.spec
-    ?: throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-
-  val headers = spec.headers
-
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (Option.option(ctx, Option.OPTION["auth"]) == null) {
-    applyCookie(headers, COOKIE_AUTH, null)
-    credentialMark(ctx, false)
-    return spec
+` : '') + (cookie ? `  // A cookie has no header of its own: its pair sits in the cookie header.
+  // NO PREFIX IN A COOKIE: it carries a bare \`name=value\` pair.
+  if ("cookie" == where) {
+    val existing = spec.headers[COOKIE_HEADER]
+    val kept = if (existing is String) cookieKeep(existing, listOf(name)) else mutableListOf()
+    if (value != null) {
+      kept.add("\$name=\$value")
+    }
+    if (kept.isEmpty()) {
+      spec.headers.remove(COOKIE_HEADER)
+    } else {
+      spec.headers[COOKIE_HEADER] = kept.joinToString("; ")
+    }
+    return
   }
-` + signedBlock(spec.signed, 'applyCookie(headers, COOKIE_AUTH, null)') + `
-  val name = prepareAuthName(ctx)
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if (name != COOKIE_AUTH) {
-    applyCookie(headers, COOKIE_AUTH, null)
+` : '') + `  dropHeaders(spec.headers, listOf(name))
+  if (value != null) {
+    spec.headers[name] = value
   }
+}
 
-  val apikey = Option.option(ctx, Option.OPTION["apikey"])
-
-` + SKIP + `
-  if (skip) {
-    applyCookie(headers, name, null)
-  } else {
-    val apikeyVal = if (apikey is String) apikey else ""
-    // NO PREFIX IN A COOKIE either - a cookie carries a bare \`name=value\`
-    // pair, not a header's scheme-prefixed credential.
-    applyCookie(headers, name, apikeyVal)
+// What a scheme sends, from the option of its record. Not the held value, as
+// in ts: the secrets feature resolves at the transport, after this step, and
+// places there what it holds.
+private fun schemeCredential(ctx: Context, scheme: Map<String, Any?>): String? {
+` + (spec.basic ? `  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if ("basic" == scheme["kind"]) {
+    val user = Option.slotOption(ctx, scheme, "user")
+    if (user !is String || "" == user) {
+      return null
+    }
+    val pass = Option.slotOption(ctx, scheme, "pass") as? String ?: ""
+    val b64 = Base64.getEncoder().encodeToString("\$user:\$pass".toByteArray(Charsets.UTF_8))
+    // The joined, encoded pair is a wire form neither credential's own
+    // registration covers.
+    ctx.utility!!.cleanAdd(ctx, b64)
+    return b64
   }
-
-  credentialMark(ctx, !skip)
-  return spec
-}
-`
+` : '') + `  return Option.slotOption(ctx, scheme) as? String
 }
 
+// Whether one of these header names is one the scheme sends its credential in.
+private fun carries(ctx: Context, scheme: Map<String, Any?>, lone: Boolean, names: List<String>): Boolean =
+  schemeHeaders(ctx, listOf(scheme), lone).any { it in names }
 
-// A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so nothing is placed here.
-function signedBlock(signed: boolean, clear: string): string {
-  return !signed ? '' : `
-  if ("hmac" == (Option.option(ctx, Option.DERIVED.scheme) as? Map<*, *>)?.get("kind")) {
-    ${clear}
-    return spec
-  }
-`
-}
-
-
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
-function authName(declared: string, header: boolean): string {
-  return `
-// The client's auth.name option, when set, replaces the name the API declares.
-private fun prepareAuthName(ctx: Context): String {
-  val name = Option.option(ctx, Option.OPTION["auth.name"])
-  return if (name is String && "" != name) ${header ? 'name.lowercase()' : 'name'} else ${declared}
-}
-
-${!header ? '' : `// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-private fun ownSpelled(ctx: Context, headers: Map<String, Any?>?): Boolean {
-  val declared = prepareAuthName(ctx)
-  return headers?.keys?.any { it.lowercase().let { k -> k == HEADER_AUTH.lowercase() || k == declared } } == true
-}
-
-`}// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes. None where the secrets
-// feature places the credential, later and perhaps on another thread.
-private fun credentialMark(ctx: Context, sent: Boolean) {
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
+private fun credentialMark(ctx: Context, set: Map<String, Any?>?, lacking: List<Map<String, Any?>>,
+  carried: List<String>, feature: String?) {
   if (Option.secretsActive(ctx)) {
     return
   }
-${!header ? '' : `  if (!sent && ownSpelled(ctx, ctx.spec?.headers)) {
+  val lone = 1 == Option.setSchemes(set).size
+  val missing = lacking.filter { !carries(ctx, it, lone, carried) }
+  if (missing.isEmpty()) {
+    if (lacking.isEmpty()) {
+      ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to true)
+    }
     return
   }
-`}  if (sent) {
-    ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent)
-    return
+  val needs = (set?.get("option") as? List<*>)?.filterIsInstance<String>()?.map { Option.path(it) } ?: listOf()
+  val theirs = missing.flatMap { scheme ->
+    (scheme["slot"] as? Map<*, *>)?.values?.filterIsInstance<String>() ?: listOf()
+  }.map { Option.path(it) }
+  val mark = linkedMapOf<String, Any?>(
+    "sent" to false,
+    "off" to (false == Option.option(ctx, Option.OPTION["auth.active"])),
+    "needs" to needs.toMutableList<Any?>(),
+    "unset" to needs.filter { need ->
+      need in theirs && (Option.optionAt(ctx, need) as? String).isNullOrEmpty()
+    }.toMutableList<Any?>(),
+  )
+  if (feature != null) {
+    mark["feature"] = feature
   }
-  val needs = (Option.option(ctx, Option.DERIVED.scheme) as? Map<*, *>)?.get("needs") as? List<*>
-    ?: ctx.config?.get("needs") as? List<*>
-  val listed = needs?.toMutableList() ?: mutableListOf<Any?>()
-  val unset = listed.filter { (Option.optionAt(ctx, it.toString()) as? String).isNullOrEmpty() }.toMutableList()
-  ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent,
-    "off" to (Option.option(ctx, Option.OPTION["auth"]) == null), "needs" to listed, "unset" to unset)
+  ctx.out["credential"] = mark
+}
+
+fun prepareAuth(ctx: Context): Spec {
+  val spec = ctx.spec
+    ?: throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
+
+  val set = Option.declaredSet(ctx)
+  val schemes = Option.setSchemes(set)
+  val lone = 1 == schemes.size
+  val off = false == Option.option(ctx, Option.OPTION["auth.active"])
+  val own = ownHeaders(ctx)
+  registerHeaders(ctx)
+` + (query || cookie ? `
+  // Every query parameter and cookie the API's first set and this set send
+  // under is this step's, and what it does not send there goes: a credential
+  // left under one would travel beside the set's.
+  for (at in firstSchemes(ctx).map { placement(ctx, it, false) } + schemes.map { placement(ctx, it, lone) }) {
+    if ("header" != at.where) {
+      authPlace(spec, at.where, at.declared, null)
+      authPlace(spec, at.where, at.name, null)
+    }
+  }
+` : '') + `
+  // A client with auth switched off sends no credential, and is marked
+  // before its set is read.
+  var marked = off
+  var signed = false
+  val sends = mutableListOf<Pair<AuthPlacement, String>>()
+  val lacking = mutableListOf<Map<String, Any?>>()
+  var feature: String? = null
+  for (scheme in schemes) {
+    // A call's own header under the scheme's name is its credential.
+    val owned = carries(ctx, scheme, lone, own)
+    if (off) {
+      if (!owned) lacking.add(scheme)
+      continue
+    }
+
+    // The hmac feature writes the signature on each attempt, after this step.
+    val signs = "hmac" == scheme["kind"]
+    if (signs && true == Option.featureOption(ctx, "hmac", "active")) {
+      signed = true
+      continue
+    }
+
+    marked = true
+    if (owned) {
+      continue
+    }
+    val at = placement(ctx, scheme, lone)
+    val cred = if (signs) null else schemeCredential(ctx, scheme)
+    if (cred.isNullOrEmpty()) {
+      lacking.add(scheme)
+      // A token is bought by the secrets feature where the caller holds none.
+      feature = feature ?: (if (signs) "hmac" else if ("secrets" == scheme["feature"]) "secrets" else null)
+    } else {
+      // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+      // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined. A query
+      // or a cookie takes no prefix.
+      sends.add(at to if ("header" == at.where && "" != at.prefix) at.prefix + " " + cred else cred)
+    }
+  }
+
+  if (signed || sends.isNotEmpty()) {
+    dropCallerHeaders(ctx, spec.headers, own, lacking)
+  }
+  // What the caller's own headers carry, read before the credentials go in.
+  val carried = spec.headers.keys.map { it.lowercase() }
+  for ((at, value) in sends) {
+    authPlace(spec, at.where, at.name, value)
+  }
+
+  if (marked) {
+    credentialMark(ctx, set, lacking, carried, feature)
+  }
+  return spec
 }
 `
-}
-
-
-// A Kotlin double-quoted string literal body. These names come from the
-// API's own securityScheme, so they are not guaranteed to be bare
-// identifiers — and `$` has to go too, because Kotlin reads it as a string
-// template introducer rather than as a dollar sign.
-function ktstr(s: string): string {
-  return String(s)
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\$/g, '\\$')
 }
 
 

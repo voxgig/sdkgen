@@ -44,6 +44,17 @@ let scheme =
 
 let header = match getpath_s scheme "hmac.header" with Str h -> h | _ -> ""
 
+(* Whether the project requires the credential of the set the scheme is sent alone in. *)
+let required =
+  match getp config "sets" with
+  | List r ->
+    List.exists (fun set ->
+        (match Sdk_option.schemes_of set with
+         | [one] -> veq (getp one "name") (getp scheme "name")
+         | _ -> false)
+        && (match getp set "credential" with List c -> !c <> [] | _ -> false)) !r
+  | _ -> false
+
 let contains (hay : string) (needle : string) : bool =
   let lh = String.length hay and ln = String.length needle in
   let rec at i = i + ln <= lh && (String.sub hay i ln = needle || at (i + 1)) in
@@ -74,6 +85,17 @@ let without (name : string) : string option =
   | _ -> Some ("this SDK was generated without the " ^ name ^ " feature")
 
 let either a b = match a with Some _ -> a | None -> b
+
+(* Test mode answers from the mock unless the test feature is switched off,
+   as these clients' own transport must answer. *)
+let unmocked (feature : value) : value =
+  match getpath_s config "feature.test", feature with
+  | Map _, List r -> List (ref (List.map clone !r @ [jo [("name", Str "test"); ("active", Bool false)]]))
+  | Map _, Map _ when getp feature "test" = Noval ->
+    let out = clone feature in
+    setp out "test" (jo [("active", Bool false)]);
+    out
+  | _ -> feature
 
 (* ---- the recording transport ---- *)
 
@@ -118,17 +140,14 @@ let over () = {
    answers with the statuses given. *)
 let client (o : over) : sdk_client * wire =
   let w = { sent = ref []; statuses = o.statuses } in
-  let c = Sdk_client.make (at_path (jo [
+  let c = Sdk_client.make (at_path (bound ~key:o.key ~pass:o.secret_ (jo [
       ("test", jo [("active", Bool (not o.live))]);
-      ("apikey", Str o.key);
-      ("secret", Str o.secret_);
       ("base", Str base);
-      ("prefix", Str "");
-      ("suffix", Str "");
-      ("allow", jo [("op", Str "direct,graphql")]);
+      ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
+      ("allow", jo [("op", lst [Str "direct"; Str "graphql"])]);
       ("auth", jo [("scheme", getp scheme "name")]);
       ("system", jo (o.seam @ [("fetch", wire_fetch w)]));
-      ("feature", o.feature)])) in
+      ("feature", unmocked o.feature)]))) in
   (c, w)
 
 let direct ?body ?headers (c : sdk_client) (meth : string) : value =
@@ -148,7 +167,7 @@ let res_err (res : value) : string =
 let record (c : sdk_client) (key : string) : int =
   match getpath_s c.cl_track ("hmac." ^ key) with Num n -> int_of_float n | _ -> -1
 
-let retry () = jo [("active", Bool true); ("minDelay", Num 1.); ("maxDelay", Num 1.);
+let retry () = jo [("active", Bool true); ("delay", jo [("min", Num 1.); ("max", Num 1.)]);
                    ("jitter", Bool false)]
 
 let named name opts = setp opts "name" (Str name); opts
@@ -157,8 +176,12 @@ let named name opts = setp opts "name" (Str name); opts
 let signing_as (c : sdk_client) (format : value) : unit =
   match c.cl_rootctx with
   | Some root ->
-    let held = getp (Sdk_option.option root Sdk_option.derived_scheme) "hmac" in
-    List.iter (fun k -> setp held k (getp format k)) (keysof format)
+    (match List.find_opt (fun s -> getp s "kind" = Str "hmac")
+             (Sdk_option.schemes_of (Sdk_option.option root Sdk_option.derived_set)) with
+     | Some signs ->
+       let held = getp signs "hmac" in
+       List.iter (fun k -> setp held k (getp format k)) (keysof format)
+     | None -> ())
   | None -> ()
 
 let field_of (value : string) (name : string) : string =
@@ -288,17 +311,14 @@ let () =
                    ("headers", jo [("content-type", Str "application/json")]);
                    ("body", Str "{\"id\":\"i1\"}");
                    ("json", json_thunk (jo [("id", Str "i1")]))]) in
-      let c = Sdk_client.make (at_path (jo [
+      let c = Sdk_client.make (at_path (bound ~key:apikey ~pass:secret (jo [
           ("test", jo [("active", Bool false)]);
-          ("apikey", Str apikey);
-          ("secret", Str secret);
           ("base", Str home);
-          ("prefix", Str "");
-          ("suffix", Str "");
-          ("allow", jo [("op", Str "direct,graphql")]);
+          ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
+          ("allow", jo [("op", lst [Str "direct"; Str "graphql"])]);
           ("auth", jo [("scheme", getp scheme "name")]);
           ("system", jo [("fetch", fetch)]);
-          ("feature", jo [("hmac", jo [("active", Bool true)])])])) in
+          ("feature", jo [("hmac", jo [("active", Bool true)])])]))) in
       signing_as c (Sdk_json.json_read vendor_format);
       let res = Sdk_client.direct c (jo [("method", Str "GET"); ("path", Str "/first");
                                          ("ctrl", jo [("transfer", jo [("direction", Str "read")])])]) in
@@ -373,14 +393,42 @@ let () =
       check_int "unsigned: signed none" (record c "signed") 0;
       check_int "unsigned: refused none" (record c "refused") 0);
 
-  (* Switched off by name: an empty map keeps a model default that turns it on. *)
-  case "a live client without the feature is refused" no_scheme (fun () ->
+  (* Switched off by name: an empty map keeps a model default that turns it on.
+   * Where the project requires the credential the client is refused; else it
+   * sends the request unsigned, and the refusal names the feature. *)
+  case "a live client without the feature is refused only where its credential is required" no_scheme
+    (fun () ->
       let off = jo [("hmac", jo [("active", Bool false)])] in
-      let msg =
-        try ignore (client { (over ()) with live = true; feature = off }); ""
-        with Sdk_error_exc e -> e.err_msg in
-      check "inactive: refused at construction" (msg <> "");
-      check ("inactive: " ^ msg) (contains msg "signs every request"));
+      if required then begin
+        let msg =
+          try ignore (client { (over ()) with live = true; feature = off }); ""
+          with Sdk_error_exc e -> e.err_msg in
+        check "inactive: refused at construction" (msg <> "");
+        check ("inactive: " ^ msg) (contains msg "signs every request")
+      end
+      else begin
+        let c, w = client { (over ()) with live = true; feature = off; statuses = [401] } in
+        let u = c.cl_utility in
+        let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
+                        ("alias", jo []); ("transform", jo [])] in
+        let cs = { (Sdk_make_context.default_ctxspec ()) with
+                   cs_opname = Some "list"; cs_point = Some point } in
+        let ctx = u.u_make_context cs c.cl_rootctx in
+        let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+        step (u.u_make_spec ctx);
+        step (u.u_make_request ctx);
+        step (u.u_make_response ctx);
+        check_int "inactive: one request" (List.length !(w.sent)) 1;
+        check "inactive: unsigned" (sent_header w 0 header = Noval);
+        let ending = ": the hmac feature is not active" in
+        (match ctx.c_result with
+         | Some { rt_err = Some e; rt_status; _ } ->
+           check_int "inactive: the status" rt_status 401;
+           let n = String.length e.err_msg and k = String.length ending in
+           check ("inactive: " ^ e.err_msg) (n >= k && String.sub e.err_msg (n - k) k = ending)
+         | _ -> failwith "inactive: a 401 gave no error");
+        print_endline "hmac: a client without the feature constructed and its 401 named the feature"
+      end);
 
   case "nothing secret reaches a diagnostic" no_scheme (fun () ->
       let canary = ["CANARY-ID-r4t7y1u3i9"; "CANARY-SECRET-o2p5a8s1d4"] in

@@ -47,9 +47,12 @@ defmodule ProjectName.Feature.Idempotency do
           S.setprop(headers, header, key)
 
           client = S.getprop(f, "client")
-          track = F.track_node(client, "_idempotency", S.jm(["issued", 0, "last", nil]))
-          S.setprop(track, "issued", S.getprop(track, "issued") + 1)
-          S.setprop(track, "last", key)
+
+          F.locked(f, fn ->
+            track = F.track_node(client, "_idempotency", S.jm(["issued", 0, "last", nil]))
+            S.setprop(track, "issued", S.getprop(track, "issued") + 1)
+            S.setprop(track, "last", key)
+          end)
         end
       end
     end
@@ -95,11 +98,10 @@ defmodule ProjectName.Feature.Idempotency do
     if v == nil or v == false or v == 0 or v == "", do: d, else: v
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

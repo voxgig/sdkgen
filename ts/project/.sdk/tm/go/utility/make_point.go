@@ -159,7 +159,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 		if action := OpAction(ctx); "" != action {
 			opname += ":" + action
 		}
-		allowOp, _ := core.Option(ctx, core.OPTION["allow.op"]).(string)
+		allowOp := core.AllowText(core.Option(ctx, core.OPTION["allow.op"]))
 		return nil, ctx.MakeError("point_op_allow",
 			"Operation \""+opname+
 				"\" not allowed by SDK option "+core.OptionPath("allow.op")+" value: \""+allowOp+"\"")

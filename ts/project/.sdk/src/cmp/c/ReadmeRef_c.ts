@@ -1,6 +1,8 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -83,7 +85,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const optionKeys = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+    const optionKeys = 0 === optionDocs(model, ['extend', 'utility'], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
@@ -215,31 +217,7 @@ Entity* ${evar} = ${acc}(client, NULL);
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -394,26 +372,29 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`c
+        Content(`\`\`\`c
 PNError* err = NULL;
 ${Name}SDK* client = ${ident}_sdk_new(cmap(1,
-    "feature", cmap(${activeFeatures.length},
+    "feature", cmap(${off.length},
 `)
-      activeFeatures.map((f: any, i: number) => {
-        const comma = i < activeFeatures.length - 1 ? ',' : ')'
-        Content(`        "${f.name}", cmap(1, "active", v_bool(true))${comma}
+        off.map((f: any, i: number) => {
+          const comma = i < off.length - 1 ? ',' : ')'
+          Content(`        "${f.name}", cmap(1, "active", v_bool(true))${comma}
 `)
-      })
-      Content(`), &err);
+        })
+        Content(`), &err);
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

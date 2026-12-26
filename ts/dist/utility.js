@@ -37,6 +37,7 @@ const graphqlPoint_1 = require("./helpers/graphqlPoint");
 const quickstart_1 = require("./helpers/quickstart");
 const packageMeta_1 = require("./helpers/packageMeta");
 const facts_1 = require("./helpers/facts");
+const credential_1 = require("./helpers/credential");
 const option_1 = require("./helpers/option");
 function resolvePath(ctx$, path) {
     const base = null == ctx$.cmpfolder ? ctx$.folder : ctx$.cmpfolder;
@@ -256,13 +257,18 @@ const SPEC_FACTS = {
 };
 // The argument kinds a call routes outside the body.
 const ROUTED_KINDS = ['header', 'cookie', 'query'];
-// A list, load or remove takes a match, not data. Routed to a method that
-// carries a body, it sends the fields that body declares there.
 const MATCH_OPS = ['list', 'load', 'remove'];
-const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
-function matchBodyFields(opname, pt) {
-    return MATCH_OPS.includes(opname) && BODY_METHODS.includes(String(pt.m).toUpperCase()) &&
-        Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
+// The data fields that fill the path, less those the body declares or transforms.
+function pathFields(opname, pt, kept, alias) {
+    if (MATCH_OPS.includes(opname) || 'graphql' === pt.k) {
+        return [];
+    }
+    const reqform = JSON.stringify(pt.t?.req) ?? '';
+    const names = (0, jostraca_1.each)(pt.g?.params).filter((arg) => false !== arg.a)
+        .flatMap((arg) => [arg.n, alias?.[arg.n]]);
+    return [...new Set(names)]
+        .filter((name) => null != name && !kept.includes(name) && !reqform.includes('`reqdata.' + name + '`'))
+        .map((name) => ({ name }));
 }
 // A point's own servers (apidef's `sv`), shaped as the config gives the client's.
 function pointServers(pt) {
@@ -308,13 +314,17 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                         ...(ROUTED_KINDS.includes(kind) && kept.includes(arg.n) ? { field: true } : {}),
                         ...('query' === kind ? querySerialization(arg) : {}),
                     }))]));
+                const path = pathFields(opname, pt, kept, alias);
+                if (0 < path.length) {
+                    args.path = path;
+                }
                 // Runtime hooks expose descriptive names independently of the model schema.
                 return {
                     active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
                     segments: pt.s, parts: (0, pointPath_1.pointParts)(pt), rename: pt.r,
                     transform: pt.t, args, select: pt.q, live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
-                    body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
+                    body: pt.rb, response: pt.rs, alias, fields: (0, opShape_1.matchBodyFields)(opname, pt),
                     servers: pointServers(pt),
                 };
             }),
@@ -325,12 +335,8 @@ function withPointParts(op, fields = [], entityName = '', ident) {
 // The options a generated config holds, which every client starts from beneath
 // the caller's own.
 function configOptions(model) {
-    const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
     const headers = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.config.headers`, { required: false }) || {};
-    const authIn = resolveAuthIn(model);
     const authName = resolveAuthName(model);
-    // PrepareAuth composes Basic only in the header; elsewhere nothing reads the flag.
-    const authBasic = isHttpBasicAuth(model) && 'header' === authIn;
     let baseUrl = '';
     try {
         baseUrl = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.info.servers.0.url`);
@@ -339,40 +345,65 @@ function configOptions(model) {
     const svars = (0, serverVars_1.serverVariables)(model);
     const options = { base: baseUrl };
     if (0 < svars.length) {
-        options.server = svars.reduce((a, v) => (a[v.name] = v.dflt, a), {});
+        options.server = { variable: svars.reduce((a, v) => (a[v.name] = v.dflt, a), {}) };
     }
-    // The placement only where it is not the default, as every Config literal writes it.
+    // The name only where it is not the default, as every Config literal writes it.
     if (isAuthActive(model)) {
         options.auth = {
             prefix: resolveAuthPrefix(model),
-            ...(authBasic ? { basic: true } : {}),
-            ...('header' === authIn ? {} : { in: authIn }),
             ...('Authorization' === authName ? {} : { name: authName }),
         };
     }
     options.headers = headers;
-    options.entity = Object.fromEntries((0, jostraca_1.each)(entity).map((e) => [e.name, {}]));
     return options;
 }
-// A scheme the client can choose: the credentials it is refused without, the
-// options that set one, and the auth options it sets beneath the caller's. The
-// primary's are the config's own.
+// A scheme a client that reads no sets can choose: its kind, the record each of
+// its slots reads, the credentials it is refused without, the options that set
+// one, and its placement. The primary's prefix and name are the config's own
+// options. An exchange kind is the bearer scheme such a client sends.
 function configScheme(scheme, primary) {
+    const legacy = credential_1.EXCHANGE_KINDS.includes(scheme.kind);
     const out = {
-        name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential], needs: [...scheme.needs],
+        name: scheme.scheme, kind: legacy ? 'bearer' : scheme.kind,
+        slot: legacy ? { token: scheme.slot.token } : { ...scheme.slot },
+        credential: [...scheme.credential], needs: [...scheme.needs],
     };
     if ('hmac' === scheme.kind) {
         out.hmac = scheme.hmac;
     }
     else {
-        out.auth = scheme.primary && null != primary ? { ...primary } : {
-            prefix: scheme.prefix,
-            ...('basic' === scheme.kind && 'header' === scheme.in ? { basic: true } : {}),
-            in: scheme.in,
-            name: scheme.name,
-        };
+        out.auth = scheme.primary && null != primary ?
+            { ...primary, ...('header' === scheme.in ? {} : { in: scheme.in }) } :
+            { prefix: scheme.prefix, in: scheme.in, name: scheme.name };
     }
     return out;
+}
+// A set a client can choose, with each of its schemes: its kind, the record
+// each slot reads, its placement or signing format, its exchange, and the
+// feature it needs where the caller holds no token.
+function configSet(set, schemes) {
+    return {
+        name: set.name,
+        scheme: set.scheme.map((name) => {
+            const s = schemes.find((each) => name === each.scheme);
+            return {
+                name, kind: s.kind, slot: { ...s.slot },
+                ...('hmac' === s.kind ? { hmac: s.hmac } :
+                    { auth: { prefix: s.prefix, in: s.in, name: s.name } }),
+                ...(null == s.exchange ? {} : { exchange: s.exchange }),
+                ...('' === (0, credential_1.kindFeature)(s.kind) ? {} : { feature: (0, credential_1.kindFeature)(s.kind) }),
+            };
+        }),
+        option: [...set.option],
+        credential: [...set.credential],
+    };
+}
+// The schemes a client that reads no sets chooses among: the primary, and each
+// scheme a set holds alone.
+function aloneSchemes(schemes, sets) {
+    const alone = new Set(sets.filter((set) => 1 === set.scheme.length)
+        .map((set) => set.scheme[0]));
+    return schemes.filter((s) => s.primary || alone.has(s.scheme));
 }
 function configDefinition(model, targetname) {
     const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`);
@@ -414,6 +445,7 @@ function configDefinition(model, targetname) {
                 name: s.name, url: s.url,
                 ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
                 ...('' === s.scheme ? {} : { scheme: s.scheme }),
+                ...('' === s.set ? {} : { set: s.set }),
             }));
         }
         const auth = (0, facts_1.fact)(kit, 'auth');
@@ -424,8 +456,19 @@ function configDefinition(model, targetname) {
             def.needs = [...auth.needs];
         }
         const schemes = (0, facts_1.fact)(kit, 'schemes');
-        if (!auth.suppressed && schemes.some((s) => '' !== s.scheme)) {
-            def.schemes = schemes.map((s) => configScheme(s, options.auth));
+        const sets = (0, facts_1.fact)(kit, 'sets');
+        if (!auth.suppressed) {
+            def.schemes = (0 < schemes.length ? aloneSchemes(schemes, sets) : [{
+                    scheme: '', primary: true, kind: auth.kind, slot: auth.slot, in: auth.in,
+                    credential: auth.credential, needs: auth.needs,
+                }]).map((s) => configScheme(s, options.auth));
+            def.sets = 0 < sets.length ? sets.map((set) => configSet(set, schemes)) : [{
+                    name: '',
+                    scheme: [{ name: '', kind: auth.kind, slot: { ...auth.slot },
+                            auth: { prefix: auth.prefix, in: auth.in, name: auth.name } }],
+                    option: Object.values(auth.slot).filter((id) => auth.needs.includes(kit.fact.option?.[id]?.path ?? id)),
+                    credential: Object.values(auth.slot).filter((id) => auth.credential.includes(kit.fact.option?.[id]?.path ?? id)),
+                }];
         }
         placedDefaults(model, targetname, options, featureDefs);
     }

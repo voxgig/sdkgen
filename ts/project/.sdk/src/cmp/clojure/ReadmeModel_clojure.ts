@@ -30,7 +30,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', and `list` to a `vector` of\nentities, one per record' : ''
 
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### make-sdk
@@ -59,7 +59,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Function | Signature | Description |
 | --- | --- | --- |
-| \`options-map\` | \`(client) -> map\` | Deep copy of current SDK options. |
+| \`options\` | \`(client) -> map\` | Deep copy of current SDK options. |
 | \`get-utility\` | \`(client) -> utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(client fetchargs) -> map\` | Build an HTTP request definition without sending. Raises on error. |
 | \`direct\` | \`(client fetchargs) -> map\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |

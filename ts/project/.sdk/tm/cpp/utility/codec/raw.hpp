@@ -56,7 +56,7 @@ inline Value rawReadBounded(CtxPtr ctx, std::size_t max, const std::string& code
 
 // The core read of a slot's bytes holds the rules the feature holds, by the
 // same functions: only a 200 carries the file; uncoded, of a declared type;
-// exactly its declared length, within maxBuffer; a read that fails is
+// exactly its declared length, within limit.buffer; a read that fails is
 // binary_truncated.
 inline Value rawReadFile(CtxPtr ctx, std::size_t max) {
   ResponsePtr response = ctx->response;

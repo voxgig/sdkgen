@@ -143,7 +143,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ? `\n    "${ENVVAR.apikey}" => "",${authSecret ? `\n    "${ENVVAR.secret}" => "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n        "apikey" => env["${ENVVAR.apikey}"],${authSecret ? `\n        "secret" => env["${ENVVAR.secret}"],` : ''}`
+    ? `\n        **Runner.credential(env["${ENVVAR.apikey}"]${authSecret ? `, env["${ENVVAR.secret}"]` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -154,10 +154,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n    "${ENVVAR.server[v.name]}" => ${formatRubyValue(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        "server" => {${svars
+        "server" => { "variable" => {${svars
       .map((v: any) => `
           "${v.name}" => env["${ENVVAR.server[v.name]}"],`).join('')}
-        },`
+        } },`
 
   const idnames = [...new Set([...(dobasic ? buildIdNames(entity, basicflow as any) : []),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]

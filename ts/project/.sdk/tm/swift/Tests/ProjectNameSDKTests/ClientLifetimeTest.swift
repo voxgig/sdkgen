@@ -50,7 +50,7 @@ final class ClientLifetimeTest: XCTestCase {
 
   func liveOptions(_ wire: Wire, _ features: Value) -> VMap {
     return SdkRunner.atPath(vm(
-      ("auth", .null), ("base", .string("http://127.0.0.1:1")),
+      ("auth", .map(vm(("active", .bool(false))))), ("base", .string("http://127.0.0.1:1")),
       ("system", .map(vm(("fetch", .nat(wire.fetch))))), ("feature", features)))
   }
 
@@ -63,7 +63,7 @@ final class ClientLifetimeTest: XCTestCase {
       for name in gp(SdkConfig.makeConfig(), "feature").asMap.map({ Array($0.entries.keys) }) ?? [] {
         on.entries[name] = .map(vm(("active", .bool(true))))
       }
-      let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(vm(("feature", .map(on)))))
+      let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(vm(("feature", .map(on)))))
       _ = client.direct(vm(("path", .string("/thing"))))
       let failed = client.getUtility().makeContext(["opname": "load"], client.getRootCtx())
       XCTAssertThrowsError(try client.getUtility().makeError(failed, failed.makeError("thing_failed", "failed")))
@@ -86,14 +86,14 @@ final class ClientLifetimeTest: XCTestCase {
     let wire = Wire(held: false)
     let retry = ClientLifetimeTest.hasFeature("retry")
     let features: Value = retry ? .map(vm(("retry", .map(vm(
-      ("active", .bool(true)), ("retries", .int(1)), ("minDelay", .int(0)), ("maxDelay", .int(0))))))) : .map(VMap())
+      ("active", .bool(true)), ("count", .int(1)), ("delay", .map(vm(("min", .int(0)), ("max", .int(0)))))))))) : .map(VMap())
     let fetchdef = vm(("method", .string("GET")), ("headers", .map(VMap())))
 
     weak var gone: ProjectNameSDK?
     var root: Context? = nil
     var utility: Utility? = nil
     do {
-      let client = ProjectNameSDK(liveOptions(wire, features))
+      let client = try ProjectNameSDK(liveOptions(wire, features))
       gone = client
       root = client.getRootCtx()
       utility = client.getUtility()
@@ -126,7 +126,7 @@ final class ClientLifetimeTest: XCTestCase {
     let wire = Wire(held: true)
     weak var gone: ProjectNameSDK?
     do {
-      let client = ProjectNameSDK(liveOptions(wire, .map(vm(("timeout", .map(vm(("active", .bool(true)), ("ms", .int(100)))))))))
+      let client = try ProjectNameSDK(liveOptions(wire, .map(vm(("timeout", .map(vm(("active", .bool(true)), ("ms", .int(100)))))))))
       gone = client
       let res = client.direct(vm(("path", .string("/thing"))))
       XCTAssertEqual(gp(res, "ok"), .bool(false), "the held request did not time out")

@@ -18,21 +18,26 @@ defmodule ProjectName.MakeUrl do
         {"", Context.make_error(ctx, "url_no_result", "Expected context result property to be defined.")}
 
       true ->
-        joined =
-          S.join(
-            S.jt([S.getprop(spec, "base"), S.getprop(spec, "prefix"), S.getprop(spec, "path"), S.getprop(spec, "suffix")]),
-            "/",
-            true
-          )
-
-        # A route ending in a slash keeps it, as defined or as passed to direct(), for
-        # Django, and a host with no path takes /, or luasocket reads a query as the host.
-        orig = S.getprop(S.getprop(ctx, "point"), "orig")
+        followed = S.getprop(spec, "followed") == true
+        base = S.getprop(spec, "base")
         path = S.getprop(spec, "path")
         suffix = S.getprop(spec, "suffix")
 
+        # join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+        joined =
+          cond do
+            not followed -> S.join(S.jt([base, S.getprop(spec, "prefix"), path, suffix]), "/", true)
+            base == "" -> "/" <> String.trim_leading(path, "/")
+            true -> base <> "/" <> String.replace_prefix(path, "/", "")
+          end
+
+        # A route ending in a slash keeps it, as defined or as passed to direct(), for
+        # Django, and a host with no path takes /, or luasocket reads a query as the host.
+        # A followed link keeps its own ending, whatever the route's.
+        orig = S.getprop(S.getprop(ctx, "point"), "orig")
+
         slashed =
-          (is_binary(orig) and String.ends_with?(orig, "/")) or
+          (not followed and is_binary(orig) and String.ends_with?(orig, "/")) or
             (is_binary(path) and String.ends_with?(path, "/"))
 
         url0 =

@@ -166,16 +166,31 @@ write example. A per-language `ReadmeEntity` calls
 `ReadmeEntityFiles({ target, entity, lang })` for the first entity with a
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
-examples. Both write nothing for an entity with no slot.
+examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
+first lists the header and cookie arguments of the entity's operations, other
+than a read of bytes.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
+
+#### `ReadmeRefFieldUse`
+
+```ts
+ReadmeRefFieldUse({ entity })
+```
+
+The table of an entity's section of `REFERENCE.md` that marks, for each field,
+the operations whose call takes it, which each per-language `ReadmeRef` writes
+after the field table. It says nothing of what an operation returns, since the
+model does not record that. An entity gets the table where one of its fields
+has a type or a need of its own in some operation, and where some operation
+takes a field.
 
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language
 `ReadmeRef` writes after the constructor's options. It lists each server the
-API declares, by the name the `server` option takes and with its URL, from the
+API declares, by the name the `server.name` option takes and with its URL, from the
 `servers` fact. Where the model declares one server or none, it writes nothing.
 
 #### `TargetLicense` and `TargetVersion`
@@ -243,15 +258,11 @@ a credential only when the project sets
 
 ### `clientOptions(model) → ClientOption[]`
 
-The rows of a client options table as 4.66.0 gave them, as
-`{ name, kind, desc }`, where `kind` is `string`, `map` or `list`. The server
-variables come first where the server URL is a template, marked required when
-one has no default. The API key and the Basic secret follow where the
-generated `PrepareAuth` places them, then each option a caller sets that an
-active [option record](./model.md#mainkitoptionid) declares, from a fixed
-list, and `feature`. A component written against these rows keeps working.
-The bundled targets read [`optionDocs`](#optiondocsmodel-omit--optiondoc)
-instead, which lists every option the records hold, under its path.
+The rows of a client options table, as
+[`optionDocs`](#optiondocsmodel-omit--optiondoc) gives them: every option
+the records hold, under its path. Until 5.0.0 the rows were
+`{ name, kind, desc }`, from a fixed list; a component that prints `kind`
+reads `type` now.
 
 ### `optionPath(model, id) → string | null`
 
@@ -271,11 +282,19 @@ out. `jsObject(pairs, indent?)` prints the pairs as a JavaScript object
 literal: on one line, or, given an `indent`, one key per line, each note a
 comment on the line before its key.
 
+### `credentialIds(model) → string[]`
+
+The ids of the options the primary security scheme reads, its credential's
+first: `apikey`, `token`, `username` and `password`, or `key.id` and
+`key.secret`, unless the project binds others. Empty where the model takes
+no credential. A component that prints a client's credential reads its id
+here, and its path through `optionPath` or `optionPairs`.
+
 ### `serverVariableOption(model) → string`
 
 The id of the option a caller passes the server URL's variables in:
 `server.variable` where the model has that record active, else
-`server.name`, which takes a server's name or its variables.
+`server.name`.
 
 ### `guardModel(model, log?) → model`
 
@@ -525,6 +544,12 @@ result, from the variable for one of its items: `statusList`, or
 `status_list` or `status-list` where the language's `words` part says
 `snake` or `kebab`.
 
+### `entityOpPhrase(op, name) → string`
+
+What an example's call does to one record, for the comment over it:
+`entityOpPhrase('create', 'planet')` is `Create a new planet`, and any other
+operation reads as `Update a specific planet` does.
+
 ### Example helpers
 
 What a target's language and wording modules build an example from:
@@ -543,6 +568,15 @@ What a target's language and wording modules build an example from:
   first example makes on the entity `x.entity`, as `{ expr, resultVar,
   isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,
   `update` or `patch`.
+- **`mockExample(ent, op, lit, more?) → { key, record, call }`** — a
+  test-mode example of the operation `op`: the `record` it seeds under `key`
+  and what its `call` sends to find that record, each a list of `[name,
+  literal]` pairs. `lit` writes the literal of one member, `{ name, type, id,
+  text }`, where `id` says that the member holds the key and `text` is what a
+  string holds; it returns `null` to leave the member out. `record` is `null`
+  for a `create`, which reads no record, and `call` is `null` where the call
+  takes no argument. `more` adds that many of the fields a create requires to
+  the record.
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and
@@ -611,9 +645,9 @@ list the same rows.
 ### `configOptions(model) → object`
 
 The options a generated config holds, which every client starts from beneath
-the caller's own: `base` from the first server, `server` with each URL
-variable's default, `auth` where the client takes a credential, the
-project's `headers`, and an empty entry per active entity. `configDefinition`
+the caller's own: `base` from the first server, `server.variable` with each
+URL variable's default, `''` where it has none, `auth` where the client
+takes a credential, and the project's `headers`. `configDefinition`
 writes it as the config's `options`, and the client options table reads its
 defaults from it. For a target that reads its options through the table,
 `configDefinition` moves each default to its option's path, and leaves out a
@@ -699,7 +733,9 @@ The typed-model subsystem (full picture:
   sentinel (`` `$STRING` ``, …, or the `['`$ONE`', [members]]` union
   form) to a concrete type name in `lang`, from the `type` part of its
   module. An unknown sentinel reads as the language's `type.any`, and a
-  language with no `type` part as `any`; it never throws.
+  language with no `type` part as `any`; it never throws. `` `$BINARY` ``,
+  which `opTypeShape` gives to the content of a file, reads as the language's
+  `STRING` where the module names none.
   **`canonKey(sentinel) → string`**
   normalizes a sentinel to its bare key (`'`$STRING`' → 'STRING'`).
 - **`OP_SUFFIX`** / **`opTypeName(Name, op) → string`** — the generated
@@ -708,7 +744,9 @@ The typed-model subsystem (full picture:
   members with the required/optional decision applied (the partiality
   policy). A body member that only some of the op's endpoints send is
   optional, and its `requiredBy` lists the endpoints that send and require
-  it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
+  it, each as `METHOD /path`. Where the definition names no member of the
+  body, the entity's fields stand in for it, each optional and marked
+  `assumed`. **`opParams(op)`** is the underlying param
   merge (dedupe by name; required = intersection across points; `$action`
   points excluded). Where the routes differ in path and no parameter is
   required on all of them, both take the entity's own route alone: the one
@@ -722,10 +760,15 @@ The typed-model subsystem (full picture:
   it, and otherwise optional with `requiredBy` naming the routes that
   require it. Where routes give a parameter different types, it takes
   either, as a `$ONE` union. The members are `opRequestShape`'s, in its
-  order, then the parameters only other routes declare, so a member the
-  type had keeps its position. Where `opRequestShape` gives the entity's
+  order, then the parameters only other routes declare, then the body that a
+  list, load or remove sends, then the headers and cookies, so a member the
+  type had keeps its position. An item of that body, a header or a cookie
+  says where it goes (`in`), and the last two the name they have there
+  (`wire`). Where `opRequestShape` gives the entity's
   fields because the own route declares no parameter, the type keeps those
-  fields.
+  fields. `actions` holds the shape of each action of an op that has a plain
+  route beside them: its name (`action`), its `items`, and whether its body is
+  raw bytes (`raw`).
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
@@ -1101,6 +1144,11 @@ In `go` the control is the operation's last argument:
 planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
 	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
+
+`direct()` and `prepare()` take the same control under `ctrl`, and
+`graphql()` as its last argument. The `headers` that `direct()` and
+`prepare()` take beside `path` are the call's own too, and one of them
+replaces a header of the same name in `ctrl`, whatever its case.
 
 ## Test kit
 

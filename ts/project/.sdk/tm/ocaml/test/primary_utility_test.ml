@@ -29,7 +29,7 @@ let client () : sdk_client = Sdk_client.test ()
  * section's setup cannot reach it through ctx.options. *)
 let client_for (r : R.run) (name : string) : sdk_client =
   match R.tostruct (R.getset r [name; "DEF"; "setup"; "a"]) with
-  | Map _ as setup -> Sdk_client.test_with Noval (Testutil.at_path setup)
+  | Map _ as setup -> Sdk_client.test_with Noval setup
   | _ -> Sdk_client.test ()
 
 (* A LIVE context from a corpus map. The utilities read and MUTATE spec,
@@ -47,6 +47,9 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
     | Str s -> { (default_ctxspec ()) with cs_opname = Some s }
     | _ -> default_ctxspec ()
   in
+  (* A control of the case's own: with none, a context with no op name shares
+   * the client's root control, and a case's write there reaches every later one. *)
+  cs.cs_ctrl <- Some (match R.getp ctxmap "ctrl" with Map _ as m -> m | _ -> empty_map ());
   let c = u.u_make_context cs cl.cl_rootctx in
   (match R.getp ctxmap "spec" with
    | Map _ as m -> c.c_spec <- Some (new_spec m)
@@ -103,9 +106,8 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
   c
 
 (* A case's options, read by its context rather than its client's table. *)
-let own_options (c : ctx) (given : value) : unit =
-  c.c_options <- Testutil.at_path given;
-  c.c_optable <- None
+let own_options (c : ctx) (given : value) : ctx =
+  { c with c_options = given; c_optable = None }
 
 (* The corpus speaks camelCase; this port stores rs_status_text / rt_ok. A
  * neutral-named view is what the match assertions read. *)
@@ -149,9 +151,10 @@ let publish (ctxmap : value) (c : ctx) =
 type auth_cred = { ac_query : bool; ac_name : string; ac_pair : string }
 
 let auth_credential (scheme : value) : auth_cred option =
-  let auth = jo [("prefix", Str ""); ("basic", Bool false)] in
+  let auth = jo [("prefix", Str "")] in
   if not (is_noval scheme) then setp auth "scheme" scheme;
-  let cl = Sdk_client.test_with Noval (Testutil.at_path (jo [("apikey", Str "PROBE"); ("auth", auth)])) in
+  let cl = Sdk_client.test_with Noval
+      (Testutil.at_path (Testutil.bound ~key:"PROBE" (jo [("auth", auth)]))) in
   let c = ctx_from cl (jo []) in
   let sp = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   c.c_spec <- Some sp;
@@ -277,9 +280,40 @@ let sourced (c : ctx) : unit =
 let body_guarded f c =
   try f c with Body_error e | Sdk_error_exc e -> raise (Failure e.err_msg)
 
+(* The options a case gives, by id or by a former path, where this SDK sets
+ * them, with what make_options returns; an error naming an option by a former
+ * name names it by today's. *)
+let translated_corpus (spec : value) : unit =
+  List.iter (fun (name, section) ->
+      (match getp (getp section "DEF") "setup" with
+       | Map _ as setup ->
+         List.iter (fun (key, opts) -> match opts with
+             | Map _ -> setp setup key (Testutil.translated opts)
+             | _ -> ()) (Testutil.entries_of setup)
+       | _ -> ());
+      List.iter (fun (_, group) ->
+          match getp group "set" with
+          | List r ->
+            List.iter (fun kase ->
+                List.iter (fun keys ->
+                    let holder = List.fold_left getp kase keys in
+                    match getp holder "options" with
+                    | Map _ as opts -> setp holder "options" (Testutil.translated opts)
+                    | _ -> ()) [["ctx"]; ["in"]; ["in"; "config"]];
+                (match name, getp (getp kase "match") "out" with
+                 | "makeOptions", (Map _ as out) -> setp (getp kase "match") "out" (Testutil.translated out)
+                 | _ -> ());
+                (match getp kase "err" with
+                 | Str err -> setp kase "err" (Str (Testutil.renamed_text err))
+                 | _ -> ())) !r
+          | _ -> ()) (Testutil.entries_of section)) (Testutil.entries_of spec)
+
 let () =
   let testfile = if Array.length Sys.argv > 1 then Sys.argv.(1) else "SDKREL/.sdk/test/test.json" in
-  let r = R.make_run testfile "primary" in
+  let r =
+    let whole = R.tostruct (O.loadspec testfile) in
+    translated_corpus (getp whole "primary");
+    R.make_run_spec (R.toomni whole) "primary" in
 
   let cl = client () in
   let u = cl.cl_utility in
@@ -305,7 +339,7 @@ let () =
     (fun args ->
        let ctxmap = arg args 0 in
        let c = ctx_from cl ctxmap in
-       (match R.getp ctxmap "options" with Map _ as m -> own_options c m | _ -> ());
+       let c = match R.getp ctxmap "options" with Map _ as m -> own_options c m | _ -> c in
        let config = R.getp ctxmap "config" in
        (match config with Map _ -> c.c_config <- config | _ -> ());
        let str v = match v with Str s -> s | _ -> "" in
@@ -338,12 +372,17 @@ let () =
    * credential is the regression this section exists to catch. *)
   (match getp (Testutil.at_home (getp (Sdk_config.make_config ()) "options")) "auth" with
    | Map _ ->
+     (* Testutil keys options where the generator sets them, so the setup goes there and back. *)
      let setup = match R.tostruct (R.getset r ["prepareAuth"; "DEF"; "setup"; "a"]) with
-       | Map _ as m -> m | _ -> empty_map () in
-     (match Testutil.keyed setup with
-      | None -> R.withhold r "prepareAuth" Testutil.unkeyed (R.getset r ["prepareAuth"; "basic"])
+       | Map _ as m -> Testutil.at_home m | _ -> empty_map () in
+     (* The case sends its key as given: a scheme that encodes or signs it cannot. *)
+     (match Testutil.keyed ~kinds:Testutil.raw setup with
+      | None ->
+        R.withhold r "prepareAuth"
+          (if Option.is_none (Testutil.keyed setup) then Testutil.unkeyed else Testutil.unraw)
+          (R.getset r ["prepareAuth"; "basic"])
       | Some setup ->
-        match auth_credential (getpath_s setup "auth.scheme") with
+        match auth_credential (getpath_s setup (Testutil.id_home "auth.scheme")) with
         | None ->
           r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
                           :: r.R.failures
@@ -378,9 +417,7 @@ let () =
         (fun args ->
            let ctxmap = arg args 0 in
            let c = ctx_from cl ctxmap in
-           (match R.getp ctxmap "options" with Map _ as o -> own_options c o | _ -> ());
-           (match R.getp (R.getp ctxmap "ctrl") "transfer" with
-            | Map _ as t -> c.c_ctrl.ctrl_transfer <- t | _ -> ());
+           let c = match R.getp ctxmap "options" with Map _ as o -> own_options c o | _ -> c in
            let out = body_guarded f c in
            publish ctxmap c;
            out)
@@ -451,13 +488,9 @@ let () =
 
   primary_args "makeOptions" (fun args ->
       let inv = arg args 0 in
-      let c = ctx_from cl (jo []) in
-      let config = R.getp inv "config" in
-      (match getp config "options" with
-       | Map _ as given -> let cfg = clone config in setp cfg "options" (Testutil.at_path given); c.c_config <- cfg
-       | _ -> c.c_config <- config);
-      c.c_options <- Testutil.at_path (R.getp inv "options");
-      Testutil.at_home (make_options_util c));
+      let c = { (ctx_from cl (jo [])) with c_options = R.getp inv "options" } in
+      c.c_config <- R.getp inv "config";
+      make_options_util c);
 
   primary_args "makeError" (fun args ->
       let a0 = arg args 0 in

@@ -93,7 +93,7 @@ function call(
   const ctx: any = {
     out: {},
     op: { name: opname, input, points: opoints },
-    options: { allow: { op: opname } },
+    options: { allow: { op: [opname] } },
     client: { options: () => ({ headers: {} }) },
     utility: { struct, param: pipe.param, makeError: (_c: any, err: any) => { throw err } },
     match: stored.match || {},
@@ -334,7 +334,7 @@ describe('routing: an argument travels where the definition puts it', () => {
   for (const lang of Object.keys(PIPES)) {
 
     // Sent as body={"api_key":"x","database_id":1}, with no query string.
-    test(lang + ': a create sends its query argument in the query, not the body', () => {
+    test(lang + ': a create sends its path and query arguments there, not in the body', () => {
       const args = { database_id: 1, api_key: 'x', idempotency_key: 'k1', page: 2 }
       const before = JSON.stringify(args)
 
@@ -344,7 +344,7 @@ describe('routing: an argument travels where the definition puts it', () => {
         path: '/public/database/1/permission/paged/list',
         query: { apiKey: 'x' },
         headers: { 'idempotency-key': 'k1' },
-        body: { database_id: 1, page: 2 },
+        body: { page: 2 },
       })
       strictEqual(JSON.stringify(args), before, 'the caller\'s data was changed')
     })
@@ -355,7 +355,7 @@ describe('routing: an argument travels where the definition puts it', () => {
         { data: { api_key: 'stored', idempotency_key: 'stored' } })
       deepStrictEqual(out.query, {})
       deepStrictEqual(out.headers, {})
-      deepStrictEqual(out.body, { database_id: 1 })
+      deepStrictEqual(out.body, {})
     })
   }
 })

@@ -373,6 +373,7 @@ sub _follow {
   $spec->{prefix} = '';
   $spec->{path} = $path // '';
   $spec->{suffix} = '';
+  $spec->{followed} = 1;
   $spec->{query} = \%query;
   return;
 }

@@ -73,23 +73,24 @@ public class HmacFeature : BaseFeature
         var format = Format!;
         var testmode = SdkOption.Option(ctx, SdkOption.DERIVED.TestMode) is true;
 
-        var held = Held();
-        var id = Filled(held) ? held! : SdkOption.Option(ctx, SdkOption.OPTION["apikey"]) as string ?? "";
-        var secret = SdkOption.Option(ctx, SdkOption.OPTION["password"]) as string ?? "";
-        if ("" == id || "" == secret)
+        var scheme = SigningScheme(ctx);
+        // Each read as the secrets feature resolved it, where it is on.
+        var secret = SdkOption.HeldOption(ctx, SdkOption.SlotId(scheme, "secret")) as string ?? "";
+        var id = SdkOption.HeldOption(ctx, SdkOption.SlotId(scheme, "id")) as string ?? "";
+        if (!Filled(id) || !Filled(secret))
         {
             if (testmode)
             {
                 return fetchdef;
             }
-            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + SdkOption.Path("apikey") +
-                " and " + SdkOption.Path("password") + " options, and " +
-                SdkOption.Path("" != id ? "password" : "apikey") + " is not set");
+            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + SlotPath(scheme, "id") +
+                " and " + SlotPath(scheme, "secret") + " options, and " +
+                SlotPath(scheme, Filled(id) ? "secret" : "id") + " is not set");
         }
 
         var key = KeyBytes(secret, Str(format, "decode")) ??
             throw Refuse(ctx, "hmac_secret",
-                "the " + SdkOption.Path("password") + " option is not " + Str(format, "decode"));
+                "the " + SlotPath(scheme, "secret") + " option is not " + Str(format, "decode"));
 
         var signParts = Parts(format, "sign");
         var valueParts = Parts(format, "value");
@@ -137,7 +138,7 @@ public class HmacFeature : BaseFeature
         values["signature"] = Encode(Hmac(Str(format, "digest"), key,
             Encoding.UTF8.GetBytes(Fill(signParts, values))), Str(format, "output"));
 
-        Signed++;
+        Interlocked.Increment(ref Signed);
         var output = new Dictionary<string, object?>(fetchdef)
         {
             ["headers"] = WithHeader(StructUtils.GetProp(fetchdef, "headers"), Str(format, "header"),
@@ -148,25 +149,20 @@ public class HmacFeature : BaseFeature
 
     private ProjectNameError Refuse(Context ctx, string code, string why)
     {
-        Refused++;
+        Interlocked.Increment(ref Refused);
         return ctx.MakeError(code, why);
     }
 
-    // The secrets feature, where this SDK carries it, holds what it resolved or
-    // bought; it is reached by name because a trimmed SDK has no such class.
-    private string? Held()
-    {
-        var secrets = _client?.Features.FirstOrDefault(f => "secrets" == f.GetName() && f.GetActive());
-        return secrets?.GetType().GetMethod("Credential")?.Invoke(secrets, null) as string;
-    }
+    // The chosen set's signing scheme; none where the client authenticates some other way.
+    private static Dictionary<string, object?>? SigningScheme(Context ctx) =>
+        SdkOption.SetSchemes(SdkOption.AuthSet(ctx)).FirstOrDefault(s => "hmac".Equals(StructUtils.GetProp(s, "kind")));
 
-    // The chosen scheme's format; none where the client authenticates some other way.
-    public static Dictionary<string, object?>? SigningFormat(Context ctx)
-    {
-        var scheme = SdkOption.Option(ctx, SdkOption.DERIVED.Scheme);
-        return null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]) || !"hmac".Equals(StructUtils.GetProp(scheme, "kind"))
-            ? null : StructUtils.GetProp(scheme, "hmac") as Dictionary<string, object?>;
-    }
+    public static Dictionary<string, object?>? SigningFormat(Context ctx) =>
+        StructUtils.GetProp(SigningScheme(ctx), "hmac") as Dictionary<string, object?>;
+
+    // Where a caller sets the option a slot of the scheme reads.
+    private static string SlotPath(Dictionary<string, object?>? scheme, string slot) =>
+        SdkOption.Path(SdkOption.SlotId(scheme, slot) ?? slot);
 
     private static bool Filled(object? value) => value is string s && "" != s;
 

@@ -1,12 +1,14 @@
 
-import { test, describe } from 'node:test'
-import { ok } from 'node:assert'
+import { before, test, describe } from 'node:test'
+import { deepStrictEqual, ok } from 'node:assert'
 
 import { Jostraca, Project, Folder, File } from 'jostraca'
 import { memfs } from 'memfs'
 
 import { ReadmeRefFeatures } from '../dist/cmp/ReadmeRefFeatures'
 import { applyFacts } from '../dist/helpers/facts'
+
+import { bundledTargets, docsRoot, generateFiles, makeModel } from './generateharness'
 
 
 // The slice of each feature model the REFERENCE notes read: transport and hooks.
@@ -88,5 +90,45 @@ describe('REFERENCE feature notes', () => {
     const out = await render(['cost', 'retry'])
     ok(section(out, 'cost').includes('- Also attaches to pipeline hooks.'))
     ok(!section(out, 'retry').includes('Also attaches'))
+  })
+})
+
+
+describe('the activation example of each REFERENCE', () => {
+
+  const FEATURES_IN = ['log', 'retry', 'test']
+  let targets: string[] = []
+
+  before(() => {
+    const all: Record<string, any> = makeModel(bundledTargets(), undefined, '', []).main.kit.target
+    targets = Object.keys(all).filter((t: string) => '' === all[t].consumes).sort()
+  })
+
+  // The text between the features table and what each feature does, by target.
+  const examples = async (on: string[]): Promise<[string, string][]> => {
+    const extra = on.map((name) => `main: kit: feature: ${name}: config: options: active: true\n`).join('')
+    const files = await generateFiles(makeModel(targets, undefined, extra, FEATURES_IN), docsRoot({ nodes: [] }))
+    return targets.map((target: string) => {
+      const features = files[target + '/REFERENCE.md'].split('\n## Features\n')[1]
+        .split('\n### Configuring features\n')[0]
+      for (const name of FEATURES_IN) ok(features.includes('| `' + name + '` |'), target + ': no row for ' + name)
+      return [target, features.slice(features.lastIndexOf(' |\n') + 3)]
+    })
+  }
+
+  test('switches on the features that start off, and no other', async () => {
+    for (const [on, off] of [[[], FEATURES_IN], [['log'], ['retry', 'test']], [['retry', 'test'], ['log']]]) {
+      for (const [target, text] of await examples(on)) {
+        const code = /^\n\nFeatures are activated via the `feature` option:\n\n```\w+\n([^]*)\n```\n+$/.exec(text)?.[1]
+        ok(null != code, target + ', ' + on + ' on: no example in: ' + text)
+        deepStrictEqual(FEATURES_IN.filter((name) => new RegExp('\\b' + name + '\\b').test(code)), off, target + ':\n' + code)
+        const counted = /"feature", cmap\((\d+),/.exec(code)?.[1]
+        ok(null == counted ? 'c' !== target : off.length === Number(counted), target + ':\n' + code)
+      }
+    }
+  })
+
+  test('is left out where every feature starts on', async () => {
+    deepStrictEqual((await examples(FEATURES_IN)).filter(([, text]) => '' !== text.trim()), [])
   })
 })
