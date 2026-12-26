@@ -310,7 +310,7 @@ private:
   }
 
   static std::string lower(std::string text) {
-    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (auto& c : text) c = ascii::lower(c);
     return text;
   }
 
@@ -325,8 +325,8 @@ private:
       if (text[i] == '+') {
         out += ' ';
       } else if (text[i] == '%' && i + 2 < text.size() &&
-                 std::isxdigit(static_cast<unsigned char>(text[i + 1])) &&
-                 std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+                 ascii::xdigit(text[i + 1]) &&
+                 ascii::xdigit(text[i + 2])) {
         out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
         i += 2;
       } else {

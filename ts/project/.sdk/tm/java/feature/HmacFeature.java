@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -65,7 +66,7 @@ public class HmacFeature extends BaseFeature {
     String header = (String) this.format.get("header");
     if (ctx.cleancfg != null && ctx.cleancfg.get("keys") instanceof List
         && !ctx.utility.cleanSecret.apply(ctx, header, "")) {
-      ((List<String>) ctx.cleancfg.get("keys")).add(header.toLowerCase().replaceAll("[-_]", ""));
+      ((List<String>) ctx.cleancfg.get("keys")).add(header.toLowerCase(Locale.ROOT).replaceAll("[-_]", ""));
     }
 
     final Utility.FetcherFn inner = ctx.utility.fetcher;
@@ -132,7 +133,7 @@ public class HmacFeature extends BaseFeature {
 
     Map<String, String> values = new LinkedHashMap<>();
     values.put("method", String.valueOf(
-        fetchdef.get("method") == null ? "GET" : fetchdef.get("method")).toUpperCase());
+        fetchdef.get("method") == null ? "GET" : fetchdef.get("method")).toUpperCase(Locale.ROOT));
     values.put("path", path
         + ("path+query".equals(fmt.get("path")) && !query.isEmpty() ? "?" + query : ""));
     values.put("query", query);
@@ -210,7 +211,7 @@ public class HmacFeature extends BaseFeature {
       return "stream";
     }
     if ("multipart".equals(Struct.getpath(ctx.point, List.of("body", "kind")))
-        || headerValue(fetchdef.get("headers"), "content-type").toLowerCase().startsWith("multipart/")) {
+        || headerValue(fetchdef.get("headers"), "content-type").toLowerCase(Locale.ROOT).startsWith("multipart/")) {
       return "multipart";
     }
     if (body == null) {

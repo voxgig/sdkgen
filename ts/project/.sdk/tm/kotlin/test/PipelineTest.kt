@@ -57,29 +57,38 @@ class PipelineTest {
   private data class Resolved(val opts: MutableMap<String, Any?>, val ctx: Context)
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   private fun resolveOpts(feature: Any?): Resolved {
     val client = plClient(null)
     val utility = client.getUtility()
-    val options = linkedMapOf<String, Any?>("feature" to feature)
+    val options = RunnerSupport.atPath(linkedMapOf("feature" to feature))
+    val server = linkedMapOf<String, Any?>(
+      "name" to Option.walk(options, RunnerSupport.pathOf("server.name")),
+      "url" to "https://order.example.test",
+    )
     val generated = linkedMapOf<String, Any?>()
     for (name in listOf("cache", "metrics", "retry", "test")) generated[name] = linkedMapOf<String, Any?>()
-    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(), "feature" to generated)
+    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(),
+      "servers" to listOf(server), "feature" to generated)
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["client"] = client
     ctxmap["utility"] = utility
-    ctxmap["options"] = RunnerSupport.atPath(options)
+    ctxmap["options"] = options
     ctxmap["config"] = cfg
     val ctx = utility.makeContext(ctxmap, client.getRootCtx())
     return Resolved(utility.makeOptions(ctx), ctx)
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   private fun featureOrder(resolved: Resolved): String {
     val raw = Option.option(resolved.ctx, Option.DERIVED.featureorder)
     val names = mutableListOf<String>()
     if (raw is List<*>) {
       for (o in raw) {
-        names.add(o as? String ?: "")
+        val name = o as? String ?: ""
+        if (true == Option.featureOption(resolved.ctx, name, "active")) names.add(name)
       }
     }
     return names.joinToString(",")
@@ -485,6 +494,90 @@ class PipelineTest {
     assertNotNull(ctx.ctrl.explain!!["fetchdef"], "expected explain.fetchdef recorded")
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private fun undeclaredBodySpec(data: MutableMap<String, Any?>, call: MutableMap<String, Any?>? = null): Spec {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    ctx.point = fhMap(
+      "method", "PUT", "parts", listOf("thing", "{id}", "seen"), "params", listOf("id"),
+      "args", fhMap(
+        "params", listOf(fhMap("name", "id", "orig", "id", "kind", "param")),
+        "header", listOf(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+        "query", listOf(fhMap("name", "full", "orig", "full", "kind", "query")),
+        "path", listOf(fhMap("name", "id")),
+      ),
+      "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+      "body", fhMap("kind", "none"),
+    )
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    val spec = Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)))
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = utility.prepareBody(ctx)
+    utility.makeFetchDef(ctx)
+    return spec
+  }
+
+  // The call's own headers, or else the client's.
+  private fun ownHeaders(call: MutableMap<String, Any?>? = null): MutableMap<String, Any?> =
+    LinkedHashMap(call ?: fhMap("content-type", "application/json"))
+
+  private fun sentHeaders(method: String, body: Any? = null, call: MutableMap<String, Any?>? = null): Any? {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.ctrl.headers = call
+    val spec = reqSpec()
+    spec.method = method
+    spec.body = body
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    return utility.makeFetchDef(ctx)["headers"]
+  }
+
+  @Test
+  fun makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+    assertEquals(fhMap(), sentHeaders("DELETE"))
+  }
+
+  @Test
+  fun makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+    val own = fhMap("Content-Type", "text/plain")
+    assertEquals(own, sentHeaders("DELETE", null, own))
+  }
+
+  @Test
+  fun makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+    assertEquals(ownHeaders(), sentHeaders("DELETE", fhMap("x", 1)))
+    assertEquals(ownHeaders(), sentHeaders("GET"))
+  }
+
+  @Test
+  fun prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true))
+    assertEquals(null, spec.body)
+    assertEquals(fhMap(), spec.headers)
+    assertEquals(fhMap("id", "t1"), spec.params)
+  }
+
+  @Test
+  fun prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"))
+    assertEquals(null, spec.body)
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers)
+  }
+
+  @Test
+  fun prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"))
+    assertEquals(fhMap("note", "n"), spec.body)
+    assertEquals(fhMap("content-type", "application/json"), spec.headers)
+  }
+
   // With no origin in the base, a path that starts with // names a host.
   @Test
   fun makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
@@ -500,6 +593,29 @@ class PipelineTest {
       ctx.result = Result(linkedMapOf())
       assertEquals(url, utility.makeUrl(ctx))
     }
+  }
+
+  @Test
+  fun makeUrl_theParametersFollowTheQueryAPathHolds() {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    fun asked(path: String, query: MutableMap<String, Any?> = linkedMapOf()): String {
+      val ctx = plCtx(client, utility, null)
+      ctx.spec = Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query))
+        .also { it.authquery.add("api_key") }
+      ctx.result = Result(linkedMapOf())
+      val url = utility.makeUrl(ctx)
+      assertFalse(ctx.result!!.resmatch!!.containsKey("api_key"))
+      return url
+    }
+    assertEquals("http://h/x?page=2", asked("/x?page=2"))
+    assertEquals("http://h/x?page=2&size=5", asked("/x?page=2", fhMap("size", 5)))
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked("/x?page=2", fhMap("api_key", "KEY01")))
+    assertEquals("http://h/x?page=2&size=5#top", asked("/x?page=2#top", fhMap("size", 5)))
+    assertEquals("http://h/x?size=5", asked("/x?", fhMap("size", 5)))
+    assertEquals("http://h/x/?next=https://a/b", asked("/x/?next=https://a/b"))
+    assertEquals("http://h/x/u1?user=u1", asked("/x/{id}?user={id}"))
+    assertEquals("url_param_missing", errCodeOf { asked("/x?user={name}") })
   }
 
   @Test
@@ -710,10 +826,8 @@ class PipelineTest {
     return AuthCredential.actual(ctx.spec!!, cred)
   }
 
-  // Where no credential is placed, a header under the scheme's name is the
-  // caller's and goes out; a query or cookie credential is dropped.
-  private fun left(cred: AuthCredential?): Any? =
-    if ("headers" == cred?.bag && "" == cred.pair) "stale" else null
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+  private fun left(cred: AuthCredential?): Any? = cred?.let { it.pair + "stale" }
 
   @Test
   fun prepareAuth_guardsMissingSpec() {
@@ -779,6 +893,34 @@ class PipelineTest {
     val sdkopts = authKeyed(authOpts("K", fhMap("active", false)))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     assertEquals(left(cred), placedOver(sdkopts, cred))
+  }
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one. A query argument gives way.
+  @Test
+  fun prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
+    several()
+    val sdkopts = authKeyed(authOpts("K", fhMap("prefix", "")))
+    val cred = AuthCredential.discover(authScheme(sdkopts)) ?: return
+    val kind = if ("" != cred.pair) "cookie" else if ("query" == cred.bag) "query" else "header"
+    val name = if ("cookie" == kind) cred.pair.dropLast(1) else cred.name
+    val upper = name.uppercase().let { if (it == name) name.lowercase() else it }
+    val (seeded, wanted) = when (kind) {
+      "header" -> fhMap("x-other", "1", upper, "stale") to fhMap("x-other", "1", name, sent(sdkopts, "K"))
+      "cookie" -> fhMap("Cookie", "other=1; $upper=2; $name=stale") to fhMap("cookie", "other=1; $upper=2; $name=K")
+      else -> fhMap("other", "1", upper, "2", name, "stale") to fhMap("other", "1", upper, "2", name, "K")
+    }
+    val passed = if ("query" == kind) wanted else seeded
+    for ((given, want) in listOf(fhMap() to wanted, fhMap("own", "stale") to passed)) {
+      val client = plClient(sdkopts)
+      val ctx = plCtx(client, client.getUtility(), null)
+      ctx.spec = authSpec(null)
+      ctx.point = fhMap("args", fhMap(kind, mutableListOf<Any?>(fhMap("name", "own", "orig", name))))
+      ctx.reqmatch = given
+      cred.container(ctx.spec!!).putAll(seeded)
+      client.getUtility().prepareAuth(ctx)
+      assertEquals(want, cred.container(ctx.spec!!), "$given")
+    }
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

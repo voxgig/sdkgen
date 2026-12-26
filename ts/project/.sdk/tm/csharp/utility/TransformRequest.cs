@@ -127,7 +127,7 @@ public static partial class SdkUtility
         }
         foreach (var kv in src)
         {
-            if (!output.ContainsKey(kv.Key) && !known.Contains(kv.Key) && !kv.Key.StartsWith("$"))
+            if (!output.ContainsKey(kv.Key) && !known.Contains(kv.Key) && !kv.Key.StartsWith('$'))
             {
                 output[kv.Key] = kv.Value;
             }

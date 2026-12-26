@@ -739,8 +739,11 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("makeOptions-basic", func(t *testing.T) {
 		runsection(t, "makeOptions", func(args ...any) (any, error) {
 			in, _ := args[0].(map[string]any)
+			// Test mode, so a case may leave out an option this SDK requires.
+			options := merged(core.ToMapAny(in["options"]))
+			place(options, pathOf("test.active"), true)
 			ctx := utility.MakeContext(map[string]any{
-				"options": core.ToMapAny(in["options"]),
+				"options": options,
 				"config":  core.ToMapAny(in["config"]),
 			}, nil)
 			ctx.Client = client

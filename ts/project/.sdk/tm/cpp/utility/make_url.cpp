@@ -75,21 +75,23 @@ std::string makeUrl(CtxPtr ctx) {
   if (!spec) throw ctx->makeError("url_no_spec", "Expected context spec property to be defined.");
   if (!result) throw ctx->makeError("url_no_result", "Expected context result property to be defined.");
 
-  Value joinParts = vlist({Value(spec->base), Value(spec->prefix), Value(spec->path), Value(spec->suffix)});
+  // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  const std::string route = partUrl(spec->path)[0];
+  std::string tail = spec->path.substr(route.size());
+  Value joinParts = vlist({Value(spec->base), Value(spec->prefix), Value(route), Value(spec->suffix)});
   std::string url = Struct::join(joinParts, "/", true);
-  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
   if (spec->followed) {
-    size_t lead = 0 == spec->path.rfind('/', 0) ? 1 : 0;
-    while (spec->base.empty() && lead < spec->path.size() && '/' == spec->path[lead]) lead++;
-    url = spec->base + "/" + spec->path.substr(lead);
+    size_t lead = 0 == route.rfind('/', 0) ? 1 : 0;
+    while (spec->base.empty() && lead < route.size() && '/' == route[lead]) lead++;
+    url = spec->base + "/" + route.substr(lead);
   }
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
   // A followed link keeps its own ending, whatever the route's.
   Value orig = !spec->followed && ctx->point.is_map() ? getp(ctx->point, "orig") : Value::undef();
-  const bool slashed = (orig.is_string() && !orig.as_string().empty() && '/' == orig.as_string().back()) ||
-    (!spec->path.empty() && '/' == spec->path.back());
+  const std::string declared = orig.is_string() ? partUrl(orig.as_string())[0] : "";
+  const bool slashed = (!declared.empty() && '/' == declared.back()) || (!route.empty() && '/' == route.back());
   if (slashed && spec->suffix.empty() && (url.empty() || '/' != url.back())) {
     url += "/";
   }
@@ -110,7 +112,9 @@ std::string makeUrl(CtxPtr ctx) {
       if ("." == text || ".." == text) {
         throw ctx->makeError("url_param_invalid", "URL path parameter " + key + " cannot be \"" + text + "\".");
       }
-      url = replace_all(url, "{" + key + "}", Struct::escurl(Value(text)));
+      const std::string fill = Struct::escurl(Value(text));
+      url = replace_all(url, "{" + key + "}", fill);
+      tail = replace_all(tail, "{" + key + "}", fill);
       map_put(resmatch, key, val);
     }
   }
@@ -119,12 +123,12 @@ std::string makeUrl(CtxPtr ctx) {
   // The base's own placeholders are server variables, resolved with the options.
   std::string base = spec->base;
   while (!base.empty() && '/' == base.back()) base.pop_back();
-  const std::string route = 0 == url.compare(0, base.size(), base) ? url.substr(base.size()) : url;
+  const std::string filled = (0 == url.compare(0, base.size(), base) ? url.substr(base.size()) : url) + tail;
   std::string unfilled;
-  for (size_t at = route.find('{'); std::string::npos != at; at = route.find('{', at + 1)) {
-    size_t end = route.find_first_of("{}/", at + 1);
-    if (std::string::npos != end && '}' == route[end] && end > at + 1) {
-      unfilled += (unfilled.empty() ? "" : ", ") + route.substr(at, end - at + 1);
+  for (size_t at = filled.find('{'); std::string::npos != at; at = filled.find('{', at + 1)) {
+    size_t end = filled.find_first_of("{}/", at + 1);
+    if (std::string::npos != end && '}' == filled[end] && end > at + 1) {
+      unfilled += (unfilled.empty() ? "" : ", ") + filled.substr(at, end - at + 1);
       at = end;
     }
   }
@@ -132,7 +136,9 @@ std::string makeUrl(CtxPtr ctx) {
     throw ctx->makeError("url_param_missing", "URL path has no value for " + unfilled + ".");
   }
 
-  std::string qsep = "?";
+  const auto [bare, own, fragment] = partUrl(tail);
+  url += own;
+  std::string qsep = own.empty() ? "?" : '?' == own.back() || '&' == own.back() ? "" : "&";
   for (const auto& item : Struct::items(spec->query)) {
     std::string key = as_str(pair_key(item));
     Value val = pair_val(item);
@@ -149,7 +155,13 @@ std::string makeUrl(CtxPtr ctx) {
   }
 
   result->resmatch = resmatch;
-  return url;
+  return url + fragment;
+}
+
+std::array<std::string, 3> partUrl(const std::string& url) {
+  const std::string bare = url.substr(0, url.find('#'));
+  const std::string route = bare.substr(0, bare.find('?'));
+  return {route, bare.substr(route.size()), url.substr(bare.size())};
 }
 
 }  // namespace util

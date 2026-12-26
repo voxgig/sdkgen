@@ -32,8 +32,31 @@ function stringLiteral(language: Language, text: string): string {
 }
 
 
+// A JSON value as code on one line.
+function valueLiteral(language: Language, val: any): string {
+  const { str, num, truth, nul, list, map } = language.value ?? {}
+  if (null == val) {
+    return nul ?? 'null'
+  }
+  if ('string' === typeof val) {
+    return null == str ? stringLiteral(language, val) : str(val)
+  }
+  if (Array.isArray(val)) {
+    const items = val.map((item) => valueLiteral(language, item))
+    return null == list ? '[' + items.join(', ') + ']' : list(items)
+  }
+  if ('object' === typeof val) {
+    const pairs = Object.entries(val).map(([k, v]): [string, string] => [k, valueLiteral(language, v)])
+    return null != map ? map(pairs) : 0 === pairs.length ? '{}' :
+      '{ ' + pairs.map(([k, v]) => stringLiteral(language, k) + ': ' + v).join(', ') + ' }'
+  }
+  return 'boolean' === typeof val ? (truth ?? String)(val) : (num ?? String)(val)
+}
+
+
 export {
   sourceString,
   stringLiteral,
   templateSafe,
+  valueLiteral,
 }

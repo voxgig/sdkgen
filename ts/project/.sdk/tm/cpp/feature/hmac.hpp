@@ -7,7 +7,6 @@
 #define SDK_FEATURE_HMAC_HPP
 
 #include <atomic>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -54,7 +53,7 @@ public:
       if (keys.is_list()) {
         std::string norm;
         for (char c : header) {
-          if ('-' != c && '_' != c) norm += static_cast<char>(std::tolower((unsigned char)c));
+          if ('-' != c && '_' != c) norm += ascii::lower(c);
         }
         std::unique_lock<std::shared_mutex> guard(cleanRegistryLock());
         keys.as_list()->push_back(Value(norm));
@@ -221,7 +220,7 @@ private:
   }
 
   static std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper((unsigned char)c));
+    for (auto& c : s) c = ascii::upper(c);
     return s;
   }
 
@@ -258,8 +257,8 @@ private:
       if (secret.empty() || 0 != secret.size() % 2) return false;
       out.clear();
       for (size_t i = 0; i < secret.size(); i += 2) {
-        if (!std::isxdigit((unsigned char)secret[i]) ||
-            !std::isxdigit((unsigned char)secret[i + 1])) {
+        if (!ascii::xdigit(secret[i]) ||
+            !ascii::xdigit(secret[i + 1])) {
           return false;
         }
         out += static_cast<char>(std::stoi(secret.substr(i, 2), nullptr, 16));

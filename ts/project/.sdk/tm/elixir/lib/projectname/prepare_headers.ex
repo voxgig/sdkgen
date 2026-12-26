@@ -3,7 +3,7 @@
 defmodule ProjectName.PrepareHeaders do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Clean, Media, Param, Utility}
+  alias ProjectName.{Clean, MakeUrl, Media, Param, Utility}
   alias ProjectName.Option, as: O
 
   @spec prepare_headers_impl(Utility.vmap()) :: Utility.vmap()
@@ -35,35 +35,37 @@ defmodule ProjectName.PrepareHeaders do
     end)
 
     # A cookie argument travels in the cookie header, form serialized and
-    # percent-encoded, replacing a cookie of the same name among those the
-    # caller's headers already send.
-    sent = Enum.filter(Param.call_args(ctx, "cookie"), fn {_name, _wire, val} -> val != nil end)
+    # percent-encoded, replacing a same-named cookie the caller's headers send.
+    args = for {_name, wire, val} <- Param.call_args(ctx, "cookie"), val != nil, do: {wire, val}
 
-    if sent != [] do
-      names =
-        Enum.flat_map(sent, fn {_name, wire, val} ->
-          if S.ismap(val), do: Enum.map(S.keysof(val), &S.escurl/1), else: [wire]
-        end)
+    names =
+      Enum.flat_map(args, fn {wire, val} ->
+        if S.ismap(val), do: Enum.map(S.keysof(val), &S.escurl/1), else: [wire]
+      end)
 
-      given =
-        Enum.filter(H.entries(out), fn {k, _} -> is_binary(k) and String.downcase(k) == "cookie" end)
+    pairs = for {wire, val} <- args, pair = cookie_pair(wire, val), pair != "", do: pair
 
-      kept = Enum.flat_map(given, fn {_, v} -> if is_binary(v), do: cookie_keep(v, names), else: [] end)
-
-      Enum.each(given, fn {k, _} -> S.delprop(out, k) end)
-
-      pairs =
-        Enum.flat_map(sent, fn {_name, wire, val} ->
-          case cookie_pair(wire, val) do
-            "" -> []
-            pair -> [pair]
-          end
-        end)
-
-      if kept ++ pairs != [], do: S.setprop(out, "cookie", Enum.join(kept ++ pairs, "; "))
-    end
+    # One cookie header goes out, however often the caller spells its name.
+    spelled = Enum.count(S.keysof(out), &(String.downcase(&1) == "cookie"))
+    if args != [] or spelled > 1, do: set_cookies(out, sent_cookies(out, names) ++ pairs)
 
     out
+  end
+
+  # The cookies these headers send, however the header is spelled, less the named ones.
+  @spec sent_cookies(term(), [binary()]) :: [binary()]
+  def sent_cookies(headers, names) do
+    for {key, val} <- H.entries(headers),
+        is_binary(val) and String.downcase(key) == "cookie",
+        cookie <- cookie_keep(val, names),
+        do: cookie
+  end
+
+  @spec set_cookies(term(), [binary()]) :: :ok
+  def set_cookies(headers, cookies) do
+    drop_headers(headers, ["cookie"])
+    if cookies != [], do: S.setprop(headers, "cookie", Enum.join(cookies, "; "))
+    :ok
   end
 
   # Removes the headers of these lower-case names, whatever their own case.
@@ -95,84 +97,176 @@ defmodule ProjectName.PrepareHeaders do
     out
   end
 
-  # The lower-case names of the headers a call passes itself.
-  @spec own_headers(Utility.vmap()) :: [binary()]
-  def own_headers(ctx) do
-    args = for {_name, wire, val} <- Param.call_args(ctx, "header"), val != nil, do: wire
-    call = H.to_map(S.getpath(ctx, "ctrl.headers"))
-    given = for {key, val} <- H.entries(call), val != nil, do: key
-    Enum.map(args ++ given, &String.downcase/1)
+  # A name after the place it is sent in. A header's has no case; a cookie's
+  # and a query parameter's have one.
+  @spec placed(binary(), binary()) :: binary()
+  def placed("header", name), do: "header:" <> String.downcase(name)
+  def placed(where, name), do: where <> ":" <> name
+
+  defp parted(pair) do
+    [name | rest] = String.split(pair, "=", parts: 2)
+    {String.trim(name), rest |> List.first("") |> String.trim()}
   end
 
-  # The schemes of each set the API declares, in order.
-  defp set_schemes(ctx) do
-    for {_i, set} <- H.entries(S.getpath(ctx, "config.sets")), do: O.schemes(set)
+  defp unescaped(text) do
+    decoded = URI.decode(text)
+    if String.valid?(decoded), do: decoded, else: text
+  rescue
+    ArgumentError -> text
   end
 
-  # The schemes of the API's first set.
-  @spec first_schemes(Utility.vmap()) :: [term()]
-  def first_schemes(ctx), do: List.first(set_schemes(ctx), [])
+  # The names, decoded, and the values of the query a path holds.
+  defp path_query(path) when is_binary(path) do
+    {_route, query, _fragment} = MakeUrl.part_url(path)
 
-  # The lower-case names of the headers the schemes send a credential in.
-  @spec scheme_headers(Utility.vmap(), [term()], boolean()) :: [binary()]
-  def scheme_headers(ctx, schemes, lone) do
+    for pair <- query |> String.replace_prefix("?", "") |> String.split("&"), pair != "" do
+      {name, val} = parted(pair)
+      {unescaped(name), val}
+    end
+  end
+
+  defp path_query(_path), do: []
+
+  defp cookie_names(cookies), do: Enum.map(cookies, &placed("cookie", elem(parted(&1), 0)))
+
+  defp names_in(headers, query, path) do
+    given = fn bag -> for {key, val} <- H.entries(bag), val != nil, do: key end
+    asked = given.(query) ++ Enum.map(path_query(path), &elem(&1, 0))
+
+    Enum.map(given.(headers), &placed("header", &1)) ++
+      cookie_names(sent_cookies(headers, [])) ++ Enum.map(asked, &placed("query", &1))
+  end
+
+  # The names a call passes itself: in its headers, in the header and cookie
+  # arguments its operation declares, and in the query of a direct call or of
+  # the path. A query argument gives way to the client's credential: the types
+  # name it, so a call may pass a placeholder there.
+  @spec own_names(Utility.vmap()) :: [binary()]
+  def own_names(ctx) do
+    point = S.getprop(ctx, "point")
+    direct = S.getprop(S.getprop(ctx, "out"), "direct")
+    given = fn kind -> for {_name, wire, val} <- Param.call_args(ctx, kind), val != nil, do: {wire, val} end
+    cookies = Enum.flat_map(given.("cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
+
+    Enum.map(given.("header"), fn {wire, _val} -> placed("header", wire) end) ++
+      cookie_names(cookies) ++
+      names_in(S.getpath(ctx, "ctrl.headers"), S.getprop(direct, "query"),
+        S.getprop(direct, "path") || S.getprop(point, "orig"))
+  end
+
+  # The names what the request carries is sent under.
+  @spec sent_names(Utility.vmap()) :: [binary()]
+  def sent_names(ctx) do
+    spec = S.getprop(ctx, "spec")
+    names_in(S.getprop(spec, "headers"), S.getprop(spec, "query"), S.getprop(spec, "path"))
+  end
+
+  # The sets the API declares, in order.
+  @spec config_sets(Utility.vmap()) :: [term()]
+  def config_sets(ctx), do: Enum.map(H.entries(S.getpath(ctx, "config.sets")), &elem(&1, 1))
+
+  # The names the schemes send a credential under, a lone one's as the client renames it too.
+  @spec scheme_names(Utility.vmap(), [term()], boolean()) :: [binary()]
+  def scheme_names(ctx, schemes, lone) do
     asked = if lone, do: O.option(ctx, O.entry("auth.name"))
 
     names =
       Enum.flat_map(schemes, fn scheme ->
-        cond do
-          S.getprop(scheme, "kind") == "hmac" -> [O.walk(scheme, "hmac.header")]
-          H.str_or(O.walk(scheme, "auth.in"), "header") == "header" -> [O.walk(scheme, "auth.name"), asked]
-          true -> []
+        if S.getprop(scheme, "kind") == "hmac" do
+          [{"header", O.walk(scheme, "hmac.header")}]
+        else
+          where = H.str_or(O.walk(scheme, "auth.in"), "header")
+          [{where, O.walk(scheme, "auth.name")}, {where, asked}]
         end
       end)
 
-    for name <- names, is_binary(name) and name != "", do: String.downcase(name)
+    for {where, name} <- names, is_binary(name) and name != "", do: placed(where, name)
   end
 
-  # Whether one of these header names is one the scheme sends its credential in.
+  # The names these sets and the client's own send a credential under.
+  @spec credential_names(Utility.vmap(), [term()]) :: [binary()]
+  def credential_names(ctx, sets) do
+    schemes = O.schemes(O.declared_set(ctx))
+
+    scheme_names(ctx, Enum.flat_map(sets, &O.schemes/1), false) ++
+      scheme_names(ctx, schemes, length(schemes) == 1)
+  end
+
+  # Whether one of these names is one the scheme sends under.
   @spec carries?(Utility.vmap(), term(), boolean(), [binary()]) :: boolean()
   def carries?(ctx, scheme, lone, held),
-    do: Enum.any?(scheme_headers(ctx, [scheme], lone), &(&1 in held))
+    do: Enum.any?(scheme_names(ctx, [scheme], lone), &(&1 in held))
 
-  # Beside a credential of the client's, a caller's header under a scheme's
+  # Beside a credential of the client's, what the caller set under a scheme's
   # name stays only where the call passes it or its scheme lacks a credential.
-  @spec drop_caller_headers(Utility.vmap(), term(), [binary()], [term()]) :: :ok
-  def drop_caller_headers(ctx, headers, own, lacking) do
-    schemes = O.schemes(O.declared_set(ctx))
-    lone = length(schemes) == 1
-    kept = own ++ scheme_headers(ctx, lacking, lone)
-    names = scheme_headers(ctx, first_schemes(ctx), false) ++ scheme_headers(ctx, schemes, lone)
-    drop_headers(headers, Enum.reject(names, &(&1 in kept)))
+  # Takes the rest out of the headers, and returns the query parameters that go.
+  @spec drop_caller(Utility.vmap(), term(), [binary()], [term()]) :: [binary()]
+  def drop_caller(ctx, headers, own, lacking) do
+    kept = own ++ scheme_names(ctx, lacking, length(O.schemes(O.declared_set(ctx))) == 1)
+    gone = Enum.reject(credential_names(ctx, Enum.take(config_sets(ctx), 1)), &(&1 in kept))
+
+    sent_in = fn where ->
+      for name <- gone, String.starts_with?(name, where), do: String.replace_prefix(name, where, "")
+    end
+
+    drop_headers(headers, sent_in.("header:"))
+    cookies = sent_cookies(headers, sent_in.("cookie:"))
+    if length(cookies) < length(sent_cookies(headers, [])), do: set_cookies(headers, cookies)
+    sent_in.("query:")
   end
 
-  # A redirect to another origin drops only the headers the registry knows.
-  @spec register_headers(Utility.vmap()) :: :ok
-  def register_headers(ctx) do
-    schemes = O.schemes(O.declared_set(ctx))
+  # A value the caller sends under a scheme's name is a credential: a redirect
+  # to another origin and a cleaned copy drop only what the registry knows. A
+  # parameter the call does not pass itself may yet give way to what the secrets
+  # feature resolves, so that feature registers those it leaves.
+  @spec register_caller(Utility.vmap(), [binary()]) :: :ok
+  def register_caller(ctx, own) do
+    spec = S.getprop(ctx, "spec")
+    headers = S.getprop(spec, "headers")
+    names = credential_names(ctx, config_sets(ctx))
+    resolves = O.feature_option(ctx, "secrets", "active") == true
 
-    names =
-      scheme_headers(ctx, schemes, length(schemes) == 1) ++
-        Enum.flat_map(set_schemes(ctx), &scheme_headers(ctx, &1, false))
+    for {key, val} <- H.entries(headers), do: register_named(ctx, names, "header", key, [val])
 
-    for {key, val} <- H.entries(S.getpath(ctx, "spec.headers")),
-        val != nil and String.downcase(key) in names,
-        do: Utility.clean_add(ctx, S.stringify(val))
+    for {name, val} <- Enum.map(sent_cookies(headers, []), &parted/1),
+        do: register_named(ctx, names, "cookie", name, [val, unescaped(val)])
+
+    for {key, val} <- H.entries(S.getprop(spec, "query")),
+        !resolves or placed("query", key) in own,
+        do: register_named(ctx, names, "query", key, [val])
+
+    register_query(ctx, S.getprop(spec, "path"), S.getprop(spec, "params"))
+  end
+
+  # Registers what the query of a URL or a path carries under a scheme's name.
+  @spec register_query(Utility.vmap(), binary() | nil, Utility.vmap() | nil) :: :ok
+  def register_query(ctx, url, params \\ nil) do
+    names = credential_names(ctx, config_sets(ctx))
+
+    for {name, val} <- path_query(url) do
+      case Regex.run(~r/^\{(.*)\}$/, val) do
+        [_, param] -> register_named(ctx, names, "query", name, [S.getprop(params, param)])
+        nil -> register_named(ctx, names, "query", name, [val, unescaped(val)])
+      end
+    end
 
     :ok
   end
 
+  defp register_named(ctx, names, where, name, vals) do
+    if placed(where, name) in names do
+      for val <- vals, val != nil, do: Utility.clean_add(ctx, S.stringify(val))
+    end
+  end
+
   # The caller's cookie pieces with the named cookies removed: a cookie is one
   # ;-delimited piece, whatever its value holds.
-  @spec cookie_keep(binary(), [binary()]) :: [binary()]
-  def cookie_keep(header, names) do
+  defp cookie_keep(header, names) do
     header
     |> String.split(";")
     |> Enum.map(&String.trim/1)
-    |> Enum.reject(fn cookie -> cookie == "" or cookie_name(cookie) in names end)
+    |> Enum.reject(fn cookie -> cookie == "" or elem(parted(cookie), 0) in names end)
   end
-
-  defp cookie_name(cookie), do: cookie |> String.split("=", parts: 2) |> hd() |> String.trim()
 
   # The form style of a cookie parameter: a list repeats the name, a map sends
   # its own keys, and every value is percent-encoded.

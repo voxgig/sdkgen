@@ -297,7 +297,6 @@ Value namedSet(const std::vector<Value>& sets, const std::string& name, const st
       kinded.push_back(text(s, "name"));
     }
   }
-  std::string scheme = declared ? name : 1 == kinded.size() ? kinded[0] : "";
   auto holding = [&sets](const std::vector<std::string>& names) {
     std::vector<std::string> out;
     for (const Value& set : sets) {
@@ -311,7 +310,8 @@ Value namedSet(const std::vector<Value>& sets, const std::string& name, const st
     return out;
   };
 
-  if (!scheme.empty()) {
+  if (declared || 1 == kinded.size()) {
+    const std::string scheme = declared ? name : kinded[0];
     for (const Value& set : sets) {
       std::vector<Value> held = listOf(getp(set, "scheme"));
       if (1 == held.size() && scheme == text(held[0], "name")) return set;
@@ -495,6 +495,13 @@ bool secretsActive(const Value& options) {
   CtxSpec cs;
   cs.options = options;
   return secretsActive(std::make_shared<Context>(cs, nullptr));
+}
+
+// Whether the constructor turns a feature on, asked before there is a table.
+static bool featureActive(const Value& options, const std::string& name) {
+  CtxSpec cs;
+  cs.options = options;
+  return is_true(featureOption(std::make_shared<Context>(cs, nullptr), name, "active"));
 }
 
 Value makeOptions(CtxPtr ctx) {
@@ -688,7 +695,8 @@ Value makeOptions(CtxPtr ctx) {
 
   if (!testmode) {
     for (const OptionEntry* entry : optionEntries()) {
-      if (!entry->required) continue;
+      // A feature's option is required only where that feature is active.
+      if (!entry->required || (!entry->feature.empty() && !featureActive(opts, entry->feature))) continue;
       Value val = optionWalk(opts, entry->path);
       if (is_nullish(val) || (val.is_string() && val.as_string().empty())) {
         throw std::make_shared<SdkError>("option_required", cleanString(derivedClean,

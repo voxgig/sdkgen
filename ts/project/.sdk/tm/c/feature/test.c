@@ -5,12 +5,11 @@
 // — see make_netsim below.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 // The key a list's response transform
 // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under,
@@ -514,9 +513,9 @@ static const char* find_bytes(const char* hay, size_t n, const char* needle, siz
 }
 
 static char* trimmed(const char* s) {
-  while (isspace((unsigned char)*s)) s++;
+  while (ascii_space((unsigned char)*s)) s++;
   size_t n = strlen(s);
-  while (0 < n && isspace((unsigned char)s[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)s[n - 1])) n--;
   return dup_n(s, n);
 }
 
@@ -562,7 +561,7 @@ static int64_t digits(const char* s, size_t n) {
   if (0 == n || 18 < n) return -1;
   int64_t v = 0;
   for (size_t i = 0; i < n; i++) {
-    if (!isdigit((unsigned char)s[i])) return -1;
+    if (!ascii_digit((unsigned char)s[i])) return -1;
     v = v * 10 + (s[i] - '0');
   }
   return v;
@@ -572,24 +571,24 @@ static int64_t digits(const char* s, size_t n) {
 // when it cannot be satisfied, 0 when it is ignored and the whole answers.
 static int range_of(const char* header, size_t size, size_t* start, size_t* end) {
   const char* p = header;
-  while (isspace((unsigned char)*p)) p++;
-  if (0 != strncasecmp(p, "bytes", 5)) return 0;
+  while (ascii_space((unsigned char)*p)) p++;
+  if (0 != ascii_ncasecmp(p, "bytes", 5)) return 0;
   p += 5;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   if ('=' != *p) return 0;
   p++;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   size_t an = strspn(p, "0123456789");
   const char* a = p;
   p += an;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   if ('-' != *p) return 0;
   p++;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   size_t bn = strspn(p, "0123456789");
   const char* b = p;
   p += bn;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   if ('\0' != *p || (0 == an && 0 == bn)) return 0;
   if (0 == an) {
     int64_t last = digits(b, bn);
@@ -616,13 +615,13 @@ static bool digest_holds(const char* header, const uint8_t* data, size_t len) {
   for (size_t a = 0; NULL != ALGS[a]; a++) {
     size_t an = strlen(ALGS[a]);
     for (const char* p = header; '\0' != *p; p++) {
-      if ((p == header || ',' == p[-1] || isspace((unsigned char)p[-1])) &&
-          0 == strncasecmp(p, ALGS[a], an)) {
+      if ((p == header || ',' == p[-1] || ascii_space((unsigned char)p[-1])) &&
+          0 == ascii_ncasecmp(p, ALGS[a], an)) {
         const char* q = p + an;
-        while (isspace((unsigned char)*q)) q++;
+        while (ascii_space((unsigned char)*q)) q++;
         if ('=' != *q) continue;
         q++;
-        while (isspace((unsigned char)*q)) q++;
+        while (ascii_space((unsigned char)*q)) q++;
         if (':' != *q) continue;
         q++;
         size_t vn = strcspn(q, ":");
@@ -841,13 +840,13 @@ static bool parts_stored(TestState* ts, Context* ctx, const char* id, voxgig_val
     if (NULL == split) break;
     char* head = dup_n(part, (size_t)(split - part));
     char* lower = strdup(head);
-    for (char* c = lower; *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (char* c = lower; *c; c++) *c = (char)ascii_lower((unsigned char)*c);
     char* name = NULL;
     char* ptype = NULL;
     const char* disp = strstr(lower, "content-disposition:");
     if (NULL != disp) {
       const char* nm = strstr(head + (disp - lower), "name=\"");
-      while (NULL != nm && nm > head && ('_' == nm[-1] || isalnum((unsigned char)nm[-1]))) {
+      while (NULL != nm && nm > head && ('_' == nm[-1] || ascii_alnum((unsigned char)nm[-1]))) {
         nm = strstr(nm + 1, "name=\"");
       }
       if (NULL != nm) name = dup_n(nm + 6, strcspn(nm + 6, "\""));

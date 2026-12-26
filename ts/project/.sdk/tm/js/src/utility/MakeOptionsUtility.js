@@ -4,7 +4,7 @@ const {
   clean, cleanAdd, cleanAddSensitive, cleanDefaults, cleanValues, makeCleanConfig,
 } = require('./CleanUtility')
 const {
-  OPTION, allowSet, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
+  OPTION, allowSet, featureOption, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
   secretsActive: secretsPlace,
 } = require('./OptionUtility')
 const { dropHeaders } = require('./PrepareHeadersUtility')
@@ -165,8 +165,10 @@ function makeOptions(ctx) {
   const testmode = true === read(opts, 'test.active') ||
     true === read(opts, 'feature.test.active')
 
+  // A feature's option is required only where that feature is active.
   const unset = testmode ? undefined : Object.values(OPTION).find((entry) =>
-    entry.required && [undefined, null, ''].includes(walk(opts, entry.path)))
+    entry.required && [undefined, null, ''].includes(walk(opts, entry.path)) &&
+    (null == entry.feature || featureActive(opts, entry.feature)))
   if (null != unset) {
     throw clean(cleanctx, ctx.error('option_required', sdkname + ': the ' + unset.path +
       ' option is required'))
@@ -696,6 +698,17 @@ function without(map, path) {
 /** @param {Record<string, any>} options */
 function secretsActive(options) {
   return secretsPlace(/** @type {Context} */ (/** @type {unknown} */ ({ options })))
+}
+
+
+// Whether the constructor turns a feature on, asked before there is a table.
+/**
+ * @param {Record<string, any>} options
+ * @param {string} name
+ */
+function featureActive(options, name) {
+  const ctx = /** @type {Context} */ (/** @type {unknown} */ ({ options }))
+  return true === featureOption(ctx, name, 'active')
 }
 
 

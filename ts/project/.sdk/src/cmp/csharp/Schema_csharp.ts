@@ -36,6 +36,7 @@ function csOptionEntry(entry: any): string {
       ['At', 'From', 'Code', 'Text'].map((name) =>
         name + ' = ' + formatCsString(entry.earlier[name.toLowerCase()])).join(', ') + ' }']),
     ...(undefined === entry.default ? [] : ['Default = ' + formatCsValue(entry.default, 3)]),
+    ...(undefined === entry.example ? [] : ['Example = ' + formatCsValue(entry.example, 3)]),
     ...(null == entry.feature ? [] : ['Feature = ' + formatCsString(entry.feature)]),
     ...(null == entry.key ? [] : ['Key = ' + formatCsString(entry.key)]),
     ...(null == entry.unused ? [] : ['Unused = ' + formatCsString(entry.unused)]),

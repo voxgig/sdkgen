@@ -189,7 +189,7 @@ class RetryFeature extends BaseFeature {
     client._retry.retries.push({
       attempt,
       status: res && res.status,
-      error: res instanceof Error ? res.message : undefined,
+      error: res instanceof Error ? ctx.utility.clean(ctx, res.message) : undefined,
       wait,
     })
   }

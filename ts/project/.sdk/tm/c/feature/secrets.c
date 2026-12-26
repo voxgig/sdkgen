@@ -72,6 +72,7 @@
 //     C port holds its declarations in a process arena regardless.
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include "secrets.h"
 
@@ -410,17 +411,18 @@ static char* secrets_requery(const char* url, const char* name, const char* toke
   char* key = secrets_escurl(name);
   char* value = NULL == token ? NULL : secrets_escurl(token);
   size_t klen = strlen(key);
-  const char* query = strchr(url, '?');
-  size_t len = NULL == query ? strlen(url) : (size_t)(query - url);
+  size_t len, qlen;
+  part_url(url, &len, &qlen);
+  const char* query = url + len;
   char* out = (char*)malloc(strlen(url) + klen + (NULL == value ? 0 : strlen(value)) + 3);
   if (NULL != out) {
     memcpy(out, url, len);
     out[len] = '\0';
     const char* sep = "?";
     bool held = false;
-    for (const char* pair = NULL == query ? NULL : query + 1; NULL != pair;) {
-      size_t plen = strcspn(pair, "&");
-      bool mine = klen == strcspn(pair, "=&") && 0 == strncmp(pair, key, klen);
+    for (const char* pair = qlen < 2 ? NULL : query + 1; NULL != pair;) {
+      size_t plen = strcspn(pair, "&#");
+      bool mine = klen == strcspn(pair, "=&#") && 0 == strncmp(pair, key, klen);
       if (!mine) {
         len += (size_t)sprintf(out + len, "%s%.*s", sep, (int)plen, pair);
         sep = "&";
@@ -429,53 +431,27 @@ static char* secrets_requery(const char* url, const char* name, const char* toke
         sep = "&";
         held = true;
       }
-      pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+      pair = '&' == pair[plen] ? pair + plen + 1 : NULL;
     }
-    if (NULL != value && !held) sprintf(out + len, "%s%s=%s", sep, key, value);
+    if (NULL != value && !held) len += (size_t)sprintf(out + len, "%s%s=%s", sep, key, value);
+    strcpy(out + len, query + qlen);
   }
   free(key);
   free(value);
   return out;
 }
 
-static bool secrets_named(const char* name, size_t nlen, void* ud) {
-  const char* cred = (const char*)ud;
-  return strlen(cred) == nlen && 0 == strncmp(cred, name, nlen);
-}
-
-// The cookie header with the credential's cookie holding the token, every
-// other cookie kept. A NULL token leaves no cookie of that name, and no
-// header when no cookie is left.
-static void secrets_recookie(voxgig_value* headers, const char* name, const char* token) {
-  const char* existing = get_str(headers, "cookie");
-  char* kept = NULL == existing ? NULL : cookie_keep(existing, secrets_named, (void*)name);
-  char* out = kept;
-  if (NULL != token) {
-    size_t n = (NULL == kept ? 0 : strlen(kept) + 2) + strlen(name) + 1 + strlen(token) + 1;
-    out = (char*)malloc(n);
-    if (NULL != out) {
-      snprintf(out, n, "%s%s%s=%s", NULL == kept ? "" : kept, NULL == kept ? "" : "; ", name,
-               token);
-    }
-    free(kept);
-    if (NULL == out) return;
-  }
-  if (NULL == out) {
-    voxgig_value* k = voxgig_new_string("cookie");
-    voxgig_delprop(headers, k);
-    voxgig_release(k);
-    return;
-  }
-  voxgig_value* v = voxgig_new_string(out);
-  setp(headers, "cookie", v);
-  voxgig_release(v);
-  free(out);
+// The URL to send; one rebuilt here replaces *owned, which the caller frees.
+static const char* secrets_sent(const char* url, const char* name, const char* token, char** owned) {
+  char* next = secrets_requery(url, name, token);
+  if (NULL == next) return url;
+  free(*owned);
+  *owned = next;
+  return next;
 }
 
 // A scheme's credential where prepare_auth places it: a set of one scheme
-// takes the client's auth.name and auth.prefix options. With auth off a query
-// parameter or cookie is removed, as prepare_auth places none. Answers the URL
-// to send; one rebuilt here replaces *owned, which the caller frees.
+// takes the client's auth.name and auth.prefix options. Answers the URL to send.
 static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
                                    voxgig_value* scheme, const char* token, char** owned) {
   voxgig_value* auth = getp(scheme, "auth");
@@ -486,28 +462,19 @@ static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_va
   if (NULL == declared || '\0' == declared[0]) declared = "Authorization";
   const char* asked = f->lone ? secrets_text(f, "auth.name") : NULL;
   const char* name = NULL != asked && '\0' != asked[0] ? asked : declared;
-  const char* sent = secrets_authon(f) ? token : NULL;
 
-  if (0 == strcmp(where, "query")) {
-    char* next = secrets_requery(url, name, sent);
-    if (NULL == next) return url;
-    free(*owned);
-    *owned = next;
-    return next;
-  }
+  if (0 == strcmp(where, "query")) return secrets_sent(url, name, token, owned);
 
   voxgig_value* headers = getp(fetchdef, "headers");
   if (!voxgig_is_map(headers)) return url;
   if (0 == strcmp(where, "cookie")) {
-    secrets_recookie(headers, name, sent);
+    set_cookie(headers, name, token);
     return url;
   }
 
-  if (NULL == sent) return url;
-
   char* lower = header_lower(name);
   drop_header(headers, lower);
-  char* value = v_str_eq(getp(scheme, "kind"), "basic") ? secrets_pair(f, scheme, sent) : strdup(sent);
+  char* value = v_str_eq(getp(scheme, "kind"), "basic") ? secrets_pair(f, scheme, token) : strdup(token);
   const char* prefix = f->lone ? secrets_text(f, "auth.prefix") : get_str(auth, "prefix");
   if (NULL != value) {
     // Empty prefix (a raw apiKey credential) must not add a leading space.
@@ -528,9 +495,10 @@ static const char* secrets_replace(SecretsFeature* f, const char* url, voxgig_va
 
 // prepare_auth runs before the chain is asked here, at the transport, so each
 // scheme of the set whose credential the chain resolved, or the exchange
-// holds, is placed again where prepare_auth places it. A signing scheme is the
-// hmac feature's, which reads the resolved key itself.
-static const char* secrets_place(SecretsFeature* f, const HeaderNames* own, const char* url,
+// holds, is placed again where prepare_auth places it, over what the caller set
+// under a scheme's name and beside what the call passes. A signing scheme is
+// the hmac feature's, which reads the resolved key itself.
+static const char* secrets_place(SecretsFeature* f, const voxgig_strvec* own, const char* url,
                                  voxgig_value* fetchdef, char** owned) {
   if (!secrets_authon(f)) return url;
   voxgig_value* on = feature_option(f->rootctx, "hmac", "active");
@@ -565,8 +533,12 @@ static const char* secrets_place(SecretsFeature* f, const HeaderNames* own, cons
     }
   }
 
-  if (held) drop_caller_headers(f->rootctx, getp(fetchdef, "headers"), own, lacking, nlacking);
   const char* sent = url;
+  if (held) {
+    voxgig_strvec gone = drop_caller(f->rootctx, getp(fetchdef, "headers"), own, lacking, nlacking);
+    for (size_t i = 0; i < gone.len; i++) sent = secrets_sent(sent, gone.data[i], NULL, owned);
+    voxgig_strvec_free(&gone);
+  }
   for (size_t i = 0; i < n; i++) {
     if (NULL == tokens[i]) continue;
     sent = secrets_replace(f, sent, fetchdef, secrets_item(f->schemes, i), tokens[i], owned);
@@ -708,7 +680,7 @@ static int64_t secrets_expiry(voxgig_value* expires) {
   if (voxgig_is_number(expires)) {
     seconds = (double)to_int(expires);
   } else if (voxgig_is_string(expires)) {
-    seconds = strtod(voxgig_as_string(expires), NULL);
+    seconds = voxgig_strtod(voxgig_as_string(expires), NULL);
   }
   if (!(0 < seconds)) return 0;
   double life = seconds - 60 < 1 ? 1 : seconds - 60;
@@ -1026,16 +998,17 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   }
   // A call that passes the client's one credential itself needs nothing
   // resolved or bought for it.
-  HeaderNames own = own_headers(ctx);
+  voxgig_strvec own = own_names(ctx);
   voxgig_value* target = secrets_target(f);
   bool mine = NULL != target && scheme_carried(f->rootctx, target, f->lone, &own);
   if (mine && f->lone) {
-    header_names_free(&own);
+    voxgig_strvec_free(&own);
+    register_query(f->rootctx, url, NULL);
     return st->inner->fn(st->inner, ctx, url, fetchdef, err);
   }
   const char* rerr = secrets_resolve(f, ctx);
   if (NULL != rerr) {
-    header_names_free(&own);
+    voxgig_strvec_free(&own);
     f->track.refused++;
     *err = NULL != f->refused ? f->refused : context_make_error(ctx, "secrets_resolve", rerr);
     f->refused = NULL;
@@ -1049,7 +1022,8 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
   // credential in the query rides in the URL sent.
   char* owned = NULL;
   const char* sent = secrets_place(f, &own, url, fetchdef, &owned);
-  header_names_free(&own);
+  voxgig_strvec_free(&own);
+  register_query(f->rootctx, sent, NULL);
 
   // A refusal of an unauthenticated request, or of the call's own credential,
   // is not an expired token, and retrying would transmit the credential that

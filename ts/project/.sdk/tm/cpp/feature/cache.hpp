@@ -9,7 +9,6 @@
 #define SDK_FEATURE_CACHE_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -118,7 +117,7 @@ private:
   uint8_t secret[16] = {0};
 
   static std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper((unsigned char)c));
+    for (auto& c : s) c = ascii::upper(c);
     return s;
   }
 
@@ -200,24 +199,14 @@ private:
   }
 
   static std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower((unsigned char)c));
+    for (auto& c : s) c = ascii::lower(c);
     return s;
   }
 
   static bool headerText(const Value& v, std::string& out) {
     if (v.is_string()) { out = v.as_string(); return true; }
     if (v.is_int()) { out = std::to_string(v.as_int()); return true; }
-    if (v.is_double()) {
-      double d = v.as_double();
-      char buf[64];
-      if (d == static_cast<double>(static_cast<long long>(d))) {
-        std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(d));
-      } else {
-        std::snprintf(buf, sizeof(buf), "%g", d);
-      }
-      out = buf;
-      return true;
-    }
+    if (v.is_double()) { out = Struct::stringify(v); return true; }
     if (v.is_bool()) { out = v.as_bool() ? "true" : "false"; return true; }
     return false;
   }
@@ -259,8 +248,8 @@ private:
 
   static std::string trim(const std::string& s) {
     size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a])) a++;
-    while (b > a && std::isspace((unsigned char)s[b - 1])) b--;
+    while (a < b && ascii::space(s[a])) a++;
+    while (b > a && ascii::space(s[b - 1])) b--;
     return s.substr(a, b - a);
   }
 
@@ -286,7 +275,7 @@ private:
           value = trim(value.substr(1));
           if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
           if (!value.empty() && value.size() < 16 &&
-              std::all_of(value.begin(), value.end(), [](char c) { return std::isdigit((unsigned char)c); })) {
+              std::all_of(value.begin(), value.end(), [](char c) { return ascii::digit(c); })) {
             life = std::min(life, std::stoll(value) * 1000);
           }
         }
@@ -361,7 +350,7 @@ private:
       if (headers.is_map()) {
         for (const auto& kv : *headers.as_map()) {
           std::string lk = kv.first;
-          for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
+          for (auto& c : lk) c = ascii::lower(c);
           map_put(snap.headers, lk, kv.second);
         }
       }

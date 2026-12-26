@@ -220,7 +220,7 @@ public class CacheFeature : BaseFeature
         {
             if (kv.Key.ToLowerInvariant() == "cache-control")
             {
-                control = (Convert.ToString(kv.Value) ?? "").ToLowerInvariant();
+                control = (Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "").ToLowerInvariant();
             }
         }
         var life = ttl;

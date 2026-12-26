@@ -1,6 +1,7 @@
 // Cases and per-language probes that drive a generated SDK's prepareAuth
 // through repeated calls on ONE spec, as a retried or re-prepared request
-// would, and compare both bags after every call.
+// would, and compare both bags after every call. The step does not know what
+// the call before it placed: where it places nothing, it leaves that as the caller's.
 
 // `reqmatch` and `reqdata` are the call's own values for the arguments the
 // case's `point` declares. `secret` is a header name and value the clean
@@ -34,74 +35,103 @@ const auth = { prefix: 'Bearer' }
 const renamed = (name: string) => ({ ...auth, name })
 const off = { active: false }
 
+// The options of a client that places no credential, for a scheme of any
+// placement: what the caller set under its name goes out as written.
+const UNPLACED = [
+  { auth },
+  { auth, apikey: '' },
+  { auth, apikey: null },
+  { auth: off, apikey: 'K' },
+  { auth: renamed('Authorization') },
+  { auth: renamed('Authorization'), apikey: '' },
+]
+
 
 // COOKIE: the credential is the `session` pair inside the shared cookie header.
 const cookieKeep = { session: 'unrelated-header', authorization: 'unrelated-auth' }
 const cookieQuery = { session: 'unrelated-query' }
-const cookieHeaders = (cookie: string | null) =>
-  null == cookie ? { ...cookieKeep } : { ...cookieKeep, cookie }
-const cookieStep = (options: any, cookie: string | null): AuthStep =>
+const cookieHeaders = (cookie: string | null | Record<string, string>) => null == cookie ? { ...cookieKeep } :
+  { ...cookieKeep, ...('string' === typeof cookie ? { cookie } : cookie) }
+const cookieStep = (options: any, cookie: string | null | Record<string, string>): AuthStep =>
   ({ options, headers: cookieHeaders(cookie), query: { ...cookieQuery } })
-const cookieCase = (name: string, cookie: string | null, steps: AuthStep[]): AuthCase =>
-  ({ name, headers: cookieHeaders(cookie), query: { ...cookieQuery }, steps })
+const cookieCase = (name: string, cookie: string | null | Record<string, string>, steps: AuthStep[],
+  point?: any): AuthCase =>
+  ({ name, headers: cookieHeaders(cookie), query: { ...cookieQuery }, steps, ...(null == point ? {} : { point }) })
 
 const COOKIE_CASES: AuthCase[] = [
   // Its name is not ASCII, so every probe must read the cases as UTF-8.
-  cookieCase('replace and clear on the same spec — six calls', 'theme=dark', [
+  cookieCase('replace and keep on the same spec — six calls', 'theme=dark', [
     cookieStep({ auth, apikey: 'FIRST' }, 'theme=dark; session=FIRST'),
     cookieStep({ auth, apikey: 'FIRST' }, 'theme=dark; session=FIRST'),
     cookieStep({ auth, apikey: 'SECOND' }, 'theme=dark; session=SECOND'),
-    cookieStep({ auth: off, apikey: 'SECOND' }, 'theme=dark'),
+    cookieStep({ auth: off, apikey: 'THIRD' }, 'theme=dark; session=SECOND'),
     cookieStep({ auth, apikey: 'THIRD' }, 'theme=dark; session=THIRD'),
-    cookieStep({ auth, apikey: '' }, 'theme=dark'),
+    cookieStep({ auth, apikey: '' }, 'theme=dark; session=THIRD'),
   ]),
-  ...[
-    { auth: off, apikey: 'K' },
-    { auth },
-    { auth, apikey: '' },
-    { auth, apikey: null },
-  ].map((options, i) => cookieCase('clear shape ' + i,
-    'session=OLD; theme=dark; session=OTHER',
-    [cookieStep(options, 'theme=dark'), cookieStep(options, 'theme=dark')])),
-  cookieCase('remove the header when no cookies remain', 'session=OLD;session=OTHER', [
-    cookieStep({ auth }, null),
-    cookieStep({ auth }, null),
+  ...['cookie', 'Cookie'].flatMap((own) => UNPLACED.map((options, i) => {
+    const sent = { [own]: ' session=OLD;theme=dark; session=OTHER;' }
+    return cookieCase('a caller ' + own + ' goes out as written, shape ' + i, sent,
+      [cookieStep(options, sent), cookieStep(options, sent)])
+  })),
+  cookieCase('every cookie of the name gives way to the credential', 'session=OLD;session=OTHER', [
     cookieStep({ auth, apikey: 'K' }, 'session=K'),
-    cookieStep({ auth: off }, null),
+    cookieStep({ auth: off }, 'session=K'),
   ]),
+  cookieCase('the header in another case gives way to the one the credential is in',
+    { Cookie: 'theme=dark; session=OLD' }, [
+      cookieStep({ auth, apikey: 'K' }, 'theme=dark; session=K'),
+      cookieStep({ auth, apikey: 'K' }, 'theme=dark; session=K'),
+    ]),
+  cookieCase('two headers of cookies go out as one beside the credential',
+    { Cookie: 'theme=dark; session=OLD', cookie: 'lang=en; session=OTHER' }, [
+      cookieStep({ auth, apikey: 'K' }, 'theme=dark; lang=en; session=K'),
+    ]),
   cookieCase('exact case-sensitive names and semicolon whitespace',
     ' session=OLD;theme=dark;\tsession=OTHER ; session_extra=keep; Session=keep; other=a=b;; session ', [
       cookieStep({ auth, apikey: 'NEW=VALUE' },
         'theme=dark; session_extra=keep; Session=keep; other=a=b; session=NEW=VALUE'),
-      cookieStep({ auth }, 'theme=dark; session_extra=keep; Session=keep; other=a=b'),
+      cookieStep({ auth }, 'theme=dark; session_extra=keep; Session=keep; other=a=b; session=NEW=VALUE'),
     ]),
   ...[null, ''].map((cookie) => cookieCase('empty initial header ' + cookie, cookie, [
-    cookieStep({ auth }, null),
+    cookieStep({ auth }, cookie),
     cookieStep({ auth, apikey: 'K' }, 'session=K'),
   ])),
   cookieCase('long unrelated cookie is preserved', 'other=' + 'x'.repeat(4096) + ';session=OLD', [
     cookieStep({ auth, apikey: 'K' }, 'other=' + 'x'.repeat(4096) + '; session=K'),
-    cookieStep({ auth }, 'other=' + 'x'.repeat(4096)),
   ]),
   // A cookie is one ;-delimited piece: nothing inside its value is read.
   cookieCase('keep an opaque cookie whose value holds pairs', 'other=a=b&session=OLD; session=OLD2', [
     cookieStep({ auth, apikey: 'K' }, 'other=a=b&session=OLD; session=K'),
-    cookieStep({ auth: off }, 'other=a=b&session=OLD'),
   ]),
   cookieCase('keep an opaque cookie value with ampersands', 'other=a&&b; session=OLD', [
     cookieStep({ auth, apikey: 'K' }, 'other=a&&b; session=K'),
-    cookieStep({ auth: off }, 'other=a&&b'),
   ]),
   cookieCase('a run-time name replaces the declared cookie', 'theme=dark; session=OLD', [
     cookieStep({ auth: renamed('token'), apikey: 'K' }, 'theme=dark; token=K'),
     cookieStep({ auth: renamed('token'), apikey: 'K' }, 'theme=dark; token=K'),
     cookieStep({ auth: renamed('token'), apikey: 'K2' }, 'theme=dark; token=K2'),
-    cookieStep({ auth: renamed('token'), apikey: '' }, 'theme=dark'),
-    cookieStep({ auth, apikey: 'K' }, 'theme=dark; session=K'),
-    cookieStep({ auth: renamed('Session'), apikey: 'K' }, 'theme=dark; Session=K'),
-    cookieStep({ auth: renamed('Session'), apikey: null }, 'theme=dark'),
-    cookieStep({ auth: renamed(''), apikey: 'K' }, 'theme=dark; session=K'),
+    cookieStep({ auth: renamed('token'), apikey: '' }, 'theme=dark; token=K2'),
   ]),
+  // Any name but the scheme's, as the client has it, is the caller's.
+  cookieCase('a run-time name in another case is another cookie', 'theme=dark; Session=OWN; session=OLD', [
+    cookieStep({ auth: renamed(''), apikey: 'K' }, 'theme=dark; Session=OWN; session=K'),
+    cookieStep({ auth: renamed('Session'), apikey: 'K2' }, 'theme=dark; Session=K2'),
+    cookieStep({ auth: renamed('Session'), apikey: null }, 'theme=dark; Session=K2'),
+    cookieStep({ auth, apikey: 'K3' }, 'theme=dark; Session=K2; session=K3'),
+  ]),
+  cookieCase('a declared cookie argument is sent as the call passes it', 'theme=dark; session=OWN', [
+    { ...cookieStep({ auth, apikey: 'K' }, 'theme=dark; session=OWN'), reqmatch: { sid: 'OWN' } },
+    { ...cookieStep({ auth: renamed('token'), apikey: 'K' }, 'theme=dark; session=OWN'), reqmatch: { sid: 'OWN' } },
+    { ...cookieStep({ auth: off, apikey: 'K' }, 'theme=dark; session=OWN'), reqdata: { sid: 'OWN' } },
+    cookieStep({ auth, apikey: 'K' }, 'theme=dark; session=K'),
+  ], { args: { cookie: [{ name: 'sid', orig: 'session' }] } }),
+  cookieCase('a header and a parameter of its name leave the cookie to this step', 'theme=dark; session=OLD', [
+    { ...cookieStep({ auth, apikey: 'K' }, 'theme=dark; session=K'), reqmatch: { session: 'unrelated' } },
+  ], { args: { header: [{ name: 'session' }], query: [{ name: 'session' }] } }),
+  cookieCase('a credential in the caller\'s cookies is registered as a secret, as sent and as it reads',
+    'theme=dark; session=COOKIE%2BCREDENTIAL', ['COOKIE%2BCREDENTIAL', 'COOKIE+CREDENTIAL'].map((value, i) =>
+      ({ ...cookieStep(0 === i ? { auth } : { auth: off }, 'theme=dark; session=COOKIE%2BCREDENTIAL'),
+        secret: ['x-trace', value] }))),
 ]
 
 
@@ -134,17 +164,11 @@ const HEADER_CASES: AuthCase[] = [
     ]),
   // Where no credential is placed, a header under the scheme's name is the
   // caller's, and goes out as set.
-  ...['x-api-key', 'X-Api-Key'].flatMap((own) => [
-    { auth },
-    { auth, apikey: '' },
-    { auth, apikey: null },
-    { auth: off, apikey: 'K' },
-    { auth: renamed('Authorization') },
-    { auth: renamed('Authorization'), apikey: '' },
-  ].map((options, i) => headerCase('a caller header ' + own + ' goes out, shape ' + i, { [own]: 'Bearer OWN' }, [
-    headerStep(options, { [own]: 'Bearer OWN' }),
-    headerStep(options, { [own]: 'Bearer OWN' }),
-  ]))),
+  ...['x-api-key', 'X-Api-Key'].flatMap((own) => UNPLACED.map((options, i) =>
+    headerCase('a caller header ' + own + ' goes out, shape ' + i, { [own]: 'Bearer OWN' }, [
+      headerStep(options, { [own]: 'Bearer OWN' }),
+      headerStep(options, { [own]: 'Bearer OWN' }),
+    ]))),
   {
     name: 'a declared credential argument is sent as the call passes it',
     headers: { ...headerKeep, 'x-api-key': 'Basic OWN' },
@@ -203,50 +227,75 @@ const SESSION_CASES: AuthCase[] = [
 
 
 // QUERY: the credential is the declared `api_key` query parameter.
-const queryHeaders = { accept: 'application/json', api_key: 'unrelated-header' }
+const queryHeaders = { accept: 'application/json', session: 'unrelated-header', api_key: 'unrelated-header' }
 const queryStep = (options: any, cred: Record<string, string>): AuthStep =>
   ({ options, headers: { ...queryHeaders }, query: { page: '2', ...cred } })
+const queryCase = (name: string, cred: Record<string, string>, steps: AuthStep[], point?: any): AuthCase =>
+  ({ name, headers: { ...queryHeaders }, query: { ...cred, page: '2' }, steps,
+    ...(null == point ? {} : { point }) })
 
 const QUERY_CASES: AuthCase[] = [
-  {
-    name: 'a run-time name replaces the declared parameter',
-    headers: { ...queryHeaders },
-    query: { api_key: 'OLD', page: '2' },
-    steps: [
-      queryStep({ auth: renamed('key'), apikey: 'K' }, { key: 'K' }),
-      queryStep({ auth: renamed('key'), apikey: 'K' }, { key: 'K' }),
-      queryStep({ auth: renamed('key'), apikey: '' }, {}),
-      queryStep({ auth, apikey: 'K' }, { api_key: 'K' }),
-      queryStep({ auth: renamed('API_KEY'), apikey: 'K' }, { API_KEY: 'K' }),
-      queryStep({ auth: renamed('API_KEY'), apikey: null }, {}),
-      queryStep({ auth: renamed(''), apikey: 'K' }, { api_key: 'K' }),
-      queryStep({ auth: off, apikey: 'K' }, {}),
-    ],
-  },
+  queryCase('a run-time name replaces the declared parameter', { api_key: 'OLD' }, [
+    queryStep({ auth: renamed('key'), apikey: 'K' }, { key: 'K' }),
+    queryStep({ auth: renamed('key'), apikey: 'K' }, { key: 'K' }),
+    queryStep({ auth: renamed('key'), apikey: '' }, { key: 'K' }),
+  ]),
+  // Any name but the scheme's, as the client has it, is the caller's.
+  queryCase('a run-time name in another case is another parameter', { api_key: 'OLD', API_KEY: 'OWN' }, [
+    queryStep({ auth: renamed(''), apikey: 'K' }, { api_key: 'K', API_KEY: 'OWN' }),
+    queryStep({ auth: renamed('API_KEY'), apikey: 'K2' }, { API_KEY: 'K2' }),
+    queryStep({ auth: renamed('API_KEY'), apikey: null }, { API_KEY: 'K2' }),
+    queryStep({ auth, apikey: 'K3' }, { api_key: 'K3', API_KEY: 'K2' }),
+  ]),
+  ...UNPLACED.map((options, i) => queryCase('a caller parameter goes out, shape ' + i, { api_key: 'OWN' }, [
+    queryStep(options, { api_key: 'OWN' }),
+    queryStep(options, { api_key: 'OWN' }),
+  ])),
+  // Types name this argument, so a call may pass a placeholder there.
+  queryCase('a declared query argument goes out until the client has a credential', { api_key: 'OWN' }, [
+    { ...queryStep({ auth: off, apikey: 'K' }, { api_key: 'OWN' }), reqdata: { apiKey: 'OWN' } },
+    { ...queryStep({ auth, apikey: '' }, { api_key: 'OWN' }), reqmatch: { apiKey: 'OWN' } },
+    { ...queryStep({ auth, apikey: 'K' }, { api_key: 'K' }), reqmatch: { apiKey: 'OWN' } },
+    { ...queryStep({ auth: renamed('key'), apikey: 'K' }, { key: 'K' }), reqmatch: { apiKey: 'OWN' } },
+  ], { args: { query: [{ name: 'apiKey', orig: 'api_key' }] } }),
+  // The arguments of a GraphQL operation are variables of its body.
+  queryCase('a header and a GraphQL argument of its name leave the parameter to this step', { api_key: 'OLD' }, [
+    { ...queryStep({ auth, apikey: 'K' }, { api_key: 'K' }), reqmatch: { api_key: 'unrelated' } },
+  ], { kind: 'graphql', args: { header: [{ name: 'api_key' }], query: [{ name: 'api_key' }] } }),
+  queryCase('a credential in the caller\'s query is registered as a secret', { api_key: 'QUERY-CREDENTIAL' },
+    [{ auth }, { auth: off }].map((options) =>
+      ({ ...queryStep(options, { api_key: 'QUERY-CREDENTIAL' }), secret: ['x-trace', 'QUERY-CREDENTIAL'] }))),
 ]
 
 
 // PAIR: a set whose keys share one name, sent as a query parameter and as a
-// header. A call's own header of that name is kept, and the
-// parameter stays this step's to place or clear.
-const pairHeaders = { accept: 'application/json', key: 'OWN' }
-const pairStep = (options: any, query: Record<string, string>, own: boolean): AuthStep =>
-  ({ options, headers: { ...pairHeaders, ...(own ? {} : { key: 'H' }) }, query: { page: '2', ...query },
-    ...(own ? { reqmatch: { key: 'OWN' } } : {}) })
+// header. What the caller writes in one place concerns the key of that place.
+const pairStep = (options: any, header: string, query: string, key?: string): AuthStep =>
+  ({ options, headers: { accept: 'application/json', key: header }, query: { page: '2', key: query },
+    ...(null == key ? {} : { reqmatch: { key } }) })
+const pairCase = (name: string, header: string, query: string, steps: AuthStep[], point?: any): AuthCase =>
+  ({ name, headers: { accept: 'application/json', key: header }, query: { key: query, page: '2' }, steps,
+    ...(null == point ? {} : { point }) })
 
 const PAIR_CASES: AuthCase[] = [
-  {
-    name: 'a call header leaves a parameter of its name to this step',
-    headers: { ...pairHeaders },
-    query: { key: 'OLD', page: '2' },
-    point: { args: { header: [{ name: 'key' }] } },
-    steps: [
-      pairStep({ hkey: 'H' }, {}, true),
-      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, true),
-      pairStep({ hkey: 'H' }, {}, true),
-      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, false),
-    ],
-  },
+  pairCase('a call header leaves a parameter of its name to this step', 'OWN', 'OLD', [
+    // Its one key is the call's own, so this step places none.
+    pairStep({ hkey: 'H' }, 'OWN', 'OLD', 'OWN'),
+    pairStep({ qkey: 'Q', hkey: 'H' }, 'OWN', 'Q', 'OWN'),
+    pairStep({ hkey: 'H' }, 'OWN', 'Q', 'OWN'),
+    pairStep({ qkey: 'Q', hkey: 'H' }, 'H', 'Q'),
+  ], { args: { header: [{ name: 'key' }] } }),
+  pairCase('a call parameter gives way to the key of its place', 'OLD', 'OWN', [
+    pairStep({}, 'OLD', 'OWN', 'OWN'),
+    pairStep({ hkey: 'H' }, 'H', 'OWN', 'OWN'),
+    pairStep({ qkey: 'Q', hkey: 'H' }, 'H', 'Q', 'OWN'),
+  ], { args: { query: [{ name: 'key' }] } }),
+  // What the caller set stands in for the key the client lacks.
+  pairCase('beside one key the caller\'s own of the other goes out', 'OWN-H', 'OWN-Q', [
+    pairStep({}, 'OWN-H', 'OWN-Q'),
+    pairStep({ hkey: 'H' }, 'H', 'OWN-Q'),
+    pairStep({ qkey: 'Q' }, 'H', 'Q'),
+  ]),
 ]
 
 const PAIR_MODEL = `
@@ -425,7 +474,7 @@ require 'json'
 require_relative 'config'
 require_relative 'utility/prepare_auth'
 require_relative 'utility/clean'
-ProbeSpec = Struct.new(:headers, :query)
+ProbeSpec = Struct.new(:headers, :query, :path, :params)
 ProbeClient = Struct.new(:options)
 ProbeUtility = Struct.new(:clean_add, :clean_secret)
 ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg, :config)

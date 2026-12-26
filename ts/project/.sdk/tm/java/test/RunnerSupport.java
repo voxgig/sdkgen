@@ -13,12 +13,15 @@ package JAVAPACKAGE.sdktest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -374,7 +377,7 @@ public final class RunnerSupport {
       if (headers != null) {
         Map<String, Object> lowerHeaders = new LinkedHashMap<>();
         for (Map.Entry<String, Object> h : headers.entrySet()) {
-          lowerHeaders.put(h.getKey().toLowerCase(), h.getValue());
+          lowerHeaders.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue());
         }
         ctx.response.headers = lowerHeaders;
       }
@@ -580,8 +583,14 @@ public final class RunnerSupport {
     return out;
   }
 
-  // Options a test writes at the generator's paths, at this SDK's model paths.
+  // Options a test writes at the generator's paths, at this SDK's model paths,
+  // with each one this SDK requires that the test leaves out.
   public static Map<String, Object> atPath(Map<String, Object> opts) {
+    return filled(asGiven(opts));
+  }
+
+  // The same with nothing added: for a test whose subject is an option left out.
+  public static Map<String, Object> asGiven(Map<String, Object> opts) {
     return moved(opts, TO_PATH);
   }
 
@@ -938,11 +947,70 @@ public final class RunnerSupport {
   private static final Object ABSENT = new Object();
 
   // Deepest first, each value leaves the maps it emptied and merges into a map
-  // already at its new path. A feature list is moved as the map it names.
+  // already at its new path.
   private static Map<String, Object> moved(Map<String, Object> opts, List<String[]> moves) {
-    if (moves.isEmpty() || null == opts) {
-      return opts;
+    return moves.isEmpty() || null == opts ? opts : changed(opts, (out) -> {
+      for (String[] move : moves) {
+        Object val = take(out, move[0].split("\\.", -1));
+        if (ABSENT != val) {
+          put(out, move[1].split("\\.", -1), val);
+        }
+      }
+    });
+  }
+
+  // The options the model requires, each with the value a test that leaves it out gives.
+  private static final List<Opt> ASKED =
+      ENTRIES.stream().filter((opt) -> null != opt.entry().example()).toList();
+
+  // Options at their paths, with the example of each required one a live client
+  // lacks but those at `left`: a feature's only where they, or the model, turn
+  // the feature on, and for the scheme the set their own credential chooses.
+  public static Map<String, Object> filled(Map<String, Object> opts, String... left) {
+    return ASKED.isEmpty() ? opts : changed(null == opts ? Map.of() : opts, (out) -> {
+      if (Boolean.TRUE.equals(walk(out, pathOf("test.active")))
+          || Boolean.TRUE.equals(walk(out, pathOf("feature.test.active")))) {
+        return;
+      }
+      for (Opt opt : ASKED) {
+        OptionEntry entry = opt.entry();
+        if (!Arrays.asList(left).contains(entry.path()) && vacant(out, entry.path())
+            && (null == entry.feature() || turnedOn(out, entry.feature()))) {
+          Map<String, Object> set = "auth.scheme".equals(opt.id()) ? setOf(out) : null;
+          Object name = null == set ? "" : set.get("name");
+          put(out, entry.path().split("\\.", -1), copy("".equals(name) ? entry.example() : name));
+        }
+      }
+    });
+  }
+
+  // Whether a value put at a path would replace none.
+  private static boolean vacant(Object node, String path) {
+    for (String key : path.split("\\.", -1)) {
+      if (!(node instanceof Map<?, ?> held)) {
+        return false;
+      }
+      if (!held.containsKey(key)) {
+        return true;
+      }
+      node = held.get(key);
     }
+    return false;
+  }
+
+  // The options of a client that sets none, read once.
+  private static final class Started {
+    static final Map<String, Object> OPTIONS = ProjectNameSDK.testSDK().options();
+  }
+
+  private static boolean turnedOn(Map<String, Object> opts, String name) {
+    String path = pathOf("feature." + name + ".active");
+    Object given = walk(opts, path);
+    return Boolean.TRUE.equals(null == given ? walk(Started.OPTIONS, path) : given);
+  }
+
+  // A copy of options, changed while a feature list is the map it names.
+  private static Map<String, Object> changed(Map<String, Object> opts, Consumer<Map<String, Object>> change) {
     Map<String, Object> out = (Map<String, Object>) copy(opts);
     List<Object> list = out.get("feature") instanceof List ? (List<Object>) out.get("feature") : null;
     if (null != list) {
@@ -956,12 +1024,7 @@ public final class RunnerSupport {
       }
       out.put("feature", fmap);
     }
-    for (String[] move : moves) {
-      Object val = take(out, move[0].split("\\.", -1));
-      if (ABSENT != val) {
-        put(out, move[1].split("\\.", -1), val);
-      }
-    }
+    change.accept(out);
     if (null != list) {
       Map<String, Object> fmap = out.get("feature") instanceof Map
           ? (Map<String, Object>) out.get("feature") : new LinkedHashMap<>();

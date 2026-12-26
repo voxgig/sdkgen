@@ -348,8 +348,10 @@ class ConcurrencyTest {
         continue
       }
       // A feature can refuse a request by its shape, as validate refuses a
-      // list missing a required parameter: list an entity it accepts.
-      val probe = concurrentFeatureClient(name, ConcurrentFeature(run.options))
+      // list missing a required parameter: list an entity it accepts. The limit
+      // of a slow run is left out, as a busy machine passes it.
+      val probed = if ("slow" == run.answer) ConcurrentFeature() else ConcurrentFeature(run.options)
+      val probe = concurrentFeatureClient(name, probed)
       val lister = accessors().firstOrNull { null == concurrentList(probe, it) }
       if (null == lister) {
         println("features: no entity lists with $name active")

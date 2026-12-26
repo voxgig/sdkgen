@@ -10,7 +10,6 @@
 
 #include "../../../feature/hmac.hpp"
 
-#include <cctype>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -267,7 +266,7 @@ static bool verify(const std::string& method, const std::string& path, const std
 
 static bool isContentType(const std::string& name) {
   std::string lower;
-  for (char c : name) lower += static_cast<char>(std::tolower((unsigned char)c));
+  for (char c : name) lower += ascii::lower(c);
   return "content-type" == lower;
 }
 
@@ -435,7 +434,7 @@ static void t_redirect_left_never_signed_again() {
     if (headers.is_map()) {
       for (const auto& kv : *headers.as_map()) {
         std::string name;
-        for (char c : kv.first) name += static_cast<char>(std::tolower((unsigned char)c));
+        for (char c : kv.first) name += ascii::lower(c);
         if ("authorization" == name) {
           sent = true;
           signature = as_str(kv.second);

@@ -55,7 +55,7 @@ public static partial class SdkUtility
         {
             return ": auth is switched off for this client";
         }
-        var names = unset.Cast<object?>().Select(name => Convert.ToString(name) ?? "").ToList();
+        var names = unset.Cast<object?>().Select(name => Convert.ToString(name, System.Globalization.CultureInfo.InvariantCulture) ?? "").ToList();
         var last = names.Count - 1;
         var named = 1 < last ? string.Join(", ", names.Take(last)) + " and " + names[last]
             : string.Join(" and ", names);

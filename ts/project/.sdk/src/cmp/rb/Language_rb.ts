@@ -93,6 +93,12 @@ const LANG: Language = {
     literal,
   },
 
+  value: {
+    nul: 'nil',
+    map: (pairs) => 0 === pairs.length ? '{}' :
+      `{ ${pairs.map(([k, v]) => `${literal(k)} => ${v}`).join(', ')} }`,
+  },
+
   reserved: RESERVED,
   globals: ['puts'],
   words: 'snake',

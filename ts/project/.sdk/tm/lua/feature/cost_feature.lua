@@ -29,6 +29,7 @@
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
 local op_key = require("utility.op_key")
+local ascii = require("utility.ascii")
 
 local CostFeature = {}
 CostFeature.__index = CostFeature
@@ -42,9 +43,9 @@ local function header_get(headers, name)
   if type(headers) ~= "table" then
     return nil
   end
-  local lower = string.lower(name)
+  local lower = ascii.lower(name)
   for k, v in pairs(headers) do
-    if type(k) == "string" and string.lower(k) == lower then
+    if type(k) == "string" and ascii.lower(k) == lower then
       return v
     end
   end
@@ -139,8 +140,8 @@ function CostFeature:PrePoint(ctx)
   end
 
   local err = ctx:make_error("cost_budget",
-    "Cost budget of " .. tostring(limit) .. " " .. cost.currency ..
-    " is spent (" .. tostring(cost.total.amount) .. " " .. cost.currency .. " used)")
+    "Cost budget of " .. ascii.text(limit) .. " " .. cost.currency ..
+    " is spent (" .. ascii.text(cost.total.amount) .. " " .. cost.currency .. " used)")
   -- Short-circuit endpoint resolution; the pipeline surfaces this error.
   ctx.out["point"] = err
   return err

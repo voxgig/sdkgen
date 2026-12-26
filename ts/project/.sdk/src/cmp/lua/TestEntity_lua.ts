@@ -34,7 +34,7 @@ import {
   liveEntity, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted,
 } from '@voxgig/sdkgen'
 
-import { formatLuaValue } from './utility_lua'
+import { formatLuaValue, luaPackage } from './utility_lua'
 
 import { luaKey } from './Language_lua'
 
@@ -191,9 +191,9 @@ const TestEntity = cmp(function TestEntity(props: any) {
     Content(`-- ${entity.Name} entity test
 
 local json = require("dkjson")
-local vs = require("utility.struct.struct")
+local vs = require("${luaPackage(model)}.utility.struct.struct")
 local sdk = require("${model.name}_sdk")
-local helpers = require("core.helpers")
+local helpers = require("${luaPackage(model)}.core.helpers")
 local runner = require("test.runner")
 
 local _test_dir = debug.getinfo(1, "S").source:match("^@(.+/)")  or "./"
@@ -201,7 +201,7 @@ local _test_dir = debug.getinfo(1, "S").source:match("^@(.+/)")  or "./"
 ${liveStrictNote(strict, '--')}
 local LIVE_STRICT = ${strict}
 
-${hasList ? failHookClass(entity) : ''}
+${hasList ? failHookClass(model, entity) : ''}
 describe("${entity.Name}Entity", function()
   it("should create instance", function()
     local testsdk = sdk.test(nil, nil)
@@ -236,7 +236,7 @@ describe("${entity.Name}Entity", function()
     assert.are.equal(3, #seen)
 
     -- Inbound: streaming active -> yields each item from the feature.
-    local config = require("config_shared")()
+    local config = require("${luaPackage(model)}.config_shared")()
     if type(config.feature) == "table" and config.feature.streaming ~= nil then
       local streamsdk = sdk.test(seed, runner.at_path({ feature = { streaming = { active = true } } }))
       local got = {}
@@ -252,7 +252,7 @@ describe("${entity.Name}Entity", function()
       assert.are.equal(3, #got)
     end
   end)
-${failureTests(entity)}` : ''}${validateTest(entity)}
+${failureTests(model, entity)}` : ''}${validateTest(model, props.entity)}
   it("should run basic flow", function()
     local setup = ${entity.name}_basic_setup(nil)
     -- Per-op sdk-test-control.json skip.
@@ -568,7 +568,7 @@ ${writes ? `    if _live and os.getenv(${lit(LIVE_GETONLY_ENV)}) == "TRUE" then
 
     -- The model's digest of what a read must return, independent of file_content.
     local function sha256(data)
-      local sha = require("utility.sha")
+      local sha = require("${luaPackage(model)}.utility.sha")
       return (sha.sha256(data):gsub(".", function(c) return string.format("%02x", c:byte()) end))
     end
 
@@ -1018,9 +1018,9 @@ const GENERATE_OP: Record<string, OpGen> = {
 
 
 // A feature whose PreSpec hook raises, counting the PreUnexpected calls it sees.
-function failHookClass(entity: ModelEntity): string {
+function failHookClass(model: any, entity: ModelEntity): string {
   return `
-local BaseFeature = require("feature.base_feature")
+local BaseFeature = require("${luaPackage(model)}.feature.base_feature")
 
 local FailHook = {}
 FailHook.__index = FailHook
@@ -1051,7 +1051,7 @@ end
 // transport failure, and a hook that rejects the call. A raising hook fires
 // PreUnexpected, and under throw false the call returns no error. The
 // caller's ctrl stays its own.
-function failureTests(entity: ModelEntity): string {
+function failureTests(model: any, entity: ModelEntity): string {
   const Entity = entity.Name
   return `
   it("should report a failed stream", function()
@@ -1064,7 +1064,7 @@ function failureTests(entity: ModelEntity): string {
 
     for _ in sdk.test(offline, nil):${Entity}(nil):stream("list", nil, { ctrl = { throw = false } }) do end
 
-    local config = require("config_shared")()
+    local config = require("${luaPackage(model)}.config_shared")()
     if type(config.feature) == "table" and config.feature.rbac ~= nil then
       local denied = sdk.test(nil, runner.at_path({ feature = { rbac = { active = true, deny = true } } }))
       local dok, derr = pcall(function()
@@ -1103,7 +1103,7 @@ function failureTests(entity: ModelEntity): string {
 
 
 // An invalid request fails with validate's own error, before it is sent.
-function validateTest(entity: ModelEntity): string {
+function validateTest(model: any, entity: ModelEntity): string {
   const bad = invalidRequest(entity)
   if (null == bad) {
     return ''
@@ -1112,7 +1112,7 @@ function validateTest(entity: ModelEntity): string {
     .map(([k, v]) => '[' + JSON.stringify(k) + '] = ' + formatLuaValue(v)).join(', ')
   return `
   it("should refuse an invalid request", function()
-    local config = require("config_shared")()
+    local config = require("${luaPackage(model)}.config_shared")()
     if type(config.feature) ~= "table" or config.feature.validate == nil then
       pending("feature not present in this SDK: validate")
       return

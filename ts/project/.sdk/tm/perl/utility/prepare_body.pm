@@ -68,9 +68,18 @@ my $encode_body = sub {
   return $encoded->{body};
 };
 
+# The definition declares no body, so one goes out only where the call gives more
+# than the operation's arguments.
+my $undeclared_body = sub {
+  my ($body) = @_;
+  return Voxgig::Struct::isempty($body) ? undef : $body;
+};
+
 # (ProjectNameContext $ctx) -> Any
 $REGISTRY{prepare_body} = sub {
   my ($ctx) = @_;
+  my $kind = ProjectNameHelpers::gpath($ctx->{point}, 'body.kind') // '';
+  my $body;
   if ('data' eq $ctx->{op}{input}) {
     my $refused = lift_sources($ctx);
     return $refused if $refused;
@@ -91,15 +100,14 @@ $REGISTRY{prepare_body} = sub {
         : is_source($raw) ? ProjectNameBodyPlan->new([$raw], $raw->type) : $raw;
     }
 
-    my $body = $ctx->{utility}{transform_request}->($ctx);
-    my $kind = ProjectNameHelpers::gpath($ctx->{point}, 'body.kind');
-    return $encode_body->($ctx, $kind, $body)
-      if defined $kind && ('form' eq $kind || 'multipart' eq $kind);
-    return $body;
+    $body = $ctx->{utility}{transform_request}->($ctx);
+    return $encode_body->($ctx, $kind, $body) if 'form' eq $kind || 'multipart' eq $kind;
   }
-  my $fields = $ctx->{point} ? ProjectNameHelpers::gp($ctx->{point}, 'fields') : undef;
-  return undef unless Voxgig::Struct::islist($fields) && @$fields;
-  return $match_body->($ctx, $fields);
+  else {
+    my $fields = $ctx->{point} ? ProjectNameHelpers::gp($ctx->{point}, 'fields') : undef;
+    $body = $match_body->($ctx, $fields) if Voxgig::Struct::islist($fields) && @$fields;
+  }
+  return 'none' eq $kind ? $undeclared_body->($body) : $body;
 };
 
 1;

@@ -45,6 +45,13 @@ sub secrets_active {
   return ProjectNameOption::secrets_active({ 'options' => $options });
 }
 
+# Whether the constructor turns a feature on, asked before there is a table.
+sub feature_active {
+  my ($options, $name) = @_;
+  return ProjectNameHelpers::is_true(
+    ProjectNameOption::feature_option({ 'options' => $options }, $name, 'active'));
+}
+
 # An option's value at its path in a map, by its id. Not `read`, which perl owns.
 sub option_read {
   my ($map, $id) = @_;
@@ -542,10 +549,12 @@ $REGISTRY{make_options} = sub {
     || ProjectNameHelpers::is_true(option_read($opts, 'feature.test.active')) ? 1 : 0;
 
   if (!$testmode) {
+    # A feature's option is required only where that feature is active.
     my ($unset) = grep {
       my $val = ProjectNameOption::walk($opts, $_->{path});
       $_->{required}
         && (!defined $val || Voxgig::Struct::is_jnull($val) || (!ref $val && '' eq $val))
+        && (!defined $_->{feature} || feature_active($opts, $_->{feature}))
     } ProjectNameOption::entries();
     if (defined $unset) {
       die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('option_required',

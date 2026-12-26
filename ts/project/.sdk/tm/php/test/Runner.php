@@ -338,8 +338,17 @@ class ProjectNameTestRunner
         return $out;
     }
 
-    /** Options a test writes at the generator's paths, at this SDK's model paths. */
+    /**
+     * Options a test writes at the generator's paths, at this SDK's model
+     * paths, with each one this SDK requires that the test leaves out.
+     */
     public static function atPath(mixed $opts): mixed
+    {
+        return self::filled(self::asGiven($opts));
+    }
+
+    /** The same with nothing added: for a test whose subject is an option left out. */
+    public static function asGiven(mixed $opts): mixed
     {
         return self::moved($opts, self::moves(false));
     }
@@ -469,10 +478,74 @@ class ProjectNameTestRunner
     }
 
     // Each value leaves the maps it emptied and merges into a map already at
-    // its new path. A feature list is moved as the map it names.
+    // its new path.
     private static function moved(mixed $opts, array $moves): mixed
     {
-        if ([] === $moves || !self::plain($opts)) {
+        return [] === $moves ? $opts : self::changed($opts, function (array &$out) use ($moves): void {
+            foreach ($moves as [$from, $to]) {
+                [$found, $val] = self::take($out, explode('.', $from));
+                if ($found) {
+                    self::put($out, explode('.', $to), $val);
+                }
+            }
+        });
+    }
+
+    /**
+     * Options at their paths, with the example of each required one a live
+     * client lacks but those at $left: a feature's only where they, or the
+     * model, turn the feature on, and for the scheme the set their own
+     * credential chooses.
+     */
+    public static function filled(mixed $opts, ?string ...$left): mixed
+    {
+        // The options the model requires, each with the value a test that leaves it out gives.
+        $asked = array_filter(ProjectNameSchema::option(), fn (array $entry): bool => isset($entry['example']));
+        return [] === $asked ? $opts : self::changed($opts ?? [], function (array &$out) use ($asked, $left): void {
+            foreach (['test.active', 'feature.test.active'] as $id) {
+                if (true === self::walk($out, self::pathOf($id))) {
+                    return;
+                }
+            }
+            foreach ($asked as $id => $entry) {
+                if (!in_array($entry['path'], $left, true) && self::vacant($out, $entry['path'])
+                    && (!isset($entry['feature']) || self::turnedOn($out, $entry['feature']))) {
+                    $name = 'auth.scheme' === $id ? (self::setOf($out)['name'] ?? '') : '';
+                    self::put($out, explode('.', $entry['path']), '' === $name ? $entry['example'] : $name);
+                }
+            }
+        });
+    }
+
+    // Whether a value put at a path would replace none.
+    private static function vacant(mixed $node, string $path): bool
+    {
+        foreach (explode('.', $path) as $key) {
+            if (!self::plain($node)) {
+                return false;
+            }
+            if (!array_key_exists($key, $node)) {
+                return true;
+            }
+            $node = $node[$key];
+        }
+        return false;
+    }
+
+    // The options of a client that sets none, read once.
+    private static ?array $started = null;
+
+    private static function turnedOn(array $opts, string $name): bool
+    {
+        $path = self::pathOf('feature.' . $name . '.active');
+        return true === (self::walk($opts, $path)
+            ?? self::walk(self::$started ??= ProjectNameSDK::test()->options, $path));
+    }
+
+    // A copy of options, changed while a feature list is the map it names.
+    private static function changed(mixed $opts, callable $change): mixed
+    {
+        if (!self::plain($opts)) {
             return $opts;
         }
         $out = $opts;
@@ -487,12 +560,7 @@ class ProjectNameTestRunner
                 $out['feature'][$item['name']] = $rest;
             }
         }
-        foreach ($moves as [$from, $to]) {
-            [$found, $val] = self::take($out, explode('.', $from));
-            if ($found) {
-                self::put($out, explode('.', $to), $val);
-            }
-        }
+        $change($out);
         if (null !== $list) {
             $fmap = self::plain($out['feature'] ?? null) ? $out['feature'] : [];
             $names = array_map(fn ($item) => $item['name'], array_filter($list, $named));

@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
@@ -77,14 +78,20 @@ public class PipelineTest {
   }
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   static Resolved resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("feature", feature);
+    options = RunnerSupport.atPath(options);
+    Map<String, Object> server = new LinkedHashMap<>();
+    server.put("name", RunnerSupport.walk(options, RunnerSupport.pathOf("server.name")));
+    server.put("url", "https://order.example.test");
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    cfg.put("servers", List.of(server));
     Map<String, Object> generated = new LinkedHashMap<>();
     for (String name : List.of("cache", "metrics", "retry", "test")) {
       generated.put(name, new LinkedHashMap<>());
@@ -93,18 +100,23 @@ public class PipelineTest {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", RunnerSupport.atPath(options));
+    ctxmap.put("options", options);
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
     return new Resolved(utility.makeOptions.apply(ctx), ctx);
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   static String featureOrder(Resolved resolved) {
     Object raw = Option.option(resolved.ctx(), Option.DERIVED.featureorder);
     List<String> names = new ArrayList<>();
     if (raw instanceof List) {
       for (Object o : (List<Object>) raw) {
-        names.add(o instanceof String ? (String) o : "");
+        String name = o instanceof String ? (String) o : "";
+        if (Boolean.TRUE.equals(Option.featureOption(resolved.ctx(), name, "active"))) {
+          names.add(name);
+        }
       }
     }
     return String.join(",", names);
@@ -561,6 +573,87 @@ public class PipelineTest {
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  static Spec undeclaredBodySpec(Map<String, Object> data, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("method", "PUT", "parts", List.of("thing", "{id}", "seen"),
+        "params", List.of("id"),
+        "args", fhMap(
+            "params", List.of(fhMap("name", "id", "orig", "id", "kind", "param")),
+            "header", List.of(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+            "query", List.of(fhMap("name", "full", "orig", "full", "kind", "query")),
+            "path", List.of(fhMap("name", "id"))),
+        "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+        "body", fhMap("kind", "none"));
+    ctx.reqdata = data;
+    ctx.ctrl.headers = call;
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)));
+    ctx.spec.params = utility.prepareParams.apply(ctx);
+    ctx.spec.body = utility.prepareBody.apply(ctx);
+    utility.makeFetchDef.apply(ctx);
+    return ctx.spec;
+  }
+
+  // The call's own headers, or else the client's.
+  static Map<String, Object> ownHeaders(Map<String, Object> call) {
+    return call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call);
+  }
+
+  static Object sentHeaders(String method, Object body, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.ctrl.headers = call;
+    ctx.spec = reqSpec();
+    ctx.spec.method = method;
+    ctx.spec.body = body;
+    ctx.spec.headers = ownHeaders(call);
+    return utility.makeFetchDef.apply(ctx).get("headers");
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+    assertEquals(fhMap(), sentHeaders("DELETE", null, null));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+    Map<String, Object> own = fhMap("Content-Type", "text/plain");
+    assertEquals(own, sentHeaders("DELETE", null, own));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+    assertEquals(ownHeaders(null), sentHeaders("DELETE", fhMap("x", 1), null));
+    assertEquals(ownHeaders(null), sentHeaders("GET", null, null));
+  }
+
+  @Test
+  public void prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true), null);
+    assertEquals(null, spec.body);
+    assertEquals(fhMap(), spec.headers);
+    assertEquals(fhMap("id", "t1"), spec.params);
+  }
+
+  @Test
+  public void prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"));
+    assertEquals(null, spec.body);
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers);
+  }
+
+  @Test
+  public void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"), null);
+    assertEquals(fhMap("note", "n"), spec.body);
+    assertEquals(fhMap("content-type", "application/json"), spec.headers);
+  }
+
   // With no origin in the base, a path that starts with // names a host.
   @Test
   public void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
@@ -576,6 +669,29 @@ public class PipelineTest {
       ctx.result = new Result(new LinkedHashMap<>());
       assertEquals(c[2], utility.makeUrl.apply(ctx));
     }
+  }
+
+  @Test
+  public void makeUrl_theParametersFollowTheQueryAPathHolds() {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    java.util.function.BiFunction<String, Map<String, Object>, String> asked = (path, query) -> {
+      Context ctx = plCtx(client, utility, null);
+      ctx.spec = new Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query));
+      ctx.spec.authquery.add("api_key");
+      ctx.result = new Result(new LinkedHashMap<>());
+      String url = utility.makeUrl.apply(ctx);
+      assertFalse(ctx.result.resmatch.containsKey("api_key"));
+      return url;
+    };
+    assertEquals("http://h/x?page=2", asked.apply("/x?page=2", fhMap()));
+    assertEquals("http://h/x?page=2&size=5", asked.apply("/x?page=2", fhMap("size", 5)));
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked.apply("/x?page=2", fhMap("api_key", "KEY01")));
+    assertEquals("http://h/x?page=2&size=5#top", asked.apply("/x?page=2#top", fhMap("size", 5)));
+    assertEquals("http://h/x?size=5", asked.apply("/x?", fhMap("size", 5)));
+    assertEquals("http://h/x/?next=https://a/b", asked.apply("/x/?next=https://a/b", fhMap()));
+    assertEquals("http://h/x/u1?user=u1", asked.apply("/x/{id}?user={id}", fhMap()));
+    assertEquals("url_param_missing", errCodeOf(() -> asked.apply("/x?user={name}", fhMap())));
   }
 
   @Test
@@ -880,11 +996,10 @@ public class PipelineTest {
     return new Object[] { bag.get(cred.name()), bag.containsKey(cred.name()) };
   }
 
-  // Where no credential is placed, a header under the scheme's name is the
-  // caller's and goes out; a query or cookie credential is dropped.
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
   static Object authLeft() {
     AuthCred cred = authCredential();
-    return null != cred && "headers".equals(cred.where()) && "".equals(cred.pair()) ? "stale" : null;
+    return null == cred ? null : cred.pair() + "stale";
   }
 
   @Test
@@ -971,6 +1086,45 @@ public class PipelineTest {
           "SDK options carry a configured credential; case not reproducible here");
     }
     assertEquals(authLeft(), authPlaced(sdkopts, "stale")[0]);
+  }
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one. A query argument gives way.
+  @Test
+  public void prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
+    authSingle();
+    AuthCred cred = authCredential();
+    if (null == cred) {
+      return;
+    }
+    String pair = cred.pair();
+    String kind = !pair.isEmpty() ? "cookie" : "query".equals(cred.where()) ? "query" : "header";
+    String name = pair.isEmpty() ? cred.name() : pair.substring(0, pair.length() - 1);
+    String upper = name.toUpperCase(Locale.ROOT);
+    if (upper.equals(name)) {
+      upper = name.toLowerCase(Locale.ROOT);
+    }
+    Map<String, Object> seeded = switch (kind) {
+      case "header" -> fhMap("x-other", "1", upper, "stale");
+      case "cookie" -> fhMap("Cookie", "other=1; " + upper + "=2; " + name + "=stale");
+      default -> fhMap("other", "1", upper, "2", name, "stale");
+    };
+    Map<String, Object> wanted = switch (kind) {
+      case "header" -> fhMap("x-other", "1", name, authSent("K"));
+      case "cookie" -> fhMap("cookie", "other=1; " + upper + "=2; " + name + "=K");
+      default -> fhMap("other", "1", upper, "2", name, "K");
+    };
+    for (boolean passed : new boolean[] {false, true}) {
+      ProjectNameSDK client = plClient(authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("")))));
+      Context ctx = plCtx(client, client.getUtility(), null);
+      ctx.spec = authSpec();
+      ctx.point = fhMap("args", fhMap(kind, List.of(fhMap("name", "own", "orig", name))));
+      ctx.reqmatch = passed ? fhMap("own", "stale") : fhMap();
+      authBag(ctx.spec, cred.where()).putAll(seeded);
+      client.getUtility().prepareAuth.apply(ctx);
+      assertEquals(passed && !"query".equals(kind) ? seeded : wanted, authBag(ctx.spec, cred.where()),
+          "passed: " + passed);
+    }
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

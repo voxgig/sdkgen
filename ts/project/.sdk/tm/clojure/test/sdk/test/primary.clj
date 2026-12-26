@@ -25,7 +25,7 @@
   ;; copies them verbatim, so the driver normalises, as the lua reference does.
   (when (vs/ismap m)
     (let [out (vs/jm)]
-      (doseq [k (vs/keysof m)] (vs/setprop out (str/lower-case k) (vs/getprop m k)))
+      (doseq [k (vs/keysof m)] (vs/setprop out (core/lower k) (vs/getprop m k)))
       out)))
 
 (defn- neutral
@@ -369,7 +369,9 @@
         (runset "transformResponse" sdk (fn [c _ _2] ((u :transform-response) c)))
         (runset "makeOptions" sdk       (fn [c m _2]
                                          (core/oset! c :config (argof m "config"))
-                                         (core/oset! c :options (argof m "options"))
+                                         ;; Test mode, so a case may leave out an option this SDK requires.
+                                         (core/oset! c :options (t/place (vs/clone (or (argof m "options") (vs/jm)))
+                                                                         (t/path-of "test.active") true))
                                          ((u :make-options) c)))
         (runset "makeContext" sdk       (fn [c _ _2]
                                          (let [op (core/oget c :op)]

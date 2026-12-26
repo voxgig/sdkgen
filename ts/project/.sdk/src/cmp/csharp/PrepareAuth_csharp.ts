@@ -64,10 +64,8 @@ using Voxgig.Struct;
 namespace ${Name}Sdk.Util;
 
 public static partial class SdkUtility
-{${cookie ? `
-    private const string HeaderCookie = "cookie";
-` : ''}
-    private sealed record AuthPlacement(string Where, string Declared, string Name, string Prefix);
+{
+    private sealed record AuthPlacement(string Where, string Name, string Prefix);
 
     // Where a scheme sends its credential, and under what name. A set of one
     // scheme takes the client's auth.name and auth.prefix options, beneath which
@@ -76,55 +74,31 @@ public static partial class SdkUtility
     {
         var auth = StructUtils.GetProp(scheme, "auth");
         var where = StructUtils.GetProp(auth, "in") as string ?? "header";
-        string Fold(string name) => "header" == where ? name.ToLowerInvariant() : name;
-        var declared = Fold(StructUtils.GetProp(auth, "name") as string ?? "");
         var asked = lone ? SdkOption.Option(ctx, SdkOption.OPTION["auth.name"]) : null;
+        var name = asked is string given && "" != given ? given : StructUtils.GetProp(auth, "name") as string ?? "";
         var prefix = lone ? SdkOption.Option(ctx, SdkOption.OPTION["auth.prefix"]) : StructUtils.GetProp(auth, "prefix");
-        return new AuthPlacement(where, declared, asked is string given && "" != given ? Fold(given) : declared,
-            prefix as string ?? "");
+        return new AuthPlacement(where, "header" == where ? name.ToLowerInvariant() : name, prefix as string ?? "");
     }
 
-    // Sets the credential under a name, or with none removes it.
-    private static void AuthPlace(Spec spec, string where, string name, string? value)
+    // Sets the credential where its scheme places it.
+    private static void AuthPlace(Spec spec, AuthPlacement at, string value)
     {${query ? `
-        if ("query" == where)
+        if ("query" == at.Where)
         {
-            if (null == value)
-            {
-                spec.Query.Remove(name);
-            }
-            else
-            {
-                spec.Query[name] = value;
-            }
+            spec.Query[at.Name] = value;
             return;
         }
 ` : ''}${cookie ? `
         // A cookie has no header of its own: its pair sits in the cookie header.
-        if ("cookie" == where)
+        if ("cookie" == at.Where)
         {
-            var kept = CookieKeep(spec.Headers.GetValueOrDefault(HeaderCookie) as string ?? "",
-                new List<string> { name });
-            if (null != value)
-            {
-                kept.Add(name + "=" + value);
-            }
-            if (0 == kept.Count)
-            {
-                spec.Headers.Remove(HeaderCookie);
-            }
-            else
-            {
-                spec.Headers[HeaderCookie] = string.Join("; ", kept);
-            }
+            SetCookies(spec.Headers, SentCookies(spec.Headers, new List<string> { at.Name })
+                .Append(at.Name + "=" + value).ToList());
             return;
         }
 ` : ''}
-        DropHeaders(spec.Headers, new[] { name });
-        if (null != value)
-        {
-            spec.Headers[name] = value;
-        }
+        DropHeaders(spec.Headers, new[] { at.Name });
+        spec.Headers[at.Name] = value;
     }
 
     // What a scheme sends, from the option of its record. Not the held value, as
@@ -152,14 +126,14 @@ public static partial class SdkUtility
         return SdkOption.SlotOption(ctx, scheme) as string;
     }
 
-    // Whether one of these header names is one the scheme sends its credential in.
+    // Whether one of these names is one the scheme sends under.
     private static bool Carries(Context ctx, Dictionary<string, object?> scheme, bool lone, List<string> names) =>
-        SchemeHeaders(ctx, new[] { scheme }, lone).Any(names.Contains);
+        SchemeNames(ctx, new[] { scheme }, lone).Any(names.Contains);
 
     // Whether the set's credential went onto this request, kept on the call's
     // context for the error a 401 or 403 becomes, with the feature it needed and
-    // lacked. A scheme this step did not place counts as sent where the caller's
-    // own header carries it, and with every one so carried there is no mark. None
+    // lacked. A scheme this step did not place counts as sent where what the
+    // caller set carries it, and with every one so carried there is no mark. None
     // where the secrets or station feature places the credential, later and
     // perhaps on another thread.
     private static void CredentialMark(Context ctx, Dictionary<string, object?>? set,
@@ -208,22 +182,8 @@ public static partial class SdkUtility
         var schemes = SdkOption.SetSchemes(set);
         var lone = 1 == schemes.Count;
         var off = SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false;
-        var own = OwnHeaders(ctx);
-        RegisterHeaders(ctx);
-${query || cookie ? `
-        // Every query parameter and cookie the API's first set and this set send
-        // under is this step's, and what it does not send there goes: a credential
-        // left under one would travel beside the set's.
-        foreach (var at in FirstSchemes(ctx).Select(scheme => PlacementOf(ctx, scheme, false))
-            .Concat(schemes.Select(scheme => PlacementOf(ctx, scheme, lone))))
-        {
-            if ("header" != at.Where)
-            {
-                AuthPlace(spec, at.Where, at.Declared, null);
-                AuthPlace(spec, at.Where, at.Name, null);
-            }
-        }
-` : ''}
+        var own = OwnNames(ctx);
+
         // A client with auth switched off sends no credential, and is marked
         // before its set is read.
         var marked = off;
@@ -233,7 +193,7 @@ ${query || cookie ? `
         string? feature = null;
         foreach (var scheme in schemes)
         {
-            // A call's own header under the scheme's name is its credential.
+            // What a call passes itself under the scheme's name is its credential.
             var owned = Carries(ctx, scheme, lone, own);
             if (off)
             {
@@ -275,13 +235,17 @@ ${query || cookie ? `
 
         if (signed || 0 < sends.Count)
         {
-            DropCallerHeaders(ctx, spec.Headers, own, lacking);
+            foreach (var name in DropCaller(ctx, spec.Headers, own, lacking))
+            {
+                spec.Query.Remove(name);
+            }
         }
-        // What the caller's own headers carry, read before the credentials go in.
-        var carried = spec.Headers.Keys.Select(key => key.ToLowerInvariant()).ToList();
+        // What the caller set carries, read before the credentials go in.
+        RegisterCaller(ctx, own);
+        var carried = SentNames(ctx);
         foreach (var (at, value) in sends)
         {
-            AuthPlace(spec, at.Where, at.Name, value);
+            AuthPlace(spec, at, value);
         }
 
         if (marked)

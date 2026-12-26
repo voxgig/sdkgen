@@ -34,7 +34,7 @@ import {
   liveEntity, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted,
 } from '@voxgig/sdkgen'
 
-import { formatPhpValue } from './utility_php'
+import { formatPhpValue, phpNamespace } from './utility_php'
 
 import { LANG, phpEntityAccessor } from './Language_php'
 
@@ -197,7 +197,7 @@ require_once __DIR__ . '/../${model.const.Name.toLowerCase()}_sdk.php';
 require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\\Framework\\TestCase;
-use Voxgig\\Struct\\Struct as Vs;
+use ${phpNamespace(model)}\\Struct\\Struct as Vs;
 ${hasList && dobasic ? failHookClass(model, entity) : ''}
 class ${entity.Name}EntityTest extends TestCase
 {
@@ -252,7 +252,7 @@ ${hasList ? `
             $this->assertCount(3, $got);
         }
     }
-${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}${filetest}
+${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, props.entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}${filetest}
     public function test_basic_flow(): void
     {
         $setup = ${entity.name}_basic_setup(null);

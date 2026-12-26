@@ -1479,7 +1479,7 @@ class ProjectNameSecretsTest extends TestCase
                 // The scheme the stub reads, which a refresh value alone would not
                 // choose where a scheme of its own holds it.
                 $scheme = ProjectNameSecretsWire::scheme();
-                if (null !== $scheme) {
+                if ('' !== ($scheme['name'] ?? '')) {
                     $opts['auth'] = ['scheme' => $scheme['name']];
                 }
                 if ($adopt) {
@@ -1847,10 +1847,7 @@ ROUTER;
     }
 
     // -----------------------------------------------------------------
-    // The caller's own header under the credential's name. One that a call
-    // passes is kept, and one of the client's headers option gives way to a
-    // credential the client holds. A query or cookie credential has no header
-    // to set.
+    // What the caller sets under the credential's name.
 
     // A header name in lower case, and with its first letter upper case.
     private static function spellings(string $name): array
@@ -1865,10 +1862,34 @@ ROUTER;
             fn ($key): bool => 0 === strcasecmp((string)$key, $name), ARRAY_FILTER_USE_KEY));
     }
 
-    private static function ownNames(): array
+    private static function whereOf(array $scheme): string
     {
-        return 'header' === ProjectNameSecretsWire::credin()
-            ? self::spellings(ProjectNameSecretsWire::credname()) : [];
+        return (string)($scheme['auth']['in'] ?? 'header');
+    }
+
+    private static function nameOf(array $scheme): string
+    {
+        return (string)($scheme['auth']['name'] ?? 'Authorization');
+    }
+
+    // The options that set a value under a scheme's name for every call: a header
+    // or a cookie, in each spelling of the header, or a parameter's default.
+    private static function ways(array $scheme, string $value): array
+    {
+        [$where, $name] = [self::whereOf($scheme), self::nameOf($scheme)];
+        if ('query' === $where) {
+            return [['params' => [$name => $value]]];
+        }
+        if ('cookie' === $where) {
+            [$name, $value] = ['cookie', 'theme=dark; ' . $name . '=' . $value];
+        }
+        return array_map(fn (string $own): array => ['headers' => [$own => $value]], self::spellings($name));
+    }
+
+    // The scheme these clients send.
+    private static function owned(): array
+    {
+        return ['auth' => ['in' => ProjectNameSecretsWire::credin(), 'name' => ProjectNameSecretsWire::credname()]];
     }
 
     // A refused client: the key as its option with the feature off, or the feature
@@ -1892,95 +1913,122 @@ ROUTER;
         return [$wire, $this->secretsClient($wire, array_merge($sdkopts, $held, ['feature' => $feature]))];
     }
 
-    // A call giving the header as an argument that its operation declares.
-    private function callByArgument($client, string $name): void
+    // Whether a value that went out as a credential is one the cleaned copies mask.
+    private static function registered($client, string $value): bool
     {
-        $utility = $client->get_utility();
-        $ctx = ($utility->make_context)([
-            'opname' => 'load',
-            'point' => ['args' => ['header' => [['name' => 'own', 'orig' => $name]]]],
-            'reqmatch' => ['own' => 'OWN01'],
-        ], $client->get_root_ctx());
-        [, $err] = ($utility->fetcher)($ctx, 'http://secrets.test/api/thing',
-            ['method' => 'GET', 'headers' => [$name => 'OWN01']]);
-        $this->assertNull($err);
+        $cleaned = ($client->get_utility()->clean)($client->get_root_ctx(), ['probe' => $value]);
+        return !str_contains((string)json_encode($cleaned), $value);
     }
 
-    public function testACallsOwnHeaderGoesOutAsPassedAndItsRefusalBuysNothing(): void
+    // An operation that declares the scheme's name as an argument, which its match
+    // gives or not, through the steps it takes to its response.
+    private function operate($client, array $scheme, array $match = []): void
+    {
+        $utility = $client->get_utility();
+        [$where, $name] = [self::whereOf($scheme), self::nameOf($scheme)];
+        $args = ['params' => [], $where => [['name' => $name, 'orig' => $name, 'kind' => $where]]];
+        $ctx = ($utility->make_context)([
+            'opname' => 'load',
+            'point' => ['parts' => ['thing'], 'args' => $args, 'params' => [], 'alias' => [], 'transform' => []],
+            'reqmatch' => $match,
+        ], $client->get_root_ctx());
+        foreach ([$utility->make_spec, $utility->make_request] as $step) {
+            [, $err] = $step($ctx);
+            $this->assertNull($err);
+        }
+    }
+
+    public function testWhatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing(): void
     {
         $own = $kept = 0;
+        [$where, $name] = [self::whereOf(self::owned()), self::nameOf(self::owned())];
         foreach (['option', 'empty', 'key', 'token'] as $state) {
-            foreach (self::ownNames() as $name) {
+            foreach (self::ways(self::owned(), 'OWN01') as $way) {
                 [$wire, $client] = $this->chained($state);
-                $client->direct(['path' => '/thing', 'ctrl' => ['headers' => [$name => 'OWN01']]]);
-                $client->direct(['path' => '/thing', 'headers' => [$name => 'OWN01']]);
-                $this->callByArgument($client, $name);
+                $calls = 'query' !== $where ? [['ctrl' => $way], $way]
+                    : [['query' => [$name => 'OWN01']], ['path' => '/thing?' . $name . '=OWN01']];
+                foreach ($calls as $call) {
+                    $client->direct($call + ['path' => '/thing']);
+                }
+                // A query argument is not the call's own.
+                if ('query' !== $where) {
+                    $this->operate($client, self::owned(), [$name => 'OWN01']);
+                }
 
                 $this->assertSame([], $wire->token(), $state . ': a token was bought');
-                $this->assertCount(3, $wire->api(), $state . ': a refusal was retried');
+                $this->assertCount('query' === $where ? 2 : 3, $wire->api(), $state . ': a refusal was retried');
                 $own += count($wire->api());
                 foreach ($wire->api() as $call) {
-                    $this->assertSame(['OWN01'], self::valuesOf($call, $name), $state . ': ' . $name);
+                    $this->assertSame('OWN01', self::carried($call, self::owned()), $state . ': ' . json_encode($way));
                     $kept++;
                 }
             }
         }
         $this->assertSame($own, $kept);
-        print("\nsecrets: the call's own header kept on " . $kept . ' of ' . $own . " request(s)\n");
+        print("\nsecrets: the call's own " . $where . ' kept on ' . $kept . ' of ' . $own . " request(s)\n");
     }
 
-    public function testTheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse(): void
+    public function testWhatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse(): void
     {
         $sent = $replaced = 0;
+        $ways = array_map(fn ($way) => [$way, []], self::ways(self::owned(), 'OWN01'));
+        // A query argument does as the client's own parameter.
+        if ('query' === self::whereOf(self::owned())) {
+            $ways[] = [[], [self::nameOf(self::owned()) => 'OWN01']];
+        }
         foreach ([[], ['auth' => self::OFF]] as $auth) {
             foreach (['option', 'empty', 'key', 'token'] as $state) {
-                foreach (self::ownNames() as $name) {
-                    [$wire, $client] = $this->chained($state, array_merge($auth, ['headers' => [$name => 'OWN01']]));
-                    $client->direct(['path' => '/thing']);
+                foreach ($ways as [$way, $match]) {
+                    [$wire, $client] = $this->chained($state, array_merge($auth, $way));
+                    $this->operate($client, self::owned(), $match);
 
                     $held = [] === $auth && 'empty' !== $state;
                     $refused = $held && 'token' === $state;
-                    $which = json_encode($auth) . ' ' . $state . ': ' . $name;
+                    $which = json_encode([$auth, $state, $way, $match]);
                     $this->assertCount($refused ? 2 : 0, $wire->token(), $which);
                     $this->assertCount($refused ? 2 : 1, $wire->api(), $which);
                     $pass = 'option' === $state ? 'PASS01' : '';
                     foreach ($wire->api() as $i => $call) {
                         $token = $refused ? 'ACCESS0' . (1 + $i) : 'HELDKEY01';
                         $value = $held ? $this->credential($token, $pass) : 'OWN01';
-                        $this->assertSame([$value], self::valuesOf($call, $name), $which);
+                        $this->assertSame($value, self::carried($call, self::owned()), $which);
                         $held ? $replaced++ : $sent++;
                     }
+                    $this->assertTrue([] === $match || $held !== self::registered($client, 'OWN01'), $which);
                 }
             }
         }
-        $this->assertSame(9 * count(self::ownNames()), $sent + $replaced);
-        print("\nsecrets: the client's header sent on " . $sent . ' request(s), replaced on ' . $replaced . "\n");
+        $this->assertSame(9 * count($ways), $sent + $replaced);
+        print("\nsecrets: the client's " . self::whereOf(self::owned()) . ' sent on ' . $sent
+            . ' request(s), replaced on ' . $replaced . "\n");
     }
 
-    // An uncached chain that no longer has the value: the header that gave way
-    // to it goes out again.
-    public function testTheClientsHeaderGoesOutAgainWhereAnUncachedChainStopsAnswering(): void
+    // An uncached chain that no longer has the value: what gave way to it goes
+    // out again.
+    public function testWhatTheClientSetsGoesOutAgainWhereAnUncachedChainStopsAnswering(): void
     {
-        $names = self::ownNames();
-        foreach ($names as $name) {
+        foreach (self::ways(self::owned(), 'OWN01') as $way) {
             $value = 'REVOCABLE01';
             $wire = new ProjectNameSecretsWire();
-            $client = $this->secretsClient($wire, ['headers' => [$name => 'OWN01'], 'feature' => ['secrets' => [
+            $client = $this->secretsClient($wire, $way + ['feature' => ['secrets' => [
                 'active' => true,
                 'cache' => false,
                 'providers' => [$this->customProvider(function (string $id) use (&$value) {
                     return self::credid() === $id ? $value : null;
                 })],
             ]]]);
-            $client->direct(['path' => '/thing']);
+            $this->operate($client, self::owned());
             $value = null;
-            $client->direct(['path' => '/thing']);
-            $client->direct(['path' => '/thing']);
+            $this->operate($client, self::owned());
+            $this->operate($client, self::owned());
 
-            $this->assertSame([[$this->credential('REVOCABLE01')], ['OWN01'], ['OWN01']],
-                array_map(fn ($call) => self::valuesOf($call, $name), $wire->api()), $name);
+            $this->assertSame([$this->credential('REVOCABLE01'), 'OWN01', 'OWN01'],
+                array_map(fn ($call) => self::carried($call, self::owned()), $wire->api()), json_encode($way));
+            $this->assertTrue(self::registered($client, 'OWN01'), json_encode($way));
+            foreach ('cookie' === self::whereOf(self::owned()) ? $wire->api() : [] as $call) {
+                $this->assertStringContainsString('theme=dark', implode('', self::valuesOf($call, 'cookie')));
+            }
         }
-        $this->assertCount('header' === ProjectNameSecretsWire::credin() ? 2 : 0, $names);
     }
 
     // -----------------------------------------------------------------
@@ -2013,7 +2061,7 @@ ROUTER;
         print('secrets: ' . $seen['given'] . ' value(s) given in code reached their own scheme, ' . $seen['scope']
             . " token request(s) carried their scheme's scope, and " . $seen['again']
             . " set(s) resolved in part were asked again\n");
-        print("secrets: the caller's header went out beside " . $seen['beside'] . ' set(s) resolved in part, gave way to '
+        print("secrets: the caller's credential went out beside " . $seen['beside'] . ' set(s) resolved in part, gave way to '
             . $seen['gave'] . ' other set(s), and went out for ' . $seen['alone'] . " that resolved none\n");
     }
 
@@ -2036,11 +2084,8 @@ ROUTER;
     // What a request carries under one scheme of a set, where that scheme places it.
     private static function carried(array $call, array $scheme): ?string
     {
-        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
-        $where = is_string($auth['in'] ?? null) ? $auth['in'] : 'header';
-        $name = is_string($auth['name'] ?? null) ? $auth['name'] : 'Authorization';
-        $headers = is_array($call['headers'] ?? null) ? $call['headers'] : [];
-        $found = [];
+        [$where, $name] = [self::whereOf($scheme), self::nameOf($scheme)];
+        $found = 'header' === $where ? self::valuesOf($call, $name) : [];
         if ('query' === $where) {
             $at = strpos((string)$call['url'], '?');
             foreach (false === $at ? [] : explode('&', substr((string)$call['url'], $at + 1)) as $pair) {
@@ -2050,14 +2095,12 @@ ROUTER;
                 }
             }
         } elseif ('cookie' === $where) {
-            foreach (explode(';', (string)($headers['cookie'] ?? '')) as $piece) {
+            foreach (explode(';', implode(', ', self::valuesOf($call, 'cookie'))) as $piece) {
                 $kv = explode('=', trim($piece), 2);
                 if ($name === $kv[0]) {
                     $found[] = $kv[1] ?? '';
                 }
             }
-        } elseif (array_key_exists(strtolower($name), $headers)) {
-            $found[] = (string)$headers[strtolower($name)];
         }
         return [] === $found ? null : implode(', ', $found);
     }
@@ -2262,30 +2305,29 @@ ROUTER;
         self::$seen['signing']++;
     }
 
-    // As the auth step has it for the options' own credentials: the caller's
-    // header stands in for the scheme it names, and under the first set's name
+    // As the auth step has it for the options' own credentials: what the caller
+    // sets stands in for the scheme it names, and under the first set's name
     // gives way to another set the chain resolves.
-    public function testTheCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(): void
+    public function testWhatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(): void
     {
-        $named = fn (array $x): string => 'hmac' === ($x['kind'] ?? null) || 'header' !== ($x['auth']['in'] ?? 'header')
-            ? '' : strtolower((string)($x['auth']['name'] ?? 'Authorization'));
-        $names = fn (array $schemes): array => array_values(array_filter(array_map($named, $schemes)));
+        // Where each scheme sends, and under what name, whatever a header's case.
+        $names = fn (array $schemes): array => array_map(fn (array $x): string => self::whereOf($x) . ':'
+            . ('header' === self::whereOf($x) ? strtolower(self::nameOf($x)) : self::nameOf($x)), $schemes);
         $raw = array_values(array_filter(self::sets(), fn ($s) => !self::meetAsEnv($s)
             && [] === array_diff(array_column($s['scheme'], 'kind'), self::RAWKINDS)));
         $several = array_filter($raw, fn ($s) => 1 < count($s['scheme']));
-        $first = $names(self::sets()[0]['scheme'] ?? []);
+        $first = array_filter(self::sets()[0]['scheme'] ?? [], fn (array $x): bool => 'hmac' !== ($x['kind'] ?? null));
         $others = [] === $first ? [] : array_filter($raw,
-            fn ($s) => $s !== self::sets()[0] && [] === array_intersect($first, $names($s['scheme'])));
+            fn ($s) => $s !== self::sets()[0] && [] === array_intersect($names($first), $names($s['scheme'])));
         if ([] === $several && [] === $others) {
-            $this->markTestSkipped('no set of this SDK leaves a header for the caller to set');
+            $this->markTestSkipped('no set of this SDK leaves a name for the caller to set');
         }
-        $send = function (array $set, string $own, array $ids): array {
+        $send = function (array $set, array $scheme, array $way, array $ids): array {
             foreach ($ids as $id) {
                 $this->setenv(self::envOf($id), 'CHAINED01');
             }
             $wire = new ProjectNameSecretsWire();
-            $this->setClient($wire, $set, ['headers' => [$own => 'CALLER01'], 'feature' => $this->secretsOpts()])
-                ->direct(['path' => '/thing']);
+            $this->operate($this->setClient($wire, $set, $way + ['feature' => $this->secretsOpts()]), $scheme);
             foreach ($ids as $id) {
                 $this->clearenv(self::envOf($id));
             }
@@ -2294,12 +2336,12 @@ ROUTER;
         };
 
         foreach ($several as $set) {
-            foreach (array_filter($set['scheme'], fn ($x) => '' !== $named($x)) as $scheme) {
+            foreach ($set['scheme'] as $scheme) {
                 $rest = array_filter($set['scheme'], fn ($x) => $x !== $scheme);
                 $ids = array_merge(...array_map(fn ($x) => ProjectNameTestRunner::slotIds($x), array_values($rest)));
-                foreach (self::spellings($named($scheme)) as $own) {
-                    $call = $send($set, $own, $ids);
-                    $this->assertSame(['CALLER01'], self::valuesOf($call, $own), (string)$set['name']);
+                foreach (self::ways($scheme, 'CALLER01') as $way) {
+                    $call = $send($set, $scheme, $way, $ids);
+                    $this->assertSame('CALLER01', self::carried($call, $scheme), $set['name'] . ': ' . json_encode($call));
                     foreach ($rest as $x) {
                         $this->assertSame(self::formed($x, 'CHAINED01'), self::carried($call, $x), (string)$x['name']);
                     }
@@ -2308,12 +2350,15 @@ ROUTER;
             }
         }
         foreach ($others as $set) {
-            foreach (array_merge(...array_map(fn ($name) => self::spellings($name), $first)) as $own) {
-                $this->assertSame([], self::valuesOf($send($set, $own, ProjectNameTestRunner::setIds($set)), $own),
-                    (string)$set['name']);
-                self::$seen['gave']++;
-                $this->assertSame(['CALLER01'], self::valuesOf($send($set, $own, []), $own), (string)$set['name']);
-                self::$seen['alone']++;
+            foreach ($first as $scheme) {
+                foreach (self::ways($scheme, 'CALLER01') as $way) {
+                    $which = $set['name'] . ': ' . json_encode($way);
+                    $call = $send($set, $scheme, $way, ProjectNameTestRunner::setIds($set));
+                    $this->assertNull(self::carried($call, $scheme), $which);
+                    self::$seen['gave']++;
+                    $this->assertSame('CALLER01', self::carried($send($set, $scheme, $way, []), $scheme), $which);
+                    self::$seen['alone']++;
+                }
             }
         }
     }

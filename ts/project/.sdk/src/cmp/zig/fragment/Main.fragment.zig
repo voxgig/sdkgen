@@ -220,6 +220,7 @@ pub const ProjectNameSDK = struct {
             .opname = "prepare",
             .ctrl = utility_mod.direct_ctrl(fetchargs),
         }, self.get_root_ctx());
+        ctx.out_set("direct", .{ .val = fetchargs });
 
         const path = h.get_str(fetchargs, "path") orelse "";
         const method: []const u8 = blk: {
@@ -236,7 +237,7 @@ pub const ProjectNameSDK = struct {
 
         const params: Value = utility_mod.direct_params(ctx, path, h.to_map(h.getp(fetchargs, "params")));
         const query: Value = switch (h.to_map(h.getp(fetchargs, "query"))) {
-            .object => h.to_map(h.getp(fetchargs, "query")),
+            .object => h.clone(h.getp(fetchargs, "query")),
             else => h.omap(),
         };
 
@@ -318,6 +319,7 @@ pub const ProjectNameSDK = struct {
             .opname = "direct",
             .ctrl = utility_mod.direct_ctrl(fetchargs_in),
         }, self.get_root_ctx());
+        ctx.out_set("direct", .{ .val = fetchargs_in });
 
         const url = h.get_str(fetchdef, "url") orelse "";
         const fetched = self.sdkUtility.fetch(ctx, url, fetchdef) catch {

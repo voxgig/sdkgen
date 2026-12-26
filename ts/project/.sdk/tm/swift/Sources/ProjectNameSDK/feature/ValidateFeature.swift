@@ -91,7 +91,7 @@ public final class ValidateFeature: BaseFeature {
 
     let data = payload(ctx, opname)
     let content = liftedContent(ctx, opspec, data.asMap ?? VMap())
-    let errs = content.errs + check(ctx, data, content.spec, "request")
+    let errs = check(ctx, data, content.spec, "request", content.errs)
     if errs.isEmpty || "report" == mode {
       return
     }
@@ -267,12 +267,12 @@ public final class ValidateFeature: BaseFeature {
   // on the first failure unless given an `errs` list, and a caller fixing a
   // payload wants every problem with it, not the first one.
   private func check(_ ctx: Context, _ data: Value, _ spec: Value,
-                     _ direction: String) -> [String] {
+                     _ direction: String, _ prior: [String] = []) -> [String] {
     let inj = Injection(val: .noval, parent: .noval)
     inj.errs = VList()
     _ = try? validate(data, spec, inj)
 
-    let errs = inj.errs.items.map { $0.asString ?? stringify($0) }
+    let errs = prior + inj.errs.items.map { $0.asString ?? stringify($0) }
 
     if !errs.isEmpty, let cb = onInvalid {
       // A callback receiving every failure, whatever `mode` does with it, so a
@@ -284,7 +284,7 @@ public final class ValidateFeature: BaseFeature {
       report.entries["direction"] = .string(direction)
       report.entries["errs"] = .list(errs.map { Value.string($0) })
       report.entries["data"] = data
-      cb(report)
+      cb(fclean(ctx, report))
     }
 
     return errs

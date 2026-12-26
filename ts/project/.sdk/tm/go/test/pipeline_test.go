@@ -533,6 +533,100 @@ func TestPipelinePrepareBody(t *testing.T) {
 			t.Fatalf("expected the whole stream, got %v", body)
 		}
 	})
+
+	// The point is what the generated config holds for an update whose
+	// definition declares no body.
+	for name, c := range map[string]struct {
+		data, call, headers map[string]any
+		body                any
+	}{
+		"an-operation-that-declares-no-body-sends-its-arguments-without-one": {
+			data:    map[string]any{"id": "t1", "trace": "a1", "full": true},
+			headers: map[string]any{},
+		},
+		"without-a-body-the-content-type-a-call-passes-itself-stays": {
+			data:    map[string]any{"id": "t1"},
+			call:    map[string]any{"Content-Type": "text/plain"},
+			headers: map[string]any{"Content-Type": "text/plain"},
+		},
+		"a-name-beyond-the-arguments-is-sent-as-the-body": {
+			data:    map[string]any{"id": "t1", "trace": "a1", "note": "n"},
+			headers: map[string]any{"content-type": "application/json"},
+			body:    map[string]any{"note": "n"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, utility := plClient(t, nil)
+			ctx := plCtx(client, utility, map[string]any{"headers": c.call})
+			ctx.Op = sdk.NewOperation(map[string]any{"name": "update", "input": "data"})
+			ctx.Point = map[string]any{
+				"method": "PUT", "parts": []any{"thing", "{id}", "seen"}, "params": []any{"id"},
+				"args": map[string]any{
+					"params": []any{map[string]any{"name": "id", "orig": "id", "kind": "param"}},
+					"header": []any{map[string]any{"name": "trace", "orig": "X-Trace", "kind": "header"}},
+					"query":  []any{map[string]any{"name": "full", "orig": "full", "kind": "query"}},
+					"path":   []any{map[string]any{"name": "id"}},
+				},
+				"transform": map[string]any{"req": "`reqdata`", "res": "`body`"},
+				"body":      map[string]any{"kind": "none"},
+			}
+			ctx.Reqdata = c.data
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "headers": plHeaders(c.call)})
+			ctx.Spec.Body = utility.PrepareBody(ctx)
+			if !reflect.DeepEqual(c.body, ctx.Spec.Body) {
+				t.Errorf("body: got %v, want %v", ctx.Spec.Body, c.body)
+			}
+			if _, err := utility.MakeFetchDef(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.headers, ctx.Spec.Headers) {
+				t.Errorf("headers: got %v, want %v", ctx.Spec.Headers, c.headers)
+			}
+			if params := utility.PrepareParams(ctx); !reflect.DeepEqual(map[string]any{"id": "t1"}, params) {
+				t.Errorf("params: got %v", params)
+			}
+		})
+	}
+}
+
+// The headers a request goes out with: the call's own, or else the client's.
+func plHeaders(call map[string]any) map[string]any {
+	if nil == call {
+		return map[string]any{"content-type": "application/json"}
+	}
+	headers := map[string]any{}
+	for key, val := range call {
+		headers[key] = val
+	}
+	return headers
+}
+
+func TestPipelineMakeFetchDefContentType(t *testing.T) {
+	own := map[string]any{"Content-Type": "text/plain"}
+	for name, c := range map[string]struct {
+		method     string
+		body       any
+		call, want map[string]any
+	}{
+		"a-delete-without-a-body-states-none":                   {method: "DELETE", want: map[string]any{}},
+		"a-delete-without-a-body-keeps-the-one-its-call-passes": {method: "DELETE", call: own, want: own},
+		"a-delete-with-a-body-keeps-that-of-the-client":         {method: "DELETE", body: map[string]any{"x": 1}, want: plHeaders(nil)},
+		"a-get-without-a-body-keeps-that-of-the-client":         {method: "GET", want: plHeaders(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, utility := plClient(t, nil)
+			ctx := plCtx(client, utility, map[string]any{"headers": c.call})
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "method": c.method, "headers": plHeaders(c.call)})
+			ctx.Spec.Body = c.body
+			fetchdef, err := utility.MakeFetchDef(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.want, fetchdef["headers"]) {
+				t.Errorf("headers: got %v, want %v", fetchdef["headers"], c.want)
+			}
+		})
+	}
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -550,6 +644,43 @@ func TestPipelineMakeUrlFollowedLink(t *testing.T) {
 		if url, err := utility.MakeUrl(ctx); err != nil || c[2] != url {
 			t.Errorf("base %q, path %q: got %q (%v), want %q", c[0], c[1], url, err, c[2])
 		}
+	}
+}
+
+// The parameters follow the query a path holds, and its fragment ends the URL.
+func TestPipelineMakeUrlPathWithAQuery(t *testing.T) {
+	client, utility := plClient(t, nil)
+	asked := func(path string, query map[string]any) (string, error) {
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": path,
+			"params": map[string]any{"id": "u1"}, "query": query})
+		ctx.Spec.AuthQuery = []string{"api_key"}
+		ctx.Result = sdk.NewResult(map[string]any{})
+		url, err := utility.MakeUrl(ctx)
+		if _, held := ctx.Result.Resmatch["api_key"]; held {
+			t.Errorf("path %q: the credential is recorded as the match", path)
+		}
+		return url, err
+	}
+	for _, c := range []struct {
+		path  string
+		query map[string]any
+		url   string
+	}{
+		{"/x?page=2", nil, "http://h/x?page=2"},
+		{"/x?page=2", map[string]any{"size": 5}, "http://h/x?page=2&size=5"},
+		{"/x?page=2", map[string]any{"api_key": "KEY01"}, "http://h/x?page=2&api_key=KEY01"},
+		{"/x?page=2#top", map[string]any{"size": 5}, "http://h/x?page=2&size=5#top"},
+		{"/x?", map[string]any{"size": 5}, "http://h/x?size=5"},
+		{"/x/?next=https://a/b", nil, "http://h/x/?next=https://a/b"},
+		{"/x/{id}?user={id}", nil, "http://h/x/u1?user=u1"},
+	} {
+		if url, err := asked(c.path, c.query); err != nil || c.url != url {
+			t.Errorf("path %q: got %q (%v), want %q", c.path, url, err, c.url)
+		}
+	}
+	if _, err := asked("/x?user={name}", nil); err == nil || !strings.Contains(err.Error(), "{name}") {
+		t.Errorf("expected the placeholder left in the query to be refused, got %v", err)
 	}
 }
 
@@ -816,7 +947,9 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
-	// The config declares each feature named here: makeOptions refuses any other.
+	// The config declares each feature named here, and the server the options
+	// name: makeOptions refuses any other. The order is of the active ones, as
+	// the constructor reads it: an option filled in names its feature too.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -824,14 +957,23 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"utility": utility,
 		}, client.GetRootCtx())
 		ctx.Options = atPath(map[string]any{"feature": feature})
-		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
-			"cache": map[string]any{}, "metrics": map[string]any{},
-			"retry": map[string]any{}, "test": map[string]any{}}}
+		server := map[string]any{
+			"name": walk(ctx.Options, pathOf("server.name")), "url": "https://order.example.test"}
+		ctx.Config = map[string]any{"options": map[string]any{}, "servers": []any{server},
+			"feature": map[string]any{
+				"cache": map[string]any{}, "metrics": map[string]any{},
+				"retry": map[string]any{}, "test": map[string]any{}}}
 		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
-		fo, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
-		return strings.Join(fo, ",")
+		order, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
+		active := []string{}
+		for _, name := range order {
+			if true == core.FeatureOption(ctx, name, "active") {
+				active = append(active, name)
+			}
+		}
+		return strings.Join(active, ",")
 	}
 
 	t.Run("map-form-is-test-first", func(t *testing.T) {
@@ -1065,11 +1207,10 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 	})
 
-	// Where no credential is placed, a header under the scheme's name is the
-	// caller's and goes out; a query or cookie credential is dropped.
+	// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 	var left any
-	if nil != cred && "headers" == cred.where && "" == cred.pair {
-		left = "stale"
+	if nil != cred {
+		left = cred.pair + "stale"
 	}
 
 	t.Run("empty-credential-places-none", func(t *testing.T) {
@@ -1097,6 +1238,54 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 		if value, _ := placed(t, sdkopts, "stale"); left != value {
 			t.Errorf("expected %v, got %v", left, value)
+		}
+	})
+
+	// A header's name has no case, the header that holds the cookies included; a
+	// cookie's and a query parameter's name has one. A query argument gives way.
+	t.Run("credential-replaces-the-callers-and-what-a-call-passes-stays", func(t *testing.T) {
+		if nil == cred {
+			return
+		}
+		kind, name := "header", cred.name
+		if "" != cred.pair {
+			kind, name = "cookie", strings.TrimSuffix(cred.pair, "=")
+		} else if "query" == cred.where {
+			kind = "query"
+		}
+		upper := strings.ToUpper(name)
+		if upper == name {
+			upper = strings.ToLower(name)
+		}
+		seeded := map[string]map[string]any{
+			"header": {"x-other": "1", upper: "stale"},
+			"cookie": {"Cookie": "other=1; " + upper + "=2; " + name + "=stale"},
+			"query":  {"other": "1", upper: "2", name: "stale"},
+		}[kind]
+		wanted := map[string]map[string]any{
+			"header": {"x-other": "1", name: sent("K")},
+			"cookie": {"cookie": "other=1; " + upper + "=2; " + name + "=K"},
+			"query":  {"other": "1", upper: "2", name: "K"},
+		}[kind]
+		point := map[string]any{"args": map[string]any{kind: []any{map[string]any{"name": "own", "orig": name}}}}
+		passed := seeded
+		if "query" == kind {
+			passed = wanted
+		}
+		for _, c := range []struct{ given, want map[string]any }{{nil, wanted}, {map[string]any{"own": "stale"}, passed}} {
+			client, utility := plClient(t, keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("")})))
+			ctx := plCtx(client, utility, nil)
+			ctx.Spec = sdk.NewSpec(map[string]any{"step": "s"})
+			ctx.Point, ctx.Reqmatch = point, c.given
+			for key, value := range seeded {
+				plAuthBag(ctx.Spec, cred.where)[key] = value
+			}
+			if _, err := utility.PrepareAuth(ctx); nil != err {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if bag := plAuthBag(ctx.Spec, cred.where); !reflect.DeepEqual(c.want, bag) {
+				t.Errorf("%v: expected %v, got %v", c.given, c.want, bag)
+			}
 		}
 	})
 

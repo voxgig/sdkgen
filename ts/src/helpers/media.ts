@@ -8,11 +8,21 @@ import { each } from 'jostraca'
 const RAW_BODY = '$body'
 
 
+// The definition declares no request body for the point (`nb`). An absent `nb` says nothing.
+function declaresNoBody(pt: any): boolean {
+  return true === pt?.nb && 'graphql' !== pt.k
+}
+
+
+function activePoints(op: any): any[] {
+  const points: any[] = op?.points ? each(op.points) : []
+  return points.filter((pt: any) => false !== pt?.a)
+}
+
+
 // The bodies an operation's active points declare that are not JSON.
 function opBodies(op: any): any[] {
-  const points: any[] = op?.points ? each(op.points) : []
-  return points
-    .filter((pt: any) => false !== pt?.a)
+  return activePoints(op)
     .map((pt: any) => pt?.rb)
     .filter((rb: any) => null != rb && 'json' !== rb.kind)
 }
@@ -36,14 +46,33 @@ function codeList(types: string[]): string {
 }
 
 
-// The reference note for a body that is not JSON. `values` names what the
-// target accepts as `$body`, `once` the stream among them, `binary: false` a
+function noneDeclared(op: any): boolean {
+  const points = activePoints(op)
+  return 0 < points.length && points.every(declaresNoBody)
+}
+
+
+// The comment that ends an update's example, `open` before it: none where the
+// definition declares no body to put a field in.
+function fieldsComment(op: any, opname: string, open: string, close = ''): string {
+  return noneDeclared(op) ? '' :
+    open + ('patch' === opname ? 'Only the fields to change' : 'Fields to update') + close + '\n'
+}
+
+
+// The reference note for no body, or one that is not JSON. `values` names what
+// the target accepts as `$body`, `once` the stream among them, `binary: false` a
 // target without bytes, `tier` its codec tier, `source` how a caller builds a
 // file part, and `feature: false` an SDK generated without the binary feature.
 function bodyNote(op: any, target: {
   values: string, once?: string, binary?: boolean, tier?: string, source?: string,
   feature?: boolean
 }): string {
+  if (noneDeclared(op)) {
+    return 'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
+      'the operation\'s arguments.\n\n'
+  }
+
   const rb = opRequestBody(op)
   if (null == rb || 'string' !== typeof rb.media) {
     return ''
@@ -106,6 +135,8 @@ function encodedNote(rb: any, target: { source?: string }): string {
 export {
   RAW_BODY,
   bodyNote,
+  declaresNoBody,
+  fieldsComment,
   opRawBody,
   opRequestBody,
 }

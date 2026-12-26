@@ -1173,9 +1173,8 @@ fn clean_reads_a_feature_name_as_a_name() {
                     "secrets",
                     jo(vec![
                         ("active", Value::Bool(false)),
-                        ("name", Value::str("ZZNAME-feat123")),
                         ("providers", Value::list(vec![jo(vec![
-                            ("name", Value::str("static")),
+                            ("name", Value::str("ZZNAME-feat123")),
                             ("token", Value::str("ZZTOKEN-feat456")),
                         ])])),
                     ]),
@@ -1200,6 +1199,7 @@ fn clean_reads_a_feature_name_as_a_name() {
     assert_eq!(clean::clean_str(&ctx, "rule PLAINRULE-k7j5h3g1"), "rule PLAINRULE-k7j5h3g1");
 }
 
+// In test mode, where a required option is not asked for.
 #[test]
 fn clean_honours_the_generated_config_clean_block() {
     let utility = construct(Value::empty_map()).get_utility();
@@ -1215,10 +1215,10 @@ fn clean_honours_the_generated_config_clean_block() {
     )]);
     let ctx = utility.make_context(
         CtxSpec {
-            options: Some(at_path(&jo(vec![(
-                "clean",
-                jo(vec![("values", Value::list(vec![Value::str("CALLER-SEEDED-2")]))]),
-            )]))),
+            options: Some(at_path(&jo(vec![
+                ("clean", jo(vec![("values", Value::list(vec![Value::str("CALLER-SEEDED-2")]))])),
+                ("test", jo(vec![("active", Value::Bool(true))])),
+            ]))),
             config: Some(config.clone()),
             ..Default::default()
         },

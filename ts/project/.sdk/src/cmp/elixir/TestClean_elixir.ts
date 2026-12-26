@@ -300,9 +300,14 @@ defmodule ${Name}.CleanTest do
        end},
       {"notfound", fn _url, _fd -> {response(404, S.jm(["error", "no such record"]), []), nil} end},
       {"server", fn _url, _fd -> {response(500, S.jm(["error", "boom"]), []), nil} end},
+      # The URL of a client whose key goes in the query.
       {"transport",
        fn url, _fd ->
-         {nil, ${Name}.Error.new("transport", "socket hang up (URL was: \\"" <> url <> "\\")")}
+         {nil,
+          ${Name}.Error.new(
+            "transport",
+            "socket hang up (URL was: \\"" <> url <> "?key=" <> @canary.credential <> "\\")"
+          )}
        end},
       {"notjson",
        fn _url, _fd ->
@@ -384,6 +389,7 @@ defmodule ${Name}.CleanTest do
     on.("cost", ["sink", capture(sinks, "cost")])
     on.("metrics", [])
     on.("clienttrack", [])
+    on.("retry", ["count", 1, "delay", S.jm(["min", 0])])
     feature
   end
 
@@ -601,6 +607,7 @@ ${candidates(Name, entity, model)}
           ctrl = mkctrl.()
           err = drive(sdk, target, ctrl, sinks)
           add(sinks, forms("sdk", sdk))
+          add(sinks, data_forms("retry", S.getprop(sdk, "_retry")))
           key = sname <> "/" <> vname
           errors = if err != nil, do: Map.put(errors, key, err), else: errors
           ex = S.getprop(ctrl, "explain")
@@ -753,6 +760,13 @@ ${candidates(Name, entity, model)}
     assert S.getpath(nested, "err.code") == "nested:" <> @mask
     assert header(S.getprop(barerr.spec, "headers"), "x-custom-token") == @mask
 
+    if FH.has_feature("retry") do
+      retried = make_sdk(transport_respond, S.jt([]), [])
+      drive(retried, target, S.jm([]), S.jt([]))
+      kept = S.getprop(S.getelem(S.getprop(S.getprop(retried, "_retry"), "retries"), 0), "error")
+      assert String.contains?(kept, "?key=" <> @mask), "the retry record reads: " <> kept
+    end
+
     explained = explains["ok/explain"]
     result = if explained != nil, do: S.getprop(explained, "result"), else: nil
     assert S.ismap(result), "the explain record should carry the result"
@@ -811,8 +825,8 @@ ${candidates(Name, entity, model)}
           S.jm([
             "feature",
             S.jm([
-              "secrets", S.jm(["active", false, "name", "ZZNAME-feat123",
-                               "providers", S.jt([S.jm(["name", "static", "token", "ZZTOKEN-feat456"])])]),
+              "secrets", S.jm(["active", false, "providers",
+                               S.jt([S.jm(["name", "ZZNAME-feat123", "token", "ZZTOKEN-feat456"])])]),
               "rbac", S.jm(["active", false, "rules", S.jm(["zztoken.load", "PLAINRULE-k7j5h3g1"])]),
               "test", S.jm(["active", false, "entity", record])
             ])
@@ -826,12 +840,15 @@ ${candidates(Name, entity, model)}
     assert ${Name}.Utility.clean_impl(ctx, "rule PLAINRULE-k7j5h3g1") == "rule PLAINRULE-k7j5h3g1"
   end
 
+  # In test mode, where a required option is not asked for.
   test "the generated config's own clean block is honoured" do
     config =
       S.jm(["options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", S.jt(["zzsens"]), "values", S.jt(["CONFIG-SEEDED-1"])])]))])
 
-    ctx =
-      S.jm(["config", config, "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", S.jt(["CALLER-SEEDED-2"])])]))])
+    options =
+      ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", S.jt(["CALLER-SEEDED-2"])]), "test", S.jm(["active", true])]))
+
+    ctx = S.jm(["config", config, "options", options])
 
     S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
     cctx = ctx

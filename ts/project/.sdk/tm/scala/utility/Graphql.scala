@@ -40,7 +40,7 @@ object Graphql {
         case _ => ""
       }
     }
-    val raw = code.toUpperCase
+    val raw = code.toUpperCase(java.util.Locale.ROOT)
 
     if (raw.contains("AUTH") || raw.contains("FORBIDDEN") ||
         raw.contains("UNAUTHENTICATED")) return "request_auth"

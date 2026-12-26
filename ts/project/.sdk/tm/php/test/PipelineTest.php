@@ -133,7 +133,9 @@ class PipelineTest extends TestCase
     // (defaults test-first); make_options records the resolved order in the
     // featureorder slot of the client's option table.
 
-    // The config declares each feature named here: make_options refuses any other.
+    // The config declares each feature named here, and the server the options
+    // name: make_options refuses any other. The order is of the active ones, as
+    // the constructor reads it: an option filled in names its feature too.
     private static function resolve_order(mixed $feature): string
     {
         $utility = self::utility();
@@ -143,11 +145,13 @@ class PipelineTest extends TestCase
             'utility' => $utility,
         ], null);
         $ctx->options = Runner::atPath(['feature' => $feature]);
-        $ctx->config = ['options' => [], 'feature' => [
-            'cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
+        $named = Runner::walk($ctx->options, Runner::pathOf('server.name'));
+        $ctx->config = ['options' => [], 'servers' => [['name' => $named, 'url' => 'https://order.example.test']],
+            'feature' => ['cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         ($utility->make_options)($ctx);
         $order = ProjectNameOption::option($ctx, ProjectNameOption::derived('featureorder')) ?? [];
-        return implode(',', $order);
+        return implode(',', array_filter($order, static fn(string $name): bool =>
+            true === ProjectNameOption::featureOption($ctx, $name, 'active')));
     }
 
     public function test_feature_order_map_is_test_first(): void
@@ -918,6 +922,61 @@ class PipelineTest extends TestCase
         }
     }
 
+    // --- prepare_body ------------------------------------------------------------
+
+    // The point is what the generated config holds for an update whose
+    // definition declares no body.
+    private static function undeclaredBodySpec(array $data, ?array $call = null): ProjectNameSpec
+    {
+        $ctx = self::ctx([
+            'op' => new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']),
+            'point' => [
+                'method' => 'PUT', 'parts' => ['thing', '{id}', 'seen'], 'params' => ['id'],
+                'args' => [
+                    'params' => [['name' => 'id', 'orig' => 'id', 'kind' => 'param']],
+                    'header' => [['name' => 'trace', 'orig' => 'X-Trace', 'kind' => 'header']],
+                    'query' => [['name' => 'full', 'orig' => 'full', 'kind' => 'query']],
+                    'path' => [['name' => 'id']],
+                ],
+                'transform' => ['req' => '`reqdata`', 'res' => '`body`'],
+                'body' => ['kind' => 'none'],
+            ],
+            'reqdata' => $data,
+            'spec' => new ProjectNameSpec([
+                'base' => 'http://h', 'path' => 'a', 'headers' => $call ?? ['content-type' => 'application/json'],
+            ]),
+        ]);
+        $ctx->ctrl->headers = $call;
+        $ctx->spec->params = ProjectNamePrepareParams::call($ctx);
+        $ctx->spec->body = ProjectNamePrepareBody::call($ctx);
+        [, $err] = ProjectNameMakeFetchDef::call($ctx);
+        self::assertNull($err);
+        return $ctx->spec;
+    }
+
+    public function test_an_operation_that_declares_no_body_sends_its_arguments_without_one(): void
+    {
+        $spec = self::undeclaredBodySpec(['id' => 't1', 'trace' => 'a1', 'full' => true]);
+        $this->assertNull($spec->body);
+        $this->assertSame([], $spec->headers);
+        $this->assertSame(['id' => 't1'], $spec->params);
+    }
+
+    public function test_without_a_body_the_content_type_a_call_passes_itself_stays(): void
+    {
+        $spec = self::undeclaredBodySpec(['id' => 't1'], ['Content-Type' => 'text/plain']);
+        $this->assertNull($spec->body);
+        $this->assertSame(['Content-Type' => 'text/plain'], $spec->headers);
+    }
+
+    public function test_a_name_beyond_the_arguments_is_sent_as_the_body(): void
+    {
+        $spec = self::undeclaredBodySpec(['id' => 't1', 'trace' => 'a1', 'note' => 'n']);
+        $this->assertEquals(['note' => 'n'], (array)$spec->body);
+        $this->assertSame(['content-type' => 'application/json'], $spec->headers);
+    }
+
+
     // --- make_fetch_def ----------------------------------------------------------
 
     public function test_make_fetch_def_guards_a_missing_spec(): void
@@ -925,6 +984,37 @@ class PipelineTest extends TestCase
         $ctx = self::ctx(['spec' => null]);
         [, $err] = ProjectNameMakeFetchDef::call($ctx);
         $this->assertSame('fetchdef_no_spec', self::code($err));
+    }
+
+    // The headers a request goes out with: the call's own, or else the client's.
+    private static function sentHeaders(string $method, mixed $body = null, ?array $call = null): array
+    {
+        $ctx = self::ctx(['spec' => new ProjectNameSpec([
+            'base' => 'http://h', 'path' => 'a', 'method' => $method, 'body' => $body,
+            'headers' => $call ?? ['content-type' => 'application/json'],
+        ])]);
+        $ctx->ctrl->headers = $call;
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        self::assertNull($err);
+        return $fetchdef['headers'];
+    }
+
+    public function test_a_delete_without_a_body_states_no_content_type(): void
+    {
+        $this->assertSame([], self::sentHeaders('DELETE'));
+    }
+
+    public function test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(): void
+    {
+        $own = ['Content-Type' => 'text/plain'];
+        $this->assertSame($own, self::sentHeaders('DELETE', null, $own));
+    }
+
+    public function test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(): void
+    {
+        $client = ['content-type' => 'application/json'];
+        $this->assertSame($client, self::sentHeaders('DELETE', ['x' => 1]));
+        $this->assertSame($client, self::sentHeaders('GET'));
     }
 
     public function test_make_fetch_def_serialises_body_and_inits_missing_result(): void
@@ -960,6 +1050,28 @@ class PipelineTest extends TestCase
             ]);
             $this->assertSame([$url, null], ProjectNameMakeUrl::call($ctx));
         }
+    }
+
+    public function test_make_url_the_parameters_follow_the_query_a_path_holds(): void
+    {
+        $asked = function (string $path, array $query = []): string {
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => $path, 'params' => ['id' => 'u1'],
+                    'query' => $query, 'authquery' => ['api_key']]),
+                'result' => new ProjectNameResult([]),
+            ]);
+            [$url, $err] = ProjectNameMakeUrl::call($ctx);
+            $this->assertArrayNotHasKey('api_key', $ctx->result->resmatch ?? []);
+            return null === $err ? $url : $err->sdk_code;
+        };
+        $this->assertSame('http://h/x?page=2', $asked('/x?page=2'));
+        $this->assertSame('http://h/x?page=2&size=5', $asked('/x?page=2', ['size' => 5]));
+        $this->assertSame('http://h/x?page=2&api_key=KEY01', $asked('/x?page=2', ['api_key' => 'KEY01']));
+        $this->assertSame('http://h/x?page=2&size=5#top', $asked('/x?page=2#top', ['size' => 5]));
+        $this->assertSame('http://h/x?size=5', $asked('/x?', ['size' => 5]));
+        $this->assertSame('http://h/x/?next=https://a/b', $asked('/x/?next=https://a/b'));
+        $this->assertSame('http://h/x/u1?user=u1', $asked('/x/{id}?user={id}'));
+        $this->assertSame('url_param_missing', $asked('/x?user={name}'));
     }
 
 
@@ -1242,13 +1354,12 @@ class PipelineTest extends TestCase
         $this->assertSame($cred['pair'] . self::auth_sent('K'), $value);
     }
 
-    // Where no credential is placed, a header under the scheme's name is the
-    // caller's and goes out; a query or cookie credential is dropped.
+    // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
     private function assertNonePlaced(array $options): void
     {
         $cred = self::auth_credential();
-        $header = null !== $cred && 'headers' === $cred['where'] && '' === $cred['pair'];
-        $this->assertSame($header ? ['stale', true] : [null, false], self::auth_placed($options, 'stale'));
+        $this->assertSame(null === $cred ? [null, false] : [$cred['pair'] . 'stale', true],
+            self::auth_placed($options, 'stale'));
     }
 
     public function test_prepare_auth_an_empty_credential_places_none(): void
@@ -1267,6 +1378,39 @@ class PipelineTest extends TestCase
     {
         $this->several();
         $this->assertNonePlaced(['auth' => ['prefix' => 'Bearer']]);
+    }
+
+    // A header's name has no case, the header that holds the cookies included; a
+    // cookie's and a query parameter's name has one. A query argument gives way.
+    public function test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(): void
+    {
+        $this->several();
+        $cred = self::auth_credential();
+        if (null === $cred) {
+            $this->assertTrue(true);
+            return;
+        }
+        $kind = '' !== $cred['pair'] ? 'cookie' : ('query' === $cred['where'] ? 'query' : 'header');
+        $name = 'cookie' === $kind ? substr($cred['pair'], 0, -1) : $cred['name'];
+        $upper = strtoupper($name) === $name ? strtolower($name) : strtoupper($name);
+        $seeded = [
+            'header' => ['x-other' => '1', $upper => 'stale'],
+            'cookie' => ['Cookie' => 'other=1; ' . $upper . '=2; ' . $name . '=stale'],
+            'query' => ['other' => '1', $upper => '2', $name => 'stale'],
+        ][$kind];
+        $wanted = [
+            'header' => ['x-other' => '1', $name => self::auth_sent('K')],
+            'cookie' => ['cookie' => 'other=1; ' . $upper . '=2; ' . $name . '=K'],
+            'query' => ['other' => '1', $upper => '2', $name => 'K'],
+        ][$kind];
+        foreach ([[[], $wanted], [['own' => 'stale'], 'query' === $kind ? $wanted : $seeded]] as [$given, $want]) {
+            $bags = ['headers' => [], 'query' => [], $cred['where'] => $seeded];
+            $ctx = self::auth_ctx(self::cred('K') + ['auth' => ['prefix' => '']], new ProjectNameSpec($bags));
+            $ctx->point = ['args' => [$kind => [['name' => 'own', 'orig' => $name]]]];
+            $ctx->reqmatch = $given;
+            ProjectNamePrepareAuth::call($ctx);
+            $this->assertSame($want, 'query' === $kind ? $ctx->spec->query : $ctx->spec->headers, json_encode($given));
+        }
     }
 
     /**

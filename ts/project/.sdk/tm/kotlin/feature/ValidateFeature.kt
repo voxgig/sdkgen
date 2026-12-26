@@ -2,6 +2,7 @@ package KOTLINPACKAGE.feature
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.canonicalRequest
@@ -87,9 +88,9 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     val opspec = opSpec(entitySpec(ctx), opname) ?: return
 
     val payload = payload(ctx, opname)
-    val errs = mutableListOf<String>()
-    val checked = liftedContent(ctx, opspec, payload, errs)
-    errs.addAll(check(ctx, payload, checked, "request"))
+    val contenterrs = mutableListOf<String>()
+    val checked = liftedContent(ctx, opspec, payload, contenterrs)
+    val errs = check(ctx, payload, checked, "request", contenterrs)
     if (errs.isEmpty() || "report" == this.mode) {
       return
     }
@@ -267,7 +268,9 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
   // One validate call. Errors are COLLECTED, never thrown: Struct.validate
   // throws on the first failure unless given an `errs` list, and a caller
   // fixing a payload wants every problem with it, not the first one.
-  private fun check(ctx: Context, data: Any?, spec: Any?, direction: String): List<String> {
+  private fun check(
+    ctx: Context, data: Any?, spec: Any?, direction: String, prior: List<String> = emptyList(),
+  ): List<String> {
     val collected = mutableListOf<Any?>()
     val opts = linkedMapOf<String, Any?>("errs" to collected)
 
@@ -282,23 +285,22 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
       }
     }
 
-    val errs = collected.map { it.toString() }
+    val errs = prior + collected.map { it.toString() }
 
     val cb = this.onInvalid
     if (errs.isNotEmpty() && cb != null) {
       // A callback receiving every failure, whatever `mode` does with it, so
       // a client can log or count invalid payloads without changing what the
       // SDK returns.
+      val report = linkedMapOf<String, Any?>(
+        "entity" to entname(ctx),
+        "op" to opname(ctx),
+        "direction" to direction,
+        "errs" to errs,
+        "data" to data,
+      )
       try {
-        cb(
-          linkedMapOf(
-            "entity" to entname(ctx),
-            "op" to opname(ctx),
-            "direction" to direction,
-            "errs" to errs,
-            "data" to data,
-          ),
-        )
+        cb(Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, report)) ?: report)
       } catch (e: RuntimeException) {
         // A reporting callback must not fail the operation.
       }

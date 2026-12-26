@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, entityClassName, entityCollection, fact, credentialIds, optionDocs, entityOps, entityPath, introOps, optionPairs } from '@voxgig/sdkgen'
+import { canonToType, cmp, each, Content, entityClassName, entityCollection, fact, credentialIds, optionDocs, entityOps, entityPath, introOps, optionPairs, requiredOptions } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import {
@@ -7,7 +7,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { jsKey } from './Language_ts'
+import { LANG, jsKey } from './Language_ts'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -63,7 +63,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 
 `)
 
-  ReadmeModelSignature({ listed, svars })
+  ReadmeModelSignature({ target, listed, svars })
 
   Content(`
 | Option | Type | Description |
@@ -180,12 +180,12 @@ ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
 // Only ts types its options, so only its signature reads the slots the scheme binds.
 const ReadmeModelSignature = cmp(function ReadmeModelSignature(props: any) {
-  const { listed, svars, ctx$: { model } } = props
+  const { target, listed, svars, ctx$: { model } } = props
 
   const svarsRequired = svars.some((v: any) => v.required)
-  const records = fact(model.main[KIT], 'option')
+  const asked = requiredOptions(model, target)
   const member = (id: string, type: string, required?: boolean): [string, any] =>
-    [id, { type, required: required ?? true === records[id]?.required }]
+    [id, { type, required: true === required || asked.some(([name]) => id === name) }]
   const signature = optionPairs(model, [
     ...credentialIds(model).filter((id) => listed.includes(id)).map((id) => member(id, 'string')),
     ...(0 === svars.length ? [] : [member('server.variable', `{ ${svars.map((v: any) =>
@@ -193,8 +193,10 @@ const ReadmeModelSignature = cmp(function ReadmeModelSignature(props: any) {
     member('base', 'string'),
     member('path.prefix', 'string'),
     member('path.suffix', 'string'),
-    member('feature', 'Record<string, { active: boolean }>'),
+    member('feature', 'Record<string, { active: boolean }>', asked.some(([id]) => id.startsWith('feature.'))),
     member('extend', 'Feature[]'),
+    ...asked.filter(([id]) => !SIGNED.includes(id) && !id.startsWith('feature.'))
+      .map(([id, value]) => member(id, valueType(value))),
   ])
 
   Content(`\`\`\`ts
@@ -203,6 +205,16 @@ new ${model.const.Name}SDK(options${optional(anyRequired(signature))}: {${typeMe
 \`\`\`
 `)
 })
+
+
+// The options the signature types by hand.
+const SIGNED = ['server.variable', 'base', 'path.prefix', 'path.suffix', 'feature', 'extend']
+
+
+function valueType(value: any): string {
+  return null == value ? 'any' : canonToType(Array.isArray(value) ? '`$ARRAY`' :
+    'object' === typeof value ? '`$OBJECT`' : '`$' + (typeof value).toUpperCase() + '`', LANG)
+}
 
 
 function optional(required: boolean): string {

@@ -197,6 +197,82 @@ sub is_sdk_error {
 }
 
 
+# === prepare_body ===
+
+# The point is what the generated config holds for an update whose definition
+# declares no body.
+sub undeclared_body_spec {
+  my ($data, $call) = @_;
+  my $ctx = make_ctx(opname => 'update');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'update', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = {
+    'method' => 'PUT', 'parts' => ['thing', '{id}', 'seen'], 'params' => ['id'],
+    'args' => {
+      'params' => [{ 'name' => 'id', 'orig' => 'id', 'kind' => 'param' }],
+      'header' => [{ 'name' => 'trace', 'orig' => 'X-Trace', 'kind' => 'header' }],
+      'query' => [{ 'name' => 'full', 'orig' => 'full', 'kind' => 'query' }],
+      'path' => [{ 'name' => 'id' }],
+    },
+    'transform' => { 'req' => '`reqdata`', 'res' => '`body`' },
+    'body' => { 'kind' => 'none' },
+  };
+  $ctx->{reqdata} = $data;
+  $ctx->{ctrl}{headers} = $call;
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a',
+    'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
+  $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
+  $ctx->{spec}{body} = $utility->{prepare_body}->($ctx);
+  my (undef, $err) = $utility->{make_fetch_def}->($ctx);
+  die $err if $err;
+  return $ctx->{spec};
+}
+
+{
+  my $spec = undeclared_body_spec({ 'id' => 't1', 'trace' => 'a1', 'full' => 1 });
+  ok(!defined $spec->{body}, 'an operation that declares no body sends its arguments without one');
+  is_deeply($spec->{headers}, {}, 'and no content type for one');
+  is_deeply($spec->{params}, { 'id' => 't1' }, 'its path is filled all the same');
+}
+
+{
+  my $spec = undeclared_body_spec({ 'id' => 't1' }, { 'Content-Type' => 'text/plain' });
+  ok(!defined $spec->{body}, 'a call that passes a content type sends no body for it');
+  is_deeply($spec->{headers}, { 'Content-Type' => 'text/plain' },
+    'without a body, the content type a call passes itself stays');
+}
+
+{
+  my $spec = undeclared_body_spec({ 'id' => 't1', 'trace' => 'a1', 'note' => 'n' });
+  is_deeply($spec->{body}, { 'note' => 'n' }, 'a name beyond the arguments is sent as the body');
+  is_deeply($spec->{headers}, { 'content-type' => 'application/json' }, 'with the client\'s content type');
+}
+
+
+# === make_fetch_def ===
+
+# The headers a request goes out with: the call's own, or else the client's.
+sub sent_headers {
+  my ($method, $body, $call) = @_;
+  my $ctx = make_ctx();
+  $ctx->{ctrl}{headers} = $call;
+  $ctx->{spec} = spec_of('method' => $method, 'base' => 'http://h', 'path' => 'a', 'body' => $body,
+    'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
+  my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  die $err if $err;
+  return $fetchdef->{headers};
+}
+
+{
+  my $client = { 'content-type' => 'application/json' };
+  my $own = { 'Content-Type' => 'text/plain' };
+  is_deeply(sent_headers('DELETE'), {}, 'a DELETE without a body states no content type');
+  is_deeply(sent_headers('DELETE', undef, $own), $own,
+    'a DELETE without a body keeps the content type its call passes');
+  is_deeply(sent_headers('DELETE', { 'x' => 1 }), $client, 'a DELETE with a body keeps that of the client');
+  is_deeply(sent_headers('GET'), $client, 'and so does a GET without one');
+}
+
+
 # === make_response ===
 
 {
@@ -534,6 +610,28 @@ for my $case (
   is($got, $url, "make_url: the followed link $path is sent as written, and names no host");
 }
 
+# The parameters follow the query a path holds, and its fragment ends the URL.
+for my $case (
+  ['/x?page=2', {}, 'http://h/x?page=2'],
+  ['/x?page=2', { 'size' => 5 }, 'http://h/x?page=2&size=5'],
+  ['/x?page=2', { 'api_key' => 'KEY01' }, 'http://h/x?page=2&api_key=KEY01'],
+  ['/x?page=2#top', { 'size' => 5 }, 'http://h/x?page=2&size=5#top'],
+  ['/x?', { 'size' => 5 }, 'http://h/x?size=5'],
+  ['/x/?next=https://a/b', {}, 'http://h/x/?next=https://a/b'],
+  ['/x/{id}?user={id}', {}, 'http://h/x/u1?user=u1'],
+  ['/x?user={name}', {}, 'url_param_missing'],
+) {
+  my ($path, $query, $url) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => $path, 'params' => { 'id' => 'u1' },
+    'query' => $query, 'authquery' => ['api_key']);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  is(defined $err ? $err->{code} : $got, $url, "make_url: the path $path makes $url");
+  ok(!exists(($ctx->{result}{resmatch} || {})->{api_key}),
+    "make_url: no credential in the match of $path");
+}
+
 
 # === make_error + done ===
 
@@ -654,20 +752,27 @@ sub named_feature {
   # featureorder: a map defaults test-first (so the test mock is
   # the base transport), an explicit array preserves the developer order, and
   # a map without test is deterministic (names sorted). The config declares
-  # each feature named here: make_options refuses any other.
+  # each feature named here, and the server the options name: make_options
+  # refuses any other.
   my $resolve = sub {
     my ($feature) = @_;
     my $ctx = $utility->{make_context}->({
       'client' => $client, 'utility' => $utility,
     }, undef);
     $ctx->{options} = ProjectNameTestRunner::at_path({ 'feature' => $feature });
+    my $named = ProjectNameTestRunner::walk($ctx->{options}, ProjectNameTestRunner::path_of('server.name'));
     $ctx->{config} = { 'options' => {},
+      'servers' => [{ 'name' => $named, 'url' => 'https://order.example.test' }],
       'feature' => { 'cache' => {}, 'metrics' => {}, 'retry' => {}, 'test' => {} } };
     $utility->{make_options}->($ctx);
     return $ctx;
   };
+  # Of the active ones, as the constructor reads it: an option filled in names
+  # its feature too.
   my $order = sub {
-    join(',', @{ ProjectNameOption::option($_[0], $ProjectNameOption::DERIVED{featureorder}) });
+    my ($ctx) = @_;
+    join(',', grep { ProjectNameHelpers::is_true(ProjectNameOption::feature_option($ctx, $_, 'active')) }
+      @{ ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{featureorder}) });
   };
 
   my $o1 = $resolve->({
@@ -804,14 +909,12 @@ sub auth_placed {
   return ($bag->{ $cred->{name} }, exists $bag->{ $cred->{name} } ? 1 : 0);
 }
 
-# Where no credential is placed, a header under the scheme's name is the
-# caller's and goes out; a query or cookie credential is dropped.
+# Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 sub none_placed {
   my ($options, $label) = @_;
   my $cred = auth_credential();
   my ($value, $has) = auth_placed($options, 'stale');
-  return is($value, 'stale', $label) if defined $cred && 'headers' eq $cred->{where} && '' eq $cred->{pair};
-  return ok(!$has, $label);
+  return defined $cred ? is($value, "$cred->{pair}stale", $label) : ok(!$has, $label);
 }
 
 # A first set of several schemes places each where the API declares it, and
@@ -881,6 +984,34 @@ SKIP: {
     'prepare_auth with auth switched off places no credential');
   none_placed({ 'auth' => { 'prefix' => 'Bearer' } },
     'prepare_auth a missing credential option places no credential');
+
+  # A header's name has no case, the header that holds the cookies included; a
+  # cookie's and a query parameter's name has one. A query argument gives way.
+  if (defined(my $cred = auth_credential())) {
+    my $kind = '' ne $cred->{pair} ? 'cookie' : 'query' eq $cred->{where} ? 'query' : 'header';
+    my $name = 'cookie' eq $kind ? substr($cred->{pair}, 0, -1) : $cred->{name};
+    my $upper = uc($name) eq $name ? lc $name : uc $name;
+    my $seeded = {
+      'header' => { 'x-other' => '1', $upper => 'stale' },
+      'cookie' => { 'Cookie' => "other=1; $upper=2; $name=stale" },
+      'query' => { 'other' => '1', $upper => '2', $name => 'stale' },
+    }->{$kind};
+    my $wanted = {
+      'header' => { 'x-other' => '1', $name => sent('K') },
+      'cookie' => { 'cookie' => "other=1; $upper=2; $name=K" },
+      'query' => { 'other' => '1', $upper => '2', $name => 'K' },
+    }->{$kind};
+    for my $case ([{}, $wanted, "a credential replaces the caller's under its name"],
+      [{ 'own' => 'stale' }, 'query' eq $kind ? $wanted : $seeded, 'what a call passes stays']) {
+      my ($given, $want, $label) = @$case;
+      my $ctx = auth_ctx(with_credential('K', undef, 'auth' => { 'prefix' => '' }),
+        ProjectNameSpec->new({ $cred->{where} => { %$seeded } }));
+      $ctx->{point} = { 'args' => { $kind => [{ 'name' => 'own', 'orig' => $name }] } };
+      $ctx->{reqmatch} = $given;
+      $utility->{prepare_auth}->($ctx);
+      is_deeply(auth_bag($ctx->{spec}, $cred->{where}), $want, "prepare_auth $label");
+    }
+  }
 
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   # Lob documents its key as the user with a blank password.

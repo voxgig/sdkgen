@@ -33,7 +33,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

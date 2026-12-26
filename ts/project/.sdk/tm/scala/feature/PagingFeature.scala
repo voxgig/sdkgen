@@ -357,8 +357,8 @@ object PagingFeature {
   }
 
   def foreign(link: String, base: String): Boolean = {
-    val origin = originOf(link).toLowerCase
-    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase
+    val origin = originOf(link).toLowerCase(java.util.Locale.ROOT)
+    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase(java.util.Locale.ROOT)
   }
 
   private val Scheme = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)

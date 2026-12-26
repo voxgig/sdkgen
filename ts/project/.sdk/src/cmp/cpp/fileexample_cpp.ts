@@ -1,7 +1,7 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -65,7 +65,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const digest = plugins.includes('digest')
 
   const opened = feature ? 'auto client = std::make_shared<' + SDK + '>(' +
-    cppOptionValue(optionPairs(model, [['feature.binary.active', 'Value(true)']])) + ');\n' : ''
+    cppOptionValue(clientPairs(model, target, LANG, [['feature.binary.active', 'Value(true)']], ['binary'])) + ');\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'auto ' + eVar + ' = client->' + acc + '();\n'

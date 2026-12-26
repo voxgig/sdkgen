@@ -10,12 +10,11 @@
 // the start page (`startPage`, default 1) are configurable.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 
 typedef struct {
   Feature base;
@@ -52,7 +51,7 @@ static char* link_next(const char* link) {
 
     // Lowercase copy of the segment for the rel="next" test.
     char* lower = (char*)malloc(seglen + 1);
-    for (size_t i = 0; i < seglen; i++) lower[i] = (char)tolower((unsigned char)p[i]);
+    for (size_t i = 0; i < seglen; i++) lower[i] = (char)ascii_lower((unsigned char)p[i]);
     lower[seglen] = '\0';
     bool match = strstr(lower, "rel=\"next\"") != NULL || strstr(lower, "rel=next") != NULL;
     free(lower);
@@ -198,9 +197,9 @@ static void paging_graphql_pre_request(PagingFeature* pf, Context* ctx,
 
 // The length of a URL's scheme and authority, or zero when it has none.
 static size_t paging_origin_len(const char* text) {
-  if (!text || !isalpha((unsigned char)text[0])) return 0;
+  if (!text || !ascii_alpha((unsigned char)text[0])) return 0;
   size_t i = 1;
-  while (isalnum((unsigned char)text[i]) || text[i] == '+' || text[i] == '.' || text[i] == '-') i++;
+  while (ascii_alnum((unsigned char)text[i]) || text[i] == '+' || text[i] == '.' || text[i] == '-') i++;
   if (strncmp(text + i, "://", 3) != 0) return 0;
   i += 3;
   while (text[i] && text[i] != '/' && text[i] != '?' && text[i] != '#') i++;
@@ -221,7 +220,7 @@ static bool paging_foreign(const char* link, const char* base) {
   size_t n = paging_origin_len(link);
   if (n == 0) return false;
   size_t b = paging_origin_len(base ? base : "");
-  return n != b || strncasecmp(link, base, n) != 0;
+  return n != b || ascii_ncasecmp(link, base, n) != 0;
 }
 
 static char* paging_unescape(const char* text, size_t len) {
@@ -231,7 +230,7 @@ static char* paging_unescape(const char* text, size_t len) {
     if (text[i] == '+') {
       out[o++] = ' ';
     } else if (text[i] == '%' && i + 2 < len &&
-               isxdigit((unsigned char)text[i + 1]) && isxdigit((unsigned char)text[i + 2])) {
+               ascii_xdigit((unsigned char)text[i + 1]) && ascii_xdigit((unsigned char)text[i + 2])) {
       char hex[3] = { text[i + 1], text[i + 2], 0 };
       out[o++] = (char)strtol(hex, NULL, 16);
       i += 2;
@@ -259,9 +258,9 @@ static char* paging_copy(const char* text, size_t len) {
 }
 
 static bool paging_has_scheme(const char* text) {
-  if (!isalpha((unsigned char)text[0])) return false;
+  if (!ascii_alpha((unsigned char)text[0])) return false;
   size_t i = 1;
-  while (isalnum((unsigned char)text[i]) || text[i] == '+' || text[i] == '.' || text[i] == '-') i++;
+  while (ascii_alnum((unsigned char)text[i]) || text[i] == '+' || text[i] == '.' || text[i] == '-') i++;
   return text[i] == ':';
 }
 

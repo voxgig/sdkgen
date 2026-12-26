@@ -15,6 +15,7 @@ import {
 
 import {
   cppConfigLiterals,
+  ownNames,
 } from './utility_cpp'
 
 
@@ -31,9 +32,11 @@ const Schema = cmp(async function Schema(props: any) {
 
   // Beside config.hpp, in core, and for the same reason: core owns the
   // generated data, so nothing in utility or feature has to reach up for it.
+  const own = { replace: ownNames(model) }
+
   File({ name: 'schema.' + target.ext }, () => {
 
-    Content(`// ${model.const.Name} SDK: generated schemas. Do not edit.
+    Content(own, `// ${model.const.Name} SDK: generated schemas. Do not edit.
 //
 // Built from the model: \`main.kit.optspec\` and each feature's
 // \`config.options\` for the option spec; the option records for the option
@@ -45,7 +48,9 @@ const Schema = cmp(async function Schema(props: any) {
 #include "../core/struct.hpp"
 
 namespace sdk {
+`)
 
+    Content(`
 inline const char* optspec_json() {
   return
 ${cppConfigLiterals(optspec)};
@@ -85,7 +90,9 @@ inline const Value& sharedOption() {
   static const Value shared = vs::parse_json(option_json());
   return shared;
 }
+`)
 
+    Content(own, `
 }  // namespace sdk
 
 #endif  // SDK_CORE_SCHEMA_HPP

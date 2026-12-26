@@ -1,10 +1,12 @@
 -- ProjectName SDK utility: make_spec
 
 local vs = require("utility.struct.struct")
+local helpers = require("core.helpers")
 local graphql = require("utility.graphql")
 local Spec = require("core.spec")
 local media = require("utility.media")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -82,7 +84,7 @@ local function make_spec_util(ctx)
     local headers = type(ctx.spec.headers) == "table" and ctx.spec.headers or {}
     local drop = {}
     for key in pairs(headers) do
-      if string.lower(tostring(key)) == "accept" then drop[#drop + 1] = key end
+      if ascii.lower(tostring(key)) == "accept" then drop[#drop + 1] = key end
     end
     for _, key in ipairs(drop) do headers[key] = nil end
     headers["accept"] = accept
@@ -114,11 +116,14 @@ local function make_spec_util(ctx)
     ctx.ctrl.explain["spec"] = ctx.spec
   end
 
-  -- Whatever prepare_auth sets in the query, under whichever name, is the
-  -- credential; a key it leaves as it was is the caller's.
-  local query = {}
+  -- Whatever prepare_auth sets in the query, under whichever name, is a
+  -- credential, and so is what the caller sends under a scheme's name.
+  local query, names = {}, {}
   for k, v in pairs(ctx.spec.query or {}) do
     query[k] = v
+  end
+  for _, name in ipairs(helpers.credential_names(ctx, helpers.config_sets(ctx))) do
+    names[name] = true
   end
 
   local spec, err = utility.prepare_auth(ctx)
@@ -128,7 +133,7 @@ local function make_spec_util(ctx)
 
   spec.authquery = {}
   for k, v in pairs(spec.query or {}) do
-    if query[k] ~= v then
+    if query[k] ~= v or names[helpers.placed("query", k)] then
       table.insert(spec.authquery, k)
     end
   end

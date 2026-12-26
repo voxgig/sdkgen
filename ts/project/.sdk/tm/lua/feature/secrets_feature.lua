@@ -67,6 +67,7 @@ local base64 = require("utility.clean").base64
 local fetcher_util = require("utility.fetcher")
 local getonly_refusal = require("utility.getonly")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -127,8 +128,8 @@ end
 
 local function origin(u)
   local parsed = require("socket.url").parse(u) or {}
-  local scheme = string.lower(parsed.scheme or "")
-  return scheme .. "://" .. string.lower(parsed.host or "") .. ":" ..
+  local scheme = ascii.lower(parsed.scheme or "")
+  return scheme .. "://" .. ascii.lower(parsed.host or "") .. ":" ..
     tostring(parsed.port or (scheme == "https" and 443 or 80))
 end
 
@@ -173,10 +174,10 @@ end
 -- pair is taken out.
 local function requery(url, name, token)
   local key = vs.escurl(name)
-  local at = string.find(url, "?", 1, true)
+  local base, query, fragment = helpers.part_url(url)
   local kept, first = {}, nil
-  if at ~= nil then
-    for pair in string.gmatch(string.sub(url, at + 1) .. "&", "([^&]*)&") do
+  if #query > 1 then
+    for pair in string.gmatch(string.sub(query, 2) .. "&", "([^&]*)&") do
       if string.match(pair, "^[^=]*") == key then
         first = first or #kept + 1
       else
@@ -187,20 +188,7 @@ local function requery(url, name, token)
   if token ~= nil then
     table.insert(kept, first or #kept + 1, key .. "=" .. vs.escurl(token))
   end
-  local base = at ~= nil and string.sub(url, 1, at - 1) or url
-  return #kept == 0 and base or base .. "?" .. table.concat(kept, "&")
-end
-
-
--- The cookie header as prepare_auth's cookie_set writes it: the caller's
--- other cookies kept, the credential's replaced, or taken out with no token.
-local function recookie(headers, name, token)
-  local existing = headers["cookie"]
-  local kept = type(existing) == "string" and helpers.cookie_keep(existing, { [name] = true }) or {}
-  if token ~= nil then
-    kept[#kept + 1] = name .. "=" .. token
-  end
-  headers["cookie"] = #kept > 0 and table.concat(kept, "; ") or nil
+  return base .. (#kept == 0 and "" or "?" .. table.concat(kept, "&")) .. fragment
 end
 
 
@@ -218,7 +206,7 @@ local function feature_plugins(name)
   local ok, accessor = pcall(require, "config_plugins")
   if not ok then
     if type(accessor) == "string"
-      and accessor:find("module 'config_plugins' not found", 1, true) ~= nil
+      and accessor:find("^module '[^']*config_plugins' not found") ~= nil
     then
       return {}, nil
     end
@@ -457,7 +445,7 @@ function SecretsFeature:init(ctx, options)
           if ra ~= rb then
             return ra < rb
           end
-          return a < b
+          return ascii.less(a, b)
         end)
         for _, slot in ipairs(slots) do
           ids[#ids + 1] = s.slot[slot]
@@ -731,9 +719,10 @@ end
 function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   -- A call that passes the client's one credential itself needs nothing
   -- resolved or bought for it.
-  local own = helpers.own_headers(ctx)
+  local own = helpers.own_names(ctx)
   local owned = self._target ~= nil and self:_owns(own, self._target)
   if self._initerr == nil and self._lone and owned then
+    helpers.register_query(self._rootctx, fullurl)
     return inner(ctx, fullurl, fetchdef)
   end
 
@@ -754,6 +743,7 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   if self:_authon() then
     fullurl = self:_place(own, fullurl, fetchdef)
   end
+  helpers.register_query(self._rootctx, fullurl)
 
   -- A refusal of the call's own credential is not one of an expired token.
   if self._exchange == nil or owned then
@@ -764,9 +754,9 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
 end
 
 
--- Whether a call's own headers hold the one a scheme's credential goes in.
+-- Whether a call passes a scheme's credential itself.
 function SecretsFeature:_owns(own, scheme)
-  for _, name in ipairs(helpers.scheme_headers(self._rootctx, { scheme }, self._lone)) do
+  for _, name in ipairs(helpers.scheme_names(self._rootctx, { scheme }, self._lone)) do
     if own[name] then
       return true
     end
@@ -776,8 +766,9 @@ end
 
 
 -- Place each credential of the set the chain or the exchange holds, where
--- prepare_auth placed the scheme's option: prepare_auth runs before this
--- seam and reads the options, and what is held here never lands in them.
+-- prepare_auth placed the scheme's option, over what the caller set under a
+-- scheme's name and beside what the call passes: prepare_auth runs before
+-- this seam and reads the options, and what is held here never lands in them.
 -- A signing scheme's keys are the signer's to read.
 function SecretsFeature:_place(own, url, fetchdef)
   local signing = optionmod.feature_option(self._rootctx, "hmac", "active") == true
@@ -802,8 +793,10 @@ function SecretsFeature:_place(own, url, fetchdef)
   end
 
   if #held > 0 then
-    helpers.drop_caller_headers(self._rootctx,
-      type(fetchdef) == "table" and fetchdef["headers"] or nil, own, lacking)
+    local headers = type(fetchdef) == "table" and fetchdef["headers"] or nil
+    for _, name in ipairs(helpers.drop_caller(self._rootctx, headers, own, lacking)) do
+      url = requery(url, name, nil)
+    end
   end
   for _, each in ipairs(held) do
     url = self:_reauth(url, fetchdef, each.value, each.scheme)
@@ -917,7 +910,9 @@ function SecretsFeature:_reauth(url, fetchdef, token, scheme)
   end
 
   if where == "cookie" then
-    recookie(headers, name, token)
+    local cookies = helpers.sent_cookies(headers, { name })
+    cookies[#cookies + 1] = name .. "=" .. token
+    helpers.set_cookies(headers, cookies)
     return url
   end
 

@@ -103,7 +103,7 @@ public class TestFeature : BaseFeature
                 if (StructUtils.GetProp(tm, "res") is not string spec) { return data; }
                 // Rebuild whatever nesting the transform unwraps. Multi-segment on purpose:
                 // GraphQL ops unwrap `body.data.<field>`, not just one envelope property.
-                if (!spec.StartsWith("`body.") || !spec.EndsWith("`") || spec.Length < 8)
+                if (!spec.StartsWith("`body.", StringComparison.Ordinal) || !spec.EndsWith('`') || spec.Length < 8)
                 {
                     return data;
                 }
@@ -435,7 +435,7 @@ public class TestFeature : BaseFeature
             return buffer.ToArray();
         }
         return body == null ? Array.Empty<byte>() : SeedBytes(body is string or byte[] or
-            ReadOnlyMemory<byte> ? body : body.ToString());
+            ReadOnlyMemory<byte> ? body : Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private static string Header(object? headers, string name)
@@ -446,7 +446,7 @@ public class TestFeature : BaseFeature
             {
                 if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
                 {
-                    return kv.Value?.ToString() ?? "";
+                    return Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 }
             }
         }
@@ -487,7 +487,7 @@ public class TestFeature : BaseFeature
     private static (long Start, long End)? RangeOf(string header, long size)
     {
         var m = System.Text.RegularExpressions.Regex.Match(header,
-            "^\\s*bytes\\s*=\\s*(\\d*)\\s*-\\s*(\\d*)\\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            "^\\s*bytes\\s*=\\s*(\\d*)\\s*-\\s*(\\d*)\\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         if (!m.Success || (m.Groups[1].Value == "" && m.Groups[2].Value == ""))
         {
             return null;
@@ -541,7 +541,7 @@ public class TestFeature : BaseFeature
         })
         {
             var m = System.Text.RegularExpressions.Regex.Match(header,
-                "(?:^|,)\\s*" + label + "\\s*=\\s*:([^:]*):", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                "(?:^|,)\\s*" + label + "\\s*=\\s*:([^:]*):", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
             if (m.Success)
             {
                 return m.Groups[1].Value == Convert.ToBase64String(sum(data));
@@ -749,7 +749,7 @@ public class TestFeature : BaseFeature
     private static List<(string Name, string? Type, byte[] Data)>? MultipartParts(byte[] bytes, string type)
     {
         var boundary = System.Text.RegularExpressions.Regex.Match(type, "boundary=(?:\"([^\"]+)\"|([^;\\s]+))",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         if (!boundary.Success)
         {
             return null;
@@ -779,11 +779,11 @@ public class TestFeature : BaseFeature
             var head = part.Substring(0, split);
             var name = System.Text.RegularExpressions.Regex.Match(head,
                 "^content-disposition:[^\\r\\n]*;\\s*name=\"([^\"]*)\"",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Multiline);
             if (name.Success)
             {
                 var ctype = System.Text.RegularExpressions.Regex.Match(head, "^content-type:\\s*([^\\r\\n]*)$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.Multiline);
                 var from = start + 2 + split + 4;
                 parts.Add((name.Groups[1].Value, ctype.Success ? ctype.Groups[1].Value : null, bytes[from..next]));
             }
@@ -907,7 +907,7 @@ public class TestFeature : BaseFeature
                 {
                     return false;
                 }
-                return parts[parts.Count - 1] is string last && last.StartsWith("{");
+                return parts[parts.Count - 1] is string last && last.StartsWith('{');
             }
 
             foreach (var candidate in pointList)
@@ -956,7 +956,7 @@ public class TestFeature : BaseFeature
                 as List<object?> ?? (opname == "list" ? new List<object?>() : new List<object?> { "id" });
             foreach (var part in parts)
             {
-                var pname = Convert.ToString(part) ?? "";
+                var pname = Convert.ToString(part, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 if (!names.Contains(pname) && (Held(ctx.Match, pname) || Held(ctx.Data, pname)))
                 {
                     names.Add(pname);

@@ -41,11 +41,14 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
 
 
+const mutableMap = (pairs: [string, string][]): string => `mutableMapOf<String, Any?>(${pairs.map(([k, v]) =>
+  `${JSON.stringify(k).replace(/\$/g, '\\$')} to ${v}`).join(', ')})`
+
+
 const grammar: Grammar = {
   str: (s) => JSON.stringify(s).replace(/\$/g, '\\$'), int: '1L', float: '1.0', bool: 'true',
   nul: 'null', arr: 'listOf<Any?>()', obj: 'mapOf<String, Any?>()',
-  map: (pairs) => `mutableMapOf<String, Any?>(${pairs.map(([k, v]) =>
-    `${JSON.stringify(k).replace(/\$/g, '\\$')} to ${v}`).join(', ')})`,
+  map: mutableMap,
   none: () => 'null',
 }
 
@@ -71,6 +74,12 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal,
+  },
+
+  value: {
+    num: (n) => Number.isInteger(n) ? n + 'L' : String(n),
+    list: (items) => `listOf<Any?>(${items.join(', ')})`,
+    map: mutableMap,
   },
 
   call: { varName, factory, grammar },

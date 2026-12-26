@@ -76,48 +76,36 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
 function activeBody(basic: boolean): string {
   return `open Sdk_prepare_headers
 
-let cookie_header = "cookie"
-
 let text (v : value) : string = match v with Str s -> s | _ -> ""
 
 let auth_off (ctx : ctx) : bool =
   Sdk_option.option ctx (Sdk_option.entry "auth.active") = Bool false
 
-let fold (where : string) (name : string) : string =
-  if "header" = where then String.lowercase_ascii name else name
-
-(* Where a scheme sends its credential, and under what name: (where, declared,
- * name, prefix). A set of one scheme takes the client's auth.name and
- * auth.prefix options. *)
-let placement (ctx : ctx) (scheme : value) (lone : bool) : string * string * string * string =
+(* Where a scheme sends its credential, and under what name: (where, name,
+ * prefix). A set of one scheme takes the client's auth.name and auth.prefix
+ * options. *)
+let placement (ctx : ctx) (scheme : value) (lone : bool) : string * string * string =
   let auth = getp scheme "auth" in
   let where = match getp auth "in" with Str w when w <> "" -> w | _ -> "header" in
-  let declared = fold where (text (getp auth "name")) in
   let name = match lone, Sdk_option.option ctx (Sdk_option.entry "auth.name") with
-    | true, Str s when s <> "" -> fold where s
-    | _ -> declared in
+    | true, Str s when s <> "" -> s
+    | _ -> text (getp auth "name") in
   let prefix =
     if lone then text (Sdk_option.option ctx (Sdk_option.entry "auth.prefix"))
     else text (getp auth "prefix") in
-  (where, declared, name, prefix)
+  (where, (if "header" = where then String.lowercase_ascii name else name), prefix)
 
-(* Sets the credential under a name, or with none removes it. *)
-let place (spec : spec) (where : string) (name : string) (v : string option) : unit =
+(* Sets the credential where its scheme places it. *)
+let place (spec : spec) (where : string) (name : string) (v : string) : unit =
   match where with
-  | "query" ->
-    (match v with
-     | Some x -> setp spec.sp_query name (Str x)
-     | None -> ignore (delprop spec.sp_query (Str name)))
+  | "query" -> setp spec.sp_query name (Str v)
   | "cookie" ->
     (* A cookie has no header of its own: its pair sits in the cookie header. *)
     let headers = spec.sp_headers in
-    let kept = cookie_keep (text (getp headers cookie_header)) [name] in
-    let kept = match v with None -> kept | Some x -> kept @ [name ^ "=" ^ x] in
-    if [] = kept then ignore (delprop headers (Str cookie_header))
-    else setp headers cookie_header (Str (String.concat "; " kept))
+    set_cookies headers (sent_cookies headers [name] @ [name ^ "=" ^ v])
   | _ ->
-    drop_headers spec.sp_headers [String.lowercase_ascii name];
-    Option.iter (fun x -> setp spec.sp_headers name (Str x)) v
+    drop_headers spec.sp_headers [name];
+    setp spec.sp_headers name (Str v)
 
 (* What a scheme sends from its options. The secrets feature resolves at the
  * transport and places what it resolved there, so a value it held for an
@@ -131,10 +119,10 @@ ${basic ? BASIC : '  '}slot_text ctx (Sdk_option.slot_id scheme)
 (* Whether the set's credential went onto this request, kept on the call's
  * context for the error a 401 or 403 becomes, with the feature it needed and
  * lacked. c_out holds only the pipeline's typed slots, so the mark is a
- * scratch value. A scheme this step did not place counts as sent where the
- * caller's own header carries it, and with every one so carried there is no
- * mark. None where the secrets or station feature places the credential,
- * later and perhaps on another thread. *)
+ * scratch value. A scheme this step did not place counts as sent where what
+ * the caller set carries it, and with every one so carried there is no mark.
+ * None where the secrets or station feature places the credential, later and
+ * perhaps on another thread. *)
 let credential_mark (ctx : ctx) (set : value) (lacking : value list) (carried : string list)
     (feature : string option) : unit =
   if Sdk_option.secrets_active ctx then ()
@@ -168,17 +156,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     let schemes = Sdk_option.schemes_of set in
     let lone = 1 = List.length schemes in
     let off = auth_off ctx in
-    let own = own_headers ctx in
-    register_headers ctx;
-
-    (* Every query parameter and cookie the API's first set and this set send
-     * under is this step's, and what it does not send there goes: a credential
-     * left under one would travel beside the set's. *)
-    let clear lone scheme =
-      let (where, declared, name, _) = placement ctx scheme lone in
-      if "header" <> where then List.iter (fun at -> place spec where at None) [declared; name] in
-    List.iter (clear false) (first_schemes ctx);
-    List.iter (clear lone) schemes;
+    let own = own_names ctx in
 
     let first_feature feature named = match feature with None -> named | f -> f in
     (* A client with auth switched off sends no credential, and is marked
@@ -186,7 +164,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     let (marked, signed, sends, lacking, feature) =
       List.fold_left (fun (marked, signed, sends, lacking, feature) scheme ->
           let signs = getp scheme "kind" = Str "hmac" in
-          (* A call's own header under the scheme's name is its credential. *)
+          (* What a call passes itself under the scheme's name is its credential. *)
           let owned = carries ctx scheme lone own in
           if off then
             (marked, signed, sends, (if owned then lacking else lacking @ [scheme]), feature)
@@ -197,7 +175,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
           else if signs then
             (true, signed, sends, lacking @ [scheme], first_feature feature (Some "hmac"))
           else
-            let (where, _, name, prefix) = placement ctx scheme lone in
+            let (where, name, prefix) = placement ctx scheme lone in
             match credential ctx scheme with
             | "" ->
               (* A token is bought by the secrets feature where the caller holds none. *)
@@ -210,10 +188,13 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
               (true, signed, sends @ [(where, name, v)], lacking, feature))
         (off, false, [], [], None) schemes in
 
-    if signed || [] <> sends then drop_caller_headers ctx spec.sp_headers own lacking;
-    (* What the caller's own headers carry, read before the credentials go in. *)
-    let carried = List.map String.lowercase_ascii (keysof spec.sp_headers) in
-    List.iter (fun (where, name, v) -> place spec where name (Some v)) sends;
+    if signed || [] <> sends then
+      List.iter (fun name -> ignore (delprop spec.sp_query (Str name)))
+        (drop_caller ctx spec.sp_headers own lacking);
+    (* What the caller set carries, read before the credentials go in. *)
+    register_caller ctx own;
+    let carried = sent_names ctx in
+    List.iter (fun (where, name, v) -> place spec where name v) sends;
 
     if marked then credential_mark ctx set lacking carried feature;
     (Some spec, None)

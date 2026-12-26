@@ -14,6 +14,7 @@
 #endif
 
 #include "ctest.h"
+#include "ascii.h"
 
 #include "hmac.h"
 
@@ -26,7 +27,6 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
-#include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -460,7 +460,7 @@ static void serve_redirect(int fd) {
     size_t tl = strcspn(target, " ");
     char auth[512] = "";
     for (const char* line = strstr(head, "\r\n"); NULL != line; line = strstr(line + 2, "\r\n")) {
-      if (0 == strncasecmp(line + 2, "authorization:", 14)) {
+      if (0 == ascii_ncasecmp(line + 2, "authorization:", 14)) {
         const char* v = line + 16;
         while (' ' == *v) v++;
         size_t vl = strcspn(v, "\r");
@@ -580,7 +580,7 @@ static void serve_chain(const int fd[2], const int port[2], int out) {
     const char* auth = NULL;
     size_t al = 0;
     for (const char* line = strstr(head, "\r\n"); NULL != line; line = strstr(line + 2, "\r\n")) {
-      if (0 == strncasecmp(line + 2, "authorization:", 14)) {
+      if (0 == ascii_ncasecmp(line + 2, "authorization:", 14)) {
         auth = line + 16;
         while (' ' == *auth) auth++;
         al = strcspn(auth, "\r");

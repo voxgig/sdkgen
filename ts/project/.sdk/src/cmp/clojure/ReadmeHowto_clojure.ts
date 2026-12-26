@@ -1,5 +1,5 @@
 
-import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -25,7 +25,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `(System/getenv "${env}")`])
-  const fetchOptions = cljOptions(optionPairs(model, [['base', '"http://localhost:8080"'], ...credential,
+  const fetchOptions = cljOptions(clientPairs(model, target, LANG, [['base', '"http://localhost:8080"'], ...credential,
     ['system.fetch', 'mock-fetch']]), '           ')
 
   const entity = getModelPath(model, `main.${KIT}.entity`)

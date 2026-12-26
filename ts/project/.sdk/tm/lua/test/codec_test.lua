@@ -7,6 +7,7 @@
 
 local sdk = require("project-name-_sdk")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
@@ -110,7 +111,7 @@ end
 local function accessors(client)
   local out = {}
   for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
     local ok, ent = pcall(function() return client[accessor](client) end)
     if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
       out[name] = accessor
@@ -307,7 +308,7 @@ end
 local function sorted(tbl)
   local keys = {}
   for k in pairs(tbl) do keys[#keys + 1] = k end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   return keys
 end
 
@@ -1319,7 +1320,7 @@ describe("codec: core read", function()
     assert.are.equal(FILE, assert(h:bytes()))
     local asked = {}
     for k, v in pairs(sent[1] or {}) do
-      if string.lower(k) == "accept-encoding" then asked[#asked + 1] = v end
+      if ascii.lower(k) == "accept-encoding" then asked[#asked + 1] = v end
     end
     assert.are.same({ "identity" }, asked)
 

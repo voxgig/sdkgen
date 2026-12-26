@@ -507,9 +507,10 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	}
 	// A call that passes the client's one credential itself needs nothing
 	// resolved or bought for it.
-	own := utility.OwnHeaders(ctx)
+	own := utility.OwnNames(ctx)
 	owned := f.owns(own, f.target())
 	if f.lone && owned {
+		utility.RegisterQuery(f.rootctx, url, nil)
 		return inner(ctx, url, fetchdef)
 	}
 	if err := f.resolve(); nil != err {
@@ -523,6 +524,7 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	// construction, same suppression rules - and the shared options map
 	// stays untouched.
 	url = f.place(own, url, fetchdef)
+	utility.RegisterQuery(f.rootctx, url, nil)
 
 	// A refusal of the call's own credential is not one of an expired token.
 	if nil == f.exchange || owned {
@@ -610,19 +612,19 @@ func (f *SecretsFeature) Credential(id ...string) string {
 	return f.held[id[0]]
 }
 
-// owns says whether a call's own headers hold the one a scheme's credential goes in.
+// owns says whether a call passes a scheme's credential itself.
 func (f *SecretsFeature) owns(own []string, scheme map[string]any) bool {
 	if nil == scheme {
 		return false
 	}
 	return slices.ContainsFunc(
-		utility.SchemeHeaders(f.rootctx, []map[string]any{scheme}, f.lone),
+		utility.SchemeNames(f.rootctx, []map[string]any{scheme}, f.lone),
 		func(name string) bool { return slices.Contains(own, name) })
 }
 
 // place writes what the chain resolved where prepareAuth placed each scheme's
-// credential, over the caller's headers under a scheme's name and beside the
-// call's own. The hmac feature reads a signing scheme's records itself.
+// credential, over what the caller set under a scheme's name and beside what
+// the call passes. The hmac feature reads a signing scheme's records itself.
 func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any) string {
 	signing := true == core.FeatureOption(f.rootctx, "hmac", "active")
 	tokens := make([]string, len(f.schemes))
@@ -645,8 +647,12 @@ func (f *SecretsFeature) place(own []string, url string, fetchdef map[string]any
 		}
 	}
 
-	if headers, _ := fetchdef["headers"].(map[string]any); placed && f.authon() {
-		utility.DropCallerHeaders(f.rootctx, headers, own, lacking)
+	if !placed || !f.authon() {
+		return url
+	}
+	headers, _ := fetchdef["headers"].(map[string]any)
+	for _, name := range utility.DropCaller(f.rootctx, headers, own, lacking) {
+		url = requery(url, name, "")
 	}
 	for i, scheme := range f.schemes {
 		if "" != tokens[i] {
@@ -662,9 +668,8 @@ func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token strin
 }
 
 // reauthAt places a token where prepareAuth placed a scheme's credential (a
-// header, the URL's query, the cookie). With auth off it takes a query
-// parameter or a cookie away, and leaves the caller's headers. Only a set of
-// one scheme takes the client's auth.name and auth.prefix options.
+// header, the URL's query, the cookie). Only a set of one scheme takes the
+// client's auth.name and auth.prefix options.
 func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 	scheme map[string]any, token string) string {
 	headers, _ := fetchdef["headers"].(map[string]any)
@@ -681,10 +686,6 @@ func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 		}
 		prefix, _ = core.Option(f.rootctx, core.OPTION["auth.prefix"]).(string)
 	}
-	if !f.authon() {
-		token = ""
-	}
-
 	if "query" == where {
 		return requery(url, name, token)
 	}
@@ -692,11 +693,7 @@ func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 		return url
 	}
 	if "cookie" == where {
-		recookie(headers, name, token)
-		return url
-	}
-
-	if "" == token {
+		utility.SetCookies(headers, append(utility.SentCookies(headers, name), name+"="+token))
 		return url
 	}
 
@@ -720,11 +717,11 @@ func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 // no token the pair is taken out.
 func requery(url string, name string, token string) string {
 	key := vs.EscUrl(name)
-	base, query, found := strings.Cut(url, "?")
+	base, query, fragment := utility.PartUrl(url)
 	kept := []string{}
 	at := -1
-	if found {
-		for _, pair := range strings.Split(query, "&") {
+	if 1 < len(query) {
+		for _, pair := range strings.Split(query[1:], "&") {
 			if key != strings.SplitN(pair, "=", 2)[0] {
 				kept = append(kept, pair)
 			} else if at < 0 {
@@ -739,31 +736,9 @@ func requery(url string, name string, token string) string {
 		kept = slices.Insert(kept, at, key+"="+vs.EscUrl(token))
 	}
 	if 0 == len(kept) {
-		return base
+		return base + fragment
 	}
-	return base + "?" + strings.Join(kept, "&")
-}
-
-// recookie rewrites the cookie header as prepareAuth's cookieSet does: the
-// other cookies kept, the credential's replaced, or taken out with no token.
-func recookie(headers map[string]any, name string, token string) {
-	kept := []string{}
-	if existing, _ := headers["cookie"].(string); "" != existing {
-		for _, piece := range strings.Split(existing, ";") {
-			cookie := strings.TrimSpace(piece)
-			if "" != cookie && name != strings.TrimSpace(strings.SplitN(cookie, "=", 2)[0]) {
-				kept = append(kept, cookie)
-			}
-		}
-	}
-	if "" != token {
-		kept = append(kept, name+"="+token)
-	}
-	if 0 == len(kept) {
-		delete(headers, "cookie")
-	} else {
-		headers["cookie"] = strings.Join(kept, "; ")
-	}
+	return base + "?" + strings.Join(kept, "&") + fragment
 }
 
 // pair is prepareAuth's Basic pair, with the token as its user half.

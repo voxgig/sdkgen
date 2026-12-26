@@ -1,7 +1,10 @@
 -- ProjectName SDK utility: make_fetch_def
 
+local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
+local helpers = require("core.helpers")
+local ascii = require("utility.ascii")
 
 
 -- A body streamed from its sources, as the transport contract's request
@@ -12,7 +15,7 @@ local function plan_body(ctx, plan, fetchdef)
   fetchdef["body"] = plan:open(ctx)
   local headers = {}
   for name, value in pairs(fetchdef["headers"] or {}) do
-    if type(name) ~= "string" or string.lower(name) ~= "content-length" then
+    if type(name) ~= "string" or ascii.lower(name) ~= "content-length" then
       headers[name] = value
     end
   end
@@ -23,6 +26,16 @@ local function plan_body(ctx, plan, fetchdef)
   fetchdef["headers"] = headers
   if plan:replayable() then
     fetchdef["reopen"] = function() return plan:open(ctx) end
+  end
+end
+
+-- A server may refuse a content type without a body. A GET, where none does,
+-- keeps the client's, and a call that passes a type itself keeps its own.
+local function drop_unused_type(ctx, spec)
+  local bare = spec.body == nil
+    and ("DELETE" == spec.method or "none" == vs.getpath(ctx.point, "body.kind"))
+  if bare and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
+    helpers.drop_headers(spec.headers, { "content-type" })
   end
 end
 
@@ -49,6 +62,7 @@ local function make_fetch_def_util(ctx)
   end
 
   spec.url = url
+  drop_unused_type(ctx, spec)
 
   local fetchdef = {
     url = url,
@@ -65,7 +79,7 @@ local function make_fetch_def_util(ctx)
       and type(transfer.receive) ~= "function" then
     local headers = {}
     for k, v in pairs(fetchdef.headers or {}) do
-      if string.lower(tostring(k)) ~= "accept-encoding" then
+      if ascii.lower(tostring(k)) ~= "accept-encoding" then
         headers[k] = v
       end
     end

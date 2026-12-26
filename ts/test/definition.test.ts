@@ -8,7 +8,7 @@ import Path from 'node:path'
 import { transform } from 'sucrase'
 import { operationFacts } from '@voxgig/apidef'
 
-import { definitionPlan } from '../dist/sdkgen.js'
+import { applyFacts, definitionPlan } from '../dist/sdkgen.js'
 
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
@@ -542,6 +542,71 @@ describe('definitionPlan', () => {
       operation: (m: string, o: string) => operationFacts(def, { m, o }),
     } } })
     deepStrictEqual(list.cookies, [{ name: 'theme', wire: 'theme', value: 'dark' }])
+  })
+
+  // A call's own value can go out in the credential's place, so an API that
+  // declares its key as a parameter too would be sent the test's value.
+  describe('a parameter under the credential\'s own name', () => {
+    const KEYS: [string, string, string][] =
+      [['header', 'X-Key', 'x-key'], ['cookie', 'sid', 'sid'], ['query', 'api_key', 'api_key']]
+
+    // Plans an API with this key, whose routes each declare it as a parameter.
+    const keyed = (place: string, name: string, required: boolean, ...routes: string[]) =>
+      routed(place, name, routes.map((o): [string, boolean] => [o, required]))
+    const routed = (place: string, name: string, routes: [string, boolean][]) => {
+      const scheme = { type: 'apiKey', in: place, name }
+      const path = (o: string) => (o.match(/\{(\w+)\}/g) || []).map((p) => p.slice(1, -1))
+      const def = { ...DEF, security: [{ key: [] }], components: { securitySchemes: { key: scheme } },
+        paths: Object.fromEntries(routes.map(([o, required]) => [o, { get: {
+          parameters: [{ in: place, name, required }, { in: 'query', name: 'page', example: 2 },
+            ...path(o).map((p) => ({ in: 'path', name: p, required: true }))],
+          responses: { '200': { content: { 'application/json': { example: [] } } } },
+        } }])) }
+      const points = routes.map(([o, required]) => ({ m: 'GET', o,
+        q: { exist: [...path(o), ...(required ? ['my_key'] : [])] },
+        g: {
+          params: path(o).map((p) => ({ n: p })),
+          query: [{ n: 'page' }],
+          ...{ [place]: [{ n: 'my_key', or: name, r: required }, ...('query' === place ? [{ n: 'page' }] : [])] },
+        } }))
+      const model = applyFacts({ name: 'shop', main: { kit: {
+        info: { security: { scheme: 'key', ...scheme } }, config: {},
+        entity: { book: { name: 'book', id: { field: 'id' }, op: { list: { points } } } },
+      } } })
+      return definitionPlan({ model, meta: { apidef: { operation: (m: string, o: string) => operationFacts(def, { m, o }) } } })
+    }
+    const passed = (point: any) => [...point.args, ...point.headers, ...point.cookies]
+      .map((arg: any) => arg.name).concat(Object.keys(point.select))
+
+    for (const [place, name, wire] of KEYS) {
+      for (const required of [false, true]) {
+        test('is left to the credential in a ' + place + ', ' + (required ? 'required' : 'optional'), () => {
+          for (const routes of [['/books'], ['/books', '/authors/{author_id}/books']]) {
+            const plan = keyed(place, name, required, ...routes)
+            deepStrictEqual(plan.map((point: any) => point.path), routes)
+            for (const point of plan) {
+              ok(!passed(point).includes('my_key'), JSON.stringify(point))
+              deepStrictEqual(point.auth, [[{ in: place, name: wire }]])
+            }
+          }
+        })
+      }
+
+      // Without it the SDK cannot tell the first two apart.
+      test('is passed in a ' + place + ' where only it chooses the route, and no credential is checked there', () => {
+        const plan = routed(place, name, [['/mine', true], ['/books', false], ['/authors/{author_id}/books', true]])
+        deepStrictEqual(plan.map((point: any) => [point.path, passed(point).includes('my_key'), point.auth]), [
+          ['/mine', true, null],
+          ['/books', false, [[{ in: place, name: wire }]]],
+          ['/authors/{author_id}/books', false, [[{ in: place, name: wire }]]],
+        ])
+      })
+    }
+
+    test('is passed where the path has the name too', () => {
+      const [list] = keyed('query', 'my_key', false, '/keys/{my_key}/books')
+      deepStrictEqual([list.args.map((a: any) => a.name), list.auth], [['my_key'], null])
+    })
   })
 
   // Petstore secures its pets with OAuth and its store with an API key, and
@@ -1133,6 +1198,27 @@ describe('definitionPlan: media types', () => {
       strictEqual(p.rawBody, undefined, p.op)
     }
   })
+
+  test('no body is expected where the model and the definition both say so', () => {
+    const pat = (point: any, operation: any) => {
+      const model = JSON.parse(JSON.stringify(MEDIA_MODEL))
+      model.main.kit.entity.cat.op.update.points =
+        [MEDIA_POINT('POST', '/cats/{cat_id}/pat', { q: { $action: 'pat', exist: ['id'] }, ...point })]
+      const def = { ...MEDIA_DEF, paths: { ...MEDIA_DEF.paths, '/cats/{cat_id}/pat': {
+        parameters: MEDIA_DEF.paths['/cats/{cat_id}'].parameters,
+        post: { responses: { '204': { description: 'patted' } }, ...operation },
+      } } }
+      const plan = mediaPlan(def, model)
+      deepStrictEqual(plan.filter((p: any) => 'update' !== p.op && p.noBody), [])
+      return plan.find((p: any) => 'update' === p.op)!.noBody
+    }
+    strictEqual(pat({ nb: true }, {}), true)
+    // A model from before apidef recorded it, whose SDK sends an empty object.
+    strictEqual(pat({}, {}), undefined)
+    strictEqual(pat({ nb: true }, { requestBody: { content: { 'application/json': {} } } }), undefined)
+    strictEqual(pat({ nb: true }, { parameters: [{ in: 'formData', name: 'note', type: 'string' }] }),
+      undefined)
+  })
 })
 
 
@@ -1217,6 +1303,27 @@ for (const [lang, runner] of [
     test('catches a raw body sent under an undeclared type', async () => {
       await rejects(runDefinitionPoint(mediaSDK('raw-type'), point('update')),
         /raw body sent as a type the definition does not declare: application\/json/)
+    })
+
+    test('catches a body, or a content type, sent where the definition declares no body', async () => {
+      const p = { ...point('remove'), op: 'update', method: 'POST', noBody: true }
+      const sdk = (init: any) => class {
+        opts: any
+        constructor(opts: any) { this.opts = opts }
+        Cat() {
+          return { update: async (d: any) => {
+            await this.opts.system.fetch(this.opts.base + '/cats/' + d.id, { method: 'POST', ...init })
+            return { data: () => ({}) }
+          } }
+        }
+      }
+      await runDefinitionPoint(sdk({ headers: { accept: 'application/json' } }), p)
+      await rejects(runDefinitionPoint(sdk({ body: '{}' }), p),
+        /a body sent where the definition declares none: \{\}/)
+      await rejects(runDefinitionPoint(sdk({ headers: { 'Content-Type': 'application/json' } }), p),
+        /a content type sent without a body: application\/json/)
+      const own = { ...p, select: { 'Content-Type': 'text/plain' } }
+      await runDefinitionPoint(sdk({ headers: { 'content-type': 'text/plain' } }), own)
     })
   })
 }

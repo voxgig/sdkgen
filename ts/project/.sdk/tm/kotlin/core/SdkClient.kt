@@ -143,6 +143,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     ctxmap["opname"] = "prepare"
     ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
+    ctx.out["direct"] = fetchargs
 
     val pathRaw = Struct.getprop(fetchargs, "path")
     val path = if (pathRaw is String) pathRaw else ""
@@ -161,10 +162,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     }
 
     val params = directParams(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")))
-    var query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"))
-    if (query == null) {
-      query = linkedMapOf()
-    }
+    val query = LinkedHashMap(Helpers.toMapAny(Struct.getprop(fetchargs, "query")).orEmpty())
 
     val headers = utility.prepareHeaders(ctx)
 
@@ -289,6 +287,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     ctxmap["opname"] = "direct"
     ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
+    ctx.out["direct"] = fetchargs
 
     val out = linkedMapOf<String, Any?>()
 

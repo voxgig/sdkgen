@@ -660,8 +660,8 @@ let () =
       let seeded = jo [("zztoken", jo [("ZZTOKEN01", jo [("note", Str "PLAINRECORD-t5r3e1w9")])])] in
       let client = construct (credential (jo [
           ("feature", jo [
-              ("secrets", jo [("active", Bool false); ("name", Str "ZZNAME-feat123");
-                              ("providers", ja [jo [("name", Str "static");
+              ("secrets", jo [("active", Bool false);
+                              ("providers", ja [jo [("name", Str "ZZNAME-feat123");
                                                     ("token", Str "ZZTOKEN-feat456")]])]);
               ("rbac", jo [("active", Bool false);
                            ("rules", jo [("zztoken.load", Str "PLAINRULE-k7j5h3g1")])]);
@@ -676,13 +676,15 @@ let () =
           (clean_util ctx (Str "rule PLAINRULE-k7j5h3g1")) "rule PLAINRULE-k7j5h3g1"
       | None -> failwith "the client has no root context")
 
+(* In test mode, where a required option is not asked for. *)
 let () =
   test "clean.the_generated_configs_own_clean_block_is_honoured" (fun () ->
       let base = make_context_impl (default_ctxspec ()) None in
       let config = jo [("options", at_path (jo [("clean", jo [
           ("keys", lst [Str "zzsens"]); ("values", lst [Str "CONFIG-SEEDED-1"])])]))] in
       let cctx = { base with c_config = config;
-                             c_options = at_path (jo [("clean", jo [("values", lst [Str "CALLER-SEEDED-2"])])]) } in
+                             c_options = at_path (jo [("clean", jo [("values", lst [Str "CALLER-SEEDED-2"])]);
+                                                      ("test", jo [("active", Bool true)])]) } in
       let opts = make_options_util cctx in
       let ctx = { cctx with c_options = opts } in
       check_vstr "both seeded values are masked"

@@ -250,7 +250,7 @@ ${hasList ? `
       assert_equal 3, got.length
     end
   end
-${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}${routeTest(model, entity)}${filetest}
+${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, props.entity)}${routeTest(model, entity)}${filetest}
   def test_basic_flow
     setup = ${entity.name}_basic_setup(nil)
     # Per-op sdk-test-control.json skip.

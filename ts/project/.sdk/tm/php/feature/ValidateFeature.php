@@ -98,7 +98,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
 
         $payload = $this->_payload($ctx, $opname);
         [$checked, $contenterrs] = $this->_lifted_content($ctx, $opspec, $payload);
-        $errs = array_merge($contenterrs, $this->_check($ctx, $payload, $checked, 'request'));
+        $errs = $this->_check($ctx, $payload, $checked, 'request', $contenterrs);
         if (count($errs) === 0 || $this->mode === 'report') {
             return;
         }
@@ -322,7 +322,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
     // the first failure unless given an errs list, and a caller fixing a
     // payload wants every problem with it, not the first one.
     private function _check(
-        ProjectNameContext $ctx, mixed $data, mixed $spec, string $direction
+        ProjectNameContext $ctx, mixed $data, mixed $spec, string $direction, array $prior = []
     ): array {
         $errs = [];
         $injdef = (object)['errs' => $errs];
@@ -343,19 +343,19 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
             $errs[] = is_string($e) ? $e : (string)$e;
         }
 
-        $errs = array_values(array_unique($errs));
+        $errs = array_merge($prior, array_values(array_unique($errs)));
 
         if (count($errs) > 0) {
             $on_invalid = $this->options['onInvalid'] ?? null;
             if (is_callable($on_invalid)) {
                 try {
-                    $on_invalid([
+                    $on_invalid(($ctx->utility->clean)($ctx, [
                         'entity' => $this->_entname($ctx),
                         'op' => $this->_opname($ctx),
                         'direction' => $direction,
                         'errs' => $errs,
                         'data' => $data,
-                    ]);
+                    ]));
                 } catch (\Throwable $e) {
                     // A reporting callback must not fail the operation.
                 }

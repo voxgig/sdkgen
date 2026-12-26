@@ -108,7 +108,6 @@ function render(
 // hand-edit.
 
 #include <algorithm>
-#include <cctype>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -155,7 +154,7 @@ static std::vector<std::pair<std::string, std::string>> records() {
     if (!e->active || !e->secret || sdktest::lookupAt(filled, sdktest::settingPath(e->id), nullptr)) continue;
     std::string bare;
     for (char c : e->id) {
-      if (std::isalnum(static_cast<unsigned char>(c))) bare += c;
+      if (ascii::alnum(c)) bare += c;
     }
     out.push_back({e->id, "CANARY-RECORD" + std::to_string(out.size()) + "-" + bare + "-q7w3e1"});
   }
@@ -196,7 +195,7 @@ static std::vector<std::string> contentLeaks(const std::string& text,
   static const char* DIGITS[2] = {"0123456789abcdef", "0123456789ABCDEF"};
   std::string flat;
   for (char c : text) {
-    if (!std::isspace(static_cast<unsigned char>(c))) flat.push_back(c);
+    if (!ascii::space(c)) flat.push_back(c);
   }
   std::string values;
   std::string hex[2];
@@ -222,10 +221,10 @@ static std::vector<std::string> contentLeaks(const std::string& text,
 static Value header(const Value& map, const std::string& name) {
   if (!map.is_map()) return Value::undef();
   std::string lname = name;
-  for (auto& c : lname) c = static_cast<char>(std::tolower((unsigned char)c));
+  for (auto& c : lname) c = ascii::lower(c);
   for (const auto& kv : *map.as_map()) {
     std::string k = kv.first;
-    for (auto& c : k) c = static_cast<char>(std::tolower((unsigned char)c));
+    for (auto& c : k) c = ascii::lower(c);
     if (k == lname) return kv.second;
   }
   return Value::undef();
@@ -957,7 +956,8 @@ static void a_registered_value_used_as_a_name_is_masked() {
 }
 
 
-// The generated config's own clean block is honoured, and left unchanged.
+// The generated config's own clean block is honoured, and left unchanged. In
+// test mode, where a required option is not asked for.
 static void the_generated_configs_own_clean_block_is_honoured() {
   auto client = construct(vmap());
   UtilityPtr utility = client->getUtility();
@@ -966,7 +966,8 @@ static void the_generated_configs_own_clean_block_is_honoured() {
   })}}))}});
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", vlist({Value("CALLER-SEEDED-2")})}})}}));
+  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", vlist({Value("CALLER-SEEDED-2")})}})},
+                                     {"test", vmap({{"active", Value(true)}})}}));
   cs.config = config;
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   utility->makeOptions(ctx);
@@ -1008,8 +1009,8 @@ static void a_feature_name_is_read_as_a_name() {
   auto client = construct(canaried(false, vmap({
     {"feature", vmap({
       {"secrets", vmap({
-        {"active", Value(false)}, {"name", Value("ZZNAME-feat123")},
-        {"providers", vlist({vmap({{"name", Value("static")}, {"token", Value("ZZTOKEN-feat456")}})})},
+        {"active", Value(false)},
+        {"providers", vlist({vmap({{"name", Value("ZZNAME-feat123")}, {"token", Value("ZZTOKEN-feat456")}})})},
       })},
       {"rbac", vmap({
         {"active", Value(false)}, {"rules", vmap({{"zztoken.load", Value("PLAINRULE-k7j5h3g1")}})},

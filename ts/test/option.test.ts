@@ -7,15 +7,17 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import { getModelPath } from '@voxgig/apidef'
 
-import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
-import { optionPairs, optionPath } from '../dist/helpers/optionkey'
+import {
+  optionSpec, optionTable, featureOptionSpec, requiredOptions, warnFeatureDefaults, warnIdleRequired,
+} from '../dist/helpers/optspec'
+import { clientPairs, optionMap, optionPairs, optionPath } from '../dist/helpers/optionkey'
 import { configDefinition, configPlaced } from '../dist/utility'
 import { applyFacts, fact, warnCredentialNames, warnUnusedCredentials } from '../dist/helpers/facts'
 import { sentinel } from '../dist/helpers/canonSpec'
 import { refuseBrokenTargets } from '../dist/helpers/targetguard'
 
 import {
-  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule, OWNED_TARGET,
+  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, REQUIRED_OPTIONS, bundledModule, OWNED_TARGET,
 } from './generateharness'
 import { PAYCONEX_MODEL } from './hmacvectors'
 import { sandboxLoad } from './featureharness'
@@ -224,6 +226,28 @@ main: kit: option: {
     deepStrictEqual(spec.route, { prefix: '' })
   })
 
+  test('validation takes a required option left out, whatever its type', () => {
+    const model = makeModel(['ts'], undefined, `main: kit: option: {
+  zone: type: ${S('STRING')}
+  region: { type: ${S('STRING')}, required: true }
+  tags: { type: { mode: ${S('STRING')} }, required: true }
+  'tags.level': { default: 1 }
+  sites: { type: ${S('LIST')}, required: true }
+  label: { type: { ${S('CHILD')}: ${S('STRING')} }, required: true }
+  shard: { type: ${S('INTEGER')}, default: 4, required: true }
+}`)
+    const absent = (spec: any) => [sentinel('NOF'), { min: 1 }, spec, sentinel('NIL')]
+    const spec: any = optionSpec(model, 'ts')
+    deepStrictEqual([spec.zone, spec.region, spec.sites], [sentinel('STRING'), absent(sentinel('STRING')),
+      absent(sentinel('LIST'))])
+    deepStrictEqual(spec.tags, absent({ level: 1, mode: sentinel('STRING') }))
+    deepStrictEqual([spec.label, spec.shard], [{ [sentinel('CHILD')]: sentinel('STRING') }, sentinel('INTEGER')])
+
+    const row = (id: string) => fact(model.main[KIT], 'optdoc')[id].type.raw
+    deepStrictEqual(['zone', 'region', 'sites', 'limit.buffer'].map(row),
+      ['string', 'string', 'list', 'number | nil'])
+  })
+
   test('a feature option moves or retires by its id', () => {
     const model = makeModel(['ts'], undefined, `
 main: kit: option: 'feature.retry.count': path: 'feature.retry.attempts'
@@ -232,6 +256,91 @@ main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
     ok('attempts' in own && !('count' in own) && !('retries' in own) && !('jitter' in own),
       Object.keys(own).join())
     strictEqual(records(model)['feature.retry.count'].desc, 'Attempts after the first.')
+  })
+
+  const warnings = (warn: (model: any, log: any) => void, model: any): any[] => {
+    const warned: any[] = []
+    warn(model, { warn: (w: any) => warned.push(w) })
+    return warned
+  }
+
+  test('a default on a feature option\'s record changes nothing, and is warned of with what does', () => {
+    const features = ['retry', 'test', 'secrets']
+    const model = makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.count': default: 5
+  'feature.retry.delay.min': { default: 10, path: 'retry.wait' }
+  'feature.retry.factor': default: 2
+  'feature.test.net.fail.times': default: 3
+  'feature.secrets.exchange.path': { default: '/token', secret: true }
+  'limit.buffer': default: 7
+}`, features)
+    const warned = warnings(warnFeatureDefaults, model)
+    deepStrictEqual(warned.map((w: any) => [w.point, w.option, w.write]), [
+      ['option-default', 'feature.retry.delay.min',
+        'main: kit: feature: retry: config: options: minDelay: 10'],
+      ['option-default', 'feature.retry.count', 'main: kit: feature: retry: config: options: retries: 5'],
+      ['option-default', 'feature.secrets.exchange.path',
+        'main: kit: feature: secrets: config: options: exchange: path: ...'],
+      ['option-default', 'feature.test.net.fail.times',
+        'main: kit: feature: test: config: options: net: failTimes: 3'],
+    ])
+    match(warned[1].note, /the default of option `feature\.retry\.count` changes nothing: .* retries: 5$/)
+    ok(!JSON.stringify(warned).includes('/token'), 'a secret was printed')
+
+    const rec = records(model)
+    deepStrictEqual([rec['feature.retry.count'].default, rec['feature.retry.delay.min'].default,
+      rec['limit.buffer'].default], [2, 50, 7])
+    const plain = makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.delay.min': path: 'retry.wait'
+  'limit.buffer': default: 7
+}`, features)
+    deepStrictEqual(configDefinition(withConst(model), 'ts').def, configDefinition(withConst(plain), 'ts').def)
+    deepStrictEqual(optionSpec(model, 'ts'), optionSpec(plain, 'ts'))
+    deepStrictEqual(warnings(warnFeatureDefaults, plain), [])
+    deepStrictEqual(warnings(warnFeatureDefaults, applyFacts(model)), warned, 'a second fact pass')
+  })
+
+  test('each place that warning names is where a client starts the option from', () => {
+    const start = (extra: string) => configDefinition(withConst(makeModel(['ts'], undefined, extra,
+      ['retry', 'test'])), 'ts').def.feature
+    const written = warnings(warnFeatureDefaults, makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.count': default: 5
+  'feature.test.net.fail.times': default: 3
+}`, ['retry', 'test'])).map((w: any) => w.write).join('\n')
+    deepStrictEqual([start('').retry.options.count, start('').test.options.net?.fail?.times], [2, undefined])
+    deepStrictEqual([start(written).retry.options.count, start(written).test.options.net.fail.times], [5, 3])
+    deepStrictEqual(warnings(warnFeatureDefaults, makeModel(['ts'], undefined, written, ['retry', 'test'])), [])
+  })
+
+  test('a required option every client starts with a value of is warned of, and no other', () => {
+    const warned = (extra: string, api?: string) => warnings(warnIdleRequired,
+      makeModel(['ts'], undefined, extra, ['test', 'log', 'retry'], undefined, api))
+    const idle = warned(`main: kit: option: {
+  headers: required: true
+  'feature.retry.count': required: true
+  'feature.retry.jitter': required: true
+  'clean.keys': required: true
+  'limit.buffer': required: true
+  'path.prefix': required: true
+  base: required: true
+  region: { default: '', required: true }
+  zone: { default: 'eu', required: true, secret: true }
+  shard: { type: ${S('INTEGER')}, default: 4, required: true }
+}`)
+    deepStrictEqual(idle.map((w: any) => [w.point, w.option]), [
+      ['option-required', 'clean.keys'], ['option-required', 'headers'], ['option-required', 'shard'],
+      ['option-required', 'zone'], ['option-required', 'feature.retry.count'],
+    ])
+    match(idle[1].note, /each starts from \{"content-type":"application\/json"\}\.$/)
+    match(idle[3].note, /each starts from a default\.$/)
+    match(idle[4].note,
+      /option `feature\.retry\.count` is marked required, which refuses no client .*: each starts from 2\.$/)
+
+    const required = 'main: kit: option: base: required: true\n'
+    const served = API_MODEL.replace(/^main: kit: info: \{/m,
+      "main: kit: info: { servers: [{ url: 'https://api.example.test' }],")
+    deepStrictEqual(warned(required, served).map((w: any) => w.option), ['base'])
+    deepStrictEqual(warned(required), [])
   })
 
   test('a record\'s description where the project requires the credential is its `when`', () => {
@@ -463,6 +572,17 @@ main: kit: option: region: { path: 'connection.endpoint.region', default: 'eu' }
       /option `feature.retry.count`: the default "eu" does not validate against the type/, ['retry'])
     refused(`main: kit: feature: retry: config: optspec: { retries: ${S('STRING')} }`,
       /option `feature.retry.count`: the default 2 does not validate against the type/, ['retry'])
+    for (const required of [false, true]) {
+      refused(`main: kit: option: region: { type: ${S('STRING')}, default: null, required: ${required} }`,
+        /option `region`: the default null does not validate against the type/)
+    }
+  })
+
+  test('an example its type refuses, whether or not the option is required', () => {
+    refused(`main: kit: option: region: { type: ${S('INTEGER')}, example: 'eu' }`,
+      /option `region`: the example "eu" does not validate against the type/)
+    refused(`main: kit: option: 'feature.retry.count': { required: true, example: 'eu' }`,
+      /option `feature.retry.count`: the example "eu" does not validate against the type/, ['retry'])
   })
 
   // The struct package installed beside the generator refuses the first and
@@ -591,6 +711,19 @@ describe('option records: the table a target reads them through', () => {
         secret: false, feature: 'retry', key: 'retries' })
     deepStrictEqual([entry(table, 'token').active, 'retired' in entry(table, 'token')], [false, false])
     deepStrictEqual(entry(table, 'path.prefix').was, ['prefix'])
+  })
+
+  test('an option a project adds to a feature\'s entry is that feature\'s', () => {
+    const table = optionTable(model(`main: kit: option: {
+  'feature.retry.budget': { default: 3, required: true }
+  'feature.meter.rate.max': { default: 1, required: true }
+  region: { default: '', required: true }
+}`), 'ts')
+    const of = (id: string) => [entry(table, id).required, entry(table, id).feature, entry(table, id).key]
+    deepStrictEqual(['feature.retry.budget', 'feature.meter.rate.max', 'region', 'feature.retry.jitter'].map(of), [
+      [true, 'retry', 'budget'], [true, 'meter', 'rate.max'], [true, undefined, undefined],
+      [false, 'retry', 'jitter'],
+    ])
   })
 
   test('an earlier path is refused only where no active option is set at, under or over it', () => {
@@ -802,6 +935,170 @@ main: kit: option: {
       "      tenant: 't',\n    },\n  },\n  extend: [x],\n}")
     strictEqual(jsObject(pairs(moved)), "{ credential: { user: 'u', pass: 'p' }, endpoint: { vars: { tenant: 't' } } }")
     strictEqual(jsObject(optionPairs(plain, [])), '{}')
+  })
+})
+
+
+describe('option records: what an example gives a required option', () => {
+
+  const LANG = bundledModule('ts').LANG
+
+  const built = (extra: string, features = ['test', 'log', 'retry'], api?: string) =>
+    withConst(makeModel(['ts', 'go'], undefined, extra, features, undefined, api))
+  const examples = (model: any) => Object.fromEntries(Object.entries<any>(records(model))
+    .filter(([, rec]) => 'example' in rec).map(([id, rec]) => [id, rec.example]))
+  const asked = (model: any) => fact(model.main[KIT], 'required')
+
+  test('the record\'s own, its default where that says something, else the plainest value of its type', () => {
+    const model = built(`main: kit: option: {
+  'limit.buffer': required: true
+  'path.prefix': required: true
+  'system.fetch': required: true
+  a: { type: ${S('STRING')}, required: true, example: 'eu-west-1' }
+  b: { type: ${S('STRING')}, required: true }
+  c: { default: '', required: true }
+  d: { type: ${S('INTEGER')}, required: true }
+  e: { type: ${S('BOOLEAN')}, required: true }
+  f: { type: ${S('LIST')}, required: true }
+  g: { type: ${S('MAP')}, required: true }
+  h: { type: { from: ${S('STRING')}, at: { count: ${S('NUMBER')} } }, required: true }
+  i: { type: [${S('EXACT')}, 'fast', 'slow'], required: true }
+  j: { type: [${S('NOF')}, { min: 1 }, ${S('NIL')}, ${S('INTEGER')}], required: true }
+  k: { type: ${S('FUNCTION')}, required: true }
+  l: { type: ${S('STRING')}, required: true, example: null }
+  m: { type: ${S('STRING')}, example: 'unasked' }
+  n: { default: '', required: true, example: '' }
+}`)
+    deepStrictEqual(examples(model), {
+      'limit.buffer': 16777216, 'path.prefix': '/', a: 'eu-west-1', b: '<b>', c: '<c>', d: 1, e: false, f: [],
+      g: {}, h: { from: '<h.from>', at: { count: 1 } }, i: 'fast', j: 1, n: '<n>',
+    })
+    deepStrictEqual([...asked(model)].sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l',
+      'limit.buffer', 'n', 'path.prefix', 'system.fetch'])
+  })
+
+  test('the name the API declares first, for a server and for the schemes a client sends', () => {
+    const required = `main: kit: option: {
+  'server.name': required: true
+  'auth.scheme': required: true
+}
+main: kit: info: servers: [
+  { url: 'https://eu.example.test', description: 'Europe' }
+  { url: 'https://us.example.test', description: 'America' }
+]
+main: kit: config: auth: active: true
+`
+    const named = (extra: string) => {
+      const model = built(required + extra)
+      return [examples(model), [...asked(model)].sort()]
+    }
+    deepStrictEqual(named("main: kit: config: auth: { prefix: '', in: 'header', name: 'X-Key' }\n"),
+      [{ 'auth.scheme': 'apikey', 'server.name': 'europe' }, ['auth.scheme', 'server.name']])
+    deepStrictEqual(named(`main: kit: info: {
+  scheme: {
+    mail: { type: 'apiKey', in: 'header', name: 'X-Mail', prefix: '' }
+    pass: { type: 'apiKey', in: 'header', name: 'X-Pass', prefix: '' }
+    token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  }
+  requirement: [['mail', 'pass'], ['token']]
+}`), [{ 'auth.scheme': 'mail+pass', 'server.name': 'europe' }, ['auth.scheme', 'server.name']])
+  })
+
+  test('one every client starts with a value of holds that value, and no document sets it', () => {
+    const model = built(`main: kit: option: {
+  headers: required: true
+  region: { default: 'eu', required: true, example: 'us' }
+  'feature.retry.count': required: true
+  'feature.retry.jitter': { required: true }
+}`)
+    deepStrictEqual(examples(model), {
+      headers: { 'content-type': 'application/json' }, region: 'eu', 'feature.retry.count': 2,
+      'feature.retry.jitter': false,
+    })
+    deepStrictEqual(asked(model), ['feature.retry.jitter'])
+  })
+
+  // Any of these would replace what a test or the API chose for its client.
+  test('a base the API gives, the test switch and the test feature\'s own options get none', () => {
+    const served = API_MODEL.replace(/^main: kit: info: \{/m,
+      "main: kit: info: { servers: [{ url: 'https://api.example.test' }],")
+    const required = `main: kit: option: {
+  base: required: true
+  'test.active': required: true
+  'feature.test.net.offline': required: true
+}`
+    const model = built(required, undefined, served)
+    deepStrictEqual([examples(model), asked(model)], [{}, []])
+    const open = built(required)
+    deepStrictEqual([examples(open), asked(open)], [{ base: 'http://localhost:8000' }, ['base']])
+  })
+
+  test('a second fact pass gives each option what the first gave it', () => {
+    const model = built(REQUIRED_OPTIONS + "main: kit: option: 'feature.log.level': required: true\n")
+    const first = structuredClone([examples(model), asked(model)])
+    applyFacts(model)
+    deepStrictEqual([examples(model), asked(model)], first)
+    strictEqual(first[0]['feature.log.level'], 'info')
+  })
+
+  test('the table holds it for a required option alone', () => {
+    const table = optionTable(built(`main: kit: option: {
+  region: { type: ${S('STRING')}, required: true }
+  zone: { type: ${S('STRING')}, example: 'west' }
+  'system.fetch': required: true
+}`), 'ts')
+    const held = table.filter((e: any) => e.required || 'example' in e)
+    deepStrictEqual(held.map((e: any) => [e.id, e.required, e.example]),
+      [['region', true, '<region>'], ['system.fetch', true, undefined]])
+    deepStrictEqual(table.filter((e: any) => 'example' in e).map((e: any) => e.id), ['region'])
+  })
+
+  const ASKING = REQUIRED_OPTIONS + `main: kit: option: {
+  'feature.log.level': required: true
+  'feature.retry.jitter': required: true
+  'system.fetch': required: true
+  apart: { type: ${S('STRING')}, required: true, target: ['go'] }
+}\n`
+  const RETRY_ON = 'main: kit: feature: retry: config: options: active: true\n'
+
+  test('a live client is asked for each option its target carries, a feature\'s only where the feature is on', () => {
+    const ids = (model: any, target: string, on?: string[]) =>
+      requiredOptions(model, target, on).map(([id]: [string, any]) => id)
+    const always = ['limit.buffer', 'ratio', 'region', 'sandbox', 'shard', 'span', 'tags', 'zones']
+    const off = built(ASKING)
+    deepStrictEqual(ids(off, 'ts'), always)
+    deepStrictEqual(ids(off, 'go'), ['apart', ...always])
+    deepStrictEqual(ids(off, 'ts', ['log']), ['feature.log.level', ...always])
+    deepStrictEqual(ids(built(ASKING + RETRY_ON), 'ts'), ['feature.retry.jitter', ...always])
+    deepStrictEqual(requiredOptions(off, off.main[KIT].target.ts, ['retry'])
+      .filter(([id]: [string, any]) => /jitter|region/.test(id)),
+    [['feature.retry.jitter', false], ['region', 'eu-west-1']])
+  })
+
+  test('a client passes what its document gives it, then each of these at its path', () => {
+    const extra = BASIC_TEMPLATED + ASKING + `main: kit: option: {
+  region: path: 'place.region'
+  'server.variable': path: 'place.vars'
+}\n`
+    const model = built(extra)
+    const values: [string, any][] = [['server.variable', [['tenant', "'t'"]]], ['shard', '7']]
+    strictEqual(jsObject(clientPairs(model, 'ts', LANG, values, ['log'])),
+      "{ place: { vars: { tenant: 't' }, region: 'eu-west-1' }, shard: 7, " +
+      "feature: { log: { level: 'info' } }, limit: { buffer: 16777216 }, ratio: 0.5, sandbox: false, " +
+      "span: { count: 1, from: '<span.from>' }, tags: {}, zones: ['west', { name: 'east', weight: 2 }] }")
+    strictEqual(jsObject(clientPairs(built(BASIC_TEMPLATED), 'ts', LANG, values.slice(0, 1))),
+      "{ server: { variable: { tenant: 't' } } }")
+  })
+
+  test('a map spells a text as its language does, and prints a `{ code }` as it is', () => {
+    const model = built(`main: kit: option: {
+  shard: { type: ${S('INTEGER')}, required: true }
+  span: { type: { from: ${S('STRING')} }, required: true }
+}`)
+    const spell = { open: '<', close: '>', sep: '=', key: (k: string) => k, str: (v: string) => '"' + v + '"' }
+    const pairs = clientPairs(model, 'ts', LANG, [['base', 'u']], [], (code: string) => ({ code }))
+    strictEqual(optionMap(pairs, spell), `<base="u", shard=1, span=<from='<span.from>'>>`)
+    strictEqual(optionMap([], spell), '')
   })
 })
 

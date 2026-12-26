@@ -26,12 +26,14 @@ $REGISTRY{make_url} = sub {
   return ('', $ctx->make_error('url_no_result',
     'Expected context result property to be defined.')) unless $result;
 
-  my $url = Voxgig::Struct::join(
-    [$spec->{base}, $spec->{prefix}, $spec->{path}, $spec->{suffix}], '/', 1);
-  # join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  my $path = defined $spec->{path} && !ref $spec->{path} ? $spec->{path} : '';
+  my ($route) = part_url($path);
+  my $tail = substr($path, length $route);
+  my $url = Voxgig::Struct::join([$spec->{base}, $spec->{prefix}, $route, $spec->{suffix}], '/', 1);
   if ($spec->{followed}) {
     my $lead = '' eq $spec->{base} ? qr{\A/+} : qr{\A/};
-    $url = $spec->{base} . '/' . ($spec->{path} =~ s{$lead}{}r);
+    $url = $spec->{base} . '/' . ($route =~ s{$lead}{}r);
   }
   my $resmatch = {};
 
@@ -42,7 +44,7 @@ $REGISTRY{make_url} = sub {
   # Django, and a host with no path takes /, or luasocket reads a query as the host.
   # A followed link keeps its own ending, whatever the route's.
   my $orig = $ctx->{point} && !$spec->{followed} ? ProjectNameHelpers::gp($ctx->{point}, 'orig') : undef;
-  my $slashed = grep { defined $_ && !ref $_ && m{/\z} } $orig, $spec->{path};
+  my $slashed = grep { defined $_ && !ref $_ && (part_url($_))[0] =~ m{/\z} } $orig, $path;
   $url .= '/' if $slashed
     && !(defined $spec->{suffix} && '' ne $spec->{suffix}) && $url !~ m{/\z};
   my $authority = index($url, '://');
@@ -59,7 +61,7 @@ $REGISTRY{make_url} = sub {
           'URL path parameter ' . $key . ' cannot be "' . $val . '".'))
           if '.' eq "$val" || '..' eq "$val";
         my $encoded = Voxgig::Struct::escurl("$val");
-        $url =~ s/\Q$placeholder\E/$encoded/g;
+        s/\Q$placeholder\E/$encoded/g for $url, $tail;
         $resmatch->{$key} = $val;
       }
     }
@@ -69,13 +71,14 @@ $REGISTRY{make_url} = sub {
   # The base's own placeholders are server variables, resolved with the options.
   my $base = defined $spec->{base} && !ref $spec->{base} ? $spec->{base} : '';
   $base =~ s{/+\z}{};
-  my $route = 0 == index($url, $base) ? substr($url, length $base) : $url;
-  my @unfilled = $route =~ /(\{[^{}\/]+\})/g;
+  my @unfilled = ((0 == index($url, $base) ? substr($url, length $base) : $url) . $tail) =~ /(\{[^{}\/]+\})/g;
   return ('', $ctx->make_error('url_param_missing',
     'URL path has no value for ' . join(', ', @unfilled) . '.')) if @unfilled;
 
   # Append query string from spec.query.
-  my $qsep = '?';
+  my (undef, $own, $fragment) = part_url($tail);
+  $url .= $own;
+  my $qsep = '' eq $own ? '?' : $own =~ /[?&]\z/ ? '' : '&';
   my $query_items = Voxgig::Struct::items($spec->{query});
   if ($query_items) {
     for my $item (@$query_items) {
@@ -91,8 +94,11 @@ $REGISTRY{make_url} = sub {
   }
 
   $result->{resmatch} = $resmatch;
-  return ($url, undef);
+  return ($url . $fragment, undef);
 };
+
+# A URL's or a path's route, its query with the ?, and its fragment with the #.
+sub part_url { return $_[0] =~ /\A([^?#]*)(\??[^#]*)(.*)\z/s }
 
 my %MAKE_URL_QUERY_DELIMITER = (
   spaceDelimited => '%20', pipeDelimited => '%7C', tabDelimited => '%09',

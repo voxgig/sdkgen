@@ -16,6 +16,7 @@
     (.containsKey e "retired") (assoc :retired (.get e "retired"))
     (.containsKey e "unused") (assoc :unused (.get e "unused"))
     (.containsKey e "default") (assoc :default (.get e "default"))
+    (.containsKey e "example") (assoc :example (.get e "example"))
     (.containsKey e "earlier")
     (assoc :earlier (let [^java.util.Map r (.get e "earlier")]
                       {:at (.get r "at") :from (.get r "from") :code (.get r "code")

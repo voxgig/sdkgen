@@ -12,6 +12,7 @@ type OpShapeItem = {
     assumed?: boolean;
     in?: 'body' | 'header' | 'cookie';
     wire?: string;
+    credential?: true;
 };
 declare function opActions(op: any): {
     action: string;

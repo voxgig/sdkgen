@@ -94,8 +94,8 @@ public class ValidateFeature : BaseFeature
         }
 
         var payload = Payload(ctx, opname);
-        var (checkedSpec, errs) = LiftedContent(ctx, opspec, payload);
-        errs.AddRange(Check(ctx, payload, checkedSpec, "request"));
+        var (checkedSpec, contentErrs) = LiftedContent(ctx, opspec, payload);
+        var errs = Check(ctx, payload, checkedSpec, "request", contentErrs);
         if (errs.Count == 0 || "report" == _mode)
         {
             return;
@@ -305,7 +305,8 @@ public class ValidateFeature : BaseFeature
     // One validate call. Errors are COLLECTED, never thrown: struct throws on
     // the first failure unless given an `Errs` list, and a caller fixing a
     // payload wants every problem with it, not the first one.
-    private List<string> Check(Context ctx, object? data, object? spec, string direction)
+    private List<string> Check(Context ctx, object? data, object? spec, string direction,
+        List<string>? prior = null)
     {
         var collected = new List<object?>();
 
@@ -324,7 +325,7 @@ public class ValidateFeature : BaseFeature
             }
         }
 
-        var errs = new List<string>();
+        var errs = new List<string>(prior ?? new List<string>());
         foreach (var e in collected)
         {
             errs.Add(e?.ToString() ?? "");
@@ -337,14 +338,16 @@ public class ValidateFeature : BaseFeature
         {
             try
             {
-                onInvalid(new Dictionary<string, object?>
+                var report = Fclean(ctx, new Dictionary<string, object?>
                 {
                     ["entity"] = Entname(ctx),
                     ["op"] = ctx.Op?.Name ?? "",
                     ["direction"] = direction,
-                    ["errs"] = errs,
                     ["data"] = data,
                 });
+                // A sink reads `errs` as a List<string>, so it is masked apart.
+                report["errs"] = errs.ConvertAll(e => FcleanStr(ctx, e));
+                onInvalid(report);
             }
             catch (Exception)
             {

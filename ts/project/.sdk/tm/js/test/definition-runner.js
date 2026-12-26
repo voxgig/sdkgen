@@ -155,6 +155,14 @@ async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
     assert.deepEqual(bytesOf(init.body), bytesOf(rawSample(point)), 'raw body not sent as given')
   }
 
+  // The input holds arguments alone, and one of them may be a content type.
+  if (point.noBody) {
+    assert(null == init.body, 'a body sent where the definition declares none: ' + String(init.body))
+    const type = new Headers(init.headers).get('content-type')
+    assert(null == type || Object.keys(input).some((name) => 'content-type' === name.toLowerCase()),
+      'a content type sent without a body: ' + type)
+  }
+
   // An argument the request body declares too goes out in the body as well.
   if (0 < (point.bodyArgs || []).length) {
     let sentBody

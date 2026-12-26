@@ -282,10 +282,13 @@ defmodule ProjectName.ConcurrencyTest do
       end
 
     # A feature can refuse a request by its shape, as validate refuses a list
-    # missing a required parameter: list an entity it accepts.
+    # missing a required parameter: list an entity it accepts. The limit of a
+    # slow run is left out, as a busy machine passes it.
+    probed = if :slow == run[:answer], do: [], else: Map.get(run, :options, [])
+
     accepted =
       if nil != client,
-        do: first_lister(feature_client(name, S.jm(["active", true] ++ Map.get(run, :options, [])), nil))
+        do: first_lister(feature_client(name, S.jm(["active", true] ++ probed), nil))
 
     if nil != client and nil == accepted,
       do: IO.puts("features: no entity lists with #{name} active")
@@ -580,17 +583,22 @@ defmodule ProjectName.ConcurrencyTest do
   end
 
   # A live client whose secrets feature buys the credential its set sends,
-  # with the refresh token it is given.
+  # with the refresh token it is given. The set of a lone scheme can have no
+  # name.
   defp buying_client(set, fetch) do
+    named = if "" == set, do: [], else: ["auth", S.jm(["scheme", set])]
+
     ProjectName.new(
       ProjectName.Omni.at_path(
-        S.jm([
-          "refresh", "CONCURRENCY-REFRESH",
-          "auth", S.jm(["scheme", set]),
-          "base", "http://concurrency.test/api",
-          "system", S.jm(["fetch", fetch]),
-          "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
-        ])
+        S.jm(
+          named ++
+            [
+              "refresh", "CONCURRENCY-REFRESH",
+              "base", "http://concurrency.test/api",
+              "system", S.jm(["fetch", fetch]),
+              "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
+            ]
+        )
       )
     )
   end

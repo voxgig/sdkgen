@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -329,7 +328,7 @@ std::string mediaFor(const std::string& url) {
 }
 
 std::string lower(std::string s) {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : s) c = ascii::lower(c);
   return s;
 }
 
@@ -411,7 +410,7 @@ Value answer(const std::string& fullurl, const Value& def) {
     disp = "attachment; filename*=UTF-8''";
     for (unsigned char c : NAME) {
       char enc[4];
-      if (std::isalnum(c) || std::strchr("-._~", c)) disp += static_cast<char>(c);
+      if (ascii::alnum(c) || std::strchr("-._~", c)) disp += static_cast<char>(c);
       else {
         std::snprintf(enc, sizeof(enc), "%%%02X", c);
         disp += enc;

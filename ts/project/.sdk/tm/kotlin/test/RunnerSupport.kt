@@ -561,8 +561,12 @@ object RunnerSupport {
       .mapNotNull { entry -> entry.home?.let { home -> if (back) entry.path to home else home to entry.path } }
       .sortedByDescending { it.first.split(".").size }
 
-  // Options a test writes at the generator's paths, at this SDK's model paths.
-  fun atPath(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_PATH)
+  // Options a test writes at the generator's paths, at this SDK's model paths,
+  // with each one this SDK requires that the test leaves out.
+  fun atPath(opts: Map<String, Any?>): MutableMap<String, Any?> = filled(asGiven(opts))
+
+  // The same with nothing added: for a test whose subject is an option left out.
+  fun asGiven(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_PATH)
 
   // Options this SDK hands back, where the generator sets them.
   fun atHome(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_HOME)
@@ -746,12 +750,63 @@ object RunnerSupport {
 
   private val ABSENT = Any()
 
+  private fun mutable(opts: Map<String, Any?>): MutableMap<String, Any?> =
+    opts as? MutableMap<String, Any?> ?: LinkedHashMap(opts)
+
   // Deepest first, each value leaves the maps it emptied and merges into a map
-  // already at its new path. A feature list is moved as the map it names.
-  private fun moved(opts: Map<String, Any?>, moves: List<Pair<String, String>>): MutableMap<String, Any?> {
-    if (moves.isEmpty()) {
-      return opts as? MutableMap<String, Any?> ?: LinkedHashMap(opts)
+  // already at its new path.
+  private fun moved(opts: Map<String, Any?>, moves: List<Pair<String, String>>): MutableMap<String, Any?> =
+    if (moves.isEmpty()) mutable(opts) else changed(opts) { out ->
+      for ((from, to) in moves) {
+        val value = take(out, from.split("."))
+        if (ABSENT !== value) {
+          put(out, to.split("."), value)
+        }
+      }
     }
+
+  // The options the model requires, each with the value a test that leaves it out gives.
+  private val ASKED: List<Pair<String, OptionEntry>> =
+    Option.OPTION.toList().filter { null != it.second.example }.sortedBy { it.second.slot }
+
+  // Options at their paths, with the example of each required one a live client
+  // lacks: a feature's only where they, or the model, turn the feature on, and
+  // for the scheme the set their own credential chooses.
+  fun filled(opts: Map<String, Any?>): MutableMap<String, Any?> =
+    if (ASKED.isEmpty()) mutable(opts) else changed(opts) { out ->
+      val live = listOf("test.active", "feature.test.active").none { true == Option.walk(out, pathOf(it)) }
+      for ((id, entry) in ASKED) {
+        if (live && vacant(out, entry.path) && (null == entry.feature || turnedOn(out, entry.feature))) {
+          val name = if ("auth.scheme" == id) setOf(out)?.get("name") as? String else null
+          put(out, entry.path.split("."), copy(if (name.isNullOrEmpty()) entry.example else name))
+        }
+      }
+    }
+
+  // Whether a value put at a path would replace none.
+  private fun vacant(opts: Map<String, Any?>, path: String): Boolean {
+    var node: Any? = opts
+    for (key in path.split(".")) {
+      if (node !is Map<*, *>) return false
+      if (!node.containsKey(key)) return true
+      node = node[key]
+    }
+    return false
+  }
+
+  // The options of a client that sets none, read once.
+  private val STARTED: Map<String, Any?> by lazy { ProjectNameSDK.testSDK(null, null).options() }
+
+  private fun turnedOn(opts: Map<String, Any?>, name: String): Boolean {
+    val path = pathOf("feature.$name.active")
+    return true == (Option.walk(opts, path) ?: Option.walk(STARTED, path))
+  }
+
+  // A copy of options, changed while a feature list is the map it names.
+  private fun changed(
+    opts: Map<String, Any?>,
+    change: (MutableMap<String, Any?>) -> Unit,
+  ): MutableMap<String, Any?> {
     val out = copy(opts) as MutableMap<String, Any?>
     val list = out["feature"] as? List<*>
     if (list != null) {
@@ -765,12 +820,7 @@ object RunnerSupport {
       }
       out["feature"] = fmap
     }
-    for ((from, to) in moves) {
-      val value = take(out, from.split("."))
-      if (ABSENT !== value) {
-        put(out, to.split("."), value)
-      }
-    }
+    change(out)
     if (list != null) {
       val fmap = out["feature"] as? Map<String, Any?> ?: linkedMapOf()
       val rebuilt = mutableListOf<Any?>()

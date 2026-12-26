@@ -21,14 +21,18 @@ defmodule ProjectName.MakeUrl do
         followed = S.getprop(spec, "followed") == true
         base = S.getprop(spec, "base")
         path = S.getprop(spec, "path")
+        path = if is_binary(path), do: path, else: ""
         suffix = S.getprop(spec, "suffix")
 
-        # join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+        # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+        {route, _, _} = part_url(path)
+        tail0 = String.replace_prefix(path, route, "")
+
         joined =
           cond do
-            not followed -> S.join(S.jt([base, S.getprop(spec, "prefix"), path, suffix]), "/", true)
-            base == "" -> "/" <> String.trim_leading(path, "/")
-            true -> base <> "/" <> String.replace_prefix(path, "/", "")
+            not followed -> S.join(S.jt([base, S.getprop(spec, "prefix"), route, suffix]), "/", true)
+            base == "" -> "/" <> String.trim_leading(route, "/")
+            true -> base <> "/" <> String.replace_prefix(route, "/", "")
           end
 
         # A route ending in a slash keeps it, as defined or as passed to direct(), for
@@ -37,8 +41,8 @@ defmodule ProjectName.MakeUrl do
         orig = S.getprop(S.getprop(ctx, "point"), "orig")
 
         slashed =
-          (not followed and is_binary(orig) and String.ends_with?(orig, "/")) or
-            (is_binary(path) and String.ends_with?(path, "/"))
+          (not followed and is_binary(orig) and String.ends_with?(elem(part_url(orig), 0), "/")) or
+            String.ends_with?(route, "/")
 
         url0 =
           if slashed and (suffix == nil or suffix == "") and not String.ends_with?(joined, "/"),
@@ -71,14 +75,15 @@ defmodule ProjectName.MakeUrl do
             if is_binary(key) and vstr in [".", ".."], do: {key, vstr}
           end)
 
-        url1 =
-          Enum.reduce(H.entries(S.getprop(spec, "params")), url0, fn {key, val}, acc ->
+        {url1, tail} =
+          Enum.reduce(H.entries(S.getprop(spec, "params")), {url0, tail0}, fn {key, val}, {acc, rest} ->
             if val != nil and is_binary(key) do
               vstr = if is_binary(val), do: val, else: S.stringify(val)
               S.setprop(resmatch, key, val)
-              String.replace(acc, "{" <> key <> "}", S.escurl(vstr))
+              fill = &String.replace(&1, "{" <> key <> "}", S.escurl(vstr))
+              {fill.(acc), fill.(rest)}
             else
-              acc
+              {acc, rest}
             end
           end)
 
@@ -87,13 +92,22 @@ defmodule ProjectName.MakeUrl do
         # with the options.
         base = S.getprop(spec, "base")
         base = if is_binary(base), do: String.trim_trailing(base, "/"), else: ""
-        route = String.replace_prefix(url1, base, "")
-        unfilled = Regex.scan(~r/\{[^{}\/]+\}/, route) |> Enum.map(&hd/1)
+        filled = String.replace_prefix(url1, base, "") <> tail
+        unfilled = Regex.scan(~r/\{[^{}\/]+\}/, filled) |> Enum.map(&hd/1)
 
         point = S.getprop(ctx, "point")
 
+        {_, own, fragment} = part_url(tail)
+
+        first =
+          cond do
+            own == "" -> "?"
+            String.ends_with?(own, ["?", "&"]) -> ""
+            true -> "&"
+          end
+
         {url2, _qsep} =
-          Enum.reduce(H.entries(S.getprop(spec, "query")), {url1, "?"}, fn {key, val}, {acc, qsep} ->
+          Enum.reduce(H.entries(S.getprop(spec, "query")), {url1 <> own, first}, fn {key, val}, {acc, qsep} ->
             if val != nil and is_binary(key) do
               if key not in authquery, do: S.setprop(resmatch, key, val)
 
@@ -117,9 +131,17 @@ defmodule ProjectName.MakeUrl do
 
           true ->
             S.setprop(result, "resmatch", resmatch)
-            {url2, nil}
+            {url2 <> fragment, nil}
         end
     end
+  end
+
+  # A URL's or a path's route, its query with the ?, and its fragment with the #.
+  @spec part_url(binary()) :: {binary(), binary(), binary()}
+  def part_url(url) do
+    [bare | _] = String.split(url, "#", parts: 2)
+    [route | _] = String.split(bare, "?", parts: 2)
+    {route, String.replace_prefix(bare, route, ""), String.replace_prefix(url, bare, "")}
   end
 
   @query_delimiter %{"spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"}

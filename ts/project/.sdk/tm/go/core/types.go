@@ -73,6 +73,7 @@ type OptionEntry struct {
 	Retired  *string        `json:"retired,omitempty"`
 	Unused   *string        `json:"unused,omitempty"`
 	Default  any            `json:"default,omitempty"`
+	Example  any            `json:"example,omitempty"`
 	Earlier  *OptionEarlier `json:"earlier,omitempty"`
 	Feature  string         `json:"feature,omitempty"`
 	Key      string         `json:"key,omitempty"`

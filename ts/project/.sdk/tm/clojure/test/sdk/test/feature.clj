@@ -32,13 +32,13 @@
 (defn make-response [status data headers]
   (let [h (vs/jm)]
     (when (vs/ismap headers) (doseq [item (or (vs/items headers) [])]
-                               (.put ^java.util.Map h (str/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+                               (.put ^java.util.Map h (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
     (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR") "body" "not-used"
            "json" (fn [] data) "headers" h)))
 
 (defn default-server []
   (fn [_fctx _url fetchdef]
-    (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))]
+    (let [method (core/upper (str (or (vs/getprop fetchdef "method") "GET")))]
       (if (= method "GET")
         [(make-response 200 (vs/jm "ok" true "method" method) nil) nil]
         [(make-response 200 (vs/jm "ok" true "method" method "echo" (vs/getprop fetchdef "body")) nil) nil]))))
@@ -89,7 +89,7 @@
         (core/oset! result :status-text (core/oget response :status-text))
         (when (vs/ismap (core/oget response :headers))
           (doseq [item (or (vs/items (core/oget response :headers)) [])]
-            (.put ^java.util.Map headers (str/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+            (.put ^java.util.Map headers (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
         (core/oset! result :headers headers)
         (when (core/oget response :json) (core/oset! result :body ((core/oget response :json))))
         (core/oset! result :resdata (core/oget result :body))
@@ -242,6 +242,8 @@
     (when reopen? (.put ^java.util.Map fd "reopen" fresh))
     [((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd) (count @calls)]))
 
+(def ^:dynamic *reqdata* ["title" "t"])
+
 ;; The validate feature's PreSpec, given what the lift left: a spec where
 ;; `audio` is a string, as the model types a binary field.
 (defn- validate-lifted [sources & kvs]
@@ -255,7 +257,7 @@
                                                                           "title" (str tick "$STRING" tick)
                                                                           "audio" (str tick "$STRING" tick))))))
     (let [ctx (core/make-context (vs/jm "opname" "create" "entity" (fake-entity "episode") "ctrl" (vs/jm)
-                                        "reqdata" (vs/jm "title" "t") "reqmatch" (vs/jm)) (:rootctx h))]
+                                        "reqdata" (apply vs/jm *reqdata*) "reqmatch" (vs/jm)) (:rootctx h))]
       (core/oset! ctx :sources sources)
       ((get @f "PreSpec") ctx)
       [(core/out-get ctx "spec") @seen])))
@@ -388,6 +390,21 @@
              (let [[err _] (validate-lifted {})]
                (t/is-eq (:code err) "validate_failed" "required")
                (t/is-true (str/includes? (:msg err) "audio") (:msg err))))))
+
+  (check "validate-tells-its-callback-of-a-wrong-file-once-and-masked" "validate"
+         (fn []
+           (doseq [mode ["throw" "report"]
+                   [title n] [["t" 1] [5 2]]]
+             (let [told (atom [])
+                   [err _] (binding [*reqdata* ["title" title "password" "hunter22"]]
+                             (validate-lifted {"audio" 7} "mode" mode
+                                              "onInvalid" (fn [rec] (swap! told conj rec))))
+                   rec (first @told)]
+               (t/is-eq (nil? err) (= "report" mode) mode)
+               (t/is-eq (count @told) 1 mode)
+               (t/is-eq (count (mget rec "errs")) n mode)
+               (t/is-true (str/includes? (str (first (mget rec "errs"))) "audio to be file content") mode)
+               (t/is-eq (mget (mget rec "data") "password") "[redacted]" mode)))))
 
   (check "the-lift-refuses-a-source-in-a-field-not-declared-binary" nil
          (fn []

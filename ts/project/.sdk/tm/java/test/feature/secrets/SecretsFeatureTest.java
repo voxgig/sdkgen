@@ -1896,10 +1896,7 @@ public class SecretsFeatureTest {
   }
 
   // ------------------------------------------------------------------
-  // The caller's own header under the credential's name. One that a call
-  // passes is kept, and one of the client's headers option gives way to a
-  // credential the client holds. A query or cookie credential has no header
-  // to set.
+  // Beside a credential the caller set.
 
   // A header name in lower case, and with its first letter upper case.
   static List<String> spellings(String name) {
@@ -1913,11 +1910,48 @@ public class SecretsFeatureTest {
         .map((held) -> String.valueOf(held.getValue())).toList();
   }
 
+  static String nameOf(Map<String, Object> scheme) {
+    Object name = RunnerSupport.walk(scheme, "auth.name");
+    return name instanceof String text && !text.isEmpty() ? text : "Authorization";
+  }
+
+  // The options that set a value under a scheme's name for every call: a header
+  // or a cookie, in each spelling of the header, or a parameter's default.
+  static List<Map<String, Object>> ways(Map<String, Object> scheme, String value) {
+    String name = nameOf(scheme);
+    if ("query".equals(placement(scheme))) {
+      return List.of(map("params", map(name, value)));
+    }
+    boolean cookie = "cookie".equals(placement(scheme));
+    String text = cookie ? "theme=dark; " + name + "=" + value : value;
+    return spellings(cookie ? "cookie" : name).stream()
+        .map((header) -> map("headers", map(header, text))).toList();
+  }
+
+  // Whether a value that went out as a credential is one the cleaned copies mask.
+  static boolean registered(ProjectNameSDK client, String value) {
+    Object cleaned = client.getUtility().clean.apply(client.getRootCtx(), map("probe", value));
+    return !String.valueOf(cleaned).contains(value);
+  }
+
+  // An operation that declares the scheme's name as an argument, which its match
+  // gives or not, through the steps it takes to its response.
+  static void operate(ProjectNameSDK client, Map<String, Object> scheme, Map<String, Object> match) {
+    Utility utility = client.getUtility();
+    Map<String, Object> args = map("params", List.of(), placement(scheme), List.of(
+        map("name", nameOf(scheme), "orig", nameOf(scheme), "kind", placement(scheme))));
+    Context ctx = utility.makeContext.apply(map(
+        "opname", "load",
+        "point", map("parts", List.of("thing"), "args", args, "params", List.of(),
+            "alias", map(), "transform", map()),
+        "reqmatch", match), client.getRootCtx());
+    utility.makeSpec.apply(ctx);
+    utility.makeRequest.apply(ctx);
+  }
+
   static final List<String> STATES = List.of("option", "empty", "key", "token");
 
-  static List<String> owned() {
-    return "header".equals(CREDIN) ? spellings(CREDNAME) : List.of();
-  }
+  static final Map<String, Object> OWNED = map("auth", map("in", CREDIN, "name", CREDNAME));
 
   // The options of a client: the key as its option with the feature off, or the
   // feature on with a chain that resolves nothing, the key, or a refresh token
@@ -1937,73 +1971,83 @@ public class SecretsFeatureTest {
     return wire;
   }
 
-  // A call giving the header as an argument that its operation declares.
-  static void callByArgument(ProjectNameSDK client, String name) {
-    Utility utility = client.getUtility();
-    Context ctx = utility.makeContext.apply(map(
-        "opname", "load",
-        "point", map("args", map("header", List.of(map("name", "own", "orig", name)))),
-        "reqmatch", map("own", "OWN01")), client.getRootCtx());
-    utility.fetcher.fetch(ctx, BASE + "/thing", map("method", "GET", "headers", map(name, "OWN01")));
-  }
-
   @Test
-  public void own_aCallsHeaderGoesOutAsPassedAndItsRefusalBuysNothing() {
+  public void own_whatACallPassesItselfGoesOutAsPassedAndItsRefusalBuysNothing() {
     int own = 0;
     int kept = 0;
     for (String state : STATES) {
-      for (String name : owned()) {
+      for (Map<String, Object> way : ways(OWNED, "OWN01")) {
         Wire wire = refusing();
         ProjectNameSDK client = liveClient(wire, chained(state));
-        client.direct(map("path", "/thing", "ctrl", map("headers", map(name, "OWN01"))));
-        client.direct(map("path", "/thing", "headers", map(name, "OWN01")));
-        callByArgument(client, name);
+        List<Map<String, Object>> calls = "query".equals(CREDIN)
+            ? List.of(map("query", map(CREDNAME, "OWN01")), map("path", "/thing?" + CREDNAME + "=OWN01"))
+            : List.of(map("ctrl", way), way);
+        for (Map<String, Object> call : calls) {
+          client.direct(with(map("path", "/thing"), call));
+        }
+        // A query argument is not the call's own.
+        if (!"query".equals(CREDIN)) {
+          operate(client, OWNED, map(CREDNAME, "OWN01"));
+        }
 
         assertEquals(0, wire.token().size(), state + ": a token was bought");
-        assertEquals(3, wire.api().size(), state + ": a refusal was retried");
+        assertEquals("query".equals(CREDIN) ? 2 : 3, wire.api().size(), state + ": a refusal was retried");
         own += wire.api().size();
         for (Call call : wire.api()) {
-          assertEquals(List.of("OWN01"), valuesOf(call, name), state + ": " + name + ": " + call.headers);
+          assertEquals("OWN01", carried(call, OWNED), state + ": " + way + ": " + call.url + " " + call.headers);
           kept++;
         }
       }
     }
-    System.out.println("secrets: the call's own header kept on " + kept + " of " + own + " request(s)");
+    System.out.println("secrets: the call's own " + CREDIN + " kept on " + kept + " of " + own + " request(s)");
   }
 
   @Test
-  public void own_theClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
+  public void own_whatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     int sent = 0;
     int replaced = 0;
+    List<List<Map<String, Object>>> given = new ArrayList<>();
+    for (Map<String, Object> way : ways(OWNED, "OWN01")) {
+      given.add(List.of(way, map()));
+    }
+    // A query argument does as the client's own parameter.
+    if ("query".equals(CREDIN)) {
+      given.add(List.of(map(), map(CREDNAME, "OWN01")));
+    }
     for (boolean on : new boolean[] {true, false}) {
       for (String state : STATES) {
-        for (String name : owned()) {
+        for (List<Map<String, Object>> way : given) {
           Wire wire = refusing();
-          liveClient(wire, with(map("headers", map(name, "OWN01")), on ? map() : map("auth", map("active", false)),
-              chained(state))).direct(map("path", "/thing"));
+          ProjectNameSDK client = liveClient(wire,
+              with(way.get(0), on ? map() : map("auth", map("active", false)), chained(state)));
+          operate(client, OWNED, way.get(1));
 
           boolean held = on && !"empty".equals(state);
           boolean bought = held && "token".equals(state);
-          String which = (on ? "" : "auth off, ") + state + ": " + name;
+          String which = (on ? "" : "auth off, ") + state + ": " + way;
           assertEquals(bought ? 2 : 0, wire.token().size(), which);
           assertEquals(bought ? 2 : 1, wire.api().size(), which);
           for (int i = 0; i < wire.api().size(); i++) {
             Call call = wire.api().get(i);
-            assertEquals(1, valuesOf(call, name).size(), which + ": " + call.headers);
+            String value = carried(call, OWNED);
             if (held) {
-              credentialIs(valuesOf(call, name).get(0), bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
+              credentialIs(value, bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
                   "option".equals(state) ? "PASS01" : "");
               replaced++;
             }
             else {
-              assertEquals("OWN01", valuesOf(call, name).get(0), which);
+              assertEquals("OWN01", value, which + ": " + call.url + " " + call.headers);
               sent++;
             }
+          }
+          if (!way.get(1).isEmpty()) {
+            assertEquals(!held, registered(client, "OWN01"), which);
           }
         }
       }
     }
-    System.out.println("secrets: the client's header sent on " + sent + " request(s), replaced on " + replaced);
+    System.out.println("secrets: the client's " + CREDIN + " sent on " + sent + " request(s), replaced on "
+        + replaced);
   }
 
   // ------------------------------------------------------------------
@@ -2041,7 +2085,7 @@ public class SecretsFeatureTest {
     System.out.println("secrets: " + SEEN.given + " value(s) given in code reached their own scheme, "
         + SEEN.scope + " token request(s) carried their scheme's scope, and " + SEEN.again
         + " set(s) resolved in part were asked again");
-    System.out.println("secrets: the caller's header went out beside " + SEEN.beside
+    System.out.println("secrets: the caller's credential went out beside " + SEEN.beside
         + " set(s) resolved in part, gave way to " + SEEN.gave + " other set(s), and went out for "
         + SEEN.alone + " that resolved none");
   }
@@ -2073,11 +2117,8 @@ public class SecretsFeatureTest {
 
   // What a request carries under one scheme of a set, where that scheme places it.
   static String carried(Call call, Map<String, Object> scheme) {
-    Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
-    Object in = null == auth ? null : auth.get("in");
-    Object named = null == auth ? null : auth.get("name");
-    String where = in instanceof String && !"".equals(in) ? (String) in : "header";
-    String name = named instanceof String && !"".equals(named) ? (String) named : "Authorization";
+    String where = placement(scheme);
+    String name = nameOf(scheme);
     List<String> found = new ArrayList<>();
     if ("query".equals(where)) {
       int at = call.url.indexOf('?');
@@ -2089,16 +2130,15 @@ public class SecretsFeatureTest {
       }
     }
     else if ("cookie".equals(where)) {
-      Object cookie = call.headers.get("cookie");
-      for (String piece : String.valueOf(null == cookie ? "" : cookie).split(";")) {
+      for (String piece : String.join(", ", valuesOf(call, "cookie")).split(";")) {
         String[] kv = piece.trim().split("=", 2);
         if (name.equals(kv[0])) {
           found.add(1 < kv.length ? kv[1] : "");
         }
       }
     }
-    else if (call.headers.containsKey(name.toLowerCase(Locale.ROOT))) {
-      found.add(String.valueOf(call.headers.get(name.toLowerCase(Locale.ROOT))));
+    else {
+      found.addAll(valuesOf(call, name));
     }
     return String.join(", ", found);
   }
@@ -2314,27 +2354,19 @@ public class SecretsFeatureTest {
     SEEN.signing++;
   }
 
-  // The header a scheme sends its credential in; none where it signs, or
-  // places it elsewhere.
-  static String headerOf(Map<String, Object> scheme) {
-    if ("hmac".equals(scheme.get("kind")) || !"header".equals(placement(scheme))) {
-      return "";
-    }
-    Object name = RunnerSupport.walk(scheme, "auth.name");
-    return name instanceof String text && !text.isEmpty() ? text : "Authorization";
+  // Where a scheme sends, and under what name, whatever a header's case.
+  static String sentAt(Map<String, Object> scheme) {
+    return "header".equals(placement(scheme)) ? "header " + nameOf(scheme).toLowerCase(Locale.ROOT)
+        : placement(scheme) + " " + nameOf(scheme);
   }
 
-  // As the auth step has it for the options' own credentials: the caller's
-  // header stands in for the scheme it names, and under the first set's name
+  // As the auth step has it for the options' own credentials: what the caller
+  // sets stands in for the scheme it names, and under the first set's name
   // gives way to another set the chain resolves.
   @Test
-  public void sets_theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother() {
-    List<String> first = new ArrayList<>();
-    for (Map<String, Object> scheme : Option.setSchemes(SETS.isEmpty() ? null : SETS.get(0))) {
-      if (!headerOf(scheme).isEmpty()) {
-        first.add(headerOf(scheme));
-      }
-    }
+  public void sets_whatTheCallerSetsGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother() {
+    List<Map<String, Object>> first = Option.setSchemes(SETS.isEmpty() ? null : SETS.get(0)).stream()
+        .filter((x) -> !"hmac".equals(x.get("kind"))).toList();
     List<Map<String, Object>> several = new ArrayList<>();
     List<Map<String, Object>> others = new ArrayList<>();
     for (Map<String, Object> set : SETS) {
@@ -2347,49 +2379,53 @@ public class SecretsFeatureTest {
         several.add(set);
       }
       if (set != SETS.get(0) && !first.isEmpty() && schemes.stream().noneMatch(
-          (x) -> first.stream().anyMatch((name) -> name.equalsIgnoreCase(headerOf(x))))) {
+          (x) -> first.stream().anyMatch((one) -> sentAt(one).equals(sentAt(x))))) {
         others.add(set);
       }
     }
     Assumptions.assumeFalse(several.isEmpty() && others.isEmpty(),
-        "no set of this SDK leaves a header for the caller to set");
+        "no set of this SDK leaves a name for the caller to set");
 
     for (Map<String, Object> set : several) {
       for (Map<String, Object> scheme : Option.setSchemes(set)) {
         List<Map<String, Object>> rest = new ArrayList<>(Option.setSchemes(set));
         rest.remove(scheme);
         List<String> ids = rest.stream().flatMap((x) -> RunnerSupport.slotIds(x).stream()).toList();
-        for (String own : headerOf(scheme).isEmpty() ? List.<String>of() : spellings(headerOf(scheme))) {
-          Call call = calledWith(set, own, ids);
-          assertEquals(List.of("CALLER01"), valuesOf(call, own), set.get("name") + ": " + call.headers);
+        for (Map<String, Object> way : ways(scheme, "CALLER01")) {
+          Call call = calledWith(set, scheme, way, ids);
+          assertEquals("CALLER01", carried(call, scheme), set.get("name") + ": " + call.url + " " + call.headers);
           for (Map<String, Object> other : rest) {
-            assertEquals(formed(other, "CHAINED01"), carried(call, other), set.get("name") + ": " + own);
+            assertEquals(formed(other, "CHAINED01"), carried(call, other), set.get("name") + ": " + way);
           }
           SEEN.beside++;
         }
       }
     }
     for (Map<String, Object> set : others) {
-      for (String own : first.stream().flatMap((name) -> spellings(name).stream()).toList()) {
-        Call call = calledWith(set, own, RunnerSupport.setIds(set));
-        assertEquals(List.of(), valuesOf(call, own), set.get("name") + ": beside the set: " + call.headers);
-        SEEN.gave++;
-        call = calledWith(set, own, List.of());
-        assertEquals(List.of("CALLER01"), valuesOf(call, own), set.get("name") + ": " + call.headers);
-        SEEN.alone++;
+      for (Map<String, Object> scheme : first) {
+        for (Map<String, Object> way : ways(scheme, "CALLER01")) {
+          Call call = calledWith(set, scheme, way, RunnerSupport.setIds(set));
+          assertEquals("", carried(call, scheme),
+              set.get("name") + ": beside the set: " + call.url + " " + call.headers);
+          SEEN.gave++;
+          call = calledWith(set, scheme, way, List.of());
+          assertEquals("CALLER01", carried(call, scheme), set.get("name") + ": " + call.url + " " + call.headers);
+          SEEN.alone++;
+        }
       }
     }
   }
 
-  // The one request of a client of a set, with the caller's header and a chain
+  // The one request of a client of a set, with what the caller set and a chain
   // that holds these options.
-  static Call calledWith(Map<String, Object> set, String own, List<String> ids) {
+  static Call calledWith(Map<String, Object> set, Map<String, Object> scheme, Map<String, Object> way,
+      List<String> ids) {
     Map<String, String> values = new LinkedHashMap<>();
     for (String id : ids) {
       values.put(id, "CHAINED01");
     }
     Wire wire = new Wire();
-    directOk(setClient(wire, set, map("headers", map(own, "CALLER01")), chain(values)));
+    operate(setClient(wire, set, way, chain(values)), scheme, map());
     assertEquals(1, wire.api().size(), String.valueOf(set.get("name")));
     return wire.api().get(0);
   }

@@ -14,7 +14,8 @@
 
 #include "ctest.h" // -> api.h -> sdk.h, plus voxgig_struct.h
 
-#include <ctype.h>
+#include "ascii.h"
+
 #include <stdio.h>   // snprintf
 #include <stdlib.h>
 #include <string.h>
@@ -126,7 +127,7 @@ FH voxgig_value* fh_response(int64_t status, voxgig_value* data, voxgig_value* h
     for (size_t i = 0; i < hm->len; i++) {
       char kb[128];
       snprintf(kb, sizeof(kb), "%s", hm->entries[i].key);
-      for (char* k = kb; *k; k++) *k = (char)tolower((unsigned char)*k);
+      for (char* k = kb; *k; k++) *k = (char)ascii_lower((unsigned char)*k);
       setp(h, kb, hm->entries[i].value);
     }
   }
@@ -296,15 +297,7 @@ FH char* fh_scalar_str(voxgig_value* v) {
     snprintf(b, sizeof(b), "%lld", (long long)voxgig_as_int(v));
     return strdup(b);
   }
-  if (voxgig_is_double(v)) {
-    double d = voxgig_as_double(v);
-    char b[32];
-    if (d == (double)(long long)d)
-      snprintf(b, sizeof(b), "%lld", (long long)d);
-    else
-      snprintf(b, sizeof(b), "%g", d);
-    return strdup(b);
-  }
+  if (voxgig_is_double(v)) return voxgig_stringify(v, -1);
   if (voxgig_is_bool(v)) return strdup(voxgig_as_bool(v) ? "true" : "false");
   return strdup("");
 }

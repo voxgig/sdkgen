@@ -1,6 +1,5 @@
 #include "result_body.hpp"
 
-#include <cctype>
 #include <string>
 
 #include "media.hpp"
@@ -26,7 +25,7 @@ std::string preview(CtxPtr ctx, const Value& text) {
   std::string flat;
   bool space = false;
   for (unsigned char c : raw) {
-    if (std::isspace(c)) {
+    if (ascii::space(c)) {
       space = !flat.empty();
       continue;
     }

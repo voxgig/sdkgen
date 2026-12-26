@@ -2,6 +2,8 @@ package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Result
+import KOTLINPACKAGE.core.Spec
+import KOTLINPACKAGE.utility.struct.Struct
 
 fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   val spec = ctx.spec
@@ -16,6 +18,7 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   val url = ctx.utility!!.makeUrl(ctx)
 
   spec.url = url
+  dropUnusedType(ctx, spec)
 
   val fetchdef = linkedMapOf<String, Any?>()
   fetchdef["url"] = url
@@ -50,6 +53,16 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   }
 
   return fetchdef
+}
+
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+private fun dropUnusedType(ctx: Context, spec: Spec) {
+  val bare = spec.body == null && ("DELETE" == spec.method ||
+    "none" == Struct.getprop(Struct.getprop(ctx.point, "body", null), "kind", null))
+  if (bare && placed("header", "content-type") !in ownNames(ctx)) {
+    dropHeaders(spec.headers, listOf("content-type"))
+  }
 }
 
 // A body streamed from its sources: sized where every part is, and opened

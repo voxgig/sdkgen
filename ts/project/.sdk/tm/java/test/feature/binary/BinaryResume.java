@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -156,7 +157,7 @@ final class BinaryResume {
       for (String line : head.toString().split("\r\n")) {
         int colon = line.indexOf(':');
         if (0 < colon) {
-          headers.put(line.substring(0, colon).trim().toLowerCase(), line.substring(colon + 1)
+          headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1)
               .trim());
         }
       }

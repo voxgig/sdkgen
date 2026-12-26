@@ -398,6 +398,24 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void TheRecordMasksASecretItsErrorQuotes()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        const string secret = "sk-retry-secret-0123456789";
+        FetcherFunc server = (_, url, _) =>
+            throw new InvalidOperationException("no answer from " + url + "?key=" + secret);
+        var rf = new RetryFeature();
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 1,
+            ["minDelay"] = 0,
+        }));
+        h.Utility.CleanAdd(h.Rootctx, secret);
+        h.Op(new FhOpSpec { Op = "load" });
+        Assert.EndsWith("?key=[redacted]", rf.Retries[0]["error"] as string);
+    }
+
+    [Fact]
     public void RetriesNullTransportResult()
     {
         if (Fh.SkipWithout("retry")) return;
@@ -533,6 +551,37 @@ public class FeatureTimeoutTest
             (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 0 }));
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.True(res.Ok, $"expected success: {res.Err}");
+    }
+
+    // Many cultures write 1.25 as 1,25, and read 1.25 as 125.
+    [Fact]
+    public void CostFractionsHaveAPoint()
+    {
+        if (Fh.SkipWithout("cost")) return;
+        FetcherFunc server = (_, _, _) => Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+            new Dictionary<string, object?> { ["x-cost"] = "1.25" });
+        var h = Fh.Make(server, (new CostFeature(), new Dictionary<string, object?>
+        {
+            ["header"] = "x-cost", ["perUnit"] = 1, ["budget"] = 2.5, ["onBudget"] = "deny",
+        }));
+        var was = System.Globalization.CultureInfo.CurrentCulture;
+        // Made by hand, since a machine without ICU knows no culture by name.
+        var comma = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        comma.NumberFormat.NumberDecimalSeparator = ",";
+        comma.NumberFormat.NumberGroupSeparator = ".";
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = comma;
+            h.Op(new FhOpSpec { Op = "load" });
+            h.Op(new FhOpSpec { Op = "load" });
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.Equal("cost_budget", Fh.ErrCode(res.Err));
+            Assert.Contains("Cost budget of 2.5 USD is spent (2.5 USD used)", res.Err!.Message);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = was;
+        }
     }
 
     // The attempt the deadline gave up on is priced with no answer to read.
@@ -2535,13 +2584,14 @@ public class FeatureFileTransferTest
 
     // validate's verdict on a create whose `audio` field was lifted.
     private static (ProjectNameError? Err, List<Dictionary<string, object?>> Invalid) Validate(
-        object? audio, bool lifted = true, bool strict = false)
+        object? audio, bool lifted = true, bool strict = false, string mode = "throw", object? title = null)
     {
         var invalid = new List<Dictionary<string, object?>>();
         var f = new ValidateFeature();
         var h = Fh.Make(null, (f, new Dictionary<string, object?>
         {
             ["strict"] = strict,
+            ["mode"] = mode,
             ["onInvalid"] = (Action<Dictionary<string, object?>>)(r => invalid.Add(r)),
         }));
         var spec = new Dictionary<string, object?>
@@ -2559,7 +2609,11 @@ public class FeatureFileTransferTest
         typeof(ValidateFeature).GetField("_spec", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(f, spec);
         var ctx = h.Utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "create" }, h.Rootctx);
         ctx.Op = new Operation(new Dictionary<string, object?> { ["entity"] = "doc", ["name"] = "create" });
-        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = "t" };
+        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = title ?? "t" };
+        if (!strict)
+        {
+            ctx.Reqdata["password"] = "hunter22";
+        }
         ctx.Sources = lifted ? new Dictionary<string, object?> { ["audio"] = audio } : new Dictionary<string, object?>();
         f.PreSpec(ctx);
         return (ctx.Out.GetValueOrDefault("spec") as ProjectNameError, invalid);
@@ -2579,5 +2633,19 @@ public class FeatureFileTransferTest
         Assert.Contains("audio", missing?.Message ?? "");
         var (_, invalid) = Validate(BinarySource.Bytes("SECRET-CONTENT-x1y2"), strict: true);
         Assert.DoesNotContain(invalid, r => StructUtils.Jsonify(r, 0).Contains("SECRET-CONTENT"));
+
+        foreach (var mode in new[] { "throw", "report" })
+        {
+            foreach (var title in new object[] { "t", 5L })
+            {
+                var (err, reports) = Validate(7L, mode: mode, title: title);
+                Assert.Equal("report" == mode, err == null);
+                var report = Assert.Single(reports);
+                var errs = Assert.IsType<List<string>>(report["errs"]);
+                Assert.Equal(title is string ? 1 : 2, errs.Count);
+                Assert.Contains("audio to be file content", errs[0]);
+                Assert.Equal("[redacted]", ((Dictionary<string, object?>)report["data"]!)["password"]);
+            }
+        }
     }
 }
