@@ -1,11 +1,9 @@
-// Loads by a numeric id, driven through a generated SDK in test mode. The mock
-// takes a seeded record's id from its map key, which is text, so the number a
-// caller of an integer id passes has to find the record its text names.
+// The mock takes a seeded record's id from its map key, which is text.
 const NUMID_SEED = { badge: { 7: { title: 'seven' }, 8: { title: 'eight' } } }
 
-// Each probe loads the number 8, the text 8, and the number 9, which the mock
-// does not hold.
-const NUMID_EXPECT = 'eight,eight,missed'
+// Loads by the ids 8, '8' and 9, then a record created with the number 6: the kind of
+// its id, its loads by 6 and by '6', and one after a remove by '6'.
+const NUMID_EXPECT = 'eight,eight,missed,number,six,six,missed'
 
 function numidLoaded(out: string): string | null {
   const m = out.match(/numid-probe: ([^\r\n]*)/)
@@ -42,6 +40,12 @@ const { SDK } = require('SDK_MODULE')
     const sdk = SDK.test({ entity: ${JSON.stringify(NUMID_SEED)} })
     out.push(await title(() => sdk.Badge().load({ id })))
   }
+  const sdk = SDK.test({ entity: {} })
+  out.push(typeof (await sdk.Finding().create({ id: 6, title: 'six' })).data().id)
+  out.push(await title(() => sdk.Finding().load({ id: 6 })))
+  out.push(await title(() => sdk.Finding().load({ id: '6' })))
+  await sdk.Finding().remove({ id: '6' })
+  out.push(await title(() => sdk.Finding().load({ id: 6 })))
   console.log('numid-probe: ' + out.join(','))
 
   const nova = (entity) => SDK.test({ entity }).Nova()
@@ -75,7 +79,17 @@ def load_badge(eid):
     return DemoSDK.test(seed, None).Badge(None).load({'id': eid}, None)
 
 
-print('numid-probe: ' + ','.join(title(lambda: load_badge(eid)) for eid in (8, '8', 9)))
+def six():
+    sdk = DemoSDK.test({'entity': {}}, None)
+    made = sdk.Finding(None).create({'id': 6, 'title': 'six'}, None).data_get()
+    yield 'number' if 6 == made['id'] else 'text'
+    yield title(lambda: sdk.Finding(None).load({'id': 6}, None))
+    yield title(lambda: sdk.Finding(None).load({'id': '6'}, None))
+    sdk.Finding(None).remove({'id': '6'}, None)
+    yield title(lambda: sdk.Finding(None).load({'id': 6}, None))
+
+
+print('numid-probe: ' + ','.join([title(lambda: load_badge(eid)) for eid in (8, '8', 9)] + list(six())))
 
 
 def nova():
@@ -136,6 +150,21 @@ func TestNumidProbe(t *testing.T) {
 		}}}
 		out = append(out, title(sdk.TestSDK(seed, nil).Badge(nil).Load(map[string]any{"id": id}, nil)))
 	}
+	unseeded := sdk.TestSDK(map[string]any{"entity": map[string]any{}}, nil)
+	six, err := unseeded.Finding(nil).Create(map[string]any{"id": 6, "title": "six"}, nil)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	kind := "text"
+	if 6 == record(six)["id"] {
+		kind = "number"
+	}
+	out = append(out, kind, title(unseeded.Finding(nil).Load(map[string]any{"id": 6}, nil)),
+		title(unseeded.Finding(nil).Load(map[string]any{"id": "6"}, nil)))
+	if _, err := unseeded.Finding(nil).Remove(map[string]any{"id": "6"}, nil); err != nil {
+		t.Fatalf("remove failed: %v", err)
+	}
+	out = append(out, title(unseeded.Finding(nil).Load(map[string]any{"id": 6}, nil)))
 	fmt.Println("numid-probe: " + strings.Join(out, ","))
 
 	nova := func() *sdk.DemoSDK {
@@ -144,7 +173,6 @@ func TestNumidProbe(t *testing.T) {
 			"n2": map[string]any{"nova_id": "own", "title": "second"},
 		}}}, nil)
 	}
-	unseeded := sdk.TestSDK(map[string]any{"entity": map[string]any{}}, nil)
 	made, err := unseeded.Nova(nil).Create(map[string]any{"title": "made"}, nil)
 	if err != nil {
 		t.Fatalf("create failed: %v", err)

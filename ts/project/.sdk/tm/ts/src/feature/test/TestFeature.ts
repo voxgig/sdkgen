@@ -101,6 +101,16 @@ function routeIdField(config: any, getpath: any, entityName: string): string {
 }
 
 
+// An id is compared as text: the call or the record may hold it as a number.
+function idForms(struct: any, val: any): any[] {
+  const text = struct.stringify(val)
+  if (/^[0-9]+$/.test(text)) {
+    return [{ '`$LIKE`': '^' + text + '$' }]
+  }
+  return 'number' === typeof val ? [val, text] : [val]
+}
+
+
 // The record the mock keeps: the request data without `$body`, which only the
 // wire carries.
 function recordOf(reqdata: any): any {
@@ -903,8 +913,7 @@ class TestFeature extends BaseFeature {
         const kf = getprop(idfrom, k)
 
         let qor: any = []
-        // A record's id is its map key, so a number is also tried as its text.
-        for (const form of 'number' === typeof v ? [v, String(v)] : [v]) {
+        for (const form of idForms(struct, v)) {
           qor.push({ [k]: form })
           if (null != ka) {
             qor.push({ [ka]: form })

@@ -6773,6 +6773,13 @@ generated test failed.
 If a test of yours compares a whole mock record of such an entity, add the name
 to what it expects.
 
+### Expect test mode to find a record created with a number as its id
+
+In test mode, a record that a call creates with a number as its id is now found
+by that number and by its text, and a `remove` with either removes it. Some
+targets found it by the number alone before, and the others by neither. The
+answer still holds the id as the call gave it.
+
 ### Expect `paging` to follow what the definition says of a list
 
 apidef records where the response of a list keeps its cursor, its "more" flag,

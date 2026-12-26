@@ -308,9 +308,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 						entm[idField] = id
 					}
 				}
-				if idStr, ok := id.(string); ok {
-					entmap[idStr] = entm
-				}
+				vs.SetProp(entmap, id, entm)
 				vs.DelProp(entm, "$KEY")
 				out := vs.Clone(entm)
 				if "parts" == slotkind {
@@ -414,6 +412,20 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 	}
 }
 
+var idDigits = regexp.MustCompile("^[0-9]+$")
+
+// An id is compared as text: the call or the record may hold it as a number.
+func idForms(val any) []any {
+	text := vs.Stringify(val)
+	if idDigits.MatchString(text) {
+		return []any{map[string]any{"`$LIKE`": "^" + text + "$"}}
+	}
+	if 0 != vs.T_number&vs.Typify(val) {
+		return []any{val, text}
+	}
+	return []any{val}
+}
+
 // The record the mock keeps: the request data without `$body`, which only the
 // wire carries.
 func testRecord(reqdata map[string]any) map[string]any {
@@ -509,14 +521,8 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 			v := utility.ParamValue(ctx, ctx.Point, key)
 			ka := vs.GetProp(op.Alias, key)
 
-			// A record's id is its map key, so a number is also tried as its text.
-			forms := []any{v}
-			if 0 != vs.T_number&vs.Typify(v) {
-				forms = append(forms, vs.Stringify(v))
-			}
-
 			qor := []any{}
-			for _, form := range forms {
+			for _, form := range idForms(v) {
 				qor = append(qor, map[string]any{key: form})
 				if kas, ok := ka.(string); ok {
 					qor = append(qor, map[string]any{kas: form})

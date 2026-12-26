@@ -80,6 +80,15 @@ def _seed_id(config, key, val, path):
     return val
 
 
+# An id is compared as text: the call or the record may hold it as a number.
+def _id_forms(val):
+    text = vs.stringify(val)
+    if re.fullmatch("[0-9]+", text):
+        return [{"`$LIKE`": "^" + text + "$"}]
+    numeric = isinstance(val, (int, float)) and not isinstance(val, bool)
+    return [val, text] if numeric else [val]
+
+
 # The record the mock keeps: the request data without `$body`, which only the
 # wire carries.
 def _record(reqdata):
@@ -238,8 +247,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     for id_field in _own_id_fields(fctx.config, op.entity):
                         if ent.get(id_field) is None:
                             ent[id_field] = eid
-                    if isinstance(eid, str):
-                        entmap[eid] = ent
+                    vs.setprop(entmap, eid, ent)
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
                     if slotkind == "parts":
@@ -540,11 +548,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     ka = vs.getprop(op.alias, key)
 
                 kf = idfrom.get(key)
-                numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
 
                 qor = []
-                # A record's id is its map key, so a number is also tried as its text.
-                for form in [v, str(v)] if numeric else [v]:
+                for form in _id_forms(v):
                     qor.append({key: form})
                     if ka is not None and isinstance(ka, str):
                         qor.append({ka: form})
