@@ -268,6 +268,7 @@ function ProjectNameSDK:prepare(fetchargs)
     opname = "prepare",
     ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
+  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
 
   local path = vs.getprop(fetchargs, "path") or ""
   if type(path) ~= "string" then path = "" end
@@ -283,7 +284,10 @@ function ProjectNameSDK:prepare(fetchargs)
   end
 
   local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
-  local query = helpers.to_map(vs.getprop(fetchargs, "query")) or {}
+  local query = {}
+  for name, val in pairs(helpers.to_map(vs.getprop(fetchargs, "query")) or {}) do
+    query[name] = val
+  end
 
   local headers = utility.prepare_headers(ctx)
 
@@ -375,6 +379,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
     opname = "direct",
     ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
+  ctx.out.direct = { query = vs.getprop(fetchargs, "query"), path = vs.getprop(fetchargs, "path") }
 
   local url = fetchdef["url"] or ""
   local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
