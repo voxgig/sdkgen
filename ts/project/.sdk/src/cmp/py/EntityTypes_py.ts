@@ -183,8 +183,8 @@ from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
         emitTypedDict(typeName, items, log)
       })
 
-      // What match_get returns: a field of the record or a path parameter of a
-      // route, each optional. A name given more than one type is Any.
+      // What match_get returns: a record field, a path parameter or an argument of
+      // a binary handle's route, each optional. A name of differing types is Any.
       Content(`
 
 `)

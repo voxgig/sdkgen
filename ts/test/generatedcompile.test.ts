@@ -79,7 +79,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, SESSION_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, LEDGER_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -1892,7 +1892,7 @@ pub fn main() void {
       BASIC_OPEN],
     // An entity's files as the README and the reference show them: by the
     // handle alone, and with the feature, its plugins and an upload session.
-    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL + '\n' + LEDGER_MODEL],
     ['the file examples of a slot whose route has no path parameter', 'ts-readme-files-lone',
       idlessArtworkModel],
     ['the file examples, with the binary feature', 'ts-readme-files',
@@ -20494,12 +20494,12 @@ const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live r
 
 
 const C_FILEFLOW_TESTS = ['tests/episode_entity_test.out', 'tests/artwork_entity_test.out',
-  'tests/filecontent_test.out']
+  'tests/ledger_entity_test.out', 'tests/filecontent_test.out']
 
 
 // The cpp entity tests of the codec model's file flows, and the content rule's.
 const CPP_FILEFLOW_TESTS = ['test/episode_entity_test.out', 'test/artwork_entity_test.out',
-  'test/filecontent_test.out']
+  'test/ledger_entity_test.out', 'test/filecontent_test.out']
 
 
 // A row per target: build the generated SDK, then run the tests of each
@@ -20514,6 +20514,7 @@ type FileFlowLane = {
 const fileFlowTests = (dir: string) => [
   Path.join(dir, 'entity', 'episode', 'EpisodeEntity.test.js'),
   Path.join(dir, 'entity', 'artwork', 'ArtworkEntity.test.js'),
+  Path.join(dir, 'entity', 'ledger', 'LedgerEntity.test.js'),
   Path.join(dir, 'filecontent.test.js'),
 ]
 
@@ -20588,7 +20589,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
         bin: rb,
         args: ['-e', 'files = ARGV.dup; ARGV.clear; files.each { |f| require File.expand_path(f) }',
           Path.join('test', 'episode_entity_test.rb'), Path.join('test', 'artwork_entity_test.rb'),
-          Path.join('test', 'filecontent_test.rb')],
+          Path.join('test', 'ledger_entity_test.rb'), Path.join('test', 'filecontent_test.rb')],
         env: rubyEnv(),
       }
     },
@@ -20607,7 +20608,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
         args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
           '" " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
           [cmd.bin, ...cmd.args].map((p) => "'" + p + "'").join(' '),
-          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
+          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'LedgerEntityTest.php', 'FileContentTest.php']
+            .map((f) => Path.join('test', f))],
       }
     },
   },
@@ -20630,7 +20632,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
         args: ['test', '--nologo', '--no-build', '-v', 'quiet',
           '--logger', 'console;verbosity=detailed', '--filter',
           'FullyQualifiedName~EpisodeEntityTest|FullyQualifiedName~ArtworkEntityTest|' +
-          'FullyQualifiedName~FileContentTest', 'test'],
+          'FullyQualifiedName~LedgerEntityTest|FullyQualifiedName~FileContentTest', 'test'],
       }
     },
   },
@@ -20645,7 +20647,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|FileContent)$', '-v', '-count=1'],
+        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|LedgerEntity|FileContent)$',
+          '-v', '-count=1'],
       }
     },
   },
@@ -20663,7 +20666,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return {
         bin: py,
         args: ['-m', 'pytest', 'test/test_episode_entity.py', 'test/test_artwork_entity.py',
-          'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
+          'test/test_ledger_entity.py', 'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
         env: pythonEnv(),
       }
     },
@@ -20674,7 +20677,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     prepare: () => null,
     // cargo hides a passing test's stdout; the file lines must reach the lane.
     command: () => cargoTest(['--test', 'entity', '--test', 'filecontent_test', '--', '--nocapture',
-      'episode_entity_test::', 'artwork_entity_test::', 'file_content_']),
+      'episode_entity_test::', 'artwork_entity_test::', 'ledger_entity_test::', 'file_content_']),
   },
   {
     target: 'perl',
@@ -20685,7 +20688,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return null == perl ? null : {
         bin: perl,
         args: ['-e', 'for (@ARGV) { system($^X, "-Ilib", $_) == 0 or exit 1 }',
-          ...['episode_entity.t', 'artwork_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
+          ...['episode_entity.t', 'artwork_entity.t', 'ledger_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
       }
     },
   },
@@ -20695,7 +20698,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     prepare: () => null,
     command: () => {
       const lua = mediaLua()
-      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork']
+      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork', 'ledger']
         .map((e) => Path.join('test', e + '_entity_test.lua')), Path.join('test', 'filecontent_test.lua')])
       return null == lua || null == suite ? null : { ...suite, env: { ...process.env, LUA: lua } }
     },
@@ -20705,7 +20708,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     needs: 'elixir + mix',
     prepare: () => null,
     command: () => mixTest([Path.join('test', 'episode_entity_test.exs'),
-      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'filecontent_test.exs')]),
+      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'ledger_entity_test.exs'),
+      Path.join('test', 'filecontent_test.exs')]),
   },
   {
     target: 'clojure',
@@ -20722,7 +20726,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     target: 'java',
     needs: 'java and maven',
     prepare: () => null,
-    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,FileContentTest']),
+    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,LedgerEntityTest,FileContentTest']),
   },
   {
     target: 'kotlin',
@@ -20733,7 +20737,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return 'win32' === process.platform || null == gradle ? null : {
         bin: gradle,
         args: ['--console=plain', 'test', '--tests', '*EpisodeEntityTest*', '--tests',
-          '*ArtworkEntityTest*', '--tests', '*FileContentTest*'],
+          '*ArtworkEntityTest*', '--tests', '*LedgerEntityTest*', '--tests', '*FileContentTest*'],
       }
     },
   },
@@ -20759,8 +20763,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
   },
 ]
 
-// One target's entity tests for `artwork` and `episode`, generated from
-// `model` under `base`: each file flow must move something.
+// One target's entity tests for `artwork`, `episode` and `ledger`, generated
+// from `model` under `base`: each file flow must move something.
 async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: string) {
   const root = Path.join(base, lane.target)
   await generateTo(lane.target, root, model)
@@ -20780,18 +20784,19 @@ async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: stri
 
   ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
   const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
-  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
+  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow', 'FileLedgerFlow'], tail(res.out))
   ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
 }
 
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
 
+  const flowModel = CODEC_MODEL + '\n' + LEDGER_MODEL
   let tmp = ''
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
-    writeEntityData(tmp, makeModel(['ts'], undefined, CODEC_MODEL))
+    writeEntityData(tmp, makeModel(['ts'], undefined, flowModel))
   })
 
   after(() => {
@@ -20800,7 +20805,7 @@ describe('the codec model\'s file flows run as generated entity tests', () => {
 
   for (const lane of FILEFLOW_LANES) {
     test(lane.target + ': file flow lane: every file step runs', async (t) => {
-      await fileFlowRun(t, lane, tmp, CODEC_MODEL)
+      await fileFlowRun(t, lane, tmp, flowModel)
     })
   }
 })
@@ -20907,7 +20912,10 @@ const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 // reader slower than the network, a file's request met by a redirect.
 const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
 
-const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
+// The arguments outside its path that a slot's call takes from the match.
+const ARGUMENTS_LINE = /binary: arguments ran (\d+) case\(s\), (\d+) failed/
+
+const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' + LEDGER_MODEL + '\n' +
   (sessions ? SESSION_MODEL + '\n' : '') +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
 
@@ -21567,7 +21575,7 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Arguments|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
       }
     },
     probe: (sdkroot, _script) => {
@@ -22208,6 +22216,12 @@ function binaryVerdict(lane: BinaryLane, ran: Run): void {
     strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
   }
 
+  const argued = ran.out.match(ARGUMENTS_LINE)
+  ok(null != argued, 'the ' + lane.target + ' binary suite did not run its arguments block:\n' +
+    tail(ran.out))
+  ok(0 < Number(argued![1]), 'the ' + lane.target + ' arguments block ran nothing')
+  strictEqual(Number(argued![2]), 0, 'the ' + lane.target + ' arguments block reported failures')
+
   // A broken save() resumed, against a listener and the store's faults.
   const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
   if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
@@ -22272,7 +22286,7 @@ describe('the binary feature runs from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot,
         binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-          mixed(lane.target), ['test', 'log', 'binary', 'netsim'])
+          mixed(lane.target), ['test', 'log', 'binary', 'netsim', 'validate'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -24991,10 +25005,12 @@ const SHAPES: Shape[] = [
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',
     model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
     nightly: ['codec'] },
+  { key: 'argued', holds: 'only a slot whose endpoints take arguments outside their path',
+    model: () => LEDGER_MODEL, codec: true, slot: true, nightly: [] },
   // A client with no credential is refused, so every client a suite builds
   // carries one or says it needs none.
   { key: 'credential', holds: 'a credential every call needs',
-    model: () => SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
+    model: () => LEDGER_MODEL + '\n' + SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
     codec: true, slot: true, nightly: ['binary', 'codec'] },
 ]
 
@@ -25054,8 +25070,8 @@ main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "Ba
 `
 }
 
-// The file-flow lanes run the entity tests of `artwork` and `episode` by
-// name, so a flow shape gives those names to entities of another shape.
+// The file-flow lanes run entity tests by name, so a flow shape gives
+// `artwork` and `episode` to entities of another shape, beside the ledger.
 const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
   { key: 'plain-update', holds: 'an update that takes a plain raw body',
     model: () => apidefShape('shape-file-slot.json', { part: 'artwork', track: 'episode' }),
@@ -25205,7 +25221,7 @@ describe('a generated suite passes whatever its API holds', () => {
         if (null != skip) return t.skip(skip)
 
         const base = Path.join(tmp, 'flow-' + shape.key + '-' + lane.target)
-        const model = shape.model()
+        const model = shape.model() + '\n' + LEDGER_MODEL
         writeEntityData(base, makeModel(['ts'], undefined, model))
         await fileFlowRun(t, lane, base, model)
       })

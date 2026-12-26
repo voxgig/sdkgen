@@ -23,6 +23,9 @@ const PLUGINS = Object.keys(new ProjectNameSDK(atPath({
   base: 'http://127.0.0.1:1', auth: { active: false }, feature: { binary: { active: true } },
 }))._binary._plugins).sort()
 const has = (plugin) => PLUGINS.includes(plugin)
+const featured = (name) => {
+  try { return null != CONFIG.makeFeature?.(name) } catch (_e) { return false }
+}
 
 const ETAG = '"v1"'
 const SIZE = 70000
@@ -103,6 +106,74 @@ function slots() {
 }
 
 
+// Headers that a transfer, or a feature that is on, sends by itself.
+const SET_HEADERS = ['accept', 'accept-encoding', 'content-digest', 'content-length',
+  'content-type', 'cookie', 'idempotency-key', 'if-match', 'if-none-match', 'if-range', 'range',
+  'repr-digest', 'traceparent', 'user-agent', 'x-client-id', 'x-request-id', 'x-span-id',
+  'x-trace-id']
+
+
+// A value of its own for the nth argument, where its type is a plain one.
+function plainValue(arg, n) {
+  const values = { STRING: 'a' + n, ANY: 'a' + n, INTEGER: 10 + n, NUMBER: 10 + n, BOOLEAN: true }
+  return values[String(arg.type).replace(/[^A-Z]/g, '')]
+}
+
+
+// The arguments an endpoint takes outside its path that hold one plain value.
+function slotArgs(point) {
+  const out = []
+  for (const kind of ['query', 'header', 'cookie']) {
+    for (const arg of point.args?.[kind] || []) {
+      const wire = String(arg.orig || arg.name)
+      const value = plainValue(arg, out.length)
+      if (undefined !== value && !('header' === kind && SET_HEADERS.includes(wire.toLowerCase()))) {
+        out.push({ kind, name: arg.name, wire, value,
+          needed: (point.select?.exist || []).includes(arg.name) })
+      }
+    }
+  }
+  return out
+}
+
+
+function changed(arg) {
+  const { value } = arg
+  return { ...arg, value: true === value ? value : 'number' === typeof value ? value + 100 : value + 'x' }
+}
+
+
+function argNames(point) {
+  return ['params', 'query', 'header', 'cookie']
+    .flatMap((kind) => (point.args?.[kind] || []).map((arg) => String(arg.name)))
+}
+
+
+// What a request carries under any name of these arguments, and what it is to.
+function carried(url, headers, args) {
+  const out = []
+  const note = (kind, name, value) => {
+    const key = (one) => 'header' === kind ? one.toLowerCase() : one
+    if (args.some((arg) => [arg.name, arg.wire].map(key).includes(key(name)))) {
+      out.push(kind + ' ' + key(name) + '=' + value)
+    }
+  }
+  for (const [name, value] of new URL(url).searchParams) note('query', name, value)
+  for (const [name, value] of Object.entries(headers || {})) {
+    note('header', name, String(value))
+    for (const pair of 'cookie' === name.toLowerCase() ? String(value).split(/; */) : []) {
+      note('cookie', pair.split('=')[0], pair.slice(pair.indexOf('=') + 1))
+    }
+  }
+  return out.sort()
+}
+
+function expected(args) {
+  return args.map(({ kind, wire, value }) =>
+    kind + ' ' + ('header' === kind ? wire.toLowerCase() : wire) + '=' + value).sort()
+}
+
+
 // A block that needs what this SDK lacks is left out, and says so once,
 // with its counted line at zero.
 function lacking(block, why) {
@@ -115,9 +186,10 @@ function lacking(block, why) {
 }
 
 
-function client(base, opts = {}, sdkopts = {}) {
+function client(base, opts = {}, sdkopts = {}, feature = {}) {
   return new ProjectNameSDK(atPath({
-    base, auth: { active: false }, ...sdkopts, feature: { binary: { active: true, ...opts } },
+    base, auth: { active: false }, ...sdkopts,
+    feature: { binary: { active: true, ...opts }, ...feature },
   }))
 }
 
@@ -682,7 +754,8 @@ const NO_SLOT = (() => {
 const SKIP = NO_SLOT ? 'this SDK declares no binary slot' : false
 if (NO_SLOT) {
   console.log('binary: skipped, this SDK declares no binary slot')
-  for (const block of ['', 'store ', 'resume ', 'session ', 'hardening ', 'transport ']) {
+  for (const block of ['', 'store ', 'arguments ', 'resume ', 'session ', 'hardening ',
+    'transport ']) {
     console.log('binary: ' + block + 'ran 0 case(s), 0 failed')
   }
 }
@@ -690,6 +763,12 @@ const SLOTS = slots()
 const READ = 0 < SLOTS.read.length ? false : 'this SDK declares no binary slot to read'
 const ANY = 0 < SLOTS.read.length + SLOTS.write.length + SLOTS.multipart.length ? false :
   'this SDK declares no binary slot, only upload sessions'
+// The slots whose endpoint takes an argument outside its path, where no other
+// endpoint of the operation serves the slot.
+const ARGUED = [...SLOTS.read, ...SLOTS.write]
+  .map((slot) => ({ slot, args: slotArgs(slot.point) }))
+  .filter(({ slot, args }) => 0 < args.length && 1 === CONFIG.entity[slot.entity].op[slot.op].points
+    .filter((point) => slot.slot === (point.select?.$action ?? '')).length)
 
 
 describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
@@ -973,6 +1052,204 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
       ran++
       try {
         await kase.run({})
+      }
+      catch (err) {
+        failed++
+        throw err
+      }
+    })
+  }
+})
+
+
+// Each call through a slot's handle takes the query, header and cookie
+// arguments of its endpoint from the entity's match. The transport is
+// scripted: it keeps what each request carried of them.
+describe('binary: arguments', { skip: SKIP || lacking('arguments', 0 < ARGUED.length ? false :
+  'this SDK declares no binary slot that takes an argument outside its path') }, () => {
+  const FILE = Buffer.from('FILE-' + 'z'.repeat(995))
+  let ran = 0
+  let failed = 0
+
+  // The slot's handle on an entity that holds `match` alone, and what each
+  // request carried. A read is cut short at each of `cuts` in turn, or
+  // answered by a record.
+  const opened = ({ slot, args }, match,
+    { opts = {}, params = {}, feature = {}, cuts = [], record = false } = {}) => {
+    const sent = []
+    const fetch = async (url, def) => {
+      sent.push(carried(url, def.headers, args))
+      if (record || 'load' !== slot.op) {
+        return new Response('{"id":"p1"}', { headers: { 'content-type': 'application/json' } })
+      }
+      const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(def.headers).get('range') ?? '')
+      const start = null == range ? 0 : Number(range[1])
+      const part = FILE.subarray(start, null == range ? FILE.length : Number(range[2]) + 1)
+      return new Response(part.subarray(0, cuts.shift()), {
+        status: null == range ? 200 : 206,
+        headers: {
+          'content-type': String(slot.point.response.media || 'application/octet-stream'),
+          'content-length': String(part.length), etag: '"v1"',
+          ...(null == range ? {} : { 'content-range':
+            'bytes ' + start + '-' + (start + part.length - 1) + '/' + FILE.length }),
+        },
+      })
+    }
+    const sdk = client('http://api.test', opts, { params, system: { fetch } }, feature)
+    const ent = sdk[slot.accessor]()
+    ent.match(match)
+    const h = '' === slot.slot ? ent.binary() : ent.binary(slot.slot)
+    const send = (ctrl) => 'load' === slot.op ? h.bytes(undefined, ctrl) :
+      h.put(sdk.binary.bytes(FILE), undefined, ctrl)
+    return { sent, ent, h, send }
+  }
+
+  const cases = []
+
+  for (const argued of ARGUED) {
+    const { slot, args } = argued
+    const points = CONFIG.entity[slot.entity].op[slot.op].points
+    const needed = args.filter((arg) => arg.needed)
+    const others = args.map(changed)
+    const add = (name, run) => cases.push({
+      name: slot.entity + '.' + slot.op + ':' + (slot.slot || '(unnamed)') + ': ' + name, run })
+    const named = (given) => Object.fromEntries(given.map((arg) => [arg.name, arg.value]))
+    const matching = (given) => ({ ...needs(slot.point).match, ...named(given) })
+
+    add('each argument the match holds is sent once, by its own name', async () => {
+      const { sent, h, send } = opened(argued, matching(args))
+      await send()
+      if ('load' === slot.op) {
+        await h.bytes({ range: { start: 0, length: 5 } })
+        if (has('stream')) {
+          for await (const _c of await h.stream()) { }
+        }
+      }
+      strictEqual(sent.length, 'load' !== slot.op ? 1 : has('stream') ? 3 : 2)
+      deepStrictEqual(sent, sent.map(() => expected(args)))
+    })
+
+    add('an argument the match leaves out is not sent', async () => {
+      const { sent, send } = opened(argued, matching(needed))
+      await send()
+      deepStrictEqual(sent, [expected(needed)])
+    })
+
+    const renamed = args.filter((arg) => !argNames(slot.point).includes(arg.wire))
+    if (0 < renamed.length) {
+      add('the match may hold an argument by the name it is sent under', async () => {
+        const match = matching(args)
+        for (const arg of renamed) {
+          delete match[arg.name]
+          match[arg.wire] = arg.value
+        }
+        const { sent, send } = opened(argued, match)
+        await send()
+        deepStrictEqual(sent, [expected(args)])
+      })
+    }
+
+    add('a call leaves the match as it was, and the next one sends what it then holds', async () => {
+      const { sent, ent, send } = opened(argued, matching(args))
+      await send()
+      await send()
+      deepStrictEqual(ent.match(), matching(args))
+      ent.match(matching(others))
+      await send()
+      deepStrictEqual(sent, [expected(args), expected(args), expected(others)])
+    })
+
+    const header = args.find((arg) => 'header' === arg.kind)
+    if (null != header) {
+      add('a header the call passes itself is sent instead', async () => {
+        const { sent, send } = opened(argued, matching(args))
+        await send({ headers: { [header.wire]: 'own' } })
+        deepStrictEqual(sent, [expected(args.map((arg) =>
+          header === arg ? { ...arg, value: 'own' } : arg))])
+      })
+    }
+
+    const query = args.filter((arg) => 'query' === arg.kind)
+    if (0 < query.length) {
+      add('the match comes before the client\'s params, which give what it lacks', async () => {
+        const params = Object.fromEntries(query.map((arg) => [arg.name, changed(arg).value]))
+        const { sent, ent, send } = opened(argued, matching(args), { params })
+        await send()
+        const less = matching(args)
+        for (const arg of query) delete less[arg.name]
+        ent.match(less)
+        await send()
+        deepStrictEqual(sent, [expected(args), expected(args.map((arg) =>
+          'query' === arg.kind ? changed(arg) : arg))])
+      })
+    }
+
+    // An operation's only endpoint is taken whatever the match lacks.
+    const lacked = needed[needed.length - 1]
+    if (null != lacked && '' !== slot.slot && 1 < points.length) {
+      add('a required argument the match lacks stops the call before a request', async () => {
+        const match = matching(args)
+        delete match[lacked.name]
+        const { sent, send } = opened(argued, match)
+        strictEqual((await refused(send())).code, 'point_no_match')
+        deepStrictEqual(sent, [])
+      })
+    }
+
+    const plain = (CONFIG.entity[slot.entity].op.load?.points || [])
+      .find((point) => null == point.select?.$action && true !== point.response?.binary)
+    const shared = args.filter((arg) => !(plain?.select?.exist || []).includes(arg.name) &&
+      (plain?.args?.[arg.kind] || []).some((one) => arg.name === one.name))
+    if (0 < shared.length) {
+      add('the entity\'s own load takes them from its call alone', async () => {
+        const { sent, ent } = opened(argued, matching(args), { record: true })
+        const { match } = needs(plain)
+        await ent.load(match)
+        await ent.load({ ...match, ...named(shared) })
+        deepStrictEqual(sent, [[], expected(shared)])
+      })
+    }
+
+    if (featured('validate')) {
+      add('validate passes what the match holds, strict or not', async () => {
+        const ids = (slot.point.args?.params || []).map((arg) => ({ name: arg.name, value: plainValue(arg, 0) }))
+        for (const strict of [false, true]) {
+          const { sent, send } = opened(argued, { ...matching(args), ...named(ids) },
+            { feature: { validate: { active: true, strict } } })
+          await send()
+          deepStrictEqual(sent, [expected(args)])
+        }
+      })
+    }
+
+    if ('load' === slot.op && has('fs') && has('resume')) {
+      add('a save that is resumed sends them on each request, from a kept token too', async () => {
+        const file = Path.join(tmpdir(), 'args.bin')
+        const whole = opened(argued, matching(args), { cuts: [400] })
+        await whole.h.save(file)
+        deepStrictEqual(Fs.readFileSync(file), FILE)
+        deepStrictEqual(whole.sent, [expected(args), expected(args)])
+
+        Fs.unlinkSync(file)
+        const first = opened(argued, matching(args), { opts: { attempts: 1 }, cuts: [400] })
+        const { resume } = await refused(first.h.save(file, { keepPartial: true }))
+        const next = opened(argued, matching(args))
+        await next.h.save(file, { resume })
+        deepStrictEqual(Fs.readFileSync(file), FILE)
+        deepStrictEqual(next.sent, [expected(args)])
+      })
+    }
+  }
+
+  after(() => {
+    console.log('binary: arguments ran ' + ran + ' case(s), ' + failed + ' failed')
+  })
+
+  for (const kase of cases) {
+    test(kase.name, async () => {
+      ran++
+      try {
+        await kase.run()
       }
       catch (err) {
         failed++
@@ -2041,10 +2318,37 @@ describe('binary: session', {
     }
   })
 
+  // The arguments outside their path that both endpoints send() calls declare.
+  const sessionArgs = (ref) => {
+    const ops = CONFIG.entity[ref.entity].op
+    const append = ['update', 'patch', 'create'].flatMap((opname) => ops[opname]?.points || [])
+      .find((point) => 'raw' === point.body?.kind && true === point.body.binary)
+    const others = slotArgs(append ?? {})
+    return slotArgs(ops.load?.points?.[0] ?? {}).filter((arg) => others.some((other) =>
+      arg.kind === other.kind && arg.name === other.name && arg.wire === other.wire))
+  }
+
+  add('send() takes the arguments its entity\'s match holds', async (ref) => {
+    const args = sessionArgs(ref)
+    const s = scriptedSession(ref)
+    const sent = []
+    const fetch = async (url, def) => {
+      if ('POST' !== def.method) sent.push(carried(url, def.headers, args))
+      return s.fetch(url, def)
+    }
+    const { ent } = await scriptedOpen(ref, { fetch }, { session: { chunk: 2000 } })
+    ent.match({ ...ent.match(), ...Object.fromEntries(args.map((arg) => [arg.name, arg.value])) })
+    await ent.send(sessionContent(16))
+    strictEqual(s.bytes.length, SESSION_SIZE)
+    ok(0 < s.reads && 0 < s.patches, s.reads + ' ' + s.patches)
+    deepStrictEqual(sent, new Array(s.reads + s.patches).fill(expected(args)))
+  })
+
   for (const ref of FOUND) {
     for (const kase of cases) {
       const named = kase.name.startsWith('send() names')
       if (named === has(plugin(ref))) continue
+      if (kase.name.startsWith('send() takes the arguments') && 0 === sessionArgs(ref).length) continue
       test(ref.entity + ' (' + ref.dialect + '): ' + kase.name, async () => {
         ran++
         fault = undefined
@@ -3342,9 +3646,6 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       })
   }
 
-  const featured = (name) => {
-    try { return null != CONFIG.makeFeature?.(name) } catch (_e) { return false }
-  }
   if (null != read && has('stream') && featured('metrics') && featured('audit')) {
     add('A6: a stream() is recorded as handed over, with no byte count', async () => {
       const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
@@ -3421,9 +3722,6 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
   const CUT = 200000
   const WHOLE = Buffer.alloc(BIG)
   for (let i = 0; i < BIG; i++) WHOLE[i] = (i * 13 + 5) & 255
-  const NETSIM = (() => {
-    try { return null != CONFIG.makeFeature?.('netsim') } catch (_e) { return false }
-  })()
   let ran = 0
   let failed = 0
   let early
@@ -3578,7 +3876,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       deepStrictEqual(released, ['hop', 'away'])
     })
 
-    if (NETSIM) {
+    if (featured('netsim')) {
       add('H38: a simulated body fault touches a transfer and nothing else', async () => {
         const s = scripted((url) => url.includes('/plain') ?
           json('{"id":"p1","pad":"' + 'z'.repeat(40) + '"}') : answer(200, typed(), FILE))
@@ -3609,8 +3907,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
         return s.binary.path(Path.join(dir, 'up.bin'), { type })
       }
       await send(sdk, source)
-      deepStrictEqual(near.calls.map((c) => c.url), ['http://api.test' + new URL(near.calls[0].url).pathname,
-        'http://api.test/moved'], String(status))
+      deepStrictEqual(near.calls.map((c) => c.url).slice(1), ['http://api.test/moved'], String(status))
       strictEqual(near.calls[1].size, near.calls[0].size, String(status))
       ok(FILE.byteLength <= near.calls[1].size, String(status))
 

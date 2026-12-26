@@ -1,5 +1,5 @@
 const { bytesRefused, liftSources } = require('./BinaryUtility')
-const { paramValue } = require('./ParamUtility')
+const { handleArg, paramValue } = require('./ParamUtility')
 const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
 const { opAction, opKeys } = require('./OpKeyUtility')
 
@@ -94,8 +94,8 @@ function unfilled(ctx, point) {
 
 
 // Whether the call or its entity holds a select.exist key of a point: one of
-// the point's path parameters wherever param() would find it, any other key
-// in the call's argument or the entity's selector.
+// the point's path parameters wherever param() would find it, any other key in
+// the call's argument, the entity's selector or what a handle's call takes.
 /**
  * @param {Context} ctx
  * @param {any} reqselector
@@ -110,7 +110,9 @@ function present(ctx, reqselector, selector, point, key) {
     return null != paramValue(ctx, point, key)
   }
   const getprop = ctx.utility.struct.getprop
-  return undefined !== getprop(reqselector, key) || undefined !== getprop(selector, key)
+  return undefined !== getprop(reqselector, key) || undefined !== getprop(selector, key) ||
+    ['query', 'header', 'cookie'].some((kind) => (point.args?.[kind] || [])
+      .some((/** @type {any} */ arg) => key === arg?.name && null != handleArg(ctx, point, kind, arg)))
 }
 
 

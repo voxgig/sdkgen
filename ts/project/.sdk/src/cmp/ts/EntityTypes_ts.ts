@@ -86,7 +86,8 @@ ${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/Bina
       })
       Content(`}
 
-// What match() holds: a field of the record or a path parameter of a route.
+// What match() holds: a field of the record, a path parameter of a route, or
+// another argument of a route that a binary handle calls.
 export interface ${tsMatchTypeName(ent, entityCollection(model))} {
 `)
       entityMatchItems(ent).forEach((it: any) => {

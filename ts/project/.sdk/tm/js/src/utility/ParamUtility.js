@@ -1,6 +1,6 @@
 const { OPTION, option } = require('./OptionUtility')
 
-/** @typedef {{ name: string, wire: string, val: any }} CallArg */
+/** @typedef {{ name: string, wire: string, val: any, held: boolean }} CallArg */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {import('../types').ParamDef} ParamDef */
 /** @typedef {InstanceType<typeof import('../types').Point>} Point */
@@ -188,8 +188,8 @@ function directParams(ctx, path, params) {
 
 // The arguments a point declares in one location, query or header, each with
 // the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
+// else its data. The entity's stored match gives one only to a call through a
+// binary handle, which takes none of its own; no stored data gives one.
 /**
  * @param {Context} ctx
  * @param {string} kind
@@ -197,18 +197,63 @@ function directParams(ctx, path, params) {
  */
 function callArgs(ctx, kind) {
   const getprop = ctx.utility.struct.getprop
-  const declared = (ctx.point && ctx.point.args && ctx.point.args[kind]) || []
   const out = []
 
-  for (const arg of declared) {
+  for (const arg of ctx.point?.args?.[kind] || []) {
     if (null == arg || 'string' !== typeof arg.name || '' === arg.name) continue
-    let val = getprop(ctx.reqmatch, arg.name)
-    if (null == val) val = getprop(ctx.reqdata, arg.name)
-    out.push({ name: arg.name, wire: String(arg.orig || arg.name), val })
+    const own = getprop(ctx.reqmatch, arg.name) ?? getprop(ctx.reqdata, arg.name)
+    const val = own ?? heldArg(ctx, ctx.point, arg)
+    out.push({
+      name: arg.name,
+      wire: String(arg.orig || arg.name),
+      val,
+      held: null == own && null != val,
+    })
   }
 
   return out
 }
+
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+/**
+ * @param {Context} ctx
+ * @param {Point | undefined} point
+ * @param {any} arg
+ * @returns {any}
+ */
+function heldArg(ctx, point, arg) {
+  if (null == ctx.ctrl?.transfer) {
+    return undefined
+  }
+
+  const getprop = ctx.utility.struct.getprop
+  const val = getprop(ctx.match, arg.name)
+  if (null != val || null == arg.orig) {
+    return val
+  }
+
+  const other = ['params', 'query', 'header', 'cookie'].some((kind) =>
+    (point?.args?.[kind] || []).some((/** @type {any} */ one) => arg.orig === one?.name))
+  return other ? undefined : getprop(ctx.match, arg.orig)
+}
+
+
+// That or, for a query argument, what the client's params option gives.
+/**
+ * @param {Context} ctx
+ * @param {Point | undefined} point
+ * @param {string} kind
+ * @param {any} arg
+ * @returns {any}
+ */
+function handleArg(ctx, point, kind, arg) {
+  const held = heldArg(ctx, point, arg)
+  return null == held && 'query' === kind && null != ctx.ctrl?.transfer ?
+    paramDefault(ctx, arg.name, arg.orig) : held
+}
+
 
 module.exports = {
   param,
@@ -216,4 +261,5 @@ module.exports = {
   paramDefault,
   directParams,
   callArgs,
+  handleArg,
 }

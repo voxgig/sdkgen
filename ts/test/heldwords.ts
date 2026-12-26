@@ -8,6 +8,7 @@ const LEFT_OUT_LINES = [
   'binary: skipped, this SDK declares no binary slot',
   'binary: skipped, this SDK declares no binary slot, only upload sessions',
   'binary: store skipped, this SDK declares no binary slot to read',
+  'binary: arguments skipped, this SDK declares no binary slot that takes an argument outside its path',
   'binary: resume skipped, this SDK declares no binary slot to read',
   'binary: session skipped, this SDK declares no upload session',
   'binary: hardening skipped, this SDK declares no binary slot, only upload sessions',

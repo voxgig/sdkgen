@@ -1066,8 +1066,8 @@ const BYTES = { rs: { kind: 'raw', media: 'image/png', binary: true } }
 const THUMB = (m: string, extra: any = {}) => MEDIA_POINT(m, '/cats/{cat_id}/thumb',
   { q: { $action: 'thumb', exist: ['id'] }, ...extra })
 
-// The cat's own bytes on its load, and a thumb slot read, at a size, and written.
-// The read takes a header and a cookie of its own.
+// The cat's own bytes on its load, and a thumb slot read, at a size, and written
+// under a label. The read takes a header and a cookie of its own.
 const BYTES_MODEL: any = {
   main: { kit: { entity: { cat: {
     name: 'cat',
@@ -1081,7 +1081,8 @@ const BYTES_MODEL: any = {
       ] },
       update: { points: [
         MEDIA_POINT('PUT', '/cats/{cat_id}', { rb: { kind: 'raw', media: 'image/png', binary: true } }),
-        THUMB('PUT', { ...BYTES, rb: { kind: 'raw', media: 'image/png', binary: true } }),
+        THUMB('PUT', { ...BYTES, rb: { kind: 'raw', media: 'image/png', binary: true },
+          g: { params: [{ n: 'id', or: 'cat_id' }], query: [{ n: 'label', or: 'thumb_label' }] } }),
       ] },
     },
   } } } },
@@ -1099,7 +1100,8 @@ const BYTES_DEF: any = { ...MEDIA_DEF, paths: {
         { in: 'cookie', name: 'theme', schema: { type: 'string' }, example: 'dark blue' }],
       responses: { '200': { content: { 'image/png': {} } } },
     },
-    put: MEDIA_DEF.paths['/cats/{cat_id}'].put,
+    put: { ...MEDIA_DEF.paths['/cats/{cat_id}'].put,
+      parameters: [{ in: 'query', name: 'thumb_label', schema: { type: 'string' }, example: 'new' }] },
   },
 } }
 
@@ -1184,6 +1186,8 @@ describe('definitionPlan: media types', () => {
       [{ name: 'trace_id', wire: 'X-Trace-Id', value: 't-1' }])
     deepStrictEqual(at('load', '/cats/{cat_id}/thumb').cookies,
       [{ name: 'theme', wire: 'theme', value: 'dark blue' }])
+    deepStrictEqual(at('update', '/cats/{cat_id}/thumb').queryArgs, [{ name: 'label', wire: 'thumb_label' }])
+    strictEqual(at('update', '/cats/{cat_id}/thumb').select.label, 'new')
     strictEqual(at('list', '/cats').slot, undefined)
     strictEqual(at('update', '/cats/{cat_id}').slot, undefined)
   })
@@ -1330,7 +1334,8 @@ for (const [lang, runner] of [
 
 
 // A cat SDK whose bytes, like the generated one's, are refused by the plain
-// operation and move through the slot's handle, unless one defect is on.
+// operation and move through the slot's handle, which takes its arguments from
+// the match, unless one defect is on.
 function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query-lost' |
   'headers-lost') {
   return class {
@@ -1345,9 +1350,12 @@ function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query
         throw new Error('answers bytes, which never enter the entity\'s data')
       }
       const route = (slot?: string) => '/cats/' + match.id + (null == slot ? '' : '/' + slot)
-      // A slot read takes its query argument from the client's params option alone.
-      const query = (slot?: string) => 'thumb' !== slot || 'query-lost' === defect ||
-        null == opts.params?.size ? '' : '?size=' + encodeURIComponent(opts.params.size)
+      const query = (name: string, wire: string) => 'query-lost' === defect || null == match[name] ?
+        '' : '?' + wire + '=' + encodeURIComponent(match[name])
+      const carried = () => 'headers-lost' === defect ? {} : {
+        ...(null == match.trace_id ? {} : { 'x-trace-id': match.trace_id }),
+        ...(null == match.theme ? {} : { cookie: 'theme=' + encodeURIComponent(match.theme) }),
+      }
       const ent: any = {
         list: async () => {
           const res = await opts.system.fetch(opts.base + '/cats',
@@ -1367,14 +1375,14 @@ function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query
         },
         data: () => ({}),
         binary: (slot?: string) => ({
-          bytes: async (_opts?: any, ctrl?: any) => {
-            const res = await opts.system.fetch(opts.base + route(slot) + query(slot), { method: 'GET',
-              headers: { accept: 'image/png', ...('headers-lost' === defect ? {} : ctrl?.headers) } })
+          bytes: async () => {
+            const res = await opts.system.fetch(opts.base + route(slot) + query('size', 'size'),
+              { method: 'GET', headers: { accept: 'image/png', ...carried() } })
             const bytes = new Uint8Array(await res.arrayBuffer())
             return 'bytes-lost' === defect ? bytes.subarray(1) : bytes
           },
           put: async (source: any) => {
-            await opts.system.fetch(opts.base + route(slot), { method: 'PUT',
+            await opts.system.fetch(opts.base + route(slot) + query('label', 'thumb_label'), { method: 'PUT',
               headers: { accept: 'image/png', 'content-type': source.type },
               body: 'put-lost' === defect ? new Uint8Array(0) : source.data })
             return ent
@@ -1415,12 +1423,13 @@ for (const [lang, runner] of [
         /route/)
     })
 
-    test('catches a slot read that drops its query argument', async () => {
+    test('catches a slot read or write that drops its query argument', async () => {
       await rejects(runDefinitionPoint(bytesSDK('query-lost'), at('load', '/cats/{cat_id}/thumb')),
         /query parameter not sent: size/)
+      await rejects(runDefinitionPoint(bytesSDK('query-lost'), at('update', '/cats/{cat_id}/thumb')),
+        /query parameter not sent: thumb_label/)
     })
 
-    // The handle reads neither from the entity, only from the call's own headers.
     test('catches a slot read that drops its header and its cookie', async () => {
       const thumb = at('load', '/cats/{cat_id}/thumb')
       await rejects(runDefinitionPoint(bytesSDK('headers-lost'), thumb),

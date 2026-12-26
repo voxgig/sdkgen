@@ -29,7 +29,9 @@ function makeUrl(ctx: Context): Error | string {
   let tail = path.slice(route.length)
   let url = spec.followed ? spec.base + '/' + route.replace(spec.base ? /^\// : /^\/+/, '') :
     join([spec.base, spec.prefix, route, spec.suffix], '/', true)
-  let resmatch: Record<string, any> = {}
+
+  const throughHandle = null != ctx.ctrl?.transfer
+  let resmatch: Record<string, any> = throughHandle ? { ...ctx.match } : {}
 
   // Sent with the request, never recorded as the entity's match.
   const authquery: string[] = spec.authquery || []
@@ -80,7 +82,7 @@ function makeUrl(ctx: Context): Error | string {
         url += qsep + pair
         qsep = '&'
       }
-      if (!authquery.includes(key)) {
+      if (!throughHandle && !authquery.includes(key)) {
         resmatch[key] = val
       }
     }

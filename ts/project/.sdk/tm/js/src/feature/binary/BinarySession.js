@@ -314,11 +314,15 @@ class BinarySessions {
   token(entity, def) {
     const state = this.state(entity)
     const record = entity.data() || {}
+    // resume() takes no list and no map in a token's match.
+    const match = Object.entries({
+      ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}),
+    }).filter(([, val]) => null == val || 'object' !== typeof val)
     const token = {
       binary$: TOKEN,
       entity: entity.name,
       dialect: def.dialect,
-      match: { ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}) },
+      match: Object.fromEntries(match),
       offset: whole(state.offset) ? state.offset : 0,
       size: whole(state.size) ? state.size : whole(record.size) ? record.size : undefined,
     }

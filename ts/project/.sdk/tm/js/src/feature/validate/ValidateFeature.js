@@ -1,6 +1,7 @@
 
 const { ENTITYSPEC } = require('../../Schema')
 
+const { handleArg, paramValue } = require('../../utility/ParamUtility')
 const { canonicalRequest } = require('../../utility/TransformRequestUtility')
 
 const { BaseFeature } = require('../base/BaseFeature')
@@ -88,7 +89,7 @@ class ValidateFeature extends BaseFeature {
       return
     }
 
-    const payload = this._payload(ctx, opname)
+    const payload = this._payload(ctx, opname, opspec)
     const { spec: checked, errs: contenterrs } = liftedContent(ctx, opspec, payload)
     const errs = this._check(ctx, payload, checked, 'request', contenterrs)
     if (0 === errs.length || 'report' === this._mode) {
@@ -186,13 +187,16 @@ class ValidateFeature extends BaseFeature {
   // (`getprop(ctx, 'req' + op.input)`) — so reading `reqdata` for every op
   // checked a `load({ id })` against the entity's STALE stored match and
   // rejected it for the id the caller had just supplied.
-  _payload(ctx, opname) {
+  _payload(ctx, opname, opspec) {
     const body = 'create' === opname || 'update' === opname || 'patch' === opname
 
     const base = body ? ctx.data : ctx.match
     const req = body ? ctx.reqdata : ctx.reqmatch
 
     const out = { ...(base || {}), ...(req || {}) }
+    if (null != ctx.ctrl?.transfer) {
+      handlePayload(ctx, opspec, out)
+    }
 
     // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     // makePoint reads it off this same argument and the request transformer
@@ -245,6 +249,32 @@ class ValidateFeature extends BaseFeature {
     }
 
     return errs
+  }
+}
+
+
+// A call through a handle takes its arguments from the entity's match, which
+// may hold one under the name it is sent by. One the spec does not name is
+// the slot's own: it is left out, for strict to find no unknown key.
+function handlePayload(ctx, spec, out) {
+  const point = ctx.point
+  for (const kind of ['query', 'header', 'cookie']) {
+    for (const arg of point?.args?.[kind] || []) {
+      const val = handleArg(ctx, point, kind, arg)
+      if (null != val) {
+        delete out[arg.orig]
+        delete out[arg.name]
+        if (Object.prototype.hasOwnProperty.call(spec, arg.name)) {
+          out[arg.name] = val
+        }
+      }
+    }
+  }
+  for (const { name } of point?.args?.params || []) {
+    const val = paramValue(ctx, point, name)
+    if (null != val) {
+      out[name] = val
+    }
   }
 }
 

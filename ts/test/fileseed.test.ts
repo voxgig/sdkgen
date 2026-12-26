@@ -60,14 +60,13 @@ describe('the seed of the README file examples', () => {
 })
 
 
-// ts alone types what data() takes, as the record's own fields.
 describe('the ts example that writes a slot', () => {
   const { fileLang } = require(Path.join(STAGE, '.sdk', 'dist', 'cmp', 'ts', 'fileexample_ts.js'))
 
   const address = (extra: string, name: string): string => {
     const model = makeModel(['ts'], undefined, extra)
     const write = fileLang(model, model.main[KIT].entity[name], model.main[KIT].target.ts).write
-    return /^\w+(\.(?:data|match)\(.*\))$/m.exec(write)?.[1] ?? write
+    return /^\w+(\.\w+\(\{.*\))$/m.exec(write)?.[1] ?? write
   }
 
   const label = (args: string) => `
@@ -100,17 +99,15 @@ main: kit: entity: label: {
 }
 `
 
-  test('names in data() a record whose fields are what the route takes', () => {
-    strictEqual(address(label(''), 'label'), ".data({ id: 'label_id' })")
-  })
-
-  test('names in match() a parent the record does not declare, or an id the route types otherwise', () => {
+  test('names its record in match(), and a parent the record does not declare', () => {
+    strictEqual(address(label(''), 'label'), ".match({ id: 'label_id' })")
     strictEqual(address(matchSlotModel(), 'photo'), ".match({ id: 'photo_id', album_id: 'album_id' })")
     strictEqual(address(matchSlotModel(), 'project'), ".match({ id: 'project_id' })")
   })
 
-  test('leaves out a query argument, which neither holds', () => {
-    const dpi = ', query: [ { k: "query", n: "dpi", or: "dpi", r: true, t: "`$INTEGER`" } ]'
-    strictEqual(address(label(dpi), 'label'), ".match({ id: 'label_id' })")
+  test('gives there an argument outside the path that the route requires, and no other', () => {
+    const arg = (n: string, r: boolean) => `{ k: "query", n: "${n}", or: "${n}", r: ${r}, t: "\`$INTEGER\`" }`
+    strictEqual(address(label(`, query: [ ${arg('copies', false)}, ${arg('dpi', true)} ]`), 'label'),
+      ".match({ id: 'label_id', dpi: 1 })")
   })
 })

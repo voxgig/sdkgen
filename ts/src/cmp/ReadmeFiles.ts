@@ -3,7 +3,9 @@ import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
-import { carriedUses, entitySession, entitySlots, slotMedia } from '../helpers/opShape'
+import {
+  carriedItems, carriedUses, entitySession, entitySlots, handlePoints, slotMedia,
+} from '../helpers/opShape'
 import { featureDocs, codeList } from './FeatureDocs'
 import { optionPath } from '../helpers/optionkey'
 
@@ -113,6 +115,11 @@ function coreSentence(lang: FileLang, feature: boolean, token: boolean,
 }
 
 
+const HANDLE_ARGS = `The entity's match
+gives the endpoint's arguments: path parameters, which the record can give
+too, and any in the query, a header or a cookie.`
+
+
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = cmp(function ReadmeRefFiles(props: any) {
@@ -134,7 +141,9 @@ const ReadmeRefCarried = cmp(function ReadmeRefCarried(props: any) {
   Content(`### Headers and cookies
 
 Pass each of these beside the operation's other arguments, under the name in
-the first column. The request sends it as the header or cookie named.
+the first column. The request sends it as the header or cookie named.${
+  0 === carriedItems(handlePoints(props.entity)).length ? '' : `
+A slot's handle, or an upload session, takes it from the entity's match.`}
 
 | Argument | Sent as | Operations | Required |
 | --- | --- | --- | --- |
@@ -174,7 +183,7 @@ This entity keeps file content in ${1 === slots.length ? 'a binary slot' : 'bina
 bytes never enter ${lang.data}: they move through the slot's handle,
 \`${lang.handle(slots[0].name)}\`, and each call of the handle is one run
 of the entity's own operation on the slot's endpoint, so every pipeline
-hook and every active feature applies to it.
+hook and every active feature applies to it. ${HANDLE_ARGS}
 
 | Slot | Read by | Written by | Media type |${bounded ? ' Size bound (bytes) |' : ''}
 | --- | --- | --- | --- |${bounded ? ' --- |' : ''}
@@ -295,7 +304,7 @@ const ReadmeRefSession = cmp(function ReadmeRefSession(props: any) {
 This entity is an upload session: an upload that survives a broken
 connection, in ${dialect.name}.
 Beside its operations it has three methods, which drive the upload through the entity's own operations, so
-every pipeline hook and every active feature applies to each request.
+every pipeline hook and every active feature applies to each request. ${HANDLE_ARGS}
 
 | Method | Resolves to | Description |
 | --- | --- | --- |

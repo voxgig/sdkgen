@@ -114,19 +114,20 @@ function definitionPlan(ctx$) {
                     const def = params.find((p) => 'query' === p?.in && (arg.or || arg.n) === p?.name);
                     selected[arg.n] = shared?.value ?? scalar(arg.ex ?? def?.example ?? def?.schema?.example) ?? 'v1';
                 }
-                // A create, update or patch sends its input as the body: only a match has a query.
-                const queryArgs = BODY_OPS.includes(op) ? [] :
-                    (point.g?.query || [])
-                        .filter((arg) => undefined !== selected[arg.n] &&
-                        !args.some((a) => a.name === arg.n))
-                        .map((arg) => ({ name: arg.n, wire: String(arg.or || arg.n) }))
-                        .filter((q) => params.some((p) => 'query' === p?.in && q.wire === p?.name));
                 const success = successResponse(facts.responses);
                 const media = null == success ? undefined : jsonMedia(success.response);
                 const responseMedia = recorded ? successMedia(facts) : [];
                 const rawBody = recorded && BODY_OPS.includes(op) ?
                     rawRequestBody(facts) : undefined;
                 const slot = byteSlot(op, point, slots, rawBody);
+                // Only a match has a query: a create, update or patch sends its input as the body,
+                // but for one through a slot's handle.
+                const queryArgs = BODY_OPS.includes(op) && null == slot ? [] :
+                    (point.g?.query || [])
+                        .filter((arg) => undefined !== selected[arg.n] &&
+                        !args.some((a) => a.name === arg.n))
+                        .map((arg) => ({ name: arg.n, wire: String(arg.or || arg.n) }))
+                        .filter((q) => params.some((p) => 'query' === p?.in && q.wire === p?.name));
                 // An argument the request body declares writable goes out in both, from one value.
                 const declared = ('create' === op || 'update' === op) && null == rawBody ?
                     bodyProperties(facts) : [];

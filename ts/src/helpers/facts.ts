@@ -32,6 +32,7 @@ import type { QuickScope } from './quickstart'
 import { deriveSecurity, requiredSets } from './security'
 import { entityDiagram } from './diagram'
 import { sentArgFacts } from './sentArg'
+import { fillFileSteps } from './flowGuard'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -140,6 +141,7 @@ function applyFacts(model: any): any {
   kit.fact.auth.dropped = declared.sets.filter((set) => '' !== set.drop)
     .map((set) => ({ set: set.names.join(SET_JOIN), reason: set.drop }))
   sentArgFacts(kit)
+  fillFileSteps(kit)
   kit.fact.auth.unchosen = []
   kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, kit.fact.sets,
     declared, text(kit.info?.security?.scheme), kit.fact.auth.unchosen)

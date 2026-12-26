@@ -5,6 +5,7 @@ exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
 exports.matchBodyFields = matchBodyFields;
 exports.withMore = withMore;
+exports.carriedItems = carriedItems;
 exports.carriedUses = carriedUses;
 exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
@@ -16,6 +17,7 @@ exports.pointRequires = pointRequires;
 exports.activeArgs = activeArgs;
 exports.entitySession = entitySession;
 exports.opReachable = opReachable;
+exports.opPointAt = opPointAt;
 exports.opReachableAt = opReachableAt;
 exports.routeParams = routeParams;
 exports.routeDirectPath = routeDirectPath;
@@ -25,6 +27,8 @@ exports.ownPoint = ownPoint;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
+exports.slotPoints = slotPoints;
+exports.handlePoints = handlePoints;
 exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
 exports.modelRawBody = modelRawBody;
@@ -113,22 +117,26 @@ function entityActions(entity) {
     return out;
 }
 const SLOT_WRITERS = ['update', 'patch', 'create'];
+// An operation's endpoints that answer (`rs`) or take (`rb`) a body of bytes.
+function binaryPoints(entity, opname, side) {
+    return (0, jostraca_1.each)(entity?.op?.[opname]?.points || [])
+        .filter((pt) => false !== pt?.a && true === pt?.[side]?.binary && 'raw' === pt?.[side]?.kind);
+}
+function pointAction(pt) {
+    return null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
+}
 // A slot is an action whose active points answer or take bytes; the entity's
 // own bytes, by its plain load, are the unnamed slot ''.
 function entitySlots(entity) {
     const slots = {};
-    const ops = (entity && entity.op) || {};
-    const binaryPoints = (opname, side) => (0, jostraca_1.each)(ops[opname]?.points || [])
-        .filter((pt) => false !== pt?.a && true === pt?.[side]?.binary &&
-        'raw' === pt?.[side]?.kind);
-    for (const pt of binaryPoints('load', 'rs')) {
-        const action = null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
+    for (const pt of binaryPoints(entity, 'load', 'rs')) {
+        const action = pointAction(pt);
         slots[action] = slots[action] || { name: action, action };
         slots[action].read = 'load';
     }
     for (const opname of SLOT_WRITERS) {
-        for (const pt of binaryPoints(opname, 'rb')) {
-            const action = null == pt.q?.['$action'] ? '' : String(pt.q['$action']);
+        for (const pt of binaryPoints(entity, opname, 'rb')) {
+            const action = pointAction(pt);
             if ('' === action && null == slots['']) {
                 continue;
             }
@@ -138,25 +146,20 @@ function entitySlots(entity) {
     }
     return Object.keys(slots).sort().map((key) => slots[key]);
 }
+function slotPoints(entity, slot, way) {
+    const opname = slot[way];
+    return null == opname ? [] : binaryPoints(entity, opname, 'read' === way ? 'rs' : 'rb')
+        .filter((pt) => slot.action === pointAction(pt));
+}
 // The media types a slot's points declare, and the smallest size bound the
 // definition gave them (`bn.max`).
 function slotMedia(entity, slot) {
     const out = {};
-    const ops = (entity && entity.op) || {};
     const bounds = [];
     for (const [way, side] of [['read', 'rs'], ['write', 'rb']]) {
-        const opname = slot[way];
-        if (null == opname) {
-            continue;
-        }
-        for (const pt of (0, jostraca_1.each)(ops[opname]?.points || [])) {
-            const body = pt?.[side];
-            const action = null == pt?.q?.['$action'] ? '' : String(pt.q['$action']);
-            if (false === pt?.a || true !== body?.binary || 'raw' !== body?.kind || slot.action !== action) {
-                continue;
-            }
-            if (null == out[way] && 'string' === typeof body.media) {
-                out[way] = body.media;
+        for (const pt of slotPoints(entity, slot, way)) {
+            if (null == out[way] && 'string' === typeof pt[side].media) {
+                out[way] = pt[side].media;
             }
             if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
                 bounds.push(pt.bn.max);
@@ -280,12 +283,14 @@ function opReachable(op, given) {
 }
 // A file flow's step calls the point its content names: a slot's through the
 // handle, a field's or a body's by its action. '' is the plain point.
-function opReachableAt(op, given, action) {
+function opPointAt(op, given, action) {
     const points = op && op.points ? (0, jostraca_1.each)(op.points) : [];
     const have = new Set(given);
-    return points.some((pt) => false !== pt?.a &&
-        action === String(pt?.q?.['$action'] ?? '') &&
+    return points.find((pt) => false !== pt?.a && action === pointAction(pt) &&
         (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name)));
+}
+function opReachableAt(op, given, action) {
+    return null != opPointAt(op, given, action);
 }
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op) {
@@ -466,13 +471,12 @@ function carriedItems(points) {
     return mergeParams(carriers, true)
         .map((arg) => ({ ...paramItem(arg), in: arg.k, wire: String(arg.or ?? arg.n) }));
 }
-// One for each need, with the operations and actions that have it. A read of
-// bytes has none, for the handle it goes through takes no argument.
+// One for each need, with the operations and actions that have it.
 function carriedUses(ent) {
     const found = new Map();
     for (const op of CANON_OP_ORDER) {
         const points = false === ent?.op?.[op]?.active ? [] :
-            (0, jostraca_1.each)(ent?.op?.[op]?.points || []).filter((pt) => false !== pt?.a && !answersBytes(pt));
+            (0, jostraca_1.each)(ent?.op?.[op]?.points || []).filter((pt) => false !== pt?.a);
         for (const action of new Set(points.map((pt) => pt?.q?.['$action']))) {
             for (const it of carriedItems(points.filter((pt) => action === pt?.q?.['$action']))) {
                 const key = JSON.stringify([it.name, it.in, it.wire, it.optional, it.requiredBy]);
@@ -817,8 +821,18 @@ function entityIdField(ent) {
     // degrade to a no-arg load(); `.id` access is decided by entityDataIdField.
     return null;
 }
+// The endpoints a slot's handle or an upload session's send calls.
+function handlePoints(ent) {
+    const session = entitySession(ent);
+    return [
+        ...entitySlots(ent).flatMap((slot) => [...slotPoints(ent, slot, 'read'), ...slotPoints(ent, slot, 'write')]),
+        ...(null == session ? [] : [session.offset, session.append]
+            .flatMap((opname) => selectablePoints(ent.op[opname])).filter((pt) => false !== pt?.a)),
+    ];
+}
 // What an entity's match holds: each field of its record, then each path
-// parameter of a point of its operations, with every type either is given.
+// parameter of a point of its operations, then what else a handle's endpoint
+// takes, with every type any of them is given.
 function entityMatchItems(ent) {
     const out = [];
     const byName = Object.create(null);
@@ -841,6 +855,10 @@ function entityMatchItems(ent) {
         .filter((pt) => false !== pt?.a)
         .forEach((pt) => (activeArgs(pt?.g).params || [])
         .forEach((p) => add(p?.n, p?.t))));
+    handlePoints(ent).map((pt) => activeArgs(pt?.g)).forEach((g) => [
+        ...(g.query || []),
+        ...CARRIED.flatMap((kind) => g[kind] || []).filter((p) => !(0, sentArg_1.isCredentialArg)(p)),
+    ].forEach((p) => add(p?.n, p?.t)));
     return out;
 }
 // A value of another type for each scalar item type, which validate rejects.

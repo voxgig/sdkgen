@@ -1,15 +1,15 @@
 
 import {
-  each, entityIdField, entityMatchItems, entitySlots, slotMedia, matchExampleItems,
-  requestExampleItems, fileExampleVarName, entityClassName, entityCollection, fileMethods,
-  entitySession, clientPairs, optionPath,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession, clientPairs,
+  optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleLiteral } from './utility_ts'
 
 import { LANG, jsKey, jsObject } from './Language_ts'
 
@@ -21,40 +21,14 @@ const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 type Item = { name: string, code: string, value: any }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes, each with the literal the example
-// writes for it. A handle sends no header and no cookie from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => {
-      const code = exampleValue(ent, ent.op && ent.op[op], it.name, placeholder(ent, it.name))
-      const value = /^'.*'$/.test(code) ? code.slice(1, -1) : JSON.parse(code)
-      return { name: it.name, code, value }
-    })
-}
-
-
-function placeholder(ent: any, name: string): string {
-  return name === entityIdField(ent) ? ent.name + '_id' : name
-}
-
-
-// How a write's example addresses its record: by data() where the record declares every member
-// as the route types it, else by match(), whose type holds the route's parameters too.
-function writeAddress(ent: any, op: string): string {
-  const items = fileIdentity(ent, op, 'write')
-  const fields = each(ent.fields || {}).filter((f: any) => false !== f.a).map((f: any) => f.n)
-  if (items.every((it) => fields.includes(it.name) &&
-    it.code === exampleValue(ent, undefined, it.name, placeholder(ent, it.name)))) {
-    return '.data(' + objectLiteral(items) + ')'
-  }
-  const held = entityMatchItems(ent).map((it) => it.name)
-  return '.match(' + objectLiteral(items.filter((it) => held.includes(it.name))) + ')'
+  return items.map((it: any) => {
+    const code = exampleLiteral(it.type, it.name === idF ? ent.name + '_id' : it.name)
+    const value = /^'.*'$/.test(code) ? code.slice(1, -1) : JSON.parse(code)
+    return { name: it.name, code, value }
+  })
 }
 
 
@@ -76,13 +50,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'const ' + eVar + ' = client.' + ent.Name + '()\n' +
+    eVar + '.match(' + objectLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const read = null == reader ? undefined : opened +
-    'const ' + eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + '.match(' + objectLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
+  const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'const handle = ' + handle(reader.name) + '\n' +
       'const head = await handle.bytes({ range: { start: 0, length: 4 } })\n' +
@@ -90,16 +65,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'const content = await ' + handle(reader.name) + '.bytes()')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened +
-    'const ' + eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + writeAddress(ent, String(writer.write)) + '\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     'await ' + handle(writer.name) + '.put(client.binary.bytes(new Uint8Array([1, 2, 3, 4])' +
     (null == writeType ? '' : ', { type: \'' + writeType + '\' }') + ')' +
     (feature && digest ? ', { digest: \'sha-256\' }' : '') + ')'
 
-  const resume = null == reader ? undefined : opened +
-    'const ' + eVar + ' = client.' + ent.Name + '()\n' +
-    eVar + '.match(' + objectLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'const handle = ' + handle(reader.name) + '\n' +
     'try {\n' +
     '  await handle.save(\'' + ent.name + '.bin\', { keepPartial: true })\n' +
@@ -230,11 +201,13 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'const content = client.binary.bytes(new Uint8Array([1, 2, 3, 4]))\n' +
-    'const ' + eVar + ' = await client.' + ent.Name + '().create(' + objectLiteral(items) + ')\n\n' +
+    'const ' + eVar + ' = await client.' + ent.Name + '().create(' + objectLiteral(items) + ')\n' +
+    (0 === held.length ? '' : eVar + '.match(' + objectLiteral(held) + ')\n') + '\n' +
     'try {\n' +
     '  await ' + eVar + '.send(content)\n' +
     '}\n' +
@@ -275,10 +248,10 @@ function fileSeed(model: any, entities: any[], target: any): {
     const held: Record<string, any> = {}
     for (const s of slots) {
       if (null != s.write) {
-        fileIdentity(ent, s.write, 'write').forEach((it) => { record[it.name] = it.value })
+        exampleItems(ent, slotMatchItems(ent, s, 'write')).forEach((it) => { record[it.name] = it.value })
       }
       if (null != s.read) {
-        fileIdentity(ent, s.read, 'read').forEach((it) => { record[it.name] = it.value })
+        exampleItems(ent, slotMatchItems(ent, s, 'read')).forEach((it) => { record[it.name] = it.value })
         held['' === s.name ? '$body' : s.name] = {
           data: content,
           type: slotMedia(ent, s).read || 'application/octet-stream',
