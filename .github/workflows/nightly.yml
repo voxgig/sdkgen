@@ -42,7 +42,7 @@ jobs:
         # MSVC's on PATH, and the rust lanes then fail to link.
         os: [ubuntu-latest, macos-latest]
         node-version: [24.x]
-        part: [cpp, c-ocaml-swift, jvm-dotnet-beam, go-rust-zig-scripting, rest]
+        part: [cpp, c-ocaml-swift, kotlin, jvm-dotnet-beam, go-rust-zig-scripting, rest]
         # Every voxgig repository shares a small pool of macOS runners, so
         # macOS runs only on the schedule, or on a dispatch that sets macos.
         exclude:
@@ -81,8 +81,21 @@ jobs:
         SDKGEN_WHOLE_SUITES: '1'
 
   # The whole suite on Windows, with the toolchains the runner image carries;
-  # a pull request runs only build.yml's recipes there.
+  # a pull request runs only build.yml's recipes there. As one job it ran past
+  # the runner's job time limit, so it runs as three: the cpp lanes, about half
+  # of the lanes' time, those of every other target, and all that is no lane.
   windows:
+
+    name: windows (${{ matrix.parts }})
+
+    strategy:
+      fail-fast: false
+      matrix:
+        parts:
+          - cpp
+          - c-ocaml-swift kotlin jvm-dotnet-beam go-rust-zig-scripting
+          - rest
+
     runs-on: windows-latest
 
     defaults:
@@ -97,4 +110,4 @@ jobs:
 
     - run: npm ci
     - run: npm run build
-    - run: npm run test-whole
+    - run: node build/nightly-parts.js ${{ matrix.parts }}
