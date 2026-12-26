@@ -112,6 +112,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   cs.opname = "prepare";
   cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  ctx_out_extra_set(ctx, "direct", v_share(fetchargs));
 
   const char* path = get_str(fetchargs, "path");
   path = path ? path : "";
@@ -136,8 +137,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   }
 
   voxgig_value* params = direct_params(ctx, path, to_map(getp(fetchargs, "params")));
-  voxgig_value* query = to_map(getp(fetchargs, "query"));
-  if (!voxgig_is_map(query)) query = voxgig_new_map();
+  voxgig_value* query = map_copied(getp(fetchargs, "query"));
 
   voxgig_value* headers = prepare_headers_util(ctx);
 
@@ -215,6 +215,7 @@ static voxgig_value* sdk_raw_request(
   cs.opname = "direct";
   cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  ctx_out_extra_set(ctx, "direct", v_share(fetchargs));
 
   const char* url = get_str(fetchdef, "url");
   url = url ? url : "";

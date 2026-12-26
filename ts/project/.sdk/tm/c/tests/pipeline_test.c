@@ -648,11 +648,13 @@ static void test_prepare_auth_raw_credential_empty_prefix_as_is(void) {
   free(sent);
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's
+// and goes out.
 static void pl_auth_left(const char* left, const char* what) {
   PlCred cred = pl_auth_credential();
-  if (cred.found && !cred.query && '\0' == cred.pair[0]) CHECK_STR_EQ(left, "stale", what);
+  char want[256];
+  snprintf(want, sizeof(want), "%sstale", cred.pair);
+  if (cred.found) CHECK_STR_EQ(left, want, what);
   else CHECK(NULL == left, what);
 }
 
@@ -684,6 +686,55 @@ static void test_prepare_auth_missing_credential_places_none(void) {
     }
   }
   pl_auth_left(pl_auth_placed(sdkopts, "stale"), "prepare_auth: a missing credential places none");
+}
+
+// What a request holds beside a credential of this name: under another name, the
+// name in the other case, and the name itself, a cookie's in the header as spelled.
+static voxgig_value* pl_seeded(PlCred cred, const char* name, const char* upper, const char* key, const char* own) {
+  char pairs[512];
+  snprintf(pairs, sizeof(pairs), "other=1; %s=2; %s=%s", upper, name, own);
+  if (cred.query) return cmap(3, "other", v_str("1"), upper, v_str("2"), name, v_str(own));
+  if ('\0' != cred.pair[0]) return cmap(1, key, v_str(pairs));
+  return cmap(2, "x-other", v_str("1"), key, v_str(own));
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one.
+static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(void) {
+  PlCred cred = pl_auth_credential();
+  if (!cred.found) return;
+  bool cookie = '\0' != cred.pair[0];
+  char name[128], upper[128];
+  snprintf(name, sizeof(name), "%.*s", cookie ? (int)strlen(cred.pair) - 1 : (int)sizeof(name) - 1,
+    cookie ? cred.pair : cred.name);
+  bool low = false;
+  for (const char* c = name; '\0' != *c; c++) low = low || islower((unsigned char)*c);
+  for (size_t i = 0; i <= strlen(name); i++) {
+    upper[i] = (char)(low ? toupper((unsigned char)name[i]) : tolower((unsigned char)name[i]));
+  }
+  const char* where = cred.query ? "query" : cookie ? "cookie" : "header";
+  char* sent = pl_sent("K", "");
+  for (int own = 0; own < 2; own++) {
+    voxgig_value* seeded = pl_seeded(cred, name, upper, cookie ? "Cookie" : upper, "stale");
+    pl_client(keyed(pl_opts("K", NULL, pl_auth("")), PLACING));
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = auth_spec(v_undef());
+    if (cred.query) ctx->spec->query = v_clone(seeded);
+    else ctx->spec->headers = v_clone(seeded);
+    ctx->point = cmap(1, "args", cmap(1, where, clist(1, cmap(2, "name", v_str("own"), "orig", v_str(name)))));
+    ctx->reqmatch = own ? cmap(1, "own", v_str("stale")) : v_map();
+    PNError* err = NULL;
+    prepare_auth_util(ctx, &err);
+    CHECK(NULL == err, "prepare_auth: no error");
+    voxgig_value* want = own ? seeded : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
+    char* got = voxgig_jsonify(pl_bag(ctx->spec, cred.query), NULL);
+    char* wanted = voxgig_jsonify(want, NULL);
+    CHECK_STR_EQ(got, wanted, own ? "prepare_auth: what a call passes stays" :
+      "prepare_auth: the credential replaces the caller's");
+    free(got);
+    free(wanted);
+  }
+  free(sent);
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -882,6 +933,7 @@ int main(void) {
       RUN(test_prepare_auth_empty_credential_places_none);
       RUN(test_prepare_auth_switched_off_places_no_credential);
       RUN(test_prepare_auth_missing_credential_places_none);
+      RUN(test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays);
       RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
     }
   }

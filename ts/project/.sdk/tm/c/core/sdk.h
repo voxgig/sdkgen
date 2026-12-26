@@ -1198,25 +1198,23 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
 voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val]
 Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
-// Lower-case header names, each malloc'd (utility/prepare_headers.c).
-typedef struct {
-  char** items;
-  size_t len;
-} HeaderNames;
-void header_names_add(HeaderNames* names, const char* name);
-bool header_names_has(const HeaderNames* names, const char* name); // name lower-case
-void header_names_free(HeaderNames* names);
 char* header_lower(const char* name); // malloc'd
 void drop_header(voxgig_value* headers, const char* name);
+voxgig_value* map_copied(voxgig_value* val);
 voxgig_value* direct_ctrl(voxgig_value* fetchargs);
-HeaderNames own_headers(Context* ctx);
-HeaderNames scheme_headers(Context* ctx, voxgig_value** schemes, size_t n, bool lone);
-bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const HeaderNames* held);
-void drop_caller_headers(Context* ctx, voxgig_value* headers, const HeaderNames* own,
-                         voxgig_value** lacking, size_t nlacking);
-void register_headers(Context* ctx);
-// The caller's cookie pieces with every owned cookie removed.
-char* cookie_keep(const char* header, bool (*named)(const char* name, size_t nlen, void* ud), void* ud); // malloc'd, NULL when none
+// Names, each after the place it is sent in, as header:x-key; the caller
+// frees a list it is given (utility/prepare_headers.c).
+void names_add(voxgig_strvec* names, const char* where, const char* name);
+bool names_hold(const voxgig_strvec* names, const char* where, const char* name);
+voxgig_strvec own_names(Context* ctx);
+voxgig_strvec sent_names(Context* ctx);
+voxgig_strvec credential_names(Context* ctx, size_t most);
+bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const voxgig_strvec* names);
+voxgig_strvec drop_caller(Context* ctx, voxgig_value* headers, const voxgig_strvec* own,
+                          voxgig_value** lacking, size_t nlacking);
+void register_caller(Context* ctx);
+voxgig_strvec sent_cookies(voxgig_value* headers, const voxgig_strvec* names);
+void set_cookie(voxgig_value* headers, const char* name, const char* value);
 // The media types a point declares (utility/media.c).
 bool media_is_json(const char* media);
 char* media_accept_of(voxgig_value* point);
