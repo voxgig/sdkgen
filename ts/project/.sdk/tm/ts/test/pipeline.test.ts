@@ -395,6 +395,28 @@ describe('pipeline:makeFetchDef', () => {
     ok(fd.url.includes('http://h'))
     ok(null != ctx.result) // result was lazily created
   })
+
+  // The headers a request goes out with: the call's own, or else the client's.
+  const sent = (method: string, body?: any, call?: any) => {
+    const ctx = base({
+      ctrl: { headers: call },
+      spec: { base: 'http://h', path: 'a', method, body, headers: { ...(call || { 'content-type': 'application/json' }) } },
+    })
+    return (stdutil as any).makeFetchDef(ctx).headers
+  }
+
+  test('a DELETE without a body states no content type', () => {
+    deepStrictEqual(sent('DELETE'), {})
+  })
+
+  test('a DELETE without a body keeps the content type its call passes', () => {
+    deepStrictEqual(sent('DELETE', undefined, { 'Content-Type': 'text/plain' }), { 'Content-Type': 'text/plain' })
+  })
+
+  test('a DELETE with a body keeps the content type of the client, as a GET does without one', () => {
+    deepStrictEqual(sent('DELETE', { x: 1 }), { 'content-type': 'application/json' })
+    deepStrictEqual(sent('GET'), { 'content-type': 'application/json' })
+  })
 })
 
 
@@ -763,10 +785,12 @@ describe('pipeline:prepareBody', () => {
   const spec = (data: any, call?: any) => {
     const ctx = base({
       op: { name: 'update', entity: 'x', input: 'data' }, point: POINT, reqdata: data,
-      ctrl: { headers: call }, spec: { headers: { ...(call || { 'content-type': 'application/json' }) } },
+      ctrl: { headers: call },
+      spec: { base: 'http://h', path: 'a', headers: { ...(call || { 'content-type': 'application/json' }) } },
     })
     const params = (stdutil as any).prepareParams(ctx)
-    return { params, body: (stdutil as any).prepareBody(ctx), headers: ctx.spec.headers }
+    const body = ctx.spec.body = (stdutil as any).prepareBody(ctx)
+    return { params, body, headers: (stdutil as any).makeFetchDef(ctx).headers }
   }
 
   test('an operation that declares no body sends its arguments without one', () => {

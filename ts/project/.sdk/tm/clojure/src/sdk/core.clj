@@ -1694,13 +1694,8 @@
           :else (do (.write out buf 0 n) (recur)))))))
 
 ;; The definition declares no body, so one goes out only where the call gives
-;; more than the operation's arguments. Without one, no content type is left to
-;; declare it.
-(defn- undeclared-body [ctx body]
-  (if-not (vs/isempty body)
-    body
-    (when-not (contains? (own-names ctx) (placed "header" "content-type"))
-      (drop-headers! (some-> (oget ctx :spec) (oget :headers)) ["content-type"]))))
+;; more than the operation's arguments.
+(defn- undeclared-body [body] (when-not (vs/isempty body) body))
 
 (defn u-prepare-body
   "The request body: the transformed data, or its encoded form for a form
@@ -1722,7 +1717,7 @@
                                       :else raw))
                    (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
                    :else (ucall ctx :transform-request))))]
-    (if (= "none" kind) (undeclared-body ctx body) body)))
+    (if (= "none" kind) (undeclared-body body) body)))
 
 ;; ---- graphql ---------------------------------------------------------------
 ;;
@@ -2234,6 +2229,14 @@
 
 (declare plan-body)
 
+;; A server may refuse a content type without a body. A GET, where none does,
+;; keeps the client's, and a call that passes a type itself keeps its own.
+(defn- drop-unused-type! [ctx spec]
+  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
+        bare (and (nil? (oget spec :body)) (or (= "DELETE" (oget spec :method)) (= "none" kind)))]
+    (when (and bare (not (contains? (own-names ctx) (placed "header" "content-type"))))
+      (drop-headers! (oget spec :headers) ["content-type"]))))
+
 (defn u-make-fetch-def
   "The fetch definition: url, method, headers and body. ctx: the context
   atom. Returns [fetchdef err], fetchdef a java.util.Map."
@@ -2247,6 +2250,7 @@
             (if err [nil err]
                 (do
                   (oset! spec :url url)
+                  (drop-unused-type! ctx spec)
                   (let [fetchdef (vs/jm "url" url "method" (oget spec :method) "headers" (oget spec :headers))
                         body (oget spec :body)
                         transfer (oget ctx :transfer)

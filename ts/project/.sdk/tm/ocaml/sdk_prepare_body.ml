@@ -89,18 +89,8 @@ let read_within (ctx : ctx) (reader : value) : value =
   Str (Buffer.contents b)
 
 (* The definition declares no body, so one goes out only where the call gives
- * more than the operation's arguments. Without one, no content type is left to
- * declare it. *)
-let undeclared_body (ctx : ctx) (body : value) : value =
-  if not (isempty body) then body
-  else begin
-    (match ctx.c_spec with
-     | Some sp when not (List.mem (Sdk_prepare_headers.placed "header" "content-type")
-                           (Sdk_prepare_headers.own_names ctx)) ->
-       Sdk_prepare_headers.drop_headers sp.sp_headers ["content-type"]
-     | _ -> ());
-    Noval
-  end
+ * more than the operation's arguments. *)
+let undeclared_body (body : value) : value = if isempty body then Noval else body
 
 (* A refusal raises Body_error, which make_spec turns into the operation's
  * error. *)
@@ -129,5 +119,5 @@ let prepare_body_util (ctx : ctx) : value =
       end
     end in
   match kind with
-  | Str "none" -> undeclared_body ctx body
+  | Str "none" -> undeclared_body body
   | _ -> body

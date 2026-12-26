@@ -51,6 +51,17 @@ static void plan_body(Context* ctx, BodyPlan* plan, voxgig_value* fetchdef) {
   if (body_plan_replayable(plan)) setp(fetchdef, "reopen", vfn(plan_reopen, plan));
 }
 
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+static void drop_unused_type(Context* ctx, Spec* spec) {
+  bool bare = NULL == spec->plan && (v_is_noval(spec->body) || v_is_null(spec->body)) &&
+    (0 == strcmp("DELETE", spec->method) || v_str_eq(getp(getp(ctx->point, "body"), "kind"), "none"));
+  if (!bare) return;
+  voxgig_strvec own = own_names(ctx);
+  if (!names_hold(&own, "header", "content-type")) drop_header(spec->headers, "content-type");
+  voxgig_strvec_free(&own);
+}
+
 voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
   *err = NULL;
   Spec* spec = ctx->spec;
@@ -69,6 +80,7 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
   if (*err) return NULL;
 
   spec_set_url(spec, url);
+  drop_unused_type(ctx, spec);
 
   voxgig_value* fetchdef = voxgig_new_map();
   setp(fetchdef, "url", v_str(url));

@@ -6152,7 +6152,7 @@ beyond [the safe path](#the-safe-path). Read the part that names your project:
 | marks an option `required`, or gives an option of a feature a `default` | [A feature's required option is asked for only where the feature is on](#a-features-required-option-is-asked-for-only-where-the-feature-is-on) |
 | sets a credential of its own in a cookie or in the query | [Expect a credential you set in a cookie or in the query to go out](#expect-a-credential-you-set-in-a-cookie-or-in-the-query-to-go-out) |
 | passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
-| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
+| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK, or a `DELETE` without one from any SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
 | runs a `c`, `cpp`, `lua`, `java`, `scala`, `clojure` or `csharp` SDK in a language other than English | [Send the same request in every language](#send-the-same-request-in-every-language) |
 
 ### Move apidef to 11 with this release, not before
@@ -6549,6 +6549,11 @@ In `elixir`, whose HTTP client refuses a `POST` or a `PATCH` without a body, suc
 a request failed. It is now sent, with an empty one. In `rb`, such a request
 declared its empty body as a form where it had no `Content-Type`, and now
 declares none.
+
+In every target, a `DELETE` without a body no longer states the client's
+`Content-Type`, because Fastify 5 answers `400` to an empty body that is declared
+as JSON. A `Content-Type` that the call passes in its own `headers` still goes
+out.
 
 ### Send the same request in every language
 

@@ -30,18 +30,12 @@ fun prepareBody(ctx: Context): Any? {
     if (fields is List<*> && fields.isNotEmpty()) body = matchBody(ctx, fields)
   }
 
-  return if ("none" == kind) undeclaredBody(ctx, body) else body
+  return if ("none" == kind) undeclaredBody(body) else body
 }
 
 // The definition declares no body, so one goes out only where the call gives more
-// than the operation's arguments. Without one, no content type is left to declare it.
-private fun undeclaredBody(ctx: Context, body: Any?): Any? {
-  if (!Struct.isempty(body)) return body
-  if (placed("header", "content-type") !in ownNames(ctx)) {
-    ctx.spec?.headers?.let { dropHeaders(it, listOf("content-type")) }
-  }
-  return null
-}
+// than the operation's arguments.
+private fun undeclaredBody(body: Any?): Any? = if (Struct.isempty(body)) null else body
 
 // The encoded body, with its content type replacing any the headers carry:
 // a multipart boundary is the encoder's alone to choose.

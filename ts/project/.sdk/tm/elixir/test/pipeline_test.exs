@@ -767,12 +767,20 @@ defmodule ProjectName.PipelineTest do
     )
 
     S.setprop(ctx, "reqdata", H.deep(data))
+    body = Utility.prepare_body(ctx)
+    {body, fetched_headers(ctx, "PUT", body, call), S.getprop(Utility.prepare_params(ctx), "id")}
+  end
+
+  # The headers a request goes out with: the call's own, or else the client's.
+  defp fetched_headers(ctx, method, body, call) do
     if call != nil, do: S.setprop(S.getprop(ctx, "ctrl"), "headers", H.deep(call))
-
-    S.setprop(ctx, "spec", spec_of(%{"headers" => call || %{"content-type" => "application/json"}}))
-
-    {Utility.prepare_body(ctx), Map.new(H.entries(S.getprop(S.getprop(ctx, "spec"), "headers"))),
-     S.getprop(Utility.prepare_params(ctx), "id")}
+    headers = call || %{"content-type" => "application/json"}
+    spec = spec_of(%{"base" => "http://h", "path" => "a", "method" => method, "headers" => headers})
+    S.setprop(spec, "body", body)
+    S.setprop(ctx, "spec", spec)
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    Map.new(H.entries(S.getprop(fetchdef, "headers")))
   end
 
   test "prepare_body an operation that declares no body sends its arguments without one" do
@@ -788,6 +796,25 @@ defmodule ProjectName.PipelineTest do
     {body, headers, "t1"} = undeclared_body(%{"id" => "t1", "trace" => "a1", "note" => "n"})
     assert H.entries(body) == [{"note", "n"}]
     assert headers == %{"content-type" => "application/json"}
+  end
+
+  # === make_fetch_def ===
+
+  defp sent_headers(method, body \\ nil, call \\ nil),
+    do: fetched_headers(make_ctx(client()), method, H.deep(body), call)
+
+  test "make_fetch_def a DELETE without a body states no content type" do
+    assert sent_headers("DELETE") == %{}
+  end
+
+  test "make_fetch_def a DELETE without a body keeps the content type its call passes" do
+    own = %{"Content-Type" => "text/plain"}
+    assert sent_headers("DELETE", nil, own) == own
+  end
+
+  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET does without one" do
+    assert sent_headers("DELETE", %{"x" => 1}) == %{"content-type" => "application/json"}
+    assert sent_headers("GET") == %{"content-type" => "application/json"}
   end
 
   # === make_url ===

@@ -47,21 +47,13 @@ final class PrepareBody {
       }
     }
 
-    return "none".equals(kind) ? undeclaredBody(ctx, body) : body;
+    return "none".equals(kind) ? undeclaredBody(body) : body;
   }
 
   // The definition declares no body, so one goes out only where the call gives
-  // more than the operation's arguments. Without one, no content type is left to
-  // declare it.
-  private static Object undeclaredBody(Context ctx, Object body) {
-    if (!Struct.isempty(body)) {
-      return body;
-    }
-    if (ctx.spec != null && ctx.spec.headers != null
-        && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
-      PrepareHeaders.dropHeaders(ctx.spec.headers, List.of("content-type"));
-    }
-    return null;
+  // more than the operation's arguments.
+  private static Object undeclaredBody(Object body) {
+    return Struct.isempty(body) ? null : body;
   }
 
   // The encoded body, with its content type replacing any the headers carry:

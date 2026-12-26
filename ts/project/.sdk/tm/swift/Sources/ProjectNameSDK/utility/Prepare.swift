@@ -393,18 +393,13 @@ func prepareBodyUtil(_ ctx: Context) throws -> Value {
   } else if let fields = gp(ctx.point, "fields").asList, !fields.items.isEmpty {
     body = .map(matchBody(ctx, fields))
   }
-  return kind == "none" ? undeclaredBody(ctx, body) : body
+  return kind == "none" ? undeclaredBody(body) : body
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-private func undeclaredBody(_ ctx: Context, _ body: Value) -> Value {
-  if !isempty(body) { return body }
-  if let headers = ctx.spec?.headers, !ownNames(ctx).contains(placed("header", "content-type")) {
-    dropHeaders(headers, ["content-type"])
-  }
-  return .noval
+// more than the operation's arguments.
+private func undeclaredBody(_ body: Value) -> Value {
+  return isempty(body) ? .noval : body
 }
 
 // The encoded body, with its content type replacing any the headers carry: a

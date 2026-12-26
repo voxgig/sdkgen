@@ -511,12 +511,46 @@ class PipelineTest {
     )
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    val headers = LinkedHashMap(call ?: fhMap("content-type", "application/json"))
-    val spec = Spec(fhMap("headers", headers))
+    val spec = Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)))
     ctx.spec = spec
     spec.params = utility.prepareParams(ctx)
     spec.body = utility.prepareBody(ctx)
+    utility.makeFetchDef(ctx)
     return spec
+  }
+
+  // The call's own headers, or else the client's.
+  private fun ownHeaders(call: MutableMap<String, Any?>? = null): MutableMap<String, Any?> =
+    LinkedHashMap(call ?: fhMap("content-type", "application/json"))
+
+  private fun sentHeaders(method: String, body: Any? = null, call: MutableMap<String, Any?>? = null): Any? {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.ctrl.headers = call
+    val spec = reqSpec()
+    spec.method = method
+    spec.body = body
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    return utility.makeFetchDef(ctx)["headers"]
+  }
+
+  @Test
+  fun makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+    assertEquals(fhMap(), sentHeaders("DELETE"))
+  }
+
+  @Test
+  fun makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+    val own = fhMap("Content-Type", "text/plain")
+    assertEquals(own, sentHeaders("DELETE", null, own))
+  }
+
+  @Test
+  fun makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+    assertEquals(ownHeaders(), sentHeaders("DELETE", fhMap("x", 1)))
+    assertEquals(ownHeaders(), sentHeaders("GET"))
   }
 
   @Test

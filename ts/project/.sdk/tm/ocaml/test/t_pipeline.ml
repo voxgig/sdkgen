@@ -369,6 +369,11 @@ let () =
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
 
+  (* The call's own headers, or else the client's. *)
+  let own_headers (call : value) : value = match call with
+    | Noval -> jo [("content-type", Str "application/json")]
+    | given -> clone given in
+
   (* The point is what the generated config holds for an update whose
      definition declares no body. *)
   let undeclared_body ?(call = Noval) (data : value) : spec =
@@ -384,14 +389,14 @@ let () =
           ("body", jo [("kind", Str "none")])];
     ctx.c_reqdata <- data;
     ctx.c_ctrl.ctrl_headers <- call;
-    let headers = match call with
-      | Noval -> jo [("content-type", Str "application/json")]
-      | given -> clone given in
-    let sp = new_spec (jo [("headers", headers)]) in
+    let sp = full_spec () in
+    sp.sp_headers <- own_headers call;
     ctx.c_spec <- Some sp;
     sp.sp_params <- cl.cl_utility.u_prepare_params ctx;
     sp.sp_body <- cl.cl_utility.u_prepare_body ctx;
-    sp in
+    (match cl.cl_utility.u_make_fetch_def ctx with
+     | (_, None) -> sp
+     | _ -> failwith "unexpected") in
 
   test "prepare_body.undeclared_sends_the_arguments_without_one" (fun () ->
       let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("full", Bool true)]) in
@@ -409,6 +414,33 @@ let () =
       let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("note", Str "n")]) in
       check "body" (veq sp.sp_body (jo [("note", Str "n")]));
       check "content type" (veq sp.sp_headers (jo [("content-type", Str "application/json")])));
+
+  let sent_headers ?(body = Noval) ?plan ?(call = Noval) (verb : string) : value =
+    let cl = client () in
+    let ctx = mk_ctx cl "load" in
+    ctx.c_ctrl.ctrl_headers <- call;
+    let sp = full_spec () in
+    sp.sp_method <- verb;
+    sp.sp_body <- body;
+    sp.sp_plan <- plan;
+    sp.sp_headers <- own_headers call;
+    ctx.c_spec <- Some sp;
+    (match cl.cl_utility.u_make_fetch_def ctx with
+     | (fetchdef, None) -> getp fetchdef "headers"
+     | _ -> failwith "unexpected") in
+
+  test "make_fetch_def.a_delete_without_a_body_states_no_content_type" (fun () ->
+      check "none" (veq (sent_headers "DELETE") (empty_map ())));
+
+  test "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" (fun () ->
+      let own = jo [("Content-Type", Str "text/plain")] in
+      check "own" (veq (sent_headers ~call:own "DELETE") own));
+
+  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" (fun () ->
+      let plan = { bp_parts = [PBytes "x"]; bp_type = None; bp_failure = None } in
+      check "body" (veq (sent_headers ~body:(jo [("x", Num 1.)]) "DELETE") (own_headers Noval));
+      check "stream" (veq (getp (sent_headers ~plan "DELETE") "content-type") (Str "application/json"));
+      check "get" (veq (sent_headers "GET") (own_headers Noval)));
 
   (* With no origin in the base, a path that starts with // names a host. *)
   test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->

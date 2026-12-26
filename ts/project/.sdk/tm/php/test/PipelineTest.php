@@ -940,11 +940,15 @@ class PipelineTest extends TestCase
                 'body' => ['kind' => 'none'],
             ],
             'reqdata' => $data,
-            'spec' => new ProjectNameSpec(['headers' => $call ?? ['content-type' => 'application/json']]),
+            'spec' => new ProjectNameSpec([
+                'base' => 'http://h', 'path' => 'a', 'headers' => $call ?? ['content-type' => 'application/json'],
+            ]),
         ]);
         $ctx->ctrl->headers = $call;
         $ctx->spec->params = ProjectNamePrepareParams::call($ctx);
         $ctx->spec->body = ProjectNamePrepareBody::call($ctx);
+        [, $err] = ProjectNameMakeFetchDef::call($ctx);
+        self::assertNull($err);
         return $ctx->spec;
     }
 
@@ -978,6 +982,37 @@ class PipelineTest extends TestCase
         $ctx = self::ctx(['spec' => null]);
         [, $err] = ProjectNameMakeFetchDef::call($ctx);
         $this->assertSame('fetchdef_no_spec', self::code($err));
+    }
+
+    // The headers a request goes out with: the call's own, or else the client's.
+    private static function sentHeaders(string $method, mixed $body = null, ?array $call = null): array
+    {
+        $ctx = self::ctx(['spec' => new ProjectNameSpec([
+            'base' => 'http://h', 'path' => 'a', 'method' => $method, 'body' => $body,
+            'headers' => $call ?? ['content-type' => 'application/json'],
+        ])]);
+        $ctx->ctrl->headers = $call;
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        self::assertNull($err);
+        return $fetchdef['headers'];
+    }
+
+    public function test_a_delete_without_a_body_states_no_content_type(): void
+    {
+        $this->assertSame([], self::sentHeaders('DELETE'));
+    }
+
+    public function test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(): void
+    {
+        $own = ['Content-Type' => 'text/plain'];
+        $this->assertSame($own, self::sentHeaders('DELETE', null, $own));
+    }
+
+    public function test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(): void
+    {
+        $client = ['content-type' => 'application/json'];
+        $this->assertSame($client, self::sentHeaders('DELETE', ['x' => 1]));
+        $this->assertSame($client, self::sentHeaders('GET'));
     }
 
     public function test_make_fetch_def_serialises_body_and_inits_missing_result(): void

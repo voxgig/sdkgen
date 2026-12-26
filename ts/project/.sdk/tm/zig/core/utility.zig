@@ -1271,6 +1271,15 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     return pairs.items;
 }
 
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+fn drop_unused_type(ctx: *Context, spec: *Spec) void {
+    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+    const bare = ctx.plan == null and h.is_noval(spec.body) and
+        (std.mem.eql(u8, spec.method, "DELETE") or std.mem.eql(u8, kind, "none"));
+    if (bare and !among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
+}
+
 pub fn make_fetch_def_util(ctx: *Context) E!Value {
     const spec = ctx.spec orelse return ctx.fail("fetchdef_no_spec", "Expected context spec property to be defined.");
 
@@ -1280,6 +1289,7 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
 
     const url = try make_url_util(ctx);
     spec.url = url;
+    drop_unused_type(ctx, spec);
 
     const fetchdef = h.omap();
     h.setp(fetchdef, "url", h.vstr(url));
@@ -2261,18 +2271,13 @@ pub fn prepare_body_util(ctx: *Context) E!Value {
         const fields = h.getp(ctx.point, "fields");
         if (fields == .array and fields.array.data.items.len != 0) body = match_body(ctx, fields);
     }
-    return if (std.mem.eql(u8, kind, "none")) undeclared_body(ctx, body) else body;
+    return if (std.mem.eql(u8, kind, "none")) undeclared_body(body) else body;
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-fn undeclared_body(ctx: *Context, body: Value) Value {
-    if (!h.is_empty(body)) return body;
-    if (ctx.spec) |spec| {
-        if (!among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
-    }
-    return h.vnull();
+// more than the operation's arguments.
+fn undeclared_body(body: Value) Value {
+    return if (h.is_empty(body)) h.vnull() else body;
 }
 
 // A list, load or remove routed to a method with a body sends the match
