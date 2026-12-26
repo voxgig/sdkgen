@@ -952,6 +952,20 @@ class ConstructionTest {
     println("renamed: the caller's header went out $sent time(s) and gave way $replaced time(s)")
   }
 
+  // A client's header replaces the default of the same name, so one goes out.
+  @Test
+  fun aClientsHeaderReplacesADefaultWhateverItsCase() {
+    val defaults = Helpers.toMapAny(configured(Config.makeConfig())["headers"]).orEmpty()
+    assumeTrue(defaults.isNotEmpty(), "this SDK sends no header by default")
+    for (name in defaults.keys) {
+      for (own in spellings(name)) {
+        val given = headersOf(
+          mapOf("auth" to off, "headers" to linkedMapOf<String, Any?>(own to "CLIENT01")), mapOf()).second
+        assertEquals(listOf("CLIENT01"), valuesOf(given, name), "$own: $given")
+      }
+    }
+  }
+
   // A direct call's headers replace the client's of the same name, so one goes out.
   @Test
   fun aDirectCallsHeaderReplacesTheClientsWhateverItsCase() {
