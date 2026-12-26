@@ -182,7 +182,8 @@ const CONFIG_DATA_THRESHOLD = 256 * 1024;
 exports.CONFIG_DATA_THRESHOLD = CONFIG_DATA_THRESHOLD;
 const CONFIG_REPR_VALUES = ['auto', 'data', 'literal'];
 exports.CONFIG_REPR_VALUES = CONFIG_REPR_VALUES;
-function isConfigData(configJson, repr) {
+// A target whose compiler pays more for a literal passes a lower threshold.
+function isConfigData(configJson, repr, threshold = CONFIG_DATA_THRESHOLD) {
     // An unknown value is REJECTED, not ignored. The aontu declaration
     // documents the closed set but does not enforce it here, and silently
     // treating `repr: 'date'` as `auto` would quietly restore the compile cost
@@ -198,13 +199,13 @@ function isConfigData(configJson, repr) {
     if ('literal' === repr) {
         return false;
     }
-    return CONFIG_DATA_THRESHOLD < Buffer.byteLength(configJson, 'utf8');
+    return threshold < Buffer.byteLength(configJson, 'utf8');
 }
 // The chosen representation, as a word - for generation logs and for the
 // per-SDK reporting the fleet regen needs, so a model crossing the threshold
 // is visible rather than showing up as an unexplained whole-file diff.
-function configRepr(configJson, repr) {
-    return isConfigData(configJson, repr) ? 'data' : 'literal';
+function configRepr(configJson, repr, threshold) {
+    return isConfigData(configJson, repr, threshold) ? 'data' : 'literal';
 }
 // The per-SDK override, or 'auto'. `main.kit.config.repr` is optional, and
 // getModelPath throws rather than returning undefined for an absent path.

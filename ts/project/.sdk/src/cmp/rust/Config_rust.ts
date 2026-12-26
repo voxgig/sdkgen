@@ -4,9 +4,7 @@ import {
   File,
   cmp,
   configDefinition,
-  configReprSetting,
   each,
-  isConfigData,
   targetFeatures,
   templateSafe,
   JSON_LANG,
@@ -14,21 +12,17 @@ import {
 
 
 import {
-  KIT,
   Model,
-  getModelPath,
 } from '@voxgig/apidef'
 
 
 import {
-  formatRustValue,
   rustRawString,
 } from './utility_rust'
 
-import { LANG } from './Language_rust'
 
-
-// core/config.rs: make_config() builds the embedded API model as a Value;
+// core/config.rs: make_config() parses the API model the file embeds as JSON,
+// at every size, since rustc pays for each node of a literal;
 // make_feature(name) is the N-feature-safe factory the client uses to
 // instantiate features named in the options (mirrors go Config_go).
 const Config = cmp(async function Config(props: any) {
@@ -37,21 +31,16 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   // Gated by the applicability tags, so this target never imports or
   // registers a feature it has no source for. One rule, one place:
   // helpers/applicability.
   const feature = targetFeatures(model, target)
 
-  const { def: config, json } = configDefinition(model, target.name)
-  const configJson = templateSafe(JSON_LANG, json)
-
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const configJson = templateSafe(JSON_LANG, configDefinition(model, target.name).json)
 
   File({ name: 'config.' + target.ext }, () => {
 
-    if (asData) {
-      Content(`// Generated API configuration (mirrors go core/config.go).
+    Content(`// Generated API configuration (mirrors go core/config.go).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -60,11 +49,7 @@ use crate::core::types::FeatureRef;
 use crate::utility::jsonparse::json_parse;
 use crate::utility::voxgigstruct::Value;
 
-/// THE API MODEL, EMBEDDED AS DATA (sdkgen rung L1).
-///
-/// Emitted only above a size threshold, or when \`main.kit.config.repr\` pins
-/// it: for a small model the literal is smaller and far easier to read when
-/// debugging.
+/// The API model, as JSON.
 const CONFIG_DATA: &str = ${rustRawString(configJson)};
 
 pub fn make_config() -> Value {
@@ -77,9 +62,8 @@ pub fn make_config() -> Value {
 // SHARED CONFIG (sdkgen rung L2).
 //
 // The SDK reads the config on every request and never writes to it, so one
-// instance is shared by every client rather than rebuilt per client. Above the
-// size threshold make_config re-parses the whole embedded JSON, so this is the
-// difference between parsing the model once and once per client.
+// instance is shared by every client rather than rebuilt per client: the model
+// is parsed once, not once per client.
 //
 // THREAD-LOCAL, not a global: Value is Rc/RefCell-backed and so is neither
 // Send nor Sync. One config per thread is the widest scope that is sound here,
@@ -99,47 +83,6 @@ pub fn shared_config() -> Value {
 pub fn make_feature(name: &str) -> FeatureRef {
     match name {
 `)
-    }
-    else {
-
-    Content(`// Generated API configuration (mirrors go core/config.go).
-
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use crate::core::types::FeatureRef;
-use crate::utility::voxgigstruct::Value;
-
-pub fn make_config() -> Value {
-    ${templateSafe(LANG, formatRustValue(config, 1))}
-}
-
-// SHARED CONFIG (sdkgen rung L2).
-//
-// The SDK reads the config on every request and never writes to it, so one
-// instance is shared by every client rather than rebuilt per client. Above the
-// size threshold make_config re-parses the whole embedded JSON, so this is the
-// difference between parsing the model once and once per client.
-//
-// THREAD-LOCAL, not a global: Value is Rc/RefCell-backed and so is neither
-// Send nor Sync. One config per thread is the widest scope that is sound here,
-// and the clone is an Rc bump, not a deep copy.
-thread_local! {
-    static SHARED_CONFIG: Value = make_config();
-}
-
-/// The per-thread config, built once on first use.
-///
-/// The returned Value SHARES its nodes: treat it as read-only. Callers that
-/// need to mutate should use make_config, which always returns a fresh copy.
-pub fn shared_config() -> Value {
-    SHARED_CONFIG.with(|c| c.clone())
-}
-
-pub fn make_feature(name: &str) -> FeatureRef {
-    match name {
-`)
-    }
 
     each(feature, (f: any) => {
       const fname = f.name.charAt(0).toUpperCase() + f.name.slice(1)

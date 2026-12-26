@@ -6514,6 +6514,37 @@ a feature. Until a later release brings the corrected library, start such a
 program in another language, for example with `-Duser.language=en` for
 `clojure`, or without its call of `setlocale`.
 
+## Upgrade to 5.7.0
+
+Most projects need do nothing beyond [the safe path](#the-safe-path).
+
+### Expect the config of a Rust or C# SDK as JSON text
+
+`core/config.rs` and `core/Config.cs` hold the part of the model that a client
+reads when it runs. Up to 256 KB of JSON, both held it as code that builds each
+value, which costs a compiler far more than a string does. `core/config.rs` now
+holds the JSON at every size, and `core/Config.cs` does from 64 KB on. The SDK
+parses the text once, where the first client needs it, and in Rust once in each
+thread.
+
+Compiling the crate of a Rust SDK in release mode took, in processor time and
+in memory at its peak:
+
+| Entities, each with an `id` and ten more fields | As code | As JSON |
+| --- | --- | --- |
+| 2 | 23 s, 448 MB | 23 s, 433 MB |
+| 10 | 42 s, 1.2 GB | 33 s, 461 MB |
+| 21 | 84 s, 2.7 GB | 37 s, 503 MB |
+| 40 | 244 s, 7.9 GB | 57 s, 575 MB |
+
+A C# SDK of 100 such entities took 23 to 24 seconds where it took 31 to 33, and
+its compiler 490 MB where it held 640 to 750 MB.
+
+`make_config`, `shared_config`, `MakeConfig` and `SharedConfig` return the same
+values as before, so no code that calls them changes. A project that sets
+`main.kit.config.repr` to `'literal'` still gets the code in C#, and in Rust now
+gets the JSON.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
