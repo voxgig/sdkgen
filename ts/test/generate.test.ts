@@ -5897,7 +5897,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       strictEqual(said('rockspec_format'), '3.0', 'an older format refuses the fields the rockspec has')
 
       const listed = [...spec.matchAll(/^ {4}\["([^"]+)"\] = "([^"]+)",$/gm)].map((m) => [m[1], m[2]])
-      const held = files.filter((path) => path.endsWith('.lua') && !/^(test|feature|utility)\//.test(path)).sort()
+      // A file outside this folder only forwards a name, and stays with the checkout.
+      const held = files.filter((path) => path.endsWith('.lua') && path.startsWith('demo_')).sort()
       ok(50 < held.length, 'the SDK holds ' + held.length + ' modules')
       deepStrictEqual(listed.map(([, path]) => path), held)
       deepStrictEqual(listed.map(([name]) => name),
