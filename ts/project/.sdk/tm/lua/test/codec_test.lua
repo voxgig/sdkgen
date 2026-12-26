@@ -52,7 +52,7 @@ while true do
   local h = conn:receive("*l")
   if h == nil or h == "" then break end
   local k, v = h:match("^([^:]+):%s*(.*)$")
-  if k ~= nil then headers[ascii.lower(k)] = v end
+  if k ~= nil then headers[k:lower()] = v end
 end
 local body = ""
 local len = tonumber(headers["content-length"] or "0") or 0
@@ -810,7 +810,7 @@ local function readable(c)
       local line = head:match("^[^\r\n]*")
       c.method, c.url = line:match("^(%S+)%s+(%S+)")
       c.headers = {}
-      for k, v in head:gmatch("\r\n([^:\r\n]+):%s*([^\r\n]*)") do c.headers[ascii.lower(k)] = v end
+      for k, v in head:gmatch("\r\n([^:\r\n]+):%s*([^\r\n]*)") do c.headers[k:lower()] = v end
       if MODE == "limits" and c.url:match("^/stall%-upload") then
         c.upload, c.state, c["until"] = true, "hold", socket.gettime() + STALL
       else
@@ -821,7 +821,7 @@ local function readable(c)
   if c.state == "body" then
     local done, body = false, nil
     local len = tonumber(c.headers["content-length"] or "")
-    if ascii.lower(c.headers["transfer-encoding"] or ""):find("chunked") then
+    if (c.headers["transfer-encoding"] or ""):lower():find("chunked") then
       local out, rest = {}, c.buf
       while true do
         local size, after = rest:match("^(%x+)\r\n()")

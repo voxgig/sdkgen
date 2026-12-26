@@ -21552,7 +21552,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'lua',
     runner: 'test/feature/binary/binary_test.lua',
     needs: 'lua with busted, dkjson and luasocket',
-    core: /^utility\/binary\.lua$/,
+    core: /^[^/]+\/utility\/binary\.lua$/,
     prepare: () => null,
     command: () => {
       const lua = mediaLua()

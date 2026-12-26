@@ -158,13 +158,13 @@ while true do
       local h = conn:receive("*l")
       if h == nil or h == "" then break end
       local k, v = h:match("^([^:]+):%s*(.*)$")
-      if k then headers[ascii.lower(k)] = v end
+      if k then headers[k:lower()] = v end
     end
     local body = ""
     if headers["content-length"] then
       local n = tonumber(headers["content-length"])
       if n > 0 then body = conn:receive(n) or "" end
-    elseif ascii.lower(headers["transfer-encoding"] or ""):find("chunked") then
+    elseif (headers["transfer-encoding"] or ""):lower():find("chunked") then
       while true do
         local size = tonumber((conn:receive("*l") or "0"):match("%x+") or "0", 16)
         if size == 0 then conn:receive("*l") break end
@@ -3004,7 +3004,7 @@ while true do
       local h = conn:receive("*l")
       if h == nil or h == "" then break end
       local k, v = h:match("^([^:]+):%s*(.*)$")
-      if k then headers[ascii.lower(k)] = v end
+      if k then headers[k:lower()] = v end
     end
     local pf = io.open(CTL .. "/plan", "rb")
     local plan = load(pf:read("a"))()
@@ -3427,7 +3427,7 @@ while true do
       local h = conn:receive("*l")
       if h == nil or h == "" then break end
       local k, v = h:match("^([^:]+):%s*(.*)$")
-      if k then headers[ascii.lower(k)] = v end
+      if k then headers[k:lower()] = v end
     end
     local fault = dofile(CTL .. "/fault")
     local method, target = line:match("^(%S+)%s+(%S+)")
@@ -3448,7 +3448,7 @@ while true do
     else
       if 0 < n then
         body = conn:receive(n) or ""
-      elseif ascii.lower(headers["transfer-encoding"] or ""):find("chunked") then
+      elseif (headers["transfer-encoding"] or ""):lower():find("chunked") then
         while true do
           local size = tonumber((conn:receive("*l") or "0"):match("%x+") or "0", 16)
           if size == 0 then conn:receive("*l") break end

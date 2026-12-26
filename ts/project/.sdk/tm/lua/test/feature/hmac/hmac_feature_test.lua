@@ -263,7 +263,7 @@ local SERVER = [[
       local line = sock:receive("*l")
       if line == nil or line == "" then break end
       local name, value = string.match(line, "^([^:]+):%s*(.-)%s*$")
-      if name then headers[ascii.lower(name)] = value end
+      if name then headers[string.lower(name)] = value end
     end
     local length = tonumber(headers["content-length"] or "0")
     local body = length > 0 and sock:receive(length) or ""

@@ -676,8 +676,8 @@ describe("PrimaryUtility", function()
       while true do
         local name, value = string.match(sock:receive("*l") or "", "^([^:]+):%s*(.*)$")
         if not name then break end
-        fields[#fields + 1] = ascii.lower(name) .. "=" .. value
-        if ascii.lower(name) == "content-length" then length = tonumber(value) or 0 end
+        fields[#fields + 1] = string.lower(name) .. "=" .. value
+        if string.lower(name) == "content-length" then length = tonumber(value) or 0 end
       end
       if length > 0 then fields[4] = sock:receive(length) or "" end
       io.stdout:write(table.concat(fields, "\t"), "\n")

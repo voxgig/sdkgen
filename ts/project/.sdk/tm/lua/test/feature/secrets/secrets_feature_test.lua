@@ -1333,7 +1333,7 @@ describe("secrets", function()
         while true do
           local name, value = string.match(sock:receive("*l") or "", "^([^:]+):%s*(.*)$")
           if not name then break end
-          if ascii.lower(name) == "content-length" then length = tonumber(value) or 0 end
+          if string.lower(name) == "content-length" then length = tonumber(value) or 0 end
         end
         local body = length > 0 and (sock:receive(length) or "") or ""
         local where = srv == api and "origin" or "other"

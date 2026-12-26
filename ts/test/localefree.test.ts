@@ -12,7 +12,11 @@ import { SCAFFOLD, bundledTargets, generateFiles, makeModel, makeRoot } from './
 // Turkish `I` in small is not `i`, and in German 2.5 is written 2,5.
 // An SDK reads and writes the same everywhere, so its own code calls none of
 // them. `finds` holds a call that each part of the pattern is there for.
-type Row = { targets: string[], follows: RegExp, finds: string[] }
+type Row = { targets: string[], follows: RegExp, finds: string[], apart?: Apart }
+
+// A program a test gives an interpreter of its own: it takes no locale and
+// holds none of the test's names.
+type Apart = { text: RegExp, held: RegExp }
 
 // A printf conversion of a fraction, told from a percent-encoded byte.
 const FRACTION = '%[-+ #0,]*[\\d*]?(?:\\.(?:\\d+|\\*))?l?[efg](?![0-9A-Fa-f])'
@@ -30,6 +34,7 @@ const ROWS: Row[] = [
     targets: ['lua'],
     follows: new RegExp('\\bstring\\.(?:lower|upper)\\b|:(?:lower|upper)\\(\\)|\\bformat\\(' + QUOTED),
     finds: ['string.lower(name)', 'name:upper()', 'string.format("%.1f", n)'],
+    apart: { text: /\[(=*)\[\n[\s\S]*?\]\1\]/g, held: /\bascii\.\w+/ },
   },
   {
     targets: ['clojure'],
@@ -90,8 +95,14 @@ function templates(target: string): string[] {
 }
 
 function calls(row: Row, path: string, text: string): string[] {
-  return [...text.matchAll(new RegExp(row.follows, 'g'))].map((m) =>
-    path + ':' + text.slice(0, m.index).split('\n').length + ': ' + m[0])
+  const at = (index: number) => path + ':' + text.slice(0, index).split('\n').length + ': '
+  const astray: string[] = []
+  const own = null == row.apart ? text : text.replace(row.apart.text, (program, _level, index) => {
+    const name = row.apart!.held.exec(program)
+    if (null != name) astray.push(at(index + name.index) + name[0] + ' in a program of its own')
+    return program.replace(/[^\n]/g, ' ')
+  })
+  return [...own.matchAll(new RegExp(row.follows, 'g'))].map((m) => at(m.index) + m[0]).concat(astray)
 }
 
 
@@ -108,6 +119,14 @@ describe('no SDK reads or writes by the locale of its process', () => {
         ok(0 < calls(row, 'sample', call).length, row.targets.join(' ') + ': not found: ' + call)
       }
     }
+  })
+
+  test('a program a lua test starts keeps the interpreter\'s own calls and names none of the test\'s', () => {
+    const row = ROWS.find((one) => null != one.apart)!
+    const starts = (line: string) => calls(row, 'sample', 'local SERVER = [==[\nlocal k = "K"\n' + line + '\n]==]\nk:lower()\n')
+    deepStrictEqual(starts('k = k:lower()'), ['sample:5: :lower()'])
+    deepStrictEqual(starts('k = ascii.lower(k)'),
+      ['sample:5: :lower()', 'sample:3: ascii.lower in a program of its own'])
   })
 
   test('no template makes such a call', () => {
