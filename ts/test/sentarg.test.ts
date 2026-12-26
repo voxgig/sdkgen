@@ -227,4 +227,17 @@ describe('the SDK of an API whose every route requires its key', () => {
       ok(!/my_key|MyKey/.test(file(place, 'ts/src/DemoTypes.ts') + file(place, 'go/entity/types.go')), place)
     }
   })
+
+  // The type of a list whose routes ask for the key holds no field of the record.
+  test('refuses what each target\'s validate test sends', async () => {
+    const SDKS = ['ts', 'js', 'go', 'py', 'php', 'rb', 'lua', 'csharp', 'java', 'kotlin',
+      'scala', 'swift', 'rust', 'c', 'cpp', 'zig', 'perl', 'clojure', 'elixir', 'ocaml']
+    const files = await generateFiles(
+      makeModel(SDKS, undefined, keyedRoutes('query', 'api_key'), ['test', 'validate']), makeRoot())
+    const mistyped = /(list|load|create)\b(?:(?!list\b|load\b|create\b)[^;]){0,90}?\bid\b[^0-9\n]{1,24}\b1\b/gi
+    const calls = SDKS.map((target) => [target, ...new Set(Object.keys(files)
+      .filter((path) => path.startsWith(target + '/') && !/schema/i.test(path))
+      .flatMap((path) => [...files[path].matchAll(mistyped)].map((found) => found[1].toLowerCase())))])
+    deepStrictEqual(calls, SDKS.map((target) => [target, 'load']))
+  })
 })

@@ -493,6 +493,12 @@ object SdkTestMain {
       val srv: FetcherFn = (c, u, fd) => { n(0) += 1; throw c.makeError("boom", "boom") }
       val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
       val r = h.op(fhOp("load")); check("retry.transportError.fail", !r.ok, "expected failure"); eqI("retry.transportError.attempts", 3, n(0)) }
+    { val secret = "sk-retry-secret-0123456789"; val rf = new RetryFeature()
+      val srv: FetcherFn = (c, u, fd) => throw new IllegalStateException("no answer from " + u + "?key=" + secret)
+      val h = fhMake(srv, fhF(rf, om("retries" -> I(1), "minDelay" -> I(0))))
+      h.utility.cleanAdd(h.rootctx, secret)
+      h.op(fhOp("load")); check("retry.record.masksASecretItsErrorQuotes",
+        String.valueOf(rf.retries.get(0).get("error")).endsWith("?key=[redacted]"), "record " + rf.retries) }
     { val n = new Array[Int](1)
       val srv: FetcherFn = (c, u, fd) => { n(0) += 1; if (n(0) < 2) null else fhResponse(200, om("ok" -> B(true)), null) }
       val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))

@@ -38,6 +38,12 @@ static voxgig_value* rep_boom(void* ud, int64_t n, voxgig_value* fd, Context* ct
   *e = context_make_error(ctx, "boom", "boom");
   return NULL;
 }
+#define RETRY_SECRET "sk-retry-secret-0123456789"
+static voxgig_value* rep_quotes_secret(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd;
+  *e = context_make_error(ctx, "boom", "no answer from http://h.test/item?key=" RETRY_SECRET);
+  return NULL;
+}
 static voxgig_value* rep_nil_then_ok(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)ud; (void)fd; (void)ctx; *e = NULL;
   if (n < 2) return v_undef();
@@ -480,6 +486,19 @@ static void test_retry_retries_transport_error_then_returns_it(void) {
   FhOpResult res = fh_op(&h, op_load());
   CHECK(!res.ok, "retry transport error: expected failure");
   CHECK_INT_EQ(rec_count(calls), 3, "retry transport error: 3 attempts");
+}
+
+static void test_retry_record_masks_a_secret_its_error_quotes(void) {
+  if (!fh_present("retry")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_quotes_secret, NULL, &calls);
+  Feature* rf = feature_retry_new();
+  FhFeat feats[] = {{rf, cmap(2, "retries", v_num(1), "minDelay", v_num(0))}};
+  FhHarness h = fh_make_opts(cmap(1, "clean", cmap(1, "values", clist(1, v_str(RETRY_SECRET)))),
+                             srv, feats, 1);
+  fh_op(&h, op_load());
+  CHECK_STR_EQ(get_str(getp(feature_track(rf), "oldest"), "error"),
+               "no answer from http://h.test/item?key=[redacted]", "retry record: the secret is masked");
 }
 
 static void test_retry_retries_nil_transport_result(void) {
@@ -2764,6 +2783,7 @@ int main(void) {
   RUN(test_retry_gives_up_after_budget);
   RUN(test_retry_does_not_retry_non_retryable_status);
   RUN(test_retry_retries_transport_error_then_returns_it);
+  RUN(test_retry_record_masks_a_secret_its_error_quotes);
   RUN(test_retry_retries_nil_transport_result);
   RUN(test_retry_honours_server_retry_after);
   RUN(test_retry_keeps_the_last_max_records);

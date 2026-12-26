@@ -190,7 +190,7 @@ class RetryFeature extends BaseFeature {
     retries.push({
       attempt,
       status: res && res.status,
-      error: res instanceof Error ? res.message : undefined,
+      error: res instanceof Error ? ctx.utility.clean(ctx, res.message) : undefined,
       wait,
     })
     const max = null == this._options.max ? 1000 : this._options.max

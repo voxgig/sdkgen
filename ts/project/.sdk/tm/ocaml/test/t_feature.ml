@@ -201,6 +201,19 @@ let () =
             check_int "records" (size retries) kept;
             check "the oldest record" (veq (oldest retries "attempt") (if kept > 0 then Num 2. else Noval)))
           max_cases);
+    test "retry.the_record_masks_a_secret_its_error_quotes" (fun () ->
+        let secret = "sk-retry-secret-0123456789" in
+        let quoting url = "no answer from " ^ url ^ "?key=" ^ secret in
+        List.iter (fun (what, server) ->
+            let cleancfg = Sdk_runtime.make_clean_config (empty_map ()) in
+            let h = make_client ~server ~cleancfg [("retry", jo [("retries", Num 1.); ("minDelay", Num 0.)])] in
+            h.h_utility.u_clean_add h.h_rootctx secret;
+            ignore (op h ~op:"load" ());
+            let kept = vs_str (oldest (getp (track h "retry") "retries") "error") in
+            check (what ^ " reads " ^ kept)
+              (substr_contains kept "?key=[redacted]" && not (substr_contains kept secret)))
+          [("a returned error", (fun ctx url _ -> (Noval, Some (ctx_make_error ctx "boom" (quoting url)))));
+           ("a raised one", (fun _ url _ -> failwith (quoting url)))]);
     test "retry.transient_then_succeeds" (fun () ->
         let c = make_clock () in
         let h = make_client [

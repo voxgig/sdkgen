@@ -74,7 +74,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
       }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
-      track(attempt + 1, res, err, wait)
+      track(ctx, attempt + 1, res, err, wait)
       sleep(ctx, fetchdef, wait)
       attempt++
 
@@ -179,7 +179,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
     }
   }
 
-  private fun track(attempt: Int, res: Any?, err: RuntimeException?, wait: Int) {
+  private fun track(ctx: Context, attempt: Int, res: Any?, err: RuntimeException?, wait: Int) {
     val entry = linkedMapOf<String, Any?>()
     entry["attempt"] = attempt
     entry["wait"] = wait
@@ -188,7 +188,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
       entry["status"] = status
     }
     if (err != null) {
-      entry["error"] = err.message
+      entry["error"] = ctx.utility!!.clean(ctx, err.message)
     }
 
     synchronized(this.lock) {

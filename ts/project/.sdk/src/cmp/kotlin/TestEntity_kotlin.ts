@@ -329,7 +329,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
     }
 
     if (dobasic) {
-      Content(failureTests(SDK, entity, accessor))
+      Content(failureTests(SDK, props.entity, accessor))
     }
     Content(routeTest(SDK, entity, accessor))
     Content(directRouteTest(SDK, model, entity))

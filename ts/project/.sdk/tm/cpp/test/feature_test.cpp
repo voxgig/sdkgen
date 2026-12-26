@@ -424,6 +424,20 @@ static void retry_retriesTransportErrorThenReturnsIt() {
   ASSERT_EQ(*n, 3, "expected 3 attempts");
 }
 
+static void retry_theRecordMasksASecretItsErrorQuotes() {
+  if (!have({"retry"})) return;
+  const std::string secret = "sk-retry-secret-0123456789";
+  FetcherFn server = [secret](CtxPtr ctx, const std::string& url, const Value&) -> Value {
+    throw ctx->makeError("boom", "no answer from " + url + "?key=" + secret);
+  };
+  auto rf = std::make_shared<RetryFeature>();
+  auto h = fhMakeOpts(fhMap({{"clean", fhMap({{"values", vlist({Value(secret)})}})}}), server,
+    {FF(rf, fhMap({{"retries", Value(1)}, {"minDelay", Value(0)}}))});
+  h->op(fhOp("load"));
+  const std::string kept = vs::jsonify(rf->retries, 0);
+  ASSERT_TRUE(kept.find("?key=[redacted]") != std::string::npos, "expected the secret masked, got " + kept);
+}
+
 static void retry_retriesNilTransportResult() {
   if (!have({"retry"})) return;
   auto n = std::make_shared<int>(0);
@@ -2199,6 +2213,7 @@ int main() {
   T_RUN(retry_givesUpAfterBudget);
   T_RUN(retry_doesNotRetryNonRetryableStatus);
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
+  T_RUN(retry_theRecordMasksASecretItsErrorQuotes);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
   T_RUN(retry_keepsTheLastMaxRecords);

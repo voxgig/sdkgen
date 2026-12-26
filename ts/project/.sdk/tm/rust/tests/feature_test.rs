@@ -543,6 +543,30 @@ fn feature_retry_retries_transport_error_then_returns_it() {
 }
 
 #[test]
+fn feature_retry_record_masks_a_secret_its_error_quotes() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let server: RUSTCRATE::FetcherFn = Rc::new(|ctx: &Rc<Context>, url: &str, _f: &Value| {
+        Err(ctx.make_error("boom", &format!("no answer from {}?key={}", url, AK_SECRET)))
+    });
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&rf),
+            jo(vec![("retries", Value::Num(1.0)), ("minDelay", Value::Num(0.0))]),
+        )],
+    );
+    h.utility.clean_add(&h.rootctx, AK_SECRET);
+    h.op(opspec("load"));
+    let feature = rf.borrow();
+    let track = feature.track.borrow();
+    let text = vs::stringify(&getp(&track.retries[0], "error"), None, false);
+    assert!(text.ends_with("?key=[redacted]"), "{}", text);
+}
+
+#[test]
 fn feature_retry_retries_nil_transport_result() {
     if !fh_present(&["retry"]) {
         return;

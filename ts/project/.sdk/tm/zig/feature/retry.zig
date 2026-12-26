@@ -121,7 +121,7 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
                 return ctx.fail_err(spent(if (failed) |f| f.msg else "", cause));
             }
             const wait = backoff(options, null, attempt, min_delay, max_delay, factor);
-            track_attempt_err(track, options, attempt + 1, ctx.pending_err, wait);
+            track_attempt_err(ctx, track, options, attempt + 1, ctx.pending_err, wait);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         }
@@ -222,11 +222,11 @@ fn track_attempt_ok(track: *RetryTrack, options: Value, attempt: i64, res: Value
     track_retry(track, options, entry);
 }
 
-fn track_attempt_err(track: *RetryTrack, options: Value, attempt: i64, e: ?*err.ProjectNameError, wait: i64) void {
+fn track_attempt_err(ctx: *Context, track: *RetryTrack, options: Value, attempt: i64, e: ?*err.ProjectNameError, wait: i64) void {
     const entry = h.omap();
     h.setp(entry, "attempt", h.vnum(attempt));
     h.setp(entry, "wait", h.vnum(wait));
-    if (e) |pe| h.setp(entry, "error", h.vstr(pe.msg));
+    if (e) |pe| h.setp(entry, "error", h.vstr(ctx.util().clean_str(ctx, pe.msg)));
     track_retry(track, options, entry);
 }
 

@@ -305,6 +305,19 @@ class FeatureTest {
   }
 
   @Test
+  fun retry_theRecordMasksASecretItsErrorQuotes() {
+    assumeFeatures("retry")
+    val rf = RetryFeature()
+    val h = akWithSecret(fhMake(
+      { _, url, _ -> throw IllegalStateException("no answer from $url?key=$akSecretValue") },
+      fhF(rf, fhMap("retries", 1, "minDelay", 0)),
+    ))
+    h.op(fhOp("load"))
+    assertTrue(rf.retries[0]["error"].toString().endsWith("?key=[redacted]"),
+      "the record quotes the secret: " + rf.retries)
+  }
+
+  @Test
   fun retry_retriesNilTransportResult() {
     assumeFeatures("retry")
     val n = intArrayOf(0)

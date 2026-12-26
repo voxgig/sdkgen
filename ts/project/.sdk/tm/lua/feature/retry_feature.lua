@@ -236,6 +236,7 @@ function RetryFeature:_track(ctx, attempt, res, err, wait)
     else
       errmsg = tostring(err)
     end
+    errmsg = ctx.utility.clean(ctx, errmsg)
   end
   local retries = client._retry.retries
   table.insert(retries, {

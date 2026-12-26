@@ -462,6 +462,19 @@ final class FeatureRetryTest: XCTestCase {
     XCTAssertEqual(n, 3)
   }
 
+  func testTheRecordMasksASecretItsErrorQuotes() {
+    if Fh.skipWithout("retry") { return }
+    let server: FetcherFunc = { ctx, url, _ in
+      throw ctx.makeError("boom", "no answer from \(url)?key=\(actionSecret)")
+    }
+    let rf = RetryFeature()
+    let h = Fh.make(server, (rf, vm(("retries", .int(1)), ("minDelay", .int(0)))))
+    h.utility.cleanAdd(h.rootctx, .string(actionSecret))
+    _ = h.op(FhOpSpec(op: "load"))
+    let kept = rf.retries.first?.entries["error"]?.asString ?? ""
+    XCTAssertTrue(kept.hasSuffix("?key=" + actionMask), "the record reads \(kept)")
+  }
+
   func testRetriesNullTransportResult() {
     if Fh.skipWithout("retry") { return }
     var n = 0

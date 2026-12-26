@@ -750,8 +750,10 @@ let () =
           getp s "kind" <> Str "hmac" && where_of s = credin
           && name_of s = name_of (Lazy.force cred_scheme)) schemes in
       List.iter (fun scheme ->
-          let what = stringify (getp scheme "name") in
-          let auth () = jo [("scheme", getp scheme "name")] in
+          let name = getp scheme "name" in
+          let what = stringify name in
+          (* A lone scheme can have no name to choose it by. *)
+          let auth () = if name = Str "" then jo [] else jo [("scheme", name)] in
           let (r, fetch) = recorder () in
           let sent = ref [] in
           token_server r (fun token ->

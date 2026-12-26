@@ -167,9 +167,9 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         status = res.get("status") if isinstance(res, dict) else None
         error = None
         if raised is not None:
-            error = str(raised)
+            error = ctx.utility.clean(ctx, str(raised))
         elif err is not None:
-            error = str(err)
+            error = ctx.utility.clean(ctx, str(err))
 
         client = self.client
         with self._lock:

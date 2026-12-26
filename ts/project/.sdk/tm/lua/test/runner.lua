@@ -970,7 +970,9 @@ function runner.set_of(opts)
     local val = runner.walk(opts, runner.path_of(id))
     if val ~= nil then runner.place(scope, runner.path_of(id), val) end
   end
-  local client = require("project-name-_sdk").test(nil, scope)
+  -- Options no client takes use no set; building the client says why.
+  local ok, client = pcall(require("project-name-_sdk").test, nil, scope)
+  if not ok then return nil end
   local name = runner.walk(client:options(), runner.path_of("auth.scheme"))
   for _, set in ipairs(sets()) do
     if set.name == name then return set end
