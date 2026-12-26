@@ -2458,13 +2458,12 @@ source go on every exit, success included: a stream is returned or
 cancelled, and a file's handle closed.
 
 `token()` returns plain data: the entity, its match less any list or map in
-it, the offset, the size,
-the session URL where the server gave one, and `sha256`, the base64 SHA-256
-of the bytes the server has acknowledged, where the runtime has SHA-256 and
-the source could be hashed from its start. It is a capability, registered as
-a secret when it is made, and the SDK writes it nowhere. `resume(token)`
-returns a new instance of the entity, ready to send; a token for another
-entity or dialect, or one that is malformed, fails with
+it, the offset, the size, the session URL where the server gave one, and
+`sha256`, the base64 SHA-256 of the bytes the server has acknowledged, where
+the runtime has SHA-256 and the source could be hashed from its start. It is a
+capability, registered as a secret when it is made, and the SDK writes it
+nowhere. `resume(token)` returns a new instance of the entity, ready to send; a
+token for another entity or dialect, or one that is malformed, fails with
 `binary_resume_invalid`. So does a token whose URL carries a user name or
 password, is not `http` or `https`, or is on an origin that is neither the
 API's own nor a host in `hosts`, and one whose offset is past its size.
