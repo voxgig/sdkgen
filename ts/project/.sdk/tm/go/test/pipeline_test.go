@@ -529,9 +529,9 @@ func TestPipelineDirectLetsGoUnread(t *testing.T) {
 			status = 204
 		}
 		client := newClient(atPath(map[string]any{
-			"auth":  nil,
+			"auth":  map[string]any{"active": false},
 			"base":  "http://direct.test/api",
-			"allow": map[string]any{"op": "direct"},
+			"allow": map[string]any{"op": []any{"direct"}},
 			"system": map[string]any{
 				"fetch": func(string, map[string]any) (map[string]any, error) {
 					res := fhHeld(status, body)
