@@ -1162,13 +1162,15 @@ ${capability}int main(void) {
     CHECK_STR_EQ(rm->entries[2].key, "plain", "an ordinary name is kept");
   }
 
-  // The generated config's own clean block is honoured, and left unchanged.
+  // The generated config's own clean block is honoured, and left unchanged. In
+  // test mode, where a required option is not asked for.
   {
     voxgig_value* config = cmap(1, "options", at_path(cmap(1, "clean", cmap(2,
       "keys", clist(1, v_str("zzsens")), "values", clist(1, v_str("CONFIG-SEEDED-1"))))));
     CtxSpec cs;
     memset(&cs, 0, sizeof(cs));
-    cs.options = at_path(cmap(1, "clean", cmap(1, "values", clist(1, v_str("CALLER-SEEDED-2")))));
+    cs.options = at_path(cmap(2, "clean", cmap(1, "values", clist(1, v_str("CALLER-SEEDED-2"))),
+      "test", cmap(1, "active", v_bool(true))));
     cs.config = config;
     Context* cctx = make_context_util(cs, NULL);
     cctx->options = make_options_util(cctx, NULL);

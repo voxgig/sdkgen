@@ -8,7 +8,7 @@ import {
   canonScalarKey,
   envName,
   fact,
-  optionPairs,
+  clientPairs,
   requiredItems,
   serverVariableOption,
   stringLiteral,
@@ -129,12 +129,13 @@ function kotlinOptions(pairs: OptionPairs, nest: string, lines = false): string 
 
 
 // The options a quick start's client is given: its credential read from the
-// environment where the start shows one, and each server variable the URL has
-// no default for.
-function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+// environment where the start shows one, each server variable the URL has no
+// default for, and each option the model requires.
+function quickOptions(model: any, target: any, showKey: boolean,
+  showSecret: boolean): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [first, second] = credentialIds(model)
-  return optionPairs(model, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != first ?
       [[first, `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != second ?

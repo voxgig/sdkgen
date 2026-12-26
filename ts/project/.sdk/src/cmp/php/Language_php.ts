@@ -96,6 +96,10 @@ const LANG: Language = {
     literal,
   },
 
+  value: {
+    map: (pairs) => `[${pairs.map(([k, v]) => `${literal(k)} => ${v}`).join(', ')}]`,
+  },
+
   words: 'snake',
 
   example: {

@@ -350,7 +350,7 @@ final class ConstructionTest: XCTestCase {
 
   // Options for a live client that turns each of these features on.
   private func turningOn(_ names: [String], testmode: Bool = false) -> VMap {
-    let opts = SdkRunner.atPath(vm(("base", .string(base)), ("auth", off)))
+    let opts = SdkRunner.asGiven(vm(("base", .string(base)), ("auth", off)))
     for name in names {
       SdkRunner.place(opts, activePath(name), .bool(true))
     }
@@ -611,7 +611,6 @@ final class ConstructionTest: XCTestCase {
       let statuses = featurePath("retry", "statuses")
       let opts = placed(featurePath("retry", "active"), .bool(true))
       let one = Value.list(VList([.int(503)]))
-      SdkRunner.place(opts, featurePath("retry", "jitter"), .bool(false))
       SdkRunner.place(opts, statuses, one)
       XCTAssertEqual(one, try made(opts, statuses))
     }
@@ -639,7 +638,7 @@ final class ConstructionTest: XCTestCase {
       let given = placed(SdkRunner.pathOf("base"), .string(base))
       SdkRunner.place(given, path, .map(VMap()))
       SdkRunner.place(given, SdkRunner.pathOf("auth.active"), .bool(false))
-      let made = try ProjectNameSDK(given).options()
+      let made = try ProjectNameSDK(SdkRunner.filled(given)).options()
       for entry in typed where entry.path.hasPrefix(path + ".") {
         XCTAssertEqual(entry.dflt, optionWalk(.map(made), entry.path), entry.path)
       }

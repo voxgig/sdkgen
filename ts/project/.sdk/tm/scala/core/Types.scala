@@ -45,7 +45,7 @@ type BodyEncoder = (Context, Object, JMap[String, Object]) => BodyEncoded
 // whether it is retired, and why no scheme of the SDK reads it, where none does.
 final case class OptionEntry(slot: Int, path: String, home: String, was: List[String],
     active: Boolean, required: Boolean, secret: Boolean, retired: String, earlier: OptionEarlier,
-    default: Object, feature: String, key: String, unused: String = null)
+    default: Object, feature: String, key: String, unused: String = null, example: Object = null)
 
 // A former form of an option, refused before validation: where, what kind, and the words.
 final case class OptionEarlier(at: String, from: String, code: String, text: String)
@@ -73,7 +73,7 @@ object OptionEntry {
       OptionEntry(e.get("slot") match { case n: java.lang.Number => n.intValue; case _ => -1 },
         text("path"), text("home"), was, flag("active"), flag("required"), flag("secret"),
         text("retired"), OptionEarlier.of(e.get("earlier")), e.get("default"), text("feature"),
-        text("key"), text("unused"))
+        text("key"), text("unused"), e.get("example"))
     case _ => null
   }
 }

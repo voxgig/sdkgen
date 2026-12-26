@@ -45,7 +45,7 @@ import ${MODULE}
 ${showKey ? 'import Foundation\n' : ''}
 `)
 
-  const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
+  const ctor = quickClient(model, quickOptions(model, target, showKey, showSecret))
 
   Content(`${ctor}
 

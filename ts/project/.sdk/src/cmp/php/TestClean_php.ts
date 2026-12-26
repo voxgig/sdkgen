@@ -1096,14 +1096,16 @@ class CleanTest extends TestCase
         $this->assertNotNull($codederr, 'the coded hook should fail the operation');
 
         // The generated config's own clean block is read beside the caller's,
-        // and is not changed by it.
+        // and is not changed by it. In test mode, where a required option is
+        // not asked for.
         $cfgclean = ['keys' => ['zzsens'], 'values' => [self::CANARY['config']]];
         $config = ['options' => ${Name}TestRunner::atPath(['clean' => $cfgclean])];
         $util = $hooked->get_utility();
         $cfgctx = new ${Name}Context([
             'utility' => $util,
             'config' => $config,
-            'options' => ${Name}TestRunner::atPath(['clean' => ['values' => [self::CANARY['value']]]]),
+            'options' => ${Name}TestRunner::atPath([
+                'clean' => ['values' => [self::CANARY['value']]], 'test' => ['active' => true]]),
         ], null);
         $cfgctx->options = ($util->make_options)($cfgctx);
         $seeded = ($util->clean)($cfgctx, 'config ' . self::CANARY['config'] . ' caller ' . self::CANARY['value']);

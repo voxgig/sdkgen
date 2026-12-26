@@ -71,6 +71,7 @@ public struct OptionEntry {
   public let earlier: OptionEarlier?
   // `default` is a Swift keyword, so the default is dflt.
   public let dflt: Value
+  public let example: Value
   public let feature: String?
   public let key: String?
   public let unused: String?
@@ -88,6 +89,7 @@ public struct OptionEntry {
     retired = gp(entry, "retired").asString
     earlier = OptionEarlier(gp(entry, "earlier"))
     dflt = entry.asMap?.entries["default"] ?? .noval
+    example = entry.asMap?.entries["example"] ?? .noval
     feature = gp(entry, "feature").asString
     key = gp(entry, "key").asString
     unused = gp(entry, "unused").asString

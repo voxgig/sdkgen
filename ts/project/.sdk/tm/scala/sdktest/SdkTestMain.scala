@@ -1226,12 +1226,15 @@ object SdkTestMain {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
 
-    // The config declares each feature named here: makeOptions refuses any other.
-    // The order makeOptions resolves is in the table it leaves on the context.
+    // The config declares each feature named here, and the server the options
+    // name: makeOptions refuses any other. The order makeOptions resolves is in
+    // the table it leaves on the context.
     var resolved: Context = null
     def resolve(feature: Object): JMap[String, Object] = {
       val options = SdkTestSupport.atPath(om("feature" -> feature))
-      val cfg = om("options" -> new LinkedHashMap[String, Object](),
+      val server = om("name" -> OptionUtility.walk(options, SdkTestSupport.pathOf("server.name")),
+        "url" -> "https://order.example.test")
+      val cfg = om("options" -> new LinkedHashMap[String, Object](), "servers" -> jl(server),
         "feature" -> om("cache" -> om(), "metrics" -> om(), "retry" -> om(), "test" -> om()))
       val ctxmap = new LinkedHashMap[String, Object]()
       ctxmap.put("client", client); ctxmap.put("utility", utility)
@@ -1270,7 +1273,7 @@ object SdkTestMain {
 
     // map form without test -> names ordered deterministically.
     eq("featureOrder.mapNoTest", "cache,retry",
-      order(resolve(om("retry" -> om("active" -> B(true), "jitter" -> B(false)), "cache" -> om("active" -> B(true))))))
+      order(resolve(om("retry" -> om("active" -> B(true)), "cache" -> om("active" -> B(true))))))
   }
 
   // ---- entity stream() through the mock transport --------------------------

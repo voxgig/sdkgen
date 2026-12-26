@@ -957,7 +957,8 @@ static void a_registered_value_used_as_a_name_is_masked() {
 }
 
 
-// The generated config's own clean block is honoured, and left unchanged.
+// The generated config's own clean block is honoured, and left unchanged. In
+// test mode, where a required option is not asked for.
 static void the_generated_configs_own_clean_block_is_honoured() {
   auto client = construct(vmap());
   UtilityPtr utility = client->getUtility();
@@ -966,7 +967,8 @@ static void the_generated_configs_own_clean_block_is_honoured() {
   })}}))}});
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", vlist({Value("CALLER-SEEDED-2")})}})}}));
+  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", vlist({Value("CALLER-SEEDED-2")})}})},
+                                     {"test", vmap({{"active", Value(true)}})}}));
   cs.config = config;
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   utility->makeOptions(ctx);

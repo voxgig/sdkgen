@@ -21,6 +21,7 @@ import {
   assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, shippedPath,
 } from './option'
 import type { OptionRecord } from './option'
+import { placeExamples } from './optspec'
 import {
   EXCHANGE_IDS, EXCHANGE_KINDS, KIND_SLOTS, applyBinding, bindCredentials, kindFeature,
   primaryBasic, primaryBinding, refuseRequiredCredentials, setDrop, slotPaths,
@@ -151,6 +152,7 @@ function applyFacts(model: any): any {
   kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined), undefined,
     legacyRoot(kit))
   placeClientOptspec(kit, kit.fact.optspec)
+  placeExamples(model)
   kit.fact.optdoc = optionDocFacts(optdoc,
     schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, kit.fact.sets, options))
   releaseTags(model)

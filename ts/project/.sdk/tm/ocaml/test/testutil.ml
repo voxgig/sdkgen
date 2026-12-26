@@ -325,45 +325,51 @@ let put (node : value) (path : string) (v : value) : unit =
       go next rest in
   go node (String.split_on_char '.' path)
 
+(* A copy of options, changed while a feature list is the map it names. *)
+let changed (opts : value) (change : value -> unit) : value =
+  let out = clone opts in
+  let named item = match Sdk_helpers.getp item "name" with Str n -> Some n | _ -> None in
+  let flist = match getprop_raw out "feature" with List r -> Some !r | _ -> None in
+  (match flist with
+   | Some items ->
+     let fmap = empty_map () in
+     List.iter (fun item -> match named item with
+         | Some name ->
+           let rest = clone item in
+           ignore (delprop rest (Str "name"));
+           Sdk_helpers.setp fmap name rest
+         | None -> ()) items;
+     Sdk_helpers.setp out "feature" fmap
+   | None -> ());
+  change out;
+  (match flist with
+   | Some items ->
+     let fmap = match getprop_raw out "feature" with Map _ as m -> m | _ -> empty_map () in
+     let held name =
+       let item = Sdk_helpers.jo [("name", Str name)] in
+       (match getprop_raw fmap name with
+        | Map _ as given -> List.iter (fun k -> Sdk_helpers.setp item k (getprop_raw given k)) (keysof given)
+        | _ -> ());
+       item in
+     let listed = List.filter_map named items in
+     let kept = List.map (fun item -> match named item with Some n -> held n | None -> item) items in
+     let rest = List.filter (fun n -> not (List.mem n listed)) (keysof fmap) in
+     Sdk_helpers.setp out "feature" (lst (kept @ List.map held rest))
+   | None -> ());
+  out
+
 (* Deepest first, each value leaves the maps it emptied and merges into a map
- * already at its new path. A feature list is moved as the map it names. *)
+ * already at its new path. *)
 let moved (opts : value) (moves : (string * string) list) : value =
   match opts with
   | Map _ when moves <> [] ->
-    let out = clone opts in
-    let named item = match Sdk_helpers.getp item "name" with Str n -> Some n | _ -> None in
-    let flist = match getprop_raw out "feature" with List r -> Some !r | _ -> None in
-    (match flist with
-     | Some items ->
-       let fmap = empty_map () in
-       List.iter (fun item -> match named item with
-           | Some name ->
-             let rest = clone item in
-             ignore (delprop rest (Str "name"));
-             Sdk_helpers.setp fmap name rest
-           | None -> ()) items;
-       Sdk_helpers.setp out "feature" fmap
-     | None -> ());
-    List.iter (fun (from, to_) -> match take out from with Some v -> put out to_ v | None -> ()) moves;
-    (match flist with
-     | Some items ->
-       let fmap = match getprop_raw out "feature" with Map _ as m -> m | _ -> empty_map () in
-       let held name =
-         let item = Sdk_helpers.jo [("name", Str name)] in
-         (match getprop_raw fmap name with
-          | Map _ as given -> List.iter (fun k -> Sdk_helpers.setp item k (getprop_raw given k)) (keysof given)
-          | _ -> ());
-         item in
-       let listed = List.filter_map named items in
-       let kept = List.map (fun item -> match named item with Some n -> held n | None -> item) items in
-       let rest = List.filter (fun n -> not (List.mem n listed)) (keysof fmap) in
-       Sdk_helpers.setp out "feature" (lst (kept @ List.map held rest))
-     | None -> ());
-    out
+    changed opts (fun out ->
+        List.iter (fun (from, to_) -> match take out from with Some v -> put out to_ v | None -> ()) moves)
   | _ -> opts
 
-(* Options a test writes where the generator sets them, at this SDK's model paths. *)
-let at_path (opts : value) : value = moved opts (moves true)
+(* Options a test writes where the generator sets them, at this SDK's model
+ * paths, with nothing added: for a test whose subject is an option left out. *)
+let as_given (opts : value) : value = moved opts (moves true)
 
 (* Options this SDK hands back, where the generator sets them. *)
 let at_home (opts : value) : value = moved opts (moves false)
@@ -384,11 +390,50 @@ let set_of (opts : value) : value =
          | Noval -> ()
          | v -> put scope at (clone v)) (["auth.scheme"; "server.name"; "base"] @ every_slot ())
    | _ -> ());
-  let held = at_home (Sdk_helpers.client_options (Sdk_client.test_with Noval (at_path scope))) in
+  let held = at_home (Sdk_helpers.client_options (Sdk_client.test_with Noval (as_given scope))) in
   let name = Sdk_helpers.getpath_s held "auth.scheme" in
   match List.find_opt (fun set -> veq (Sdk_helpers.getp set "name") name) (sets ()) with
   | Some set -> set
   | None -> Noval
+
+(* The options the model requires, each with the value a test that leaves it out gives. *)
+let asked : option_entry list =
+  List.filter (fun e -> e.oe_example <> Noval) (Array.to_list Sdk_option.entries)
+
+(* Whether a value put at these keys would replace none. *)
+let rec vacant (node : value) (keys : string list) : bool =
+  match node, keys with
+  | Map _, key :: rest ->
+    (match getprop_raw node key with
+     | Noval -> true
+     | held -> rest <> [] && vacant held rest)
+  | _ -> false
+
+let turned_on (opts : value) (name : string) : bool =
+  let keys = String.split_on_char '.' (path_of ("feature." ^ name ^ ".active")) in
+  Sdk_helpers.is_true (match Sdk_option.walk opts keys with
+      | Noval | Null -> Sdk_option.walk (Sdk_helpers.client_options (Sdk_client.test ())) keys
+      | own -> own)
+
+(* Options at their paths, with the example of each required one a live client
+ * lacks: a feature's only where they, or the model, turn the feature on, and
+ * for the scheme the set their own credential chooses. *)
+let filled (opts : value) : value =
+  if asked = [] then opts else
+    changed (match opts with Map _ -> opts | _ -> empty_map ()) (fun out ->
+        let on id = Sdk_helpers.is_true (Sdk_option.walk out (String.split_on_char '.' (path_of id))) in
+        if not (on "test.active" || on "feature.test.active") then
+          List.iter (fun e ->
+              if vacant out e.oe_keys
+              && (match e.oe_feature with Some name -> turned_on out name | None -> true) then
+                let set = if e.oe_id = "auth.scheme" then set_of (at_home out) else Noval in
+                put out e.oe_path (match Sdk_helpers.getp set "name" with
+                    | Str name when name <> "" -> Str name
+                    | _ -> clone e.oe_example)) asked)
+
+(* Options a test writes where the generator sets them, at this SDK's model
+ * paths, with each one this SDK requires that the test leaves out. *)
+let at_path (opts : value) : value = filled (as_given opts)
 
 (* The scheme of the set a client of these options sends, where that set holds
  * one, as the config's schemes list it; Noval otherwise. *)

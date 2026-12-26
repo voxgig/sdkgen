@@ -243,6 +243,8 @@ func loadTestSpec(t *testing.T) map[string]any {
 // The option placement and scheme helpers every test package shares.
 var (
 	atPath         = testsupport.AtPath
+	asGiven        = testsupport.AsGiven
+	filled         = testsupport.Filled
 	atHome         = testsupport.AtHome
 	pathOf         = testsupport.PathOf
 	homeOf         = testsupport.HomeOf

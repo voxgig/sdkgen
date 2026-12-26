@@ -34,7 +34,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

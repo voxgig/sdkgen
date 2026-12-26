@@ -183,7 +183,9 @@ sub build_client {
   place($opts, path_of('feature'), $features, 1) if defined $features;
   place($opts, path_of('utility'),
     { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
-  return ProjectNameSDK->new($opts);
+  # Outside test mode each required option is set, but the one a refusal names.
+  my ($left) = ($kase->{refused} // '') =~ /the (\S+) option is required/;
+  return ProjectNameSDK->new(ProjectNameTestRunner::filled($opts, $left));
 }
 
 
@@ -417,7 +419,8 @@ sub sinks {
 sub refusal {
   my ($kase, $label) = @_;
   my $built = eval {
-    build_client({ feature => sinks($kase->{feature}, []), options => $kase->{options} });
+    build_client({ feature => sinks($kase->{feature}, []), options => $kase->{options},
+      refused => $kase->{refused} });
     1;
   };
   my $err = "$@";
@@ -842,9 +845,10 @@ sub subset {
 
 
 # #WAS and #NOW: a former path of one option alone, and the path that option
-# is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
-# required. Each is one a case's options can hold: none is in the feature or
-# utility map, which its client is given whole.
+# is set at now; #RETIRED: an option that is retired; #REQUIRED: a required one
+# that a test client, which is refused for none, starts without. Each is one a
+# case's options can hold: none is in the feature or utility map, which its
+# client is given whole.
 sub option_tokens {
   my @whole = (path_of('feature'), path_of('utility'));
   my $held = sub { my ($path) = @_; !grep { $path eq $_ || 0 == index($path, "$_.") } @whole };
@@ -858,7 +862,11 @@ sub option_tokens {
   @tokens{ '#WAS', '#NOW' } = ((grep { $sole->($_) } @{ $moved->{was} })[0], $moved->{path}) if $moved;
   my ($retired) = grep { defined $_->{retired} && $held->($_->{path}) } @entries;
   $tokens{'#RETIRED'} = $retired->{path} if $retired;
-  my ($required) = grep { $_->{active} && $_->{required} && $held->($_->{path}) } @entries;
+  my $start = ProjectNameSDK->test->options;
+  my ($required) = grep {
+    $_->{active} && $_->{required} && !defined $_->{feature} && $held->($_->{path})
+      && '' eq (ProjectNameTestRunner::walk($start, $_->{path}) // '')
+  } @entries;
   $tokens{'#REQUIRED'} = $required->{path} if $required;
   return \%tokens;
 }

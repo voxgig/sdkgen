@@ -57,18 +57,24 @@ class PipelineTest {
   private data class Resolved(val opts: MutableMap<String, Any?>, val ctx: Context)
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   private fun resolveOpts(feature: Any?): Resolved {
     val client = plClient(null)
     val utility = client.getUtility()
-    val options = linkedMapOf<String, Any?>("feature" to feature)
+    val options = RunnerSupport.atPath(linkedMapOf("feature" to feature))
+    val server = linkedMapOf<String, Any?>(
+      "name" to Option.walk(options, RunnerSupport.pathOf("server.name")),
+      "url" to "https://order.example.test",
+    )
     val generated = linkedMapOf<String, Any?>()
     for (name in listOf("cache", "metrics", "retry", "test")) generated[name] = linkedMapOf<String, Any?>()
-    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(), "feature" to generated)
+    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(),
+      "servers" to listOf(server), "feature" to generated)
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["client"] = client
     ctxmap["utility"] = utility
-    ctxmap["options"] = RunnerSupport.atPath(options)
+    ctxmap["options"] = options
     ctxmap["config"] = cfg
     val ctx = utility.makeContext(ctxmap, client.getRootCtx())
     return Resolved(utility.makeOptions(ctx), ctx)
@@ -110,7 +116,7 @@ class PipelineTest {
   @Test
   fun featureOrderMapNoTestIsSorted() {
     val feature = linkedMapOf<String, Any?>(
-      "retry" to linkedMapOf<String, Any?>("active" to true, "jitter" to false),
+      "retry" to linkedMapOf<String, Any?>("active" to true),
       "cache" to linkedMapOf<String, Any?>("active" to true),
     )
     assertEquals("cache,retry", featureOrder(resolveOpts(feature)))

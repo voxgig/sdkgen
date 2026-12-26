@@ -26,7 +26,7 @@ const { join } = require('node:path')
 const { isDeepStrictEqual } = require('node:util')
 
 const {
-  SDK, TEST_JSON_FILE, define, pathOf, place, translated: translateOptions,
+  SDK, TEST_JSON_FILE, define, filled, pathOf, place, translated: translateOptions, walk,
 } = require('../utility/index')
 const { OPTION } = require('../../src/Schema')
 const { config } = require('../..')
@@ -124,7 +124,9 @@ function makeClient(kase, sent = [], at = [], got = []) {
   place(opts, pathOf('feature'), scripted(kase.feature), true)
   place(opts, pathOf('utility'),
     { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true)
-  return new SDK(opts)
+  // Outside test mode each required option is set, but the one a refusal names.
+  const left = /the (\S+) option is required/.exec(kase.refused ?? '')?.[1]
+  return new SDK(filled(opts, left))
 }
 
 
@@ -480,7 +482,8 @@ function sinks(node, sunk) {
 function refusal(kase) {
   let client
   try {
-    client = makeClient({ feature: sinks(kase.feature, []), options: kase.options })
+    client = makeClient(
+      { feature: sinks(kase.feature, []), options: kase.options, refused: kase.refused })
   }
   catch (err) {
     const msg = String(err?.message ?? err)
@@ -905,9 +908,10 @@ async function runCase(kase, byKey, feature) {
 
 
 // #WAS and #NOW: a former path of one option alone, and the path that option
-// is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
-// required. Each is one a case's options can hold: none is in the feature or
-// utility map, which its client is given whole.
+// is set at now; #RETIRED: an option that is retired; #REQUIRED: a required one
+// that a test client, which is refused for none, starts without. Each is one a
+// case's options can hold: none is in the feature or utility map, which its
+// client is given whole.
 function optionTokens() {
   const whole = [pathOf('feature'), pathOf('utility')]
   const held = (path) => !whole.some((at) => path === at || path.startsWith(at + '.'))
@@ -922,7 +926,9 @@ function optionTokens() {
   }
   const retired = entries.find((e) => undefined !== e.retired && held(e.path))
   if (null != retired) { tokens['#RETIRED'] = retired.path }
-  const required = entries.find((e) => e.active && e.required && held(e.path))
+  const start = SDK.test().options()
+  const required = entries.find((e) => e.active && e.required && null == e.feature &&
+    held(e.path) && [undefined, null, ''].includes(walk(start, e.path)))
   if (null != required) { tokens['#REQUIRED'] = required.path }
   return tokens
 }

@@ -62,6 +62,7 @@ struct Registry {
                                         text(mapget(earlier, "code")), text(mapget(earlier, "text"))};
         }
         if (map_contains(e, "default")) entry.dflt = mapget(e, "default");
+        if (map_contains(e, "example")) entry.example = mapget(e, "example");
         entry.feature = text(mapget(e, "feature"));
         entry.key = text(mapget(e, "key"));
         entries.push_back(entry);

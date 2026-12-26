@@ -1291,6 +1291,7 @@ describe("clean", function()
   end)
 
 
+  -- In test mode, where a required option is not asked for.
   it("the generated config's own clean block is honoured", function()
     local utility = construct({}):get_utility()
     local cfgclean = { keys = { "zzsens" }, values = { "CONFIG-SEEDED-1" } }
@@ -1298,7 +1299,7 @@ describe("clean", function()
     local ctx = {
       utility = utility,
       config = config,
-      options = runner.at_path({ clean = { values = { "CALLER-SEEDED-2" } } }),
+      options = runner.at_path({ clean = { values = { "CALLER-SEEDED-2" } }, test = { active = true } }),
     }
     ctx.options = utility.make_options(ctx)
     assert.are.equal("a " .. MASK .. " b " .. MASK,

@@ -100,6 +100,13 @@ class ConstructionTest extends TestCase
         return false;
     }
 
+    // The first of the servers the tests declare, by the name this SDK's own has
+    // where it requires one.
+    private static function named(): string
+    {
+        return ProjectNameSchema::option()['server.name']['example'] ?? 'production';
+    }
+
     private static function config(): array
     {
         return [
@@ -110,7 +117,7 @@ class ConstructionTest extends TestCase
                 'server' => ['variable' => ['region' => 'eu']],
             ]),
             'servers' => [
-                ['name' => 'production', 'url' => 'https://{region}.api.example.test',
+                ['name' => self::named(), 'url' => 'https://{region}.api.example.test',
                     'variables' => ['region' => 'eu']],
                 ['name' => 'sandbox', 'url' => 'https://sandbox.example.test'],
             ],
@@ -219,10 +226,12 @@ class ConstructionTest extends TestCase
         return ($utility->make_options)($ctx);
     }
 
-    // The same, given and answered where the generator sets each option.
+    // The same, given and answered where the generator sets each option. A base
+    // or a scheme filled in here would replace the config's.
     private static function construct(array $options): array
     {
-        return Runner::atHome(self::made(Runner::atPath($options)));
+        return Runner::atHome(self::made(Runner::filled(Runner::asGiven($options),
+            Runner::pathOf('base'), Runner::pathOf('auth.scheme'))));
     }
 
     private function refused(array $options, string $code, string ...$words): void
@@ -310,7 +319,7 @@ class ConstructionTest extends TestCase
     {
         foreach ([
             [['server' => ['name' => 'sandbox']], 'https://sandbox.example.test'],
-            [['server' => ['name' => 'production']], 'https://eu.api.example.test'],
+            [['server' => ['name' => self::named()]], 'https://eu.api.example.test'],
             [['server' => ['name' => 'sandbox'], 'base' => 'http://localhost:9000'], 'http://localhost:9000'],
             [[], 'https://eu.api.example.test'],
             [['server' => ['variable' => ['region' => 'us']]], 'https://us.api.example.test'],
@@ -319,7 +328,7 @@ class ConstructionTest extends TestCase
             $this->assertSame($base, self::construct($options)['base'], json_encode($options));
         }
         $this->refused(['auth' => self::OFF, 'server' => ['name' => 'prod']], 'server_unknown',
-            "'prod'", 'production, sandbox');
+            "'prod'", self::named() . ', sandbox');
         $this->refused(['auth' => self::OFF, 'server' => ['name' => 'prod'], 'test' => ['active' => true]],
             'server_unknown');
     }
@@ -807,7 +816,7 @@ class ConstructionTest extends TestCase
         $config = ProjectNameConfig::shared_config();
         $at = fn (string $name): string => Runner::pathOf('feature.' . $name . '.active');
         $given = function (array $on, bool $testmode = false) use ($at): array {
-            $opts = Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF]);
+            $opts = Runner::asGiven(['base' => self::KEYLESS_BASE, 'auth' => self::OFF]);
             $paths = array_map($at, $on);
             foreach ($testmode ? [...$paths, ProjectNameSchema::option()['test.active']['path']] : $paths as $path) {
                 Runner::place($opts, $path, true);

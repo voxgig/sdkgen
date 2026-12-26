@@ -297,7 +297,6 @@ Value namedSet(const std::vector<Value>& sets, const std::string& name, const st
       kinded.push_back(text(s, "name"));
     }
   }
-  std::string scheme = declared ? name : 1 == kinded.size() ? kinded[0] : "";
   auto holding = [&sets](const std::vector<std::string>& names) {
     std::vector<std::string> out;
     for (const Value& set : sets) {
@@ -311,7 +310,8 @@ Value namedSet(const std::vector<Value>& sets, const std::string& name, const st
     return out;
   };
 
-  if (!scheme.empty()) {
+  if (declared || 1 == kinded.size()) {
+    const std::string scheme = declared ? name : kinded[0];
     for (const Value& set : sets) {
       std::vector<Value> held = listOf(getp(set, "scheme"));
       if (1 == held.size() && scheme == text(held[0], "name")) return set;

@@ -194,8 +194,16 @@ func fcOptions(kase map[string]any, fetcher any) map[string]any {
 		place(opts, pathOf("feature"), f, true)
 	}
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
-	return opts
+	// Outside test mode each required option is set, but the one a refusal names.
+	left := ""
+	refused, _ := kase["refused"].(string)
+	if m := fcRequiredRe.FindStringSubmatch(refused); nil != m {
+		left = m[1]
+	}
+	return filled(opts, left)
 }
+
+var fcRequiredRe = regexp.MustCompile(`the (\S+) option is required`)
 
 var fcServerVarRe = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
 
@@ -634,7 +642,8 @@ func fcSinks(node any, sunk *fcSunk) any {
 func fcRefusal(t *testing.T, kase map[string]any, label string) {
 	t.Helper()
 	want, _ := kase["refused"].(string)
-	refusing := map[string]any{"options": kase["options"], "feature": fcSinks(kase["feature"], &fcSunk{})}
+	refusing := map[string]any{"options": kase["options"], "feature": fcSinks(kase["feature"], &fcSunk{}),
+		"refused": kase["refused"]}
 	_, err := sdk.NewProjectNameSDK(fcOptions(refusing, fcFetcher(nil, &fcSent{})))
 	if err == nil {
 		t.Errorf("%s: the client was built, want it refused naming %s", label, want)
@@ -2100,9 +2109,10 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 }
 
 // #WAS and #NOW: a former path of one option alone, and the path that option
-// is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
-// required. Each is one a case's options can hold: none is in the feature or
-// utility map, which its client is given whole.
+// is set at now; #RETIRED: an option that is retired; #REQUIRED: a required one
+// that a test client, which is refused for none, starts without. Each is one a
+// case's options can hold: none is in the feature or utility map, which its
+// client is given whole.
 func fcOptionTokens() map[string]string {
 	whole := []string{pathOf("feature"), pathOf("utility")}
 	held := func(path string) bool {
@@ -2134,6 +2144,7 @@ func fcOptionTokens() map[string]string {
 		}
 		return 1 == listing
 	}
+	start := sdk.TestSDK(nil, nil).Options()
 	tokens := map[string]string{}
 	for _, id := range ids {
 		entry := core.OPTION[id]
@@ -2149,8 +2160,11 @@ func fcOptionTokens() map[string]string {
 		if _, has := tokens["#RETIRED"]; !has && nil != entry.Retired && held(entry.Path) {
 			tokens["#RETIRED"] = entry.Path
 		}
-		if _, has := tokens["#REQUIRED"]; !has && entry.Active && entry.Required && held(entry.Path) {
-			tokens["#REQUIRED"] = entry.Path
+		if _, has := tokens["#REQUIRED"]; !has && entry.Active && entry.Required && "" == entry.Feature &&
+			held(entry.Path) {
+			if val := core.OptionWalk(start, entry.Path); nil == val || "" == val {
+				tokens["#REQUIRED"] = entry.Path
+			}
 		}
 	}
 	return tokens

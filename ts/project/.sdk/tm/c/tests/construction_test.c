@@ -26,6 +26,13 @@ static size_t probe_ids(const char* ids[3]) {
   return k;
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+static voxgig_value* probe_server(void) {
+  const char* example = option_entry("server.name")->example;
+  return NULL == example ? v_str("production") : json_parse(example);
+}
+
 static voxgig_value* config_with(const char* base, voxgig_value* variables, voxgig_value* servers) {
   const char* ids[3];
   probe_ids(ids);
@@ -46,7 +53,7 @@ static voxgig_value* config_with(const char* base, voxgig_value* variables, voxg
 static voxgig_value* construct_config(void) {
   return config_with("https://{region}.api.example.test", cmap(1, "region", v_str("eu")),
     clist(2,
-      cmap(3, "name", v_str("production"), "url", v_str("https://{region}.api.example.test"),
+      cmap(3, "name", probe_server(), "url", v_str("https://{region}.api.example.test"),
         "variables", cmap(1, "region", v_str("eu"))),
       cmap(2, "name", v_str("sandbox"), "url", v_str("https://sandbox.example.test"))));
 }
@@ -63,8 +70,10 @@ static voxgig_value* construct_raw_in(voxgig_value* config, voxgig_value* option
   return make_options_util(ctx, err);
 }
 
+// A base or a scheme filled in here would replace the config's.
 static voxgig_value* construct_in(voxgig_value* config, voxgig_value* options, PNError** err) {
-  voxgig_value* opts = construct_raw_in(config, at_path(options), err);
+  const char* left[] = { "base", "auth.scheme", NULL };
+  voxgig_value* opts = construct_raw_in(config, filled(as_given(options), left), err);
   return NULL == opts ? NULL : at_home(opts);
 }
 
@@ -264,18 +273,21 @@ static voxgig_value* named(const char* name) {
 static void server_names(void) {
   CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", named("sandbox"))),
     "https://sandbox.example.test", "a name gives that server's URL");
-  CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", named("production"))),
+  const char* first = voxgig_as_string(probe_server());
+  char list[256];
+  snprintf(list, sizeof(list), "%s, sandbox", first);
+  CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", named(first))),
     "https://eu.api.example.test", "a named server's own variables fill its URL");
   CHECK_STR_EQ(base_of(cmap(3, "auth", off(), "server", named("sandbox"),
     "base", v_str("http://localhost:9000"))), "http://localhost:9000", "a literal base wins");
   CHECK_STR_EQ(base_of(cmap(1, "auth", off())), "https://eu.api.example.test", "no server gives the first");
   CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", cmap(1, "variable", cmap(1, "region", v_str("us"))))),
     "https://us.api.example.test", "a variable fills the URL");
-  voxgig_value* made = construct(cmap(2, "auth", off(), "server", named("production")), NULL);
+  voxgig_value* made = construct(cmap(2, "auth", off(), "server", named(first)), NULL);
   voxgig_value* variables = at(made, "server.variable");
   CHECK(NULL != variables && voxgig_equals(variables, cmap(1, "region", v_str("eu"))),
     "the named server's variables are the client's");
-  refused(cmap(2, "auth", off(), "server", named("prod")), "server_unknown", "'prod'", "production, sandbox",
+  refused(cmap(2, "auth", off(), "server", named("prod")), "server_unknown", "'prod'", list,
     "an unknown name is refused, listing the names");
   refused(cmap(3, "auth", off(), "server", named("prod"), "test", active(true)), "server_unknown", NULL, NULL,
     "an unknown name is refused in test mode too");
@@ -286,7 +298,7 @@ static void server_names(void) {
 // A server whose URL names a variable the default leaves empty.
 static voxgig_value* tenanted(void) {
   return config_with(TENANTED_URL, cmap(2, "tenant", v_str(""), "region", v_str("eu")),
-    clist(1, cmap(3, "name", v_str("tenanted"), "url", v_str(TENANTED_URL),
+    clist(1, cmap(3, "name", probe_server(), "url", v_str(TENANTED_URL),
       "variables", cmap(2, "tenant", v_str(""), "region", v_str("eu")))));
 }
 
@@ -1172,7 +1184,7 @@ static void switch_feature(voxgig_value* opts, const char* name, bool on) {
 
 // Options for a live client that turns each of these features on.
 static voxgig_value* turning_on(const char* const* names, size_t n, bool testmode) {
-  voxgig_value* opts = at_path(cmap(2, "base", v_str("https://required.example.test"), "auth", off()));
+  voxgig_value* opts = as_given(cmap(2, "base", v_str("https://required.example.test"), "auth", off()));
   for (size_t i = 0; i < n; i++) switch_feature(opts, names[i], true);
   if (testmode) {
     char* path = path_of("test.active");

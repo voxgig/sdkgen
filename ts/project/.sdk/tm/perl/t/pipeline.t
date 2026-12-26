@@ -654,14 +654,17 @@ sub named_feature {
   # featureorder: a map defaults test-first (so the test mock is
   # the base transport), an explicit array preserves the developer order, and
   # a map without test is deterministic (names sorted). The config declares
-  # each feature named here: make_options refuses any other.
+  # each feature named here, and the server the options name: make_options
+  # refuses any other.
   my $resolve = sub {
     my ($feature) = @_;
     my $ctx = $utility->{make_context}->({
       'client' => $client, 'utility' => $utility,
     }, undef);
     $ctx->{options} = ProjectNameTestRunner::at_path({ 'feature' => $feature });
+    my $named = ProjectNameTestRunner::walk($ctx->{options}, ProjectNameTestRunner::path_of('server.name'));
     $ctx->{config} = { 'options' => {},
+      'servers' => [{ 'name' => $named, 'url' => 'https://order.example.test' }],
       'feature' => { 'cache' => {}, 'metrics' => {}, 'retry' => {}, 'test' => {} } };
     $utility->{make_options}->($ctx);
     return $ctx;
@@ -689,7 +692,7 @@ sub named_feature {
     'feature order: array normalized to a map (test opts preserved)');
 
   my $o3 = $resolve->({
-    'retry' => { 'active' => Voxgig::Struct::JTRUE(), 'jitter' => Voxgig::Struct::JFALSE() },
+    'retry' => { 'active' => Voxgig::Struct::JTRUE() },
     'cache' => { 'active' => Voxgig::Struct::JTRUE() },
   });
   is($order->($o3), 'cache,retry',

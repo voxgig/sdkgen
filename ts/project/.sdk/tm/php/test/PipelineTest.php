@@ -133,7 +133,8 @@ class PipelineTest extends TestCase
     // (defaults test-first); make_options records the resolved order in the
     // featureorder slot of the client's option table.
 
-    // The config declares each feature named here: make_options refuses any other.
+    // The config declares each feature named here, and the server the options
+    // name: make_options refuses any other.
     private static function resolve_order(mixed $feature): string
     {
         $utility = self::utility();
@@ -143,8 +144,9 @@ class PipelineTest extends TestCase
             'utility' => $utility,
         ], null);
         $ctx->options = Runner::atPath(['feature' => $feature]);
-        $ctx->config = ['options' => [], 'feature' => [
-            'cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
+        $named = Runner::walk($ctx->options, Runner::pathOf('server.name'));
+        $ctx->config = ['options' => [], 'servers' => [['name' => $named, 'url' => 'https://order.example.test']],
+            'feature' => ['cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         ($utility->make_options)($ctx);
         $order = ProjectNameOption::option($ctx, ProjectNameOption::derived('featureorder')) ?? [];
         return implode(',', $order);
@@ -189,7 +191,7 @@ class PipelineTest extends TestCase
     public function test_feature_order_no_test_deterministic(): void
     {
         $this->assertSame('cache,retry', self::resolve_order([
-            'retry' => ['active' => true, 'jitter' => false],
+            'retry' => ['active' => true],
             'cache' => ['active' => true],
         ]));
     }

@@ -11,7 +11,7 @@ import {
   credentialIds,
   envName,
   fact,
-  optionPairs,
+  clientPairs,
   requiredItems,
   serverVariableOption,
   exampleValue,
@@ -216,11 +216,12 @@ function cljOptions(pairs: OptionPairs, indent?: string): string {
 }
 
 
-// The quick start's client: each option it shows, at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// The quick start's client: each option it shows and each the model requires,
+// at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `(System/getenv "${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ?

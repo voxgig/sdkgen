@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   fileMethods, entitySession, fileExampleVarName,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -87,7 +87,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const handle = handleOf(ent, eVar)
   const opened = feature ? 'let client = Sdk_client.make (' +
-    ocamlOptions(optionPairs(model, [['feature.binary.active', 'Bool true']])) + ')\n' : ''
+    ocamlOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'Bool true']], ['binary'])) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

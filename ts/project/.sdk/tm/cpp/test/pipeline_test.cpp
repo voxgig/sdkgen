@@ -553,15 +553,18 @@ static void prepareAuth_basicSendsTheUserWithABlankPassword() {
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: makeOptions refuses any other.
+// The config declares each feature named here, and the server the options
+// name: makeOptions refuses any other.
 static CtxPtr featureOrderCtx(const Value& feature, Value* validated = nullptr) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(fhMap({{"feature", feature}}));
-  cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
-    {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
+  cs.options = sdktest::atPath(vmap({{"feature", feature}}));
+  Value server = fhMap({{"name", util::optionWalk(cs.options, sdktest::pathOf("server.name"))},
+    {"url", Value("https://order.example.test")}});
+  cs.config = fhMap({{"options", vmap()}, {"servers", vlist({server})},
+    {"feature", fhMap({{"cache", vmap()}, {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   Value options = utility->makeOptions(ctx);
   if (nullptr != validated) *validated = options;
@@ -605,7 +608,7 @@ static void featureOrder_arrayIsExplicit() {
 
 static void featureOrder_mapNoTestSorted() {
   CtxPtr ctx = featureOrderCtx(fhMap({
-      {"retry", fhMap({{"active", Value(true)}, {"jitter", Value(false)}})},
+      {"retry", fhMap({{"active", Value(true)}})},
       {"cache", fhMap({{"active", Value(true)}})}}));
   ASSERT_EQ(orderJoin(ctx), std::string("cache,retry"), "map no-test sorted");
 }

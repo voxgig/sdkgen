@@ -711,15 +711,22 @@ test "pipeline prepare_auth: each scheme sends the options its slots bind" {
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn makeOptsFeature(feature: Value) *sdk.Context {
+    const opts = fh.at_path(h.jo(&.{.{ "feature", feature }}));
+    const server_name = sdk.option.walk(opts, fh.path_of("server.name"));
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
-        .options = fh.at_path(h.jo(&.{.{ "feature", feature }})),
+        .options = opts,
         .config = h.jo(&.{
             .{ "options", h.omap() },
+            .{ "servers", h.ja(&.{h.jo(&.{
+                .{ "name", server_name },
+                .{ "url", h.vstr("https://order.example.test") },
+            })}) },
             .{ "feature", h.jo(&.{
                 .{ "cache", h.omap() },
                 .{ "metrics", h.omap() },
@@ -765,7 +772,7 @@ test "pipeline feature order: array is explicit" {
 
 test "pipeline feature order: map without test is sorted" {
     const opts = makeOptsFeature(h.jo(&.{
-        .{ "retry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "jitter", h.vbool(false) } }) },
+        .{ "retry", h.jo(&.{.{ "active", h.vbool(true) }}) },
         .{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) },
     }));
     try testing.expect(std.mem.eql(u8, orderJoin(opts), "cache,retry"));
@@ -1935,7 +1942,7 @@ fn activePath(name: []const u8) ![]const u8 {
 
 // Options for a live client that turns each of these features on.
 fn turningOn(features: []const []const u8, testmode: bool) !Value {
-    const opts = fh.at_path(h.jo(&.{
+    const opts = fh.as_given(h.jo(&.{
         .{ "base", h.vstr("https://required.example.test") },
         .{ "auth", fh.auth_off() },
     }));
@@ -2293,7 +2300,7 @@ test "construction: refuses a value given where an option takes a map" {
         sdk.option.place(given, sdk.option.path("base"), h.vstr(KEYLESS_BASE));
         sdk.option.place(given, at, h.omap());
         sdk.option.place(given, sdk.option.path("auth.active"), h.vbool(false));
-        const client = switch (sdk.SDK.new(given)) {
+        const client = switch (sdk.SDK.new(fh.filled(given))) {
             .ok => |c| c,
             .err => |e| {
                 std.debug.print("an empty {s}: {s}\n", .{ at, e.msg });

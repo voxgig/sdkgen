@@ -7,7 +7,9 @@ const { deepStrictEqual, ok, strictEqual, throws } = require('node:assert')
 
 const { ProjectNameSDK, config } = require('..')
 const { OPTION, OPTSPEC } = require('../src/Schema')
-const { atHome, atPath, credential, pathOf, place, setIds, slotIds, walk } = require('./utility/index')
+const {
+  asGiven, atHome, atPath, credential, filled, pathOf, place, setIds, slotIds, walk,
+} = require('./utility/index')
 
 
 // A base of its own, so the client takes the first scheme, not a server's.
@@ -36,6 +38,10 @@ const FIRST_NEEDS = null != FIRST ? FIRST.option.map(idPath) :
 const FIRST_SIGNS = (FIRST?.scheme ?? config.schemes?.slice(0, 1) ?? [])
   .some((s) => 'hmac' === s.kind)
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+const NAMED = OPTION['server.name'].example ?? 'production'
+
 const CONFIG = {
   main: { name: 'Probe' },
   feature: { secrets: {}, test: {} },
@@ -44,7 +50,7 @@ const CONFIG = {
     server: { variable: { region: 'eu' } },
   }),
   servers: [
-    { name: 'production', url: 'https://{region}.api.example.test', variables: { region: 'eu' } },
+    { name: NAMED, url: 'https://{region}.api.example.test', variables: { region: 'eu' } },
     { name: 'sandbox', url: 'https://sandbox.example.test' },
   ],
   credential: BOUND.map((id) => OPTION[id].path),
@@ -97,9 +103,10 @@ function made(options, config = CONFIG) {
   return utility.makeOptions(utility.makeContext({ client, utility, options, config }))
 }
 
-// The same, given and answered where the generator sets each option.
+// The same, given and answered where the generator sets each option. A base or
+// a scheme filled in here would replace the config's.
 function construct(options) {
-  return atHome(made(atPath(options)))
+  return atHome(made(filled(asGiven(options), pathOf('base'), pathOf('auth.scheme'))))
 }
 
 function refused(options, code, ...words) {
@@ -200,7 +207,7 @@ test('construction: an active station exempts it', (t) => {
 test('construction: names a server', () => {
   const named = [
     [{ server: { name: 'sandbox' } }, 'https://sandbox.example.test'],
-    [{ server: { name: 'production' } }, 'https://eu.api.example.test'],
+    [{ server: { name: NAMED } }, 'https://eu.api.example.test'],
     [{ server: { name: 'sandbox' }, base: 'http://localhost:9000' }, 'http://localhost:9000'],
     [{}, 'https://eu.api.example.test'],
     [{ server: { variable: { region: 'us' } } }, 'https://us.api.example.test'],
@@ -208,7 +215,7 @@ test('construction: names a server', () => {
   for (const [options, base] of named) {
     strictEqual(construct({ ...options, auth: OFF }).base, base, JSON.stringify(options))
   }
-  refused({ auth: OFF, server: { name: 'prod' } }, 'server_unknown', "'prod'", 'production, sandbox')
+  refused({ auth: OFF, server: { name: 'prod' } }, 'server_unknown', "'prod'", NAMED + ', sandbox')
   refused({ auth: OFF, server: { name: 'prod' }, test: { active: true } }, 'server_unknown')
 })
 
@@ -576,7 +583,7 @@ test('construction: a required option', (t) => {
   }
   const at = (name) => pathOf('feature.' + name + '.active')
   const given = (on, testmode = false) => {
-    const opts = atPath({ base: BASE, auth: OFF })
+    const opts = asGiven({ base: BASE, auth: OFF })
     const paths = [...on.map(at), ...(testmode ? [OPTION['test.active'].path] : [])]
     paths.forEach((path) => place(opts, path, true))
     return opts

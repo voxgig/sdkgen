@@ -157,11 +157,12 @@ public class PipelineTest
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)
     // and returns the options it resolves, and the context whose table holds
-    // the order it derives. The config declares each feature named here:
-    // makeOptions refuses any other.
+    // the order it derives. The config declares each feature named here, and
+    // the server the options name: makeOptions refuses any other.
     private static (Dictionary<string, object?> Opts, Context Ctx) ResolveOpts(object? feature)
     {
         var (client, utility) = PlClient(null);
+        var options = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature });
         var generated = new Dictionary<string, object?>();
         foreach (var name in new[] { "cache", "metrics", "retry", "test" })
         {
@@ -171,10 +172,18 @@ public class PipelineTest
         {
             ["client"] = client,
             ["utility"] = utility,
-            ["options"] = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature }),
+            ["options"] = options,
             ["config"] = new Dictionary<string, object?>
             {
                 ["options"] = new Dictionary<string, object?>(),
+                ["servers"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["name"] = SdkOption.Walk(options, TestRunner.PathOf("server.name")),
+                        ["url"] = "https://order.example.test",
+                    },
+                },
                 ["feature"] = generated,
             },
         }, client.GetRootCtx());
@@ -220,7 +229,7 @@ public class PipelineTest
     {
         var o = ResolveOpts(new Dictionary<string, object?>
         {
-            ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["jitter"] = false },
+            ["retry"] = new Dictionary<string, object?> { ["active"] = true },
             ["cache"] = new Dictionary<string, object?> { ["active"] = true },
         });
         Assert.Equal("cache,retry", FeatureOrder(o));

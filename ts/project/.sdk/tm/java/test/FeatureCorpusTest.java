@@ -202,8 +202,12 @@ public class FeatureCorpusTest {
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
     place(opts, pathOf("utility"), utility, true);
-    return new ProjectNameSDK(opts);
+    // Outside test mode each required option is set, but the one a refusal names.
+    Matcher left = REQUIRED.matcher(String.valueOf(kase.get("refused")));
+    return new ProjectNameSDK(RunnerSupport.filled(opts, left.find() ? left.group(1) : null));
   }
+
+  private static final Pattern REQUIRED = Pattern.compile("the (\\S+) option is required");
 
   // A live client is refused without a server variable its base URL names and
   // the API leaves empty, so each one a case leaves out takes test mode's value.
@@ -623,6 +627,7 @@ public class FeatureCorpusTest {
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("feature", sinks(kase.get("feature"), new ArrayList<>()));
     opts.put("options", kase.get("options"));
+    opts.put("refused", want);
     try {
       buildClient(opts);
     }
@@ -1942,9 +1947,10 @@ public class FeatureCorpusTest {
   }
 
   // #WAS and #NOW: a former path of one option alone, and the path that option
-  // is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
-  // required. Each is one a case's options can hold: none is in the feature or
-  // utility map, which its client is given whole.
+  // is set at now; #RETIRED: an option that is retired; #REQUIRED: a required
+  // one that a test client, which is refused for none, starts without. Each is
+  // one a case's options can hold: none is in the feature or utility map, which
+  // its client is given whole.
   private static Map<String, String> optionTokens() {
     List<String> ids = new ArrayList<>(Option.OPTION.keySet());
     Collections.sort(ids);
@@ -1954,6 +1960,7 @@ public class FeatureCorpusTest {
     java.util.function.Predicate<String> sole = (path) -> held.test(path)
         && 1 == ids.stream().map(Option.OPTION::get)
             .filter((e) -> e.active() && e.was().contains(path)).count();
+    Map<String, Object> start = ProjectNameSDK.testSDK().options();
     Map<String, String> tokens = new LinkedHashMap<>();
     for (String id : ids) {
       OptionEntry entry = Option.OPTION.get(id);
@@ -1970,7 +1977,8 @@ public class FeatureCorpusTest {
         tokens.put("#RETIRED", entry.path());
       }
       if (!tokens.containsKey("#REQUIRED") && entry.active() && entry.required()
-          && held.test(entry.path())) {
+          && null == entry.feature() && held.test(entry.path())
+          && List.of("", "null").contains(String.valueOf(valueAt(start, entry.path())))) {
         tokens.put("#REQUIRED", entry.path());
       }
     }

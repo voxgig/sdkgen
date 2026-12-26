@@ -98,7 +98,7 @@ import { JSON_LANG } from './helpers/language'
 import { bindTargets, targetLanguage, targetWording } from './helpers/targetLanguage'
 import type {
   Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk,
-  LanguageStrings, LanguageTypes, PackageInput,
+  LanguageStrings, LanguageTypes, LanguageValues, PackageInput,
 } from './helpers/language'
 import type {
   EntityExample, ErrorsWording, ExplanationWording, IntroExample, IntroWording, StateExample,
@@ -106,7 +106,8 @@ import type {
 } from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import {
-  optionSpec, optionTable, featureOptionSpec, entitySpecMap, warnFeatureDefaults, warnIdleRequired,
+  optionSpec, optionTable, featureOptionSpec, entitySpecMap, requiredOptions, warnFeatureDefaults,
+  warnIdleRequired,
 } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
@@ -114,7 +115,9 @@ import { constructorNames, entityItemsPhrase, entityOpPhrase, entityCacheField, 
 import type { MatchTypeRule } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
-import { credentialIds, optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import {
+  clientPairs, credentialIds, optionMap, optionPairs, optionPath, serverVariableOption,
+} from './helpers/optionkey'
 import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
@@ -1085,6 +1088,7 @@ export type {
   LanguageSdk,
   LanguageStrings,
   LanguageTypes,
+  LanguageValues,
   PackageInput,
   EntityExample,
   ErrorsWording,
@@ -1290,6 +1294,7 @@ export {
   optionTable,
   featureOptionSpec,
   entitySpecMap,
+  requiredOptions,
   canonKey,
   JSON_LANG,
   targetLanguage,
@@ -1417,6 +1422,7 @@ export {
   optionDocs,
   optionPath,
   optionPairs,
+  clientPairs,
   optionMap,
   credentialIds,
   serverVariableOption,

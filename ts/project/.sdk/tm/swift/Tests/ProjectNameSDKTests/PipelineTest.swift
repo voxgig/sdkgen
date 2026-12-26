@@ -91,19 +91,22 @@ final class PipelineTest: XCTestCase {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list),
   // returning the options and the context whose table holds the order it
-  // derives. The config declares each feature named here: makeOptions
-  // refuses any other.
+  // derives. The config declares each feature named here, and the server the
+  // options name: makeOptions refuses any other.
   private func resolveOpts(_ feature: Value) throws -> (opts: VMap, ctx: Context) {
     let (client, utility) = plClient(nil)
-    let options = VMap()
-    options.entries["feature"] = feature
+    let options = SdkRunner.atPath(vm(("feature", feature)))
+    let server = vm(
+      ("name", optionWalk(.map(options), SdkRunner.pathOf("server.name"))),
+      ("url", .string("https://order.example.test")))
     let cfg = VMap()
     cfg.entries["options"] = .map(VMap())
+    cfg.entries["servers"] = .list(VList([.map(server)]))
     let generated = VMap()
     for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
     cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
-      "client": client, "utility": utility, "options": SdkRunner.atPath(options), "config": cfg,
+      "client": client, "utility": utility, "options": options, "config": cfg,
     ]
     let ctx = utility.makeContext(ctxmap, client.getRootCtx())
     let made = try utility.makeOptions(ctx)
@@ -134,7 +137,7 @@ final class PipelineTest: XCTestCase {
 
   func testFeatureOrderMapNoTestIsSorted() {
     let feature = vm(
-      ("retry", .map(vm(("active", .bool(true)), ("jitter", .bool(false))))),
+      ("retry", .map(vm(("active", .bool(true))))),
       ("cache", .map(vm(("active", .bool(true))))))
     XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "cache,retry")
   }

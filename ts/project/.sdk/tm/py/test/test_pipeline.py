@@ -28,7 +28,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import DERIVED, option
 
-from test.runner import at_home, at_path, credential
+from test.runner import at_home, at_path, credential, path_of, walk
 
 
 def _client():
@@ -905,14 +905,18 @@ class TestFeatureOrder:
     # add-order) or a map (defaults test-first); make_options records the
     # resolved order in the option table.
 
-    # The config declares each feature named here: make_options refuses any other.
+    # The config declares each feature named here, and the server the options
+    # name: make_options refuses any other.
     def _resolve(self, feature):
         client = _client()
+        options = at_path({"feature": feature})
         ctx = client._utility.make_context({
             "client": client,
             "utility": client._utility,
-            "options": at_path({"feature": feature}),
+            "options": options,
             "config": {"options": {},
+                       "servers": [{"name": walk(options, path_of("server.name")),
+                                    "url": "https://order.example.test"}],
                        "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
         client._utility.make_options(ctx)
@@ -929,4 +933,4 @@ class TestFeatureOrder:
 
     def test_map_form_no_test_deterministic(self):
         assert self._resolve(
-            {"retry": {"active": True, "jitter": False}, "cache": {"active": True}}) == "cache,retry"
+            {"retry": {"active": True}, "cache": {"active": True}}) == "cache,retry"

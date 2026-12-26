@@ -110,6 +110,7 @@ function optionEntry(entry: any): string {
       text(earlier.from) + ', code: ' + text(earlier.code) + ', text: ' + text(earlier.text) + ' })')
   }
   if (undefined !== entry.default) fields.push('default: ' + some(JSON.stringify(entry.default)))
+  if (undefined !== entry.example) fields.push('example: ' + some(JSON.stringify(entry.example)))
   if (null != entry.feature) fields.push('feature: ' + some(entry.feature))
   if (null != entry.key) fields.push('key: ' + some(entry.key))
   return '    OptionEntry { ' + fields.join(', ') + ', ..OptionEntry::BLANK },\n'

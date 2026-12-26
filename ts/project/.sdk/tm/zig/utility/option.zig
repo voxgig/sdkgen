@@ -26,6 +26,8 @@ pub const OptionEntry = struct {
     earlier: ?OptionEarlier = null,
     /// The value of an option that is off, or of one the spec cannot type, as JSON.
     default: ?[]const u8 = null,
+    /// What a test gives the option where the model requires it, as JSON.
+    example: ?[]const u8 = null,
     feature: ?[]const u8 = null,
     key: ?[]const u8 = null,
     derive: ?*const fn (Value) Value = null,
@@ -33,6 +35,11 @@ pub const OptionEntry = struct {
     pub fn default_value(self: *const OptionEntry) Value {
         const text = self.default orelse return h.vnull();
         return jsonparse.json_parse(text) catch @panic("an option default is JSON");
+    }
+
+    pub fn example_value(self: *const OptionEntry) Value {
+        const text = self.example orelse return h.vnull();
+        return jsonparse.json_parse(text) catch @panic("an option example is JSON");
     }
 };
 

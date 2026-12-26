@@ -47,6 +47,15 @@ const LANG: Language = {
     literal: luaString,
   },
 
+  value: {
+    nul: 'nil',
+    // An empty table reads as a map, but for one marked as an array.
+    list: (items) => 0 === items.length ? 'setmetatable({}, { __jsontype = "array" })' :
+      `{ ${items.join(', ')} }`,
+    map: (pairs) => 0 === pairs.length ? '{}' :
+      `{ ${pairs.map(([k, v]) => `${luaKey(k)} = ${v}`).join(', ')} }`,
+  },
+
   reserved: RESERVED,
   globals: ['print'],
   words: 'snake',

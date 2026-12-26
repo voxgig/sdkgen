@@ -11,6 +11,7 @@ type Language = {
   name: string
   type?: LanguageTypes
   string?: LanguageStrings
+  value?: LanguageValues
   reserved?: ReadonlySet<string>
   globals?: readonly string[]
   words?: 'camel' | 'snake' | 'kebab'
@@ -38,6 +39,18 @@ type LanguageTypes = {
 type LanguageStrings = {
   dollar?: string
   literal?: (text: string) => string
+}
+
+
+// A JSON value on one line, as an option's value is written: `valueLiteral`
+// reads it, and takes `string.literal` where `str` is left out.
+type LanguageValues = {
+  str?: (text: string) => string
+  num?: (n: number) => string
+  truth?: (b: boolean) => string
+  nul?: string
+  list?: (items: string[]) => string
+  map?: (pairs: [string, string][]) => string
 }
 
 
@@ -126,6 +139,7 @@ export type {
   LanguageSdk,
   LanguageStrings,
   LanguageTypes,
+  LanguageValues,
   PackageInput,
 }
 

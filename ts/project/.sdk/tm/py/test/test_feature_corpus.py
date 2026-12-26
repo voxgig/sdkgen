@@ -28,7 +28,7 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION
-from test.runner import path_of, place, translated as translate_options
+from test.runner import filled, path_of, place, translated as translate_options, walk
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -167,7 +167,9 @@ def _client(kase, sent=None, at=None, got=None):
     place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
     place(opts, path_of("utility"),
           {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
-    return ProjectNameSDK(opts)
+    # Outside test mode each required option is set, but the one a refusal names.
+    left = re.search(r"the (\S+) option is required", kase.get("refused") or "")
+    return ProjectNameSDK(filled(opts, left and left.group(1)))
 
 
 def _server_variables(opts):
@@ -369,7 +371,8 @@ def _sinks(node, sunk):
 def _refusal(kase, label):
     """A `refused` case builds no client: construction fails, naming the text."""
     try:
-        _client({"feature": _sinks(kase.get("feature"), []), "options": kase.get("options")})
+        _client({"feature": _sinks(kase.get("feature"), []), "options": kase.get("options"),
+                 "refused": kase["refused"]})
     except Exception as err:
         assert kase["refused"] in str(err), \
             "{}: refused with {!r}, which does not name {}".format(label, str(err), kase["refused"])
@@ -1055,9 +1058,10 @@ def _run_case(kase, by_key, feature=None):
 
 def _option_tokens():
     """#WAS and #NOW: a former path of one option alone, and the path that
-    option is set at now; #RETIRED: an option that is retired; #REQUIRED: one
-    that is required. Each is one a case's options can hold: none is in the
-    feature or utility map, which its client is given whole."""
+    option is set at now; #RETIRED: an option that is retired; #REQUIRED: a
+    required one that a test client, which is refused for none, starts without.
+    Each is one a case's options can hold: none is in the feature or utility
+    map, which its client is given whole."""
     whole = [path_of("feature"), path_of("utility")]
 
     def held(path):
@@ -1078,8 +1082,10 @@ def _option_tokens():
     retired = next((e for e in entries if e.get("retired") is not None and held(e["path"])), None)
     if retired is not None:
         tokens["#RETIRED"] = retired["path"]
+    start = ProjectNameSDK.test().options
     required = next((e for e in entries if e["active"] is True and e["required"] is True
-                     and held(e["path"])), None)
+                     and e.get("feature") is None and held(e["path"])
+                     and walk(start, e["path"]) in (None, "")), None)
     if required is not None:
         tokens["#REQUIRED"] = required["path"]
     return tokens

@@ -4,7 +4,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, credentialIds, requiredItems, envName, fact, optionPairs, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, credentialIds, requiredItems, envName, fact, clientPairs, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -178,12 +178,13 @@ function ocamlEnv(name: string): string {
 }
 
 
-// The constructor refuses a templated URL it has no value for.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// The constructor refuses a templated URL it has no value for, and a client
+// without an option the model requires.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const env = (name: string) => ocamlEnv(envName(model) + '_' + name)
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),

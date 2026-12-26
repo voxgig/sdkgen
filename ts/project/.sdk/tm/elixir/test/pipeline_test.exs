@@ -79,13 +79,15 @@ defmodule ProjectName.PipelineTest do
   # make_options resolves the feature add-order into the table's featureorder
   # slot: a map defaults test-first (so the test mock is the base transport),
   # an explicit array preserves the developer order, and a map without test is
-  # deterministic (names sorted). The config declares each feature named here:
-  # make_options refuses any other.
+  # deterministic (names sorted). The config declares each feature named here,
+  # and the server the options name: make_options refuses any other.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
-    S.setprop(ctx, "options", Omni.at_path(S.jm(["feature", feature])))
+    options = Omni.at_path(S.jm(["feature", feature]))
+    server = S.jm(["name", O.walk(options, Omni.path_of("server.name")), "url", "https://order.example.test"])
+    S.setprop(ctx, "options", options)
     generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
-    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
+    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "servers", S.jt([server]), "feature", generated]))
     {Omni.at_home(Utility.make_options(ctx)), H.or_(O.option(ctx, O.derived("featureorder")), [])}
   end
 
@@ -102,7 +104,7 @@ defmodule ProjectName.PipelineTest do
   end
 
   test "feature order: map form with no test orders names deterministically" do
-    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true, "jitter", false]), "cache", S.jm(["active", true])]))
+    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true]), "cache", S.jm(["active", true])]))
     assert order == ["cache", "retry"]
   end
 

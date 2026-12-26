@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -23,7 +23,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const records = fact(model.main[KIT], 'option')
   const credential = fact(model.main[KIT], 'auth').credential
   const [credId, secretId] = credentialIds(model)
-  const fetchPairs = optionPairs(model, [
+  const fetchPairs = clientPairs(model, target, LANG, [
     ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
       .filter(([id]) => null != id && credential.includes(records[id]?.path))
       .map(([id, env]) => [id, `os.Getenv("${env}")`] as [string, any]),

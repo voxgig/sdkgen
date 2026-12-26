@@ -1078,6 +1078,7 @@ ${candidateLines}
         Assert.Equal("rule PLAINRULE-k7j5h3g1", Cleaned("rule PLAINRULE-k7j5h3g1"));
     }
 
+    // In test mode, where a required option is not asked for.
     [Fact]
     public void TheGeneratedConfigsOwnCleanBlockIsHonoured()
     {
@@ -1100,6 +1101,7 @@ ${candidateLines}
             ["options"] = TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "CALLER-SEEDED-2" } },
+                ["test"] = new Dictionary<string, object?> { ["active"] = true },
             }),
         }, null);
         ctx.Options = utility.MakeOptions(ctx);

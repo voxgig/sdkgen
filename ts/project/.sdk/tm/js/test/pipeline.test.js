@@ -483,10 +483,13 @@ describe('pipeline:featureAdd ordering', () => {
 
 describe('pipeline:feature order', () => {
 
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   function resolve(feature) {
-    const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
-    const ctx = { utility: stdutil, options: atPath({ feature }), config }
+    const options = atPath({ feature })
+    const servers = [{ name: walk(options, pathOf('server.name')), url: 'https://order.example.test' }]
+    const config = { options: {}, servers, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
+    const ctx = { utility: stdutil, options, config }
     const o = atHome(stdutil.makeOptions(ctx))
     return { o, order: option(ctx, DERIVED.featureorder).join(',') }
   }
@@ -505,7 +508,7 @@ describe('pipeline:feature order', () => {
   })
 
   test('map form with no test orders names deterministically', () => {
-    const { order } = resolve({ retry: { active: true, jitter: false }, cache: { active: true } })
+    const { order } = resolve({ retry: { active: true }, cache: { active: true } })
     strictEqual(order, 'cache,retry')
   })
 })
@@ -531,13 +534,14 @@ describe('pipeline:makeOptions', () => {
   })
 
   test('a config option does not reach the caller\'s maps', () => {
-    const options = atPath({ headers: { a: '1' } })
+    const given = { headers: { a: '1' }, test: { active: true } }
+    const options = atPath(given)
     const ctx = { utility: stdutil, options,
       config: { options: atPath({ headers: { b: '5' } }) } }
     const o = atHome(stdutil.makeOptions(ctx))
     strictEqual(o.headers.a, '1')
     strictEqual(o.headers.b, '5')
-    deepStrictEqual(options, atPath({ headers: { a: '1' } }))
+    deepStrictEqual(options, atPath(given))
   })
 })
 

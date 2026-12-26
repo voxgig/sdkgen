@@ -77,10 +77,14 @@ const factory: LanguageCall['factory'] = (x) => String(x.model.name).toLowerCase
   cVarName(x.ent.name) + '(client, NULL)'
 
 
+const cmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'v_map()' :
+  `cmap(${pairs.length}, ${pairs.map(([k, v]) => `${literal(k)}, ${v}`).join(', ')})`
+
+
 const grammar: Grammar = {
   str: (s) => `v_str(${literal(s)})`, int: 'v_num(1)', float: 'v_num(1)',
   bool: 'v_bool(true)', nul: 'v_null()', arr: 'v_list()', obj: 'v_map()',
-  map: (pairs) => `cmap(${pairs.length}, ${pairs.map(([k, v]) => `${literal(k)}, ${v}`).join(', ')})`,
+  map: cmap,
   none: () => 'NULL',
 }
 
@@ -106,6 +110,15 @@ const LANG: Language = {
   string: {
     dollar: '\\044',
     literal,
+  },
+
+  value: {
+    str: grammar.str,
+    num: (n) => `v_num(${n})`,
+    truth: (b) => `v_bool(${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr : `clist(${items.length}, ${items.join(', ')})`,
+    map: cmap,
   },
 
   words: 'snake',

@@ -578,8 +578,14 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 
 // --- feature order (array form + test-first default) --------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> {
+    let options = at_path(&jo(vec![("feature", feature)]));
+    let server = jo(vec![
+        ("name", walk(&options, &path_of("server.name"))),
+        ("url", Value::str("https://order.example.test")),
+    ]);
     let generated = ["cache", "metrics", "retry", "test"]
         .iter()
         .map(|name| (*name, Value::empty_map()))
@@ -587,9 +593,10 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
-            options: Some(at_path(&jo(vec![("feature", feature)]))),
+            options: Some(options),
             config: Some(jo(vec![
                 ("options", Value::empty_map()),
+                ("servers", ja(vec![server])),
                 ("feature", jo(generated)),
             ])),
             ..Default::default()
@@ -650,7 +657,7 @@ fn pipeline_feature_order_map_no_test_is_sorted() {
     let opts = make_opts_with_feature(
         &utility,
         jo(vec![
-            ("retry", jo(vec![("active", Value::Bool(true)), ("jitter", Value::Bool(false))])),
+            ("retry", jo(vec![("active", Value::Bool(true))])),
             ("cache", jo(vec![("active", Value::Bool(true))])),
         ]),
     );

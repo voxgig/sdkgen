@@ -6172,6 +6172,33 @@ main: kit: option: region: { type: '`$STRING`', required: true }
 A client that leaves out such an option is now refused with `option_required`,
 naming it, and a client in test mode is made without it.
 
+### The generated tests and examples set each required option
+
+Marking an option `required` broke the tests that an SDK is generated with, and
+the examples in its README: both made clients without the option outside test
+mode, and each of those was refused. Every one now sets it, in all twenty
+languages and in `py-data`, so the suite of a project that requires an option
+passes.
+
+The value is one that the option's `type` takes, such as `1` for a number. If
+your API or your project needs a better one, write it as the record's `example`,
+a key that is new here:
+
+```aontu
+main: kit: option: region: {
+  type: '`$STRING`', required: true, example: 'eu-west-1'
+}
+```
+
+[The model reference](../reference/model.md#what-an-example-gives-a-required-option)
+lists the values the generator picks, and the options that get none. If you
+changed a test or a component under `.sdk/` to set the option yourself, you can
+take that change out.
+
+The documents also say what a client needs: the client options table marks each
+required option, and the section of a feature names those it asks for while the
+feature is on.
+
 ### Set the default of a feature's option in the feature's config
 
 A `default` on the record of a feature's option changed no client, because a
@@ -6193,6 +6220,12 @@ client. Generation now warns of it (`option-required`), and prints the value: it
 says so of `headers`, and of `base` where the API definition names a server.
 [The model reference](../reference/model.md#a-required-option-every-client-starts-with)
 lists the cases, and how to declare an option that a caller has to set.
+
+### The C++ SDK takes a kind for a scheme without a name
+
+`auth.scheme` chooses a scheme by its name, or by a kind that one scheme alone
+has. Where the model gives that scheme no name, the C++ SDK refused the kind with
+`scheme_unknown`. It now sends the scheme, as every other target does.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

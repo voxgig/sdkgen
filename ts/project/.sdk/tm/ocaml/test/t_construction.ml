@@ -389,7 +389,7 @@ let active_path (name : string) : string = path_of ("feature." ^ name ^ ".active
 
 (* Options for a live client that turns each of these features on. *)
 let turning_on ?(testmode = false) (names : string list) : value =
-  let opts = at_path (jo [("base", Str "https://required.example.test"); ("auth", auth_off ())]) in
+  let opts = as_given (jo [("base", Str "https://required.example.test"); ("auth", auth_off ())]) in
   List.iter (fun name -> place opts (active_path name) (Bool true)) names;
   if testmode then place opts (path_of "test.active") (Bool true);
   opts
@@ -580,7 +580,7 @@ let () =
           Sdk_option.place given (Sdk_option.entry "base").oe_keys (Str keyless_base);
           Sdk_option.place given keys (empty_map ());
           Sdk_option.place given (Sdk_option.entry "auth.active").oe_keys (Bool false);
-          match Sdk_client.make given with
+          match Sdk_client.make (filled given) with
           | exception Sdk_error_exc e -> failwith ("options: an empty " ^ label ^ " is refused: " ^ e.err_msg)
           | client ->
             let opts = client_options client in

@@ -949,7 +949,11 @@ describe("PrimaryUtility", function()
       if type(vin) ~= "table" then
         vin = {}
       end
-      local ctx = utility.make_context({ options = vin["options"], config = vin["config"] }, nil)
+      -- Test mode, so a case may leave out an option this SDK requires.
+      local options = {}
+      for k, v in pairs(vin["options"] or {}) do options[k] = v end
+      testrunner.place(options, testrunner.path_of("test.active"), true)
+      local ctx = utility.make_context({ options = options, config = vin["config"] }, nil)
       ctx.client = client
       ctx.utility = utility
       return (utility.make_options(ctx))

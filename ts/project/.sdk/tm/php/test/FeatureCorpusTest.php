@@ -203,7 +203,9 @@ class FeatureCorpusTest extends TestCase
         self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)], true);
-        return new ProjectNameSDK($opts);
+        // Outside test mode each required option is set, but the one a refusal names.
+        preg_match('/the (\S+) option is required/', $kase['refused'] ?? '', $left);
+        return new ProjectNameSDK(Runner::filled($opts, $left[1] ?? null));
     }
 
     /**
@@ -475,7 +477,7 @@ class FeatureCorpusTest extends TestCase
         $none = [];
         try {
             self::buildClient(['feature' => self::sinks($kase['feature'] ?? null, $none),
-                'options' => $kase['options'] ?? null]);
+                'options' => $kase['options'] ?? null, 'refused' => $kase['refused']]);
         } catch (\Throwable $e) {
             $this->assertStringContainsString($kase['refused'], $e->getMessage(),
                 "$label: refused with \"" . $e->getMessage() . "\", which does not name {$kase['refused']}");
@@ -1381,8 +1383,9 @@ class FeatureCorpusTest extends TestCase
     /**
      * #WAS and #NOW: a former path of one option alone, and the path that
      * option is set at now; #RETIRED: an option that is retired; #REQUIRED:
-     * one that is required. Each is one a case's options can hold: none is
-     * in the feature or utility map, which its client is given whole.
+     * a required one that a test client, which is refused for none, starts
+     * without. Each is one a case's options can hold: none is in the feature
+     * or utility map, which its client is given whole.
      */
     private static function optionTokens(): array
     {
@@ -1406,6 +1409,7 @@ class FeatureCorpusTest extends TestCase
             }
             return $held($path) && 1 === $count;
         };
+        $start = ProjectNameSDK::test()->options;
         $tokens = [];
         foreach ($entries as $e) {
             if (!isset($tokens['#WAS']) && true === $e['active'] && $held($e['path'])) {
@@ -1421,7 +1425,8 @@ class FeatureCorpusTest extends TestCase
                 $tokens['#RETIRED'] = $e['path'];
             }
             if (!isset($tokens['#REQUIRED']) && true === $e['active'] && true === ($e['required'] ?? null)
-                && $held($e['path'])) {
+                && !isset($e['feature']) && $held($e['path'])
+                && in_array(Runner::walk($start, $e['path']), [null, ''], true)) {
                 $tokens['#REQUIRED'] = $e['path'];
             }
         }

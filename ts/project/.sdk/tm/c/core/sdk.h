@@ -1031,6 +1031,8 @@ typedef struct OptionEntry {
   const OptionEarlier* earlier; // A former form a caller is refused, else NULL
   const char* dflt;        // An off option's default, or the list or integer an
                            // active one holds where the caller gives none, as JSON
+  const char* example;     // What a test gives it where the model requires it,
+                           // as JSON
   const char* feature;     // A feature option's feature, and the key its source reads
   const char* key;
   int derived;             // 1 + the place of a derived value; 0 for an option

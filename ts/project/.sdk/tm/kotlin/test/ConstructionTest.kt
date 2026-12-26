@@ -426,7 +426,7 @@ class ConstructionTest {
 
   // Options for a live client that turns each of these features on.
   private fun turningOn(names: List<String>, testmode: Boolean = false): MutableMap<String, Any?> {
-    val opts = RunnerSupport.atPath(quiet(mapOf()))
+    val opts = RunnerSupport.asGiven(quiet(mapOf()))
     for (name in names) RunnerSupport.place(opts, activePath(name), true)
     if (testmode) RunnerSupport.place(opts, Option.OPTION["test.active"]!!.path, true)
     return opts
@@ -596,7 +596,6 @@ class ConstructionTest {
     if (null != Helpers.toMapAny(config["feature"])?.get("retry")) {
       val statuses = Option.featurePath("retry", "statuses")
       val opts = placed(Option.featurePath("retry", "active"), true)
-      RunnerSupport.place(opts, Option.featurePath("retry", "jitter"), false)
       RunnerSupport.place(opts, statuses, listOf(503))
       assertEquals(listOf(503), made(opts, statuses))
     }
@@ -618,7 +617,7 @@ class ConstructionTest {
       val given = placed(RunnerSupport.pathOf("base"), base)
       RunnerSupport.place(given, path, linkedMapOf<String, Any?>())
       RunnerSupport.place(given, RunnerSupport.pathOf("auth.active"), false)
-      val out = ProjectNameSDK(given).options()
+      val out = ProjectNameSDK(RunnerSupport.filled(given)).options()
       for (entry in typed.filter { it.path.startsWith("$path.") }) {
         assertEquals(entry.default, Option.walk(out, entry.path), entry.path)
       }

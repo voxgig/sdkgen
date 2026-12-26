@@ -510,7 +510,7 @@ object SdkConstructionTestMain {
 
   // Options for a live client that turns each of these features on.
   private def turningOn(names: List[String], testmode: Boolean = false): JMap[String, Object] = {
-    val opts = SdkTestSupport.atPath(om("base" -> BASE, "auth" -> authOff()))
+    val opts = SdkTestSupport.asGiven(om("base" -> BASE, "auth" -> authOff()))
     names.foreach(name => SdkTestSupport.place(opts, activePath(name), java.lang.Boolean.TRUE))
     if (testmode) SdkTestSupport.place(opts, SdkTestSupport.pathOf("test.active"), java.lang.Boolean.TRUE)
     opts
@@ -748,7 +748,6 @@ object SdkConstructionTestMain {
       if (Option(map(config.get("feature"))).exists(_.get("retry") != null)) {
         val statuses = OptionUtility.featurePath("retry", "statuses")
         val opts = placed(OptionUtility.featurePath("retry", "active"), java.lang.Boolean.TRUE)
-        SdkTestSupport.place(opts, OptionUtility.featurePath("retry", "jitter"), java.lang.Boolean.FALSE)
         SdkTestSupport.place(opts, statuses, SdkTestSupport.jl(Integer.valueOf(503)))
         val got = made(opts, statuses)
         rep.check("lists.feature", got match {
@@ -776,7 +775,7 @@ object SdkConstructionTestMain {
         val empty = placed(SdkTestSupport.pathOf("base"), BASE)
         SdkTestSupport.place(empty, path, om())
         SdkTestSupport.place(empty, SdkTestSupport.pathOf("auth.active"), java.lang.Boolean.FALSE)
-        val out = new ProjectNameSDK(empty).options()
+        val out = new ProjectNameSDK(SdkTestSupport.filled(empty)).options()
         for (e <- typed if e.path.startsWith(path + ".")) {
           rep.eq("maps.default." + e.path, e.default, OptionUtility.walk(out, e.path))
         }

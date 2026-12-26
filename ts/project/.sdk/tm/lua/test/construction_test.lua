@@ -150,6 +150,10 @@ local function values_of(headers, name)
 end
 
 
+-- The first of the servers the tests declare, by the name this SDK's own has
+-- where it requires one.
+local NAMED = schema.OPTION["server.name"].example or "production"
+
 local CONFIG = {
   main = { name = "Probe" },
   feature = { secrets = {}, test = {} },
@@ -158,7 +162,7 @@ local CONFIG = {
     server = { variable = { region = "eu" } },
   }),
   servers = {
-    { name = "production", url = "https://{region}.api.example.test", variables = { region = "eu" } },
+    { name = NAMED, url = "https://{region}.api.example.test", variables = { region = "eu" } },
     { name = "sandbox", url = "https://sandbox.example.test" },
   },
   credential = BOUNDPATHS,
@@ -184,9 +188,11 @@ local function made(options, cfg)
   return utility.make_options(ctx), ctx
 end
 
--- Set where the test writes them, as the generator places them, unless given as they stand.
+-- Set where the test writes them, as the generator places them, unless given as
+-- they stand. A base or a scheme filled in here would replace the config's.
 local function construct(options, cfg, given)
-  local opts, ctx = made(given and options or runner.at_path(options), cfg)
+  local opts, ctx = made(given and options
+    or runner.filled(runner.as_given(options), runner.path_of("base"), runner.path_of("auth.scheme")), cfg)
   return runner.at_home(opts), ctx
 end
 
@@ -266,7 +272,7 @@ describe("construction", function()
   it("server", function()
     for _, case in ipairs({
       { { server = { name = "sandbox" } }, "https://sandbox.example.test", "a name" },
-      { { server = { name = "production" } }, "https://eu.api.example.test", "a templated name" },
+      { { server = { name = NAMED } }, "https://eu.api.example.test", "a templated name" },
       { { server = { name = "sandbox" }, base = "http://localhost:9000" }, "http://localhost:9000",
         "base wins" },
       { {}, "https://eu.api.example.test", "no server" },
@@ -276,7 +282,7 @@ describe("construction", function()
     end
 
     refused(with(off(), { server = { name = "prod" } }), "server_unknown", "an unknown server",
-      { "'prod'", "production, sandbox" })
+      { "'prod'", NAMED .. ", sandbox" })
     refused(with(off(), { server = { name = "prod" }, test = { active = true } }), "server_unknown",
       "an unknown server in test mode")
     refused(with(off(), { server = { name = 5 } }), "options_invalid", "a server name of another type",
@@ -408,7 +414,7 @@ describe("construction", function()
     assert.are.same({ "get" }, construct(with(off(), { allow = { method = { "get" } } })).allow.method)
     assert.are.same({ "k" }, construct(with(off(), { clean = { keys = { "k" } } })).clean.keys)
     local cfg = with(CONFIG, { options = with(CONFIG.options,
-      runner.at_path({ allow = { method = { "GET", "POST", "PUT" } } })) })
+      runner.as_given({ allow = { method = { "GET", "POST", "PUT" } } })) })
     assert.are.same({ "DELETE" },
       construct(with(off(), { allow = { method = { "DELETE" } } }), cfg).allow.method)
     assert.are.same({ "GET", "POST", "PUT" }, construct(off(), cfg).allow.method)
@@ -759,7 +765,7 @@ describe("construction", function()
     local make_config = require("config")
     local function at(name) return runner.path_of("feature." .. name .. ".active") end
     local function given(on, testmode)
-      local opts = runner.at_path(with(off(), { base = "https://required.example.test" }))
+      local opts = runner.as_given(with(off(), { base = "https://required.example.test" }))
       for _, name in ipairs(on) do runner.place(opts, at(name), true) end
       if testmode then runner.place(opts, optionmod.OPTION["test.active"].path, true) end
       return opts

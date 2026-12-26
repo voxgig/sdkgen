@@ -677,8 +677,11 @@ class PrimaryUtilityTest extends TestCase
             if (!is_array($vin)) {
                 $vin = [];
             }
+            // Test mode, so a case may leave out an option this SDK requires.
+            $options = $vin['options'] ?? [];
+            Runner::place($options, Runner::pathOf('test.active'), true);
             $ctx = ($utility->make_context)([
-                'options' => $vin['options'] ?? null,
+                'options' => $options,
                 'config' => $vin['config'] ?? null,
             ], null);
             $ctx->client = $client;

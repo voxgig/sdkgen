@@ -268,7 +268,7 @@ defmodule ProjectName.Omni do
         S.ismap(opts) and ProjectName.Option.present?(opts, at),
         do: put(scope, String.split(at, "."), S.clone(ProjectName.Option.walk(opts, at)))
 
-    chosen = ProjectName.Option.declared_set(ProjectName.get_root_ctx(ProjectName.test(nil, at_path(scope))))
+    chosen = ProjectName.Option.declared_set(ProjectName.get_root_ctx(ProjectName.test(nil, as_given(scope))))
     Enum.find(sets(), &(chosen != nil and S.getprop(&1, "name") == S.getprop(chosen, "name")))
   end
 
@@ -355,8 +355,14 @@ defmodule ProjectName.Omni do
            |> Enum.map(&{&1["path"], &1["home"]})
            |> Enum.sort_by(fn {from, _} -> -length(String.split(from, ".")) end)
 
-  @doc "Options a test writes at the generator's paths, at this SDK's model paths."
-  def at_path(opts), do: moved(opts, @to_path)
+  @doc """
+  Options a test writes at the generator's paths, at this SDK's model paths,
+  with each one this SDK requires that the test leaves out.
+  """
+  def at_path(opts), do: filled(as_given(opts))
+
+  @doc "The same with nothing added: for a test whose subject is an option left out."
+  def as_given(opts), do: moved(opts, @to_path)
 
   @doc "Options this SDK hands back, where the generator sets them."
   def at_home(opts), do: moved(opts, @to_home)
@@ -392,42 +398,92 @@ defmodule ProjectName.Omni do
   end
 
   # Deepest first, each value leaves the maps it emptied and merges into a map
-  # already at its new path. A feature list is moved as the map it names.
+  # already at its new path.
   defp moved(opts, moves) do
     if moves == [] or not S.ismap(opts) do
       opts
     else
-      out = S.clone(opts)
-      list = if S.islist(S.getprop(out, "feature")), do: elements(S.getprop(out, "feature"))
-
-      if list != nil do
-        fmap = S.jm([])
-        for item <- list, named?(item), do: S.setprop(fmap, S.getprop(item, "name"), unnamed(item))
-        S.setprop(out, "feature", fmap)
-      end
-
-      Enum.each(moves, fn {from, to} ->
-        case take(out, String.split(from, ".")) do
-          {:ok, val} -> put(out, String.split(to, "."), val)
-          :none -> nil
-        end
+      changed(opts, fn out ->
+        Enum.each(moves, fn {from, to} ->
+          case take(out, String.split(from, ".")) do
+            {:ok, val} -> put(out, String.split(to, "."), val)
+            :none -> nil
+          end
+        end)
       end)
-
-      if list != nil do
-        fmap = if S.ismap(S.getprop(out, "feature")), do: S.getprop(out, "feature"), else: S.jm([])
-        names = for item <- list, named?(item), do: S.getprop(item, "name")
-
-        given =
-          Enum.map(list, fn item ->
-            if named?(item), do: renamed_feature(S.getprop(item, "name"), S.getprop(fmap, S.getprop(item, "name"))), else: item
-          end)
-
-        added = for name <- S.keysof(fmap), name not in names, do: renamed_feature(name, S.getprop(fmap, name))
-        S.setprop(out, "feature", S.jt(given ++ added))
-      end
-
-      out
     end
+  end
+
+  @doc """
+  Options at their paths, with the example of each required one a live client
+  lacks: a feature's only where they, or the model, turn the feature on, and
+  for the scheme the set their own credential chooses.
+  """
+  def filled(opts) do
+    case names().asked do
+      [] ->
+        opts
+
+      asked ->
+        changed(opts || S.jm([]), fn out ->
+          mocked = Enum.any?(["test.active", "feature.test.active"], &(true == ProjectName.Option.walk(out, path_of(&1))))
+          unless mocked, do: Enum.each(asked, &fill(out, &1))
+        end)
+    end
+  end
+
+  defp fill(out, entry) do
+    path = entry["path"]
+
+    if vacant?(out, String.split(path, ".")) and
+         (entry["feature"] == nil or turned_on?(out, entry["feature"])) do
+      name = if entry["id"] == "auth.scheme", do: S.getprop(set_of(at_home(out)), "name")
+      example = if is_binary(name) and name != "", do: name, else: ProjectName.Helpers.deep(entry["example"])
+      put(out, String.split(path, "."), example)
+    end
+  end
+
+  # Whether a value put at these keys would replace none.
+  defp vacant?(node, [key | keys]) do
+    S.ismap(node) and (key not in S.keysof(node) or (keys != [] and vacant?(S.getprop(node, key), keys)))
+  end
+
+  defp turned_on?(opts, name) do
+    path = path_of("feature." <> name <> ".active")
+
+    case ProjectName.Option.walk(opts, path) do
+      nil -> true == ProjectName.Option.walk(ProjectName.options(ProjectName.test()), path)
+      own -> true == own
+    end
+  end
+
+  # A copy of options, changed while a feature list is the map it names.
+  defp changed(opts, change) do
+    out = S.clone(opts)
+    list = if S.islist(S.getprop(out, "feature")), do: elements(S.getprop(out, "feature"))
+
+    if list != nil do
+      fmap = S.jm([])
+      for item <- list, named?(item), do: S.setprop(fmap, S.getprop(item, "name"), unnamed(item))
+      S.setprop(out, "feature", fmap)
+    end
+
+    change.(out)
+
+    if list != nil do
+      fmap = if S.ismap(S.getprop(out, "feature")), do: S.getprop(out, "feature"), else: S.jm([])
+      names = for item <- list, named?(item), do: S.getprop(item, "name")
+
+      given =
+        Enum.map(list, fn item ->
+          if named?(item), do: renamed_feature(S.getprop(item, "name"), S.getprop(fmap, S.getprop(item, "name"))), else: item
+        end)
+
+      added = for name <- S.keysof(fmap), name not in names, do: renamed_feature(name, S.getprop(fmap, name))
+      S.setprop(out, "feature", S.jt(given ++ added))
+    end
+
+    out
   end
 
   defp named?(item), do: S.ismap(item) and is_binary(S.getprop(item, "name"))
@@ -552,7 +608,10 @@ defmodule ProjectName.Omni do
           into: %{},
           do: {key, entry["id"]}
 
-    %{entries: entries, byname: byname, names: Map.keys(byname), quoted: quoted, bykey: bykey}
+    # The options the model requires, each with the value a test that leaves it out gives.
+    asked = Enum.filter(entries, &Map.has_key?(&1, "example"))
+
+    %{entries: entries, asked: asked, byname: byname, names: Map.keys(byname), quoted: quoted, bykey: bykey}
   end
 
   defp kind_of(nil), do: "null"
