@@ -48,7 +48,7 @@ src/cmp/c/fragment/EntityUpdateOp.fragment.c e9efa3ad9152
 src/cmp/c/fragment/Main.fragment.c d80a7c9781a9
 src/cmp/c/tsconfig.json 720a3f229019
 src/cmp/c/utility_c.ts 5d3c0eefceb5
-tm/c/Makefile 94af56b7dd31
+tm/c/Makefile f065dfefbcfe
 tm/c/core/ascii.h 43584bed44d4
 tm/c/core/context.c 91a1a177641f
 tm/c/core/control.c fb507fc93657
@@ -70,7 +70,7 @@ tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c fbf2f8e85387
 tm/c/tests/construction_test.c a085ace1ca70
-tm/c/tests/ctest.h e93394ef67b2
+tm/c/tests/ctest.h 81a983809412
 tm/c/tests/feature_harness.h ee84fb8360f0
 tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e

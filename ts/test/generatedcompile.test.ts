@@ -3652,6 +3652,44 @@ int main(void) {
   })
 
 
+  // A header the compiler refuses stands for one that is not installed, and an
+  // empty one for one that is, whatever this machine holds.
+  test('c: make binds OpenSSL only where its headers are', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('needs make and a C compiler')
+
+    const sdkroot = Path.join(tmp, 'c-tls-auto', 'c')
+    await generateTo('c', sdkroot)
+    const linked = (name: string, header: string) => {
+      Fs.mkdirSync(Path.join(sdkroot, name, 'openssl'), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, name, 'openssl', 'ssl.h'), header)
+      const ran = run(make, ['-s', '--no-print-directory', 'CC=' + cc,
+        'OPENSSL_CFLAGS=-I' + name, 'ldlibs'], sdkroot)
+      ok(ran.ok, 'c: make ldlibs failed:\n' + tail(ran.out))
+      return ran.out.trim()
+    }
+    strictEqual(linked('without', '#error no OpenSSL here\n'), '-lm')
+    if (cHasHeaders(cc, ['sys/socket.h'])) strictEqual(linked('with', ''), '-lm -lssl -lcrypto')
+  })
+
+
+  test('c: a library with the hmac and secrets features defines no name twice', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('needs make and a C compiler')
+
+    const sdkroot = Path.join(tmp, 'c-hmac-secrets', 'c')
+    await generateTo('c', sdkroot, 'main: kit: feature: secrets: active: true',
+      ['test', 'log', 'hmac', 'secrets'])
+    ok(['hmac.c', 'secrets/sekreto/providers.c'].every((file) =>
+      Fs.existsSync(Path.join(sdkroot, 'feature', file))), 'c: the SDK lacks one of the two features')
+    const built = run(make, ['CC=' + cc, 'TLS=none', 'libsdk.a'], sdkroot)
+    ok(built.ok, 'c: the library did not build:\n' + tail(built.out))
+    deepStrictEqual(built.out.split(/\r?\n/).filter((line) => /redefined/.test(line)), [])
+  })
+
+
   test('perl: the secrets feature runs with the feature active', async (t) => {
     const sdkroot = Path.join(tmp, 'perl-secrets')
     await generateTo('perl', sdkroot,
@@ -4936,11 +4974,18 @@ function failureExcerpt(out: string, lines = 40): string {
 }
 
 
-// scala-cli prints its warnings after the error that stopped it.
+// What stopped a C or C++ build, as the compiler or the linker says it.
+const BUILD_ERROR = /^\S.*:\d+(:\d+)?: (fatal )?error: |undefined reference to|(^|[\/\\])(ld|collect2)(\.exe)?: /
+
+
+// scala-cli prints its warnings after the error that stopped it, and make its
+// commands after a compiler's, so a build error the tail misses leads it.
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
-  return all.length <= lines ? out
-    : all.filter((line) => !/^\s*\[warn\]/.test(line)).slice(-lines).join('\n')
+  if (all.length <= lines) return out
+  const kept = all.filter((line) => !/^\s*\[warn\]/.test(line))
+  const missed = kept.slice(0, -lines).filter((line) => BUILD_ERROR.test(line)).slice(0, 12)
+  return [...missed, ...(0 < missed.length ? ['...'] : []), ...kept.slice(-lines)].join('\n')
 }
 
 
@@ -5601,6 +5646,12 @@ type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'pr
 const SECRETS_PLUGIN_UNBUILDABLE =
   /(netdb|poll|arpa\/inet|netinet\/\w+|sys\/(socket|wait)|openssl\/\w+)\.h(: No such file|' file not found)/
 
+// The line of a failed build that names what this machine lacks.
+function missingHere(built: Run, unbuildable?: RegExp): string | undefined {
+  return built.ok || null == unbuildable ? undefined
+    : built.out.split(/\r?\n/).find((line) => unbuildable.test(line))?.trim()
+}
+
 const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
   ...SECRETS_SKIP_LANES.map((lane) => 'c' === lane.target || 'cpp' === lane.target
     ? { ...lane, unbuildable: SECRETS_PLUGIN_UNBUILDABLE } : lane),
@@ -6131,10 +6182,8 @@ function secretsSuiteOut(t: TestContext, lane: SecretsSuiteLane, sdkroot: string
   if (null != lane.prepare) {
     const built = lane.prepare(sdkroot)
     if (built.timedOut) return skip(lane.target + ': ' + built.out)
-    const unbuildable = lane.unbuildable
-    const gap = built.ok || null == unbuildable ? undefined
-      : built.out.split('\n').find((line) => unbuildable.test(line))
-    if (null != gap) return skip(lane.target + ': not buildable here: ' + gap.trim())
+    const gap = missingHere(built, lane.unbuildable)
+    if (null != gap) return skip(lane.target + ': not buildable here: ' + gap)
     ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
   }
 
@@ -9085,6 +9134,10 @@ describe('a client refuses each option key 5.0.0 moves, retypes, retires or does
     return built.get(key)!
   }
 
+  // A c or cpp SDK of the migration model compiles the secrets feature's plugins.
+  const unbuildable = (target: string, ran: Run): string | undefined =>
+    missingHere(ran, ['c', 'cpp'].includes(target) ? SECRETS_PLUGIN_UNBUILDABLE : undefined)
+
   // What a target's probe printed for the cases, or null without its toolchain.
   const probed = (target: string, sdkroot: string, cases: MigrationCase[]): string | null => {
     Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
@@ -9152,6 +9205,8 @@ describe('a client refuses each option key 5.0.0 moves, retypes, retires or does
         let out = ''
         for (const cmd of cmds) {
           const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, MIGRATION_TIMEOUT_MS)
+          const gap = unbuildable(target, ran)
+          if (null != gap) return t.skip(target + ': not buildable here: ' + gap)
           ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
           out = ran.out
         }
@@ -17260,8 +17315,8 @@ describe('the README examples run for a slug carrying the word client', () => {
         if (ran.unlaunchable) return t.skip('rb: the toolchain could not be started here: ' + tail(ran.out, 3))
         ok(!ran.ok && /\b1 runs, \d+ assertions, 1 failures, 0 errors/.test(ran.out),
           'rb: the syntax check ' + how + ' passed a block that does not parse:\n' + tail(ran.out, 40))
-        ok(ran.out.includes('rb README #' + (before + stoppers.length) + ':\n') && ran.out.includes(broken) &&
-          /syntax error/.test(ran.out),
+        ok(new RegExp('rb README #' + (before + stoppers.length) + ':\\r?\\n').test(ran.out) &&
+          ran.out.includes(broken) && /syntax error/.test(ran.out),
         'rb: the syntax check ' + how + ' does not name the block:\n' + tail(ran.out, 40))
         ok(!/RAN-\d/.test(ran.out), 'rb: the syntax check ' + how + ' ran a block:\n' + tail(ran.out, 40))
       }
