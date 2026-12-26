@@ -24275,7 +24275,8 @@ describe('the corpus suites share one parse of the corpus', () => {
 
 
 // D37: the whole suite, not the corpus alone, where the model moved the
-// options. The lane's `ran` line shows that tests ran.
+// options. The lane's `ran` line shows that tests ran, and the plain lane that
+// a second run on compiled state passes.
 describe('each generated SDK\'s whole suite passes where its options moved', () => {
 
   let tmp = ''
@@ -24292,7 +24293,8 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
     test(lane.target + ': make test passes against a client whose options moved', async (t) => {
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
-      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS + MOVED_REQUIRED)
+      const ran = await wholeSuite(
+        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_REQUIRED)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))
