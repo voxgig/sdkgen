@@ -3,7 +3,8 @@
 defmodule ProjectName.PrepareBody do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, PrepareHeaders, PreparePath, Utility}
+  alias ProjectName.{Context, Media, PreparePath, Utility}
+  alias ProjectName.PrepareHeaders, as: P
 
   @spec prepare_body_impl(Utility.vmap()) :: term()
   def prepare_body_impl(ctx) do
@@ -44,7 +45,8 @@ defmodule ProjectName.PrepareBody do
   defp undeclared_body(ctx, body) do
     if S.isempty(body) do
       headers = S.getprop(S.getprop(ctx, "spec"), "headers")
-      if "content-type" not in PrepareHeaders.own_headers(ctx), do: PrepareHeaders.drop_headers(headers, ["content-type"])
+      own = P.placed("header", "content-type") in P.own_names(ctx)
+      if not own, do: P.drop_headers(headers, ["content-type"])
       nil
     else
       body
