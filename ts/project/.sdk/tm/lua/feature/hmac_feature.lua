@@ -7,6 +7,7 @@
 local vs = require("utility.struct.struct")
 local json = require("dkjson")
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local crypto = require("feature.hmac.crypto")
 local cleanmod = require("utility.clean")
 local media = require("utility.media")
@@ -185,7 +186,7 @@ local function with_header(fetchdef, name, value)
   end
   local headers = {}
   for k, v in pairs(type(fetchdef.headers) == "table" and fetchdef.headers or {}) do
-    if string.lower(tostring(k)) ~= name then
+    if helpers.fold(k) ~= name then
       headers[k] = v
     end
   end
@@ -307,7 +308,7 @@ function HmacFeature:_sign(ctx, url, fetchdef)
   values.signature = encode(crypto.hmac(key, fill(format.sign, values)), format.output)
 
   self:_track("signed")
-  return with_header(fetchdef, string.lower(tostring(format.header)), fill(format.value, values))
+  return with_header(fetchdef, helpers.fold(format.header), fill(format.value, values))
 end
 
 

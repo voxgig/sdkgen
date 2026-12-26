@@ -480,6 +480,13 @@ static Value plPlaced(const Value& sdkopts, const AuthCredential& cred, bool see
   return authActual(ctx->spec, cred);
 }
 
+// Where no credential is placed, a header under the scheme's name is the
+// caller's and goes out; a query or cookie credential is dropped.
+static void plLeft(const Value& sdkopts, const AuthCredential& cred, const std::string& what) {
+  bool stays = !cred.name.empty() && "query" != cred.bag && cred.pair.empty();
+  ASSERT_EQ_VAL(plPlaced(sdkopts, cred, true), stays ? Value("stale") : Value::undef(), what);
+}
+
 static void prepareAuth_guardsMissingSpec() {
   auto client = plClient(sdktest::credential("K"));
   UtilityPtr utility = client->getUtility();
@@ -501,27 +508,16 @@ static void prepareAuth_rawCredentialEmptyPrefixAsIs() {
                 authExpected(cred, "", plSent("K", "")), "raw credential");
 }
 
-static void prepareAuth_emptyCredentialDropsIt() {
-  auto cred = plCredential();
-  auto client = plClient(plOpts("", nullptr, plAuth("Bearer")));
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "expected credential dropped");
+static void prepareAuth_emptyCredentialPlacesNone() {
+  plLeft(plOpts("", nullptr, plAuth("Bearer")), plCredential(), "an empty credential places none");
 }
 
-static void prepareAuth_switchedOffDropsTheCredential() {
-  auto cred = plCredential();
-  auto client = plClient(plOpts("K", nullptr, fhMap({{"active", Value(false)}})));
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "auth switched off drops the credential");
+static void prepareAuth_switchedOffPlacesNoCredential() {
+  plLeft(plOpts("K", nullptr, fhMap({{"active", Value(false)}})), plCredential(),
+         "auth switched off places no credential");
 }
 
-static void prepareAuth_missingCredentialDropsIt() {
+static void prepareAuth_missingCredentialPlacesNone() {
   auto cred = plCredential();
   Value sdkopts = plOpts(nullptr, nullptr, plAuth("Bearer"));
   auto client = plClient(sdkopts);
@@ -533,11 +529,7 @@ static void prepareAuth_missingCredentialDropsIt() {
       return;
     }
   }
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "a missing credential drops it");
+  plLeft(sdkopts, cred, "a missing credential places none");
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -556,12 +548,7 @@ static void prepareAuth_basicSendsTheUserWithABlankPassword() {
     ASSERT_EQ_VAL(plPlaced(plOpts(pair[0], pair[1], plAuth("Basic")), cred, false),
                   Value("Basic " + util::cleanBase64(pair[2])), "HTTP Basic joins the user and the password");
   }
-  auto client = plClient(plOpts("", "S", plAuth("Basic")));
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "HTTP Basic with no user drops the credential");
+  plLeft(plOpts("", "S", plAuth("Basic")), cred, "HTTP Basic with no user places none");
 }
 
 // --- feature order (array form + test-first default) ------------------------
@@ -710,9 +697,9 @@ int main() {
   } else {
     T_RUN(prepareAuth_credentialWithPrefixSpaceJoined);
     T_RUN(prepareAuth_rawCredentialEmptyPrefixAsIs);
-    T_RUN(prepareAuth_emptyCredentialDropsIt);
-    T_RUN(prepareAuth_switchedOffDropsTheCredential);
-    T_RUN(prepareAuth_missingCredentialDropsIt);
+    T_RUN(prepareAuth_emptyCredentialPlacesNone);
+    T_RUN(prepareAuth_switchedOffPlacesNoCredential);
+    T_RUN(prepareAuth_missingCredentialPlacesNone);
     T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
   }
   return sdktest::summary("pipeline_test");

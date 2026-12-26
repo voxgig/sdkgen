@@ -125,6 +125,7 @@ bool allows(const Value& set, const std::string& item);
 bool allowed(const Value& names, const std::string& item);
 std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
+void dropHeaders(const Value& headers, const std::vector<std::string>& names);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
@@ -1791,8 +1792,12 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   map_put(specmap, "step", Value("start"));
   ctx->spec = std::make_shared<Spec>(specmap);
 
+  // These replace the client's of the same name, whatever its case.
   Value uheaders = Helpers::toMapAny(getp(fetchargs, "headers"));
   if (uheaders.is_map()) {
+    std::vector<std::string> named;
+    for (const auto& kv : *uheaders.as_map()) named.push_back(kv.first);
+    util::dropHeaders(ctx->spec->headers, named);
     for (const auto& item : Struct::items(uheaders)) {
       map_put(ctx->spec->headers, pair_key(item).as_string(), pair_val(item));
     }
