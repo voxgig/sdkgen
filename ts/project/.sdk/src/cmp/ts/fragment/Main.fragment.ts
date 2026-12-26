@@ -281,8 +281,8 @@ class ProjectNameSDK {
         }
       }
 
-      // An answer whose body direct() does not read is let go.
-      if (empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)) {
+      const unreadBody = empty || ('function' !== typeof raw.text && 'function' !== typeof raw.json)
+      if (unreadBody) {
         await cancelBody(raw)
       }
 
