@@ -548,6 +548,50 @@ class TestMakeRequest:
         assert out is preset
 
 
+class TestPrepareBody:
+
+    # What the generated config holds for an update whose definition declares no body.
+    POINT = {
+        "method": "PUT", "parts": ["thing", "{id}", "seen"], "params": ["id"],
+        "args": {
+            "params": [{"name": "id", "orig": "id", "kind": "param"}],
+            "header": [{"name": "trace", "orig": "X-Trace", "kind": "header"}],
+            "query": [{"name": "full", "orig": "full", "kind": "query"}],
+            "path": [{"name": "id"}],
+        },
+        "transform": {"req": "`reqdata`", "res": "`body`"},
+        "body": {"kind": "none"},
+    }
+
+    def _spec(self, data, call=None):
+        client = _client()
+        ctx = _ctx(client, opname="update", ctrl={"headers": call})
+        ctx.op = ProjectNameOperation({"name": "update", "entity": "x", "input": "data"})
+        ctx.point = self.POINT
+        ctx.reqdata = data
+        ctx.spec = _full_spec()
+        ctx.spec.headers = dict(call or {"content-type": "application/json"})
+        ctx.spec.params = client._utility.prepare_params(ctx)
+        ctx.spec.body = client._utility.prepare_body(ctx)
+        return ctx.spec
+
+    def test_an_operation_that_declares_no_body_sends_its_arguments_without_one(self):
+        spec = self._spec({"id": "t1", "trace": "a1", "full": True})
+        assert spec.body is None
+        assert spec.headers == {}
+        assert spec.params == {"id": "t1"}
+
+    def test_without_a_body_the_content_type_a_call_passes_itself_stays(self):
+        spec = self._spec({"id": "t1"}, {"Content-Type": "text/plain"})
+        assert spec.body is None
+        assert spec.headers == {"Content-Type": "text/plain"}
+
+    def test_a_name_beyond_the_arguments_is_sent_as_the_body(self):
+        spec = self._spec({"id": "t1", "trace": "a1", "note": "n"})
+        assert spec.body == {"note": "n"}
+        assert spec.headers == {"content-type": "application/json"}
+
+
 class TestMakeFetchDef:
 
     def test_guards_a_missing_spec(self):

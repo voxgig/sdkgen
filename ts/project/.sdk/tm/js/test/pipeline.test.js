@@ -711,6 +711,47 @@ describe('pipeline:prepareQuery', () => {
 })
 
 
+describe('pipeline:prepareBody', () => {
+
+  // What the generated config holds for an update whose definition declares no body.
+  const POINT = {
+    method: 'PUT', parts: ['thing', '{id}', 'seen'], params: ['id'],
+    args: {
+      params: [{ name: 'id', orig: 'id', kind: 'param' }],
+      header: [{ name: 'trace', orig: 'X-Trace', kind: 'header' }],
+      query: [{ name: 'full', orig: 'full', kind: 'query' }],
+      path: [{ name: 'id' }],
+    },
+    transform: { req: '`reqdata`', res: '`body`' },
+    body: { kind: 'none' },
+  }
+
+  const spec = (data, call) => {
+    const ctx = base({
+      op: { name: 'update', entity: 'x', input: 'data' }, point: POINT, reqdata: data,
+      ctrl: { headers: call }, spec: { headers: { ...(call || { 'content-type': 'application/json' }) } },
+    })
+    const params = stdutil.prepareParams(ctx)
+    return { params, body: stdutil.prepareBody(ctx), headers: ctx.spec.headers }
+  }
+
+  test('an operation that declares no body sends its arguments without one', () => {
+    deepStrictEqual(spec({ id: 't1', trace: 'a1', full: true }),
+      { params: { id: 't1' }, body: undefined, headers: {} })
+  })
+
+  test('without a body, the content type a call passes itself stays', () => {
+    deepStrictEqual(spec({ id: 't1' }, { 'Content-Type': 'text/plain' }),
+      { params: { id: 't1' }, body: undefined, headers: { 'Content-Type': 'text/plain' } })
+  })
+
+  test('a name beyond the arguments is sent as the body', () => {
+    deepStrictEqual(spec({ id: 't1', trace: 'a1', note: 'n' }),
+      { params: { id: 't1' }, body: { note: 'n' }, headers: { 'content-type': 'application/json' } })
+  })
+})
+
+
 describe('pipeline:result helpers', () => {
 
   test('resultHeaders with no forEach yields an empty map', () => {

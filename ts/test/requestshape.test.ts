@@ -20,11 +20,15 @@ function tsc(root: string, ...args: string[]): { status: number | null, out: str
 
 
 // What each request takes by its own definition, `?` after a member it leaves
-// out. A body no definition names holds the record's fields, all optional.
+// out. A body whose members the definition does not name holds the record's
+// fields, all optional, and an operation that declares no body has none.
 const REQUESTS: Record<string, string[]> = {
   ItemCreateData: ['box_id', 'files', 'extraTag?', 'note?'],
+  ItemListMatch: ['box_id', '$top', 'class', 'page[size]', 'X-Request-Id', 'filter.name?', 'pageSize?',
+    'page_size?', 'session-id?'],
   OrderCreateData: ['currency', 'expand[]?', 'line-count?'],
-  SessionCreateData: ['id?', 'note?', 'token?'],
+  SessionCreateData: [],
+  SessionUpdateData: ['id'],
   PosterCreateData: ['title', 'art?', 'team_id?'],
   PosterUpdateData: ['id', 'art?', 'title?'],
   SnapshotCreateData: ['id?', 'size?', '$body?'],
@@ -34,13 +38,13 @@ const REQUESTS: Record<string, string[]> = {
   SpanQueryLoadMatch: ['trace_id', 'fields?', 'limit?', 'project_id?'],
   ThreadIssueSummaryListMatch: ['project_id', 'thread_ids?'],
 
-  PhotoLoadMatch: ['id', 'x_tenant'],
-  PhotoUpdateData: ['id', 'size?', 'x_tenant', '$body?'],
-  ThingCreateData: ['name', 'note?', 'idempotency_key', 'tenant?'],
-  ThingListMatch: ['id?', 'name?', 'note?', 'x_session_affinity?'],
+  PhotoLoadMatch: ['id', 'X-Tenant'],
+  PhotoUpdateData: ['id', 'size?', 'X-Tenant', '$body?'],
+  ThingCreateData: ['name', 'note?', 'Idempotency-Key', 'tenant?'],
+  ThingListMatch: ['id?', 'name?', 'note?', 'X-Session-Affinity?'],
   ThingLoadMatch: ['id'],
-  ThingUpdateData: ['id', 'name?', 'note?', 'idempotency_key'],
-  ThingRemoveMatch: ['id', 'idempotency_key'],
+  ThingUpdateData: ['id', 'name?', 'note?', 'Idempotency-Key'],
+  ThingRemoveMatch: ['id', 'Idempotency-Key'],
 }
 
 const CONTENT = 'Uint8Array | ArrayBuffer | globalThis.Blob | BinarySourceBase'
@@ -53,7 +57,7 @@ const CONTENT_PY = 'bytes | bytearray | memoryview | BinarySourceBase'
 // body of a snapshot, where the target's member can have that name.
 const ART: Record<string, string[]> = {
   c: ['BinarySource art;  // optional', 'voxgig_value*art;  // optional', 'char*art;',
-    'BinarySource _body;  // optional; "$body"'],
+    'BinarySource body;  // optional; "$body"'],
   cpp: ['std::string art;  // optional', 'Value art;  // optional', 'std::string art;', ''],
   csharp: ['public byte[]? art { get; init; }', 'public object? art { get; init; }',
     'public string art { get; init; }', ''],
@@ -73,7 +77,7 @@ const ART: Record<string, string[]> = {
   rb: ['# @!attribute [rw] art @return [String, nil]', '# @!attribute [rw] art @return [Object, nil]',
     '# @!attribute [rw] art @return [String]', '# @!attribute [rw] $body @return [String, nil]'],
   rust: ['pub art: Option<Vec<u8>>,', 'pub art: Option<Value>,', 'pub art: String,',
-    'pub _body: Option<Vec<u8>>,  // "$body"'],
+    'pub body: Option<Vec<u8>>,  // "$body"'],
   scala: ['art: Array[Byte]', 'art: Object', 'art: String', ''],
   swift: ['public var art: Data?', 'public var art: Value?', 'public var art: String',
     'public var body: Data?  // "$body"'],
@@ -85,12 +89,16 @@ const ART: Record<string, string[]> = {
 // one that carries the client's own credential has none, nor has a read of
 // bytes, whose handle takes no argument.
 const CARRIED: Record<string, string[]> = {
-  Job: ['| `idempotency_key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
-  Photo: ['| `x_tenant` | header `X-Tenant` | `update` | Yes |'],
+  Item: [
+    '| `X-Request-Id` | header `X-Request-Id` | `list` | Yes |',
+    '| `session-id` | cookie `session-id` | `list` | No |',
+  ],
+  Job: ['| `Idempotency-Key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
+  Photo: ['| `X-Tenant` | header `X-Tenant` | `update` | Yes |'],
   Thing: [
-    '| `idempotency_key` | header `Idempotency-Key` | `create`, `update`, `remove` | Yes |',
+    '| `Idempotency-Key` | header `Idempotency-Key` | `create`, `update`, `remove` | Yes |',
+    '| `X-Session-Affinity` | header `X-Session-Affinity` | `list` | No |',
     '| `tenant` | cookie `tenant` | `create` | No |',
-    '| `x_session_affinity` | header `X-Session-Affinity` | `list` | No |',
   ],
 }
 
@@ -136,6 +144,17 @@ describe('a request is typed by its own definition, not by the record it answers
     ].map(([type, name]) => memberDecl(target, files, type, name))])), ART)
   })
 
+  test('an API whose writes all declare no body shows none with fields', async () => {
+    const model = makeModel(SDKS, undefined, '', ['test'], undefined, await requestSource())
+    for (const entity of Object.values<any>(model.main.kit.entity)) entity.active = 'session' === entity.name
+    const lone = await generateFiles(model, makeRoot())
+    const shown = SDKS.flatMap((target) => ['README.md', 'REFERENCE.md'].flatMap((page) =>
+      lone[target + '/' + page].split('\n').filter((line) => /create|update/i.test(line))
+        .map((line) => target + ': ' + line.trim())))
+    ok(shown.length > 5 * SDKS.length)
+    deepStrictEqual(shown.filter((line) => /\bfields\b/i.test(line)), [])
+  })
+
   for (const target of SDKS) {
     test(target + ': no example passes a member of the answer alone', () => {
       const blocks = ['README.md', 'REFERENCE.md'].flatMap((page) =>
@@ -155,15 +174,24 @@ describe('a request is typed by its own definition, not by the record it answers
       deepStrictEqual(tables, CARRIED)
 
       const blocks = page.match(/```[^\n]*\n[\s\S]*?```/g) ?? []
-      strictEqual(blocks.filter((block) => /\bidempotency_key\b/.test(block)).length, 3)
-      deepStrictEqual(blocks.filter((block) => /\b(?:tenant|x_session_affinity|x_api_key)\b/.test(block)), [])
+      strictEqual(blocks.filter((block) => /\bIdempotency-Key\b/.test(block)).length, 3)
+      deepStrictEqual(blocks.filter((block) => /\b(?:tenant|X-Session-Affinity|X-Api-Key)\b/.test(block)), [])
+    })
+
+    test(target + ': the update that declares no body is shown without a field, or a word of one', () => {
+      const section = files[target + '/REFERENCE.md'].split(/^(?=## )/m)
+        .find((text) => /^## (?:\w+\.)*Session(?:Entity)?\b/.test(text)) ?? ''
+      const shown = (section.match(/```[^\n]*\n[\s\S]*?```/g) ?? []).filter((block) => /update/i.test(block))
+      strictEqual(shown.length, 1, section)
+      ok(/\bid\b/.test(shown[0]) && !/\b(?:token|note)\b|fields? to/i.test(shown[0]), shown[0])
+      strictEqual(section.split('Declares no request body').length, 3)
     })
 
     test(target + ': a file\'s own examples give its handle no header, and its update has one', () => {
       const shown = ['README.md', 'REFERENCE.md'].flatMap((page) =>
         files[target + '/' + page].match(/```[^\n]*\n[\s\S]*?```/g) ?? [])
         .filter((block) => /\bphoto_id\b/.test(block))
-      deepStrictEqual([shown.length, shown.filter((block) => /\bx_tenant\b/.test(block)).length], [4, 1])
+      deepStrictEqual([shown.length, shown.filter((block) => /\bX-Tenant\b/.test(block)).length], [4, 1])
     })
   }
 
@@ -222,6 +250,8 @@ describe('a request is typed by its own definition, not by the record it answers
 
 const TYPEDEFS = `// @ts-check
 const { binary } = require('./utility/BinaryUtility')
+/** @type {import('./RequestsTypes').ItemListMatch} */
+exports.items = { box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, pageSize: 4, 'X-Request-Id': 'r1' }
 /** @type {import('./RequestsTypes').ItemCreateData} */
 exports.item = { box_id: 'b1', files: ['a'], note: 'n' }
 /** @type {import('./RequestsTypes').TranscriptCreateData} */
@@ -229,7 +259,7 @@ exports.script = { file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'u
 /** @type {import('./RequestsTypes').TraceListMatch} */
 exports.traces = { cursor: 'c1', match: { kind: 'none' }, project_id: 'p1' }
 /** @type {import('./RequestsTypes').ThingCreateData} */
-exports.thing = { name: 'n', idempotency_key: 'k1', tenant: 't1' }
+exports.thing = { name: 'n', 'Idempotency-Key': 'k1', tenant: 't1' }
 /** @type {import('./RequestsTypes').TranscriptCreateData} */
 exports.upload = { file: new Uint8Array(1), 'photo-file': new Blob(['a']), 'granularities[]': ['word'] }
 /** @type {import('./RequestsTypes').PosterUpdateData} */
@@ -280,7 +310,7 @@ export async function content(client: RequestsSDK, bytes: Uint8Array, blob: Blob
     await client.Poster().create({ title: 't', art: file })
     await client.Poster().update({ id: 'p1', art: file })
     await client.Snapshot().create({ $body: file })
-    await client.Photo().update({ id: 'i1', x_tenant: 't1', $body: file })
+    await client.Photo().update({ id: 'i1', 'X-Tenant': 't1', $body: file })
   }
   await client.Snapshot().create({ $body: stream })
   // @ts-expect-error a part takes no bare stream
@@ -293,14 +323,25 @@ export async function content(client: RequestsSDK, bytes: Uint8Array, blob: Blob
   await client.Snapshot().create({ $body: 1 })
 }
 
-// The definition names no member of these.
+// An argument has the name the definition declares, in whatever characters.
+export async function named(client: RequestsSDK) {
+  await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, 'X-Request-Id': 'r1',
+    pageSize: 4, page_size: 3, 'filter.name': 'n', 'session-id': 's1' })
+  // @ts-expect-error the definition requires page[size]
+  await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', pageSize: 2, 'X-Request-Id': 'r1' })
+  await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, 'X-Request-Id': 'r1',
+    // @ts-expect-error and declares no filter_name
+    filter_name: 'n' })
+}
+
+// The definition names no member of this body, and declares none for a session.
 export async function unnamed(client: RequestsSDK, snapshot: SnapshotCreateData, session: SessionCreateData) {
   await client.Snapshot().create({ $body: new Uint8Array(1) })
   await client.Snapshot().create({ $body: new Uint8Array(1), id: 'i1', size: 1 })
   await client.Snapshot().create(snapshot)
   await client.Session().create({})
-  await client.Session().create({ id: 'i1', token: 't1', note: 'n' })
   await client.Session().create(session)
+  const bare: [keyof SessionCreateData] extends [never] ? true : false = true
 }
 
 // A read that sends its match as a JSON body.
@@ -320,14 +361,14 @@ export async function reads(client: RequestsSDK, trace: TraceListMatch, spans: S
 
 // A header or a cookie goes beside the other arguments, or with the call's own headers.
 export async function carried(client: RequestsSDK, thing: ThingCreateData, match: ThingListMatch, ctrl: Control) {
-  await client.Thing().create({ name: 'n', idempotency_key: 'k1' })
+  await client.Thing().create({ name: 'n', 'Idempotency-Key': 'k1' })
   await client.Thing().create({ ...thing, tenant: 't1' })
-  await client.Thing().list({ x_session_affinity: 's1' })
+  await client.Thing().list({ 'X-Session-Affinity': 's1' })
   await client.Thing().list(match)
   await client.Thing().list()
   await client.Thing().load({ id: 'i1' })
-  await client.Thing().update({ id: 'i1', note: 'n', idempotency_key: 'k1' })
-  await client.Thing().remove({ id: 'i1', idempotency_key: 'k1' })
+  await client.Thing().update({ id: 'i1', note: 'n', 'Idempotency-Key': 'k1' })
+  await client.Thing().remove({ id: 'i1', 'Idempotency-Key': 'k1' })
   await client.Thing().create({ name: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
   await client.Thing().update({ id: 'i1', note: 'n' }, ctrl)
   await client.Thing().remove({ id: 'i1' }, { headers: { 'Idempotency-Key': 'k1' } })
@@ -338,13 +379,13 @@ export async function carried(client: RequestsSDK, thing: ThingCreateData, match
   // @ts-expect-error so does an update, whose arguments no action widens
   await client.Thing().update({ note: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
   // @ts-expect-error the client sends its own credential
-  await client.Thing().load({ id: 'i1', x_api_key: 'k1' })
+  await client.Thing().load({ id: 'i1', 'X-Api-Key': 'k1' })
 }
 
 // An action takes what its own route requires, not what the plain call does.
 export async function actions(client: RequestsSDK, action: string, job: JobCreateData, match: JobLoadMatch) {
   await client.Job().create({ box_id: 'b1', $action: 'launch' })
-  await client.Job().create({ box_id: 'b1', $action: 'schedule', idempotency_key: 'k1', when: 'noon', dry: true })
+  await client.Job().create({ box_id: 'b1', $action: 'schedule', 'Idempotency-Key': 'k1', when: 'noon', dry: true })
   await client.Job().load({ box_id: 'b1', $action: 'schema' })
   const launch: JobCreateAction = { $action: 'launch', box_id: 'b1' }
   await client.Job().create(launch)
@@ -432,8 +473,11 @@ describe('ts: the calls of a request typed by its own definition', () => {
       const names = [...body.matchAll(/ name="([^"]+)"/g)].map((part) => part[1])
         .concat(body.startsWith('{') ? Object.keys(JSON.parse(body)) : [])
       const held = body.split(Buffer.from(FILE).toString('latin1')).length - 1
-      sent.push([req.method, req.url, ...['Idempotency-Key', 'X-Session-Affinity', 'Cookie'].flatMap((name) =>
-        null == req.headers[name.toLowerCase()] ? [] : [name + '=' + req.headers[name.toLowerCase()]]),
+      const url = new URL(req.url!, 'http://requests.test')
+      const query = [...url.searchParams].map(([name, value]) => name + '=' + value).sort().join('&')
+      sent.push([req.method, url.pathname + ('' === query ? '' : '?' + query),
+        ...['Idempotency-Key', 'X-Session-Affinity', 'X-Request-Id', 'Cookie'].flatMap((name) =>
+          null == req.headers[name.toLowerCase()] ? [] : [name + '=' + req.headers[name.toLowerCase()]]),
         [...new Set(names)].filter((name) => !['id', 'box_id'].includes(name)).sort().join(',')]
         .filter((text) => '' !== text).join(' ') + (0 < held ? ` with ${held} files` : ''))
       res.setHeader('content-type', 'application/json')
@@ -447,6 +491,8 @@ describe('ts: the calls of a request typed by its own definition', () => {
           apikey: 'K', base: 'http://127.0.0.1:' + (server.address() as any).port, feature: { validate: { active } },
         })
         const file = Uint8Array.from(FILE)
+        await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', 'filter.name': 'n', pageSize: 4,
+          'page[size]': 2, page_size: 3, 'X-Request-Id': 'r1', 'session-id': 's1' })
         await client.Item().create({ box_id: 'b1', files: ['a'], note: 'n' })
         await client.Transcript().create({ file, 'photo-file': new Blob([file]), 'granularities[]': ['word'],
           'image[]': [client.binary.bytes(file), file] })
@@ -455,9 +501,9 @@ describe('ts: the calls of a request typed by its own definition', () => {
         await client.Poster().update({ id: 'p1', art: file })
         await client.Snapshot().create({ $body: file })
         await client.Trace().list({ cursor: 'c1', project_id: 'p1' })
-        await client.Thing().create({ name: 'n', idempotency_key: 'k1', tenant: 't1' })
-        await client.Thing().list({ x_session_affinity: 's1' })
-        await client.Thing().remove({ id: 'i1', idempotency_key: 'k1' })
+        await client.Thing().create({ name: 'n', 'Idempotency-Key': 'k1', tenant: 't1' })
+        await client.Thing().list({ 'X-Session-Affinity': 's1' })
+        await client.Thing().remove({ id: 'i1', 'Idempotency-Key': 'k1' })
         deepStrictEqual(sent, SENT, 'validate ' + active)
       }
     }

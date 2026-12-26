@@ -299,17 +299,28 @@ private func containsStr(_ list: [Value], _ s: String) -> Bool {
 
 func prepareBodyUtil(_ ctx: Context) throws -> Value {
   let op = ctx.op!
+  let kind = gpath(ctx.point, "body", "kind").asString ?? ""
+  var body: Value = .noval
   if op.input == "data" {
     try liftSources(ctx)
     if isRawRequest(ctx.point) { return try rawBodyOf(ctx, ctx.sources ?? VMap()) }
-    let body = ctx.utility!.transformRequest(ctx)
-    if let kind = gpath(ctx.point, "body", "kind").asString, kind == "form" || kind == "multipart" {
+    body = ctx.utility!.transformRequest(ctx)
+    if kind == "form" || kind == "multipart" {
       return try encodeBody(ctx, kind, body)
     }
-    return body
+  } else if let fields = gp(ctx.point, "fields").asList, !fields.items.isEmpty {
+    body = .map(matchBody(ctx, fields))
   }
-  if let fields = gp(ctx.point, "fields").asList, !fields.items.isEmpty {
-    return .map(matchBody(ctx, fields))
+  return kind == "none" ? undeclaredBody(ctx, body) : body
+}
+
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments. Without one, no content type is left to
+// declare it.
+private func undeclaredBody(_ ctx: Context, _ body: Value) -> Value {
+  if !isempty(body) { return body }
+  if let headers = ctx.spec?.headers, !ownHeaders(ctx).contains("content-type") {
+    dropHeaders(headers, ["content-type"])
   }
   return .noval
 }

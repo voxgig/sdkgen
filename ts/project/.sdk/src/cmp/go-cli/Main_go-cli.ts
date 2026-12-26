@@ -412,7 +412,7 @@ ${'' === load.query ?
 ./${bin} ${update.shell}
 \`\`\`
 
-The match map carries both the selector and the new field values; the updated
+The match map names the record and carries any new field values; the updated
 record is printed back.`)
 
   const fileItem: any = files.slotted[0]

@@ -1133,6 +1133,27 @@ describe('definitionPlan: media types', () => {
       strictEqual(p.rawBody, undefined, p.op)
     }
   })
+
+  test('no body is expected where the model and the definition both say so', () => {
+    const pat = (point: any, operation: any) => {
+      const model = JSON.parse(JSON.stringify(MEDIA_MODEL))
+      model.main.kit.entity.cat.op.update.points =
+        [MEDIA_POINT('POST', '/cats/{cat_id}/pat', { q: { $action: 'pat', exist: ['id'] }, ...point })]
+      const def = { ...MEDIA_DEF, paths: { ...MEDIA_DEF.paths, '/cats/{cat_id}/pat': {
+        parameters: MEDIA_DEF.paths['/cats/{cat_id}'].parameters,
+        post: { responses: { '204': { description: 'patted' } }, ...operation },
+      } } }
+      const plan = mediaPlan(def, model)
+      deepStrictEqual(plan.filter((p: any) => 'update' !== p.op && p.noBody), [])
+      return plan.find((p: any) => 'update' === p.op)!.noBody
+    }
+    strictEqual(pat({ nb: true }, {}), true)
+    // A model from before apidef recorded it, whose SDK sends an empty object.
+    strictEqual(pat({}, {}), undefined)
+    strictEqual(pat({ nb: true }, { requestBody: { content: { 'application/json': {} } } }), undefined)
+    strictEqual(pat({ nb: true }, { parameters: [{ in: 'formData', name: 'note', type: 'string' }] }),
+      undefined)
+  })
 })
 
 
@@ -1217,6 +1238,27 @@ for (const [lang, runner] of [
     test('catches a raw body sent under an undeclared type', async () => {
       await rejects(runDefinitionPoint(mediaSDK('raw-type'), point('update')),
         /raw body sent as a type the definition does not declare: application\/json/)
+    })
+
+    test('catches a body, or a content type, sent where the definition declares no body', async () => {
+      const p = { ...point('remove'), op: 'update', method: 'POST', noBody: true }
+      const sdk = (init: any) => class {
+        opts: any
+        constructor(opts: any) { this.opts = opts }
+        Cat() {
+          return { update: async (d: any) => {
+            await this.opts.system.fetch(this.opts.base + '/cats/' + d.id, { method: 'POST', ...init })
+            return { data: () => ({}) }
+          } }
+        }
+      }
+      await runDefinitionPoint(sdk({ headers: { accept: 'application/json' } }), p)
+      await rejects(runDefinitionPoint(sdk({ body: '{}' }), p),
+        /a body sent where the definition declares none: \{\}/)
+      await rejects(runDefinitionPoint(sdk({ headers: { 'Content-Type': 'application/json' } }), p),
+        /a content type sent without a body: application\/json/)
+      const own = { ...p, select: { 'Content-Type': 'text/plain' } }
+      await runDefinitionPoint(sdk({ headers: { 'content-type': 'text/plain' } }), own)
     })
   })
 }

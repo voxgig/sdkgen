@@ -393,6 +393,9 @@ local function send_once(fullurl, fetchdef, trust)
 
   if body_str ~= nil then
     headers["content-length"] = tostring(#body_str)
+  elseif body_source == nil and (method == "POST" or method == "PUT" or method == "PATCH") then
+    -- A server may refuse a write that does not state its body's length.
+    headers["content-length"] = "0"
   end
 
   -- Default User-Agent — many CDNs reject requests with no UA. Set the

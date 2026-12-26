@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -299,12 +299,12 @@ let result = client.${method}(Value::Noval).create(jo(vec![
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    (${JSON.stringify(it.name)}, ${rustLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)}),\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)}),\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`rust
 let result = client.${method}(Value::Noval).${opname}(jo(vec![
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-]), Value::Noval).unwrap();
+${updateLines}]), Value::Noval).unwrap();
 \`\`\`
 
 `)

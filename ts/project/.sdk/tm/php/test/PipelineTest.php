@@ -918,6 +918,57 @@ class PipelineTest extends TestCase
         }
     }
 
+    // --- prepare_body ------------------------------------------------------------
+
+    // The point is what the generated config holds for an update whose
+    // definition declares no body.
+    private static function undeclaredBodySpec(array $data, ?array $call = null): ProjectNameSpec
+    {
+        $ctx = self::ctx([
+            'op' => new ProjectNameOperation(['name' => 'update', 'entity' => 'x', 'input' => 'data']),
+            'point' => [
+                'method' => 'PUT', 'parts' => ['thing', '{id}', 'seen'], 'params' => ['id'],
+                'args' => [
+                    'params' => [['name' => 'id', 'orig' => 'id', 'kind' => 'param']],
+                    'header' => [['name' => 'trace', 'orig' => 'X-Trace', 'kind' => 'header']],
+                    'query' => [['name' => 'full', 'orig' => 'full', 'kind' => 'query']],
+                    'path' => [['name' => 'id']],
+                ],
+                'transform' => ['req' => '`reqdata`', 'res' => '`body`'],
+                'body' => ['kind' => 'none'],
+            ],
+            'reqdata' => $data,
+            'spec' => new ProjectNameSpec(['headers' => $call ?? ['content-type' => 'application/json']]),
+        ]);
+        $ctx->ctrl->headers = $call;
+        $ctx->spec->params = ProjectNamePrepareParams::call($ctx);
+        $ctx->spec->body = ProjectNamePrepareBody::call($ctx);
+        return $ctx->spec;
+    }
+
+    public function test_an_operation_that_declares_no_body_sends_its_arguments_without_one(): void
+    {
+        $spec = self::undeclaredBodySpec(['id' => 't1', 'trace' => 'a1', 'full' => true]);
+        $this->assertNull($spec->body);
+        $this->assertSame([], $spec->headers);
+        $this->assertSame(['id' => 't1'], $spec->params);
+    }
+
+    public function test_without_a_body_the_content_type_a_call_passes_itself_stays(): void
+    {
+        $spec = self::undeclaredBodySpec(['id' => 't1'], ['Content-Type' => 'text/plain']);
+        $this->assertNull($spec->body);
+        $this->assertSame(['Content-Type' => 'text/plain'], $spec->headers);
+    }
+
+    public function test_a_name_beyond_the_arguments_is_sent_as_the_body(): void
+    {
+        $spec = self::undeclaredBodySpec(['id' => 't1', 'trace' => 'a1', 'note' => 'n']);
+        $this->assertEquals(['note' => 'n'], (array)$spec->body);
+        $this->assertSame(['content-type' => 'application/json'], $spec->headers);
+    }
+
+
     // --- make_fetch_def ----------------------------------------------------------
 
     public function test_make_fetch_def_guards_a_missing_spec(): void

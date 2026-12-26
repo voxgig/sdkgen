@@ -1412,6 +1412,18 @@ emitted broken source reached the fleet unchallenged.
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.
+- **An operation that declares no body sends none, and a write without a body
+  states its length.** `withPointParts` gives a point with `nb` the body kind
+  `none`, and each target's body step then drops a body that holds nothing
+  beyond the operation's arguments, and the client's `content-type` with it. A
+  name beyond them still goes out as JSON: a definition can have left its body
+  out, and an SDK does not drop in silence what a call passed. Only `nb` says
+  that a body is undeclared; a point without it says nothing. A transport sends
+  a `POST`, `PUT` or `PATCH` without a body under `Content-Length: 0`, since
+  some servers answer `411` to one that states no length, and adds no type,
+  where Ruby's `Net::HTTP` would declare a form. The media probe's server
+  (`ts/test/mediaprobes.ts`) refuses a write without a length, and one whose
+  empty body is declared as JSON, as Fastify does.
 - **The HTTP status is on the error, not just in `err.result`.** `err.status`
   (-1 when there was no response) plus a `notFound` predicate, so a consumer
   never couples itself to the internal shape of `result`.

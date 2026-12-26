@@ -485,6 +485,56 @@ class PipelineTest {
     assertNotNull(ctx.ctrl.explain!!["fetchdef"], "expected explain.fetchdef recorded")
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private fun undeclaredBodySpec(data: MutableMap<String, Any?>, call: MutableMap<String, Any?>? = null): Spec {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    ctx.point = fhMap(
+      "method", "PUT", "parts", listOf("thing", "{id}", "seen"), "params", listOf("id"),
+      "args", fhMap(
+        "params", listOf(fhMap("name", "id", "orig", "id", "kind", "param")),
+        "header", listOf(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+        "query", listOf(fhMap("name", "full", "orig", "full", "kind", "query")),
+        "path", listOf(fhMap("name", "id")),
+      ),
+      "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+      "body", fhMap("kind", "none"),
+    )
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    val headers = LinkedHashMap(call ?: fhMap("content-type", "application/json"))
+    val spec = Spec(fhMap("headers", headers))
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = utility.prepareBody(ctx)
+    return spec
+  }
+
+  @Test
+  fun prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true))
+    assertEquals(null, spec.body)
+    assertEquals(fhMap(), spec.headers)
+    assertEquals(fhMap("id", "t1"), spec.params)
+  }
+
+  @Test
+  fun prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"))
+    assertEquals(null, spec.body)
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers)
+  }
+
+  @Test
+  fun prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"))
+    assertEquals(fhMap("note", "n"), spec.body)
+    assertEquals(fhMap("content-type", "application/json"), spec.headers)
+  }
+
   // With no origin in the base, a path that starts with // names a host.
   @Test
   fun makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {

@@ -276,6 +276,68 @@ test "pipeline make_request: records fetchdef to ctrl explain" {
     try testing.expect(!h.is_noval(h.getp(ctx.ctrl.explain, "fetchdef")));
 }
 
+fn oneArg(kind: []const u8, wire: []const u8, orig: []const u8) Value {
+    return h.ja(&.{h.jo(&.{ .{ "name", h.vstr(wire) }, .{ "orig", h.vstr(orig) }, .{ "kind", h.vstr(kind) } })});
+}
+
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+fn undeclaredBodySpec(data: Value, call: Value) !*sdk.Spec {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("update") }, .{ "input", h.vstr("data") } }));
+    ctx.point = h.jo(&.{
+        .{ "method", h.vstr("PUT") },
+        .{ "parts", h.ja(&.{ h.vstr("thing"), h.vstr("{id}"), h.vstr("seen") }) },
+        .{ "params", h.ja(&.{h.vstr("id")}) },
+        .{ "args", h.jo(&.{
+            .{ "params", oneArg("param", "id", "id") },
+            .{ "header", oneArg("header", "trace", "X-Trace") },
+            .{ "query", oneArg("query", "full", "full") },
+            .{ "path", h.ja(&.{h.jo(&.{.{ "name", h.vstr("id") }})}) },
+        }) },
+        .{ "transform", h.jo(&.{ .{ "req", h.vstr("`reqdata`") }, .{ "res", h.vstr("`body`") } }) },
+        .{ "body", h.jo(&.{.{ "kind", h.vstr("none") }}) },
+    });
+    ctx.reqdata = data;
+    ctx.ctrl.headers = call;
+    const headers = h.omap();
+    if (call == .object) {
+        for (h.keysof_vec(call)) |key| h.setp(headers, key, h.getp(call, key));
+    } else {
+        h.setp(headers, "content-type", h.vstr("application/json"));
+    }
+    const spec = sdk.Spec.make(h.jo(&.{.{ "headers", headers }}));
+    ctx.spec = spec;
+    spec.params = sdk.utilmod.prepare_params_util(ctx);
+    spec.body = try sdk.utilmod.prepare_body_util(ctx);
+    return spec;
+}
+
+test "pipeline prepare_body: undeclared, the arguments go out without one" {
+    const spec = try undeclaredBodySpec(h.jo(&.{
+        .{ "id", h.vstr("t1") }, .{ "trace", h.vstr("a1") }, .{ "full", h.vbool(true) },
+    }), vnull());
+    try testing.expect(h.is_noval(spec.body));
+    try testing.expectEqualStrings("{}", h.jsonify_compact(spec.headers));
+    try testing.expectEqualStrings("{\"id\":\"t1\"}", h.jsonify_compact(spec.params));
+}
+
+test "pipeline prepare_body: without one, the content type a call passes itself stays" {
+    const own = h.jo(&.{.{ "Content-Type", h.vstr("text/plain") }});
+    const spec = try undeclaredBodySpec(h.jo(&.{.{ "id", h.vstr("t1") }}), own);
+    try testing.expect(h.is_noval(spec.body));
+    try testing.expectEqualStrings("{\"Content-Type\":\"text/plain\"}", h.jsonify_compact(spec.headers));
+}
+
+test "pipeline prepare_body: undeclared, one is sent for a name beyond the arguments" {
+    const spec = try undeclaredBodySpec(h.jo(&.{
+        .{ "id", h.vstr("t1") }, .{ "trace", h.vstr("a1") }, .{ "note", h.vstr("n") },
+    }), vnull());
+    try testing.expectEqualStrings("{\"note\":\"n\"}", h.jsonify_compact(spec.body));
+    try testing.expectEqualStrings("{\"content-type\":\"application/json\"}", h.jsonify_compact(spec.headers));
+}
+
 // With no origin in the base, a path that starts with // names a host.
 test "pipeline make_url: a followed link is sent as written, and names no host" {
     const client = sdk.test_sdk(vnull(), vnull());

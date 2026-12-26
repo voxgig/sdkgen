@@ -2,6 +2,7 @@
 
 import { KIT, nom } from '@voxgig/apidef'
 
+import { declaresNoBody } from './media'
 import { CANON_OP_ORDER, answersBytes, entityCollection, entitySlots } from './opShape'
 import type { BinarySlot } from './opShape'
 import { pointSegments } from './pointPath'
@@ -37,6 +38,7 @@ type DefinitionPoint = {
   ownQuery?: string
   responseMedia?: string[]
   rawBody?: { media: string[], text: boolean }
+  noBody?: true
   slot?: string
 }
 
@@ -183,6 +185,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           cookies,
           ...(0 === responseMedia.length ? {} : { responseMedia }),
           ...(null == rawBody ? {} : { rawBody }),
+          ...(declaresNoBody(point) && !declaresBody(facts) ? { noBody: true as const } : {}),
           ...(null == slot ? {} : { slot }),
           query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name),
           queryArgs,
@@ -280,6 +283,12 @@ function successMedia(facts: any): string[] {
     }
   }
   return out
+}
+
+
+function declaresBody(facts: any): boolean {
+  return null != facts.requestBody ||
+    (facts.parameters || []).some((p: any) => ['body', 'formData'].includes(p?.in))
 }
 
 

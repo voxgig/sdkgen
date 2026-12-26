@@ -25,16 +25,17 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Optional `cr` records what apidef reads of the
-point's credential: `required`, `optional`, `none` or `unspecified`, from the
-operation's `security`, or a guide's `contract.security` for it. It is
-`none` where no scheme is declared, and `unspecified` where one is and
-neither says. A scheme counts as declared where the definition declares one
-or the guide's `security` does, and the model does not record which, so
-over a definition that declares no security, a scheme the guide declares
-makes every operation the guide does not correct `unspecified`. Arguments
-use `a`, `k`, `n`, `r`, and `t`; `or` preserves the original name and `ex`
-supplies an example.
+body that declares none. Optional `nb` is `true` where the operation declares
+[no request body](#an-operation-that-declares-no-body) and its method may
+carry one. Optional `cr` records what apidef reads of the point's credential:
+`required`, `optional`, `none` or `unspecified`, from the operation's
+`security`, or a guide's `contract.security` for it. It is `none` where no
+scheme is declared, and `unspecified` where one is and neither says. A scheme
+counts as declared where the definition declares one or the guide's
+`security` does, and the model does not record which, so over a definition
+that declares no security, a scheme the guide declares makes every operation
+the guide does not correct `unspecified`. Arguments use `a`, `k`, `n`, `r`,
+and `t`; `or` preserves the original name and `ex` supplies an example.
 
 apidef writes `cr` from 8.39.0. `configDefinition` gives each point
 `credential` from it, and a point without `cr` reads as `unspecified`, which
@@ -72,13 +73,13 @@ create, update or patch leaves its name out of the body, unless the body
 keeps that name too. `configDefinition` marks such an argument
 `field: true`, and the SDK then sends the call's one value in both places.
 The body keeps a name that `bf` lists, every active field's name on a point
-with no `bf`, and none on a point whose `bf` is `false`. It never keeps the
-name of a field marked `ro`. A path parameter is left out by the same rule,
-under its own name and under the entity's id alias. `configDefinition` lists
-the names to leave out as the point's `args.path`, less any that the point's
-request transform reads. Pinned by `ts/test/actionstrip.test.ts`, and
-through every target's own SDK by the media probe in
-`ts/test/generatedcompile.test.ts`.
+with no `bf`, and none on a point that has `nb` or whose `bf` is `false`. It
+never keeps the name of a field marked `ro`. A path parameter is left out by
+the same rule, under its own name and under the entity's id alias.
+`configDefinition` lists the names to leave out as the point's `args.path`,
+less any that the point's request transform reads. Pinned by
+`ts/test/actionstrip.test.ts`, and through every target's own SDK by the media
+probe in `ts/test/generatedcompile.test.ts`.
 
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
@@ -175,6 +176,23 @@ reaches the tier when it carries both.
 | `response_too_large` | A raw text body past `limit.buffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### An operation that declares no body
+
+A point whose `nb` is `true` has no `rb`, and `configDefinition` gives it a
+`body` of the kind `none`. A create, update or patch sends such a point a body
+only where the call passes a name that is none of the operation's arguments,
+whatever its value, and sends it as JSON. A list, load or remove sends it none.
+With no body, the request keeps no `Content-Type` but one that the call passes
+itself, in its `headers` or as a header argument. On a point without `nb`, a
+create, update or patch that passes the arguments alone sends those whose names
+the body keeps, or `{}`.
+
+A definition can leave out a body that its API takes, and
+[the upgrade guide](../how-to/upgrade-the-generator.md#expect-no-body-where-the-definition-declares-none)
+shows how a project corrects one. The rule is pinned by
+`ts/test/actionstrip.test.ts` and by each target's own suite, and through every
+target's own SDK by the media probe.
 
 ### Files: what a project declares and reads
 

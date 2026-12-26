@@ -33,6 +33,7 @@ const applicability_1 = require("./helpers/applicability");
 const serverVars_1 = require("./helpers/serverVars");
 const pointPath_1 = require("./helpers/pointPath");
 const opShape_1 = require("./helpers/opShape");
+const media_1 = require("./helpers/media");
 const graphqlPoint_1 = require("./helpers/graphqlPoint");
 const quickstart_1 = require("./helpers/quickstart");
 const packageMeta_1 = require("./helpers/packageMeta");
@@ -309,7 +310,8 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                     segments: pt.s, parts: (0, pointPath_1.pointParts)(pt), rename: pt.r,
                     transform: pt.t, args, select: pt.q, live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
-                    body: pt.rb, response: pt.rs, alias, fields: (0, opShape_1.matchBodyFields)(opname, pt),
+                    body: (0, media_1.declaresNoBody)(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
+                    fields: (0, opShape_1.matchBodyFields)(opname, pt),
                 };
             }),
         };

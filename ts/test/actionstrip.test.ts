@@ -327,6 +327,88 @@ describe('actionstrip: the config names the path parameters a body leaves out', 
 })
 
 
+// A point whose definition declares no request body (`nb`) sends one only
+// where the call gives a name that is none of the operation's arguments.
+describe('actionstrip: a point that declares no request body', () => {
+
+  const bodiless = (more: any = {}, op = 'update', field = 'id') =>
+    updatePoint(undefined, { nb: true, ...more }, op, field)
+
+  test('the config gives its body no kind, and says nothing without the mark', () => {
+    for (const op of ['create', 'update', 'patch', 'load', 'list', 'remove']) {
+      deepStrictEqual(bodiless({}, op).body, { kind: 'none' }, op)
+    }
+    strictEqual(updatePoint().body, undefined)
+    strictEqual(updatePoint(undefined, { nb: false }).body, undefined)
+    strictEqual(bodiless({ k: 'graphql' }).body, undefined)
+  })
+
+
+  test('the config marks no argument as a field of the body', () => {
+    deepStrictEqual(marked(bodiless()), [])
+    const left = (point: any) => (point.args.path || []).map((arg: any) => arg.name)
+    deepStrictEqual(left(bodiless()), ['id'])
+    deepStrictEqual(left(bodiless({}, 'update', 'thing_id')), ['id', 'thing_id'])
+    for (const op of ['load', 'list', 'remove']) {
+      deepStrictEqual(bodiless({}, op).fields || [], [], op)
+    }
+  })
+
+
+  for (const [lang, , transformRequest] of IMPL) {
+    const shims = { '../types': {}, '../Schema': schema() }
+    const { prepareBody } = loadTemplate(lang + '/src/utility/PrepareBodyUtility.' + lang, shims)
+
+    const send = (reqdata: any, over: any = {}, input = 'data') => {
+      const headers: any = { 'Content-Type': 'application/json', 'x-client': 'c1', ...over.headers }
+      const body = prepareBody({
+        utility: { ...utility, transformRequest },
+        op: { name: 'update', input },
+        spec: { headers },
+        point: over.point ?? bodiless(),
+        ctrl: over.ctrl ?? {},
+        ['data' === input ? 'reqdata' : 'reqmatch']: reqdata,
+      })
+      return { body, headers }
+    }
+    const ARGS = { id: 't1', locale: 'en', trace: 't1', theme: 'dark', lang: 'fr', version: '2' }
+
+    test(lang + ': arguments alone send no body, and no content type in any case', () => {
+      deepStrictEqual(send(ARGS), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(send({ ...ARGS, $action: 'close' }), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(send({}), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(send(ARGS, {}, 'match'), { body: undefined, headers: { 'x-client': 'c1' } })
+    })
+
+
+    test(lang + ': the content type a call passes itself stays without a body', () => {
+      deepStrictEqual(send(ARGS, { headers: { 'Content-Type': 'text/plain' },
+        ctrl: { headers: { 'Content-Type': 'text/plain' } } }),
+      { body: undefined, headers: { 'Content-Type': 'text/plain', 'x-client': 'c1' } })
+      const point = bodiless()
+      point.args.header.push({ kind: 'header', name: 'sent_as', orig: 'content-type' })
+      deepStrictEqual(send({ ...ARGS, sent_as: 'text/csv' }, { point, headers: { 'Content-Type': 'text/csv' } }),
+        { body: undefined, headers: { 'Content-Type': 'text/csv', 'x-client': 'c1' } })
+    })
+
+
+    test(lang + ': a name beyond the arguments is sent, with the content type', () => {
+      const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
+      deepStrictEqual(send({ ...ARGS, title: 'x' }), { body: { title: 'x' }, headers })
+      // A falsy value was given all the same.
+      deepStrictEqual(send({ ...ARGS, title: null }).body, { title: null })
+      deepStrictEqual(send({ ...ARGS, count: 0 }).body, { count: 0 })
+    })
+
+
+    test(lang + ': without the mark an empty object is sent, as before', () => {
+      const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
+      deepStrictEqual(send({ id: 't1' }, { point: updatePoint(['title']) }), { body: {}, headers })
+    })
+  }
+})
+
+
 // Where each SDK target assembles the query and the body. A port that loses
 // the strip stops mentioning the selector in that function, and fails here.
 // The consumer targets (go-cli, go-mcp, py-data) wrap a sibling and have no
@@ -500,6 +582,25 @@ const BODY_SITES: Record<string, Site> = {
   clojure: ['clojure/src/sdk/core.clj', '(defn- match-body '],
   ocaml: ['ocaml/sdk_prepare_body.ml', 'let prepare_body_util '],
 }
+
+
+describe('actionstrip: every SDK target keeps an undeclared body off the wire', () => {
+
+  // Those whose rule stands too far from the match body to share its window.
+  const UNDECLARED: Record<string, Site> = {
+    elixir: ['elixir/lib/projectname/prepare_body.ex'],
+    clojure: ['clojure/src/sdk/core.clj', '(defn- undeclared-body '],
+  }
+
+  for (const lang of SDK_TARGETS) {
+    test(lang + ': prepare-body reads the kind that declares none, and the call\'s own headers', () => {
+      const text = siteText(UNDECLARED[lang] ?? BODY_SITES[lang])
+      ok(/["']none["']/.test(text), lang + ': ' + BODY_SITES[lang][0] + ' sends an undeclared body')
+      ok(/own[_-]?headers/i.test(text) && /content-type/.test(text),
+        lang + ': ' + BODY_SITES[lang][0] + ' drops a content type the call passes itself')
+    })
+  }
+})
 
 
 // A list, load or remove routed to POST sends the fields its point lists in

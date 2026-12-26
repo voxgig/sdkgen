@@ -11,6 +11,7 @@ exports.entityCacheField = entityCacheField;
 exports.entityNames = entityNames;
 exports.constructorNames = constructorNames;
 exports.matchTypeNames = matchTypeNames;
+exports.memberNames = memberNames;
 exports.prefixLeadingDigit = prefixLeadingDigit;
 exports.safeNames = safeNames;
 exports.typeNames = typeNames;
@@ -102,6 +103,22 @@ function constructorNames(entityColl, key, form) {
         _constructorNames.set(entityColl, byKey);
     }
     return out;
+}
+// The member a type declares for each of `names`, as `form` writes it: a name
+// that is its own form keeps it, and one that meets it is numbered from 2.
+function memberNames(names, form) {
+    const taken = new Set(names.filter((name) => name === form(name)));
+    return names.map((name) => {
+        const base = form(name);
+        if (name === base)
+            return name;
+        let member = base;
+        for (let n = 2; taken.has(member); n++) {
+            member = base + n;
+        }
+        taken.add(member);
+        return member;
+    });
 }
 const _matchTypeNames = new WeakMap();
 // The type an entity's match takes, `<Name>Match`, numbered from 2 where a

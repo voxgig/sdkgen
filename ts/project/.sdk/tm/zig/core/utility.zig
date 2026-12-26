@@ -2133,18 +2133,30 @@ fn cookie_pair(wire: []const u8, val: Value) []const u8 {
 }
 
 pub fn prepare_body_util(ctx: *Context) E!Value {
+    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+    var body = h.vnull();
     if (std.mem.eql(u8, ctx.op.input, "data")) {
         try binary.lift_sources(ctx);
         if (is_raw_request(ctx.point)) return lifted_raw_body(ctx);
-        const body = transform_request_util(ctx);
-        const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+        body = transform_request_util(ctx);
         if (std.mem.eql(u8, kind, "form") or std.mem.eql(u8, kind, "multipart")) {
             return encode_body(ctx, kind, body);
         }
-        return body;
+    } else {
+        const fields = h.getp(ctx.point, "fields");
+        if (fields == .array and fields.array.data.items.len != 0) body = match_body(ctx, fields);
     }
-    const fields = h.getp(ctx.point, "fields");
-    if (fields == .array and fields.array.data.items.len != 0) return match_body(ctx, fields);
+    return if (std.mem.eql(u8, kind, "none")) undeclared_body(ctx, body) else body;
+}
+
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments. Without one, no content type is left to
+// declare it.
+fn undeclared_body(ctx: *Context, body: Value) Value {
+    if (!h.is_empty(body)) return body;
+    if (ctx.spec) |spec| {
+        if (!among("content-type", own_headers(ctx))) drop_headers(spec.headers, &.{"content-type"});
+    }
     return h.vnull();
 }
 

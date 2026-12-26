@@ -1706,6 +1706,45 @@ object SdkTestMain {
       taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private def undeclaredBodySpec(data: JMap[String, Object], call: JMap[String, Object] = null): Spec = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
+    ctx.point = om("method" -> "PUT", "parts" -> jl("thing", "{id}", "seen"), "params" -> jl("id"),
+      "args" -> om(
+        "params" -> jl(om("name" -> "id", "orig" -> "id", "kind" -> "param")),
+        "header" -> jl(om("name" -> "trace", "orig" -> "X-Trace", "kind" -> "header")),
+        "query" -> jl(om("name" -> "full", "orig" -> "full", "kind" -> "query")),
+        "path" -> jl(om("name" -> "id"))),
+      "transform" -> om("req" -> "`reqdata`", "res" -> "`body`"),
+      "body" -> om("kind" -> "none"))
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    ctx.spec = new Spec(om("headers" ->
+      (if (null == call) om("content-type" -> "application/json") else new LinkedHashMap[String, Object](call))))
+    ctx.spec.params = utility.prepareParams(ctx)
+    ctx.spec.body = utility.prepareBody(ctx)
+    ctx.spec
+  }
+
+  private def testUndeclaredBody(): Unit = {
+    val bare = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "full" -> B(true)))
+    check("undeclaredBody.arguments.body", null == bare.body, "expected no body, got " + bare.body)
+    eq("undeclaredBody.arguments.headers", om(), bare.headers)
+    eq("undeclaredBody.arguments.params", om("id" -> "t1"), bare.params)
+
+    val own = undeclaredBodySpec(om("id" -> "t1"), om("Content-Type" -> "text/plain"))
+    check("undeclaredBody.ownContentType.body", null == own.body, "expected no body, got " + own.body)
+    eq("undeclaredBody.ownContentType.headers", om("Content-Type" -> "text/plain"), own.headers)
+
+    val beyond = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "note" -> "n"))
+    eq("undeclaredBody.beyond.body", om("note" -> "n"), beyond.body)
+    eq("undeclaredBody.beyond.headers", om("content-type" -> "application/json"), beyond.headers)
+  }
+
   // A buffer limit that is not a whole number of bytes is no limit: a stream
   // given as a raw body is read within the default.
   private def testStreamBodyFractionalMaxBuffer(): Unit = {
@@ -1745,7 +1784,8 @@ object SdkTestMain {
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
-      "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
+      "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
+      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
     suites.foreach { case (name, fn) =>
       try fn()

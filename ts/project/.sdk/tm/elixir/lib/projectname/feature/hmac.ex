@@ -258,12 +258,13 @@ defmodule ProjectName.Feature.Hmac do
     end
   end
 
-  # The type the transport gives a body it sends without one.
+  # The type the transport gives a body it sends without one, and an empty body none.
   defp with_body_type(fetchdef) do
     method = String.upcase(str(S.getprop(fetchdef, "method")))
     headers = S.getprop(fetchdef, "headers")
+    body = S.getprop(fetchdef, "body")
 
-    if method in ["POST", "PUT", "PATCH", "DELETE"] and is_binary(S.getprop(fetchdef, "body")) and
+    if method in ["POST", "PUT", "PATCH", "DELETE"] and is_binary(body) and "" != body and
          "" == header_value(headers, "content-type") do
       out = S.jm([])
       Enum.each(S.keysof(fetchdef), fn k -> S.setprop(out, k, S.getprop(fetchdef, k)) end)

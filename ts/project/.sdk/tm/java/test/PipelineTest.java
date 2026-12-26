@@ -561,6 +561,53 @@ public class PipelineTest {
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  static Spec undeclaredBodySpec(Map<String, Object> data, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("method", "PUT", "parts", List.of("thing", "{id}", "seen"),
+        "params", List.of("id"),
+        "args", fhMap(
+            "params", List.of(fhMap("name", "id", "orig", "id", "kind", "param")),
+            "header", List.of(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+            "query", List.of(fhMap("name", "full", "orig", "full", "kind", "query")),
+            "path", List.of(fhMap("name", "id"))),
+        "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+        "body", fhMap("kind", "none"));
+    ctx.reqdata = data;
+    ctx.ctrl.headers = call;
+    ctx.spec = new Spec(fhMap("headers",
+        call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call)));
+    ctx.spec.params = utility.prepareParams.apply(ctx);
+    ctx.spec.body = utility.prepareBody.apply(ctx);
+    return ctx.spec;
+  }
+
+  @Test
+  public void prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true), null);
+    assertEquals(null, spec.body);
+    assertEquals(fhMap(), spec.headers);
+    assertEquals(fhMap("id", "t1"), spec.params);
+  }
+
+  @Test
+  public void prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"));
+    assertEquals(null, spec.body);
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers);
+  }
+
+  @Test
+  public void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"), null);
+    assertEquals(fhMap("note", "n"), spec.body);
+    assertEquals(fhMap("content-type", "application/json"), spec.headers);
+  }
+
   // With no origin in the base, a path that starts with // names a host.
   @Test
   public void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {

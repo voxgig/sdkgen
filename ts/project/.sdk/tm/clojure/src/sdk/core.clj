@@ -1628,24 +1628,36 @@
                               "(sdk.client/binary-stream client stream), which the binary feature streams.")))
           :else (do (.write out buf 0 n) (recur)))))))
 
+;; The definition declares no body, so one goes out only where the call gives
+;; more than the operation's arguments. Without one, no content type is left to
+;; declare it.
+(defn- undeclared-body [ctx body]
+  (if-not (vs/isempty body)
+    body
+    (when-not (contains? (own-headers ctx) "content-type")
+      (drop-headers! (some-> (oget ctx :spec) (oget :headers)) ["content-type"]))))
+
 (defn u-prepare-body
   "The request body: the transformed data, or its encoded form for a form
   or multipart point; nil for an op that sends none. ctx: the context atom."
   [ctx]
-  (if (not= "data" (op-input (oget ctx :op)))
-    (match-body ctx)
-    (let [refused (binary/lift-sources! ctx)
-          kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")]
-      (cond
-        refused (ctx-error ctx (first refused) (second refused))
-        (= "raw" kind) (let [raw (get (oget ctx :sources) RAW-BODY)]
-                         (cond
-                           (and (binary/source? raw) (binary/in-memory? raw)) (.-data ^sdk.binary.BinarySource raw)
-                           (binary/source? raw) (binary/body-plan [raw] (.-type ^sdk.binary.BinarySource raw))
-                           (instance? java.io.InputStream raw) (read-within ctx raw)
-                           :else raw))
-        (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
-        :else (ucall ctx :transform-request)))))
+  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
+        body (if (not= "data" (op-input (oget ctx :op)))
+               (match-body ctx)
+               (let [refused (binary/lift-sources! ctx)]
+                 (cond
+                   refused (ctx-error ctx (first refused) (second refused))
+                   (= "raw" kind) (let [raw (get (oget ctx :sources) RAW-BODY)]
+                                    (cond
+                                      (and (binary/source? raw) (binary/in-memory? raw))
+                                      (.-data ^sdk.binary.BinarySource raw)
+                                      (binary/source? raw)
+                                      (binary/body-plan [raw] (.-type ^sdk.binary.BinarySource raw))
+                                      (instance? java.io.InputStream raw) (read-within ctx raw)
+                                      :else raw))
+                   (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
+                   :else (ucall ctx :transform-request))))]
+    (if (= "none" kind) (undeclared-body ctx body) body)))
 
 ;; ---- graphql ---------------------------------------------------------------
 ;;

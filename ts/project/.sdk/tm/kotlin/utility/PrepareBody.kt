@@ -7,6 +7,9 @@ import KOTLINPACKAGE.core.EncodeFn
 import KOTLINPACKAGE.utility.struct.Struct
 
 fun prepareBody(ctx: Context): Any? {
+  val kind = Struct.getprop(Struct.getprop(ctx.point, "body", null), "kind", null)
+  var body: Any? = null
+
   if ("data" == ctx.op.input) {
     Sources.liftSources(ctx)
 
@@ -17,18 +20,24 @@ fun prepareBody(ctx: Context): Any? {
       return Media.rawBody(ctx, raw)
     }
 
-    val body = ctx.utility!!.transformRequest(ctx)
+    body = ctx.utility!!.transformRequest(ctx)
 
-    val kind = Struct.getprop(Struct.getprop(ctx.point, "body", null), "kind", null)
     if ("form" == kind || "multipart" == kind) {
       return encodeBody(ctx, kind as String, body)
     }
-    return body
+  } else {
+    val fields = Struct.getprop(ctx.point, "fields")
+    if (fields is List<*> && fields.isNotEmpty()) body = matchBody(ctx, fields)
   }
-  val fields = Struct.getprop(ctx.point, "fields")
-  if (fields is List<*> && fields.isNotEmpty()) {
-    return matchBody(ctx, fields)
-  }
+
+  return if ("none" == kind) undeclaredBody(ctx, body) else body
+}
+
+// The definition declares no body, so one goes out only where the call gives more
+// than the operation's arguments. Without one, no content type is left to declare it.
+private fun undeclaredBody(ctx: Context, body: Any?): Any? {
+  if (!Struct.isempty(body)) return body
+  if ("content-type" !in ownHeaders(ctx)) ctx.spec?.headers?.let { dropHeaders(it, listOf("content-type")) }
   return null
 }
 

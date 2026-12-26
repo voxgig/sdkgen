@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -298,14 +298,14 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `      ${cljString(it.name)} ${cljLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)}\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)}\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '      ;; ')
 
             Content(`\`\`\`clojure
 (def result
   (e-${eLow}/${opname} (api/${eLow} client nil)
     (vs/jm
-${updateLines}      ;; ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-      )
+${updateLines}      )
     nil))
 \`\`\`
 
