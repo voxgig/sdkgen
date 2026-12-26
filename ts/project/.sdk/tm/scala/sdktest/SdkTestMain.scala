@@ -1231,8 +1231,8 @@ object SdkTestMain {
       ctx.result = new Result(om())
       eq("makeUrl.pathQuery " + want, want,
         try utility.makeUrl(ctx) catch { case e: RuntimeException => fhErrCode(e) })
-      eq("makeUrl.pathQuery.match " + want, false,
-        null != ctx.result.resmatch && ctx.result.resmatch.containsKey("api_key"))
+      eq("makeUrl.pathQuery.match " + want, B(false),
+        B(null != ctx.result.resmatch && ctx.result.resmatch.containsKey("api_key")))
     }
   }
 
