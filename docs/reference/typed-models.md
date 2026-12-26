@@ -224,9 +224,9 @@ per-language decision:
 | Dynamic (no typed model) | clojure, haskell, ocaml, perl, zig, lean, plus the consumer targets go-cli, go-mcp, py-data and the packaged seneca-provider | Single dynamic value type throughout; README type columns are documentary. A consumer target has no typed model of its own — it reaches types, where they exist, through the SDK it wraps. |
 
 The types of the `js` SDK are in `src/<Name>Types.js`, a module that exports no
-value. A file names a type by its import, as each operation of an entity does,
-such as `import('../DemoTypes').Planet`. So an entity can have the name of a
-global, such as `Blob`, and a checked file reads either one. A list is
+value. A file refers to a type by its import, as each operation of an entity
+does, such as `import('../DemoTypes').Planet`. So an entity can have the name of
+a global, such as `Blob`, and a checked file reads either one. A list is
 `Array<*>`, whose `*` is any type in JSDoc.
 
 ## Known gaps

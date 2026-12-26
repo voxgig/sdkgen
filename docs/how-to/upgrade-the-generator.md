@@ -5971,7 +5971,7 @@ its call from that copy, so two habits need a change:
 - An object it keeps on `out` and changes in the wrapper is the same object in
   the copy and in the call, so change it under a lock.
 
-### The keyless tests skip where a feature supplies the credential
+### Tests without a credential skip where a feature supplies it
 
 Two tests of each target's construction suite build a client with no credential.
 One checks that its request carries none, or that construction refuses it, and
