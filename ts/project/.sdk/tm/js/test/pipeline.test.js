@@ -56,6 +56,16 @@ function utilWith(fetcher) {
   return Object.assign(Object.create(stdutil), { fetcher })
 }
 
+// An answer whose body counts the times it is let go, offering no reader of it.
+function held(status) {
+  return {
+    status,
+    statusText: status < 400 ? 'OK' : 'ERR',
+    headers: {},
+    body: { released: 0, cancel() { this.released++; return Promise.resolve() } },
+  }
+}
+
 
 describe('pipeline:makePoint + makeSpec', () => {
 
@@ -135,6 +145,28 @@ describe('pipeline:direct', () => {
     strictEqual(graphql.ok, false)
     strictEqual(graphql.err.code, 'spec_method_allow')
   })
+
+  test('an answer whose body direct() does not read is let go once', async () => {
+    const shapes = {}
+    for (const shape of ['no content', 'no reader', 'read']) {
+      const answer = held('no content' === shape ? 204 : 200)
+      if ('no content' === shape) {
+        answer.json = async () => ({})
+      }
+      if ('read' === shape) {
+        answer.text = async () => '{}'
+      }
+      const fetch = async () => answer
+      const sdk = new ProjectNameSDK(atPath({
+        auth: { active: false }, base: 'http://direct.test/api', system: { fetch },
+      }))
+      const res = await sdk.direct({ path: '/thing' })
+      strictEqual(res.ok, true, shape + ': ' + res.err?.message)
+      shapes[shape] = answer.body.released
+    }
+    deepStrictEqual(shapes, { 'no content': 1, 'no reader': 1, read: 0 },
+      'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
+  })
 })
 
 
@@ -180,6 +212,31 @@ describe('pipeline:makeResponse', () => {
     const preset = resp(299)
     const ctx = base({ out: { response: preset }, spec: {}, response: {}, result: {} })
     strictEqual(await stdutil.makeResponse(ctx), preset)
+  })
+
+  // A failed call's answer that offers no reader of its body: no step reads it.
+  test('an unread answer to a failed call is let go once', async () => {
+    const shapes = {}
+    for (const shape of ['its own error', 'a failed status', 'read by its json']) {
+      const answer = held('its own error' === shape ? 200 : 503)
+      if ('its own error' === shape) {
+        answer.err = err('own', 'own')
+      }
+      if ('read by its json' === shape) {
+        answer.json = async () => ({})
+      }
+      const ctx = base({
+        utility: utilWith(async () => answer),
+        spec: { step: 's', method: 'GET', headers: {} },
+        point: { response: { kind: 'its own error' === shape ? 'raw' : 'json' } },
+      })
+      await stdutil.makeRequest(ctx)
+      await stdutil.makeResponse(ctx)
+      ok(null != ctx.result.err, shape + ': the call did not fail')
+      shapes[shape] = answer.body.released
+    }
+    deepStrictEqual(shapes, { 'its own error': 1, 'a failed status': 1, 'read by its json': 0 },
+      'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
   })
 })
 

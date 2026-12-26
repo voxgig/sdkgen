@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.binary.BinarySession import BinarySessions, session_answer
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, to_bytes
+from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.media import RAW_BODY, header_value
 from projectname_sdk.utility.option import OPTION, feature_path, option
 from projectname_sdk.utility.transfer import (
@@ -167,17 +168,8 @@ def _body_chunks(response):
             yield data
 
 
-# A transport's body is the response's stream as well: it is closed once.
 def _cancel_body(response):
-    stream = getattr(response, "stream", None)
-    body = getattr(response, "body", None)
-    for held in (stream,) if body is stream else (stream, body):
-        close = getattr(held, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:
-                pass
+    let_go(getattr(response, "stream", None), getattr(response, "body", None))
 
 
 # An upload whose body went from memory counts its bytes as sent once the

@@ -631,6 +631,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 }
             }
 
+            ProjectNameTransfer::cancelBody($res);
             $url = $this->inject($url, $fetchdef, $token);
 
             $attempt++;
@@ -749,11 +750,15 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 break;
             }
             $at = $next;
+            ProjectNameTransfer::cancelBody($res);
             [$res, $err] = $fetch($at, $fetchdef);
         }
 
         // The transport's own refusal, the GET-only guard's among them, is
         // the operation's error.
+        if (null !== $err) {
+            ProjectNameTransfer::cancelBody($res);
+        }
         if ($err instanceof ProjectNameError) {
             throw $err;
         }
@@ -765,6 +770,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $status = is_array($res) && is_numeric($res['status'] ?? null) ? (int)$res['status'] : 0;
 
         if (200 > $status || 300 <= $status) {
+            ProjectNameTransfer::cancelBody($res);
             throw new \Voxgig\Sekreto\SekretoError(
                 'secrets: token exchange failed: ' . $status . ' from ' . $url);
         }

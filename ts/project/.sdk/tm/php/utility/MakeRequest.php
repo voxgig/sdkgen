@@ -64,8 +64,10 @@ class ProjectNameMakeRequest
         // The transport runs to its end: a request whose signal cancelled
         // meanwhile is cancelled, whatever the transport returned for it.
         if (ProjectNameControl::cancelled($signal)) {
+            ProjectNameTransfer::cancelBody($fetched);
             $response->err = $ctx->make_error('request_aborted', 'request aborted');
         } elseif ($fetch_err) {
+            ProjectNameTransfer::cancelBody($fetched);
             $response->err = $fetch_err;
         } elseif ($fetched === null) {
             $response = new ProjectNameResponse(['err' => $ctx->make_error('request_no_response', 'response: undefined')]);

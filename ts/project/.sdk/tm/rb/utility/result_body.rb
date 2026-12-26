@@ -27,6 +27,8 @@ module ProjectNameUtilities
     end
     if result && response && response.json_func && response.body
       result.body = response.json_func.call
+    elsif result && response && !result.err.nil?
+      ProjectNameUtilities.cancel_body(response)
     end
     result.text = response.body if result && response && response.body.is_a?(String)
     if result && response && response.unreadable

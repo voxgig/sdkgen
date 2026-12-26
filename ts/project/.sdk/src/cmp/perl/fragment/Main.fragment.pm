@@ -309,6 +309,7 @@ sub _raw_request {
   my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);
 
   if ($fetch_err) {
+    ProjectNameUtilities::cancel_body($fetched);
     # An error object of another class is the fetcher's own, and is handed
     # back as it is: clean would hand back a copy of it.
     my $own = Scalar::Util::blessed($fetch_err) && !$fetch_err->isa('ProjectNameError');
@@ -336,8 +337,8 @@ sub _raw_request {
 
     my $json_data;
     my $body_err;
+    my $jf = ProjectNameHelpers::gp($fetched, 'json');
     unless ($no_body) {
-      my $jf = ProjectNameHelpers::gp($fetched, 'json');
       if (ref $jf eq 'CODE') {
         # Non-JSON body - leave data undef, keep status/headers.
         $json_data = eval { $jf->() };
@@ -351,6 +352,8 @@ sub _raw_request {
           ProjectNameHelpers::gp($fetched, 'body'), $fetchdef->{headers}, $failed);
       }
     }
+    # An answer whose body direct() does not read is let go.
+    ProjectNameUtilities::cancel_body($fetched) if $no_body || ref $jf ne 'CODE';
 
     my $out = {
       'ok' => (!defined $body_err && $status >= 200 && $status < 300) ? 1 : 0,

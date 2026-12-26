@@ -7,7 +7,8 @@ class Response {
   status: number
   statusText: string
   headers: any
-  json: Function
+  // Undefined where the answer offers neither text nor json.
+  json?: Function
   // The body as the transport read it, once; undefined where it offers no text.
   text: () => Promise<string | undefined>
   err?: Error
@@ -39,7 +40,8 @@ function readText(resmap: Record<string, any>): () => Promise<string | undefined
 // Parsed from the text, so the body is read once. An empty body, such as the
 // one an accepted delete answers with, is no body: parsing it as JSON would
 // throw after the call has succeeded.
-function readJson(resmap: Record<string, any>, readtext: () => Promise<string | undefined>): Function {
+function readJson(resmap: Record<string, any>,
+  readtext: () => Promise<string | undefined>): Function | undefined {
   if ('function' === typeof resmap.text) {
     return async () => {
       const text = String(await readtext())
@@ -55,7 +57,7 @@ function readJson(resmap: Record<string, any>, readtext: () => Promise<string | 
       }
     }
   }
-  return resmap.json ? resmap.json.bind(resmap) : async () => undefined
+  return resmap.json ? resmap.json.bind(resmap) : undefined
 }
 
 

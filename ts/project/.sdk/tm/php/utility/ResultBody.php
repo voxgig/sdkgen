@@ -34,6 +34,8 @@ class ProjectNameResultBody
         }
         if ($result && $response && $response->json_func && null !== $response->body) {
             $result->body = ($response->json_func)();
+        } elseif ($result && $response && null !== $result->err) {
+            ProjectNameTransfer::cancelBody($response);
         }
         if ($result && $response && is_string($response->body)) {
             $result->text = $response->body;

@@ -12,6 +12,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
 
 package ProjectNameUtilities;
 
@@ -55,6 +56,9 @@ $REGISTRY{result_body} = sub {
   if ($result && $response && $response->{json_func}
     && ProjectNameHelpers::rb_truthy($response->{body})) {
     $result->{body} = $response->{json_func}->();
+  }
+  elsif ($result && $response && $result->{err}) {
+    cancel_body($response);
   }
   if ($result && $response && defined $response->{body} && !ref $response->{body}) {
     $result->{text} = $response->{body};

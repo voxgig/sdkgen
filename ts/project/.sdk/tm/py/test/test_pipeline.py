@@ -15,6 +15,7 @@
 
 import base64
 import re
+import threading
 
 import pytest
 
@@ -28,6 +29,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import DERIVED, feature_option, option
 
+from test.feature_harness import LetGo, held
 from test.runner import at_home, at_path, credential, path_of, walk
 
 
@@ -289,6 +291,31 @@ class TestMakeResponse:
         assert err is None
         assert out is preset
 
+    # A failed call's answer that offers no json(): no step reads its body.
+    def test_an_unread_answer_to_a_failed_call_is_let_go_once(self):
+        shapes = {}
+        for shape, status, reads in (("its own error", 200, False),
+                                     ("a failed status", 503, False),
+                                     ("read by its json", 503, True)):
+            body = LetGo()
+            client = _client()
+            ctx = _ctx(client)
+            answer = held(status, body)
+            if not reads:
+                del answer["json"]
+            if 200 == status:
+                answer["err"] = ctx.make_error("own", "own")
+            utility = client.get_utility()
+            utility.fetcher = lambda _c, _u, _fd, answer=answer: (answer, None)
+            ctx.utility = utility
+            ctx.spec = _full_spec()
+            utility.make_request(ctx)
+            _, err = utility.make_response(ctx)
+            assert err is None and ctx.result.err is not None, shape
+            shapes[shape] = body.released
+        assert {"its own error": 1, "a failed status": 1, "read by its json": 0} == shapes, \
+            "the answers were let go %s time(s)" % shapes
+
 
 class TestMakeResult:
 
@@ -546,6 +573,65 @@ class TestMakeRequest:
         out, err = client._utility.make_request(ctx)
         assert err is None
         assert out is preset
+
+    def test_an_answer_beside_an_error_held_as_stream_and_body_is_let_go_once(self):
+        body = LetGo()
+        client = _client()
+        ctx = _ctx(client)
+        boom = ctx.make_error("boom", "boom")
+        ctx.utility = self._util_with_fetcher(
+            client, lambda _c, _u, _fd: (dict(held(200, body), stream=body), boom))
+        ctx.spec = _full_spec()
+        response, err = ctx.utility.make_request(ctx)
+        assert err is None and response.err is boom
+        assert 1 == body.released, "the answer was let go %d time(s)" % body.released
+
+    def test_an_answer_that_comes_as_the_signal_is_set_is_let_go_once(self):
+        body = LetGo()
+        signal = threading.Event()
+
+        def fetcher(_c, _u, _fd):
+            signal.set()
+            return held(200, body), None
+
+        client = _client()
+        ctx = _ctx(client, ctrl={"signal": signal})
+        ctx.utility = self._util_with_fetcher(client, fetcher)
+        ctx.spec = _full_spec()
+        response, err = ctx.utility.make_request(ctx)
+        assert err is None and "request_aborted" == getattr(response.err, "code", None)
+        assert 1 == body.released, "the answer was let go %d time(s)" % body.released
+
+
+class TestDirect:
+
+    @staticmethod
+    def _direct(fetch):
+        client = ProjectNameSDK(at_path({"auth": {"active": False},
+                                         "base": "http://direct.test/api",
+                                         "system": {"fetch": fetch}}))
+        return client.direct({"path": "/thing"})
+
+    def test_an_answer_returned_beside_an_error_is_let_go_once(self):
+        body = LetGo()
+        res = self._direct(lambda _u, _fd: (held(200, body), "read: connection reset by peer"))
+        assert res["ok"] is False and res.get("err") is not None, res
+        assert 1 == body.released, \
+            "the answer returned beside the error was let go %d time(s)" % body.released
+
+    def test_an_answer_whose_body_direct_does_not_read_is_let_go_once(self):
+        shapes = {}
+        for shape, status, reads in (("no content", 204, True), ("no reader", 200, False),
+                                     ("read", 200, True)):
+            body = LetGo()
+            answer = held(status, body)
+            if not reads:
+                del answer["json"]
+            res = self._direct(lambda _u, _fd, answer=answer: (answer, None))
+            assert res["ok"] is True, (shape, res)
+            shapes[shape] = body.released
+        assert {"no content": 1, "no reader": 1, "read": 0} == shapes, \
+            "the answers were let go %s time(s)" % shapes
 
 
 class TestPrepareBody:

@@ -1224,6 +1224,77 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCount(1, $wire->api());
     }
 
+    // An answer the exchange or its retry does not hand on is let go once: a
+    // refusal retried, a purchase refused, a hop followed, an answer beside an
+    // error. One handed on, or read for its token, is not.
+    public function testAnAnswerTheExchangeOrItsRetryDoesNotHandOnIsLetGoOnce(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $held = function (callable $fetch, array $exchange): array {
+            $seen = [];
+            $counting = function (string $url, array $fetchdef) use ($fetch, &$seen): array {
+                [$res, $err] = $fetch($url, $fetchdef);
+                if (is_array($res)) {
+                    $body = new class {
+                        public int $released = 0;
+
+                        public function close(): void
+                        {
+                            $this->released++;
+                        }
+                    };
+                    $res['body'] = $body;
+                    $path = explode('?', str_replace('http://exchange.test/api', '', $url))[0];
+                    $seen[] = [$res['status'] . ' ' . $path, $body];
+                }
+                return [$res, $err];
+            };
+            $client = $this->withSecrets(function (bool $adopt) use ($counting, $exchange) {
+                $opts = [
+                    'base' => 'http://exchange.test/api',
+                    'system' => ['fetch' => $counting],
+                    'feature' => $this->secretsOpts(['name' => 'refresh_token', 'exchange' => $exchange]),
+                ];
+                if ($adopt) {
+                    $opts['extend'] = [new ProjectNameSecretsFeature()];
+                }
+                return ProjectNameTestRunner::extendedClient(self::keyed($opts));
+            });
+            $client->direct(['path' => '/thing']);
+            return array_map(fn (array $s): string => $s[0] . ': ' . $s[1]->released, $seen);
+        };
+
+        $retried = new ProjectNameSecretsWire();
+        $retried->apistatus = [401, 200];
+        $refused = new ProjectNameSecretsWire();
+        $refused->apistatus = [401];
+        $refused->tokenok = 1;
+        $moved = new ProjectNameSecretsWire();
+        $beside = new ProjectNameSecretsWire();
+
+        $got = [
+            'retried' => $held($retried->fetch(), ['active' => true]),
+            'refused' => $held($refused->fetch(), ['active' => true]),
+            'moved' => $held(function (string $url, array $fetchdef) use ($moved): array {
+                if (str_ends_with($url, '/auth/token')) {
+                    return [['status' => 307, 'statusText' => 'Temporary Redirect',
+                        'headers' => ['location' => '/api/moved/token']], null];
+                }
+                return $moved->record(str_replace('/moved/token', '/auth/token', $url), $fetchdef);
+            }, ['active' => true, 'redirect' => 'same-origin']),
+            'beside' => $held(function (string $url, array $fetchdef) use ($beside): array {
+                [$res, $err] = $beside->record($url, $fetchdef);
+                return str_ends_with($url, '/auth/token') ? [$res, 'read: connection reset by peer'] : [$res, $err];
+            }, ['active' => true]),
+        ];
+        $this->assertSame([
+            'retried' => ['200 /auth/token: 0', '401 /thing: 1', '200 /auth/token: 0', '200 /thing: 0'],
+            'refused' => ['200 /auth/token: 0', '401 /thing: 0', '500 /auth/token: 1'],
+            'moved' => ['307 /auth/token: 1', '200 /moved/token: 0', '200 /thing: 0'],
+            'beside' => ['200 /auth/token: 1'],
+        ], $got, 'the answers were let go ' . json_encode($got) . ' time(s)');
+    }
+
     // The client-credentials grant: a form body, the client's own Basic
     // credentials, and the token renewed on a refusal or once its life is spent.
     public function testTheClientCredentialsGrant(): void

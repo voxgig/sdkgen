@@ -113,6 +113,25 @@ class PipelineTest extends TestCase
         return ($err instanceof ProjectNameError) ? $err->sdk_code : '';
     }
 
+    // A body that counts the times it is let go.
+    private static function letGo(): object
+    {
+        return new class {
+            public int $released = 0;
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+    }
+
+    // A response whose body counts the times it is let go.
+    private static function counted(int $status, object $body): array
+    {
+        return array_merge(self::resp($status, ['ok' => $status < 400]), ['body' => $body]);
+    }
+
     // An object is a map to the struct port, so it is a map to a cookie
     // argument: its properties go out as pairs, read through the port.
     public function test_prepare_headers_cookie_object(): void
@@ -378,6 +397,34 @@ class PipelineTest extends TestCase
         [$got, $err] = ProjectNameMakeResponse::call($ctx);
         $this->assertNull($err);
         $this->assertSame($preset, $got);
+    }
+
+    // A failed call's answer that offers no json(): no step reads its body.
+    public function test_make_response_an_unread_answer_to_a_failed_call_is_let_go_once(): void
+    {
+        $shapes = [];
+        foreach ([['its own error', 200, false], ['a failed status', 503, false], ['read by its json', 503, true]]
+            as [$shape, $status, $reads]) {
+            $body = self::letGo();
+            $answer = self::counted($status, $body);
+            if (!$reads) {
+                unset($answer['json']);
+            }
+            if (200 === $status) {
+                $answer['err'] = new ProjectNameError('own', 'own');
+            }
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['step' => 's']),
+                'response' => new ProjectNameResponse($answer),
+                'result' => new ProjectNameResult([]),
+            ]);
+            [, $err] = ProjectNameMakeResponse::call($ctx);
+            $this->assertNull($err, $shape);
+            $this->assertNotNull($ctx->result->err, $shape);
+            $shapes[$shape] = $body->released;
+        }
+        $this->assertSame(['its own error' => 1, 'a failed status' => 1, 'read by its json' => 0], $shapes,
+            'the answers were let go ' . json_encode($shapes) . ' time(s)');
     }
 
 
@@ -660,6 +707,87 @@ class PipelineTest extends TestCase
         [$got, $err] = ProjectNameMakeRequest::call($ctx);
         $this->assertNull($err);
         $this->assertSame($preset, $got);
+    }
+
+    public function test_make_request_an_answer_beside_an_error_held_as_stream_and_body_is_let_go_once(): void
+    {
+        $utility = self::utility();
+        $body = self::letGo();
+        $boom = new ProjectNameError('boom', 'boom');
+        $answer = array_merge(self::counted(200, $body), ['stream' => $body]);
+        $utility->fetcher = function (ProjectNameContext $_c, string $_u, array $_f) use ($answer, $boom): array {
+            return [$answer, $boom];
+        };
+        $ctx = self::ctx([
+            'utility' => $utility,
+            'spec' => new ProjectNameSpec(['step' => 's', 'method' => 'GET', 'base' => 'http://h', 'parts' => ['a']]),
+        ]);
+        [$response, $err] = ProjectNameMakeRequest::call($ctx);
+        $this->assertNull($err);
+        $this->assertSame($boom, $response->err);
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
+    public function test_make_request_an_answer_that_comes_as_the_signal_is_set_is_let_go_once(): void
+    {
+        $utility = self::utility();
+        $body = self::letGo();
+        $stopped = false;
+        $answer = self::counted(200, $body);
+        $utility->fetcher = function (ProjectNameContext $_c, string $_u, array $_f) use ($answer, &$stopped): array {
+            $stopped = true;
+            return [$answer, null];
+        };
+        $ctx = self::ctx([
+            'utility' => $utility,
+            'spec' => new ProjectNameSpec(['step' => 's', 'method' => 'GET', 'base' => 'http://h', 'parts' => ['a']]),
+        ]);
+        $ctx->ctrl->signal = function () use (&$stopped): bool {
+            return $stopped;
+        };
+        [$response, $err] = ProjectNameMakeRequest::call($ctx);
+        $this->assertNull($err);
+        $this->assertSame('request_aborted', self::code($response->err));
+        $this->assertSame(1, $body->released, "the answer was let go {$body->released} time(s)");
+    }
+
+
+    // --- direct -------------------------------------------------------------
+
+    private static function direct(callable $fetch): array
+    {
+        $client = new ProjectNameSDK(Runner::atPath(['auth' => ['active' => false],
+            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch]]));
+        return $client->direct(['path' => '/thing']);
+    }
+
+    public function test_direct_an_answer_returned_beside_an_error_is_let_go_once(): void
+    {
+        $body = self::letGo();
+        $answer = self::counted(200, $body);
+        $res = self::direct(fn (string $_u, array $_d): array => [$answer, 'read: connection reset by peer']);
+        $this->assertFalse($res['ok']);
+        $this->assertNotNull($res['err'] ?? null);
+        $this->assertSame(1, $body->released,
+            "the answer returned beside the error was let go {$body->released} time(s)");
+    }
+
+    public function test_direct_an_answer_whose_body_direct_does_not_read_is_let_go_once(): void
+    {
+        $shapes = [];
+        foreach ([['no content', 204, true], ['no reader', 200, false], ['read', 200, true]]
+            as [$shape, $status, $reads]) {
+            $body = self::letGo();
+            $answer = self::counted($status, $body);
+            if (!$reads) {
+                unset($answer['json']);
+            }
+            $res = self::direct(fn (string $_u, array $_d): array => [$answer, null]);
+            $this->assertTrue($res['ok'], $shape);
+            $shapes[$shape] = $body->released;
+        }
+        $this->assertSame(['no content' => 1, 'no reader' => 1, 'read' => 0], $shapes,
+            'the answers were let go ' . json_encode($shapes) . ' time(s)');
     }
 
     // Public wrapper so closures above can build responses.

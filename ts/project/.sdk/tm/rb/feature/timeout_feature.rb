@@ -55,6 +55,7 @@ class ProjectNameTimeoutFeature < ProjectNameBaseFeature
       start = now.call
       res, err = inner.call(ctx, url, fetchdef)
       if now.call - start > ms
+        ProjectNameUtilities.cancel_body(res)
         _track(ctx, ms)
         return nil, ctx.make_error("timeout", "Request exceeded timeout of #{ms}ms")
       end
@@ -71,6 +72,7 @@ class ProjectNameTimeoutFeature < ProjectNameBaseFeature
       return nil, ctx.make_error("timeout", "Request exceeded timeout of #{ms}ms")
     end
     if (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000 > ms
+      ProjectNameUtilities.cancel_body(res)
       _track(ctx, ms)
       return nil, ctx.make_error("timeout", "Request exceeded timeout of #{ms}ms")
     end

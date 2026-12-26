@@ -2074,6 +2074,44 @@ def _resume_hardening_cases():
         expect(1 == w.released, "timed: released %d" % w.released)
         assert not problems, "; ".join(problems)
 
+    # A transport of the caller's may return an answer and an error at once.
+    def beside_error(given, first=None):
+        calls = []
+
+        def fetch(_u, _d):
+            calls.append(1)
+            if first is not None and 1 == len(calls):
+                return first(), None
+            return given(), ConnectionResetError("read: connection reset by peer")
+        sdk = _client("http://api.test", {"attempts": 2}, {"system": {"fetch": fetch}})
+        err = _refused(lambda: _handle(sdk, read)[1].save(os.path.join(_tmpdir(), "e.bin")))
+        return len(calls), err
+
+    def same(err, alone):
+        assert getattr(alone, "code", None) == getattr(err, "code", None) and str(alone) == str(err), \
+            "the save failed with %s (%s), the error alone with %s (%s)" % (
+                getattr(err, "code", None), err, getattr(alone, "code", None), alone)
+
+    @add("H46: an answer returned beside an error is let go")
+    def _():
+        _asked, alone = beside_error(lambda: None, lambda: cut(5000))
+        beside = _Let(full[5000:])
+        asked, err = beside_error(lambda: rest(5000, None, beside), lambda: cut(5000))
+        assert 2 == asked, "%d request(s)" % asked
+        same(err, alone)
+        assert 1 == beside.released, \
+            "the answer returned beside the error was let go %d time(s)" % beside.released
+
+    @add("H46: an answer returned beside an error to a save's first request is let go")
+    def _():
+        _asked, alone = beside_error(lambda: None)
+        beside = _Let(full)
+        _asked, err = beside_error(lambda: _answer(
+            200, typed({"etag": '"k1"', "content-length": str(size)}), beside))
+        same(err, alone)
+        assert 1 == beside.released, \
+            "the answer returned beside the error was let go %d time(s)" % beside.released
+
     return out
 
 
@@ -2241,6 +2279,26 @@ def _hardening_cases(stall_base):
                           {"url": "http://elsewhere.test/f"}):
                 s = scripted(lambda u, d, n: dict(_answer(200, typed(), file), **extra))
                 _refused(lambda: _handle(_via(s), read)[1].bytes(), "binary_redirect_refused")
+
+        @add("H47: an answer that comes once the transfer timer has lapsed is let go")
+        def _():
+            shapes = {}
+            for shape in ("after the lapse", "beside a timeout"):
+                body = _Let(file)
+                returned = threading.Event()
+
+                def fetch(_u, _d, shape=shape, body=body, returned=returned):
+                    if "beside a timeout" == shape:
+                        return _answer(200, typed(), body), TimeoutError("timed out")
+                    returned.wait(5)
+                    return _answer(200, typed(), body), None
+                sdk = _client("http://api.test", {"connect": 20}, {"system": {"fetch": fetch}})
+                _refused(lambda: _handle(sdk, read)[1].bytes(), "timeout")
+                returned.set()
+                _settle(lambda: 0 < body.released)
+                shapes[shape] = body.released
+            assert {"after the lapse": 1, "beside a timeout": 1} == shapes, \
+                "the answers were let go %s time(s)" % shapes
 
         @add("H22: a progress callback that throws or returns a failing coroutine never changes a read")
         def _():

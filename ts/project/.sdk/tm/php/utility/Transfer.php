@@ -377,6 +377,25 @@ class ProjectNameTransfer
         }
     }
 
+    // An answer the SDK does not hand on, its body unread.
+    /**
+     * @param mixed $res
+     * @return void
+     */
+    public static function cancelBody(mixed $res): void
+    {
+        $body = is_array($res) ? ($res['stream'] ?? $res['body'] ?? null) :
+            ($res instanceof ProjectNameResponse ? ($res->stream ?? $res->body) : null);
+        try {
+            if (is_resource($body)) {
+                @fclose($body);
+            } elseif (is_object($body) && method_exists($body, 'close')) {
+                $body->close();
+            }
+        } catch (\Throwable $_e) {
+        }
+    }
+
     /**
      * @param string $url
      * @return array<mixed>

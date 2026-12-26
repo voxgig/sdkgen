@@ -5,16 +5,20 @@
 # has_feature), driving the real generated feature class through the
 # offline harness pipeline against a simulated network.
 
+import io
 import json
 import re
+import threading
 import time
 
 import pytest
 
 from test.runner import at_path
 from test.feature_harness import (
+    LetGo,
     clean_config,
     has_feature,
+    held,
     make_client,
     make_clock,
     make_response,
@@ -330,6 +334,43 @@ class TestRetryFeature:
         h.op(op="load")
         assert len(calls) == 1
 
+    def test_an_answer_retry_tries_again_after_is_let_go_once(self):
+        clock = make_clock()
+        bodies = []
+
+        def server(_ctx, _url, _fetchdef):
+            bodies.append(LetGo())
+            return held(503 if len(bodies) < 3 else 200, bodies[-1]), None
+
+        h = make_client([{"name": "retry",
+                          "options": {"retries": 3, "minDelay": 1,
+                                      "jitter": False, "sleep": clock.sleep}}],
+                        server=server)
+        assert h.op(op="load")["ok"] is True
+        released = [body.released for body in bodies]
+        assert [1, 1, 0] == released, "the answers were let go %s time(s)" % released
+
+    def test_an_answer_a_spent_stream_is_not_sent_again_for_is_let_go_once(self):
+        body = LetGo()
+        h = make_client([{"name": "retry",
+                          "options": {"retries": 3, "minDelay": 0}}],
+                        server=lambda _ctx, _url, _fd: (held(503, body), None))
+        res, err = h.utility.fetcher(h.rootctx, "http://api.test/widget",
+                                     {"method": "PUT", "body": io.BytesIO(b"\x01")})
+        assert res is None and "binary_source_spent" == getattr(err, "code", None), err
+        assert 1 == body.released, "the answer was let go %d time(s)" % body.released
+
+    def test_an_answer_in_hand_as_the_wait_is_aborted_is_let_go_once(self):
+        body = LetGo()
+        signal = threading.Event()
+        h = make_client([{"name": "retry",
+                          "options": {"retries": 3, "minDelay": 1, "jitter": False,
+                                      "sleep": lambda _ms: signal.set()}}],
+                        server=lambda _ctx, _url, _fd: (held(503, body), None))
+        res = h.op(op="load", fetchdef={"signal": signal})
+        assert "request_aborted" == getattr(res["error"], "code", None), res["error"]
+        assert 1 == body.released, "the answer was let go %d time(s)" % body.released
+
 
 # --- timeout ----------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
@@ -370,6 +411,20 @@ class TestTimeoutFeature:
                         server=server)
         h.op(op="load")
         assert "timeout" not in calls[0]["fetchdef"]
+
+    def test_an_answer_that_comes_after_the_deadline_is_let_go_once(self):
+        clock = make_clock()
+        body = LetGo()
+
+        def server(_ctx, _url, _fetchdef):
+            clock.advance(80)
+            return held(200, body), None
+
+        h = make_client([{"name": "timeout", "options": {"ms": 10, "now": clock.now}}],
+                        server=server)
+        res = h.op(op="load")
+        assert "timeout" == getattr(res["error"], "code", None), res["error"]
+        assert 1 == body.released, "the late answer was let go %d time(s)" % body.released
 
 
 # --- ratelimit ----------------------------------------------------------------

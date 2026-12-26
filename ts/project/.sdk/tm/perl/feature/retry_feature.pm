@@ -80,13 +80,17 @@ sub with_retry {
     # method may be repeated; nothing buffers it to make it so.
     if (ProjectNameUtilities::is_stream_body($fetchdef->{body})) {
       return ($res, $err) unless ProjectNameUtilities::idempotent($ctx, $fetchdef);
-      return (undef, $self->_spent($ctx, $res, $err)) unless ref $fetchdef->{reopen} eq 'CODE';
+      if (ref $fetchdef->{reopen} ne 'CODE') {
+        ProjectNameUtilities::cancel_body($res);
+        return (undef, $self->_spent($ctx, $res, $err));
+      }
       my ($body) = ProjectNameUtilities::resend_body($fetchdef);
       $fetchdef = { %$fetchdef, body => $body };
     }
 
     my $wait = $self->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
     $self->_track($ctx, $attempt + 1, $res, $err, $wait);
+    ProjectNameUtilities::cancel_body($res);
     return (undef, $ctx->make_error('request_aborted', 'request aborted'))
       if $self->_sleep($wait, $fetchdef);
     $attempt++;

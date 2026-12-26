@@ -42,6 +42,24 @@ module ProjectNameFeatureHarness
     }
   end
 
+  # A body that counts the times it is let go.
+  class LetGo
+    attr_reader :released
+
+    def initialize
+      @released = 0
+    end
+
+    def close
+      @released += 1
+    end
+  end
+
+  # A response whose body counts the times it is let go.
+  def self.held(status, body)
+    make_response(status, { "ok" => status < 400 }).merge("body" => body)
+  end
+
   def self.default_server
     ->(_fctx, _fullurl, fetchdef) {
       method = (fetchdef["method"] || "GET").to_s.upcase
@@ -550,6 +568,44 @@ class FeatureTest < Minitest::Test
     assert_equal 1, calls.length
   end
 
+  def test_retry_an_answer_it_tries_again_after_is_let_go_once
+    skip_unless_feature("retry")
+    clock = H::Clock.new
+    bodies = []
+    server, _calls = H.recording_server { |n, _fd|
+      bodies << H::LetGo.new
+      [H.held(n < 3 ? 503 : 200, bodies.last), nil]
+    }
+    h = harness([fspec("retry", "retries" => 3, "minDelay" => 1, "jitter" => false,
+      "sleep" => clock.sleeper)], server: server)
+    assert_equal true, h.op["ok"]
+    released = bodies.map(&:released)
+    assert_equal [1, 1, 0], released, "the answers were let go #{released} time(s)"
+  end
+
+  def test_retry_an_answer_a_spent_stream_is_not_sent_again_for_is_let_go_once
+    skip_unless_feature("retry")
+    body = H::LetGo.new
+    fetch, _calls = retrying("retries" => 3) { |_n, _fd| [H.held(503, body), nil] }
+    err = fetch.call({ "method" => "PUT", "headers" => {}, "body" => StringIO.new("B") })
+    assert_equal "binary_source_spent", err.code
+    assert_equal 1, body.released, "the answer was let go #{body.released} time(s)"
+  end
+
+  def test_retry_an_answer_in_hand_as_the_wait_is_aborted_is_let_go_once
+    skip_unless_feature("retry")
+    body = H::LetGo.new
+    stopped = false
+    server, _calls = H.recording_server { |_n, _fd| [H.held(503, body), nil] }
+    h = harness([fspec("retry", "retries" => 3, "minDelay" => 1, "jitter" => false,
+      "sleep" => ->(_ms) { stopped = true })], server: server)
+    res, err = h.utility.fetcher.call(h.rootctx, "http://api.test/x",
+      { "method" => "GET", "headers" => {}, "signal" => -> { stopped } })
+    assert_nil res
+    assert_equal "request_aborted", err.code
+    assert_equal 1, body.released, "the answer was let go #{body.released} time(s)"
+  end
+
 
   # === timeout ===
 
@@ -630,6 +686,19 @@ class FeatureTest < Minitest::Test
     skip_unless_feature("timeout")
     h = harness([fspec("timeout", "active" => false)])
     assert_equal true, h.op["ok"]
+  end
+
+  def test_timeout_an_answer_that_comes_after_the_deadline_is_let_go_once
+    skip_unless_feature("timeout")
+    clock = H::Clock.new
+    body = H::LetGo.new
+    server = ->(_fctx, _u, _fd) {
+      clock.advance(80)
+      [H.held(200, body), nil]
+    }
+    h = harness([fspec("timeout", "ms" => 10, "now" => clock.now)], server: server)
+    assert_equal "timeout", h.op["error"].code
+    assert_equal 1, body.released, "the late answer was let go #{body.released} time(s)"
   end
 
 

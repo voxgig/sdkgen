@@ -21,6 +21,7 @@ local Spec = require("core.spec")
 local helpers = require("core.helpers")
 local unreadable_body = require("utility.unreadable_body")
 local media = require("utility.media")
+local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
 local ascii = require("utility.ascii")
 
@@ -403,6 +404,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
   local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
   if fetch_err ~= nil then
+    transfer.cancel_body(fetched)
     return { ok = false, err = utility.clean(ctx, fetch_err) }, nil
   end
 
@@ -427,8 +429,8 @@ function ProjectNameSDK:_raw_request(fetchargs)
 
     local json_data = nil
     local body_err = nil
+    local jf = vs.getprop(fetched, "json")
     if not no_body then
-      local jf = vs.getprop(fetched, "json")
       if type(jf) == "function" then
         local ok, result = pcall(jf)
         if ok then
@@ -445,6 +447,10 @@ function ProjectNameSDK:_raw_request(fetchargs)
         body_err = unreadable_body(ctx, status, headers, vs.getprop(fetched, "body"),
           fetchdef["headers"], failed)
       end
+    end
+    -- An answer whose body direct() does not read is let go.
+    if no_body or type(jf) ~= "function" then
+      transfer.cancel_body(fetched)
     end
 
     local out = {

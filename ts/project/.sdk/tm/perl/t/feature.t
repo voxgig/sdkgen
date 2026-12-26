@@ -53,6 +53,15 @@ sub make_response {
   };
 }
 
+# A response whose body counts the times it is let go, and that count.
+sub held {
+  my ($status) = @_;
+  my $let = { 'released' => 0 };
+  my $res = make_response($status, { 'ok' => ($status < 400 ? 1 : 0) });
+  $res->{cancel} = sub { $let->{released}++ };
+  return ($res, $let);
+}
+
 sub default_server {
   return sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
@@ -591,6 +600,36 @@ if (has_feature('retry')) {
     $h->op;
     is(scalar @$calls, 1, 'retry inactive does not wrap');
   }
+
+  {
+    my $clock = HarnessClock->new;
+    my @lets;
+    my ($server) = recording_server(sub {
+      my ($res, $let) = held($_[0] < 3 ? 503 : 200);
+      push @lets, $let;
+      return ($res, undef);
+    });
+    my $h = harness([fspec('retry', 'retries' => 3, 'minDelay' => 1, 'jitter' => 0,
+      'sleep' => $clock->sleeper)], server => $server);
+    ok($h->op->{ok}, 'retry: the third answer is the result');
+    my @released = map { $_->{released} } @lets;
+    is_deeply(\@released, [1, 1, 0], 'retry: an answer it tries again after is let go once: '
+      . 'the answers were let go [' . join(', ', @released) . '] time(s)');
+  }
+
+  {
+    my ($res, $let) = held(503);
+    my $stopped = 0;
+    my ($server) = recording_server(sub { ($res, undef) });
+    my $h = harness([fspec('retry', 'retries' => 3, 'minDelay' => 1, 'jitter' => 0,
+      'sleep' => sub { $stopped = 1 })], server => $server);
+    my ($got, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/x',
+      { 'method' => 'GET', 'headers' => {}, 'signal' => sub { $stopped } });
+    ok(!defined $got, 'retry: an aborted wait hands on no answer');
+    is($err && $err->code, 'request_aborted', 'retry: the wait was aborted');
+    is($let->{released}, 1, 'retry: an answer in hand as the wait is aborted is let go once: '
+      . "the answer was let go $let->{released} time(s)");
+  }
 }
 else { note('feature "retry" not present in this SDK') }
 
@@ -636,6 +675,29 @@ if (has_feature('timeout')) {
   {
     my $h = harness([fspec('timeout', 'active' => 0)]);
     ok($h->op->{ok}, 'timeout inactive does not wrap');
+  }
+
+  {
+    require Time::HiRes;
+    my $clock = HarnessClock->new;
+    my %late = (
+      'on its clock' => [{ 'now' => $clock->now }, sub { $clock->advance(80) }],
+      # The alarm's die lands in the transport, which answers all the same.
+      'as the alarm rings' => [{}, sub { eval { Time::HiRes::sleep(2); 1 } }],
+      'past the deadline' => [{}, sub { local $SIG{ALRM} = 'IGNORE'; Time::HiRes::sleep(0.05) }],
+    );
+    my %released;
+    for my $shape (sort keys %late) {
+      my ($opts, $wait) = @{ $late{$shape} };
+      my ($res, $let) = held(200);
+      my $h = harness([fspec('timeout', 'ms' => 10, %$opts)],
+        server => sub { $wait->(); return ($res, undef) });
+      is($h->op->{error}{code}, 'timeout', "timeout: $shape, the call timed out");
+      $released{$shape} = $let->{released};
+    }
+    is_deeply(\%released, { 'on its clock' => 1, 'as the alarm rings' => 1, 'past the deadline' => 1 },
+      'timeout: an answer that comes after the deadline is let go once: the late answers were let go '
+        . join(', ', map { "$_ $released{$_}" } sort keys %released) . ' time(s)');
   }
 }
 else { note('feature "timeout" not present in this SDK') }
@@ -1166,6 +1228,16 @@ if (has_feature('retry')) {
     is(scalar @$calls, 1, 'D2: a stream without reopen is sent once');
     is($res->{error} && $res->{error}->code, 'binary_source_spent', 'D2: binary_source_spent');
     like("$res->{error}", qr/status 503.*cannot be sent again/, 'D2: message');
+  }
+
+  {
+    my ($answer, $let) = held(503);
+    my ($server) = recording_server(sub { ($answer, undef) });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'update', 'method' => 'PUT', 'body' => body_reader('abc'));
+    is($res->{error} && $res->{error}->code, 'binary_source_spent', 'D2: spent, with its answer in hand');
+    is($let->{released}, 1, 'D2: an answer a spent stream is not sent again for is let go once: '
+      . "the answer was let go $let->{released} time(s)");
   }
 
   {

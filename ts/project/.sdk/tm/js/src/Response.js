@@ -9,6 +9,7 @@ class Response {
     this.statusText = getprop(resmap, 'statusText', '')
     this.headers = getprop(resmap, 'headers')
     this.text = readText(resmap)
+    // Undefined where the answer offers neither text nor json.
     this.json = readJson(resmap, this.text)
     this.body = getprop(resmap, 'body')
     // A reader of the body, its headers readable before the first byte.
@@ -46,7 +47,7 @@ function readJson(resmap, readtext) {
       }
     }
   }
-  return resmap.json ? resmap.json.bind(resmap) : async () => undefined
+  return resmap.json ? resmap.json.bind(resmap) : undefined
 }
 
 

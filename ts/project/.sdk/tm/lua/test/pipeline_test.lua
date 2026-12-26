@@ -57,6 +57,18 @@ local function transport_resp(status, data, headers)
 end
 
 
+-- A transport's answer that counts the times it is let go; `reads` keeps its json().
+local function counted(status, reads)
+  local answer = transport_resp(status, { ok = status < 400 })
+  if not reads then
+    answer.json = nil
+  end
+  answer.released = 0
+  answer.cancel = function() answer.released = answer.released + 1 end
+  return answer
+end
+
+
 local function base_ctx(over)
   over = over or {}
   local ctx = Context.new({ opname = over.opname or "" }, nil)
@@ -270,6 +282,29 @@ describe("pipeline", function()
       local out, err = ctx.utility.make_response(ctx)
       assert.is_nil(err)
       assert.are.equal(preset, out)
+    end)
+
+    -- A failed call's answer that offers no json(): no step reads its body.
+    it("an unread answer to a failed call is let go once", function()
+      local shapes = {}
+      for _, case in ipairs({ { "its own error", 200, false }, { "a failed status", 503, false },
+          { "read by its json", 503, true } }) do
+        local shape, status, reads = case[1], case[2], case[3]
+        local answer = counted(status, reads)
+        if status == 200 then
+          answer.err = ProjectNameError.new("own", "own", nil)
+        end
+        local ctx = base_ctx({})
+        ctx.spec = Spec.new({ step = "s" })
+        ctx.response = Response.new(answer)
+        ctx.result = Result.new({})
+        local _, err = ctx.utility.make_response(ctx)
+        assert.is_nil(err, shape)
+        assert.is_not_nil(ctx.result.err, shape)
+        shapes[shape] = answer.released
+      end
+      assert.are.same({ ["its own error"] = 1, ["a failed status"] = 1, ["read by its json"] = 0 },
+        shapes, "the answers were let go " .. vs.jsonify(shapes, { indent = 0 }) .. " time(s)")
     end)
   end)
 
@@ -558,6 +593,65 @@ describe("pipeline", function()
       local out, err = ctx.utility.make_request(ctx)
       assert.is_nil(err)
       assert.are.equal(preset, out)
+    end)
+
+    it("an answer beside an error is let go once", function()
+      local boom = ProjectNameError.new("boom", "boom", nil)
+      local answer = counted(200, true)
+      local ctx = request_ctx(function() return answer, boom end)
+      local r, err = ctx.utility.make_request(ctx)
+      assert.is_nil(err)
+      assert.are.equal(boom, r.err)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
+    end)
+
+    it("an answer that comes as the signal is set is let go once", function()
+      local stopped = false
+      local answer = counted(200, true)
+      local ctx = request_ctx(function()
+        stopped = true
+        return answer, nil
+      end)
+      ctx.ctrl.signal = function() return stopped end
+      local r, err = ctx.utility.make_request(ctx)
+      assert.is_nil(err)
+      assert.are.equal("request_aborted", r.err and r.err.code)
+      assert.are.equal(1, answer.released, "the answer was let go " .. answer.released .. " time(s)")
+    end)
+  end)
+
+
+  -- direct() hands on what it reads of an answer, and lets the rest go.
+  describe("direct", function()
+
+    local function direct(fetch)
+      local sdk = require("project-name-_sdk")
+      local client = sdk.new(runner.at_path({ auth = { active = false },
+        base = "http://direct.test/api", system = { fetch = fetch } }))
+      return client:direct({ path = "/thing" })
+    end
+
+    it("an answer returned beside an error is let go once", function()
+      local answer = counted(200, true)
+      local res = direct(function() return answer, "read: connection reset by peer" end)
+      assert.is_false(res.ok)
+      assert.is_not_nil(res.err)
+      assert.are.equal(1, answer.released,
+        "the answer returned beside the error was let go " .. answer.released .. " time(s)")
+    end)
+
+    it("an answer whose body direct() does not read is let go once", function()
+      local shapes = {}
+      for _, case in ipairs({ { "no content", 204, true }, { "no reader", 200, false },
+          { "read", 200, true } }) do
+        local shape, status, reads = case[1], case[2], case[3]
+        local answer = counted(status, reads)
+        local res = direct(function() return answer, nil end)
+        assert.is_true(res.ok, shape)
+        shapes[shape] = answer.released
+      end
+      assert.are.same({ ["no content"] = 1, ["no reader"] = 1, ["read"] = 0 }, shapes,
+        "the answers were let go " .. vs.jsonify(shapes, { indent = 0 }) .. " time(s)")
     end)
   end)
 
