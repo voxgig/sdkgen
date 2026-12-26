@@ -101,15 +101,17 @@ defmodule ProjectName.Feature.Rbac do
 
   defp track(f, ctx, required, allowed) do
     client = S.getprop(f, "client")
-    t = Feature.track_node(client, "_rbac", S.jm(["allowed", 0, "denied", 0, "last", nil]))
-
     key = if allowed, do: "allowed", else: "denied"
-    S.setprop(t, key, S.getprop(t, key) + 1)
-
     op = S.getprop(ctx, "op")
     opname = if op != nil, do: S.getprop(op, "name"), else: nil
-    S.setprop(t, "last",
-      Feature.clean(ctx, S.jm(["required", required, "allowed", allowed, "op", opname] ++ action_kv(ctx))))
+    last = Feature.clean(ctx, S.jm(["required", required, "allowed", allowed, "op", opname] ++ action_kv(ctx)))
+
+    Feature.locked(f, fn ->
+      t = Feature.track_node(client, "_rbac", S.jm(["allowed", 0, "denied", 0, "last", nil]))
+      S.setprop(t, key, S.getprop(t, key) + 1)
+      S.setprop(t, "last", last)
+    end)
+
     nil
   end
 

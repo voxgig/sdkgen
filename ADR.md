@@ -262,10 +262,14 @@ err)`. That is the right advice, and it printed the key.
 
 1. **The SDK registers every secret it handles.** Heuristics cannot know
    what a credential looks like; the SDK does not have to guess, because it
-   is the code that received it. `makeOptions` registers `apikey`,
-   `secret`, every `clean.values` entry and the value of any option key
-   whose name is sensitive, from the raw input and before validation;
-   `prepareAuth` registers the Basic wire form it composes; the `secrets`
+   is the code that received it. `makeOptions` registers every option
+   whose record marks it a secret, at whatever path the project's model
+   gives it: the credential options of every scheme, whichever set the
+   client sends, and the exchange's `refresh`, `client.id` and
+   `client.secret`. It registers every `clean.values` entry and the value
+   of any option key whose name is sensitive too, all from the raw input
+   and before validation; `prepareAuth` registers the Basic wire form it
+   composes; the `secrets`
    feature registers every value it resolves and every token it buys; the
    `proxy` feature registers the userinfo of its URL. Each value is stored
    with its base64, percent-encoded and JSON-escaped forms, so a plain
@@ -281,8 +285,8 @@ err)`. That is the right advice, and it printed the key.
    see the real header to add its own beside it. The context stays
    reachable on the error for a debugger and is excluded from every
    serialiser.
-4. **Configuration lives in `main.kit.optspec.clean`**, once, and reaches
-   every target through the generated `Schema` module. `active: false` is
+4. **Configuration lives in the `clean.*` option records**, once, and
+   reaches every target through the generated `Schema` module. `active: false` is
    the one opt-out, for local debugging.
 
 ### Consequences

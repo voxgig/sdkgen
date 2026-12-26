@@ -5,12 +5,11 @@
 // — see make_netsim below.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 // The key a list's response transform
 // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under,
@@ -234,30 +233,43 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
       voxgig_value* v = param_value(ctx, ctx->point, key);
       voxgig_value* ka = getp(op->alias, key);
 
-      voxgig_value* qor = clist(1, cmap(1, key, v));
-      if (voxgig_is_string(ka)) {
-        const char* kas = voxgig_as_string(ka);
-        voxgig_list_push(voxgig_as_list(qor), cmap(1, kas, v));
+      voxgig_value* kf = getp(idfrom, key);
+
+      // A record's id is its map key, so a number is also tried as its text.
+      voxgig_value* forms[2] = {v, NULL};
+      if (voxgig_is_number(v)) {
+        char* text = voxgig_stringify(v, -1);
+        forms[1] = v_str(text ? text : "");
+        free(text);
       }
 
-      // An alternative, never a replacement: a seed keeping the parameter
-      // flat is still found.
-      voxgig_value* kf = getp(idfrom, key);
-      if (voxgig_is_string(kf) && 0 != strcmp(voxgig_as_string(kf), key)) {
-        const char* path = voxgig_as_string(kf);
-        voxgig_value* nest = v;
-        const char* end = path + strlen(path);
-        while (end > path) {
-          const char* start = end;
-          while (start > path && '.' != start[-1]) start--;
-          char seg[256];
-          size_t n = (size_t)(end - start) < sizeof(seg) - 1 ? (size_t)(end - start) : sizeof(seg) - 1;
-          memcpy(seg, start, n);
-          seg[n] = '\0';
-          nest = cmap(1, seg, nest);
-          end = start > path ? start - 1 : path;
+      voxgig_value* qor = v_list();
+      for (size_t fi = 0; fi < 2 && NULL != forms[fi]; fi++) {
+        voxgig_value* form = forms[fi];
+        voxgig_list_push(voxgig_as_list(qor), cmap(1, key, form));
+        if (voxgig_is_string(ka)) {
+          const char* kas = voxgig_as_string(ka);
+          voxgig_list_push(voxgig_as_list(qor), cmap(1, kas, form));
         }
-        voxgig_list_push(voxgig_as_list(qor), nest);
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        if (voxgig_is_string(kf) && 0 != strcmp(voxgig_as_string(kf), key)) {
+          const char* path = voxgig_as_string(kf);
+          voxgig_value* nest = form;
+          const char* end = path + strlen(path);
+          while (end > path) {
+            const char* start = end;
+            while (start > path && '.' != start[-1]) start--;
+            char seg[256];
+            size_t n = (size_t)(end - start) < sizeof(seg) - 1 ? (size_t)(end - start) : sizeof(seg) - 1;
+            memcpy(seg, start, n);
+            seg[n] = '\0';
+            nest = cmap(1, seg, nest);
+            end = start > path ? start - 1 : path;
+          }
+          voxgig_list_push(voxgig_as_list(qor), nest);
+        }
       }
 
       voxgig_list_push(voxgig_as_list(qand), cmap(1, "`$OR`", qor));
@@ -501,9 +513,9 @@ static const char* find_bytes(const char* hay, size_t n, const char* needle, siz
 }
 
 static char* trimmed(const char* s) {
-  while (isspace((unsigned char)*s)) s++;
+  while (ascii_space((unsigned char)*s)) s++;
   size_t n = strlen(s);
-  while (0 < n && isspace((unsigned char)s[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)s[n - 1])) n--;
   return dup_n(s, n);
 }
 
@@ -549,7 +561,7 @@ static int64_t digits(const char* s, size_t n) {
   if (0 == n || 18 < n) return -1;
   int64_t v = 0;
   for (size_t i = 0; i < n; i++) {
-    if (!isdigit((unsigned char)s[i])) return -1;
+    if (!ascii_digit((unsigned char)s[i])) return -1;
     v = v * 10 + (s[i] - '0');
   }
   return v;
@@ -559,24 +571,24 @@ static int64_t digits(const char* s, size_t n) {
 // when it cannot be satisfied, 0 when it is ignored and the whole answers.
 static int range_of(const char* header, size_t size, size_t* start, size_t* end) {
   const char* p = header;
-  while (isspace((unsigned char)*p)) p++;
-  if (0 != strncasecmp(p, "bytes", 5)) return 0;
+  while (ascii_space((unsigned char)*p)) p++;
+  if (0 != ascii_ncasecmp(p, "bytes", 5)) return 0;
   p += 5;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   if ('=' != *p) return 0;
   p++;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   size_t an = strspn(p, "0123456789");
   const char* a = p;
   p += an;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   if ('-' != *p) return 0;
   p++;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   size_t bn = strspn(p, "0123456789");
   const char* b = p;
   p += bn;
-  while (isspace((unsigned char)*p)) p++;
+  while (ascii_space((unsigned char)*p)) p++;
   if ('\0' != *p || (0 == an && 0 == bn)) return 0;
   if (0 == an) {
     int64_t last = digits(b, bn);
@@ -603,13 +615,13 @@ static bool digest_holds(const char* header, const uint8_t* data, size_t len) {
   for (size_t a = 0; NULL != ALGS[a]; a++) {
     size_t an = strlen(ALGS[a]);
     for (const char* p = header; '\0' != *p; p++) {
-      if ((p == header || ',' == p[-1] || isspace((unsigned char)p[-1])) &&
-          0 == strncasecmp(p, ALGS[a], an)) {
+      if ((p == header || ',' == p[-1] || ascii_space((unsigned char)p[-1])) &&
+          0 == ascii_ncasecmp(p, ALGS[a], an)) {
         const char* q = p + an;
-        while (isspace((unsigned char)*q)) q++;
+        while (ascii_space((unsigned char)*q)) q++;
         if ('=' != *q) continue;
         q++;
-        while (isspace((unsigned char)*q)) q++;
+        while (ascii_space((unsigned char)*q)) q++;
         if (':' != *q) continue;
         q++;
         size_t vn = strcspn(q, ":");
@@ -828,13 +840,13 @@ static bool parts_stored(TestState* ts, Context* ctx, const char* id, voxgig_val
     if (NULL == split) break;
     char* head = dup_n(part, (size_t)(split - part));
     char* lower = strdup(head);
-    for (char* c = lower; *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (char* c = lower; *c; c++) *c = (char)ascii_lower((unsigned char)*c);
     char* name = NULL;
     char* ptype = NULL;
     const char* disp = strstr(lower, "content-disposition:");
     if (NULL != disp) {
       const char* nm = strstr(head + (disp - lower), "name=\"");
-      while (NULL != nm && nm > head && ('_' == nm[-1] || isalnum((unsigned char)nm[-1]))) {
+      while (NULL != nm && nm > head && ('_' == nm[-1] || ascii_alnum((unsigned char)nm[-1]))) {
         nm = strstr(nm + 1, "name=\"");
       }
       if (NULL != nm) name = dup_n(nm + 6, strcspn(nm + 6, "\""));

@@ -2,6 +2,8 @@
 
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
+local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local M = {}
 
@@ -39,9 +41,7 @@ end
 
 
 local function binary_options(ctx)
-  local opts = type(ctx) == "table" and ctx.options or nil
-  local b = type(opts) == "table" and vs.getpath(opts, "feature.binary") or nil
-  return type(b) == "table" and b or {}
+  return optionmod.feature_options(type(ctx) == "table" and ctx or {}, "binary")
 end
 
 
@@ -146,7 +146,7 @@ end
 ---@return string
 function M.essence(mtype)
   local e = string.match(tostring(mtype or ""), "^[^;]*") or ""
-  return string.lower((string.gsub(e, "^%s*(.-)%s*$", "%1")))
+  return ascii.lower((string.gsub(e, "^%s*(.-)%s*$", "%1")))
 end
 
 
@@ -156,7 +156,7 @@ end
 function M.content_coding(headers)
   local out = {}
   for item in string.gmatch(media.header_value(headers, "content-encoding"), "[^,]+") do
-    local c = string.lower((string.gsub(item, "^%s*(.-)%s*$", "%1")))
+    local c = ascii.lower((string.gsub(item, "^%s*(.-)%s*$", "%1")))
     if c ~= "" and c ~= "identity" then
       out[#out + 1] = c
     end
@@ -244,7 +244,7 @@ function M.hosts(ctx)
   if type(hosts) == "table" then
     for _, h in ipairs(hosts) do
       if type(h) == "string" and h ~= "" then
-        out[#out + 1] = string.lower((string.gsub(h, "^%s*(.-)%s*$", "%1")))
+        out[#out + 1] = ascii.lower((string.gsub(h, "^%s*(.-)%s*$", "%1")))
       end
     end
   end
@@ -304,13 +304,13 @@ function M.parse_url(u)
   if p ~= nil then
     path, query = p, q
   end
-  host = string.lower((string.gsub(host, "^[^@]*@", "")))
+  host = ascii.lower((string.gsub(host, "^[^@]*@", "")))
   local name, port = string.match(host, "^(%[[^%]]*%])(.*)$")
   if name == nil then
     name, port = string.match(host, "^([^:]*)(.*)$")
   end
   port = string.match(port or "", "^:(%d+)$")
-  scheme = string.lower(scheme)
+  scheme = ascii.lower(scheme)
   return { scheme = scheme, host = host, hostname = name, path = path ~= "" and path or "/",
     query = query, port = tonumber(port) or (scheme == "https" and 443 or 80) }
 end
@@ -455,14 +455,14 @@ end
 ---@param fetchdef table
 ---@return boolean
 function M.idempotent(ctx, fetchdef)
-  local method = string.upper(tostring(fetchdef["method"] or "GET"))
+  local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   if IDEMPOTENT[method] then
     return true
   end
-  local name = type(ctx.options) == "table" and vs.getpath(ctx.options, "feature.idempotency.header")
-  name = string.lower(type(name) == "string" and name or "idempotency-key")
+  local name = optionmod.feature_option(ctx, "idempotency", "header")
+  name = ascii.lower(type(name) == "string" and name ~= "" and name or "idempotency-key")
   for k in pairs(fetchdef["headers"] or {}) do
-    if type(k) == "string" and string.lower(k) == name then
+    if type(k) == "string" and ascii.lower(k) == name then
       return true
     end
   end

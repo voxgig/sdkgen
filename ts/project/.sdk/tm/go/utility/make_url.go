@@ -24,13 +24,25 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 			"Expected context result property to be defined.")
 	}
 
-	url := vs.Join([]any{spec.Base, spec.Prefix, spec.Path, spec.Suffix}, "/", true)
+	// join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+	route, _, _ := PartUrl(spec.Path)
+	tail := spec.Path[len(route):]
+	url := vs.Join([]any{spec.Base, spec.Prefix, route, spec.Suffix}, "/", true)
+	if spec.Followed {
+		path := strings.TrimPrefix(route, "/")
+		if spec.Base == "" {
+			path = strings.TrimLeft(path, "/")
+		}
+		url = spec.Base + "/" + path
+	}
 	resmatch := map[string]any{}
 
 	// A route ending in a slash keeps it, as defined or as passed to direct(), for
 	// Django, and a host with no path takes /, or luasocket reads a query as the host.
+	// A followed link keeps its own ending, whatever the route's.
 	orig, _ := vs.GetProp(ctx.Point, "orig").(string)
-	if (strings.HasSuffix(orig, "/") || strings.HasSuffix(spec.Path, "/")) &&
+	orig, _, _ = PartUrl(orig)
+	if (!spec.Followed && strings.HasSuffix(orig, "/") || strings.HasSuffix(route, "/")) &&
 		spec.Suffix == "" && !strings.HasSuffix(url, "/") {
 		url += "/"
 	}
@@ -51,20 +63,28 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 			}
 			re := regexp.MustCompile("\\{" + vs.EscRe(key) + "\\}")
 			url = re.ReplaceAllString(url, vs.EscUrl(text))
+			tail = re.ReplaceAllString(tail, vs.EscUrl(text))
 			resmatch[key] = val
 		}
 	}
 
 	// A placeholder left in the route would send the request to the wrong route.
 	// The base's own placeholders are server variables, resolved with the options.
-	route := strings.TrimPrefix(url, strings.TrimRight(spec.Base, "/"))
-	if unfilled := placeholderRe.FindAllString(route, -1); 0 < len(unfilled) {
+	filled := strings.TrimPrefix(url, strings.TrimRight(spec.Base, "/")) + tail
+	if unfilled := placeholderRe.FindAllString(filled, -1); 0 < len(unfilled) {
 		return "", ctx.MakeError("url_param_missing",
 			"URL path has no value for "+strings.Join(unfilled, ", ")+".")
 	}
 
 	// Append query string from spec.Query.
-	qsep := "?"
+	_, own, fragment := PartUrl(tail)
+	url += own
+	qsep := "&"
+	if own == "" {
+		qsep = "?"
+	} else if strings.HasSuffix(own, "?") || strings.HasSuffix(own, "&") {
+		qsep = ""
+	}
 	for _, item := range vs.Items(spec.Query) {
 		key, _ := item[0].(string)
 		val := item[1]
@@ -81,7 +101,14 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 
 	result.Resmatch = resmatch
 
-	return url, nil
+	return url + fragment, nil
+}
+
+// PartUrl is a URL's or a path's route, its query with the ?, and its fragment with the #.
+func PartUrl(url string) (string, string, string) {
+	bare, _, _ := strings.Cut(url, "#")
+	route, _, _ := strings.Cut(bare, "?")
+	return route, bare[len(route):], url[len(bare):]
 }
 
 // Sent with the request, never recorded as the entity's match.

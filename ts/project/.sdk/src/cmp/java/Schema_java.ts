@@ -66,12 +66,12 @@ public final class Schema {
   // concurrency, with no locking on the read path.
   private static final class OptHolder {
     static final Map<String, Object> VALUE =
-        (Map<String, Object>) Json.parse(optspecJson());
+        (Map<String, Object>) Json.parseModel(optspecJson());
   }
 
   private static final class EntityHolder {
     static final Map<String, Object> VALUE =
-        (Map<String, Object>) Json.parse(entityspecJson());
+        (Map<String, Object>) Json.parseModel(entityspecJson());
   }
 
   private static final class OptionHolder {
@@ -98,7 +98,7 @@ public final class Schema {
 
   private static Map<String, OptionEntry> optionMap() {
     Map<String, OptionEntry> out = new LinkedHashMap<>();
-    for (Map.Entry<String, Object> e : ((Map<String, Object>) Json.parse(optionJson())).entrySet()) {
+    for (Map.Entry<String, Object> e : ((Map<String, Object>) Json.parseModel(optionJson())).entrySet()) {
       out.put(e.getKey(), OptionEntry.of(e.getValue()));
     }
     return Collections.unmodifiableMap(out);

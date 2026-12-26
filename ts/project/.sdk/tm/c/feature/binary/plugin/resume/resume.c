@@ -4,12 +4,11 @@
 // through the values the feature hands it (BinaryResumeEnv).
 
 #include "../../BinaryFeature.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #define ATTEMPTS 5
 #define CHUNK 65536
@@ -35,10 +34,10 @@ static PNError* not_base64(Context* ctx, const char* algorithm) {
 
 // The header trimmed, into out.
 static void trimmed(const char* raw, char* out, size_t cap) {
-  while (isspace((unsigned char)*raw)) raw++;
+  while (ascii_space((unsigned char)*raw)) raw++;
   snprintf(out, cap, "%s", raw);
   size_t n = strlen(out);
-  while (0 < n && isspace((unsigned char)out[n - 1])) out[--n] = '\0';
+  while (0 < n && ascii_space((unsigned char)out[n - 1])) out[--n] = '\0';
 }
 
 // Only a strong validator names one version of a file.
@@ -71,7 +70,7 @@ static bool sha256_form(const char* text) {
   if (NULL == text || 44 != strlen(text) || '=' != text[43]) return false;
   for (int i = 0; i < 43; i++) {
     char c = text[i];
-    if (!isalnum((unsigned char)c) && '+' != c && '/' != c) return false;
+    if (!ascii_alnum((unsigned char)c) && '+' != c && '/' != c) return false;
   }
   return true;
 }
@@ -308,7 +307,7 @@ static Response* again(Run* r, PNError** err) {
     voxgig_map* m = voxgig_as_map(given);
     for (size_t i = 0; i < m->len; i++) {
       const char* key = m->entries[i].key;
-      if (0 != strcasecmp(key, "range") && 0 != strcasecmp(key, "if-range")) {
+      if (0 != ascii_casecmp(key, "range") && 0 != ascii_casecmp(key, "if-range")) {
         setp(headers, key, voxgig_retain(m->entries[i].value));
       }
     }
@@ -469,9 +468,12 @@ static PNError* receive(const BinaryResumeEnv* env, Context* ctx, Response* resp
       }
       // Only a digest of the whole file can stand for it.
       if ('\0' == r->algorithm[0] && require) {
-        return leave(r, context_make_error(ctx, "binary_digest_required", "The server offered no "
-          "digest of the whole file with the rest of it, and this SDK requires one (option "
-          "requireDigest)."));
+        char* option = feature_path("binary", "requireDigest");
+        char msg[320];
+        snprintf(msg, sizeof(msg), "The server offered no digest of the whole file with the rest "
+          "of it, and this SDK requires one (option %s).", option);
+        free(option);
+        return leave(r, context_make_error(ctx, "binary_digest_required", msg));
       }
       err = part_of(r, response);
       if (NULL != err) return err;

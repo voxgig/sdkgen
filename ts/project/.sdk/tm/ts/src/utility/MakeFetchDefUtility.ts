@@ -1,8 +1,9 @@
 
-import { Context, Result } from '../types'
+import { Context, Result, Spec } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
+import { dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 
 
 function makeFetchDef(ctx: Context): Record<string, any> | Error {
@@ -28,6 +29,7 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   }
 
   spec.url = url
+  dropUnusedType(ctx, spec)
 
   const fetchdef: Record<string, any> = {
     url,
@@ -76,6 +78,17 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
   }
 
   return fetchdef
+}
+
+
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+function dropUnusedType(ctx: Context, spec: Spec): void {
+  const bare = null == spec.body &&
+    ('DELETE' === spec.method || 'none' === ctx.point?.body?.kind)
+  if (bare && !ownNames(ctx).includes(placed('header', 'content-type'))) {
+    dropHeaders(spec.headers, ['content-type'])
+  }
 }
 
 

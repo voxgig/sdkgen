@@ -3,6 +3,8 @@ package feature
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
 	"sync"
 	"time"
 
@@ -13,8 +15,8 @@ import (
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// in its own goroutine and its answer is let go, as the ts feature lets go
-// of the losing racer's.
+// in its own goroutine, on its own copy of the call, and its answer is let
+// go, as the ts feature lets go of the losing racer's.
 type TimeoutFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
@@ -90,16 +92,13 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 	}
 	bounded, cancel := context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
 	defer cancel()
-	sent := make(map[string]any, len(fetchdef)+1)
-	for k, v := range fetchdef {
-		sent[k] = v
-	}
+	own, sent, keep := apart(ctx, fetchdef)
 	sent["signal"] = bounded
 	// An answer no one waits for any more is let go, now or when it lands.
 	var mu sync.Mutex
 	gone := false
 	go func() {
-		res, err := inner(ctx, url, sent)
+		res, err := inner(own, url, sent)
 		at := now()
 		mu.Lock()
 		defer mu.Unlock()
@@ -142,7 +141,50 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 		utility.CancelBody(got.res)
 		return nil, f.timeout(ctx, ms)
 	}
+	keep()
 	return got.res, got.err
+}
+
+// apart gives an attempt its own copy of what a transport writes on a call:
+// past the deadline it goes on writing while the caller reads the call. keep
+// hands those writes back, once the caller has taken the attempt's answer.
+func apart(ctx *core.Context, fetchdef map[string]any) (*core.Context, map[string]any, func()) {
+	var kept []func()
+	mine := func(live map[string]any) map[string]any {
+		copied := maps.Clone(live)
+		kept = append(kept, func() {
+			clear(live)
+			maps.Copy(live, copied)
+		})
+		return copied
+	}
+
+	own, sent := *ctx, map[string]any{}
+	maps.Copy(sent, fetchdef)
+	own.Out = mine(ctx.Out)
+	if ctx.Ctrl != nil {
+		ctrl := *ctx.Ctrl
+		ctrl.Explain = mine(ctrl.Explain)
+		own.Ctrl = &ctrl
+	}
+	headers, _ := fetchdef["headers"].(map[string]any)
+	copied := mine(headers)
+	if headers != nil {
+		sent["headers"] = copied
+	}
+	if ctx.Spec != nil {
+		spec := *ctx.Spec
+		if reflect.ValueOf(spec.Headers).Pointer() == reflect.ValueOf(headers).Pointer() {
+			spec.Headers = copied
+		}
+		own.Spec = &spec
+	}
+
+	return &own, sent, func() {
+		for _, hand := range kept {
+			hand()
+		}
+	}
 }
 
 func (f *TimeoutFeature) timeout(ctx *core.Context, ms int) error {

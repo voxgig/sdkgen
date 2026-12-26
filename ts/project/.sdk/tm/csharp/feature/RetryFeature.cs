@@ -15,6 +15,7 @@ public class RetryFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._retry record).
     public int Attempts;
@@ -94,7 +95,7 @@ public class RetryFeature : BaseFeature
             }
 
             var wait = Backoff(res, attempt, minDelay, maxDelay, factor);
-            Track(attempt + 1, res, err, wait);
+            Track(ctx, attempt + 1, res, err, wait);
             SleepMs(ctx, fetchdef, wait);
             attempt++;
 
@@ -220,10 +221,8 @@ public class RetryFeature : BaseFeature
         }
     }
 
-    private void Track(int attempt, object? res, Exception? err, int wait)
+    private void Track(Context ctx, int attempt, object? res, Exception? err, int wait)
     {
-        Attempts++;
-
         var entry = new Dictionary<string, object?>
         {
             ["attempt"] = attempt,
@@ -236,8 +235,13 @@ public class RetryFeature : BaseFeature
         }
         if (err != null)
         {
-            entry["error"] = err.Message;
+            entry["error"] = FcleanStr(ctx, err.Message);
         }
-        Retries.Add(entry);
+
+        lock (_lock)
+        {
+            Attempts++;
+            Retries.Add(entry);
+        }
     }
 }

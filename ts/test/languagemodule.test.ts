@@ -68,8 +68,10 @@ describe('a target states its own language', () => {
   test('a target with no module reads as its origin did', () => {
     const copy = languageFor(modelOf({ gox: { name: 'gox', origname: 'go' } }), 'gox')
     const own = bundledLanguage('go')
+    // The frozen tables name no type for the content of a file, which reads as a string there.
+    const canon = Object.fromEntries(Object.entries(own.type!.canon!).filter(([key]) => 'BINARY' !== key))
     deepStrictEqual([copy.fence, copy.rank, copy.placeholders, copy.type?.canon],
-      [own.fence, own.rank, own.placeholders, own.type?.canon])
+      [own.fence, own.rank, own.placeholders, canon])
   })
 
   test('a target nobody has described reads the neutral form of every part', () => {
@@ -99,6 +101,28 @@ describe('a target states its own language', () => {
       }
     }
     ok(0 < shared, 'no consumer shares a helper with the target it wraps')
+  })
+
+  // docgen writes an entity page's examples in each language that answers `bind`.
+  test('a target that binds an example call keeps the result as its language does', () => {
+    const kept = { expr: 'CALL', resultVar: 'planet', isVoid: false }
+    const none = { expr: 'CALL', resultVar: 'removed', isVoid: true }
+    const want: Record<string, string[]> = {
+      go: ['planet, err := CALL\nif err != nil {\n    panic(err)\n}\nfmt.Println(planet)',
+        'removed, err := CALL\nif err != nil {\n    panic(err)\n}\nfmt.Println(removed)'],
+      js: ['const planet = await CALL', 'await CALL'],
+      lua: ['local planet, err = CALL', 'local removed, err = CALL'],
+      php: ['$planet = CALL;', 'CALL;'],
+      py: ['planet = CALL', 'CALL'],
+      rb: ['planet = CALL', 'CALL'],
+      ts: ['const planet = await CALL', 'await CALL'],
+    }
+    const binding = targets.filter((name: string) => null != bundledLanguage(name).example?.bind)
+    deepStrictEqual(binding, Object.keys(want))
+    for (const target of binding) {
+      const bind = bundledLanguage(target).example.bind
+      deepStrictEqual([bind(kept), bind(none)], want[target], target)
+    }
   })
 })
 

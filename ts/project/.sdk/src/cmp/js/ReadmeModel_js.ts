@@ -50,7 +50,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   const returnBullets = retBullets.join('\n')
 
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK

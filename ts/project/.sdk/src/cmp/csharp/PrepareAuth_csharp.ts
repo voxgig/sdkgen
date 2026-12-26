@@ -1,4 +1,3 @@
-
 import {
   Content,
   File,
@@ -18,35 +17,27 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
 
-  const active = !authFact.suppressed
-  const where = authFact.in
-  const name = authFact.name
-  // A scheme the caller may choose instead of the primary needs its branch too.
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
-      Content(render({
-        Name: model.const.Name,
-        active,
-        where,
-        name,
-        basic,
-        signed,
-      }))
+      Content(render({ Name: model.const.Name, suppressed: authFact.suppressed, wheres, basic }))
     })
   })
 })
 
 
-function render(spec: {
-  Name: string, active: boolean, where: string, name: string, basic: boolean, signed: boolean
-}): string {
+function render(spec: { Name: string, suppressed: boolean, wheres: string[], basic: boolean }): string {
   const Name = spec.Name
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
 
-  if (!spec.active) {
+  if (spec.suppressed) {
     return `// ${Name} SDK utility: prepareAuth - this SDK is built with auth
 // switched off, so there is no credential to place.
 
@@ -65,367 +56,206 @@ public static partial class SdkUtility
 `
   }
 
-  if ('query' === spec.where) {
-    return renderQuery(Name, csstr(spec.name), spec.signed)
-  }
+  return `// ${Name} SDK utility: prepareAuth - place each credential of the client's
+// set of schemes where its scheme declares it, from the client options.
 
-  if ('cookie' === spec.where) {
-    return renderCookie(Name, csstr(spec.name), spec.signed)
-  }
+using Voxgig.Struct;
 
-  return renderHeader(Name, csstr(String(spec.name).toLowerCase()), spec.basic, spec.signed)
-}
+namespace ${Name}Sdk.Util;
 
+public static partial class SdkUtility
+{
+    private sealed record AuthPlacement(string Where, string Name, string Prefix);
 
-function renderHeader(Name: string, cred: string, basic: boolean, signed: boolean): string {
-  // HTTP Basic is header-only by definition (`Authorization: Basic
-  // base64(user:pass)`), so the branch is emitted only here, and only when
-  // the model says this API uses it.
-  const basicConst = basic ? `
-    private const string OptionSecret = "secret";` : ''
+    // Where a scheme sends its credential, and under what name. A set of one
+    // scheme takes the client's auth.name and auth.prefix options, beneath which
+    // make-options sets the scheme's own.
+    private static AuthPlacement PlacementOf(Context ctx, Dictionary<string, object?>? scheme, bool lone)
+    {
+        var auth = StructUtils.GetProp(scheme, "auth");
+        var where = StructUtils.GetProp(auth, "in") as string ?? "header";
+        var asked = lone ? SdkOption.Option(ctx, SdkOption.OPTION["auth.name"]) : null;
+        var name = asked is string given && "" != given ? given : StructUtils.GetProp(auth, "name") as string ?? "";
+        var prefix = lone ? SdkOption.Option(ctx, SdkOption.OPTION["auth.prefix"]) : StructUtils.GetProp(auth, "prefix");
+        return new AuthPlacement(where, "header" == where ? name.ToLowerInvariant() : name, prefix as string ?? "");
+    }
 
-  const basicBlock = basic ? `
-        // True HTTP Basic Auth joins the two credentials, base64-encoded - a
-        // single token in the header (the branch below) can never
-        // authenticate against an API that actually checks
-        // \`Authorization: Basic base64(user:pass)\`. The password may be
-        // empty (RFC 7617): Lob, for one, documents the key as the user with
-        // a blank password (\`curl -u key:\`).
-        if (StructUtils.GetPath(options, StructUtils.Jt("auth", "basic")) is bool isBasic &&
-            isBasic)
+    // Sets the credential where its scheme places it.
+    private static void AuthPlace(Spec spec, AuthPlacement at, string value)
+    {${query ? `
+        if ("query" == at.Where)
         {
-            var secret = StructUtils.GetProp(options, OptionSecret, NotFound);
+            spec.Query[at.Name] = value;
+            return;
+        }
+` : ''}${cookie ? `
+        // A cookie has no header of its own: its pair sits in the cookie header.
+        if ("cookie" == at.Where)
+        {
+            SetCookies(spec.Headers, SentCookies(spec.Headers, new List<string> { at.Name })
+                .Append(at.Name + "=" + value).ToList());
+            return;
+        }
+` : ''}
+        DropHeaders(spec.Headers, new[] { at.Name });
+        spec.Headers[at.Name] = value;
+    }
 
-            var noApikey = apikey == null ||
-                (apikey is string akStr && (akStr == NotFound || akStr == ""));
-            var noSecret = secret == null ||
-                (secret is string skStr && (skStr == NotFound || skStr == ""));
-
-            if (noApikey)
+    // What a scheme sends, from the option of its record. Not the held value, as
+    // in ts: the secrets feature resolves at the transport, after this step, and
+    // places there what it holds.
+    private static string? SchemeCredential(Context ctx, Dictionary<string, object?>? scheme)
+    {${spec.basic ? `
+        // HTTP Basic joins the user and the password, base64-encoded. The password
+        // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+        // a blank password (\`curl -u key:\`).
+        if ("basic".Equals(StructUtils.GetProp(scheme, "kind")))
+        {
+            if (SdkOption.SlotOption(ctx, scheme, "user") is not string user || "" == user)
             {
-                headers.Remove(name);
+                return null;
+            }
+            var pass = SdkOption.SlotOption(ctx, scheme, "pass") as string ?? "";
+            var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(user + ":" + pass));
+            // The joined, encoded pair is a wire form neither credential's own
+            // registration covers.
+            ctx.Utility!.CleanAdd(ctx, b64);
+            return b64;
+        }
+` : ''}
+        return SdkOption.SlotOption(ctx, scheme) as string;
+    }
+
+    // Whether one of these names is one the scheme sends under.
+    private static bool Carries(Context ctx, Dictionary<string, object?> scheme, bool lone, List<string> names) =>
+        SchemeNames(ctx, new[] { scheme }, lone).Any(names.Contains);
+
+    // Whether the set's credential went onto this request, kept on the call's
+    // context for the error a 401 or 403 becomes, with the feature it needed and
+    // lacked. A scheme this step did not place counts as sent where what the
+    // caller set carries it, and with every one so carried there is no mark. None
+    // where the secrets or station feature places the credential, later and
+    // perhaps on another thread.
+    private static void CredentialMark(Context ctx, Dictionary<string, object?>? set,
+        List<Dictionary<string, object?>> lacking, List<string> carried, string? feature)
+    {
+        if (ctx.Out == null || SdkOption.SecretsActive(ctx))
+        {
+            return;
+        }
+        var lone = 1 == SdkOption.SetSchemes(set).Count;
+        var missing = lacking.Where(scheme => !Carries(ctx, scheme, lone, carried)).ToList();
+        if (0 == missing.Count)
+        {
+            if (0 == lacking.Count)
+            {
+                ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = true };
+            }
+            return;
+        }
+        var needs = (StructUtils.GetProp(set, "option") as System.Collections.IList)?.Cast<object?>()
+            .OfType<string>().Select(SdkOption.Path).ToList() ?? new List<string>();
+        var theirs = missing.SelectMany(scheme =>
+            (StructUtils.GetProp(scheme, "slot") as Dictionary<string, object?>)?.Values.OfType<string>()
+                ?? Enumerable.Empty<string>()).Select(SdkOption.Path).ToList();
+        var mark = new Dictionary<string, object?>
+        {
+            ["sent"] = false,
+            ["off"] = SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false,
+            ["needs"] = needs.Cast<object?>().ToList(),
+            ["unset"] = needs.Where(need => theirs.Contains(need) &&
+                !(SdkOption.OptionAt(ctx, need) is string value && "" != value)).Cast<object?>().ToList(),
+        };
+        if (null != feature)
+        {
+            mark["feature"] = feature;
+        }
+        ctx.Out["credential"] = mark;
+    }
+
+    internal static Spec PrepareAuthUtil(Context ctx)
+    {
+        var spec = ctx.Spec ?? throw ctx.MakeError("auth_no_spec",
+            "Expected context spec property to be defined.");
+
+        var set = SdkOption.DeclaredSet(ctx);
+        var schemes = SdkOption.SetSchemes(set);
+        var lone = 1 == schemes.Count;
+        var off = SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false;
+        var own = OwnNames(ctx);
+
+        // A client with auth switched off sends no credential, and is marked
+        // before its set is read.
+        var marked = off;
+        var signed = false;
+        var sends = new List<(AuthPlacement At, string Value)>();
+        var lacking = new List<Dictionary<string, object?>>();
+        string? feature = null;
+        foreach (var scheme in schemes)
+        {
+            // What a call passes itself under the scheme's name is its credential.
+            var owned = Carries(ctx, scheme, lone, own);
+            if (off)
+            {
+                if (!owned)
+                {
+                    lacking.Add(scheme);
+                }
+                continue;
+            }
+
+            // The hmac feature writes the signature on each attempt, after this step.
+            var signs = "hmac".Equals(StructUtils.GetProp(scheme, "kind"));
+            if (signs && SdkOption.FeatureOption(ctx, "hmac", "active") is true)
+            {
+                signed = true;
+                continue;
+            }
+
+            marked = true;
+            if (owned)
+            {
+                continue;
+            }
+            var at = PlacementOf(ctx, scheme, lone);
+            var cred = signs ? null : SchemeCredential(ctx, scheme);
+            if (string.IsNullOrEmpty(cred))
+            {
+                lacking.Add(scheme);
+                // A token is bought by the secrets feature where the caller holds none.
+                feature ??= signs ? "hmac" : "secrets".Equals(StructUtils.GetProp(scheme, "feature")) ? "secrets" : null;
             }
             else
             {
-                var basicPrefix = "";
-                if (StructUtils.GetPath(options, StructUtils.Jt("auth", "prefix")) is string bp)
-                {
-                    basicPrefix = bp;
-                }
-                var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
-                    (apikey as string ?? "") + ":" + (noSecret ? "" : secret as string ?? "")));
-                // The joined, encoded pair is a wire form neither credential's
-                // own registration covers.
-                ctx.Utility!.CleanAdd(ctx, b64);
-                headers[name] = basicPrefix == ""
-                    ? b64
-                    : basicPrefix + " " + b64;
+                // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+                // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+                sends.Add((at, "header" == at.Where && "" != at.Prefix ? at.Prefix + " " + cred : cred));
             }
-
-            CredentialMark(ctx, options, !noApikey);
-            return spec;
         }
-` : ''
 
-  return `// ${Name} SDK utility: prepareAuth - shape the ${cred} header
-// from the client options.
-
-using Voxgig.Struct;
-
-namespace ${Name}Sdk.Util;
-
-public static partial class SdkUtility
-{
-    private const string HeaderAuth = "${cred}";
-    private const string OptionApikey = "apikey";${basicConst}
-    private const string NotFound = "__NOTFOUND__";
-${authName('HeaderAuth', true)}
-    internal static Spec PrepareAuthUtil(Context ctx)
-    {
-        var spec = ctx.Spec ?? throw ctx.MakeError("auth_no_spec",
-            "Expected context spec property to be defined.");
-
-        var headers = spec.Headers;
-        var options = ctx.Client!.OptionsMap();
-
-        // A call passing the credential header as an argument its operation
-        // declares sends that value, under the declared or the run-time name.
-        var declared = PrepareAuthName(options);
-        var own = false;
-        foreach (var arg in CallArgs(ctx, "header"))
+        if (signed || 0 < sends.Count)
         {
-            var wire = arg.Wire.ToLowerInvariant();
-            if (arg.Val != null && (wire == HeaderAuth.ToLowerInvariant() || wire == declared))
+            foreach (var name in DropCaller(ctx, spec.Headers, own, lacking))
             {
-                // A redirect to another origin drops what the registry knows.
-                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(arg.Val));
-                own = true;
+                spec.Query.Remove(name);
             }
         }
-        if (own)
+        // What the caller set carries, read before the credentials go in.
+        RegisterCaller(ctx, own);
+        var carried = SentNames(ctx);
+        foreach (var (at, value) in sends)
         {
-            CredentialMark(ctx, options, true);
-            return spec;
+            AuthPlace(spec, at, value);
         }
 
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (!options.TryGetValue("auth", out var auth) || auth == null)
+        if (marked)
         {
-            headers.Remove(HeaderAuth);
-            CredentialMark(ctx, options, false);
-            return spec;
+            CredentialMark(ctx, set, lacking, carried, feature);
         }
-${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
-        var name = PrepareAuthName(options);
-
-        // A credential left under the declared name would travel beside the renamed one.
-        if (name != HeaderAuth)
-        {
-            headers.Remove(HeaderAuth);
-        }
-
-        var apikey = StructUtils.GetProp(options, OptionApikey, NotFound);
-${basicBlock}
-        var skip = apikey == null ||
-            (apikey is string apikeyStr && (apikeyStr == NotFound || apikeyStr == ""));
-
-        if (skip)
-        {
-            headers.Remove(name);
-        }
-        else
-        {
-            var authPrefix = "";
-            if (StructUtils.GetPath(options, StructUtils.Jt("auth", "prefix")) is string ap)
-            {
-                authPrefix = ap;
-            }
-            var apikeyVal = apikey as string ?? "";
-            // Empty prefix (raw apiKey credential) must not add a leading space.
-            headers[name] = authPrefix == ""
-                ? apikeyVal
-                : authPrefix + " " + apikeyVal;
-        }
-
-        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
 `
-}
-
-
-// QUERY. MakeSpec fills spec.Query before it calls PrepareAuth, and MakeUrl
-// reads spec.Query afterwards (via MakeFetchDef), url-escaping every key and
-// value - so the credential placed here reaches the wire as `?name=value`.
-// A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so nothing is placed here.
-function signedBlock(signed: boolean, clear: string): string {
-  return !signed ? '' : `
-        if ("hmac".Equals(StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "kind"))))
-        {
-            ${clear}
-            return spec;
-        }
-`
-}
-
-
-function renderQuery(Name: string, cred: string, signed: boolean): string {
-  return `// ${Name} SDK utility: prepareAuth - carry the API credential in the
-// ${cred} query parameter, from the client options.
-
-using Voxgig.Struct;
-
-namespace ${Name}Sdk.Util;
-
-public static partial class SdkUtility
-{
-    private const string QueryAuth = "${cred}";
-    private const string OptionApikey = "apikey";
-    private const string NotFound = "__NOTFOUND__";
-${authName('QueryAuth', false)}
-    internal static Spec PrepareAuthUtil(Context ctx)
-    {
-        var spec = ctx.Spec ?? throw ctx.MakeError("auth_no_spec",
-            "Expected context spec property to be defined.");
-
-        var query = spec.Query;
-        var options = ctx.Client!.OptionsMap();
-
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (!options.TryGetValue("auth", out var auth) || auth == null)
-        {
-            query.Remove(QueryAuth);
-            CredentialMark(ctx, options, false);
-            return spec;
-        }
-${signedBlock(signed, 'query.Remove(QueryAuth);')}
-        var name = PrepareAuthName(options);
-
-        // A credential left under the declared name would travel beside the renamed one.
-        if (name != QueryAuth)
-        {
-            query.Remove(QueryAuth);
-        }
-
-        var apikey = StructUtils.GetProp(options, OptionApikey, NotFound);
-
-        var skip = apikey == null ||
-            (apikey is string apikeyStr && (apikeyStr == NotFound || apikeyStr == ""));
-
-        if (skip)
-        {
-            query.Remove(name);
-        }
-        else
-        {
-            var apikeyVal = apikey as string ?? "";
-            // NO PREFIX IN A QUERY STRING. \`?token=Bearer%20abc\` is not a thing
-            // any API reads; the prefix is a header convention, so
-            // options.auth.prefix is dropped here deliberately rather than
-            // silently concatenated.
-            query[name] = apikeyVal;
-        }
-
-        CredentialMark(ctx, options, !skip);
-        return spec;
-    }
-}
-`
-}
-
-
-function renderCookie(Name: string, cred: string, signed: boolean): string {
-  return `// ${Name} SDK utility: prepareAuth - carry the API credential in the
-// ${cred} cookie, from the client options.
-
-using Voxgig.Struct;
-
-namespace ${Name}Sdk.Util;
-
-public static partial class SdkUtility
-{
-    private const string CookieAuth = "${cred}";
-    private const string HeaderCookie = "cookie";
-    private const string OptionApikey = "apikey";
-    private const string NotFound = "__NOTFOUND__";
-${authName('CookieAuth', false)}
-    // Rewrites the cookie header with the named pair removed, then set to the
-    // value when it is not null; every other cookie is kept in order.
-    private static void PrepareAuthCookie(Dictionary<string, object?> headers, string name, string? value)
-    {
-        var existing = headers.TryGetValue(HeaderCookie, out var current) ? current as string : null;
-        var kept = CookieKeep(existing ?? "", new List<string> { name });
-        if (value != null)
-        {
-            kept.Add(name + "=" + value);
-        }
-        if (kept.Count == 0)
-        {
-            headers.Remove(HeaderCookie);
-        }
-        else
-        {
-            headers[HeaderCookie] = string.Join("; ", kept);
-        }
-    }
-
-    internal static Spec PrepareAuthUtil(Context ctx)
-    {
-        var spec = ctx.Spec ?? throw ctx.MakeError("auth_no_spec",
-            "Expected context spec property to be defined.");
-
-        var headers = spec.Headers;
-        var options = ctx.Client!.OptionsMap();
-
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (!options.TryGetValue("auth", out var auth) || auth == null)
-        {
-            PrepareAuthCookie(headers, CookieAuth, null);
-            CredentialMark(ctx, options, false);
-            return spec;
-        }
-${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
-        var name = PrepareAuthName(options);
-
-        // A credential left under the declared name would travel beside the renamed one.
-        if (name != CookieAuth)
-        {
-            PrepareAuthCookie(headers, CookieAuth, null);
-        }
-
-        var apikey = StructUtils.GetProp(options, OptionApikey, NotFound);
-
-        var skip = apikey == null ||
-            (apikey is string apikeyStr && (apikeyStr == NotFound || apikeyStr == ""));
-
-        // Spliced in, replacing an earlier pair of the same name, beside any
-        // cookie the caller set. No prefix - a cookie value is the credential
-        // itself.
-        PrepareAuthCookie(headers, name, skip ? null : apikey as string ?? "");
-
-        CredentialMark(ctx, options, !skip);
-        return spec;
-    }
-}
-`
-}
-
-
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
-function authName(declared: string, header: boolean): string {
-  return `
-    // The client's auth.name option, when set, replaces the name the API declares.
-    private static string PrepareAuthName(object? options) =>
-        StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) is string name && name != ""
-            ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
-
-${!header ? '' : `    // A header the caller set under the scheme's name in another case is not
-    // cleared, and goes out.
-    private static bool OwnSpelled(IDictionary<string, object?>? headers, object? options)
-    {
-        var named = new[] { ${declared}.ToLowerInvariant(), PrepareAuthName(options) };
-        return headers != null && headers.Keys.Any(key => named.Contains(key.ToLowerInvariant()));
-    }
-
-`}    // Whether a credential went onto this request under the scheme's name, kept on
-    // the call's context for the error a 401 or 403 becomes. None where the secrets
-    // feature places the credential, later and perhaps on another thread.
-    private static void CredentialMark(Context ctx, Dictionary<string, object?> options, bool sent)
-    {
-        if (ctx.Out == null || SecretsActive(options))
-        {
-            return;
-        }
-${!header ? '' : `        if (!sent && OwnSpelled(ctx.Spec?.Headers, options))
-        {
-            return;
-        }
-`}        if (sent)
-        {
-            ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = sent };
-            return;
-        }
-        var needs = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "needs")) as System.Collections.IList
-            ?? ctx.Config?.GetValueOrDefault("needs") as System.Collections.IList;
-        var listed = null == needs ? new List<object?>() : needs.Cast<object?>().ToList();
-        ctx.Out["credential"] = new Dictionary<string, object?>
-        {
-            ["sent"] = sent,
-            ["off"] = !options.TryGetValue("auth", out var auth) || auth == null,
-            ["needs"] = listed,
-            ["unset"] = listed.Where(need =>
-                !(options.GetValueOrDefault(need?.ToString() ?? "") is string value && 0 < value.Length)).ToList(),
-        };
-    }
-`
-}
-
-
-function csstr(s: string): string {
-  return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
 

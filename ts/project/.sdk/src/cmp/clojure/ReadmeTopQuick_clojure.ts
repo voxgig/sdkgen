@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cljListMatch, cljString } from './utility_clojure'
+import { cljListMatch, cljString, quickClient } from './utility_clojure'
+
+import { LANG } from './Language_clojure'
 
 
 // A type-correct Clojure literal for a param: numeric/boolean/array/object
@@ -28,20 +30,12 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" (System/getenv "${envName(model)}_APIKEY")`] : []),
-    ...(showSecret ? [`"secret" (System/getenv "${envName(model)}_SECRET")`] : []),
-    ...(0 === svars.length ? [] : [`"server" (vs/jm ` +
-      svars.map((v: any) => `"${v.name}" "<${v.name}>"`).join(' ') + `)`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `(api/make-sdk nil)`
-    : `(api/make-sdk (vs/jm ${ctorFields.join(' ')}))`
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
@@ -57,6 +51,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 `)
 
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes no match argument.
     const idF = entityIdField(exampleEntity)
@@ -84,6 +79,14 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 ;; Load a specific ${eLow} (returns the entity, raises on error)
 (def ${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg} nil))
 (println ((:data-get ${eLow})))
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`;; ${entityOpPhrase(primary, eLow)} (returns the entity, raises on error)
+(def ${v} (e-${eLow}/${primary} ${factory} ${arg} nil))
+(println ((:data-get ${v})))
 `)
     }
 

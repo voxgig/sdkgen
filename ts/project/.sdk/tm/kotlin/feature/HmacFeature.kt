@@ -13,9 +13,9 @@ import javax.crypto.spec.SecretKeySpec
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
-import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.CleanConfig
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -23,23 +23,22 @@ import KOTLINPACKAGE.utility.struct.Struct
 // reaches the transport is never signed.
 class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
 
-  private var client: SdkClient? = null
   // Public, so a suite can sign as another format.
   var format: Map<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._hmac record).
+  private val lock = Any()
   var signed = 0
   var refused = 0
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
-    this.client = ctx.client
     this.active = FeatureOptions.foptBool(options, "active", false)
 
     if (!this.active) {
       return
     }
 
-    val format = signingFormat(ctx.options) ?: return
+    val format = signingFormat(ctx) ?: return
     this.format = format
 
     // The signature's header is masked by its name, as a credential header is.
@@ -59,22 +58,24 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
   @Suppress("UNCHECKED_CAST")
   private fun sign(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>): MutableMap<String, Any?> {
     val format = this.format!!
-    val options = ctx.options ?: ctx.client?.optionsMap() ?: linkedMapOf()
-    val testmode = true == Struct.getpath(options, listOf("__derived__", "testmode"))
+    val testmode = true == Option.option(ctx, Option.DERIVED.testmode)
 
-    val held = held()
-    val id = if (filled(held)) held!! else (options["apikey"] as? String ?: "")
-    val secret = options["secret"] as? String ?: ""
-    if ("" == id || "" == secret) {
+    val scheme = signingScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    val secret = Option.heldOption(ctx, Option.slotId(scheme, "secret")) as? String ?: ""
+    val id = Option.heldOption(ctx, Option.slotId(scheme, "id")) as? String ?: ""
+    if (!filled(id) || !filled(secret)) {
       if (testmode) {
         return fetchdef
       }
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret " +
-        "options, and " + (if ("" != id) "secret" else "apikey") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + slotPath(scheme, "id") +
+        " and " + slotPath(scheme, "secret") + " options, and " +
+        slotPath(scheme, if (filled(id)) "secret" else "id") + " is not set")
     }
 
     val key = keyBytes(secret, format["decode"].toString())
-      ?: throw refuse(ctx, "hmac_secret", "the secret option is not " + format["decode"])
+      ?: throw refuse(ctx, "hmac_secret", "the " + slotPath(scheme, "secret") + " option is not " +
+        format["decode"])
 
     val signParts = format["sign"] as List<Any?>
     val valueParts = format["value"] as List<Any?>
@@ -85,9 +86,8 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
         body + " body cannot be hashed without buffering it")
     }
 
-    val seam = if (testmode) Struct.getprop(options, "system", null) else null
-    val seamNonce = Struct.getprop(seam, "nonce", null)
-    val seamNow = Struct.getprop(seam, "now", null)
+    val seamNonce = if (testmode) Option.option(ctx, Option.OPTION["system.nonce"]) else null
+    val seamNow = if (testmode) Option.option(ctx, Option.OPTION["system.now"]) else null
     val nonce = format["nonce"] as Map<String, Any?>
     val bodyFormat = format["body"] as Map<String, Any?>
     val at = URI(url)
@@ -110,37 +110,33 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
     values["signature"] = encode(hmac(format["digest"].toString(), key,
       fill(signParts, values).toByteArray(Charsets.UTF_8)), format["output"].toString())
 
-    this.signed++
+    synchronized(this.lock) {
+      this.signed++
+    }
     val out = LinkedHashMap(fetchdef)
     out["headers"] = withHeader(fetchdef["headers"], format["header"].toString(), fill(valueParts, values))
     return out
   }
 
   private fun refuse(ctx: Context, code: String, why: String): SdkError {
-    this.refused++
-    return ctx.makeError(code, why)
-  }
-
-  // The secrets feature, where this SDK carries it, holds what it resolved or
-  // bought; it is reached by name because a trimmed SDK has no such class.
-  private fun held(): String? {
-    val secrets = this.client?.features?.firstOrNull { "secrets" == it.name && it.active } ?: return null
-    return try {
-      secrets.javaClass.getMethod("credential").invoke(secrets) as? String
-    } catch (e: ReflectiveOperationException) {
-      null
+    synchronized(this.lock) {
+      this.refused++
     }
+    return ctx.makeError(code, why)
   }
 
   companion object {
 
-    // The chosen scheme's format; none where the client authenticates some other way.
+    // The chosen set's signing scheme; none where the client authenticates some other way.
+    fun signingScheme(ctx: Context): Map<String, Any?>? =
+      Option.setSchemes(Option.authSet(ctx)).firstOrNull { "hmac" == it["kind"] }
+
     @Suppress("UNCHECKED_CAST")
-    fun signingFormat(options: Map<String, Any?>?): Map<String, Any?>? {
-      val scheme = Struct.getpath(options, listOf("__derived__", "scheme")) as? Map<String, Any?>
-      return if (null == options?.get("auth") || "hmac" != scheme?.get("kind")) null
-        else scheme["hmac"] as? Map<String, Any?>
-    }
+    fun signingFormat(ctx: Context): Map<String, Any?>? = signingScheme(ctx)?.get("hmac") as? Map<String, Any?>
+
+    // Where a caller sets the option a slot of the scheme reads.
+    fun slotPath(scheme: Map<String, Any?>?, slot: String): String =
+      Option.path(Option.slotId(scheme, slot) ?: slot)
 
     fun filled(value: Any?): Boolean = value is String && "" != value
 

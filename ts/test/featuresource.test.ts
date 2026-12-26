@@ -383,6 +383,8 @@ describe('target add feature trimming', () => {
       /^tm\/py\/test\/test_feature\.py$/,
       /^tm\/ocaml\/sdk_features\.ml$/,
       /^tm\/ocaml\/test\/harness\.ml$/,
+      // Each mention is under `__has_include`.
+      /^tm\/cpp\/test\/concurrency_test\.cpp$/,
     ]
 
     const available = availableFeatures(Fs, SCAFFOLD)

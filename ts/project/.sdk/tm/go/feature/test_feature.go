@@ -435,17 +435,24 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 			v := utility.ParamValue(ctx, ctx.Point, key)
 			ka := vs.GetProp(op.Alias, key)
 
-			qor := []any{map[string]any{key: v}}
-			if ka != nil {
-				if kas, ok := ka.(string); ok {
-					qor = append(qor, map[string]any{kas: v})
-				}
+			// A record's id is its map key, so a number is also tried as its text.
+			forms := []any{v}
+			if 0 != vs.T_number&vs.Typify(v) {
+				forms = append(forms, vs.Stringify(v))
 			}
 
-			// An alternative, never a replacement: a seed keeping the
-			// parameter flat is still found.
-			if kf, ok := idfrom[key].(string); ok && kf != key {
-				qor = append(qor, nestPath(kf, v))
+			qor := []any{}
+			for _, form := range forms {
+				qor = append(qor, map[string]any{key: form})
+				if kas, ok := ka.(string); ok {
+					qor = append(qor, map[string]any{kas: form})
+				}
+
+				// An alternative, never a replacement: a seed keeping the
+				// parameter flat is still found.
+				if kf, ok := idfrom[key].(string); ok && kf != key {
+					qor = append(qor, nestPath(kf, form))
+				}
 			}
 
 			qand = append(qand, map[string]any{"`$OR`": qor})
@@ -888,9 +895,11 @@ func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetc
 
 func explainSlot(ctx *core.Context, stored *storedSlot) {
 	if nil != ctx.Ctrl && nil != ctx.Ctrl.Explain {
-		test, _ := ctx.Ctrl.Explain["test"].(map[string]any)
-		if nil == test {
-			test = map[string]any{}
+		test := map[string]any{}
+		if held, ok := ctx.Ctrl.Explain["test"].(map[string]any); ok {
+			for name, value := range held {
+				test[name] = value
+			}
 		}
 		test["slot"] = describeSlot(stored)
 		ctx.Ctrl.Explain["test"] = test

@@ -39,7 +39,7 @@ func (e *EntyClass) Patch(reqdata map[string]any, ctrl map[string]any) (any, err
 // EntityNamePatchData and returns an EntityName. It delegates to the untyped
 // Patch (identical runtime) and converts at the typed boundary.
 func (e *EntyClass) PatchTyped(reqdata EntityNamePatchData, ctrl map[string]any) (EntityName, error) {
-	res, err := e.Patch(asMap(reqdata), ctrl)
+	res, err := e.Patch(asData(reqdata), ctrl)
 	if err != nil {
 		return EntityName{}, err
 	}

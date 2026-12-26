@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -42,12 +43,12 @@ public class CustomUtilityTest {
 
     Map<String, Object> customUtils = new LinkedHashMap<>();
     for (String key : keys) {
-      customUtils.put(key, util(key.toUpperCase()));
+      customUtils.put(key, util(key.toUpperCase(Locale.ROOT)));
     }
 
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(fhMap(
-        "apikey", "APIKEY01",
-        "utility", customUtils)));
+    Map<String, Object> opts = RunnerSupport.credential("APIKEY01");
+    opts.put("utility", customUtils);
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts));
 
     Utility u = client.getUtility();
 
@@ -55,7 +56,7 @@ public class CustomUtilityTest {
       Object fn = u.custom.get(key);
       assertTrue(fn instanceof Supplier, "expected custom utility " + key + " to exist");
       Map<String, Object> result = ((Supplier<Map<String, Object>>) fn).get();
-      assertEquals(key.toUpperCase(), result.get("util"),
+      assertEquals(key.toUpperCase(Locale.ROOT), result.get("util"),
           "custom utility " + key);
     }
   }
@@ -86,12 +87,13 @@ public class CustomUtilityTest {
     // transport: 'base' - it REPLACES the transport by design - so a client in
     // test mode would shadow the scripted fetcher and this would assert
     // nothing.
-    // "test" is the OPTION, not the `test` FEATURE: it says "this client is
-    // not live", so a REQUIRED OpenAPI server variable resolves to a
-    // deterministic test-<name> instead of failing construction. It installs
-    // no transport, so the scripted fetcher still stands.
+    // test.active says "this client is not live", so a REQUIRED OpenAPI
+    // server variable resolves to a deterministic test-<name> instead of
+    // failing construction. It would switch the test feature on too, whose
+    // mock transport replaces any other, so that is switched off.
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "test", fhMap("active", true),
+        "feature", fhMap("test", fhMap("active", false)),
         "utility", fhMap("fetcher", scripted))));
 
     Utility u = client.getUtility();
@@ -111,12 +113,13 @@ public class CustomUtilityTest {
   // halves cannot be satisfied by a switch that also swallows extras.
   @Test
   public void anUnknownKeyIsStillAttached() {
-    // "test" is the OPTION, not the `test` FEATURE: it says "this client is
-    // not live", so a REQUIRED OpenAPI server variable resolves to a
-    // deterministic test-<name> instead of failing construction. It installs
-    // no transport, so the scripted fetcher still stands.
+    // test.active says "this client is not live", so a REQUIRED OpenAPI
+    // server variable resolves to a deterministic test-<name> instead of
+    // failing construction. It would switch the test feature on too, whose
+    // mock transport replaces any other, so that is switched off.
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "test", fhMap("active", true),
+        "feature", fhMap("test", fhMap("active", false)),
         "utility", fhMap("notAUtilityMember", (Supplier<String>) () -> "EXTRA"))));
     assertTrue(client.getUtility().custom.containsKey("notAUtilityMember"),
         "an unknown utility key was dropped instead of kept in custom");

@@ -1,6 +1,7 @@
 // Structured hook logging. When active, every pipeline hook is written to the
 // configured logger: an injected `logger` closure or, by default, a simple
-// stderr text logger honouring `level` (debug|info|warn|error; default info).
+// stderr text logger honouring `level` (trace|debug|info|warn|error|fatal|silent;
+// default info, as is any other name).
 
 import Foundation
 
@@ -8,6 +9,7 @@ public final class LogFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var logger: ((String, String, VMap) -> Void)?
+  private var minLevel = 0
 
   public override init() {
     super.init()
@@ -16,7 +18,11 @@ public final class LogFeature: BaseFeature {
     active = true
   }
 
-  private static let levels: [String: Int] = ["debug": 0, "info": 1, "warn": 2, "error": 3]
+  private static let levels: [String: Int] = [
+    "trace": 10, "debug": 20, "info": 30, "warn": 40, "error": 50, "fatal": 60, "silent": 70,
+  ]
+
+  private static func levelNum(_ level: String) -> Int { levels[level] ?? 30 }
 
   public override func initFeature(_ ctx: Context, _ options: VMap) {
     client = ctx.client
@@ -28,10 +34,8 @@ public final class LogFeature: BaseFeature {
       if let lg = gp(options, "logger").asNative as? (String, String, VMap) -> Void {
         logger = lg
       } else {
-        let minLevel = LogFeature.levels[foptStr(options, "level", "info")] ?? 1
+        minLevel = LogFeature.levelNum(foptStr(options, "level", "info"))
         logger = { level, msg, attrs in
-          let n = LogFeature.levels[level] ?? 1
-          if n < minLevel { return }
           let parts = attrs.entries.map { "\($0.key)=\(stringify($0.value))" }
           let line = "level=\(level.uppercased()) name=log msg=\(msg) "
             + parts.joined(separator: " ") + "\n"
@@ -58,6 +62,7 @@ public final class LogFeature: BaseFeature {
 
     var level = levelIn
     if level == "" { level = "info" }
+    if LogFeature.levelNum(level) < minLevel { return }
 
     let attrs = VMap()
     attrs.entries["hook"] = .string(hook)

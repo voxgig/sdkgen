@@ -4,11 +4,13 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use RUSTCRATE::core::helpers::{
     get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
 };
 use RUSTCRATE::core::schema::OPTION;
+use RUSTCRATE::utility::option::{kind_of, lookup, path as option_path, walk, OptionEntry};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     json_parse, test_sdk, Context, CtxSpec, FeatureRef, FetcherFn, Operation, OutVal,
@@ -90,8 +92,10 @@ pub fn is_control_skipped(kind: &str, name: &str, mode: &str) -> (bool, String) 
     (false, String::new())
 }
 
-pub const LIVE_RESERVED: [&str; 6] =
-    ["base", "prefix", "suffix", "server", "apikey", "secret"];
+pub const LIVE_RESERVED: [&str; 11] = [
+    "base", "path", "server", "apikey", "token", "username", "password", "key", "prefix", "suffix",
+    "secret",
+];
 
 pub fn live_client_options() -> Value {
     let ctrl = load_test_control();
@@ -378,6 +382,16 @@ pub fn make_ctx_from_map(
     client: &Rc<ProjectNameSDK>,
     utility: &Rc<Utility>,
 ) -> Rc<Context> {
+    make_ctx_with(ctxmap, client, utility, None)
+}
+
+/// As make_ctx_from_map, with these options in place of the entry's.
+pub fn make_ctx_with(
+    ctxmap: &Value,
+    client: &Rc<ProjectNameSDK>,
+    utility: &Rc<Utility>,
+    options: Option<Value>,
+) -> Rc<Context> {
     let ctxmap = match ctxmap {
         Value::Map(m) => Value::Map(m.clone()),
         _ => Value::empty_map(),
@@ -396,10 +410,10 @@ pub fn make_ctx_from_map(
             reqdata: Some(getp(&ctxmap, "reqdata")),
             mtch: Some(getp(&ctxmap, "match")),
             reqmatch: Some(getp(&ctxmap, "reqmatch")),
-            options: match getp(&ctxmap, "options") {
+            options: options.or_else(|| match getp(&ctxmap, "options") {
                 Value::Map(m) => Some(at_path(&Value::Map(m))),
-                _ => None,
-            },
+                _ => Some(client.options()),
+            }),
             config: match getp(&ctxmap, "config") {
                 Value::Map(m) => Some(Value::Map(m)),
                 _ => None,
@@ -414,10 +428,6 @@ pub fn make_ctx_from_map(
         },
         None,
     );
-
-    if ctx.options.borrow().is_noval() {
-        *ctx.options.borrow_mut() = client.options_map();
-    }
 
     // A context starts with no step output; a case may set some, such as the auth step's mark.
     if let Value::Map(out) = getp(&ctxmap, "out") {
@@ -466,12 +476,6 @@ pub fn make_ctx_from_map(
     ctx
 }
 
-pub fn fixctx(ctx: &Rc<Context>, client: &Rc<ProjectNameSDK>) {
-    if ctx.options.borrow().is_noval() {
-        *ctx.options.borrow_mut() = client.options_map();
-    }
-}
-
 /// An error from a JSON map like {"message": "...", "code": "..."}.
 pub fn err_from_map(m: &Value) -> Option<ProjectNameError> {
     let msg = get_str(m, "message").unwrap_or_default();
@@ -497,8 +501,14 @@ fn moves(to_path: bool) -> Vec<(String, String)> {
     moves
 }
 
-/// Options a test writes at the generator's paths, at this SDK's model paths.
+/// Options a test writes at the generator's paths, at this SDK's model paths,
+/// with each option this SDK requires that the test leaves out.
 pub fn at_path(opts: &Value) -> Value {
+    filled(&as_given(opts), &[])
+}
+
+/// The same with nothing added: for a test whose subject is an option left out.
+pub fn as_given(opts: &Value) -> Value {
     moved(opts, &moves(true))
 }
 
@@ -507,9 +517,118 @@ pub fn at_home(opts: &Value) -> Value {
     moved(opts, &moves(false))
 }
 
-/// Where this SDK's model sets what the generator sets at a path.
-pub fn path_of(path: &str) -> String {
-    renamed(path, &moves(true))
+// The option ids a set binds, a key or user slot before a secret.
+const SLOTS: [&str; 6] = ["key", "token", "user", "id", "pass", "secret"];
+
+/// The schemes this SDK declares, the primary first.
+pub fn schemes() -> Vec<Value> {
+    match getp(&RUSTCRATE::make_config(), "schemes") {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The sets of schemes this SDK chooses between, the first the default.
+pub fn sets() -> Vec<Value> {
+    match getp(&RUSTCRATE::make_config(), "sets") {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A scheme's options by slot, the credential's slot first.
+pub fn slot_ids(scheme: &Value) -> Vec<String> {
+    let mut ids: Vec<(Option<usize>, String)> = match getp(scheme, "slot") {
+        Value::Map(slots) => slots
+            .borrow()
+            .iter()
+            .filter_map(|(slot, id)| match id {
+                Value::Str(id) => Some((SLOTS.iter().position(|known| known == slot), id.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    ids.sort_by_key(|(rank, _)| *rank);
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
+/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+pub fn set_ids(set: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    if let Value::List(schemes) = getp(set, "scheme") {
+        for scheme in schemes.borrow().iter() {
+            let each = match get_str(scheme, "kind").as_deref() {
+                Some("client") | Some("refresh") => get_str(&getp(scheme, "slot"), "token").into_iter().collect(),
+                _ => slot_ids(scheme),
+            };
+            for id in each {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// The option ids the first set binds, a key or user slot before a secret.
+pub fn bound() -> Vec<String> {
+    match sets().first() {
+        Some(set) => set_ids(set),
+        None => slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval)),
+    }
+}
+
+thread_local! {
+    // Each option by its id, and each active one by each path it was set at. A
+    // former path several options list names the one the first set binds,
+    // else the first.
+    static BYNAME: Vec<(String, &'static OptionEntry)> = {
+        let bound = bound();
+        let mut byname: Vec<(String, &'static OptionEntry)> =
+            OPTION.iter().map(|entry| (entry.id.to_string(), entry)).collect();
+        let mut ranked: Vec<&'static OptionEntry> = OPTION.iter().collect();
+        ranked.sort_by_key(|entry| (!bound.iter().any(|id| id == entry.id), entry.slot));
+        for entry in ranked.into_iter().filter(|entry| entry.active) {
+            for was in entry.was {
+                match byname.iter_mut().find(|(name, _)| name == was) {
+                    Some((_, held)) if held.active => {}
+                    Some(named) => named.1 = entry,
+                    None => byname.push((was.to_string(), entry)),
+                }
+            }
+        }
+        byname
+    };
+}
+
+fn names() -> Vec<String> {
+    BYNAME.with(|byname| byname.iter().map(|(name, _)| name.clone()).collect())
+}
+
+fn named_entry(name: &str) -> Option<&'static OptionEntry> {
+    BYNAME.with(|byname| byname.iter().find(|(held, _)| held == name).map(|(_, entry)| *entry))
+}
+
+/// Where this SDK sets an option a test names by its id or by a path it was
+/// set at. A name no option has, beneath one that has, follows it.
+pub fn path_of(name: &str) -> String {
+    let head = BYNAME.with(|byname| {
+        let mut found: Option<(String, &'static OptionEntry)> = None;
+        for (held, entry) in byname.iter() {
+            if (name == held || name.starts_with(&format!("{}.", held)))
+                && found.as_ref().map_or(true, |(longest, _)| held.len() > longest.len())
+            {
+                found = Some((held.clone(), *entry));
+            }
+        }
+        found
+    });
+    match head {
+        Some((head, entry)) => format!("{}{}", entry.path, &name[head.len()..]),
+        None => renamed(name, &moves(true)),
+    }
 }
 
 pub fn home_of(path: &str) -> String {
@@ -540,9 +659,91 @@ fn named(item: &Value) -> Option<String> {
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 fn moved(opts: &Value, moves: &[(String, String)]) -> Value {
-    if moves.is_empty() || !matches!(opts, Value::Map(_)) {
+    if moves.is_empty() {
+        return opts.clone();
+    }
+    changed(opts, |out| {
+        for (from, to) in moves {
+            if let Some(val) = take(out, from) {
+                put(out, to, val);
+            }
+        }
+    })
+}
+
+/// Options at their paths, with the example of each required one a live client
+/// lacks but those at `left`: a feature's only where they, or the model, turn
+/// the feature on, and for the scheme the set their own credential chooses.
+pub fn filled(opts: &Value, left: &[String]) -> Value {
+    // The options the model requires, each with the value a test that leaves it out gives.
+    let asked: Vec<(&OptionEntry, &str)> =
+        OPTION.iter().filter_map(|entry| entry.example.map(|text| (entry, text))).collect();
+    if asked.is_empty() {
+        return opts.clone();
+    }
+    let given = if opts.is_noval() { Value::empty_map() } else { opts.clone() };
+    changed(&given, |out| {
+        if ["test.active", "feature.test.active"].iter().any(|id| Value::Bool(true) == walk(out, &path_of(id))) {
+            return;
+        }
+        for (entry, text) in &asked {
+            if left.iter().any(|path| entry.path == path) || !vacant(out, entry.path)
+                || !entry.feature.map_or(true, |name| turned_on(out, name))
+            {
+                continue;
+            }
+            let set = if "auth.scheme" == entry.id { set_of(out) } else { Value::Noval };
+            let name = get_str(&set, "name").filter(|name| !name.is_empty());
+            put(out, entry.path, name.map_or_else(|| json_parse(text).expect("an example is JSON"), Value::str));
+        }
+    })
+}
+
+// Whether a value put at a path would replace none.
+fn vacant(opts: &Value, path: &str) -> bool {
+    let mut node = opts.clone();
+    for key in path.split('.') {
+        let held = match &node {
+            Value::Map(map) => map.borrow().get(key).cloned(),
+            _ => return false,
+        };
+        match held {
+            Some(next) => node = next,
+            None => return true,
+        }
+    }
+    false
+}
+
+// Whether these options have the feature on; none where they do not say.
+fn switched(opts: &Value, name: &str) -> Option<bool> {
+    match walk(opts, &path_of(&format!("feature.{}.active", name))) {
+        Value::Noval | Value::Null => None,
+        given => Some(Value::Bool(true) == given),
+    }
+}
+
+fn turned_on(opts: &Value, name: &str) -> bool {
+    // The features a client that sets no option has on, read once.
+    static STARTED: OnceLock<Vec<&'static str>> = OnceLock::new();
+    switched(opts, name).unwrap_or_else(|| {
+        let started = STARTED.get_or_init(|| {
+            let options = test_sdk(Value::Noval, Value::Noval).options();
+            OPTION
+                .iter()
+                .filter_map(|entry| entry.feature)
+                .filter(|name| Some(true) == switched(&options, name))
+                .collect()
+        });
+        started.contains(&name)
+    })
+}
+
+// A copy of options, changed while a feature list is the map it names.
+fn changed(opts: &Value, change: impl FnOnce(&Value)) -> Value {
+    if !matches!(opts, Value::Map(_)) {
         return opts.clone();
     }
     let out = vs::clone(opts);
@@ -561,11 +762,7 @@ fn moved(opts: &Value, moves: &[(String, String)]) -> Value {
         }
         setp(&out, "feature", fmap);
     }
-    for (from, to) in moves {
-        if let Some(val) = take(&out, from) {
-            put(&out, to, val);
-        }
-    }
+    change(&out);
     if let Some(list) = flist {
         let fmap = to_map(&getp(&out, "feature"));
         let held = |name: &str| {
@@ -640,64 +837,354 @@ fn put(node: &Value, path: &str, val: Value) {
     setp(&node, last, val);
 }
 
-// ---- auth -----------------------------------------------------------------
-
-// Whether a client of these options would sign: its scheme is one the hmac
-// feature signs with.
-pub fn signs(opts: &Value) -> bool {
-    let scope = Value::empty_map();
-    for key in ["auth", "server", "base"] {
-        let val = vs::lookup(opts, &Value::str(key));
-        if !val.is_noval() {
-            setp(&scope, key, val);
-        }
+/// A value at a dotted path, merged with a map already there unless it replaces it.
+pub fn place(node: &Value, path: &str, value: Value, replace: bool) {
+    let keys: Vec<&str> = path.split('.').collect();
+    let mut node = node.clone();
+    for key in &keys[..keys.len() - 1] {
+        node = match getp(&node, key) {
+            next @ Value::Map(_) => next,
+            _ => {
+                let next = Value::empty_map();
+                setp(&node, key, next.clone());
+                next
+            }
+        };
     }
-    let held = at_home(&test_sdk(Value::Noval, at_path(&scope)).options_map());
-    let name = get_str(&getp(&held, "auth"), "scheme");
-    let schemes = match getp(&RUSTCRATE::make_config(), "schemes") {
-        Value::List(l) => l.borrow().clone(),
-        _ => Vec::new(),
+    let last = keys[keys.len() - 1];
+    let value = match (getp(&node, last), &value) {
+        (Value::Map(here), Value::Map(given)) if !replace => {
+            let merged = Value::empty_map();
+            for (key, v) in here.borrow().iter().chain(given.borrow().iter()) {
+                setp(&merged, key, v.clone());
+            }
+            merged
+        }
+        _ => value,
     };
-    let chosen = schemes.iter().find(|s| name.is_some() && get_str(s, "name") == name);
-    chosen.map_or(false, |s| Some("hmac".to_string()) == get_str(s, "kind"))
+    setp(&node, last, value);
 }
 
-// A test of where the credential goes needs a scheme that places one. Where a
-// client of these options would sign, they are pinned to the first declared
-// scheme placing a key where the primary does; None where there is none.
-pub const UNKEYED: &str = "a client of these options signs, and this SDK declares no scheme \
-    placing a credential where its primary does";
+/// The options giving a scheme (the first set's by default) `value` and `second` by slot.
+pub fn credential(value: Value, second: Value, scheme: Option<&Value>) -> Value {
+    let opts = Value::empty_map();
+    let ids = match scheme {
+        Some(scheme) => slot_ids(scheme),
+        None => bound(),
+    };
+    for (i, id) in ids.iter().enumerate() {
+        let val = match i {
+            0 => value.clone(),
+            1 => second.clone(),
+            _ => Value::Noval,
+        };
+        if !val.is_noval() {
+            place(&opts, &setting_path(id), val, false);
+        }
+    }
+    opts
+}
 
-pub fn keyed(opts: Value) -> Option<Value> {
+pub fn setting_path(id: &str) -> String {
+    let entry = OPTION.iter().find(|entry| id == entry.id);
+    entry.map_or_else(|| id.to_string(), |entry| entry.home.unwrap_or(entry.path).to_string())
+}
+
+/// The options giving the first set's credential slot `value`.
+pub fn key(value: &str) -> Value {
+    credential(Value::str(value), Value::Noval, None)
+}
+
+// The number a string in a former form spelled.
+fn number(value: &Value) -> f64 {
+    match value {
+        Value::Num(num) => *num,
+        Value::Str(text) if text.trim().is_empty() => 0.0,
+        Value::Str(text) => text.trim().parse::<f64>().unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    }
+}
+
+// A corpus value in a former form, given to `into` in today's; true where it was one.
+// A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+// sets a list of its comma-separated parts, or a number; null switches it off.
+fn former(name: &str, value: &Value, into: &mut dyn FnMut(&str, Value)) -> bool {
+    let kind = kind_of(value);
+    let names = names();
+    let map = "map" != kind
+        || value.as_map().is_some_and(|keys| {
+            keys.borrow().keys().any(|key| {
+                let full = format!("{}.{}", name, key);
+                !names.iter().any(|held| *held == full || held.starts_with(&format!("{}.", full)))
+            })
+        });
+    let at = path_of(name);
+    let found = OPTION.iter().find(|entry| {
+        entry.earlier.as_ref().is_some_and(|earlier| {
+            (name == earlier.at || at == earlier.at) && kind == earlier.from && map
+        })
+    });
+    let Some(entry) = found else {
+        return false;
+    };
+    let code = entry.earlier.as_ref().map_or("", |earlier| earlier.code);
+    if "option_moved" == code {
+        into(entry.id, value.clone());
+    } else if "null" == kind {
+        into(&format!("{}.active", name), Value::Bool(false));
+    } else if entry.id != name {
+        let under = format!("{}.", name);
+        for each in OPTION.iter().filter(|each| each.active && each.id.starts_with(&under)) {
+            into(each.id, value.clone());
+        }
+    } else if let Value::List(_) = entry.default_value() {
+        let text = value.as_str().unwrap_or_default();
+        let parts = text.split(',').map(str::trim).filter(|part| !part.is_empty());
+        into(entry.id, Value::list(parts.map(Value::str).collect()));
+    } else {
+        into(entry.id, Value::Num(number(value)));
+    }
+    true
+}
+
+// A feature's option by the key its source reads, where no id or former path names it.
+fn by_key(name: &str) -> Option<String> {
+    OPTION.iter().rev().filter(|entry| entry.active).find_map(|entry| {
+        let key = format!("feature.{}.{}", entry.feature?, entry.key?);
+        (key == name && named_entry(&key).is_none()).then(|| entry.id.to_string())
+    })
+}
+
+fn option_at(name: &str) -> String {
+    path_of(&by_key(name).unwrap_or_else(|| name.to_string()))
+}
+
+fn visit(node: &Value, prefix: &str, into: &mut dyn FnMut(&str, Value)) {
+    let Value::Map(map) = node else {
+        return;
+    };
+    let entries: Vec<(String, Value)> = map.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (key, value) in entries {
+        let name = if prefix.is_empty() { key } else { format!("{}.{}", prefix, key) };
+        if value.is_noval() || former(&name, &value, &mut *into) {
+            continue;
+        }
+        let under = format!("{}.", name);
+        let deeper = value.as_map().is_some_and(|map| !map.borrow().is_empty())
+            && names().iter().any(|held| held.starts_with(&under));
+        if deeper {
+            visit(&value, &name, &mut *into);
+        } else if named_entry(&name).map_or(true, |entry| entry.active) {
+            into(&name, value);
+        }
+    }
+}
+
+/// The options a corpus case writes, where this SDK sets them: by id or former path,
+/// in today's form, less any it does not take, a retired one among them. A feature's
+/// options in the array form of `feature` stay in its entry.
+pub fn translated(opts: &Value) -> Value {
+    let out = Value::empty_map();
+    let feature = match getp(opts, "feature") {
+        Value::List(list) => Some(list.borrow().clone()),
+        _ => None,
+    };
+    let top = Value::empty_map();
+    if let Value::Map(map) = opts {
+        for (key, val) in map.borrow().iter() {
+            if feature.is_none() || "feature" != key {
+                setp(&top, key, val.clone());
+            }
+        }
+    }
+    visit(&top, "", &mut |name, value| place(&out, &option_at(name), value, false));
+    if let Some(list) = feature {
+        let own_block = format!("{}.", path_of("feature"));
+        let items: Vec<Value> = list
+            .iter()
+            .map(|item| {
+                let Some(name) = item.as_map().and(named(item)) else {
+                    return item.clone();
+                };
+                let entry = jo(vec![("name", Value::str(name.clone()))]);
+                let own = format!("{}{}.", own_block, name);
+                let rest = vs::clone(item);
+                vs::del_prop(rest.clone(), &Value::str("name"));
+                visit(&rest, &format!("feature.{}", name), &mut |key, value| {
+                    let path = option_at(key);
+                    match path.strip_prefix(&own) {
+                        Some(inner) => place(&entry, inner, value, false),
+                        None => place(&out, &path, value, false),
+                    }
+                });
+                entry
+            })
+            .collect();
+        place(&out, &path_of("feature"), Value::list(items), true);
+    }
+    out
+}
+
+// Each match of `name` standing as a whole name, replaced: no word character or dot
+// before it, no word character after.
+fn replace_name(text: &str, name: &str, with: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || '_' == c || '$' == c;
+    let mut out = String::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find(name) {
+        let start = from + found;
+        let end = start + name.len();
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        if before.is_some_and(|c| word(c) || '.' == c) || after.is_some_and(word) {
+            let step = text[start..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&text[from..start + step]);
+            from = start + step;
+            continue;
+        }
+        out.push_str(&text[from..start]);
+        out.push_str(with);
+        from = end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// A message naming an option by a former name, renamed as this SDK sets it.
+pub fn renamed_text(text: &str) -> String {
+    // The earlier names a message can quote: camel-cased or dotted, never a word.
+    let mut quoted: Vec<(String, &'static str)> = BYNAME.with(|byname| {
+        byname
+            .iter()
+            .filter(|(name, entry)| name != entry.id && name.chars().any(|c| '.' == c || c.is_ascii_uppercase()))
+            .map(|(name, entry)| (name.clone(), entry.path))
+            .collect()
+    });
+    quoted.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    quoted.iter().fold(text.to_string(), |out, (name, path)| replace_name(&out, name, path))
+}
+
+// ---- auth -----------------------------------------------------------------
+
+/// The set a client of these options (at their paths) uses. A set is chosen by
+/// the values its schemes' slots hold too.
+pub fn set_of(opts: &Value) -> Value {
+    let scope = Value::empty_map();
+    let mut ids: Vec<String> = ["auth.active", "auth.scheme", "server.name", "base"].iter().map(|id| id.to_string()).collect();
+    for set in sets() {
+        if let Value::List(schemes) = getp(&set, "scheme") {
+            for scheme in schemes.borrow().iter() {
+                if let Value::Map(slot) = getp(scheme, "slot") {
+                    for id in slot.borrow().values().filter_map(|id| id.as_str().map(String::from)) {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for id in ids {
+        let path = path_of(&id);
+        if let Some(val) = lookup(opts, &path) {
+            place(&scope, &path, val, false);
+        }
+    }
+    let name = match walk(&test_sdk(Value::Noval, scope).options(), &path_of("auth.scheme")) {
+        Value::Str(name) => name,
+        _ => return Value::Noval,
+    };
+    sets().into_iter().find(|set| get_str(set, "name").as_deref() == Some(name.as_str())).unwrap_or(Value::Noval)
+}
+
+/// The scheme of the set of one scheme a client of these options uses.
+pub fn scheme_of(opts: &Value) -> Value {
+    let lone = match getp(&set_of(opts), "scheme") {
+        Value::List(schemes) if 1 == schemes.borrow().len() => get_str(&schemes.borrow()[0], "name"),
+        _ => None,
+    };
+    match lone {
+        Some(name) => schemes().into_iter().find(|scheme| get_str(scheme, "name") == Some(name.clone())).unwrap_or(Value::Noval),
+        None => Value::Noval,
+    }
+}
+
+/// Whether a client of these options would sign.
+pub fn signs(opts: &Value) -> bool {
+    match getp(&set_of(opts), "scheme") {
+        Value::List(schemes) => schemes.borrow().iter().any(|scheme| Some("hmac") == get_str(scheme, "kind").as_deref()),
+        _ => false,
+    }
+}
+
+/// The kinds of scheme that place a credential, and those that send it as given.
+pub const PLACING: [&str; 3] = ["apikey", "bearer", "basic"];
+pub const RAW: [&str; 2] = ["apikey", "bearer"];
+
+/// A test of where the credential goes needs a scheme of one of `kinds`, sent alone:
+/// options whose client would use another set, or that hold no value its scheme
+/// reads but one another scheme of those kinds reads, are pinned to the first
+/// such scheme placing it where the primary does, each value moved by position
+/// to the option of its slot; None where none.
+pub fn keyed(opts: &Value, kinds: &[&str]) -> Option<Value> {
     let given = match opts {
-        Value::Map(_) => vs::clone(&opts),
+        Value::Map(_) => vs::clone(opts),
         _ => Value::empty_map(),
     };
-    if !signs(&given) {
+    let set = set_of(&given);
+    let chosen = scheme_of(&given);
+    let kinded = |scheme: &Value| get_str(scheme, "kind").is_some_and(|kind| kinds.contains(&kind.as_str()));
+    if set.is_noval() {
         return Some(given);
     }
-    let config = RUSTCRATE::make_config();
-    let schemes = match getp(&config, "schemes") {
-        Value::List(l) => l.borrow().clone(),
-        _ => Vec::new(),
+    let own = if chosen.is_noval() { set_ids(&set) } else { slot_ids(&chosen) };
+    let holds = |id: &String| lookup(&given, &option_path(id)).is_some_and(|value| !value.is_noval());
+    let held = if own.iter().any(holds) {
+        None
+    } else {
+        sets().iter().flat_map(|each| match getp(each, "scheme") {
+            Value::List(schemes) => schemes.borrow().clone(),
+            _ => Vec::new(),
+        }).find(|scheme| kinded(scheme) && slot_ids(scheme).iter().any(holds))
     };
-    let signing = |s: &Value| Some("hmac".to_string()) == get_str(s, "kind");
-    let placement = |auth: &Value| {
-        get_str(auth, "in").filter(|s| !s.is_empty()).unwrap_or_else(|| "header".to_string())
+    if kinded(&chosen) && held.is_none() {
+        return Some(given);
+    }
+    let alone: Vec<String> = sets()
+        .iter()
+        .filter_map(|set| match getp(set, "scheme") {
+            Value::List(schemes) if 1 == schemes.borrow().len() => get_str(&schemes.borrow()[0], "name"),
+            _ => None,
+        })
+        .collect();
+    let all = schemes();
+    let place_of = |scheme: &Value| {
+        get_str(&getp(scheme, "auth"), "in").filter(|at| !at.is_empty()).unwrap_or_else(|| "header".to_string())
     };
-    let primary = placement(&getp(&at_home(&getp(&config, "options")), "auth"));
-    let placing = schemes.iter().find(|s| !signing(s) && placement(&getp(s, "auth")) == primary)?;
-    let auth = match getp(&given, "auth") {
-        Value::Map(_) => getp(&given, "auth"),
-        _ => Value::empty_map(),
-    };
-    setp(&auth, "scheme", getp(placing, "name"));
-    setp(&given, "auth", auth);
+    let primary = all.first().map_or_else(|| "header".to_string(), place_of);
+    let scheme = all.iter().find(|scheme| {
+        get_str(scheme, "name").is_some_and(|name| alone.contains(&name)) && kinded(scheme) && place_of(scheme) == primary
+    })?;
+    let to = slot_ids(scheme);
+    let from = held.as_ref().map_or(own, slot_ids);
+    let values: Vec<Option<Value>> = from.iter().map(|id| take(&given, &option_path(id))).collect();
+    place(&given, &path_of("auth.scheme"), getp(scheme, "name"), false);
+    for (value, id) in values.into_iter().zip(to.iter()) {
+        if let Some(value) = value {
+            place(&given, &option_path(id), value, false);
+        }
+    }
     Some(given)
 }
 
-// A client that would sign is refused while the signer is off, so where this
-// SDK carries the signer these options switch it on, as a caller would.
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
+pub const UNKEYED: &str = "a client of these options signs, and this SDK declares no scheme \
+    placing a credential where its primary does";
+pub const UNRAW: &str = "this SDK declares no scheme sending a key as given where its primary \
+    places one";
+
+/// Where this SDK carries the signer, a client that would sign has it switched on.
 pub fn signed(opts: Value) -> Value {
     let given = match opts {
         Value::Map(_) => vs::clone(&opts),
@@ -706,19 +1193,10 @@ pub fn signed(opts: Value) -> Value {
     if !fh_has_feature("hmac") || !signs(&given) {
         return given;
     }
-    let feature = match getp(&given, "feature") {
-        Value::Map(_) => getp(&given, "feature"),
-        _ => Value::empty_map(),
-    };
-    let hmac = match getp(&feature, "hmac") {
-        Value::Map(_) => getp(&feature, "hmac"),
-        _ => Value::empty_map(),
-    };
-    setp(&hmac, "active", Value::Bool(true));
-    setp(&feature, "hmac", hmac);
-    setp(&given, "feature", feature);
+    place(&given, "feature.hmac.active", Value::Bool(true), false);
     given
 }
+
 
 // ---- fh harness (mirrors go feature_test.go) ---------------------------------------
 

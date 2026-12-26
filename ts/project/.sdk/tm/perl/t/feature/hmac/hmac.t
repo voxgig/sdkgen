@@ -17,7 +17,7 @@ require(Cwd::abs_path("$FindBin::Bin/../../runner.pm"));
 
 # The vendor's published example request, and the same request as a POST.
 my %VENDOR = (
-  apikey => 'api_0c169931aa624727a6d7202ab1e9d320',
+  id => 'api_0c169931aa624727a6d7202ab1e9d320',
   secret => '6bf6b48e1794489598bbef89aab69948',
   nonce => '42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67',
   now => 1664932648,
@@ -65,6 +65,15 @@ my $NO_VENDOR = $NO_SCHEME // ($JSON->encode($SCHEME->{hmac}) eq $JSON->encode($
   : "this SDK's hmac scheme does not sign as the vendor example does");
 my $HASHES = $SCHEME && grep { 'bodyhash' eq $_ } @{ $SCHEME->{hmac}{sign} }, @{ $SCHEME->{hmac}{value} };
 
+# Whether the project requires the credential of the set the scheme is sent alone in.
+my $REQUIRED = do {
+  my ($set) = grep {
+    'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} && 1 == @{ $_->{scheme} }
+      && $SCHEME && ($SCHEME->{name} // '') eq ($_->{scheme}[0]{name} // '')
+  } @{ $CONFIG->{sets} || [] };
+  $set && @{ $set->{credential} || [] } ? 1 : 0;
+};
+
 sub without {
   my $features = $CONFIG->{feature} || {};
   my ($missing) = grep { !exists $features->{$_} } @_;
@@ -89,14 +98,22 @@ sub client {
   my $seam = exists $o{seam} ? $o{seam} : { now => $VENDOR{now}, nonce => $VENDOR{nonce} };
   my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
     test => { active => (exists $o{test} ? $o{test} : 1) },
-    apikey => $o{apikey} // $VENDOR{apikey},
-    secret => $o{secret} // $VENDOR{secret},
-    base => $VENDOR{base}, prefix => '', suffix => '',
+    %{ ProjectNameTestRunner::credential($o{id} // $VENDOR{id}, $o{secret} // $VENDOR{secret}, $SCHEME) },
+    base => $VENDOR{base}, path => { prefix => '', suffix => '' },
     auth => { scheme => $SCHEME ? $SCHEME->{name} : undef },
     system => { fetch => $fetch, %$seam },
-    feature => $o{feature} // { hmac => { active => 1 } },
+    feature => unmocked($o{feature} // { hmac => { active => 1 } }),
   }));
   return ($sdk, \@sent);
+}
+
+# Test mode answers from the mock unless the test feature is switched off,
+# as these clients' own transport must answer.
+sub unmocked {
+  my ($feature) = @_;
+  return $feature unless exists(($CONFIG->{feature} || {})->{test});
+  return 'ARRAY' eq ref $feature ? [ @$feature, { name => 'test', active => 0 } ]
+    : { test => { active => 0 }, %$feature };
 }
 
 # The client signing with the format given in place of its API's.
@@ -199,17 +216,21 @@ sub live_client {
   my ($base) = @_;
   return ProjectNameSDK->new(ProjectNameTestRunner::at_path({
     test => { active => 0 },
-    apikey => $VENDOR{apikey}, secret => $VENDOR{secret},
-    base => $base, prefix => '', suffix => '',
+    %{ ProjectNameTestRunner::credential($VENDOR{id}, $VENDOR{secret}, $SCHEME) },
+    base => $base, path => { prefix => '', suffix => '' },
     auth => { scheme => $SCHEME->{name} },
     feature => { hmac => { active => 1 } },
   }));
 }
 
+my @OPS = qw(create list load patch remove update);
+
 # The first operation, of those named, that completes against a plain 200:
-# with no arguments, else with every path parameter its points declare.
+# with no arguments, else with every path parameter its points declare. Where
+# none does, an error not the SDK's own, or nothing tried, fails the search.
 sub usable_op {
-  my ($only) = @_;
+  my ($only) = (@_, \@OPS);
+  my @failures;
   my ($probe) = client(feature => {});
   my $entities = $CONFIG->{entity} || {};
   my $pkg = ref $probe;
@@ -220,8 +241,7 @@ sub usable_op {
     my $inst = eval { $probe->$attr() };
     next unless Scalar::Util::blessed($inst) && $inst->can('get_name');
     my $opdefs = ($entities->{ $inst->get_name } || {})->{op} || {};
-    for my $op (sort keys %$opdefs) {
-      next if $only && !grep { $_ eq $op } @$only;
+    for my $op (grep { $opdefs->{$_} } @$only) {
       my %filled;
       for my $point (@{ $opdefs->{$op}{points} || [] }) {
         for my $p (@{ ((($point || {})->{args} || {})->{params}) || [] }) {
@@ -230,11 +250,18 @@ sub usable_op {
       }
       for my $match ({}, \%filled) {
         my ($fresh) = client(feature => {});
-        next unless eval { $fresh->$attr()->$op({ %$match }, {}); 1 };
+        if (!eval { $fresh->$attr()->$op({ %$match }, {}); 1 }) {
+          push @failures, $@;
+          next;
+        }
         return sub { $_[0]->$attr()->$op({ %$match }, {}) };
       }
     }
   }
+  my ($broken) = grep { !(Scalar::Util::blessed($_) && $_->isa('ProjectNameError')) } @failures;
+  die $broken if defined $broken;
+  my @declared = map { my $ops = $_->{op} || {}; grep { $ops->{$_} } @$only } values %$entities;
+  die "the search tried none of the operations this SDK declares\n" if @declared && !@failures;
   return undef;
 }
 
@@ -308,7 +335,7 @@ subtest 'a hex key signs as the bytes it spells' => sub {
 subtest 'a retry is signed afresh wherever hmac is activated' => sub {
   my $reason = $NO_SCHEME // without('retry');
   plan skip_all => $reason if $reason;
-  my $retry = { name => 'retry', active => 1, minDelay => 1, jitter => 0 };
+  my $retry = { name => 'retry', active => 1, delay => { min => 1 }, jitter => 0 };
   my $signer = { name => 'hmac', active => 1 };
   for my $feature ([$signer, $retry], [$retry, $signer]) {
     my ($sdk, $sent) = client(feature => $feature, statuses => [503, 200], seam => { now => $VENDOR{now} });
@@ -366,7 +393,7 @@ subtest 'a retried write keeps its idempotency key and is signed afresh' => sub 
   plan skip_all => 'no write of this SDK completes against a plain 200' unless $write;
   my ($sdk, $sent) = client(statuses => [503, 200], seam => { now => $VENDOR{now} }, feature => [
     { name => 'idempotency', active => 1 },
-    { name => 'retry', active => 1, minDelay => 1, jitter => 0 },
+    { name => 'retry', active => 1, delay => { min => 1 }, jitter => 0 },
     { name => 'hmac', active => 1 },
   ]);
   $write->($sdk);
@@ -428,23 +455,42 @@ subtest 'the time and nonce options are read in test mode only' => sub {
 
 subtest 'a test client without its credentials is sent unsigned' => sub {
   plan skip_all => $NO_SCHEME if $NO_SCHEME;
-  my ($sdk, $sent) = client(apikey => '', secret => '');
+  my ($sdk, $sent) = client(id => '', secret => '');
   ok($sdk->direct({ method => 'GET', path => $VENDOR{path} })->{ok}, 'answered');
   ok(!exists $sent->[0]{headers}{ $SCHEME->{hmac}{header} }, 'unsigned');
   is_deeply($sdk->{_hmac}, { signed => 0, refused => 0 });
 };
 
 # Switched off by name: an empty map keeps a model default that turns it on.
-subtest 'a live client of the scheme without the feature is refused' => sub {
+# Where the project requires the credential the client is refused; else it
+# sends the request unsigned, and the refusal names the feature.
+subtest 'a live client of the scheme without the feature is refused only where its credential is required' => sub {
   plan skip_all => $NO_SCHEME if $NO_SCHEME;
-  my $built = eval { client(test => 0, feature => { hmac => { active => 0 } }); 1 };
-  ok(!$built, 'refused');
-  like("$@", qr/hmac_inactive|signs every request/);
+  if ($REQUIRED) {
+    my $built = eval { client(test => 0, feature => { hmac => { active => 0 } }); 1 };
+    ok(!$built, 'refused');
+    like("$@", qr/hmac_inactive|signs every request/);
+    return;
+  }
+  my ($sdk, $sent) = client(test => 0, feature => { hmac => { active => 0 } }, statuses => [401]);
+  my $utility = $sdk->get_utility;
+  my $point = { parts => [], args => { params => [] }, params => [], alias => {}, transform => {} };
+  my $ctx = $utility->{make_context}->({ opname => 'list', point => $point }, $sdk->get_root_ctx);
+  for my $step (qw(make_spec make_request make_response)) {
+    my (undef, $err) = $utility->{$step}->($ctx);
+    die $err if defined $err;
+  }
+  is(scalar(@$sent), 1, 'one request');
+  ok(!exists $sent->[0]{headers}{ $SCHEME->{hmac}{header} }, 'unsigned');
+  is($ctx->{result}{status}, 401, 'answered 401');
+  my $err = $ctx->{result}{err};
+  like(defined $err ? "$err" : '', qr/: the hmac feature is not active$/, 'the refusal names the feature');
+  print STDERR "hmac: a client without the feature constructed and its 401 named the feature\n";
 };
 
 subtest 'neither a credential nor a signature reaches a diagnostic' => sub {
   plan skip_all => $NO_SCHEME if $NO_SCHEME;
-  my %canary = (apikey => 'CANARY-ID-r4t7y1u3i9', secret => 'CANARY-SECRET-o2p5a8s1d4');
+  my %canary = (id => 'CANARY-ID-r4t7y1u3i9', secret => 'CANARY-SECRET-o2p5a8s1d4');
   my @forms = map {
     my $v = $_;
     (my $pct = $v) =~ s/([^A-Za-z0-9\-_.!~*'()])/sprintf('%%%02X', ord($1))/ge;
@@ -455,13 +501,13 @@ subtest 'neither a credential nor a signature reaches a diagnostic' => sub {
 
   my %feature = (hmac => { active => 1 });
   $feature{log} = { active => 1, logger => $sink } unless without('log');
-  $feature{debug} = { active => 1, trace => 1, onEntry => $sink } unless without('debug');
+  $feature{debug} = { active => 1, trace => 1, sink => $sink } unless without('debug');
   $feature{audit} = { active => 1, sink => $sink } unless without('audit');
   $feature{telemetry} = { active => 1, exporter => $sink } unless without('telemetry');
 
   # Each call is answered once with success and once with a failure.
   my $op = usable_op();
-  my ($sdk, $sent) = client(apikey => $canary{apikey}, secret => $canary{secret},
+  my ($sdk, $sent) = client(id => $canary{id}, secret => $canary{secret},
     feature => \%feature, statuses => [200, 401, 200, 401]);
   my @results;
   for my $call ($op ? ($op, $op) : ()) {
@@ -473,6 +519,7 @@ subtest 'neither a credential nor a signature reaches a diagnostic' => sub {
       body => $body });
     push @results, $res, $res->{err};
   }
+  print STDERR 'hmac: swept ', ($op ? 2 : 0), " operation call(s), 2 direct call(s)\n";
 
   my $header = $SCHEME->{hmac}{header};
   ok(@$sent && !grep({ !defined $_->{headers}{$header} } @$sent), 'every request signed');

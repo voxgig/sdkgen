@@ -6,9 +6,49 @@ import {
   walk,
 } from '@voxgig/struct'
 
+import {
+  credentialIds,
+  envName,
+  fact,
+  litFor,
+  mockExample,
+  clientPairs,
+  serverVariableOption,
+  targetFeatures,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
+
+import { LANG, luaKey, luaString } from './Language_lua'
+
 
 function projectPath(suffix?: string): string {
   return Path.normalize(Path.join(__dirname, '../../..', suffix ?? ''))
+}
+
+
+// The folder of the SDK's own modules, beside the main module of the same name.
+function luaPackage(model: any): string {
+  return model.name + '_sdk'
+}
+
+
+// The folders of the template tree that hold those modules, and everything else in it.
+const MODULE_FOLDER = /^(core|entity|feature|utility)(\/|$)/
+const ROOT_FILE = /^(?!(core|entity|feature|utility)(\/|$))/
+
+
+// A template, a project's own or a pack's included, requires a module by its path in the
+// template tree. A Lua program has one table of modules, so the SDK's name goes in front.
+function ownModules(model: any): Record<string, any> {
+  return {
+    'project-name-_sdk': luaPackage(model),
+    ['/require[(, ]*["\'](?=(core|entity|feature|utility)\\.|' +
+      '(config|config_plugins|config_shared|features|schema)["\'])/']:
+      ({ '$&': found }: any) => found + luaPackage(model) + '.',
+  }
 }
 
 
@@ -120,10 +160,77 @@ function luaLongString(s: string): string {
   return '[' + eq + '[' + s + ']' + eq + ']'
 }
 
+// A table of option pairs, on one line, or one pair to a line under indent.
+// A key already written as `[...]` is kept as written.
+function luaObject(pairs: OptionPairs, indent?: string, step: string = '  '): string {
+  const key = (k: string): string => k.startsWith('[') ? k : luaKey(k)
+  if (null == indent) {
+    return '{ ' + pairs.map(([k, v]) =>
+      key(k) + ' = ' + (Array.isArray(v) ? luaObject(v) : v)).join(', ') + ' }'
+  }
+  const inner = indent + step
+  return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '-- ' + note) +
+    '\n' + inner + key(k) + ' = ' + (Array.isArray(v) ? luaObject(v, inner, step) : v) + ',')
+    .join('') + '\n' + indent + '}'
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
+  const pairs = clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ?
+      [[credId, `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `os.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => ['[' + luaString(v.name) + ']', `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return `sdk.new(${0 === pairs.length ? '' : luaObject(pairs, '')})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    luaObject([['entity', luaObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `sdk.test(${seed})`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : luaObject(call),
+    seeded: null != record,
+  }
+}
+
+
+// The active provider groups of the secrets feature, whose kinds run a helper written in C.
+function helperGroups(model: any, target: any): { name: string, kinds: string[] }[] {
+  const secrets = targetFeatures(model, target).secrets
+  return Object.entries<any>(secrets?.plugin || {})
+    .filter(([, group]) => true === group.active)
+    .map(([name, group]) => ({ name, kinds: Object.keys(group.def?.lua || {}).sort() }))
+    .filter((group) => 0 < group.kinds.length)
+    .sort((a, b) => a.name < b.name ? -1 : 1)
+}
+
+
 export {
+  MODULE_FOLDER,
+  ROOT_FILE,
+  helperGroups,
   luaLongString,
+  luaPackage,
+  ownModules,
   clean,
   formatLuaTable,
   formatLuaValue,
+  luaObject,
   projectPath,
+  quickClient,
+  testExample,
 }

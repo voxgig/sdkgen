@@ -7,10 +7,17 @@
 local vs = require("utility.struct.struct")
 local json = require("dkjson")
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
 local crypto = require("feature.hmac.crypto")
 local cleanmod = require("utility.clean")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
+local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
+
+local option = optionmod.option
+local OPTION = optionmod.OPTION
+local DERIVED = optionmod.DERIVED
 
 
 local HmacFeature = {}
@@ -23,16 +30,32 @@ local function filled(value)
 end
 
 
--- The chosen scheme's format; nil where the client authenticates some other way.
-local function signing_format(options)
-  if type(options) ~= "table" or options.auth == nil then
-    return nil
+-- The scheme of the client's set that signs; nil where the client
+-- authenticates some other way.
+local function signing_scheme(ctx)
+  local set = optionmod.auth_set(ctx)
+  local schemes = type(set) == "table" and set.scheme or nil
+  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
+    if type(scheme) == "table" and scheme.kind == "hmac" then
+      return scheme
+    end
   end
-  if vs.getpath(options, "__derived__.scheme.kind") ~= "hmac" then
-    return nil
-  end
-  local format = vs.getpath(options, "__derived__.scheme.hmac")
+  return nil
+end
+
+
+local function signing_format(ctx)
+  local scheme = signing_scheme(ctx)
+  local format = type(scheme) == "table" and scheme.hmac or nil
   return type(format) == "table" and format or nil
+end
+
+
+-- Where a caller sets the option a slot of the scheme reads.
+local function slot_path(scheme, slot)
+  local id = optionmod.slot_id(scheme, slot) or slot
+  local entry = OPTION[id]
+  return entry ~= nil and entry.path or id
 end
 
 
@@ -139,7 +162,7 @@ end
 local function body_bytes(ctx, fetchdef)
   local ctype = media.header_value(fetchdef.headers, "content-type")
   if vs.getpath(ctx, "point.body.kind") == "multipart" or
-    string.find(string.lower(ctype), "^multipart/") ~= nil then
+    string.find(ascii.lower(ctype), "^multipart/") ~= nil then
     return nil, "multipart"
   end
   local body = fetchdef.body
@@ -152,7 +175,7 @@ local function body_bytes(ctx, fetchdef)
   if type(body) == "table" then
     return json.encode(body)
   end
-  return tostring(body)
+  return ascii.text(body)
 end
 
 
@@ -164,7 +187,7 @@ local function with_header(fetchdef, name, value)
   end
   local headers = {}
   for k, v in pairs(type(fetchdef.headers) == "table" and fetchdef.headers or {}) do
-    if string.lower(tostring(k)) ~= name then
+    if helpers.fold(k) ~= name then
       headers[k] = v
     end
   end
@@ -200,13 +223,13 @@ function HmacFeature:init(ctx, options)
     client._hmac = { signed = 0, refused = 0 }
   end
 
-  self._format = signing_format(ctx.options)
+  self._format = signing_format(ctx)
   if self._format == nil then
     return
   end
 
   -- The signature's header is masked by its name, as a credential header is.
-  local header = string.lower(tostring(self._format.header or ""))
+  local header = ascii.lower(tostring(self._format.header or ""))
   local cfg = ctx.cleancfg
   if type(cfg) == "table" and type(cfg.keys) == "table" and
     not cleanmod.clean_key(ctx, header) then
@@ -233,38 +256,27 @@ function HmacFeature:init(ctx, options)
 end
 
 
--- The credential the secrets feature resolved, when it is in this client.
-function HmacFeature:_held()
-  local client = self.client
-  for _, f in ipairs(type(client) == "table" and client.features or {}) do
-    if f.name == "secrets" and type(f.credential) == "function" then
-      return f:credential()
-    end
-  end
-  return nil
-end
-
-
 function HmacFeature:_sign(ctx, url, fetchdef)
   local format = self._format
-  local options = ctx.options or {}
-  local testmode = vs.getpath(options, "__derived__.testmode") == true
-
-  local held = self:_held()
-  local id = filled(held) and held or options.apikey
-  if not filled(id) or not filled(options.secret) then
+  local testmode = option(ctx, DERIVED.testmode) == true
+  local scheme = signing_scheme(ctx)
+  -- Each read as the secrets feature resolved it, where it is on.
+  local secret = optionmod.held_option(ctx, optionmod.slot_id(scheme, "secret"))
+  local id = optionmod.held_option(ctx, optionmod.slot_id(scheme, "id"))
+  if not filled(id) or not filled(secret) then
     if testmode then
       return fetchdef
     end
     return nil, self:_refuse(ctx, "hmac_credential",
-      "the hmac scheme signs with the apikey and secret options, and " ..
-      (filled(id) and "secret" or "apikey") .. " is not set")
+      "the hmac scheme signs with the " .. slot_path(scheme, "id") .. " and " ..
+      slot_path(scheme, "secret") .. " options, and " ..
+      slot_path(scheme, filled(id) and "secret" or "id") .. " is not set")
   end
 
-  local key = key_bytes(options.secret, format.decode)
+  local key = key_bytes(secret, format.decode)
   if key == nil then
-    return nil, self:_refuse(ctx, "hmac_secret", "the secret option is not " ..
-      tostring(format.decode))
+    return nil, self:_refuse(ctx, "hmac_secret", "the " .. slot_path(scheme, "secret") ..
+      " option is not " .. tostring(format.decode))
   end
 
   local hashed = has(format.sign, "bodyhash") or has(format.value, "bodyhash")
@@ -278,11 +290,12 @@ function HmacFeature:_sign(ctx, url, fetchdef)
       " body cannot be hashed without buffering it")
   end
 
-  local seam = testmode and type(options.system) == "table" and options.system or {}
+  local seam = testmode and
+    { now = option(ctx, OPTION["system.now"]), nonce = option(ctx, OPTION["system.nonce"]) } or {}
   local host, path, query = split_url(url)
   local nonce = format.nonce or {}
   local values = {
-    method = string.upper(tostring(fetchdef.method or "GET")),
+    method = ascii.upper(tostring(fetchdef.method or "GET")),
     path = path .. ((format.path == "path+query" and query ~= "") and ("?" .. query) or ""),
     query = query,
     host = host,
@@ -296,7 +309,7 @@ function HmacFeature:_sign(ctx, url, fetchdef)
   values.signature = encode(crypto.hmac(key, fill(format.sign, values)), format.output)
 
   self:_track("signed")
-  return with_header(fetchdef, string.lower(tostring(format.header)), fill(format.value, values))
+  return with_header(fetchdef, helpers.fold(format.header), fill(format.value, values))
 end
 
 

@@ -84,9 +84,12 @@ defmodule ProjectName.Feature.Cache do
             track(f, "bypass")
             {replay(snap), nil}
           else
-            S.delprop(store, key)
-            evict(f)
-            S.setprop(store, key, S.jm(["expiry", now + ttl, "scope", scope(url), "snapshot", snap]))
+            F.locked(f, fn ->
+              S.delprop(store, key)
+              evict(f)
+              S.setprop(store, key, S.jm(["expiry", now + ttl, "scope", scope(url), "snapshot", snap]))
+            end)
+
             track(f, "miss")
             {replay(snap), nil}
           end
@@ -127,12 +130,14 @@ defmodule ProjectName.Feature.Cache do
     path = scope(url)
     collection = parent(path)
 
-    H.entries(store)
-    |> Enum.filter(fn {_k, e} ->
-      entry = S.getprop(e, "scope")
-      under?(entry, path) or entry == collection
+    F.locked(f, fn ->
+      H.entries(store)
+      |> Enum.filter(fn {_k, e} ->
+        entry = S.getprop(e, "scope")
+        under?(entry, path) or entry == collection
+      end)
+      |> Enum.each(fn {k, _e} -> S.delprop(store, k) end)
     end)
-    |> Enum.each(fn {k, _e} -> S.delprop(store, k) end)
   end
 
   # The configured ttl capped by the response's Cache-Control; zero when the
@@ -298,15 +303,17 @@ defmodule ProjectName.Feature.Cache do
 
   defp track(f, kind) do
     client = S.getprop(f, "client")
-    track = F.track_node(client, "_cache", S.jm(["hit", 0, "miss", 0, "bypass", 0]))
-    S.setprop(track, kind, S.getprop(track, kind) + 1)
+
+    F.locked(f, fn ->
+      track = F.track_node(client, "_cache", S.jm(["hit", 0, "miss", 0, "bypass", 0]))
+      S.setprop(track, kind, S.getprop(track, kind) + 1)
+    end)
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

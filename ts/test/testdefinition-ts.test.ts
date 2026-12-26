@@ -13,24 +13,29 @@ const CMP = Path.resolve(__dirname, '..', 'project', '.sdk', 'src', 'cmp', 'ts',
 const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin', 'tsc')
 
 
-// The shipped component, rendered with the given plan: its sdkgen imports are
-// shimmed, since the point is the text it writes.
+// The shipped component, rendered with the given plan: its sdkgen components
+// are shimmed, since the point is the text it writes.
 function render(plan: any[]): string {
-  const js = transform(readFileSync(CMP, 'utf8'), {
-    transforms: ['typescript', 'imports'],
-    filePath: CMP,
-  }).code
   let out = ''
   const sdkgen = {
+    ...require('../dist/sdkgen.js'),
     cmp: (fn: any) => fn,
     File: (_opts: any, fn: () => void) => fn(),
     Content: (text: string) => { out += text },
     definitionPlan: () => plan,
   }
-  const mod: any = { exports: {} }
-  new Function('exports', 'require', 'module', js)(
-    mod.exports, (p: string) => '@voxgig/sdkgen' === p ? sdkgen : require(p), mod)
-  mod.exports.TestDefinition({ ctx$: {} })
+  const load = (file: string): any => {
+    const js = transform(readFileSync(file, 'utf8'), {
+      transforms: ['typescript', 'imports'],
+      filePath: file,
+    }).code
+    const mod: any = { exports: {} }
+    new Function('exports', 'require', 'module', js)(mod.exports, (p: string) =>
+      '@voxgig/sdkgen' === p ? sdkgen :
+        p.startsWith('.') ? load(Path.join(Path.dirname(file), p + '.ts')) : require(p), mod)
+    return mod.exports
+  }
+  load(CMP).TestDefinition({ ctx$: {} })
   return out
 }
 

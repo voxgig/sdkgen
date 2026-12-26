@@ -14,6 +14,30 @@ const SDK = Path.resolve(__dirname, '..', 'project', '.sdk')
 const MANIFEST = JSON.parse(
   readFileSync(Path.resolve(__dirname, '..', 'test', 'vendored.json'), 'utf8'))
 
+const ROUTES = JSON.parse(
+  readFileSync(Path.resolve(__dirname, '..', 'vendor', 'routes.json'), 'utf8'))
+
+// A manifest entry with a `root` holds files outside the scaffold; `generator`
+// is this package.
+const ROOTS: Record<string, string> = {
+  generator: Path.resolve(__dirname, '..'),
+}
+
+function located(entry: any, rel: string): string {
+  if (null == entry.root) return Path.join(SDK, rel)
+  const root = ROOTS[entry.root]
+  ok(null != root, rel + ': unknown vendor root `' + entry.root + '`')
+  return Path.join(root, rel)
+}
+
+// The scaffold's files carry their language in the tm/<lang>/ segment; a
+// file in another root takes its route's.
+function langOf(key: string, entry: any, rel: string): string | undefined {
+  if (null == entry.root) return /^tm\/([^/]+)\//.exec(rel.split(Path.sep).join('/'))?.[1]
+  return ROUTES.route.find((r: any) =>
+    key === r.root + ':' + r.lib + '/' + r.port)?.lang
+}
+
 
 const VENDOR_DIRS = [
   'tm/ts/test/vendor/omni',
@@ -188,20 +212,18 @@ const LANG_HEADER_OFFSET: Record<string, number> = {
   php: 1,
 }
 
-function commentFor(rel: string): string {
-  const lang = /^tm\/([^/]+)\//.exec(rel.split(Path.sep).join('/'))?.[1]
+function commentFor(lang: string | undefined, rel: string): string {
   const c = lang && LANG_COMMENT[lang]
   ok(null != c, rel + ': no LANG_COMMENT entry for its language — add one')
   return c as string
 }
 
-function provenance(path: string, rel: string): any {
-  const lang = /^tm\/([^/]+)\//.exec(rel.split(Path.sep).join('/'))?.[1]
+function provenance(path: string, lang: string | undefined, rel: string): any {
   const offset = (lang && LANG_HEADER_OFFSET[lang]) || 0
 
   const head = readFileSync(path, 'utf8').split(/\r?\n/).slice(offset, offset + 3)
 
-  const c = escape(commentFor(rel))
+  const c = escape(commentFor(lang, rel))
 
   const vendored = new RegExp(
     '^' + c + ' VENDORED: @voxgig/(\\S+) (\\S+) \\((.+?)\\)').exec(head[0])
@@ -229,7 +251,7 @@ describe('vendored', () => {
 
     test(`${lib}: every file matches the manifest hash`, () => {
       for (const [rel, spec] of Object.entries<any>(entry.file)) {
-        const path = Path.join(SDK, rel)
+        const path = located(entry, rel)
         ok(existsSync(path), `vendored file is missing: ${rel}`)
 
         strictEqual(sha256(path), spec.sha256,
@@ -243,7 +265,7 @@ describe('vendored', () => {
 
     test(`${lib}: every file's own header agrees with the manifest`, () => {
       for (const [rel, spec] of Object.entries<any>(entry.file)) {
-        const p = provenance(Path.join(SDK, rel), rel)
+        const p = provenance(located(entry, rel), langOf(lib, entry, rel), rel)
 
         ok(null != p.lib, rel + ': no VENDORED provenance header')
 
@@ -274,7 +296,7 @@ describe('vendored', () => {
         lib + ': entry tag ' + entry.tag + ' != manifest tag ' + MANIFEST.tag)
 
       for (const rel of Object.keys(entry.file)) {
-        const p = provenance(Path.join(SDK, rel), rel)
+        const p = provenance(located(entry, rel), langOf(lib, entry, rel), rel)
         if (null != p.tag) {
           strictEqual(p.tag, MANIFEST.tag,
             rel + ': header tag disagrees with the manifest tag')
@@ -331,10 +353,10 @@ describe('vendored', () => {
           // require rewrite ends in "\n"), and a CRLF checkout would then
           // never match it. That failed on windows only, while linux and
           // macos passed — the file was correct on all three.
-          const src = readFileSync(Path.join(SDK, rel), 'utf8')
+          const src = readFileSync(located(entry, rel), 'utf8')
             .replace(/\r\n/g, '\n')
 
-          const lang = /^tm\/([^/]+)\//.exec(rel)?.[1]
+          const lang = langOf(lib, entry, rel)
           const skip = 3 + ((lang && LANG_HEADER_OFFSET[lang]) || 0)
           const body = src.split('\n').slice(skip).join('\n')
 
@@ -346,6 +368,35 @@ describe('vendored', () => {
             'present, so this file will not resolve in a vendored tree')
         }
       }
+    }
+  })
+
+
+  test('no vendored ts or js file loads a voxgig package by its name', () => {
+    const found: string[] = []
+    for (const entry of Object.values<any>(MANIFEST.library)) {
+      for (const rel of Object.keys(entry.file).filter((rel) => /^tm\/(ts|js)\//.test(rel))) {
+        readFileSync(located(entry, rel), 'utf8').split('\n').forEach((line, i) => {
+          if (!/^\s*(\/\/|\*)/.test(line) &&
+            /(from|require\(|import\(?)\s*['"]@voxgig\//.test(line)) {
+            found.push(rel + ':' + (i + 1) + ': ' + line.trim())
+          }
+        })
+      }
+    }
+
+    deepStrictEqual(found, [],
+      'a generated SDK declares none of these packages, so the file cannot ' +
+      'load: add an `adapt` rule to vendor/routes.json and resync')
+  })
+
+
+  test('every vendored js secrets plugin loads', () => {
+    const dir = Path.join(SDK, 'tm/js/src/feature/secrets/sekreto/plugins')
+    const names = readdirSync(dir).filter((name) => name.endsWith('.js'))
+    ok(names.includes('minivault.js'), 'no minivault.js in ' + dir)
+    for (const name of names) {
+      ok(0 < Object.keys(require(Path.join(dir, name))).length, name + ' exports nothing')
     }
   })
 
@@ -407,7 +458,7 @@ describe('vendored', () => {
     for (const entry of Object.values<any>(MANIFEST.library)) {
       for (const rel of Object.keys(entry.file)) {
         if (null != patched[rel]) continue
-        const src = readFileSync(Path.join(SDK, rel), 'utf8')
+        const src = readFileSync(located(entry, rel), 'utf8')
         if (/PATCH \([^)]*pending upstream fix\)/.test(src)) {
           unlisted.push(rel)
         }

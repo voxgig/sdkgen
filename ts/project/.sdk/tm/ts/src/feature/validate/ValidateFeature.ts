@@ -57,7 +57,7 @@ class ValidateFeature extends BaseFeature {
 
     const payload = this._payload(ctx, opname)
     const { spec: checked, errs: contenterrs } = liftedContent(ctx, opspec, payload)
-    const errs = [...contenterrs, ...this._check(ctx, payload, checked, 'request')]
+    const errs = this._check(ctx, payload, checked, 'request', contenterrs)
     if (0 === errs.length || 'report' === this._mode) {
       return
     }
@@ -142,29 +142,31 @@ class ValidateFeature extends BaseFeature {
   }
 
 
-  _check(this: any, ctx: any, data: any, spec: any, direction: string): string[] {
+  _check(this: any, ctx: any, data: any, spec: any, direction: string,
+    prior: string[] = []): string[] {
     const struct = ctx.utility.struct
-    const errs: string[] = []
+    const found: string[] = []
 
     try {
-      struct.validate(data, spec, { errs })
+      struct.validate(data, spec, { errs: found })
     }
     catch (e: any) {
       // A spec this port cannot run at all (rather than a payload that fails
       // it) must not take the operation down with it: report it like any
       // other failure and let `mode` decide.
-      errs.push(e && e.message ? e.message : String(e))
+      found.push(e && e.message ? e.message : String(e))
     }
 
+    const errs = [...prior, ...found]
     if (0 < errs.length && 'function' === typeof this._options.onInvalid) {
       try {
-        this._options.onInvalid({
+        this._options.onInvalid(ctx.utility.clean(ctx, {
           entity: entname(ctx),
           op: (ctx.op && ctx.op.name) || '',
           direction,
           errs,
           data,
-        })
+        }))
       }
       catch (_e) { }
     }

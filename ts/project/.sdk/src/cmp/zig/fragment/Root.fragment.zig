@@ -47,6 +47,8 @@ pub const BaseFeature = @import("feature/base.zig").BaseFeature;
 // behavioural test harness (test/fh.zig) can build a miniature op pipeline.
 pub const Utility = @import("core/utility.zig").Utility;
 pub const utilmod = @import("core/utility.zig");
+pub const option = @import("utility/option.zig");
+pub const make_options = @import("utility/make_options.zig");
 pub const Spec = @import("core/spec.zig").Spec;
 pub const Response = @import("core/response.zig").Response;
 pub const SdkResult = @import("core/result.zig").SdkResult;

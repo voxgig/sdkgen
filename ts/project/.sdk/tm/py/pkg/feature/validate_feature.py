@@ -223,13 +223,13 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
             on_invalid = self.options.get("onInvalid")
             if callable(on_invalid):
                 try:
-                    on_invalid({
+                    on_invalid(ctx.utility.clean(ctx, {
                         "entity": _entname(ctx),
                         "op": self._opname(ctx),
                         "direction": direction,
                         "errs": errs,
                         "data": data,
-                    })
+                    }))
                 except Exception:  # noqa: BLE001
                     pass
 

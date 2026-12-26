@@ -36,6 +36,8 @@ let get_num (m : value) (key : string) : float option =
 
 let is_true (v : value) : bool = match v with Bool true -> true | _ -> false
 
+let given (v : value) : bool = match v with Noval | Null -> false | _ -> true
+
 let vbool b = Bool b
 let vnum (n : float) = Num n
 let vint_of (i : int) = Num (float_of_int i)
@@ -44,12 +46,6 @@ let vint_of (i : int) = Num (float_of_int i)
 
 let getpath_s (store : value) (dotpath : string) : value =
   getpath store (Str dotpath)
-
-(* The secrets feature supplies the credential at the transport, after the
- * construction check and the auth step. Here rather than in Sdk_make_options,
- * which links after Sdk_prepare_auth. *)
-let secrets_active (options : value) : bool =
-  is_true (getpath_s options "feature.secrets.active")
 
 (* ----- callables (struct Func) -----
  * All SDK callables (json thunks, injected clocks / key & id generators,
@@ -115,19 +111,12 @@ let cc (ctx : ctx) : sdk_client =
   match ctx.c_client with Some c -> c | None -> failwith "context client not set"
 
 (* ----- client options -----
- * A CLONE of the client's options, so a utility that writes into the map it
- * is handed cannot mutate the client's own (the secrets feature relies on
- * that: it rewrites the credential in the fetchdef, never in the shared
- * options).
- *
- * Lives HERE, beside the other client accessors, rather than in Sdk_runtime
- * where it began: the generated sdk_prepare_auth.ml reads it and is compiled
- * BEFORE Sdk_runtime (ocamlc compiles a module before anything that uses it
- * and has no link-time reordering), so a definition in Sdk_runtime is out of
- * reach. Sdk_runtime opens this module, so its own call sites are unchanged.
- *)
-let client_options_map (client : sdk_client) : value =
-  match clone client.cl_options with Map _ as m -> m | _ -> empty_map ()
+ * A copy of the options as construction validated them, keyed by path: a
+ * write into it changes no request. Here, beside the other client
+ * accessors, since Sdk_option and the generated sdk_prepare_auth.ml compile
+ * before Sdk_runtime. *)
+let client_options (client : sdk_client) : value =
+  match clone client.cl_held with Map _ as m -> m | _ -> empty_map ()
 
 (* ----- per-op feature scratch ----- *)
 
@@ -142,11 +131,27 @@ let scratch_del (ctx : ctx) (key : string) : unit =
 
 (* ----- client feature-tracking sink (py client._retry / _cache / ...) ----- *)
 
+(* Runs fn holding lock, which is not reentrant. Requests on several threads
+ * or domains at once take turns this way: the stdlib this SDK links has no
+ * mutex without the threads library. A waiter sleeps between tries, from
+ * 50us doubling to 1ms, so a holder on its domain can run. *)
+let locked (lock : bool Atomic.t) (fn : unit -> 'a) : 'a =
+  let rec take pause =
+    if Atomic.get lock || not (Atomic.compare_and_set lock false true) then begin
+      Unix.sleepf pause;
+      take (Float.min (2. *. pause) 0.001)
+    end in
+  take 0.00005;
+  Fun.protect ~finally:(fun () -> Atomic.set lock false) fn
+
+(* A write to a client's map of records replaces its entries whole. *)
+let track_lock = Atomic.make false
+
 let track_get (client : sdk_client) (name : string) : value =
   getp client.cl_track name
 
 let track_set (client : sdk_client) (name : string) (v : value) : unit =
-  setp client.cl_track name v
+  locked track_lock (fun () -> setp client.cl_track name v)
 
 (* ----- default clock ----- *)
 
@@ -161,6 +166,33 @@ let num_opt (v : value) : float option =
 
 let int_opt (v : value) : int option =
   match v with Num n -> Some (int_of_float n) | _ -> None
+
+(* A URL's or a path's route, its query with the ?, and its fragment with the #. *)
+let part_url (url : string) : string * string * string =
+  let ulen = String.length url in
+  let hash = Option.value ~default:ulen (String.index_opt url '#') in
+  let mark = match String.index_opt url '?' with Some at when at < hash -> at | _ -> hash in
+  (String.sub url 0 mark, String.sub url mark (hash - mark), String.sub url hash (ulen - hash))
+
+let pct_decode (s : string) : string =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let hex c = match c with
+    | '0'..'9' -> Some (Char.code c - 48)
+    | 'a'..'f' -> Some (Char.code c - 87)
+    | 'A'..'F' -> Some (Char.code c - 55)
+    | _ -> None in
+  let i = ref 0 in
+  while !i < n do
+    (match s.[!i] with
+     | '%' when !i + 2 < n ->
+       (match hex s.[!i + 1], hex s.[!i + 2] with
+        | Some h, Some l -> Buffer.add_char b (Char.chr (h * 16 + l)); i := !i + 2
+        | _ -> Buffer.add_char b '%')
+     | c -> Buffer.add_char b c);
+    incr i
+  done;
+  Buffer.contents b
 
 (* The caller's cookie pieces with the named cookies removed: a cookie is one
  * ;-delimited piece, whatever its value holds. *)
@@ -214,7 +246,7 @@ let vstring (v : value) : string =
 let new_control () : control =
   { ctrl_throw = None; ctrl_err = None; ctrl_explain = Noval;
     ctrl_actor = Noval; ctrl_paging = Noval; ctrl_transfer = Noval;
-    ctrl_signal = Noval; ctrl_accept = None }
+    ctrl_signal = Noval; ctrl_accept = None; ctrl_headers = Noval }
 
 let new_operation (opmap : value) : operation =
   let gstr k d = match getp opmap k with Str s when s <> "" -> s | _ -> d in
@@ -239,7 +271,7 @@ let new_spec (m : value) : spec =
     sp_step = gs "step" ""; sp_method = gs "method" "GET";
     sp_body = getp m "body";
     sp_url = gs "url" ""; sp_path = gs "path" "";
-    sp_authquery = []; sp_plan = None }
+    sp_authquery = []; sp_followed = false; sp_plan = None }
 
 let new_response (m : value) : response =
   { rs_status = (match getp m "status" with Num n -> int_of_float n | _ -> -1);

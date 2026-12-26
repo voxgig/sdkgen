@@ -4,8 +4,8 @@
 // max-append-size bounds each.
 
 #include "../../BinaryFeature.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,9 +39,9 @@ static int size_of(const BinaryHeaders* answer, int64_t* out) {
 static int complete_of(const BinaryHeaders* answer) {
   const char* text = binary_headers_get(answer, "upload-complete");
   if (NULL == text) return -1;
-  while (isspace((unsigned char)*text)) text++;
+  while (ascii_space((unsigned char)*text)) text++;
   size_t n = strlen(text);
-  while (0 < n && isspace((unsigned char)text[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)text[n - 1])) n--;
   return 2 != n || '?' != text[0] ? -1 : '1' == text[1] ? 1 : '0' == text[1] ? 0 : -1;
 }
 
@@ -57,9 +57,9 @@ static int64_t limit_of(const BinaryHeaders* answer) {
     if (NULL != eq) {
       *eq = '\0';
       char* key = item;
-      while (isspace((unsigned char)*key)) key++;
+      while (ascii_space((unsigned char)*key)) key++;
       size_t k = strlen(key);
-      while (0 < k && isspace((unsigned char)key[k - 1])) key[--k] = '\0';
+      while (0 < k && ascii_space((unsigned char)key[k - 1])) key[--k] = '\0';
       int64_t v = 0;
       if (0 == strcmp(key, "max-append-size") &&
           TRANSFER_INT_VALUE == binary_session_integer(eq + 1, &v) && 0 < v) {

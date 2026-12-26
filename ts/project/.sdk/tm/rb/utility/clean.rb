@@ -29,28 +29,35 @@ module ProjectNameUtilities
       key.to_s.downcase.gsub(/[-_]/, "")
     end
 
-    # @param keys [String, nil]
+    # The names a list of keys gives, each as a key is compared.
+    # @param keys [Array, nil]
     # @return [Array<String>]
-    def self.splitkeys(keys)
-      (keys.nil? ? "" : keys.to_s).split(/\s*,\s*/).map { |k| normkey(k) }.reject(&:empty?)
+    def self.clean_keys(keys)
+      clean_values(keys).map { |k| normkey(k) }.reject(&:empty?)
     end
 
-    # The comma-separated literal values a caller registers; a list is taken
-    # as-is for a caller that has one.
-    # @param values [String, Array, nil]
+    # @param values [Array, nil]
     # @return [Array<String>]
-    def self.splitvalues(values)
-      return values.select { |v| v.is_a?(String) } if values.is_a?(Array)
-      (values.nil? ? "" : values.to_s).split(/\s*,\s*/).reject(&:empty?)
+    def self.clean_values(values)
+      values.is_a?(Array) ? values.select { |v| v.is_a?(String) } : []
     end
 
-    # The spec carries numbers as strings, so every target reads it alike.
     # @param val [Object]
     # @param dflt [Integer]
     # @return [Integer]
     def self.count(val, dflt)
-      n = Float(val.to_s, exception: false)
-      n.nil? || n.nan? || n.infinite? || n < 0 ? dflt : n.floor
+      val = val.to_i if val.is_a?(Float) && val.finite? && val == val.floor
+      val.is_a?(Integer) && 0 <= val ? val : dflt
+    end
+
+    # Each clean setting's default: the table's where the spec holds a type, else the spec's.
+    # @return [Hash]
+    def self.defaults
+      %w[active keys values mask hint min].to_h do |key|
+        entry = ProjectNameSchema::OPTION["clean.#{key}"] || {}
+        [key, entry.key?("default") ? ProjectNameStruct.clone(entry["default"]) :
+          ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, option_path("clean.#{key}"))]
+      end
     end
 
     # The registry make_options builds; a context without one (make_error is
@@ -62,9 +69,7 @@ module ProjectNameUtilities
     def self.config(ctx)
       cfg = ctx.respond_to?(:cleancfg) ? ctx.cleancfg : (ctx.is_a?(Hash) ? ctx["cleancfg"] : nil)
       return cfg if cfg.is_a?(Hash)
-      make_config(%w[active keys mask hint min].to_h do |key|
-        [key, ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, option_path("clean.#{key}"))]
-      end)
+      make_config(defaults)
     end
 
     # @param id [String]
@@ -80,7 +85,7 @@ module ProjectNameUtilities
       opts = cleanopts.is_a?(Hash) ? cleanopts : {}
       {
         "active" => opts["active"] != false,
-        "keys" => splitkeys(opts["keys"]),
+        "keys" => clean_keys(opts["keys"]),
         "values" => [],
         "mask" => opts["mask"].is_a?(String) ? opts["mask"] : "[redacted]",
         "hint" => count(opts["hint"], 0),
@@ -468,7 +473,7 @@ module ProjectNameUtilities
     # Registration skips these, wherever the model places them: entity blocks
     # hold settings and seeded records, the clean settings are no credential,
     # and each feature block is registered alone.
-    UNREGISTERED = (["clean"] + (%w[entity feature test.entity] +
+    UNREGISTERED = (["clean"] + (%w[feature] +
       %w[active keys values mask hint min].map { |key| "clean.#{key}" })
       .map { |id| option_path(id) }).uniq.freeze
 

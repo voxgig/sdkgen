@@ -33,6 +33,11 @@ public class StructCorpusTest {
 
   static final String TEST_JSON_FILE = "SDKREL/.sdk/test/test.json";
 
+  // A project corpus older than these validate groups lacks them, so each is
+  // skipped by name there rather than failed.
+  static final List<String> NEWER_GROUPS =
+      List.of("keys", "match", "contains", "unique", "if", "defs");
+
   private static OmniResolver.Run RUN;
 
   static synchronized OmniResolver.Run structRun() {
@@ -353,6 +358,9 @@ public class StructCorpusTest {
     add(tests, "validate", "range", false, in -> Struct.validate(getp(in, "data"), getp(in, "spec")));
     add(tests, "validate", "rest", false, in -> Struct.validate(getp(in, "data"), getp(in, "spec")));
     add(tests, "validate", "like", false, in -> Struct.validate(getp(in, "data"), getp(in, "spec")));
+    for (String name : NEWER_GROUPS) {
+      add(tests, "validate", name, false, in -> Struct.validate(getp(in, "data"), getp(in, "spec")));
+    }
     add(tests, "validate", "unknown", false, in -> Struct.validate(getp(in, "data"), getp(in, "spec")));
 
     // ===== select =====
@@ -443,6 +451,10 @@ public class StructCorpusTest {
               assertNotNull(cat, "struct corpus category missing: " + category
                   + " - check .sdk/test/struct/");
               Map<String, Object> spec = Helpers.toMapAny(cat.get(name));
+              if (spec == null && "validate".equals(category) && NEWER_GROUPS.contains(name)) {
+                Assumptions.abort("corpus predates struct.validate." + name
+                    + " - refresh .sdk/test/struct from create-sdkgen");
+              }
               assertNotNull(spec, "struct corpus section missing: "
                   + category + "." + name + " - check .sdk/test/struct/");
               Object set = spec.get("set");

@@ -50,7 +50,8 @@ import type { LiveGate } from '@voxgig/sdkgen'
 
 
 import {
-  projectPath
+  parsedJson,
+  projectPath,
 } from './utility_js'
 
 import { LANG, jsKey, jsProp } from './Language_js'
@@ -68,13 +69,6 @@ function excludedArg(entity: any, flow: any): string {
     Object.fromEntries((gate?.plan.excluded || []).map(({ id, reason }) => [id, reason])))
   return null != getOnly ? `, 'TRUE' === process.env.${LIVE_GETONLY_ENV} ? ${map(getOnly)} : ${map(any)}` :
     0 < (any?.plan.excluded.length || 0) ? ', ' + map(any) : ''
-}
-
-
-// A JSON string, as the ts target writes it: only a live run reads the value.
-function liveJson(value: any): string {
-  return undefined === value ? 'undefined' :
-    'JSON.parse(' + templateSafe(LANG, JSON.stringify(JSON.stringify(value))) + ')'
 }
 
 
@@ -105,18 +99,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
     : ''
   const apikeyLiveField = authActive
     ? `
-        apikey: env.${ENVVAR.apikey},${authSecret ? `
-        secret: env.${ENVVAR.secret},` : ''}`
+        ...credential(env.${ENVVAR.apikey}${authSecret ? `, env.${ENVVAR.secret}` : ''}),`
     : ''
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
     .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        server: {${svars
+        server: { variable: {${svars
       .map((v: any) => `
           ${jsKey(v.name)}: ${jsProp('env', ENVVAR.server[v.name])},`).join('')}
-        },`
+        } },`
 
   const ff = projectPath('src/cmp/js/fragment/')
 
@@ -184,7 +177,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ${hasLiveScenarios(model) ? `if (process.env.${ENVVAR.live} === 'TRUE') { t.skip('Covered by live operation scenarios'); return }` : ''}
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, ${liveJson(liveEntity(ctx$, entity))}, ${liveJson(liveFlowRoutes(entity, basicflow))}, '${nom(entity, 'Name')}', ${liveJson(liveFacts)}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
+      return runLiveEntity(setup, ${parsedJson(liveEntity(ctx$, entity))}, ${parsedJson(liveFlowRoutes(entity, basicflow))}, '${nom(entity, 'Name')}', ${parsedJson(liveFacts)}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
     }
     const client = setup.client
     const struct = setup.struct

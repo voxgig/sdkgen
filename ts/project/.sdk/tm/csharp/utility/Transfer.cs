@@ -33,8 +33,7 @@ public static partial class SdkUtility
 
     private static object? BinaryOption(Context? ctx, string name)
     {
-        var options = ctx?.Options ?? ctx?.Client?.OptionsMap();
-        return StructUtils.GetPath(options, StructUtils.Jt("feature", "binary", name));
+        return SdkOption.FeatureOptions(ctx, "binary").GetValueOrDefault(name);
     }
 
     // A timer holds no more than int milliseconds.
@@ -181,7 +180,7 @@ public static partial class SdkUtility
     // stands; anything else is a truncated transfer, the cause kept unseen.
     internal static ProjectNameError BodyFailure(Context ctx, Exception err, long count, long? total)
     {
-        if (err is ProjectNameError coded && (coded.Code.StartsWith("binary_") ||
+        if (err is ProjectNameError coded && (coded.Code.StartsWith("binary_", StringComparison.Ordinal) ||
             "timeout" == coded.Code || "request_aborted" == coded.Code))
         {
             return coded;
@@ -215,7 +214,7 @@ public static partial class SdkUtility
             declared.AddRange(alts.Select(alt => Essence(StructUtils.GetProp(alt, "media") as string)));
         }
         return "" != answered && declared.Where(m => "" != m).Any(media => media == answered ||
-            "*/*" == media || (media.EndsWith("/*") && answered.StartsWith(media.Substring(0, media.Length - 1))));
+            "*/*" == media || (media.EndsWith("/*", StringComparison.Ordinal) && answered.StartsWith(media.Substring(0, media.Length - 1), StringComparison.Ordinal)));
     }
 
     // What a file answer must be before a byte of it is taken: uncoded where
@@ -482,8 +481,7 @@ public static partial class SdkUtility
         {
             return true;
         }
-        var options = ctx?.Options ?? ctx?.Client?.OptionsMap();
-        var name = (StructUtils.GetPath(options, StructUtils.Jt("feature", "idempotency", "header")) as string
+        var name = (SdkOption.FeatureOption(ctx, "idempotency", "header") as string
             is { Length: > 0 } header ? header : "idempotency-key").ToLowerInvariant();
         return fetchdef?.GetValueOrDefault("headers") is Dictionary<string, object?> headers &&
             headers.Keys.Any(key => name == key.ToLowerInvariant());

@@ -15,6 +15,7 @@ require(Cwd::abs_path("$__dir/../core/spec.pm"));
 require(Cwd::abs_path("$__dir/prepare_method.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/prepare_headers.pm"));
 
 package ProjectNameUtilities;
 
@@ -58,7 +59,8 @@ $REGISTRY{make_spec} = sub {
   unless (ProjectNameOption::allows(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $ctx->{spec}{method})) {
     my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
-    $allow_method = '' unless defined $allow_method && !ref $allow_method;
+    $allow_method = Voxgig::Struct::islist($allow_method)
+      ? join(',', map { defined $_ && !ref $_ ? $_ : '' } @$allow_method) : '';
     my $shown = $ctx->{spec}{method} // '';
     return (undef, $ctx->make_error('spec_method_allow', "Method \"$shown\" not allowed by SDK option "
       . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\""));
@@ -108,8 +110,8 @@ $REGISTRY{make_spec} = sub {
 
   $ctx->{ctrl}{explain}{spec} = $ctx->{spec} if $ctx->{ctrl}{explain};
 
-  # Whatever prepare_auth sets in the query, under whichever name, is the
-  # credential; a key it leaves as it was is the caller's.
+  # Whatever prepare_auth sets in the query, under whichever name, is a
+  # credential, and so is what the caller sends under a scheme's name.
   my %query = %{ $ctx->{spec}{query} || {} };
 
   my ($spec, $err) = $utility->{prepare_auth}->($ctx);
@@ -122,8 +124,9 @@ $REGISTRY{make_spec} = sub {
     return ref $now ? $was == $now : $was eq $now;
   };
   my $now = $spec->{query} || {};
+  my %names = map { ($_ => 1) } credential_names($ctx, config_sets($ctx));
   $spec->{authquery} = [ grep {
-    !exists $query{$_} || !$same->($query{$_}, $now->{$_})
+    !exists $query{$_} || !$same->($query{$_}, $now->{$_}) || $names{ placed('query', $_) }
   } sort keys %$now ];
 
   $ctx->{spec} = $spec;

@@ -4,7 +4,7 @@ import java.io.{ByteArrayOutputStream, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, Collections, LinkedHashMap, WeakHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
-import SCALAPACKAGE.utility.{Media, Transfer}
+import SCALAPACKAGE.utility.{Media, OptionUtility, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Where a download is written: a plugin's file, a caller's stream, memory.
@@ -215,12 +215,13 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   private val sessions = new SCALAPACKAGE.feature.binary.BinarySessions(this)
 
   // The tick of a transfer this feature made, which marks the transfer as its own.
-  private final class Tick(transfer: JMap[String, Object], progress: Object) extends Function1[Boolean, Unit] {
+  private final class Tick(transfer: JMap[String, Object], progress: Object) extends BodyPlan.Tick {
     val owner: BinaryFeature = BinaryFeature.this
     private var last = 0L
-    def apply(last0: Boolean): Unit = {
+    def due(last0: Boolean): () => Unit = {
       val now = System.currentTimeMillis()
-      if (progress != null && (last0 || BinaryFeature.Interval <= now - last)) {
+      if (progress == null || !(last0 || BinaryFeature.Interval <= now - last)) () => ()
+      else {
         last = now
         val p = new LinkedHashMap[String, Object]()
         p.put("slot", transfer.get("slot"))
@@ -234,7 +235,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
           case _ => java.lang.Boolean.valueOf(1 < attempt)
         })
         // A report to the caller never changes the transfer it reports on.
-        try progress match {
+        () => try progress match {
           case f: Function1[_, _] => f.asInstanceOf[JMap[String, Object] => Any](p)
           case c: java.util.function.Consumer[_] => c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(p)
           case _ =>
@@ -737,7 +738,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val max = BinaryFeature.maxBuffer(ctx)
     if (memory && 0 <= length && length > max) {
       throw ctx.makeError("binary_too_large", "response: body of " + length +
-        " bytes exceeds maxBuffer (" + max + " bytes)")
+        " bytes exceeds " + OptionUtility.path("limit.buffer") + " (" + max + " bytes)")
     }
 
     val content = BinaryFeature.offeredDigest(header("content-digest"))
@@ -755,8 +756,10 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val resuming = 206 == status && transfer.get("resumeFrom") != null
     if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded file, " +
-        "whose digest cannot be verified, and this SDK requires one (option requireDigest)."
-        else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
+        "whose digest cannot be verified, and this SDK requires one (option " +
+        OptionUtility.featurePath("binary", "requireDigest") + ")."
+        else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option " +
+          OptionUtility.featurePath("binary", "requireDigest") + ").")
     }
     if (encoded && named != null && named._2 != null) {
       val d = new LinkedHashMap[String, Object]()
@@ -780,7 +783,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val verify = digest != null && plugins.containsKey("digest")
     new BinaryExpect(length,
       if (memory) max else if (length < 0) maxBytes else -1L,
-      if (memory) "maxBuffer" else "maxBytes",
+      if (memory) OptionUtility.path("limit.buffer") else OptionUtility.featurePath("binary", "maxBytes"),
       if (verify) digest._1 else null, if (verify) digest._2 else null, encoded)
   }
 
@@ -888,8 +891,8 @@ object BinaryFeature {
   }
 
   def maxBuffer(ctx: Context): Long =
-    Transfer.numericOption(Struct.getprop(ctx.options, "maxBuffer"),
-      Transfer.numericOption(Schema.optspec.get("maxBuffer"), 16777216L))
+    Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")),
+      Transfer.numericOption(OptionUtility.walk(Schema.optspec, OptionUtility.path("limit.buffer")), 16777216L))
 
   private def unsafe(cp: Int): Boolean =
     cp <= 0x1f || (0x7f <= cp && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029 ||

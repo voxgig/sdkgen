@@ -238,47 +238,48 @@ describe('a lane shard', () => {
   })
 
   // A real run of node's test runner, under each shard's plan: what each runs,
-  // and what readTap and judge make of its TAP.
+  // what readTap and judge make of its TAP, and what it leaves behind.
   test('registers each unit of its target in one shard, whole', () => {
     const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-lanes-'))
-    const file = Path.join(dir, 'lane.test.js')
-    Fs.writeFileSync(file, [
-      'const { test, describe } = require(' + JSON.stringify(Path.join(__dirname, 'lanepart.js')) + ')',
-      'describe("outer", () => {',
-      '  test("t: weighed #1 \\\\ x", () => {})',
-      '  test("t: plain", () => {})',
-      '  test("u: other", () => {})',
-      '  describe("t: suite", () => {',
-      '    test("inner", () => {})',
-      '    describe("deeper", () => { test("leaf", (c) => c.skip("mypy is not installed")) })',
-      '  })',
-      '})',
-      'test("t: top", () => {})',
-      'test("untargeted", () => { throw new Error("ran") })',
-    ].join('\n'))
-    const weighed = 't: weighed #1 \\ x'
-    const counts: Record<string, number> = {}
-    for (const k of [1, 2]) {
-      const record = Path.join(dir, 'kept-' + k)
-      const plan = Path.join(dir, 'plan-' + k + '.json')
-      Fs.writeFileSync(record, '')
-      Fs.writeFileSync(plan, JSON.stringify({ target: 't', k, n: 2, known: [weighed],
-        mine: 2 === k ? [weighed] : [], record }))
-      const env: NodeJS.ProcessEnv = { ...process.env, SDKGEN_LANE_PLAN: plan }
+    try {
+      const file = Path.join(dir, 'lane.test.js')
+      Fs.writeFileSync(file, [
+        'const { test, describe } = require(' + JSON.stringify(Path.join(__dirname, 'lanepart.js')) + ')',
+        'describe("outer", () => {',
+        '  test("t: weighed #1 \\\\ x", () => {})',
+        '  test("t: plain", () => {})',
+        '  test("u: other", () => {})',
+        '  describe("t: suite", () => {',
+        '    test("inner", () => {})',
+        '    describe("deeper", () => { test("leaf", (c) => c.skip("mypy is not installed")) })',
+        '  })',
+        '})',
+        'test("t: top", () => {})',
+        'test("untargeted", () => { throw new Error("ran") })',
+      ].join('\n'))
+      const tmp = Path.join(dir, 'tmp')
+      Fs.mkdirSync(tmp)
+      const env: NodeJS.ProcessEnv = { ...process.env }
       delete env.NODE_TEST_CONTEXT
-      const out = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^(t): ',
-        file], { encoding: 'utf8', env })
-      const units = Fs.readFileSync(record, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-      const { points } = LANES.readTap(out.stdout)
-      const verdict = LANES.judge({ status: out.status, kept: units, points })
-      if (0 < units.length) ok(verdict.ok, JSON.stringify({ k, verdict, out: out.stdout + out.stderr }))
-      for (const p of points) counts[p.name] = (counts[p.name] ?? 0) + 1
-      if (2 === k) ok(units.includes(weighed))
+      const weighed = 't: weighed #1 \\ x'
+      const counts: Record<string, number> = {}
+      for (const k of [1, 2]) {
+        const { done, kept, points } = LANES.runPlan({ target: 't', k, n: 2, known: [weighed],
+          mine: 2 === k ? [weighed] : [] }, file, { tmp, env, stdio: 'pipe' })
+        const verdict = LANES.judge({ status: done.status, kept, points })
+        if (0 < kept.length) ok(verdict.ok, JSON.stringify({ k, verdict, out: done.stdout + done.stderr }))
+        for (const p of points) counts[p.name] = (counts[p.name] ?? 0) + 1
+        if (2 === k) ok(kept.includes(weighed))
+        deepStrictEqual(Fs.readdirSync(tmp), [], 'a shard left its directory behind')
+      }
+      for (const name of [weighed, 't: plain', 't: suite', 'inner', 'deeper', 'leaf', 't: top']) {
+        strictEqual(counts[name], 1, name)
+      }
+      for (const name of ['u: other', 'untargeted']) strictEqual(counts[name], undefined, name)
     }
-    for (const name of [weighed, 't: plain', 't: suite', 'inner', 'deeper', 'leaf', 't: top']) {
-      strictEqual(counts[name], 1, name)
+    finally {
+      Fs.rmSync(dir, { recursive: true, force: true })
     }
-    for (const name of ['u: other', 'untargeted']) strictEqual(counts[name], undefined, name)
   })
 })
 

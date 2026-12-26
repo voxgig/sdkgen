@@ -405,8 +405,8 @@ public final class Transfer {
       return true;
     }
     Object header = Option.featureOption(ctx, "idempotency", "header");
-    String name = (header instanceof String ? (String) header : "idempotency-key")
-        .toLowerCase(Locale.ROOT);
+    String name = (header instanceof String && !"".equals(header) ? (String) header
+        : "idempotency-key").toLowerCase(Locale.ROOT);
     Object headers = fetchdef == null ? null : fetchdef.get("headers");
     if (headers instanceof Map) {
       for (Object key : ((Map<Object, Object>) headers).keySet()) {

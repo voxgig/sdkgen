@@ -4,7 +4,6 @@ open Voxgig_struct
 open Sdk_types
 open Sdk_helpers
 open Sdk_media
-open Sdk_prepare_method
 open Sdk_graphql
 
 let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
@@ -12,21 +11,21 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
   | Some (OErr e) -> (None, Some e)
   | Some (OSpec s) -> ctx.c_spec <- Some s; (Some s, None)
   | _ ->
-    let options = ctx.c_options in
     let u = cu ctx in
-    let base = match getp options "base" with Str s -> s | _ -> "" in
-    let prefix = match getp options "prefix" with Str s -> s | _ -> "" in
-    let suffix = match getp options "suffix" with Str s -> s | _ -> "" in
+    let text id = match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "" in
+    let base = text "base" in
+    let prefix = text "path.prefix" in
+    let suffix = text "path.suffix" in
     let parts = match getp ctx.c_point "parts" with List _ as l -> l | _ -> empty_list () in
     let refused = ref None in
     let sp = new_spec (jo [("base", Str base); ("prefix", Str prefix);
                            ("parts", parts); ("suffix", Str suffix); ("step", Str "start")]) in
     ctx.c_spec <- Some sp;
     sp.sp_method <- u.u_prepare_method ctx;
-    let allow_method = match getpath_s options "allow.method" with Str s -> s | _ -> "" in
-    if not (allow_list_has (getpath_s options "allow.method") sp.sp_method) then
+    if not (Sdk_option.allows (Sdk_option.option ctx Sdk_option.derived_allowmethod) sp.sp_method) then
       (None, Some (ctx_make_error ctx "spec_method_allow"
-        ("Method \"" ^ sp.sp_method ^ "\" not allowed by SDK option allow.method value: \"" ^ allow_method ^ "\"")))
+        ("Method \"" ^ sp.sp_method ^ "\" not allowed by SDK option " ^ Sdk_option.path "allow.method" ^
+         " value: \"" ^ Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.method")) ^ "\"")))
     else begin
       sp.sp_params <- u.u_prepare_params ctx;
       sp.sp_query <- u.u_prepare_query ctx;
@@ -69,14 +68,16 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
       | Some err -> (None, Some err)
       | None ->
       (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "spec" (spec_to_value sp) | _ -> ());
-      (* Whatever prepare_auth sets in the query, under whichever name, is the
-       * credential; a key it leaves as it was is the caller's. *)
+      (* Whatever prepare_auth sets in the query, under whichever name, is a
+       * credential, and so is what the caller sends under a scheme's name. *)
       let query = List.map (fun k -> (k, getp sp.sp_query k)) (keysof sp.sp_query) in
       let note (s : spec) =
+        let names = Sdk_prepare_headers.credential_names ctx (Sdk_prepare_headers.config_sets ctx) in
         s.sp_authquery <- List.filter (fun k ->
             match List.assoc_opt k query with
-            | Some was -> not (deepequal was (getp s.sp_query k))
-            | None -> true) (keysof s.sp_query) in
+            | Some was when deepequal was (getp s.sp_query k) ->
+              List.mem (Sdk_prepare_headers.placed "query" k) names
+            | _ -> true) (keysof s.sp_query) in
       match (match accerr with Some e -> (None, Some e) | None -> u.u_prepare_auth ctx) with
       | (_, Some err) -> (None, Some err)
       | (Some spec2, None) -> note spec2; ctx.c_spec <- Some spec2; (Some spec2, None)

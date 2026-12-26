@@ -6,7 +6,7 @@ import java.security.MessageDigest
 import java.util.{Base64, Collections, LinkedHashMap, WeakHashMap, Map => JMap}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature.{BinaryFeature, BinarySessionPlugin}
-import SCALAPACKAGE.utility.{Media, Transfer}
+import SCALAPACKAGE.utility.{Media, OptionUtility, Transfer}
 
 // What the SDK knows of one session, kept for as long as its entity instance
 // lives: where the create said it is, and how far it has gone.
@@ -436,8 +436,7 @@ object BinarySessions {
     !signals || java.lang.Boolean.FALSE != confirms
 
   private def apiOrigin(ctx: Context): String = {
-    val base = if (ctx.options != null && ctx.options.get("base") != null) ctx.options.get("base")
-      else if (ctx.client != null) ctx.client.optionsMap().get("base") else null
+    val base = OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))
     try {
       val uri = new URI(String.valueOf(base))
       if (uri.getHost == null) null else Transfer.origin(uri)

@@ -18,7 +18,7 @@ import Foundation
 
 public final class ProjectNameSDK {
   public var mode = "live"
-  private var options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
+  private var _options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
@@ -27,8 +27,10 @@ public final class ProjectNameSDK {
   // A signing feature's signer, which the base transport asks to sign each
   // redirect hop it follows itself.
   public var signer: ((ProjectNameSdk.Context, String, ProjectNameSdk.VMap) throws -> ProjectNameSdk.VMap)?
+  // The secrets feature, where it is on, answers with what it resolved for a credential.
+  var secrets: ((String) -> String)?
 
-  public init(_ optionsIn: ProjectNameSdk.VMap? = nil) {
+  public init(_ optionsIn: ProjectNameSdk.VMap? = nil) throws {
     utility = ProjectNameSdk.Utility()
 
     // The process-wide config (sdkgen rung L2): read-only on the request path,
@@ -45,48 +47,45 @@ public final class ProjectNameSDK {
 
     rootctx = utility.makeContext(ctxmap, nil)
 
-    options = utility.makeOptions(rootctx)
+    _options = try utility.makeOptions(rootctx)
 
-    if gpath(options, "feature", "test", "active") == .bool(true) {
+    if featureOption(rootctx, "test", "active") == .bool(true) {
       mode = "test"
     }
 
-    rootctx.options = options
+    // A copy: the client reads its own map, through the table made from it,
+    // so a write into the context's changes no request.
+    rootctx.options = clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
     // feature installs the base mock transport and the features whose model
     // declares `transport: 'wrap'` wrap whatever is current, so `test`
     // must be added before them to sit at the base of the chain.
-    let featureOpts = gp(options, "feature").asMap ?? ProjectNameSdk.VMap()
-    func active(_ fname: String) -> Bool {
-      gp(featureOpts, fname).asMap?.entries["active"]?.asBool == true
-    }
-    let extend: [BaseFeature] = (gp(options, "extend").asList?.items ?? [])
+    let root: ProjectNameSdk.Context = rootctx
+    let extend: [BaseFeature] = (option(root, OPTION["extend"]).asList?.items ?? [])
       .compactMap { $0.asNative as? BaseFeature }
     var placed: [BaseFeature] = []
-    if let featureOrder = gpath(options, "__derived__", "featureorder").asList {
-      for fnameVal in featureOrder.items {
-        let fname = fnameVal.asString ?? ""
-        if fname == "" || !active(fname) {
-          continue
-        }
-        let gen = SdkConfig.makeFeature(fname)
-        // An active name with no generated class is legal when an
-        // extend-supplied instance carries that name (station's adopt
-        // path): the instance takes the slot the order gives its name.
-        if gen.getName() != fname, let carried = extend.first(where: { $0.getName() == fname }) {
-          placed.append(carried)
-          utility.featureAdd(rootctx, carried)
-        } else {
-          utility.featureAdd(rootctx, gen)
-        }
+    for fnameVal in option(root, DERIVED.featureorder).asList?.items ?? [] {
+      let fname = fnameVal.asString ?? ""
+      if fname == "" || featureOption(root, fname, "active") != .bool(true) {
+        continue
+      }
+      let gen = SdkConfig.makeFeature(fname)
+      // An active name with no generated class is legal when an
+      // extend-supplied instance carries that name (station's adopt
+      // path): the instance takes the slot the order gives its name.
+      if gen.getName() != fname, let carried = extend.first(where: { $0.getName() == fname }) {
+        placed.append(carried)
+        utility.featureAdd(rootctx, carried)
+      } else {
+        utility.featureAdd(rootctx, gen)
       }
     }
 
     // An extend feature is active by its option, else by its own flag.
     func extActive(_ feat: BaseFeature) -> Bool {
-      gp(featureOpts, feat.getName()).asMap?.entries["active"]?.asBool ?? feat.getActive()
+      featureOption(root, feat.getName(), "active").asBool ?? feat.getActive()
     }
     for feat in extend where !placed.contains(where: { $0 === feat }) && extActive(feat) {
       utility.featureAdd(rootctx, feat)
@@ -107,8 +106,8 @@ public final class ProjectNameSDK {
     utility.featureHook(rootctx, "PostConstruct")
   }
 
-  public func optionsMap() -> ProjectNameSdk.VMap {
-    return clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+  public func options() -> ProjectNameSdk.VMap {
+    return clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
   }
 
   public func getUtility() -> ProjectNameSdk.Utility {
@@ -124,31 +123,28 @@ public final class ProjectNameSDK {
 
     let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
 
-    let ctrl = gp(fetchargs, "ctrl").asMap ?? ProjectNameSdk.VMap()
-
-    let ctx = utility.makeContext(["opname": "prepare", "ctrl": ctrl], rootctx)
-
-    let options = self.options
+    let ctx = utility.makeContext(["opname": "prepare", "ctrl": directCtrl(fetchargs)], rootctx)
+    ctx.out["direct"] = fetchargs
 
     let path = gp(fetchargs, "path").asString ?? ""
     var method = gp(fetchargs, "method").asString ?? ""
     if method == "" { method = "GET" }
     method = method.uppercased()
 
-    if !allowed(gpath(options, "allow", "method"), method) {
+    if !allows(option(ctx, DERIVED.allowmethod), method) {
       throw ctx.makeError("spec_method_allow",
-        "Method \"\(method)\" not allowed by SDK option allow.method value: \""
-          + (gpath(options, "allow", "method").asString ?? "") + "\"")
+        "Method \"\(method)\" not allowed by SDK option " + optionPath("allow.method") + " value: \""
+          + listText(option(ctx, OPTION["allow.method"])) + "\"")
     }
 
     let pathParams = directParams(ctx, path, gp(fetchargs, "params").asMap)
-    let query = gp(fetchargs, "query").asMap ?? ProjectNameSdk.VMap()
+    let query = ProjectNameSdk.VMap(gp(fetchargs, "query").asMap?.entries ?? [:])
 
     let headers = utility.prepareHeaders(ctx)
 
-    let basev = gp(options, "base").asString ?? ""
-    let prefix = gp(options, "prefix").asString ?? ""
-    let suffix = gp(options, "suffix").asString ?? ""
+    let basev = option(ctx, OPTION["base"]).asString ?? ""
+    let prefix = option(ctx, OPTION["path.prefix"]).asString ?? ""
+    let suffix = option(ctx, OPTION["path.suffix"]).asString ?? ""
 
     let specmap = ProjectNameSdk.VMap()
     specmap.entries["base"] = .string(basev)
@@ -162,13 +158,6 @@ public final class ProjectNameSDK {
     specmap.entries["body"] = gp(fetchargs, "body")
     specmap.entries["step"] = .string("start")
     ctx.spec = ProjectNameSdk.Spec(specmap)
-
-    // Merge user-provided headers.
-    if let uhm = gp(fetchargs, "headers").asMap {
-      for (k, v) in uhm.entries {
-        ctx.spec!.headers.entries[k] = v
-      }
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -195,17 +184,17 @@ public final class ProjectNameSDK {
 
   // Is this raw-access op permitted by the SDK's allow.op option?
   private func opAllowed(_ op: String) -> Bool {
-    return allowed(gpath(options, "allow", "op"), op)
+    return allows(option(rootctx, DERIVED.allowop), op)
   }
 
   private func opDenied(_ op: String) -> ProjectNameSdk.VMap {
-    let allow = gpath(options, "allow", "op").asString ?? ""
+    let allow = listText(option(rootctx, OPTION["allow.op"]))
     let r = ProjectNameSdk.VMap()
     r.entries["ok"] = .bool(false)
     r.entries["err"] = .nat(ProjectNameError(
       op + "_allow",
       "ProjectNameSDK: \(op): operation not allowed by SDK option "
-        + "allow.op value: \"\(allow)\"", nil))
+        + optionPath("allow.op") + " value: \"\(allow)\"", nil))
     return r
   }
 
@@ -228,10 +217,8 @@ public final class ProjectNameSDK {
       return r
     }
 
-    let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
-    let ctrl = gp(fetchargs, "ctrl").asMap ?? ProjectNameSdk.VMap()
-
-    let ctx = utility.makeContext(["opname": "direct", "ctrl": ctrl], rootctx)
+    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargsIn)], rootctx)
+    ctx.out["direct"] = fetchargsIn ?? ProjectNameSdk.VMap()
 
     let url = gp(fetchdef, "url").asString ?? ""
 
@@ -360,15 +347,19 @@ public final class ProjectNameSDK {
 
   // <[SLOT]>
 
-  public static func testSDK(_ testoptsIn: ProjectNameSdk.VMap?, _ sdkoptsIn: ProjectNameSdk.VMap?) -> ProjectNameSDK {
+  public static func testSDK(_ testoptsIn: ProjectNameSdk.VMap?, _ sdkoptsIn: ProjectNameSdk.VMap?) throws -> ProjectNameSDK {
     let sdkopts = clone(.map(sdkoptsIn ?? ProjectNameSdk.VMap())).asMap ?? ProjectNameSdk.VMap()
 
     let testopts = clone(.map(testoptsIn ?? ProjectNameSdk.VMap())).asMap ?? ProjectNameSdk.VMap()
     testopts.entries["active"] = .bool(true)
 
-    _ = try? setpath(.map(sdkopts), jtp("feature", "test"), .map(testopts))
+    // Each test option goes where the model places it.
+    _ = try? setpath(.map(sdkopts), .string(optionPath("feature") + ".test"), .map(ProjectNameSdk.VMap()))
+    for (key, val) in testopts.entries {
+      _ = try? setpath(.map(sdkopts), .string(featurePath("test", key)), val)
+    }
 
-    let sdk = ProjectNameSDK(sdkopts)
+    let sdk = try ProjectNameSDK(sdkopts)
     sdk.mode = "test"
     return sdk
   }

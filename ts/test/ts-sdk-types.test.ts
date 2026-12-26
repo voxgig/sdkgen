@@ -9,7 +9,9 @@ import { entityClassName, opTypeName } from '../dist/sdkgen.js'
 
 import { bundledModule } from './generateharness'
 
-const { isTsSdkType, isTsReservedType, tsSafeTypeName, tsMatchTypeName, tsTypeName } = bundledModule('ts')
+const {
+  isTsSdkType, isTsReservedType, tsSafeTypeName, tsActionTypeName, tsMatchTypeName, tsTypeName,
+} = bundledModule('ts')
 const { goMatchTypeName, goConstructorName: entityConstructorName } = bundledModule('go')
 const { pyMatchTypeName } = bundledModule('py')
 
@@ -174,5 +176,16 @@ describe('ts match type names', () => {
     const names = Object.keys(coll).map(match)
     deepStrictEqual(names.filter((n) => held.has(n)), [])
     strictEqual(new Set(names).size, names.length)
+  })
+
+  test('the type of the actions of an operation steps aside for an entity of its name', () => {
+    const named = (...Names: string[]) => Object.fromEntries(Names.map((Name) =>
+      [Name.toLowerCase(), { name: Name.toLowerCase(), Name, fields: {}, op: { create: {}, load: {} } }]))
+    const alone = named('Job')
+    deepStrictEqual(['create', 'load'].map((op) => tsActionTypeName(alone.job, op, alone)),
+      ['JobCreateAction', 'JobLoadAction'])
+    const held = named('Job', 'JobCreateAction', 'JobCreateAction2')
+    deepStrictEqual(['create', 'load'].map((op) => tsActionTypeName(held.job, op, held)),
+      ['JobCreateAction3', 'JobLoadAction'])
   })
 })

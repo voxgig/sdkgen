@@ -32,7 +32,7 @@
 ;; Each case: {:label :kind :entity :op :point}. A raw body of bytes that is
 ;; no slot's write is the operation's own, :rawbody.
 (defn- cases []
-  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
              point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
              [kind side] [[:encoded "body"] [:rawsend "body"] [:bare "body"] [:rawread "response"]]
@@ -56,7 +56,7 @@
   (let [pts (fn [ent opname] (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) [])))
         bin? (fn [node] (and (= "raw" (vs/getprop node "kind")) (true? (vs/getprop node "binary"))))
         slot (fn [point] (or (vs/getprop (vs/getprop point "select") "$action") ""))]
-    (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+    (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
                :let [reads (distinct (for [p (pts ent "load") :when (bin? (vs/getprop p "response"))] (slot p)))]
                c (concat
                   (when (seq reads) [{:label (str ename ": data-set refuses a binary source") :kind :refuse :entity ename}])
@@ -184,7 +184,7 @@
   (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk)))
 
 (defn- run-case [{:keys [kind entity op action point] :as c} net base]
-  (let [sdk (client/make-sdk (vs/jm "base" base "auth" nil))
+  (let [sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false))))
         ent ((ens entity "make") sdk nil)
         opfn (when op (ens entity op))
         answer (fn [type body] (reset! (:answer net) {:type type :body body}))
@@ -228,7 +228,7 @@
         (t/is-eq (get-in (arrived) [:headers "content-type"]) (vs/getprop rb "media") "content type"))
 
       :bare
-      (let [small (client/make-sdk (vs/jm "base" base "auth" nil "maxBuffer" 1024))
+      (let [small (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false) "limit" (vs/jm "buffer" 1024))))
             ent ((ens entity "make") small nil)
             pulled (atom 0)
             stream (proxy [java.io.InputStream] []
@@ -340,7 +340,7 @@
                       (handle [_ ex]
                         (let [^HttpExchange ex ex
                               sent (.readAllBytes (.getRequestBody ex))
-                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(core/lower k) (first hv)]))
                               {:keys [type ^bytes body] :or {type "application/json" body (byte-array 0)}} @(:answer net)]
                           (swap! (:arrivals net) conj {:method (.getRequestMethod ex) :headers headers :body sent})
                           (.add (.getResponseHeaders ex) "Content-Type" type)
@@ -388,7 +388,7 @@
 (def ^:private CAPABILITY "CAPSIG-q1w2e3r4t5")
 
 (defn- origin-slots []
-  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              opname ["load" "update" "patch" "create"]
              point (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) []))
              :let [rs (vs/getprop point "response") rb (vs/getprop point "body")
@@ -407,7 +407,7 @@
                       (handle [_ ex]
                         (let [^HttpExchange ex ex
                               sent (.readAllBytes (.getRequestBody ex))
-                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(core/lower k) (first hv)]))
                               method (.getRequestMethod ex)
                               path (.getPath (.getRequestURI ex))
                               url (str (.getRequestURI ex))
@@ -432,19 +432,21 @@
     server))
 
 (defn- origin-opts [api want hosts]
-  (t/signed (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
-                   "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
-                               want (doto (.put "x-want" want)))
-                   "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))))
+  (t/signed (doto (t/credential SECRET SECRET)
+              (.putAll ^java.util.Map
+                       (vs/jm "base" api "clean" (vs/jm "values" (vs/jt SECRET))
+                              "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
+                                          want (doto (.put "x-want" want)))
+                              "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))))))
 
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
-  ([api want hosts] (client/make-sdk (origin-opts api want hosts))))
+  ([api want hosts] (client/make-sdk (t/at-path (origin-opts api want hosts)))))
 
 ;; A signer that hashes the body cannot read a stream, so a stream goes out on
 ;; the scheme keyed pins; nil where the API declares none.
 (defn- stream-sdk [api]
-  (when-let [opts (t/keyed (origin-opts api nil nil))] (client/make-sdk opts)))
+  (when-let [opts (t/keyed (origin-opts api nil nil))] (client/make-sdk (t/at-path opts))))
 
 ;; The credential where a listener may see it: where this API's own auth puts
 ;; it (a header, a Basic pair, a cookie, the query), or in the header these
@@ -662,7 +664,7 @@
     [server pool]))
 
 (defn- limits-sdk [base limits]
-  (client/make-sdk (vs/jm "base" base "auth" nil "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits))))))
+  (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false) "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits)))))))
 
 (defn- run-limits [rec]
   (let [[server ^java.util.concurrent.ExecutorService pool] (limits-listener)
@@ -718,7 +720,7 @@
 ;; type, identity and length rules by the functions the feature uses.
 
 (defn- core-slot []
-  (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/make-config) "entity")))
+  (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/shared-config) "entity")))
                p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
                :let [rs (vs/getprop p "response")]
                :let [action (vs/getprop (vs/getprop p "select") "$action")]
@@ -733,7 +735,7 @@
                 (reset! sent (vs/getprop fd "headers"))
                 [(vs/jm "status" 200 "statusText" "OK" "headers" (apply vs/jm (mapcat identity headers))
                         "json" (fn [] nil) "stream" body) nil])
-        c (client/make-sdk (vs/jm "base" "http://api.test" "auth" nil "system" (vs/jm "fetch" fetch)))
+        c (client/make-sdk (t/at-path (vs/jm "base" "http://api.test" "auth" (vs/jm "active" false) "system" (vs/jm "fetch" fetch))))
         ens (fn [sym] (requiring-resolve (symbol (str "sdk.entity." (:entity slot)) sym)))
         ent ((ens "make") c nil)
         ids (apply vs/jm (mapcat (fn [p] [p "p1"]) (:params slot)))]

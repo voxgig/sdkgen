@@ -531,7 +531,7 @@ func (f *BinaryFeature) Stream(gctx context.Context, call *core.BinaryCall, opts
 		cancel = func() {}
 	}
 	return plugin.Reader(next, cancel, func() map[string]any { return copyInfo(transfer.Info) },
-		func() { transfer.Tick(true) }).(core.BinaryReader), nil
+		func() { transfer.Report(true) }).(core.BinaryReader), nil
 }
 
 func (f *BinaryFeature) Pipe(gctx context.Context, call *core.BinaryCall, target any, opts,
@@ -774,23 +774,25 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 	transfer.IfNoneMatch, _ = opts["ifNoneMatch"].(string)
 	progress, _ := ctrl["progress"].(func(map[string]any))
 	var last time.Time
-	transfer.Tick = func(final bool) {
+	transfer.Tick = func(final bool) func() {
 		now := time.Now()
-		if nil != progress && (final || progressInterval <= now.Sub(last)) {
-			last = now
-			var total any
-			if transfer.HasTotal {
-				total = transfer.Total
-			}
-			restarted := 1 < transfer.Attempt
-			if nil != transfer.Restarted {
-				restarted = *transfer.Restarted
-			}
-			report(progress, map[string]any{
-				"slot": transfer.Slot, "direction": transfer.Direction, "count": transfer.Count,
-				"total": total, "attempt": transfer.Attempt, "restarted": restarted,
-			})
+		if nil == progress || (!final && now.Sub(last) < progressInterval) {
+			return nil
 		}
+		last = now
+		var total any
+		if transfer.HasTotal {
+			total = transfer.Total
+		}
+		restarted := 1 < transfer.Attempt
+		if nil != transfer.Restarted {
+			restarted = *transfer.Restarted
+		}
+		state := map[string]any{
+			"slot": transfer.Slot, "direction": transfer.Direction, "count": transfer.Count,
+			"total": total, "attempt": transfer.Attempt, "restarted": restarted,
+		}
+		return func() { report(progress, state) }
 	}
 	transfer.Owner = f
 	return transfer
@@ -855,7 +857,7 @@ func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, 
 
 func (f *BinaryFeature) finish(call *core.BinaryCall, transfer *core.Transfer) {
 	f.record(call, transfer)
-	transfer.Tick(true)
+	transfer.Report(true)
 }
 
 func (f *BinaryFeature) record(call *core.BinaryCall, transfer *core.Transfer) {
@@ -1010,7 +1012,8 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	if memory {
 		expect.cap, expect.capName, expect.hasCap = max, core.OptionPath("limit.buffer"), true
 	} else if !expect.hasLength {
-		expect.cap, expect.capName, expect.hasCap = optNumber(f.options, "maxBytes", 1073741824), "maxBytes", true
+		expect.cap, expect.capName, expect.hasCap = optNumber(f.options, "maxBytes", 1073741824),
+			core.FeaturePath("binary", "maxBytes"), true
 	}
 
 	algorithm, value, invalid := OfferedDigest(headerValue(headers, "content-digest"))
@@ -1035,10 +1038,11 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	if "" == algorithm && requireDigest && !resuming {
 		if encoded {
 			return nil, ctx.MakeError("binary_digest_required", "The server answered a coded file, "+
-				"whose digest cannot be verified, and this SDK requires one (option requireDigest).")
+				"whose digest cannot be verified, and this SDK requires one (option "+
+				core.FeaturePath("binary", "requireDigest")+").")
 		}
 		return nil, ctx.MakeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 "+
-			"digest, and this SDK requires one (option requireDigest).")
+			"digest, and this SDK requires one (option "+core.FeaturePath("binary", "requireDigest")+").")
 	}
 	if "" != algorithm {
 		plugin, has := f.plugins["digest"].(digestPlugin)
@@ -1105,7 +1109,7 @@ func (f *BinaryFeature) verified(gctx context.Context, ctx *core.Context, next f
 			if nil != expect.hasher {
 				expect.hasher.Write(chunk)
 			}
-			transfer.Tick(false)
+			transfer.Report(false)
 			return chunk, nil
 		}
 

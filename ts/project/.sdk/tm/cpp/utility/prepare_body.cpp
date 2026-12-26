@@ -70,9 +70,17 @@ Value encodeBody(CtxPtr ctx, const std::string& kind, const Value& data) {
   return Value(encoded.body);
 }
 
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments.
+Value undeclaredBody(const Value& body) {
+  return Struct::isempty(body) ? Value::undef() : body;
+}
+
 }  // namespace
 
 Value prepareBody(CtxPtr ctx) {
+  std::string kind = as_str(getp(getp(ctx->point, "body"), "kind"));
+  Value body = Value::undef();
   if (ctx->op->input == "data") {
     liftSources(ctx);
     if (isRawRequest(ctx->point)) {
@@ -87,14 +95,13 @@ Value prepareBody(CtxPtr ctx) {
       }
       return nullptr != src ? Value(src->data) : rawBody(ctx->lifted);
     }
-    Value body = ctx->utility->transformRequest(ctx);
-    std::string kind = as_str(getp(getp(ctx->point, "body"), "kind"));
+    body = ctx->utility->transformRequest(ctx);
     if ("form" == kind || "multipart" == kind) return encodeBody(ctx, kind, body);
-    return body;
+  } else {
+    Value fields = getp(ctx->point, "fields");
+    if (fields.is_list() && !fields.as_list()->empty()) body = matchBody(ctx, fields);
   }
-  Value fields = getp(ctx->point, "fields");
-  if (fields.is_list() && !fields.as_list()->empty()) return matchBody(ctx, fields);
-  return Value::undef();
+  return "none" == kind ? undeclaredBody(body) : body;
 }
 
 }  // namespace util

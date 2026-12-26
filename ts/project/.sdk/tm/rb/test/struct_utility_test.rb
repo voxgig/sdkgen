@@ -583,11 +583,24 @@ class StructUtilityTest < Minitest::Test
     "range" => false,
     "rest" => false,
     "like" => false,
+    "keys" => false,
+    "match" => false,
+    "contains" => false,
+    "unique" => false,
+    "if" => false,
+    "defs" => false,
     "unknown" => false,
   }.freeze
 
+  # A project corpus older than these groups lacks them, so each is skipped
+  # by name there rather than failed.
+  NEWER_GROUPS = %w[keys match contains unique if defs].freeze
+
   VALIDATE_GROUPS.each do |name, null_flag|
     define_method("test_validate_#{name}") do
+      if NEWER_GROUPS.include?(name) && !@spec["validate"].key?(name)
+        skip("corpus predates struct.validate.#{name} - refresh .sdk/test/struct from create-sdkgen")
+      end
       @runsetflags.call(@spec["validate"][name], null_flag ? {} : { "null" => false }, lambda { |vin|
         ProjectNameStruct.validate(vin["data"], vin["spec"], vin["inj"])
       })

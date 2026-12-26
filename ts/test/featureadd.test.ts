@@ -228,3 +228,33 @@ describe('feature add from an external package', () => {
       'the skip was not reported')
   })
 })
+
+
+describe('feature add and the features a target carries', () => {
+
+  test('a target that does not carry the feature is told so, not warned of missing source', async () => {
+    const sdk = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-carries-'))
+    try {
+      Fs.mkdirSync(Path.join(sdk, 'tm', 'bare'), { recursive: true })
+      Fs.mkdirSync(Path.join(sdk, 'tm', 'plain'), { recursive: true })
+
+      const log = recordLog()
+      const project = makeProject({
+        target: {
+          bare: { name: 'bare', base: sdk, feature: { carries: { log: true } } },
+          plain: { name: 'plain', base: sdk },
+        },
+        log,
+      })
+      await feature_add(['retry'], project.actx)
+
+      const about = (point: string): string[] =>
+        log.lines.filter((l: any) => point === l.point).map((l: any) => l.level + ' ' + l.target)
+      deepStrictEqual(about('feature-not-carried'), ['info bare'])
+      deepStrictEqual(about('feature-source-missing'), ['warn plain'])
+    }
+    finally {
+      Fs.rmSync(sdk, { recursive: true, force: true })
+    }
+  })
+})

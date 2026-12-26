@@ -163,10 +163,11 @@ function stripAction(reqdata: any) {
 
 
 // A header, cookie or query argument travels where prepareHeaders or
-// prepareQuery sends it, so the body is built from the request data without
-// it, unless the point marks it as a field the body keeps.
+// prepareQuery sends it, and a `path` one in the URL, so the body is built
+// from the request data without it, unless the point marks it as a field the
+// body keeps.
 function routedArgNames(ctx: Context): string[] {
-  return [...callArgs(ctx, 'header'), ...callArgs(ctx, 'cookie'), ...callArgs(ctx, 'query')]
+  return ['header', 'cookie', 'query', 'path'].flatMap((kind) => callArgs(ctx, kind))
     .map((arg) => arg.name)
     .filter((name) => !fieldArg(ctx, name))
 }

@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: unreadable_body
 
 local media = require("utility.media")
+local ascii = require("utility.ascii")
 
 local PREVIEW_LENGTH = 160
 
@@ -56,7 +57,7 @@ local function unreadable_body(ctx, status, headers, text, sent, failed)
     return tostring(failed) .. " (" .. detail .. ")"
   end
 
-  if ctype == "" or string.find(string.lower(ctype), "json", 1, true) then
+  if ctype == "" or string.find(ascii.lower(ctype), "json", 1, true) then
     return ctx:make_error("response_json_invalid",
       "response: body is not valid JSON (" .. detail .. ")")
   end

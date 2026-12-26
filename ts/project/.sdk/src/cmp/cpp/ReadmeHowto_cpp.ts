@@ -1,29 +1,17 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppEscape } from './utility_cpp'
+import { cppVarName, testExample } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct C++ literal for a field's canonical type.
-function cppLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'Value(nullptr)'
-  if ('INTEGER' === k || 'NUMBER' === k) return 'Value(1)'
-  if ('BOOLEAN' === k) return 'Value(true)'
-  if ('ARRAY' === k) return 'vlist()'
-  if ('OBJECT' === k) return 'vmap()'
-  return 'Value("example")'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -38,37 +26,18 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const acc = exampleEntity ? cppVarName(exampleEntity.name) : 'entity'
   const eVar = acc
-  // Model-driven id key: null when the entity has no id-like field.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'Value::undef()'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `vmap({${items.map((it: any) => `{"${cppEscape(it.name)}", ${it.name === idF ? 'Value("test01")' : cppLit(it.type)}}`).join(', ')}})`
-      : 'Value::undef()'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `vmap({${chosen.map((it: any) => `{"${cppEscape(it.name)}", ${cppLit(it.type)}}`).join(', ')}})`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `vmap({${chosen.map((it: any) => `{"${cppEscape(it.name)}", ${cppLit(it.type)}}`).join(', ')}})`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per mock record, and throws on error.
-for (const auto& ${eVar} : client->${acc}()->list(${testArg}, Value::undef())) {
+for (const auto& ${eVar} : client->${acc}()->list(${test.arg}, Value::undef())) {
   std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
 }`
     : primaryOp
     ? `// Entity ops return the entity and throw on error.
-SdkEntityPtr ${eVar} = client->${acc}()->${primaryOp}(${testArg}, Value::undef());
+SdkEntityPtr ${eVar} = client->${acc}()->${primaryOp}(${test.arg}, Value::undef());
 // ${eVar}->data() is the mock response record
 std::cout << Struct::jsonify(${eVar}->data()) << std::endl;`
     : `Value result = client->direct(vmap({
@@ -133,17 +102,14 @@ std::cout << Struct::jsonify(getp(fetchdef, "headers")) << std::endl;
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required. The test
-feature installs an in-memory mock transport:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`cpp
-auto client = ${model.const.Name}SDK::testSDK();
+auto client = ${test.client};
 
 ${testModeExample}
 \`\`\`
-
-You can seed the mock store by passing test options — see the generated
-\`test/\` suite for worked examples.
 
 ### Run live tests
 

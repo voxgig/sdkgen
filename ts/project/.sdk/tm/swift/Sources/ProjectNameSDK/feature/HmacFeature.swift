@@ -33,7 +33,7 @@ public final class HmacFeature: BaseFeature {
       return
     }
 
-    format = hmacSigningFormat(ctx.options)
+    format = hmacSigningFormat(ctx)
     guard let format = format else {
       return
     }
@@ -58,20 +58,20 @@ public final class HmacFeature: BaseFeature {
 
   private func sign(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                     _ format: VMap) throws -> VMap {
-    let opts = ctx.options ?? VMap()
-    let testmode = gpath(opts, "__derived__", "testmode") == .bool(true)
+    let testmode = option(ctx, DERIVED.testmode) == .bool(true)
 
-    let held = (gp(ctx.shared, "secrets").asNative as? () -> String)?() ?? ""
-    let id = held.isEmpty ? (gp(opts, "apikey").asString ?? "") : held
-    let secret = gp(opts, "secret").asString ?? ""
+    let scheme = hmacSigningScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    let secret = heldOption(ctx, slotId(scheme, "secret")).asString ?? ""
+    let id = heldOption(ctx, slotId(scheme, "id")).asString ?? ""
     if id.isEmpty || secret.isEmpty {
       if testmode { return fetchdef }
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret"
-        + " options, and " + (id.isEmpty ? "apikey" : "secret") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the "
+        + hmacSlotPath(scheme, "id") + " and " + hmacSlotPath(scheme, "secret") + " options, and "
+        + hmacSlotPath(scheme, id.isEmpty ? "id" : "secret") + " is not set")
     }
 
-    let scheme = gpath(opts, "__derived__", "scheme").asMap ?? VMap()
-    if let digest = uncarriedDigest(scheme) {
+    if let scheme = scheme, let digest = uncarriedDigest(scheme) {
       var sdkname = gpath(ctx.config, "main", "name").asString ?? ""
       if sdkname.isEmpty { sdkname = "SDK" }
       throw refuse(ctx, "hmac_digest",
@@ -80,7 +80,8 @@ public final class HmacFeature: BaseFeature {
 
     let decode = gp(format, "decode").asString ?? ""
     guard let key = hmacKeyBytes(secret, decode) else {
-      throw refuse(ctx, "hmac_secret", "the secret option is not " + decode)
+      throw refuse(ctx, "hmac_secret", "the " + hmacSlotPath(scheme, "secret") + " option is not "
+        + decode)
     }
 
     let signParts = hmacParts(format, "sign")
@@ -102,11 +103,12 @@ public final class HmacFeature: BaseFeature {
       fetchdef = hmacWithBodyType(fetchdef)
     }
 
-    let seam = testmode ? gp(opts, "system") : .noval
+    let seamNonce = testmode ? option(ctx, OPTION["system.nonce"]) : .noval
+    let seamNow = testmode ? option(ctx, OPTION["system.now"]) : .noval
     let (host, path, search) = hmacSplitURL(url)
-    let nonce = gp(seam, "nonce").asString ?? hmacEncode(
+    let nonce = seamNonce.asString ?? hmacEncode(
       hmacRandom(hmacNonceSize(format)), gpath(format, "nonce", "output").asString ?? "")
-    let ms: Int64 = gp(seam, "now").asDouble.map { Int64($0 * 1000) }
+    let ms: Int64 = seamNow.asDouble.map { Int64($0 * 1000) }
       ?? Int64(Date().timeIntervalSince1970 * 1000)
 
     var values: [String: String] = [
@@ -147,13 +149,18 @@ public final class HmacFeature: BaseFeature {
   }
 }
 
-// The chosen scheme's format; none where the client authenticates some other way.
-private func hmacSigningFormat(_ options: VMap?) -> VMap? {
-  if gp(options, "auth").asMap == nil
-    || "hmac" != gpath(options, "__derived__", "scheme", "kind").asString {
-    return nil
-  }
-  return gpath(options, "__derived__", "scheme", "hmac").asMap
+// The chosen set's signing scheme; none where the client authenticates some other way.
+private func hmacSigningScheme(_ ctx: Context) -> VMap? {
+  setSchemes(authSet(ctx)).first(where: { "hmac" == gp($0, "kind").asString })
+}
+
+private func hmacSigningFormat(_ ctx: Context) -> VMap? {
+  gp(hmacSigningScheme(ctx), "hmac").asMap
+}
+
+// Where a caller sets the option a slot of the scheme reads.
+private func hmacSlotPath(_ scheme: VMap?, _ slot: String) -> String {
+  optionPath(slotId(scheme, slot) ?? slot)
 }
 
 private func hmacParts(_ format: VMap, _ key: String) -> [String] {

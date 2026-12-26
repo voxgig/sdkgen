@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { zigVarName } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
@@ -27,7 +27,7 @@ const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
     .map((o) => '`' + o + '`').join(', ')
 
   if (exampleEntity) {
-    Content(`The SDK exposes the API as semantic **Entities** — for example \`client.${zigVarName(exampleEntity.name)}(h.vnull())\` —${'' === opList ? '' : ` each
+    Content(`The SDK exposes the API as semantic **Entities** — for example \`client.${zigAccessor(exampleEntity.name)}(h.vnull())\` —${'' === opList ? '' : ` each
 carrying a small, uniform set of operations (${opList})`} instead of raw URL
 paths and query strings. You work with named resources and verbs, which
 keeps the cognitive load low.

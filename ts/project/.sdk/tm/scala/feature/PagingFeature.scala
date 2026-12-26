@@ -3,6 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.regex.{Matcher, Pattern}
 import SCALAPACKAGE.core.{Context, SdkClient}
+import SCALAPACKAGE.utility.OptionUtility
 import SCALAPACKAGE.utility.struct.Struct
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -20,6 +21,7 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._paging record).
+  private val lock = new Object()
   var last: JMap[String, Object] = null
 
   private val LINK_NEXT_RE: Pattern =
@@ -244,9 +246,11 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
 
     // A link to another origin is recorded, never followed, and ends the walk.
     val base: String =
-      if (ctx.spec != null) ctx.spec.base
-      else if (ctx.options != null && ctx.options.get("base").isInstanceOf[String]) ctx.options.get("base").asInstanceOf[String]
-      else ""
+      (if (ctx.spec != null) ctx.spec.base
+      else OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))) match {
+        case s: String => s
+        case _ => ""
+      }
     paging.get("next") match {
       case link: String if ctx.spec != null => paging.put("next", PagingFeature.resolve(link, ctx.spec.url))
       case _ =>
@@ -274,7 +278,9 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     }
 
     result.paging = paging
-    this.last = paging
+    lock.synchronized {
+      this.last = paging
+    }
 
     if (ctx.ctrl != null) {
       // The Context shares the caller's paging map by reference, so refill
@@ -351,8 +357,8 @@ object PagingFeature {
   }
 
   def foreign(link: String, base: String): Boolean = {
-    val origin = originOf(link).toLowerCase
-    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase
+    val origin = originOf(link).toLowerCase(java.util.Locale.ROOT)
+    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase(java.util.Locale.ROOT)
   }
 
   private val Scheme = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
@@ -419,6 +425,7 @@ object PagingFeature {
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""
+    spec.followed = true
     spec.query = query
   }
 

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  opTypeName, entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots,
   entitySession,
 } from '@voxgig/sdkgen'
 
@@ -15,7 +15,7 @@ import {
 
 import { EntityOperation } from './EntityOperation_ts'
 
-import { tsMatchTypeName, tsTypeName } from './Language_ts'
+import { tsMatchTypeName, tsRequestTypes, tsTypeName } from './Language_ts'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -46,7 +46,7 @@ const Entity = cmp(function Entity(props: any) {
   const opnamesAll = Object.keys(entity.op || {})
   ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
     if (opnamesAll.includes(opname)) {
-      typeNames.push(opTypeName(entity.Name, opname))
+      typeNames.push(...tsRequestTypes(entity, opname, entityColl))
     }
   })
   const typeImport =

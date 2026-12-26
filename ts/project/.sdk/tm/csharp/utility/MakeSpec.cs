@@ -25,12 +25,11 @@ public static partial class SdkUtility
         }
 
         var point = ctx.Point;
-        var options = ctx.Options;
         var utility = ctx.Utility!;
 
-        var basev = StructUtils.GetProp(options, "base") as string ?? "";
-        var prefix = StructUtils.GetProp(options, "prefix") as string ?? "";
-        var suffix = StructUtils.GetProp(options, "suffix") as string ?? "";
+        var basev = SdkOption.Option(ctx, SdkOption.OPTION["base"]) as string ?? "";
+        var prefix = SdkOption.Option(ctx, SdkOption.OPTION["path.prefix"]) as string ?? "";
+        var suffix = SdkOption.Option(ctx, SdkOption.OPTION["path.suffix"]) as string ?? "";
 
         var parts = StructUtils.GetProp(point, "parts") as List<object?>;
 
@@ -45,15 +44,14 @@ public static partial class SdkUtility
 
         ctx.Spec.Method = utility.PrepareMethod(ctx);
 
-        var allowMethodVal = StructUtils.GetPath(options, StructUtils.Jt("allow", "method"));
-        var allowMethod = allowMethodVal as string ?? "";
         // null-safe: an op outside the convention resolves NO method (see
         // PrepareMethod), which the allow list can never contain.
-        if (!global::ProjectNameSdk.Helpers.Allowed(allowMethodVal, ctx.Spec.Method))
+        if (!SdkOption.Allows(SdkOption.Option(ctx, SdkOption.DERIVED.AllowMethod), ctx.Spec.Method))
         {
+            var allowMethod = SdkOption.ListText(SdkOption.Option(ctx, SdkOption.OPTION["allow.method"]));
             throw ctx.MakeError("spec_method_allow",
-                "Method \"" + ctx.Spec.Method +
-                "\" not allowed by SDK option allow.method value: \"" + allowMethod + "\"");
+                "Method \"" + ctx.Spec.Method + "\" not allowed by SDK option " +
+                SdkOption.Path("allow.method") + " value: \"" + allowMethod + "\"");
         }
 
         ctx.Spec.Params = utility.PrepareParams(ctx);
@@ -104,14 +102,16 @@ public static partial class SdkUtility
             ctx.Ctrl.Explain["spec"] = ctx.Spec;
         }
 
-        // Whatever PrepareAuth sets in the query, under whichever name, is the
-        // credential; a key it leaves as it was is the caller's.
+        // Whatever PrepareAuth sets in the query, under whichever name, is a
+        // credential, and so is what the caller sends under a scheme's name.
         var query = new Dictionary<string, object?>(ctx.Spec.Query);
 
         var spec = utility.PrepareAuth(ctx);
 
+        var names = CredentialNames(ctx, ConfigSets(ctx));
         spec.AuthQuery = spec.Query
-            .Where(e => !query.TryGetValue(e.Key, out var was) || !Equals(was, e.Value))
+            .Where(e => !query.TryGetValue(e.Key, out var was) || !Equals(was, e.Value) ||
+                names.Contains(Placed("query", e.Key)))
             .Select(e => e.Key)
             .ToList();
 

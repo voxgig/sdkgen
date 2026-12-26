@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -92,7 +94,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`perl
@@ -148,7 +150,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map() -> hashref\`
+    Content(`#### \`options() -> hashref\`
 
 Return a deep copy of the current SDK options.
 
@@ -164,10 +166,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`hashref\` wit
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`$fetchargs->{path}\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`$fetchargs->{path}\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`$fetchargs->{method}\` | \`string\` | HTTP method (default: \`'GET'\`). |
 | \`$fetchargs->{params}\` | \`hashref\` | Path parameter values. |
-| \`$fetchargs->{query}\` | \`hashref\` | Query string parameters. |
+| \`$fetchargs->{query}\` | \`hashref\` | Query string parameters, added after a query in the path. |
 | \`$fetchargs->{headers}\` | \`hashref\` | Request headers (merged with defaults). |
 | \`$fetchargs->{body}\` | \`any\` | Request body (hashrefs are JSON-serialized). |
 
@@ -225,31 +227,7 @@ my $${eVar} = $client->${ent.Name};
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -320,12 +298,12 @@ my $result = $client->${ent.Name}->create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    ${perlStringLiteral(it.name)} => ${perlLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    # ')
 
             Content(`\`\`\`perl
 my $result = $client->${ent.Name}->${opname}({
-${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-});
+${updateLines}});
 \`\`\`
 
 `)
@@ -398,25 +376,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`perl
+        Content(`\`\`\`perl
 my $client = ${model.const.Name}SDK->new({
     'feature' => {
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        '${f.name}' => { 'active' => 1 },
+        off.map((f: any) => {
+          Content(`        '${f.name}' => { 'active' => 1 },
 `)
-      })
-      Content(`    },
+        })
+        Content(`    },
 });
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

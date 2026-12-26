@@ -34,7 +34,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, ident, showKey, showSecret)
+  const ctor = quickClient(model, target, ident, showKey, showSecret)
 
   // A type-correct C expression constructing a voxgig struct Value.
   const cLit = (type: any, placeholder: string = 'example'): string => {

@@ -4,16 +4,29 @@ import * as Path from 'node:path'
 
 import {
   camelify,
+  credentialIds,
   each,
   safeVarName,
   canonScalarKey,
   requiredItems,
+  envName,
+  fact,
+  clientPairs,
+  serverVariableOption,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG } from './Language_csharp'
 
 
 function projectPath(suffix?: string): string {
@@ -228,8 +241,69 @@ function csListMatch(entity: any): string {
 }
 
 
+// A Dictionary of option pairs, each at its record's path, nested as the
+// pairs are, `indent` levels in. A block is one line where `inline` says so.
+function csOptionMap(pairs: OptionPairs, indent: number = 0,
+  inline: (block: OptionPairs) => boolean = () => false): string {
+  const value = (v: any, depth: number): string =>
+    Array.isArray(v) ? csOptionMap(v, depth, inline) : v
+  if (inline(pairs)) {
+    return 'new Dictionary<string, object?> { ' + pairs.map(([key, v]) =>
+      '[' + csStringLiteral(key) + '] = ' + value(v, indent)).join(', ') + ' }'
+  }
+  const pad = '    '.repeat(indent)
+  const inner = '    '.repeat(indent + 1)
+  return 'new Dictionary<string, object?>\n' + pad + '{' + pairs.map(([key, v]) =>
+    '\n' + inner + '[' + csStringLiteral(key) + '] = ' + value(v, indent + 1) + ',').join('') +
+    '\n' + pad + '}'
+}
+
+
+// The options a quick start's client is given: its credential read from the
+// environment where the start shows one, each server variable the URL has no
+// default for, and each option the model requires.
+function quickOptions(model: any, target: any, showKey: boolean,
+  showSecret: boolean): OptionPairs {
+  const env = (name: string) => `Environment.GetEnvironmentVariable("${envName(model)}_${name}")`
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [first, second] = credentialIds(model)
+  return clientPairs(model, target, LANG, [
+    ...(showKey && null != first ? [[first, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != second ? [[second, env('SECRET')] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+}
+
+
+function quickClient(model: any, options: OptionPairs): string {
+  const SDK = model.const.Name + 'SDK'
+  return 0 === options.length ? `new ${SDK}()` : `new ${SDK}(${csOptionMap(options)})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'null' :
+    csOptionMap([['entity', [[ent.name, [[key, record]]]]]], 0, (block) => record === block)
+  return {
+    client: `${model.const.Name}SDK.TestSDK(${seed}, null)`,
+    arg: null == call ? 'null' : 0 === call.length ? 'new Dictionary<string, object?>()' :
+      csOptionMap(call, 0, () => true),
+    seeded: null != record,
+  }
+}
+
+
 export {
   csListMatch,
+  csOptionMap,
+  quickClient,
+  quickOptions,
   csLit,
   clean,
   csPascalName,
@@ -240,4 +314,5 @@ export {
   formatCsString,
   projectPath,
   xmlText,
+  testExample,
 }

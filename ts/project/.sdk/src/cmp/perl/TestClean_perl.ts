@@ -72,7 +72,7 @@ my %AUTH = (
 );
 
 my %CANARY = (
-  'apikey' => 'CANARY-APIKEY-k9x2m7q4p1',
+  'credential' => 'CANARY-APIKEY-k9x2m7q4p1',
   'secret' => 'CANARY-SECRET-w3e8r5t2y6',
   'header' => 'CANARY-HEADER-z1x4c7v0b3',
   'value' => 'CANARY-VALUE-n5m8b2v9c4',
@@ -94,7 +94,21 @@ my @FORMS;
 for my $v (sort values %CANARY) {
   push @FORMS, $v, MIME::Base64::encode_base64($v, ''), pct($v);
 }
-push @FORMS, MIME::Base64::encode_base64("$CANARY{apikey}:$CANARY{secret}", '');
+push @FORMS, MIME::Base64::encode_base64("$CANARY{credential}:$CANARY{secret}", '');
+
+# Every other credential record holds a canary of its own, which the client
+# registers by the record's secret flag, wherever the model moves it.
+my $OPTIONS = ${Name}TestRunner::option_table();
+my $FILLING = ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret});
+my @RECORDS = do {
+  my $i = 0;
+  map { [$_, 'CANARY-RECORD' . $i++ . '-' . ($_ =~ s/[^A-Za-z0-9]//gr) . '-q7w3e1'] }
+    grep { $OPTIONS->{$_}{active} && $OPTIONS->{$_}{secret}
+      && !defined ${Name}TestRunner::walk($FILLING, ${Name}TestRunner::setting_path($_)) } sort keys %$OPTIONS;
+};
+for my $record (@RECORDS) {
+  push @FORMS, $record->[1], MIME::Base64::encode_base64($record->[1], ''), pct($record->[1]);
+}
 
 # The marker a body of bytes carries.
 my $CONTENT = 'CANARY-CONTENT-b7n3v9x1c5';
@@ -368,7 +382,7 @@ sub unread_response {
 
   sub PreDone {
     my ($s, $ctx) = @_;
-    $ctx->{result}{stream} = sub { die "stream saw $CANARY{apikey}\\n" };
+    $ctx->{result}{stream} = sub { die "stream saw $CANARY{credential}\\n" };
     return;
   }
 }
@@ -445,12 +459,13 @@ my @SCENARIOS = (
   }],
   ['notfound', sub { return (response(404, { 'error' => 'no such record' }), undef) }],
   ['server', sub { return (response(500, { 'error' => 'boom' }), undef) }],
+  # The URL of a client whose key goes in the query.
   ['transport', sub {
     my ($url) = @_;
-    return (undef, "socket hang up (URL was: \\"$url\\")");
+    return (undef, "socket hang up (URL was: \\"$url?key=$CANARY{credential}\\")");
   }],
   # The SDK's own error, its code quoting a registered value.
-  ['coded', sub { return (undef, ${Name}Error->new("denied_$CANARY{apikey}", 'coded failure')) }],
+  ['coded', sub { return (undef, ${Name}Error->new("denied_$CANARY{credential}", 'coded failure')) }],
   ['notjson', sub {
     return ({
       'status' => 200, 'statusText' => 'OK', 'headers' => {},
@@ -473,11 +488,18 @@ sub has_feature {
   return (Voxgig::Struct::ismap($f) && defined $f->{$name}) ? 1 : 0;
 }
 
-# Offline, as every generated suite is: the test OPTION resolves a required
-# server variable to test-<name>, and installs no transport.
+# Offline, as every generated suite is: test mode resolves a required server
+# variable to test-<name>, and with the test feature off the scenario's own
+# transport answers.
 sub offline {
   my ($opts) = @_;
-  return { %$opts, 'test' => { 'active' => 1 } };
+  my %out = ( %$opts, 'test' => { 'active' => 1 } );
+  if (has_feature('test')) {
+    my $feature = 'HASH' eq ref $opts->{feature} ? $opts->{feature} : {};
+    my $test = 'HASH' eq ref $feature->{test} ? $feature->{test} : {};
+    $out{feature} = { %$feature, 'test' => { 'active' => 0, %$test } };
+  }
+  return \\%out;
 }
 
 # A client the sweep cannot build leaves nothing swept: a harness error, not a
@@ -490,34 +512,46 @@ sub construct {
   return $client;
 }
 
+# The options the client's set binds, its credential's first.
+my @KEYS = ${Name}TestRunner::set_ids(${Name}TestRunner::set_of());
+
+# The values a client registers to mask: with no credential option, the
+# credential canary too, as the scenarios quote it.
+my @VALUES = ($CANARY{value}, @KEYS ? () : $CANARY{credential});
+
 # A signing scheme places no credential in the request: its signature is
 # written on the transport's own copy, which no diagnostic reads.
 my $SIGNS = do {
-  my $sdk = construct({ 'apikey' => $CANARY{apikey}, 'secret' => $CANARY{secret} });
-  my $name = ${Name}Helpers::gpath(${Name}TestRunner::at_home($sdk->options_map()), 'auth.scheme');
-  my ($scheme) = grep { Voxgig::Struct::ismap($_) && defined $name && ($_->{name} // '') eq $name }
-    @{ $sdk->get_root_ctx()->{config}{schemes} // [] };
-  'hmac' eq ((defined $scheme ? $scheme->{kind} : undef) // '');
+  my $sdk = construct(${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}));
+  my $name = ${Name}Helpers::gpath(${Name}TestRunner::at_home($sdk->options()), 'auth.scheme');
+  my ($set) = grep { Voxgig::Struct::ismap($_) && defined $name && ($_->{name} // '') eq $name }
+    @{ $sdk->get_root_ctx()->{config}{sets} // [] };
+  my @schemes = defined $set && Voxgig::Struct::islist($set->{scheme}) ? @{ $set->{scheme} } : ();
+  defined $set && !grep { 'hmac' ne ($_->{kind} // '') } @schemes;
 };
+
+# A sink that keeps, in the sinks given, what the named feature hands it.
+sub capture {
+  my ($sinks, $name) = @_;
+  return sub { push @$sinks, forms($name, $_[0]); return };
+}
 
 # Every diagnostic feature this SDK ships, each with a capturing sink.
 sub diagnostics {
   my ($sinks) = @_;
-  my $capture = sub {
-    my ($name) = @_;
-    return sub { push @$sinks, forms($name, $_[0]); return };
-  };
   my %feature;
   $feature{log} = { 'active' => 1,
     'logger' => sub { push @$sinks, { 'name' => 'log', 'text' => "$_[0]" }; return } }
     if has_feature('log');
-  $feature{debug} = { 'active' => 1, 'trace' => 1, 'onEntry' => $capture->('debug') } if has_feature('debug');
-  $feature{audit} = { 'active' => 1, 'sink' => $capture->('audit') } if has_feature('audit');
-  $feature{telemetry} = { 'active' => 1, 'exporter' => $capture->('telemetry') }
+  $feature{debug} = { 'active' => 1, 'trace' => 1, 'sink' => capture($sinks, 'debug') }
+    if has_feature('debug');
+  $feature{audit} = { 'active' => 1, 'sink' => capture($sinks, 'audit') } if has_feature('audit');
+  $feature{telemetry} = { 'active' => 1, 'exporter' => capture($sinks, 'telemetry') }
     if has_feature('telemetry');
-  $feature{cost} = { 'active' => 1, 'sink' => $capture->('cost') } if has_feature('cost');
+  $feature{cost} = { 'active' => 1, 'sink' => capture($sinks, 'cost') } if has_feature('cost');
   $feature{metrics} = { 'active' => 1 } if has_feature('metrics');
   $feature{clienttrack} = { 'active' => 1 } if has_feature('clienttrack');
+  $feature{retry} = { 'active' => 1, 'count' => 1, 'delay' => { 'min' => 0 } } if has_feature('retry');
   return \\%feature;
 }
 
@@ -525,10 +559,9 @@ sub make_sdk {
   my ($scenario, $sinks, $cleanopts, $extra, $auth) = @_;
   my $respond = $scenario->[1];
   my $opts = {
-    'apikey' => $CANARY{apikey},
-    'secret' => $CANARY{secret},
+    %{ ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}) },
     'headers' => { 'X-Custom-Token' => $CANARY{header} },
-    'clean' => { 'values' => $CANARY{value}, %{ $cleanopts || {} } },
+    'clean' => { 'values' => [@VALUES], %{ $cleanopts || {} } },
     'feature' => diagnostics($sinks),
     'extend' => [ ${Name}CleanCaptureFeature->new($sinks), @{ $extra || [] } ],
     'utility' => { 'fetcher' => sub {
@@ -536,6 +569,7 @@ sub make_sdk {
       return $respond->($url, $fetchdef);
     } },
   };
+  ${Name}TestRunner::place($opts, ${Name}TestRunner::setting_path($_->[0]), $_->[1]) for @RECORDS;
   $opts->{auth} = $auth if defined $auth;
   return construct($opts);
 }
@@ -565,7 +599,7 @@ sub accessors {
 # arguments, else with every path parameter its points declare filled in.
 sub usable_op {
   my $plain = construct({
-    'apikey' => $CANARY{apikey},
+    %{ ${Name}TestRunner::credential($CANARY{credential}) },
     'utility' => { 'fetcher' => sub { return (response(200, { 'id' => 'i1' }), undef) } },
   });
 
@@ -598,7 +632,7 @@ sub usable_op {
 # The first operation with a point that sends a raw body the model marks
 # binary, with every path parameter of that point filled in.
 sub binary_op {
-  my $plain = construct({ 'apikey' => $CANARY{apikey} });
+  my $plain = construct(${Name}TestRunner::credential($CANARY{credential}));
   my %found = accessors($plain);
   my $entities = ${Name}Config::shared_config()->{entity} || {};
   for my $entname (sort keys %found) {
@@ -660,7 +694,7 @@ sub drive {
 # create whose point sends them, an unnamed one only beside an unnamed read.
 # Each with what its point needs filled in.
 sub binary_slots {
-  my $plain = construct({ 'apikey' => $CANARY{apikey} });
+  my $plain = construct(${Name}TestRunner::credential($CANARY{credential}));
   my %found = accessors($plain);
   my $entities = ${Name}Config::shared_config()->{entity} || {};
   my $raw = sub {
@@ -753,11 +787,10 @@ sub capability_sdk {
   $feature->{hmac} = { 'active' => 1 } if $SIGNS;
   my $client = eval { ${Name}TestRunner::extended_client({
     'base' => 'https://api.example.test',
-    'apikey' => $CANARY{apikey},
-    'secret' => $CANARY{secret},
+    %{ ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}) },
     'feature' => $feature,
     'extend' => [ ${Name}CleanCaptureFeature->new($sinks) ],
-    'clean' => { 'values' => $CANARY{value}, %{ $cleanopts || {} } },
+    'clean' => { 'values' => [@VALUES], %{ $cleanopts || {} } },
   }) };
   die "clean harness: the client could not be constructed, so nothing was swept: $@"
     unless defined $client;
@@ -813,26 +846,33 @@ SKIP: {
       $errors{$key} = $err if defined $err;
       $explains{$key} = $ctrl->{explain} if defined $ctrl->{explain};
       push @sinks, forms('sdk', $sdk);
+      push @sinks, forms('retry', $sdk->{_retry}) if defined $sdk->{_retry};
     }
   }
 
   # A name given at run time replaces the declared one: the match leaves out
-  # whichever name prepare_auth placed.
-  drive(make_sdk($SCENARIOS[0], \\@sinks, undef, undef, { 'name' => 'zzcred' }),
-    $target, {}, \\@sinks);
+  # whichever name prepare_auth placed. A set of several schemes takes no
+  # name.
+  my $chosen = ${Name}TestRunner::set_of() // {};
+  if (scalar(@{ $chosen->{scheme} // [] }) < 2) {
+    drive(make_sdk($SCENARIOS[0], \\@sinks, undef, undef, { 'name' => 'zzcred' }),
+      $target, {}, \\@sinks);
+  }
 
   # A credential mistyped as a map is rejected by validation, whose message
   # quotes the value it rejected.
-  my $rejected;
-  eval {
-    ${Name}SDK->new(${Name}TestRunner::at_path(offline({
-      'apikey' => { 'value' => $CANARY{apikey} },
-      'clean' => { 'values' => $CANARY{value} },
-    })));
-    1;
-  } or $rejected = $@;
-  ok(defined $rejected, 'a credential mistyped as a map is rejected');
-  push @sinks, forms('rejected', $rejected) if defined $rejected;
+  if (@KEYS) {
+    my $rejected;
+    eval {
+      ${Name}SDK->new(${Name}TestRunner::at_path(offline({
+        %{ ${Name}TestRunner::credential({ 'value' => $CANARY{credential} }) },
+        'clean' => { 'values' => [$CANARY{value}] },
+      })));
+      1;
+    } or $rejected = $@;
+    ok(defined $rejected, 'a credential mistyped as a map is rejected');
+    push @sinks, forms('rejected', $rejected) if defined $rejected;
+  }
 
   # An error a feature hook dies with, quoting the request, skips make_error.
   # The variant dying only in PreUnexpected reaches make_error's own firing
@@ -878,7 +918,7 @@ SKIP: {
   # An exception object of another class, its message quoting the key,
   # leaves an operation and a stream as the SDK's error with that message
   # cleaned; the object is its cause. direct() hands back a fetcher's own.
-  my $own = ${Name}CleanOwnError->new("hook saw $CANARY{apikey}");
+  my $own = ${Name}CleanOwnError->new("hook saw $CANARY{credential}");
   my $same = sub { return (ref $_[0] && Scalar::Util::refaddr($_[0]) == Scalar::Util::refaddr($own)) ? 1 : 0 };
   my $wraps = sub {
     my ($err) = @_;
@@ -918,13 +958,14 @@ SKIP: {
   } };
 
   # The generated config's own clean block is read beside the caller's, and
-  # is not changed by it.
+  # is not changed by it. In test mode, where a required option is not asked for.
   my $util = $hooked->get_utility();
-  my $cfgclean = { 'keys' => 'zzsens', 'values' => $CANARY{config} };
+  my $cfgclean = { 'keys' => ['zzsens'], 'values' => [$CANARY{config}] };
   my $cfgctx = $util->{make_context}->({
     'utility' => $util,
     'config' => { 'options' => ${Name}TestRunner::at_path({ 'clean' => $cfgclean }) },
-    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'values' => $CANARY{value} } }),
+    'options' => ${Name}TestRunner::at_path({
+      'clean' => { 'values' => [$CANARY{value}] }, 'test' => { 'active' => Voxgig::Struct::JTRUE() } }),
   }, undef);
   $cfgctx->{options} = $util->{make_options}->($cfgctx);
   my $seeded = $util->{clean}->($cfgctx, "config $CANARY{config} caller $CANARY{value}");
@@ -932,25 +973,24 @@ SKIP: {
   is($seeded, "config $MASK caller $MASK", "the config's clean values are registered");
   is_deeply($util->{clean}->($cfgctx, { 'my_zzsens' => 'x', 'other' => 'y' }),
     { 'my_zzsens' => $MASK, 'other' => 'y' }, "the config's clean keys apply");
-  is_deeply($cfgclean, { 'keys' => 'zzsens', 'values' => $CANARY{config} },
+  is_deeply($cfgclean, { 'keys' => ['zzsens'], 'values' => [$CANARY{config}] },
     "the config's clean block is unchanged");
 
   # A clean setting registers nothing, wherever the model places it.
   my $keysctx = $util->{make_context}->({
     'utility' => $util,
     'config' => { 'options' => {} },
-    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'keys' => 'key,pass' } }),
+    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'keys' => ['key', 'pass'] } }),
   }, undef);
   $keysctx->{options} = $util->{make_options}->($keysctx);
-  is($util->{clean}->($keysctx, 'a key,pass b'), 'a key,pass b',
+  is($util->{clean}->($keysctx, 'a key pass b'), 'a key pass b',
     'a clean keys list is not registered as a secret');
   is_deeply($util->{clean}->($keysctx, { 'pass' => 'v' }), { 'pass' => $MASK },
     'the clean keys list applies');
 
   # With no clean option at all, the schema defaults still apply.
   my $bare = construct({
-    'apikey' => $CANARY{apikey},
-    'secret' => $CANARY{secret},
+    %{ ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}) },
     'headers' => { 'X-Custom-Token' => $CANARY{header} },
     'utility' => { 'fetcher' => sub {
       my (undef, $url, $fetchdef) = @_;
@@ -961,11 +1001,10 @@ SKIP: {
     'the 404 fails without a clean option');
 
   # A feature's name is not a field name: only the sensitive names inside
-  # its settings register. An entity block, of per-entity settings or seeded
-  # records keyed by entity name and id, is not read at all, and nor are
-  # rbac's rules, keyed by entity and operation names.
+  # its settings register. Seeded records keyed by entity name and id are
+  # not read at all, and nor are rbac's rules, keyed by entity and operation names.
   my $featured = construct({
-    'apikey' => $CANARY{apikey},
+    %{ ${Name}TestRunner::credential($CANARY{credential}) },
     'feature' => {
       'zzsecrets' => { 'active' => 0, 'kind' => 'PLAINSETTING-q8w2e4r6' },
       'zzfeat' => { 'active' => 0, 'apitoken' => 'FEATTOKEN-z9y8x7w6' },
@@ -973,28 +1012,30 @@ SKIP: {
       'test' => { 'active' => 0, 'entity' => {
         'zztoken' => { 'ZZTOKEN01' => { 'note' => 'PLAINRECORD-t5r3e1w9' } } } },
     },
-    'entity' => { 'zztoken' => { 'alias' => { 'zzkey' => 'PLAINALIAS-m2n4b6v8' } } },
   });
   my $fclean = $featured->get_utility()->{clean};
   my $fplain = $fclean->($featured->get_root_ctx(), 'kind PLAINSETTING-q8w2e4r6');
   my $ftoken = $fclean->($featured->get_root_ctx(), 'token FEATTOKEN-z9y8x7w6');
   my $frecord = $fclean->($featured->get_root_ctx(), 'record PLAINRECORD-t5r3e1w9');
-  my $falias = $fclean->($featured->get_root_ctx(), 'alias PLAINALIAS-m2n4b6v8');
   my $frule = $fclean->($featured->get_root_ctx(), 'rule PLAINRULE-k7j5h3g1');
 
   # The clean registry holds every credential in plain form, and is no option.
-  my $held = ${Name}TestRunner::at_home(construct({ 'apikey' => $CANARY{apikey} })->options_map());
+  my $held = ${Name}TestRunner::at_home(
+    construct(${Name}TestRunner::credential($CANARY{credential}))->options());
   my $heldjson = $JSON->encode($held);
-  my $heldquoted = $JSON->encode([$CANARY{apikey}]) =~ s/^\\[|\\]$//gr;
-  is($held->{apikey}, $CANARY{apikey}, 'options_map keeps the apikey the caller set');
+  my $heldquoted = $JSON->encode([$CANARY{credential}]) =~ s/^\\[|\\]$//gr;
+  is(@KEYS ? ${Name}TestRunner::walk($held, $KEYS[0]) : undef, @KEYS ? $CANARY{credential} : undef,
+    'options keeps the credential the caller set');
   is_deeply([ leaks($heldjson =~ s/\\Q$heldquoted\\E//r) ], [],
-    'options_map carries no credential beyond the option the caller set')
+    'options carries no credential beyond the option the caller set')
     or diag($heldjson);
 
   my @leaked = grep { @{ $_->{found} } }
     map { { 'name' => $_->{name}, 'found' => [ leaks($_->{text}) ] } } @sinks;
 
   note(sprintf('clean: swept %d surface(s), %d leak(s)', scalar(@sinks), scalar(@leaked)));
+  note('clean: ' . scalar(@RECORDS) . ' other credential record(s) carried a canary'
+    . (@RECORDS ? ': ' . join(', ', map { ${Name}TestRunner::path_of($_->[0]) } @RECORDS) : ''));
 
   is(scalar(@leaked), 0, 'no credential leaves the SDK in any form')
     or diag('credential leaked through: ' . join('; ',
@@ -1029,6 +1070,12 @@ SKIP: {
   ok(Scalar::Util::blessed($coded) && $coded->isa('${Name}Error')
     && $coded->{code} eq "denied_$MASK", 'the coded error keeps its code, masked');
 
+  if (has_feature('retry')) {
+    my $retried = make_sdk($SCENARIOS[3], []);
+    drive($retried, $target, {}, []);
+    like($retried->{_retry}{retries}[0]{error}, qr/\\?key=\\Q$MASK\\E/, 'the retry record is masked');
+  }
+
   ok(ref $speccopy && !Scalar::Util::blessed($speccopy)
     && Scalar::Util::refaddr($speccopy) != $speclean->{live},
     'a spec cleaned on its own is a plain copy, not the live spec');
@@ -1038,7 +1085,6 @@ SKIP: {
   is($fplain, 'kind PLAINSETTING-q8w2e4r6', "a feature's name does not register its settings");
   is($ftoken, "token $MASK", 'a sensitive setting inside a feature registers');
   is($frecord, 'record PLAINRECORD-t5r3e1w9', 'the records a test entity block seeds do not register');
-  is($falias, 'alias PLAINALIAS-m2n4b6v8', 'a per-entity setting does not register');
   is($frule, 'rule PLAINRULE-k7j5h3g1', 'an rbac rule keyed by entity and operation does not register');
 
   my $explained = $explains{'ok/explain'} || {};
@@ -1068,9 +1114,9 @@ SKIP: {
     # With clean off the spec is the live object; the struct's own
     # serialiser prints every field.
     my $text = Voxgig::Struct::stringify($err->{spec});
-    my $pair = MIME::Base64::encode_base64("$CANARY{apikey}:$CANARY{secret}", '');
-    ok(index($text, $CANARY{apikey}) >= 0 || index($text, $pair) >= 0,
-      'the raw spec carries the credential when clean is off');
+    my $pair = MIME::Base64::encode_base64("$CANARY{credential}:$CANARY{secret}", '');
+    ok(index($text, $CANARY{credential}) >= 0 || (grep { index($text, $_->[1]) >= 0 } @RECORDS)
+      || index($text, $pair) >= 0, 'the raw spec carries the credential when clean is off');
   }
 }
 

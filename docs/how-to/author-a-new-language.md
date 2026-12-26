@@ -105,7 +105,9 @@ const LANG: Language = {
   // One type name per model type, for the typed models and the tables.
   type: {
     canon: { STRING: 'string', INTEGER: 'int', NUMBER: 'float', BOOLEAN: 'bool',
-      NULL: 'null', ARRAY: 'list', OBJECT: 'map', ANY: 'any' },
+      NULL: 'null', ARRAY: 'list', OBJECT: 'map', ANY: 'any',
+      // The content of a file, where the language's string does not hold bytes.
+      BINARY: 'bytes' },
     any: 'any',
   },
 

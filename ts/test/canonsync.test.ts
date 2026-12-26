@@ -90,7 +90,8 @@ describe('a bundled target that types its models covers every sentinel', () => {
   test('each has exactly the expected sentinels, and its any', () => {
     const bad: string[] = []
     for (const { t, type } of typed) {
-      const keys = Object.keys(type.canon).sort()
+      // `$BINARY` is the generator's own, which a language may leave to its string.
+      const keys = Object.keys(type.canon).filter((key) => 'BINARY' !== key).sort()
       if (keys.join() !== [...EXPECTED_SENTINELS].sort().join()) {
         bad.push(t + ': ' + keys.join(','))
       }

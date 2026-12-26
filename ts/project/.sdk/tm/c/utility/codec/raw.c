@@ -1,8 +1,8 @@
 // The bounded raw reader (mirrors utility/codec/RawCodec.ts).
 
 #include "index.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,13 +23,13 @@ static PNError* too_large(Context* ctx, const char* code, size_t max, long long 
 // The declared content-length when it is all digits, else -1.
 static long long declared_length(voxgig_value* headers) {
   const char* cl = response_header(headers, "content-length");
-  while (isspace((unsigned char)*cl)) cl++;
+  while (ascii_space((unsigned char)*cl)) cl++;
   size_t n = strlen(cl);
-  while (0 < n && isspace((unsigned char)cl[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)cl[n - 1])) n--;
   if (0 == n || 18 < n) return 0 == n ? -1 : (long long)1e18;
   long long v = 0;
   for (size_t i = 0; i < n; i++) {
-    if (!isdigit((unsigned char)cl[i])) return -1;
+    if (!ascii_digit((unsigned char)cl[i])) return -1;
     v = v * 10 + (cl[i] - '0');
   }
   return v;
@@ -75,7 +75,7 @@ static voxgig_value* read_bounded(Context* ctx, size_t max, const char* code, PN
 
 // The core read of a slot's bytes holds the rules the feature holds, by the
 // same functions: only a 200 carries the file; uncoded, of a declared type;
-// exactly its declared length, within maxBuffer; a read that fails is
+// exactly its declared length, within limit.buffer; a read that fails is
 // binary_truncated.
 static voxgig_value* read_file(Context* ctx, size_t max, PNError** err) {
   Response* response = ctx->response;

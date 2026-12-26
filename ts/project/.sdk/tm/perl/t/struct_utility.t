@@ -480,13 +480,23 @@ my $validate_spec = $struct_spec->{validate};
 my @validate_groups = (
   [basic => 0], [child => 1], [nof => 0], [exact => 1],
   [invalid => 0], [special => 1], [directive => 0], [all => 0],
-  [len => 0], [range => 0], [rest => 0], [like => 0], [unknown => 0],
+  [len => 0], [range => 0], [rest => 0], [like => 0],
+  [keys => 0], [match => 0], [contains => 0], [unique => 0], [if => 0],
+  [defs => 0], [unknown => 0],
 );
+
+# A project corpus older than these groups lacks them, so each is skipped by
+# name there rather than failed.
+my %newer_groups = map { $_ => 1 } qw(keys match contains unique if defs);
 
 for my $vg (@validate_groups) {
   my ($sec, $null) = @$vg;
-  grunflags("validate.$sec", $validate_spec->{$sec}, $null ? {} : { null => 0 },
-    sub { $S->{validate}->($_[0]{data}, $_[0]{spec}, $_[0]{inj}) });
+  SKIP: {
+    skip "corpus predates struct.validate.$sec - refresh .sdk/test/struct from create-sdkgen", 1
+      if $newer_groups{$sec} && !exists $validate_spec->{$sec};
+    grunflags("validate.$sec", $validate_spec->{$sec}, $null ? {} : { null => 0 },
+      sub { $S->{validate}->($_[0]{data}, $_[0]{spec}, $_[0]{inj}) });
+  }
 }
 
 {

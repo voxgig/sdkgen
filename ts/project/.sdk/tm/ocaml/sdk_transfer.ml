@@ -69,16 +69,18 @@ let register_location (ctx : ctx) (requested : string) (fetched : value) : unit 
      | _ -> ())
   | _ -> ()
 
+let binary_options (ctx : ctx) : value = Sdk_option.feature_options ctx "binary"
+
 (* A file transfer is bounded by a connect and an idle limit, never by a
  * deadline on the whole exchange. The SDK ships no transport and cannot
  * interrupt a supplied system.fetch, so the limits are checked where it
  * sees time pass: connect when the fetch first pulls the request body or
  * returns, idle at each pull of the request body and each chunk of the
- * response stream. The clock is options.feature.binary.now when given (a
- * suite's), else the wall clock of Sdk_helpers. *)
-let timed_transfer (options : value) (fetchdef : value) (send : value -> value * sdk_error option)
+ * response stream. The clock is the binary feature's now option when given
+ * (a suite's), else the wall clock of Sdk_helpers. *)
+let timed_transfer (ctx : ctx) (fetchdef : value) (send : value -> value * sdk_error option)
   : value * sdk_error option =
-  let bopts = getpath_s options "feature.binary" in
+  let bopts = binary_options ctx in
   let limit key dflt = float_of_int (Sdk_binary.numeric_option (getp bopts key) dflt) in
   let connect = limit "connect" 10000 and idle = limit "idle" 30000 in
   if connect <= 0. && idle <= 0. then send fetchdef
@@ -153,20 +155,20 @@ let timed_transfer (options : value) (fetchdef : value) (send : value -> value *
 
 let loopback_hosts = ["127.0.0.1"; "[::1]"; "localhost"]
 
-let transfer_hosts (options : value) : string list =
-  match getpath_s options "feature.binary.hosts" with
+let transfer_hosts (ctx : ctx) : string list =
+  match getp (binary_options ctx) "hosts" with
   | List r -> List.filter_map (function
       | Str h when String.trim h <> "" -> Some (String.lowercase_ascii (String.trim h))
       | _ -> None) !r
   | _ -> []
 
 (* Why a file transfer may not take a hop, or None. *)
-let hop_refusal (options : value) (upload : bool) (from : url_parts) (target : url_parts) : string option =
+let hop_refusal (ctx : ctx) (upload : bool) (from : url_parts) (target : url_parts) : string option =
   if target.u_scheme <> "http" && target.u_scheme <> "https" then Some "it leaves http and https"
   else if from.u_scheme = "https" && target.u_scheme = "http" then Some "it leaves https for http"
   else if origin_of from = origin_of target then None
   else begin
-    let hosts = transfer_hosts options in
+    let hosts = transfer_hosts ctx in
     let listed = List.mem target.u_hostname hosts || List.mem target.u_host hosts in
     if upload && not listed then Some "an upload never follows a redirect to another origin"
     else if hosts <> [] && not listed then

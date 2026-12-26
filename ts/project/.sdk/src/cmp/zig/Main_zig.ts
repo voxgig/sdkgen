@@ -148,9 +148,20 @@ const Main = cmp(async function Main(props: any) {
         },
 
         '#FeatureTestSteps': ({ indent }: any) => {
-          for (const fname of extraFeatures) {
+          const suites = extraFeatures.filter((fname: string) => null != FEATURE_TESTS[fname])
+          if (0 < suites.length) {
+            Content({ indent }, `// A test module reaches only its own directory, so a feature suite reaches
+// the shared harness, test/fh.zig, by module name.
+const fh_mod = b.createModule(.{
+    .root_source_file = b.path("test/fh.zig"),
+    .target = target,
+    .optimize = optimize,
+});
+fh_mod.addImport("sdk", sdk_mod);
+`)
+          }
+          for (const fname of suites) {
             const suite = FEATURE_TESTS[fname]
-            if (null == suite) continue
             Content({ indent }, `// The ${fname} feature suite: part of \`zig build test\`, and alone as
 // \`zig build test-${fname}\` (see FEATURE_TESTS in Main_zig).
 {
@@ -162,6 +173,7 @@ const Main = cmp(async function Main(props: any) {
     ${fname}_mod.addImport("voxgig-struct", struct_mod);
     ${fname}_mod.addImport("sdk", sdk_mod);
     ${fname}_mod.addImport("omni", omni_mod);
+    ${fname}_mod.addImport("fh", fh_mod);
     const ${fname}_test = b.addTest(.{ .root_module = ${fname}_mod, .filters = test_filters });
     const run_${fname} = b.addRunArtifact(${fname}_test);
     run_${fname}.has_side_effects = true;

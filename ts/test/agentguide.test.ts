@@ -9,7 +9,7 @@ import { Jostraca, Project, Folder } from 'jostraca'
 import { memfs } from 'memfs'
 
 import { AgentGuideTop, AgentGuide, AgentGuideFeature, applyFacts, SdkGen } from '../dist/sdkgen.js'
-import { STAGE, SCAFFOLD, makeModel as compileModel, makeRoot, layeredFs, makeLog } from './generateharness'
+import { STAGE, SCAFFOLD, bindBundled, makeModel as compileModel, makeRoot, layeredFs, makeLog } from './generateharness'
 
 
 const noop = () => {}
@@ -214,6 +214,19 @@ describe('AgentGuide — dir layout (ts/js)', () => {
     ok(find(files, 'ts/src/feature/log/AGENTS.md'), 'log feature guide co-located')
     ok(find(files, 'ts/src/feature/test/AGENTS.md'), 'test feature guide co-located')
     ok(agents!.includes('./src/feature/log/AGENTS.md'), 'links the feature guide')
+  })
+})
+
+
+describe('AgentGuide — the commands a target lists', () => {
+  test('make test alone where the language says its tests need no build first', async () => {
+    const T_JS = { name: 'js', title: 'JavaScript', ext: 'js', output: OUT }
+    const model = bindBundled(makeModel({ targets: { js: { active: true, ...T_JS } } }))
+    const commands = async (t: string) => /```bash\n# in this target directory[^\n]*\n([\s\S]*?)\n```/
+      .exec(find(await render(AgentGuide, { target: t }, t, { model }), t + '/AGENTS.md') ?? '')?.[1].split('\n')
+    deepStrictEqual(await commands('ts'), ['npm install', 'make test'])
+    deepStrictEqual(await commands('js'), ['npm install', 'make test'])
+    deepStrictEqual(await commands('go'), ['make build', 'make test'])
   })
 })
 

@@ -1,7 +1,7 @@
 #include "clean.hpp"
 
 #include <algorithm>
-#include <cctype>
+#include <cmath>
 #include <mutex>
 #include <shared_mutex>
 
@@ -25,31 +25,24 @@ std::string normkey(const std::string& key) {
   std::string out;
   for (char c : key) {
     if ('-' == c || '_' == c) continue;
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    out.push_back(ascii::lower(c));
   }
   return out;
 }
 
-std::vector<std::string> splitkeys(const Value& keys) {
+// The names a list of keys gives, each as a key is compared.
+std::vector<std::string> cleanKeys(const Value& keys) {
   std::vector<std::string> out;
-  for (const auto& k : splitvalues(keys)) {
+  for (const auto& k : cleanStrings(keys)) {
     std::string nk = normkey(k);
     if (!nk.empty()) out.push_back(nk);
   }
   return out;
 }
 
-// The spec carries numbers as strings, so every target reads it alike.
 long long count(const Value& v, long long dflt) {
-  if (v.is_number()) return 0 <= v.as_int() ? v.as_int() : dflt;
-  if (!v.is_string()) return dflt;
-  try {
-    size_t pos = 0;
-    long long n = std::stoll(v.as_string(), &pos);
-    return 0 <= n ? n : dflt;
-  } catch (...) {
-    return dflt;
-  }
+  double n = v.is_number() ? v.as_double() : -1;
+  return 0 <= n && n == std::floor(n) ? static_cast<long long>(n) : dflt;
 }
 
 // The encoded forms a value travels in: Basic and Bearer both carry base64,
@@ -293,26 +286,24 @@ std::string cleanBase64(const std::string& in) {
   return out;
 }
 
-std::vector<std::string> splitvalues(const Value& raw) {
+std::vector<std::string> cleanStrings(const Value& values) {
   std::vector<std::string> out;
-  if (raw.is_list()) {
-    for (const auto& v : *raw.as_list()) {
-      if (v.is_string() && !v.as_string().empty()) out.push_back(v.as_string());
-    }
-    return out;
+  if (!values.is_list()) return out;
+  for (const auto& v : *values.as_list()) {
+    if (v.is_string()) out.push_back(v.as_string());
   }
-  std::string text = raw.is_string() ? raw.as_string() : "";
-  size_t start = 0;
-  while (start <= text.size()) {
-    size_t comma = text.find(',', start);
-    std::string tok = std::string::npos == comma ? text.substr(start)
-                                                 : text.substr(start, comma - start);
-    size_t a = tok.find_first_not_of(" \t\r\n");
-    size_t b = tok.find_last_not_of(" \t\r\n");
-    tok = std::string::npos == a ? "" : tok.substr(a, b - a + 1);
-    if (!tok.empty()) out.push_back(tok);
-    if (std::string::npos == comma) break;
-    start = comma + 1;
+  return out;
+}
+
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+Value cleanDefaults() {
+  Value out = vmap();
+  for (const char* key : {"active", "keys", "values", "mask", "hint", "min"}) {
+    std::string id = std::string("clean.") + key;
+    const OptionEntry* entry = OPTION(id);
+    Value val = nullptr != entry && !entry->dflt.is_undef() ? Struct::clone(entry->dflt)
+      : optionWalk(sharedOptspec(), optionPath(id));
+    if (!val.is_undef()) map_put(out, key, val);
   }
   return out;
 }
@@ -321,7 +312,7 @@ std::vector<std::string> splitvalues(const Value& raw) {
 Value makeCleanConfig(const Value& cleanopts) {
   Value opts = cleanopts.is_map() ? cleanopts : vmap();
   Value keys = vlist();
-  for (const auto& k : splitkeys(getp(opts, "keys"))) keys.as_list()->push_back(Value(k));
+  for (const auto& k : cleanKeys(getp(opts, "keys"))) keys.as_list()->push_back(Value(k));
   Value mask = getp(opts, "mask");
   long long min = count(getp(opts, "min"), 4);
   Value cfg = vmap();
@@ -334,17 +325,11 @@ Value makeCleanConfig(const Value& cleanopts) {
   return cfg;
 }
 
-// A context without a registry (makeError is reached with a bare one) falls
-// back to the schema defaults, so nothing leaves raw for want of a
-// constructor.
+// A context without a registry (makeError is reached with a bare one) still
+// masks by the defaults.
 Value cleanConfig(CtxPtr ctx) {
   if (ctx && ctx->cleancfg.is_map()) return ctx->cleancfg;
-  Value opts = vmap();
-  for (const char* key : {"active", "keys", "mask", "hint", "min"}) {
-    Value val = optionWalk(sharedOptspec(), optionPath(std::string("clean.") + key));
-    if (!val.is_undef()) map_put(opts, key, val);
-  }
-  return makeCleanConfig(opts);
+  return makeCleanConfig(cleanDefaults());
 }
 
 Value cleanValues(const Value& cfg) {

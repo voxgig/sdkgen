@@ -45,46 +45,46 @@ sub normkey {
   return $k;
 }
 
-sub splitkeys {
+# The names a list of keys gives, each as a key is compared.
+sub clean_keys {
   my ($keys) = @_;
-  return [] unless defined $keys && !ref $keys;
-  return [ grep { '' ne $_ } map { normkey($_) } split /\s*,\s*/, "$keys" ];
+  return [ grep { '' ne $_ } map { normkey($_) } @{ clean_values($keys) } ];
 }
 
-# The comma-separated literal values a caller registers; a list is taken
-# as-is for a caller that has one.
-sub splitvalues {
+sub clean_values {
   my ($values) = @_;
-  if (Voxgig::Struct::islist($values)) {
-    return [ grep { defined $_ && !ref $_ } @$values ];
-  }
-  return [] unless defined $values && !ref $values;
-  return [ grep { '' ne $_ } split /\s*,\s*/, "$values" ];
+  return [] unless Voxgig::Struct::islist($values);
+  return [ grep { defined $_ && !ref $_ } @$values ];
 }
 
-# The spec carries numbers as strings, so every target reads it alike.
 sub count {
   my ($val, $dflt) = @_;
-  return $dflt unless defined $val && !ref $val && Scalar::Util::looks_like_number($val);
-  my $n = int($val);
-  return $n < 0 ? $dflt : $n;
+  return $dflt unless defined $val && !ref $val
+    && (Voxgig::Struct::typify($val) & Voxgig::Struct::T_integer()) && 0 <= $val;
+  return int($val);
+}
+
+# Each clean setting's default: the table's where the spec holds a type, else the spec's.
+# () -> HashRef
+sub clean_defaults {
+  my ($option, $optspec) = (ProjectNameSchema::option(), ProjectNameSchema::optspec());
+  return { map {
+    my $entry = $option->{"clean.$_"};
+    ($_ => defined $entry && defined $entry->{default} ? $entry->{default}
+      : ProjectNameHelpers::gpath($optspec, defined $entry ? $entry->{path} : "clean.$_"))
+  } qw(active keys values mask hint min) };
 }
 
 # The registry make_options builds; a context without one (make_error is
-# reached with a bare one) falls back to the schema defaults, so nothing
-# leaves raw for want of a constructor. A plain hash stands in for a context
-# before one exists (make_options).
+# reached with a bare one) still masks by the defaults. A plain hash stands
+# in for a context before one exists (make_options).
 # (ProjectNameContext|undef $ctx) -> HashRef
 sub config {
   my ($ctx) = @_;
   my $cfg = (defined $ctx && ref $ctx && (Scalar::Util::reftype($ctx) // '') eq 'HASH')
     ? $ctx->{cleancfg} : undef;
   return $cfg if Voxgig::Struct::ismap($cfg) && Voxgig::Struct::islist($cfg->{values});
-  my ($option, $optspec) = (ProjectNameSchema::option(), ProjectNameSchema::optspec());
-  return make_config({ map {
-    my $entry = $option->{"clean.$_"};
-    ($_ => ProjectNameHelpers::gpath($optspec, defined $entry ? $entry->{path} : "clean.$_"))
-  } qw(active keys mask hint min) });
+  return make_config(clean_defaults());
 }
 
 # (HashRef|undef $cleanopts) -> HashRef
@@ -94,7 +94,7 @@ sub make_config {
   my $min = count($o->{min}, 4);
   return {
     'active' => ProjectNameHelpers::is_false($o->{active}) ? 0 : 1,
-    'keys' => splitkeys($o->{keys}),
+    'keys' => clean_keys($o->{keys}),
     'values' => [],
     'mask' => (defined $o->{mask} && !ref $o->{mask}) ? "$o->{mask}" : '[redacted]',
     'hint' => count($o->{hint}, 0),
@@ -435,16 +435,14 @@ sub add_sensitive {
 }
 
 # A feature's name is not a field name: only the sensitive names inside its
-# settings count, so `secrets` does not make every setting a secret. Entity
-# blocks (per-entity settings, seeded records) hold no credential, and nor do
-# rbac's rules, keyed by entity and operation names.
+# settings count, so `secrets` does not make every setting a secret. The test
+# feature's entity data holds no credential, and nor do rbac's rules, keyed by
+# entity and operation names.
 # (ProjectNameContext|undef $ctx, HashRef $opts) -> undef
 sub add_options {
   my ($ctx, $opts) = @_;
   my %scan = %$opts;
   my $feature = delete $scan{feature};
-  delete $scan{entity};
-  $scan{test} = plain_settings($scan{test}) if exists $scan{test};
   add_sensitive($ctx, \%scan);
   my @blocks = Voxgig::Struct::ismap($feature)
     ? map { [$_, $feature->{$_}] } sort keys %$feature

@@ -54,3 +54,60 @@ public struct ParamDef {
 // Throws (typically ProjectNameError) on transport-level failure. A returned
 // `.noval` mirrors the go pipeline's (nil, nil) "no response".
 public typealias FetcherFunc = (Context, String, VMap) throws -> Value
+
+// One option of the table make-options builds: its slot, the path a caller
+// sets it at, the earlier paths a caller is refused at, its flags, and why no
+// scheme of the SDK reads it, where none does.
+public struct OptionEntry {
+  public let id: String
+  public let slot: Int
+  public let path: String
+  public let home: String?
+  public let was: [String]
+  public let active: Bool
+  public let required: Bool
+  public let secret: Bool
+  public let retired: String?
+  public let earlier: OptionEarlier?
+  // `default` is a Swift keyword, so the default is dflt.
+  public let dflt: Value
+  public let example: Value
+  public let feature: String?
+  public let key: String?
+  public let unused: String?
+
+  // An entry as the generated schema carries it.
+  init(_ id: String, _ entry: Value) {
+    self.id = id
+    slot = Int(gp(entry, "slot").asDouble ?? -1)
+    path = gp(entry, "path").asString ?? id
+    home = gp(entry, "home").asString
+    was = (gp(entry, "was").asList?.items ?? []).compactMap { $0.asString }
+    active = gp(entry, "active") == .bool(true)
+    required = gp(entry, "required") == .bool(true)
+    secret = gp(entry, "secret") == .bool(true)
+    retired = gp(entry, "retired").asString
+    earlier = OptionEarlier(gp(entry, "earlier"))
+    dflt = entry.asMap?.entries["default"] ?? .noval
+    example = entry.asMap?.entries["example"] ?? .noval
+    feature = gp(entry, "feature").asString
+    key = gp(entry, "key").asString
+    unused = gp(entry, "unused").asString
+  }
+}
+
+// A value of kind `from` at `at`, refused with `code` and `text`.
+public struct OptionEarlier {
+  public let at: String
+  public let from: String
+  public let code: String
+  public let text: String
+
+  init?(_ earlier: Value) {
+    guard earlier.isMap else { return nil }
+    at = gp(earlier, "at").asString ?? ""
+    from = gp(earlier, "from").asString ?? ""
+    code = gp(earlier, "code").asString ?? ""
+    text = gp(earlier, "text").asString ?? ""
+  }
+}

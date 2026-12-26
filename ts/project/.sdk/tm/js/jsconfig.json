@@ -1,8 +1,7 @@
 {
-  // Establishes the SDK folder as ONE JS program so the global JSDoc typedefs
-  // in src/*Types.js resolve from every file (op @param/@returns annotations
-  // reference them by bare name). checkJs stays off — add // @ts-check per
-  // file (or flip checkJs) to opt in to editor type-checking.
+  // Makes the SDK folder one JS program, so an editor reads the types of
+  // src/ProjectNameTypes.js at each op. checkJs stays off: add // @ts-check to
+  // a file (or flip checkJs) to opt in to type-checking.
   "compilerOptions": {
     "module": "commonjs",
     "target": "es2021",

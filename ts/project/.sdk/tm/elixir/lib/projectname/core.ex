@@ -21,7 +21,8 @@ defmodule ProjectName.Control do
       "transfer", S.getprop(m, "transfer"),
       "signal", S.getprop(m, "signal"),
       # One of the point's declared response types, sent as Accept.
-      "accept", S.getprop(m, "accept")
+      "accept", S.getprop(m, "accept"),
+      "headers", S.getprop(m, "headers")
     ])
   end
 end
@@ -49,7 +50,9 @@ defmodule ProjectName.Spec do
       "path", d.("path", ""),
       # The query parameters prepare_auth placed: the credential, which the
       # request sends and the entity's match leaves out.
-      "authquery", d.("authquery", S.jt([]))
+      "authquery", d.("authquery", S.jt([])),
+      # Whether the path is a followed link's, not the route's.
+      "followed", d.("followed", false)
     ])
   end
 end

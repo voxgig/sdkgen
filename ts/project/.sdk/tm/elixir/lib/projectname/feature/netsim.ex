@@ -63,8 +63,13 @@ defmodule ProjectName.Feature.Netsim do
 
   defp simulate_(f, ctx, url, fetchdef, inner) do
     opts = Feature.opts(f)
-    call = S.getprop(f, "calls") + 1
-    S.setprop(f, "calls", call)
+
+    call =
+      Feature.locked(f, fn ->
+        call = S.getprop(f, "calls") + 1
+        S.setprop(f, "calls", call)
+        call
+      end)
 
     # Record the simulated conditions for test/debug inspection.
     applied = S.jm([])
@@ -170,20 +175,28 @@ defmodule ProjectName.Feature.Netsim do
 
   # Deterministic 0..1 pseudo-random via a linear congruential generator.
   defp rand(f) do
-    seed = Bitwise.band(S.getprop(f, "seed") * 1103515245 + 12345, 0x7FFFFFFF)
-    S.setprop(f, "seed", seed)
-    seed / 0x7FFFFFFF
+    Feature.locked(f, fn ->
+      seed = Bitwise.band(S.getprop(f, "seed") * 1103515245 + 12345, 0x7FFFFFFF)
+      S.setprop(f, "seed", seed)
+      seed / 0x7FFFFFFF
+    end)
   end
 
   defp track(f, ctx, applied) do
     client = S.getprop(f, "client")
-    t = Feature.track_node(client, "_netsim", S.jm(["calls", 0, "applied", S.jt([])]))
-    S.setprop(t, "calls", S.getprop(t, "calls") + 1)
-    Feature.list_push(S.getprop(t, "applied"), applied)
-
     ctrl = S.getprop(ctx, "ctrl")
     explain = if ctrl != nil, do: S.getprop(ctrl, "explain"), else: nil
-    if S.ismap(explain), do: S.setprop(explain, "netsim", t)
+
+    # A call's explain record gets a copy of the record as this call left it.
+    seen =
+      Feature.locked(f, fn ->
+        t = Feature.track_node(client, "_netsim", S.jm(["calls", 0, "applied", S.jt([])]))
+        S.setprop(t, "calls", S.getprop(t, "calls") + 1)
+        Feature.list_push(S.getprop(t, "applied"), applied)
+        if S.ismap(explain), do: S.clone(t)
+      end)
+
+    if S.ismap(explain), do: S.setprop(explain, "netsim", seen)
     nil
   end
 

@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -85,7 +87,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`ruby
@@ -140,9 +142,9 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map -> Hash\`
+    Content(`#### \`options -> Hash\`
 
-Return a deep copy of the current SDK options.
+Return a deep copy of the current SDK options, made on each call.
 
 #### \`get_utility -> Utility\`
 
@@ -158,10 +160,10 @@ does not raise — inspect \`result["ok"]\`.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`String\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Hash\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs["query"]\` | \`Hash\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Hash\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Hash\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`any\` | Request body (hashes are JSON-serialized). |
 | \`fetchargs["ctrl"]\` | \`Hash\` | Control options (e.g. \`{ "explain" => true }\`). |
@@ -225,33 +227,7 @@ ${eVar} = client.${ent.Name}
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          // Only emit columns for operations this entity actually exposes —
-          // never advertise a create/update/remove column the entity lacks.
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -329,12 +305,12 @@ result = client.${ent.Name}.create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `  ${litString(LANG, it.name)} => ${rbLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '  # ')
 
             Content(`\`\`\`ruby
 result = client.${ent.Name}.${opname}({
-${updateLines}  # ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-})
+${updateLines}})
 \`\`\`
 
 `)
@@ -405,25 +381,28 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`ruby
+        Content(`\`\`\`ruby
 client = ${model.const.Name}SDK.new({
   "feature" => {
 `)
-      activeFeatures.map((f: any) => {
-        Content(`    "${f.name}" => { "active" => true },
+        off.map((f: any) => {
+          Content(`    "${f.name}" => { "active" => true },
 `)
-      })
-      Content(`  },
+        })
+        Content(`  },
 })
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,30 +15,11 @@ import {
 
 import { javaPackage } from './utility_java'
 
-import { LANG } from './Language_java'
-
-
-// Java keywords and reserved literals, which a record component takes with a
-// trailing underscore: Java has no escaped form.
-const JAVA_KEYWORDS = new Set<string>([
-  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char',
-  'class', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum',
-  'extends', 'final', 'finally', 'float', 'for', 'goto', 'if', 'implements',
-  'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new',
-  'package', 'private', 'protected', 'public', 'return', 'short', 'static',
-  'strictfp', 'super', 'switch', 'synchronized', 'this', 'throw', 'throws',
-  'transient', 'try', 'void', 'volatile', 'while',
-  'true', 'false', 'null', 'var', 'record', 'yield',
-])
+import { LANG, javaComponent } from './Language_java'
 
 
 function javaIdent(name: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
-}
-
-
-function javaComponent(name: string): string {
-  return JAVA_KEYWORDS.has(name) ? name + '_' : name
 }
 
 
@@ -47,29 +28,47 @@ function javaComponent(name: string): string {
 const RECORD_MAX_COMPONENTS = 254
 
 
-function emitRecord(typeName: string, items: any[], log?: any): void {
-  const seen = new Set<string>()
+function usableItems(typeName: string, items: any[], log?: any): any[] {
   const usable = items.filter((it: any) => {
     if (!it || null == it.name) {
       return false
     }
-    if (!javaIdent(it.name)) {
-      if (log && log.warn) {
-        log.warn({
-          point: 'entity-types-skip-field', typeName, field: it.name,
-          note: `java: field "${it.name}" of ${typeName} has no legal Java ` +
-            `identifier form; omitted from the typed model (still reachable ` +
-            `via the runtime map)`,
-        })
-      }
-      return false
+    if (!javaIdent(it.name) && log && log.warn) {
+      log.warn({
+        point: 'entity-types-skip-field', typeName, field: it.name,
+        note: `java: field "${it.name}" of ${typeName} has no legal Java ` +
+          `identifier form; omitted from the typed model (still reachable ` +
+          `via the runtime map)`,
+      })
     }
-    if (seen.has(javaComponent(it.name))) {
-      return false
-    }
-    seen.add(javaComponent(it.name))
-    return true
+    return javaIdent(it.name)
   })
+  const components = memberNames(usable.map((it: any) => it.name), javaComponent)
+  return usable.map((it: any, i: number) => ({ ...it, component: components[i] }))
+}
+
+
+function pastParameterLimit(usable: any[]): boolean {
+  return RECORD_MAX_COMPONENTS < usable.length
+}
+
+
+// The names left out below, which the wire still carries as they are written,
+// and the ones a component has another form of.
+function otherNames(items: any[], usable: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !javaIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  const forms = usable.filter((it: any) => it.name !== it.component)
+    .map((it: any) => `${it.component} is ${JSON.stringify(it.name)}`)
+  return (0 === names.length ? '' :
+    `  // Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`) +
+    (0 === forms.length ? '' : `  // On the wire, ${forms.join(', ')}.\n`)
+}
+
+
+function emitRecord(typeName: string, items: any[], log?: any): void {
+  const usable = usableItems(typeName, items, log)
+  Content(otherNames(items, usable))
 
   if (0 === usable.length) {
     Content(`  public record ${typeName}() {}
@@ -78,9 +77,9 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
     return
   }
 
-  if (RECORD_MAX_COMPONENTS < usable.length) {
+  if (pastParameterLimit(usable)) {
     const fields = usable
-      .map((it: any) => `    public ${canonToType(it.type, LANG)} ${javaComponent(it.name)};\n`)
+      .map((it: any) => `    public ${canonToType(it.type, LANG)} ${it.component};\n`)
       .join('')
     Content(`  // More components than a record holds: its constructor would take more
   // parameters than a JVM method can.
@@ -92,11 +91,51 @@ ${fields}  }
   }
 
   const params = usable
-    .map((it: any) => `${canonToType(it.type, LANG)} ${javaComponent(it.name)}`)
+    .map((it: any) => `${canonToType(it.type, LANG)} ${it.component}`)
     .join(', ')
   Content(`  public record ${typeName}(${params}) {}
 
 `)
+}
+
+
+function declaredTypes(model: any): { name: string, items: any[] }[] {
+  const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
+  // Every entity, active or not: a Root scaffolded before create-sdkgen
+  // filtered on `active` still generates class files for inactive entities,
+  // and a project keeps its Root until it re-scaffolds. Filter on `name`
+  // (always present), not `active`.
+  const entityList = deriveEntityNames(entity)
+  // Derive the PascalCase Name up-front — it is set LAZILY by names(), so an
+  // entity not yet named (e.g. a fieldless placeholder) would otherwise read
+  // `Name = undefined` below. Parity with the go/py/csharp emitter's fix.
+
+  const types: { name: string, items: any[] }[] = []
+  entityList.forEach((ent: any) => {
+    const Name = ent.Name
+    const fields = (ent.fields ? each(ent.fields) : [])
+      .filter((f: any) => f.a !== false)
+
+    types.push({ name: Name, items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
+
+    const ops = ent.op || {}
+    ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
+      if (null == ops[opname]) {
+        return
+      }
+
+      types.push({ name: opTypeName(Name, opname), items: opTypeShape(ent, opname).items })
+    })
+  })
+  return types
+}
+
+
+// The types the module declares as a class of members, not a record.
+function plainClassTypes(model: any): string[] {
+  return declaredTypes(model)
+    .filter((type) => pastParameterLimit(usableItems(type.name, type.items)))
+    .map((type) => type.name)
 }
 
 
@@ -108,14 +147,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const javapackage = props.javapackage || javaPackage(model)
 
   const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
-  // Every entity, active or not: a Root scaffolded before create-sdkgen
-  // filtered on `active` still generates class files for inactive entities,
-  // and a project keeps its Root until it re-scaffolds. Filter on `name`
-  // (always present), not `active`.
-  const entityList = deriveEntityNames(entity)
-  // Derive the PascalCase Name up-front — it is set LAZILY by names(), so an
-  // entity not yet named (e.g. a fieldless placeholder) would otherwise read
-  // `Name = undefined` below. Parity with the go/py/csharp emitter's fix.
+  const types = declaredTypes(model)
 
   warnEntityTypeCollisions(entity, log, LANG)
 
@@ -145,27 +177,7 @@ public final class ${model.const.Name}Types {
 
 `)
 
-    entityList.forEach((ent: any) => {
-      const Name = ent.Name
-      const fields = (ent.fields ? each(ent.fields) : [])
-        .filter((f: any) => f.a !== false)
-
-      emitRecord(Name, fields.map((f: any) => ({
-        name: f.n, type: f.t,
-      })), log)
-
-      const ops = ent.op || {}
-      ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
-        if (null == ops[opname]) {
-          return
-        }
-
-        const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
-
-        emitRecord(typeName, items, log)
-      })
-    })
+    types.forEach((type) => emitRecord(type.name, type.items, log))
 
     Content(`}
 `)
@@ -175,4 +187,5 @@ public final class ${model.const.Name}Types {
 
 export {
   EntityTypes,
+  plainClassTypes,
 }

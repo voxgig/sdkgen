@@ -53,7 +53,7 @@ int main(void) {
   // 2. direct() via a mock transport.
   CALLS = 0;
   voxgig_value* opts = cmap(3,
-    "auth", v_null(),
+    "auth", cmap(1, "active", v_bool(false)),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(mock_ok, NULL)));
   ProjectNameSDK* sdk = projectname_sdk_new(at_path(opts), NULL);
@@ -71,12 +71,12 @@ int main(void) {
   // 3. retry feature: 503,503,200 -> three transport calls, ok.
   CALLS = 0;
   voxgig_value* ropts = cmap(4,
-    "auth", v_null(),
+    "auth", cmap(1, "active", v_bool(false)),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(mock_retry, NULL)),
     "feature", cmap(1, "retry", cmap(3,
       "active", v_bool(true),
-      "minDelay", v_int(0),
+      "delay", cmap(1, "min", v_int(0)),
       "sleep", vfn(nosleep, NULL))));
   ProjectNameSDK* rsdk = projectname_sdk_new(at_path(ropts), NULL);
   PNError* rerr = NULL;
@@ -89,7 +89,7 @@ int main(void) {
 
   // 4. test mode: the mock offers no text, so a result has none.
   ProjectNameSDK* mocks[2] = {
-    t, test_sdk(cmap(1, "net", cmap(2, "failTimes", v_num(1), "failStatus", v_num(503))), NULL)};
+    t, test_sdk(cmap(1, "net", cmap(1, "fail", cmap(2, "times", v_num(1), "status", v_num(503)))), NULL)};
   for (int i = 0; i < 2; i++) {
     PNError* merr = NULL;
     voxgig_value* mres = sdk_direct(mocks[i],

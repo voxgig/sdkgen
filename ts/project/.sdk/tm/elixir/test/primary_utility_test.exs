@@ -38,7 +38,8 @@ defmodule ProjectName.PrimaryUtilityTest do
     testfile = Path.join(File.cwd!(), "SDKREL/.sdk/test/test.json")
     sdk = ProjectName.test()
     runner = O.make_runner(testfile, sdk)
-    {:ok, run: runner.("primary"), sdk: sdk}
+    run = runner.("primary")
+    {:ok, run: %{run | spec: O.translated_corpus(run.spec)}, sdk: sdk}
   end
 
   # --- corpus plumbing -----------------------------------------------------
@@ -105,6 +106,7 @@ defmodule ProjectName.PrimaryUtilityTest do
 
     ctx = ProjectName.Context.new(ctxmap, nil)
     S.setprop(ctx, "utility", util)
+
     S.setprop(ctx, "config", S.getprop(rootctx, "config"))
 
     if Keyword.get(opts, :client, false), do: S.setprop(ctx, "client", sdk)
@@ -232,14 +234,11 @@ defmodule ProjectName.PrimaryUtilityTest do
     out
   end
 
-  # Where this SDK's prepare_auth puts the credential, probed once over empty
-  # headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-  # credential, which rides the header bag under "cookie". A `scheme` given
-  # is the one the section's own client was pinned to.
-  defp auth_credential(scheme) do
-    auth = S.jm(["prefix", "", "basic", false])
-    if scheme != nil, do: S.setprop(auth, "scheme", scheme)
-    probe = ProjectName.test(nil, S.jm(["apikey", "PROBE", "auth", auth]))
+  # Where prepare_auth puts the credential of a client of these options,
+  # probed once over empty headers and query. `pair` is the `<scheme>=`
+  # lead-in of a cookie credential, which rides the header bag under "cookie".
+  defp auth_credential(authopts) do
+    probe = ProjectName.test(nil, O.at_path(O.bound(authopts, key: "PROBE")))
     specmap = S.jm(["headers", S.jm([]), "query", S.jm([]), "step", "s"])
     ctx = livectx(S.jm(["spec", specmap]), sdk: probe, client: true)
     U.prepare_auth(ctx)
@@ -346,7 +345,10 @@ defmodule ProjectName.PrimaryUtilityTest do
       vin = argnode(args, 0)
       ctx = livectx(S.jm([]), base)
       S.setprop(ctx, "config", S.getprop(vin, "config"))
-      S.setprop(ctx, "options", S.getprop(vin, "options"))
+      # Test mode, so a case may leave out an option this SDK requires.
+      options = S.clone(S.getprop(vin, "options") || S.jm([]))
+      S.setpath(options, O.path_of("test.active"), true)
+      S.setprop(ctx, "options", options)
       unwrap(U.make_options(ctx))
     end)
 
@@ -449,7 +451,7 @@ defmodule ProjectName.PrimaryUtilityTest do
   # none is the regression this section exists to catch.
   @tag :prepare_auth
   test "the prepareAuth corpus section, on this SDK's own credential", %{run: run} do
-    if nil == S.getprop(S.getprop(ProjectName.Config.shared_config(), "options"), "auth") do
+    if nil == S.getprop(O.at_home(S.getprop(ProjectName.Config.shared_config(), "options")), "auth") do
       IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <>
         "this SDK's config declares no auth, so it places no credential")
     else
@@ -460,15 +462,19 @@ defmodule ProjectName.PrimaryUtilityTest do
   defp prepare_auth_section(run) do
     O.reset_cases()
 
-    authopts = O.keyed(setup_opts(run.spec, "prepareAuth"))
+    # The case sends its key as given: a scheme that encodes or signs it cannot.
+    # Omni keys options where the generator sets them, so the setup goes there and back.
+    setup = O.at_home(setup_opts(run.spec, "prepareAuth"))
+    authopts = O.keyed(setup, O.raw())
 
     if authopts == nil do
-      IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <> O.unkeyed())
+      IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <>
+        if(nil == O.keyed(setup), do: O.unkeyed(), else: O.unraw()))
     else
-      cred = auth_credential(S.getpath(authopts, "auth.scheme"))
+      cred = auth_credential(authopts)
       assert cred != nil, "prepare_auth placed no credential in headers or query"
 
-      authsdk = ProjectName.test(nil, authopts)
+      authsdk = ProjectName.test(nil, O.at_path(authopts))
       node = auth_retarget(section(run.spec, "prepareAuth"), cred)
 
       run.runsetflags.(node, %{name: "primary.prepareAuth"}, fn args ->

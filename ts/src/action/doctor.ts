@@ -59,6 +59,8 @@ import { isTypeScript, missingExports } from '../helpers/exportnames'
 import { untestedTargets } from '../helpers/targetguard'
 import type { BrokenTarget } from '../helpers/targetguard'
 
+import { entityCollection } from '../helpers/opShape'
+
 
 const IGNORED_RE = /(~|-jostraca-off)$/
 
@@ -415,6 +417,31 @@ function orphanItem(
 }
 
 
+// `{entity}` in a superseded path stands for each entity of the model,
+// inactive ones too: an entity switched off can leave its old file behind.
+const ENTITY_SLOT = '{entity}'
+
+
+// The paths a target's model names as superseded, relative to its output.
+function supersededPaths(model: any, target: any): string[] {
+  const named = Object.values(entityCollection(model))
+    .map((entity: any) => entity?.name)
+    .filter((name: any) => 'string' === typeof name && '' !== name)
+    .sort()
+
+  const paths: string[] = []
+  for (const rel of (target?.superseded || []).map(String)) {
+    if (rel.includes(ENTITY_SLOT)) {
+      named.forEach((name: string) => paths.push(rel.split(ENTITY_SLOT).join(name)))
+    }
+    else {
+      paths.push(rel)
+    }
+  }
+  return paths
+}
+
+
 function supersededFiles(actx: ActionContext): string[] {
   const fs = actx.fs()
   const model = actx.model
@@ -424,8 +451,8 @@ function supersededFiles(actx: ActionContext): string[] {
 
   const found: string[] = []
   for (const tname of Object.keys(targets).sort()) {
-    for (const rel of (targets[tname].superseded || [])) {
-      const abs = Path.join(root, '..', tname, String(rel))
+    for (const rel of supersededPaths(model, targets[tname])) {
+      const abs = Path.join(root, '..', tname, rel)
       if (fs.existsSync(abs)) {
         found.push(abs)
       }
@@ -1732,4 +1759,5 @@ export {
   copyCheck,
   copyWarnings,
   refreshCommand,
+  supersededPaths,
 }

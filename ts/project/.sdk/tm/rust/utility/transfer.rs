@@ -321,12 +321,9 @@ pub const REDIRECT_MAX: usize = 5;
 const REDIRECT_STATUS: [u16; 5] = [301, 302, 303, 307, 308];
 const FILE_REDIRECT: [u16; 4] = [301, 302, 307, 308];
 
-// A request whose body was built from a binary source.
+// A request that lifted a value under a binary name: a source, or data, null included.
 pub fn carries_file(ctx: &Context) -> bool {
-    ctx.sources
-        .borrow()
-        .as_ref()
-        .map_or(false, |s| s.iter().any(|(_, l)| matches!(l, crate::utility::binary::Lifted::Source(_))))
+    ctx.sources.borrow().as_ref().map_or(false, |s| !s.is_empty())
 }
 
 // A transfer, or a request that carries a file: held to the hop rule
@@ -503,13 +500,13 @@ pub fn register_location(ctx: &Rc<Context>, requested: &str, headers: &Value) {
     }
 }
 
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if b'%' == bytes[i] && i + 3 <= bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+        if b'%' == bytes[i] {
+            if let Some(b) = text.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
                 out.push(b);
                 i += 3;
                 continue;
@@ -530,6 +527,7 @@ pub fn idempotent(ctx: &Rc<Context>, fetchdef: &Value) -> bool {
     }
     let name = feature_option(ctx, "idempotency", "header")
         .as_str()
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| "idempotency-key".to_string());
     match getp(fetchdef, "headers") {

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,9 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { zigVarName, zigListMatch } from './utility_zig'
+import { quickClient, zigVarName, zigListMatch } from './utility_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 
 // A type-correct zig expression constructing a voxgig struct Value for a
@@ -31,20 +31,12 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`.{ "apikey", h.vstr(init.environ_map.get("${envName(model)}_APIKEY") orelse "") },`] : []),
-    ...(showSecret ? [`.{ "secret", h.vstr(init.environ_map.get("${envName(model)}_SECRET") orelse "") },`] : []),
-    ...(0 === svars.length ? [] : [`.{ "server", h.jo(&.{ ` +
-      svars.map((v: any) => `.{ "${v.name}", h.vstr("<${v.name}>") }`).join(', ') + ` }) },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `sdk.${model.const.Name}SDK.new(h.vnull())`
-    : `sdk.${model.const.Name}SDK.new(h.jo(&.{${ctorFields.map((f: string) => '\n    ' + f).join('')}\n}))`
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`zig
 const std = @import("std");
@@ -61,8 +53,9 @@ ${showKey ? '// init is the std.process.Init that main receives.\n' : ''}const c
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const eVar = zigVarName(exampleEntity.name)
-    const method = zigVarName(exampleEntity.name)
+    const method = zigAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes no match argument.
     const idF = entityIdField(exampleEntity)
@@ -97,6 +90,18 @@ switch (client.${method}(h.vnull()).list(${zigListMatch(exampleEntity)}, h.vnull
 switch (client.${method}(h.vnull()).load(${loadArg}, h.vnull())) {
     .ok => |${eVar}| std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))}),
     .err => |e| std.debug.print("load failed: {s}\\n", .{e.msg}),
+}
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      const ok = 'remove' === primary ? `.ok => std.debug.print("removed\\n", .{}),` :
+        `.ok => |${v}| std.debug.print("{s}\\n", .{h.stringify(${v}.asEntity().data(null))}),`
+      Content(`// ${entityOpPhrase(primary, eName.toLowerCase())} (${'remove' === primary ? '' : '.ok is the entity, '}.err on failure)
+switch (${factory}.${primary}(${arg}, h.vnull())) {
+    ${ok}
+    .err => |e| std.debug.print("${primary} failed: {s}\\n", .{e.msg}),
 }
 `)
     }

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._streaming record).
+  // Activity tracking (mirrors the ts client._streaming record), changed
+  // under the lock.
   int opened = 0;
 
   StreamingFeature() : BaseFeature("streaming", "0.0.1", true) {}
@@ -46,10 +48,13 @@ public:
       return iterate(result);
     };
 
+    std::lock_guard<std::mutex> hold(lock);
     opened++;
   }
 
 private:
+  std::mutex lock;
+
   std::vector<Value> iterate(ResultPtr result) {
     int chunkDelay = fopt::foptInt(options, "chunkDelay", 0);
     int chunkSize = fopt::foptInt(options, "chunkSize", 0);

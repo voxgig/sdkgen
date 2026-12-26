@@ -7,6 +7,7 @@ import java.util.Map;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.utility.TransformRequest;
@@ -94,9 +95,9 @@ public class ValidateFeature extends BaseFeature {
     }
 
     Map<String, Object> payload = payload(ctx, opname);
-    List<String> errs = new ArrayList<>();
-    Object checked = liftedContent(ctx, opspec, payload, errs);
-    errs.addAll(check(ctx, payload, checked, "request"));
+    List<String> contenterrs = new ArrayList<>();
+    Object checked = liftedContent(ctx, opspec, payload, contenterrs);
+    List<String> errs = check(ctx, payload, checked, "request", contenterrs);
     if (errs.isEmpty() || "report".equals(this.mode)) {
       return;
     }
@@ -154,7 +155,7 @@ public class ValidateFeature extends BaseFeature {
       // A NON-OBJECT IS A FAILURE, not something to skip. A load that
       // answered 42 where the entity's spec wants a record must not pass this
       // feature silently - struct rejects it with the field it could not find.
-      errs.addAll(check(ctx, unwrap(record), dataspec, "response"));
+      errs.addAll(check(ctx, unwrap(record), dataspec, "response", List.of()));
     }
 
     if (errs.isEmpty() || "report".equals(this.mode)) {
@@ -322,7 +323,8 @@ public class ValidateFeature extends BaseFeature {
   // One validate call. Errors are COLLECTED, never thrown: struct throws on
   // the first failure unless given an `errs` list, and a caller fixing a
   // payload wants every problem with it, not the first one.
-  private List<String> check(Context ctx, Object data, Object spec, String direction) {
+  private List<String> check(Context ctx, Object data, Object spec, String direction,
+      List<String> prior) {
     List<Object> collected = new ArrayList<>();
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("errs", collected);
@@ -338,7 +340,7 @@ public class ValidateFeature extends BaseFeature {
       }
     }
 
-    List<String> errs = new ArrayList<>();
+    List<String> errs = new ArrayList<>(prior);
     for (Object e : collected) {
       errs.add(String.valueOf(e));
     }
@@ -352,6 +354,10 @@ public class ValidateFeature extends BaseFeature {
         report.put("direction", direction);
         report.put("errs", errs);
         report.put("data", data);
+        if (ctx.utility != null && ctx.utility.clean != null) {
+          Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, report));
+          report = cleaned == null ? report : cleaned;
+        }
         try {
           ((java.util.function.Consumer<Map<String, Object>>) onInvalid).accept(report);
         } catch (RuntimeException e) {

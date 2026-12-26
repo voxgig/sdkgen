@@ -75,6 +75,17 @@ describe('heldwords: a suite\'s platform lines are accepted by name', () => {
     ok(!held('c', 'codec: 4 checks'))
   })
 
+  // The clean sweep's count of the other credential records it filled, which a
+  // target whose binary and codec lanes run the clean suite too prints there.
+  test('the count of other credential records is a tally', () => {
+    for (const t of TARGETS) {
+      ok(held(t, 'clean: 0 other credential record(s) carried a canary'), t)
+      ok(held(t, 'clean: 2 other credential record(s) carried a canary: client.id, client.secret'), t)
+    }
+    ok(!held('ts', 'clean: other credential record(s) carried a canary'))
+    ok(!held('ts', 'clean: 2 other credential record(s) carried a canary: '))
+  })
+
   test('busted\'s report of a pending test is the runner\'s, not the suite\'s', () => {
     const name = 'binary: origins this SDK declares no binary slot'
     deepStrictEqual(heldLines('lua', 'Pending -> test/codec_test.lua @ 1033\n' + name + '\n').strange, [])

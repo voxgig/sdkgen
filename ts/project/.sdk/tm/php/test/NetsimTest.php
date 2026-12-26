@@ -27,7 +27,7 @@ class NetsimTest extends TestCase
 
     public function test_fail_status_simulation_surfaces_the_error_status(): void
     {
-        $sdk = ProjectNameSDK::test(['net' => ['failTimes' => 1, 'failStatus' => 503]]);
+        $sdk = ProjectNameSDK::test(['net' => ['fail' => ['times' => 1, 'status' => 503]]]);
         $res = $sdk->direct(['path' => '/ping']);
         $this->assertFalse($res['ok']);
         $this->assertSame(503, $res['status'], 'simulated failure status is surfaced');
@@ -35,7 +35,7 @@ class NetsimTest extends TestCase
 
     public function test_the_mock_offers_no_text(): void
     {
-        foreach ([null, ['net' => ['failTimes' => 1, 'failStatus' => 503]]] as $opts) {
+        foreach ([null, ['net' => ['fail' => ['times' => 1, 'status' => 503]]]] as $opts) {
             $res = ProjectNameSDK::test($opts)->direct(['path' => '/ping']);
             $this->assertArrayNotHasKey('text', $res, 'a test-mode result has no text');
         }
@@ -44,7 +44,7 @@ class NetsimTest extends TestCase
     public function test_latency_simulation_delays_the_request(): void
     {
         $delay = 60;
-        $sdk = ProjectNameSDK::test(['net' => ['latency' => $delay]]);
+        $sdk = ProjectNameSDK::test(['net' => ['latency' => ['min' => $delay, 'max' => $delay]]]);
         $start = microtime(true);
         $sdk->direct(['path' => '/ping']);
         $elapsed_ms = (microtime(true) - $start) * 1000.0;

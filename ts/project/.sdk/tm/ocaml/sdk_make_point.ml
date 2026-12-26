@@ -3,7 +3,6 @@
 open Voxgig_struct
 open Sdk_types
 open Sdk_helpers
-open Sdk_prepare_method
 open Sdk_op_key
 open Sdk_param
 
@@ -19,8 +18,6 @@ let unfilled_params (ctx : ctx) (point : value) : string list =
           (match param_value ctx point name with Noval | Null -> Some name | _ -> None)
         | _ -> None) !r
   | _ -> []
-
-let given (v : value) : bool = match v with Noval | Null -> false | _ -> true
 
 let path_params (point : value) : value list =
   match getp (getp point "args") "params" with List r -> !r | _ -> []
@@ -64,13 +61,13 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
   | Some (OPoint p) -> ctx.c_point <- p; (p, None)
   | _ ->
     let op = ctx.c_op in
-    let options = ctx.c_options in
-    let allow_op = match getpath_s options "allow.op" with Str s -> s | _ -> "" in
-    if not (List.exists (allow_list_has (getpath_s options "allow.op")) (op_keys ctx)) then
+    let allowop = Sdk_option.option ctx Sdk_option.derived_allowop in
+    if not (List.exists (Sdk_option.allows allowop) (op_keys ctx)) then
       let action = match op_action ctx with Some a -> ":" ^ a | None -> "" in
+      let allow_op = Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.op")) in
       (Noval, Some (ctx_make_error ctx "point_op_allow"
-        ("Operation \"" ^ op.op_name ^ action ^
-         "\" not allowed by SDK option allow.op value: \"" ^ allow_op ^ "\"")))
+        ("Operation \"" ^ op.op_name ^ action ^ "\" not allowed by SDK option " ^
+         Sdk_option.path "allow.op" ^ " value: \"" ^ allow_op ^ "\"")))
     else begin
       let points = match op.op_points with List r -> !r | _ -> [] in
       let reqselector, selector =

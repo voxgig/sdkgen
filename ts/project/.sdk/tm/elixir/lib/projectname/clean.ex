@@ -26,19 +26,16 @@ defmodule ProjectName.Clean do
 
   defp normkey(k), do: k |> strof() |> String.downcase() |> String.replace(~r/[-_]/, "")
 
-  defp splitkeys(keys) do
-    strof(keys)
-    |> String.split(~r/\s*,\s*/)
-    |> Enum.map(&normkey/1)
-    |> Enum.reject(&(&1 == ""))
-  end
+  # The names a list of keys gives, each as a key is compared.
+  defp splitkeys(keys), do: keys |> splitvalues() |> Enum.map(&normkey/1) |> Enum.reject(&(&1 == ""))
 
+  # The strings a list option holds.
   @spec splitvalues(term()) :: [binary()]
   def splitvalues(values) do
     cond do
       S.islist(values) -> list_values(values) |> Enum.filter(&is_binary/1)
       is_list(values) -> Enum.filter(values, &is_binary/1)
-      true -> strof(values) |> String.split(~r/\s*,\s*/) |> Enum.reject(&(&1 == ""))
+      true -> []
     end
   end
 
@@ -46,11 +43,26 @@ defmodule ProjectName.Clean do
     if S.islist(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: []
   end
 
-  defp count_opt(v, dflt) do
-    case Float.parse(strof(v)) do
-      {n, ""} when n >= 0 -> trunc(Float.floor(n))
-      _ -> dflt
-    end
+  defp count_opt(v, _dflt) when is_integer(v) and v >= 0, do: v
+  defp count_opt(v, dflt) when is_float(v) and v >= 0, do: if(v == Float.floor(v), do: trunc(v), else: dflt)
+  defp count_opt(_v, dflt), do: dflt
+
+  # Each clean setting's default: the table's where the spec holds a type,
+  # else the spec's.
+  @spec clean_defaults() :: map()
+  def clean_defaults do
+    spec = ProjectName.Schema.optspec()
+
+    S.jm(
+      Enum.flat_map(["active", "keys", "values", "mask", "hint", "min"], fn key ->
+        entry = ProjectName.Option.entry("clean." <> key)
+
+        [key,
+         if(is_map(entry) and Map.has_key?(entry, "default"),
+           do: H.deep(entry["default"]),
+           else: ProjectName.Option.walk(spec, ProjectName.Option.path("clean." <> key)))]
+      end)
+    )
   end
 
   # The clean registry: a struct node held on the context as `cleancfg`, whose
@@ -72,15 +84,10 @@ defmodule ProjectName.Clean do
   end
 
   # A context without a registry (make_error accepts a bare one) still masks
-  # by the schema defaults.
+  # by the defaults.
   defp clean_config(ctx) do
     cfg = if S.ismap(ctx), do: S.getprop(ctx, "cleancfg"), else: nil
-
-    if S.ismap(cfg) do
-      cfg
-    else
-      make_clean_config(S.getprop(ProjectName.Schema.optspec(), "clean"))
-    end
+    if S.ismap(cfg), do: cfg, else: make_clean_config(clean_defaults())
   end
 
   # The encoded forms a value travels in.
@@ -168,9 +175,9 @@ defmodule ProjectName.Clean do
   # Every scalar under a sensitive name, at any depth and of any shape: a
   # credential mistyped as a map or a number is still a credential, and the
   # validation error that rejects it quotes it.
-  @spec clean_add_sensitive(Utility.vmap() | nil, term()) :: term()
-  def clean_add_sensitive(ctx, val) do
-    clean_add_sensitive_at(ctx, clean_config(ctx), val, false, 0, [])
+  @spec clean_add_sensitive(Utility.vmap() | nil, term(), boolean()) :: term()
+  def clean_add_sensitive(ctx, val, under \\ false) do
+    clean_add_sensitive_at(ctx, clean_config(ctx), val, under, 0, [])
   end
 
   defp clean_add_sensitive_at(ctx, cfg, val, under, depth, seen) do

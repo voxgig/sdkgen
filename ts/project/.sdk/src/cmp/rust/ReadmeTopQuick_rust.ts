@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -32,11 +32,12 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const rustcrate = crateIdent(model)
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`rust
 use ${rustcrate}::{jo, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Entity, Value};
@@ -50,6 +51,7 @@ let client = ${ctor};
     const eVar = rustVarName(exampleEntity.name)
     const method = rustMethodName(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes no match argument.
     const idF = entityIdField(exampleEntity)
@@ -79,6 +81,14 @@ for ${eVar} in &${entityListVar(eVar, LANG)} {
 // Load a specific ${eName.toLowerCase()} (returns the entity, Err on failure)
 let ${eVar} = client.${method}(Value::Noval).load(${loadArg}, Value::Noval).unwrap();
 println!("{:?}", ${eVar}.data(None));
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`// ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity, Err on failure)
+let ${v} = ${factory}.${primary}(${arg}, Value::Noval).unwrap();
+println!("{:?}", ${v}.data(None));
 `)
     }
   }

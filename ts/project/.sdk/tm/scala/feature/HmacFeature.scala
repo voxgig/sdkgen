@@ -11,7 +11,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient, SdkError}
-import SCALAPACKAGE.utility.CleanConfig
+import SCALAPACKAGE.utility.{CleanConfig, OptionUtility}
+import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, option}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -24,6 +25,7 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   var format: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._hmac record).
+  private val lock = new Object()
   var signed: Int = 0
   var refused: Int = 0
 
@@ -32,7 +34,7 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     this.active = FeatureOptions.foptBool(options, "active", false)
     if (!this.active) return
 
-    this.format = HmacFeature.signingFormat(ctx.options)
+    this.format = HmacFeature.signingFormat(ctx)
     if (this.format == null) return
 
     // The signature's header is masked by its name, as a credential header is.
@@ -53,20 +55,23 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   private def sign(ctx: Context, url: String, fetchdef: JMap[String, Object]): JMap[String, Object] = {
     import HmacFeature._
     val fmt = this.format
-    val options = if (ctx.options != null) ctx.options else this.client.optionsMap()
-    val testmode = java.lang.Boolean.TRUE == Struct.getpath(options, java.util.List.of("__derived__", "testmode"))
+    val testmode = java.lang.Boolean.TRUE == option(ctx, DERIVED.testmode)
 
-    val held = this.held()
-    val id = if (filled(held)) held else str(options.get("apikey"))
-    val secret = str(options.get("secret"))
+    val scheme = signingScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    val secret = str(OptionUtility.heldOption(ctx, OptionUtility.slotId(scheme, "secret")))
+    val id = str(OptionUtility.heldOption(ctx, OptionUtility.slotId(scheme, "id")))
     if ("" == id || "" == secret) {
       if (testmode) return fetchdef
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret " +
-        "options, and " + (if ("" != id) "secret" else "apikey") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + slotPath(scheme, "id") +
+        " and " + slotPath(scheme, "secret") + " options, and " +
+        slotPath(scheme, if ("" != id) "secret" else "id") + " is not set")
     }
 
     val key = keyBytes(secret, String.valueOf(fmt.get("decode")))
-    if (key == null) throw refuse(ctx, "hmac_secret", "the secret option is not " + fmt.get("decode"))
+    if (key == null) {
+      throw refuse(ctx, "hmac_secret", "the " + slotPath(scheme, "secret") + " option is not " + fmt.get("decode"))
+    }
 
     val signParts = parts(fmt.get("sign"))
     val valueParts = parts(fmt.get("value"))
@@ -79,7 +84,8 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
       case _ =>
     }
 
-    val seam = if (testmode) Struct.getprop(options, "system", null) else null
+    val seamNonce = if (testmode) option(ctx, OPTION.get("system.nonce")) else null
+    val seamNow = if (testmode) option(ctx, OPTION.get("system.now")) else null
     val nonce = Maps.map(fmt.get("nonce"))
     val bodyFormat = Maps.map(fmt.get("body"))
     val at = new URI(url)
@@ -92,12 +98,12 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
       "query" -> query,
       "host" -> host(at),
       "contenttype" -> headerValue(fetchdef.get("headers"), "content-type"),
-      "nonce" -> (Struct.getprop(seam, "nonce", null) match {
+      "nonce" -> (seamNonce match {
         case s: String => s
         case _ => encode(random(nonce.get("bytes").asInstanceOf[Number].intValue()),
           String.valueOf(nonce.get("output")))
       }),
-      "timestamp" -> stamp(Struct.getprop(seam, "now", null) match {
+      "timestamp" -> stamp(seamNow match {
         case n: Number => (n.doubleValue() * 1000).toLong
         case _ => System.currentTimeMillis()
       }, String.valueOf(fmt.get("time"))),
@@ -108,7 +114,9 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     values("signature") = encode(hmac(String.valueOf(fmt.get("digest")), key,
       fill(signParts, values).getBytes(StandardCharsets.UTF_8)), String.valueOf(fmt.get("output")))
 
-    this.signed += 1
+    lock.synchronized {
+      this.signed += 1
+    }
     val out = new LinkedHashMap[String, Object](fetchdef)
     out.put("headers", withHeader(fetchdef.get("headers"), String.valueOf(fmt.get("header")),
       fill(valueParts, values)))
@@ -116,35 +124,28 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   }
 
   private def refuse(ctx: Context, code: String, why: String): SdkError = {
-    this.refused += 1
-    ctx.makeError(code, why)
-  }
-
-  // The secrets feature, where this SDK carries it, holds what it resolved or
-  // bought; it is reached by name because a trimmed SDK has no such class.
-  private def held(): String = {
-    if (this.client == null) return null
-    val it = this.client.features.iterator()
-    while (it.hasNext) {
-      val f = it.next()
-      if ("secrets" == f.getName() && f.getActive()) {
-        return try f.getClass.getMethod("credential").invoke(f) match {
-          case s: String => s
-          case _ => null
-        } catch { case _: ReflectiveOperationException => null }
-      }
+    lock.synchronized {
+      this.refused += 1
     }
-    null
+    ctx.makeError(code, why)
   }
 }
 
 object HmacFeature {
 
-  // The chosen scheme's format; none where the client authenticates some other way.
-  def signingFormat(options: JMap[String, Object]): JMap[String, Object] = {
-    if (options == null || options.get("auth") == null) return null
-    val scheme = Maps.map(Struct.getpath(options, java.util.List.of("__derived__", "scheme")))
-    if (scheme == null || "hmac" != scheme.get("kind")) null else Maps.map(scheme.get("hmac"))
+  // The chosen set's signing scheme; none where the client authenticates some other way.
+  def signingScheme(ctx: Context): JMap[String, Object] =
+    OptionUtility.setSchemes(OptionUtility.authSet(ctx)).find(s => "hmac" == s.get("kind")).orNull
+
+  def signingFormat(ctx: Context): JMap[String, Object] = {
+    val scheme = signingScheme(ctx)
+    if (scheme == null) null else Maps.map(scheme.get("hmac"))
+  }
+
+  // Where a caller sets the option a slot of the scheme reads.
+  def slotPath(scheme: JMap[String, Object], slot: String): String = {
+    val id = OptionUtility.slotId(scheme, slot)
+    OptionUtility.path(if (id == null) slot else id)
   }
 
   def filled(value: Object): Boolean = value match {

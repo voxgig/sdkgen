@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 
 // The resolved HTTP request specification for one operation.
-class Spec(specmap: JMap[String, Object]) {
+class Spec(specmap: JMap[String, Object]) extends Cloneable {
 
   var parts: JList[Object] = null
   var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
@@ -21,8 +21,13 @@ class Spec(specmap: JMap[String, Object]) {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   var authquery: JList[String] = new java.util.ArrayList[String]()
+  // Whether the path is a followed link's, not the route's.
+  var followed: Boolean = false
 
   def this() = this(null)
+
+  // Field for field: what a field holds is shared.
+  override def clone(): Spec = super.clone().asInstanceOf[Spec]
 
   if (specmap != null) {
     specmap.get("parts") match { case v: JList[_] => parts = v.asInstanceOf[JList[Object]]; case _ => }

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { csVarName, csListMatch, csStringLiteral } from './utility_csharp'
+import { csVarName, csListMatch, csStringLiteral, quickClient, quickOptions } from './utility_csharp'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -33,16 +33,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`["apikey"] = Environment.GetEnvironmentVariable("${envName(model)}_APIKEY"),`] : []),
-    ...(showSecret ? [`["secret"] = Environment.GetEnvironmentVariable("${envName(model)}_SECRET"),`] : []),
-    ...(0 === svars.length ? [] : [`["server"] = new Dictionary<string, object?>\n    {` +
-      svars.map((v: any) => `\n        ["${v.name}"] = "<${v.name}>",`).join('') + `\n    },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK(new Dictionary<string, object?>\n{${ctorFields.map((f: string) => '\n    ' + f).join('')}\n})`
+  const ctor = quickClient(model, quickOptions(model, target, showKey, showSecret))
 
   Content(`### ${++step}. Create a client
 
@@ -198,8 +189,9 @@ catch (Exception err)
 \`\`\`csharp
 `)
       if (opnames.includes('create')) {
+        const given = examplePairs('create').join(', ')
         Content(`// Create — returns the created entity (as object?)
-var created = client.${eName}().Create(new Dictionary<string, object?> { ${examplePairs('create').join(', ')} });
+var created = client.${eName}().Create(new Dictionary<string, object?> {${given && ` ${given} `}});
 
 `)
       }

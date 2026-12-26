@@ -1,6 +1,7 @@
 # ProjectName SDK debug feature
 
 from __future__ import annotations
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -19,6 +20,7 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -164,11 +166,12 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
         # above never saw.
         entry = ctx.utility.clean(ctx, entry)
 
-        buf = self.client._debug["entries"]
-        buf.append(entry)
         mx = 100 if self.options.get("max") is None else self.options.get("max")
-        while len(buf) > mx:
-            buf.pop(0)
+        with self._lock:
+            buf = self.client._debug["entries"]
+            buf.append(entry)
+            while len(buf) > mx:
+                buf.pop(0)
 
         on_entry = self.options.get("onEntry")
         if callable(on_entry):

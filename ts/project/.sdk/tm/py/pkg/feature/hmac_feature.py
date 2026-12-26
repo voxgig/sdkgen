@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.binary_source import is_stream
 from projectname_sdk.utility.media import header_value
-from projectname_sdk.utility.option import DERIVED, OPTION, option
+from projectname_sdk.utility.option import (
+    DERIVED, OPTION, auth_set, held_option, option, slot_id)
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -72,25 +73,23 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
     def _sign(self, ctx, url, fetchdef):
         fmt = self._format
         testmode = option(ctx, DERIVED["testmode"]) is True
-        secret = option(ctx, OPTION["password"])
-
-        secrets_feature = getattr(self._client, "_secrets", None)
-        held = secrets_feature.credential() if secrets_feature is not None else None
-        ident = held if _filled(held) else option(ctx, OPTION["apikey"])
+        scheme = _signing_scheme(ctx)
+        # Each read as the secrets feature resolved it, where it is on.
+        secret = held_option(ctx, slot_id(scheme, "secret"))
+        ident = held_option(ctx, slot_id(scheme, "id"))
         if not _filled(ident) or not _filled(secret):
             if testmode:
                 return fetchdef, None
             return None, self._refuse(
                 ctx, "hmac_credential",
-                "the hmac scheme signs with the " + OPTION["apikey"]["path"] + " and " +
-                OPTION["password"]["path"] + " options, and " +
-                (OPTION["password"] if _filled(ident) else OPTION["apikey"])["path"] +
-                " is not set")
+                "the hmac scheme signs with the " + _slot_path(scheme, "id") + " and " +
+                _slot_path(scheme, "secret") + " options, and " +
+                _slot_path(scheme, "secret" if _filled(ident) else "id") + " is not set")
 
         key = _key_bytes(secret, fmt["decode"])
         if key is None:
             return None, self._refuse(
-                ctx, "hmac_secret", "the " + OPTION["password"]["path"] + " option is not " +
+                ctx, "hmac_secret", "the " + _slot_path(scheme, "secret") + " option is not " +
                 fmt["decode"])
 
         hashed = "bodyhash" in fmt["sign"] or "bodyhash" in fmt["value"]
@@ -138,13 +137,24 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
             self._client._hmac[outcome] += 1
 
 
-# The chosen scheme's format; none where the client authenticates some other way.
+# The scheme of the client's set that signs, and its format; none where the
+# client authenticates some other way.
+def _signing_scheme(ctx):
+    schemes = vs.getprop(auth_set(ctx), "scheme")
+    return next((s for s in (schemes if isinstance(schemes, list) else [])
+                 if isinstance(s, dict) and "hmac" == s.get("kind")), None)
+
+
 def _signing_format(ctx):
-    scheme = option(ctx, DERIVED["scheme"])
-    if option(ctx, OPTION["auth"]) is None \
-            or not isinstance(scheme, dict) or "hmac" != scheme.get("kind"):
-        return None
-    return scheme.get("hmac")
+    scheme = _signing_scheme(ctx)
+    return None if scheme is None else scheme.get("hmac")
+
+
+# Where a caller sets the option a slot of the scheme reads.
+def _slot_path(scheme, slot):
+    id = slot_id(scheme, slot) or slot
+    entry = OPTION.get(id)
+    return entry["path"] if entry is not None else id
 
 
 def _filled(value):

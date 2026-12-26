@@ -41,6 +41,15 @@ function csProp(name: string): string {
 }
 
 
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !csIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `// Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+}
+
+
 function emitRecord(typeName: string, items: any[], log?: any): void {
   const usable = items.filter((it: any) => it && null != it.name && csIdent(it.name))
 
@@ -54,6 +63,8 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
       })
     }
   })
+
+  Content(otherNames(items))
 
   if (0 === usable.length) {
     Content(`public record ${typeName}();

@@ -32,7 +32,7 @@ let param_alias (point : value) (key : string) : string =
 (* The client's params option for a parameter, under the model's name for it,
    else the API's. *)
 let param_default (ctx : ctx) (name : string) (orig : string) : value =
-  let params = getp ctx.c_options "params" in
+  let params = Sdk_option.option ctx (Sdk_option.entry "params") in
   match getp params name with
   | Noval when orig <> "" -> getp params orig
   | v -> v

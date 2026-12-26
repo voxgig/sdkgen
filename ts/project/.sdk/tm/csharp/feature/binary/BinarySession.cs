@@ -119,7 +119,7 @@ internal sealed class BinarySessions
     private static string? ApiOrigin(Context ctx) =>
         StructUtilsBase(ctx) is string base_ && Uri.TryCreate(base_, UriKind.Absolute, out var url) ? OriginOf(url) : null;
 
-    private static object? StructUtilsBase(Context ctx) => Voxgig.Struct.StructUtils.GetProp(ctx.Options, "base");
+    private static object? StructUtilsBase(Context ctx) => SdkOption.Option(ctx, SdkOption.OPTION["base"]);
 
     // The API's own origin, or a host the hosts option names.
     private static bool Reachable(Context ctx, string? origin, Uri url)

@@ -448,12 +448,14 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     (match length with Some n -> setp x.x_map "total" (vint_of n) | None -> ());
 
     let memory = x.x_mode = Memory in
-    let max_buffer = Sdk_binary.numeric_option (getp ctx.c_options "maxBuffer")
-        (Sdk_binary.numeric_option (getp (Sdk_schema.opt_spec_value ()) "maxBuffer") max_buffer_default) in
+    let limit = Sdk_option.entry "limit.buffer" in
+    let max_buffer = Sdk_binary.numeric_option (Sdk_option.option ctx limit)
+        (Sdk_binary.numeric_option (Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys)
+           max_buffer_default) in
     (match length with
      | Some n when memory && n > max_buffer ->
        refuse "binary_too_large"
-         ("response: body of " ^ string_of_int n ^ " bytes exceeds maxBuffer (" ^
+         ("response: body of " ^ string_of_int n ^ " bytes exceeds " ^ limit.oe_path ^ " (" ^
           string_of_int max_buffer ^ " bytes)")
      | _ -> ());
 
@@ -473,9 +475,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let resuming = status = 206 && getp x.x_map "resumeFrom" = Bool true in
     (match digest with
      | None when require && not resuming ->
+       let named = Sdk_option.feature_path "binary" "requireDigest" in
        refuse "binary_digest_required"
-         (if encoded then "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
-          else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
+         (if encoded then "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option " ^ named ^ ")."
+          else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option " ^ named ^ ").")
      | _ -> ());
     (match encoded, named with
      | true, Some (Offered (alg, _)) -> info.ti_digest <- Some (alg, false); info.ti_digest_reason <- Some "coded"
@@ -488,8 +491,8 @@ let make ?(plugins : binary_plugin list = []) () : feature =
      | _ -> ());
 
     let max_bytes = Sdk_binary.numeric_option (getp !options "maxBytes") max_bytes_default in
-    let cap = if memory then Some (max_buffer, "maxBuffer")
-      else if length = None then Some (max_bytes, "maxBytes") else None in
+    let cap = if memory then Some (max_buffer, limit.oe_path)
+      else if length = None then Some (max_bytes, Sdk_option.feature_path "binary" "maxBytes") else None in
     let checked = match digest_p, digest with
       | Some p, Some (Offered (alg, v)) -> Some (p, (alg, v))
       | _ -> None in

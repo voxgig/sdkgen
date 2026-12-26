@@ -10,6 +10,7 @@ class EntityOperation {
 
   // EJECT-START
 
+  // #CallHeaders
   async list(this: any, reqmatch?: EntityNameListMatch, ctrl?: Control): Promise<EntyClass[]> {
 
     const utility = this._utility

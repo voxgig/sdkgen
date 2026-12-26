@@ -2,18 +2,19 @@
 #
 # The client is a reference-stable struct map node (mode/features/options
 # plus the root ctx and utility). Functional API: build one with new/1 or
-# test/2, then call entity factories or direct/2.
+# test/2, then call entity factories or direct/2. The options a request reads
+# are fixed at construction: the root context's and options/1's are copies.
 
 defmodule ProjectName do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Utility, Context, Spec}
+  alias ProjectName.Option, as: O
 
   def new(options \\ nil) do
     client = S.jm([])
     S.setprop(client, "mode", "live")
     S.setprop(client, "features", [])
-    S.setprop(client, "options", nil)
 
     utility = Utility.new()
     S.setprop(client, "_utility", utility)
@@ -36,26 +37,23 @@ defmodule ProjectName do
 
     S.setprop(client, "_rootctx", rootctx)
 
+    # The validated options, the client's own, whose maps the option table
+    # shares: options/1 copies them. A struct map node takes any write,
+    # so nothing stops one here or in the root context's copy.
     opts = Utility.make_options(rootctx)
-    S.setprop(client, "options", opts)
+    S.setprop(client, "_options", opts)
 
-    if S.getpath(opts, "feature.test.active") == true, do: S.setprop(client, "mode", "test")
-    S.setprop(rootctx, "options", opts)
+    if O.feature_option(rootctx, "test", "active") == true, do: S.setprop(client, "mode", "test")
+    S.setprop(rootctx, "options", S.clone(opts))
 
     # Add features in the resolved order (make_options records an explicit
     # array order, else defaults to test-first). Ordering matters: the `test`
     # feature installs the base mock transport and the features whose model
     # declares `transport: 'wrap'` wrap whatever is current, so `test`
     # must be added before them to sit at the base of the wrapper chain.
-    feature_opts = H.or_(H.to_map(S.getprop(opts, "feature")), S.jm([]))
-    feature_order = S.getpath(opts, "__derived__.featureorder")
-
-    active = fn fname ->
-      fom = H.to_map(S.getprop(feature_opts, fname))
-      fom != nil and S.getprop(fom, "active") == true
-    end
-
-    given = S.getprop(opts, "extend")
+    feature_order = H.or_(O.option(rootctx, O.derived("featureorder")), [])
+    active = fn fname -> O.feature_option(rootctx, fname, "active") == true end
+    given = O.option(rootctx, O.entry("extend"))
 
     extend =
       if S.islist(given) and S.size(given) > 0,
@@ -63,40 +61,32 @@ defmodule ProjectName do
         else: []
 
     placed =
-      if S.islist(feature_order) and S.size(feature_order) > 0 do
-        Enum.flat_map(0..(S.size(feature_order) - 1), fn i ->
-          fname = S.getelem(feature_order, i)
+      Enum.flat_map(feature_order, fn fname ->
+        if active.(fname) do
+          gen = ProjectName.Features.make_feature(fname)
 
-          if active.(fname) do
-            gen = ProjectName.Features.make_feature(fname)
+          # An active name with no generated class is legal when an
+          # extend-supplied instance carries that name (station's adopt
+          # path): the instance takes the slot the order gives its name.
+          carried =
+            if S.getprop(gen, "name") != fname,
+              do: Enum.find(extend, fn fx -> S.getprop(fx, "name") == fname end)
 
-            # An active name with no generated class is legal when an
-            # extend-supplied instance carries that name (station's adopt
-            # path): the instance takes the slot the order gives its name.
-            carried =
-              if S.getprop(gen, "name") != fname,
-                do: Enum.find(extend, fn fx -> S.getprop(fx, "name") == fname end)
-
-            if carried != nil do
-              Utility.feature_add(rootctx, carried)
-              [carried]
-            else
-              Utility.feature_add(rootctx, gen)
-              []
-            end
+          if carried != nil do
+            Utility.feature_add(rootctx, carried)
+            [carried]
           else
+            Utility.feature_add(rootctx, gen)
             []
           end
-        end)
-      else
-        []
-      end
+        else
+          []
+        end
+      end)
 
     # An extend feature is active by its option, else by its own flag.
     ext_active = fn fx ->
-      fom = H.to_map(S.getprop(feature_opts, S.getprop(fx, "name")))
-      fa = if fom != nil, do: S.getprop(fom, "active")
-
+      fa = O.feature_option(rootctx, S.getprop(fx, "name"), "active")
       if is_boolean(fa), do: fa, else: S.getprop(fx, "active") == true
     end
 
@@ -124,8 +114,8 @@ defmodule ProjectName do
     client
   end
 
-  def options_map(client) do
-    out = S.clone(S.getprop(client, "options"))
+  def options(client) do
+    out = S.clone(S.getprop(client, "_options"))
     if S.ismap(out), do: out, else: S.jm([])
   end
 
@@ -141,7 +131,9 @@ defmodule ProjectName do
     testopts = if S.ismap(testopts), do: testopts, else: S.jm([])
     S.setprop(testopts, "active", true)
 
-    S.setpath(sdkopts, "feature.test", testopts)
+    # Each test option goes where the model puts it.
+    S.setpath(sdkopts, O.path("feature") <> ".test", S.jm([]))
+    Enum.each(H.entries(testopts), fn {key, val} -> S.setpath(sdkopts, O.feature_path("test", key), val) end)
 
     client = new(sdkopts)
     S.setprop(client, "mode", "test")
@@ -153,30 +145,30 @@ defmodule ProjectName do
 
   defp prepare_(client, fetchargs) do
     fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
-    ctrl = H.or_(H.to_map(S.getprop(fetchargs, "ctrl")), S.jm([]))
-
+    ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
     ctx = Context.new(S.jm(["opname", "prepare", "ctrl", ctrl]), get_root_ctx(client))
-    options = S.getprop(client, "options")
+    S.setprop(S.getprop(ctx, "out"), "direct", fetchargs)
 
     path0 = H.or_(S.getprop(fetchargs, "path"), "")
     path = if is_binary(path0), do: path0, else: ""
     method = String.upcase(H.str_or(S.getprop(fetchargs, "method"), "GET"))
-    allow_method = S.getpath(options, "allow.method")
 
-    if not Utility.allowed?(allow_method, method) do
+    if not O.allows?(O.option(ctx, O.derived("allowmethod")), method) do
+      allow_method = O.entry("allow.method")
+
       raise Context.make_error(ctx, "spec_method_allow",
-              "Method \"" <> method <> "\" not allowed by SDK option allow.method value: \"" <>
-                H.str_or(allow_method, "") <> "\"")
+              "Method \"" <> method <> "\" not allowed by SDK option " <> allow_method["path"] <>
+                " value: \"" <> O.listed(O.option(ctx, allow_method)) <> "\"")
     end
 
     params = Utility.direct_params(ctx, path, H.to_map(S.getprop(fetchargs, "params")))
-    query = H.or_(H.to_map(S.getprop(fetchargs, "query")), S.jm([]))
+    query = H.or_(H.to_map(S.clone(S.getprop(fetchargs, "query"))), S.jm([]))
 
     headers = Utility.prepare_headers(ctx)
 
-    base = strp(S.getprop(options, "base"))
-    prefix = strp(S.getprop(options, "prefix"))
-    suffix = strp(S.getprop(options, "suffix"))
+    base = strp(O.option(ctx, O.entry("base")))
+    prefix = strp(O.option(ctx, O.entry("path.prefix")))
+    suffix = strp(O.option(ctx, O.entry("path.suffix")))
 
     spec =
       Spec.new(
@@ -196,17 +188,11 @@ defmodule ProjectName do
 
     S.setprop(ctx, "spec", spec)
 
-    uh = S.getprop(fetchargs, "headers")
-
-    if S.ismap(uh) do
-      Enum.each(H.entries(uh), fn {k, v} -> S.setprop(S.getprop(spec, "headers"), k, v) end)
-    end
+    spec_headers = S.getprop(spec, "headers")
 
     # A raw request has no point to declare its response type, so it asks
     # for the JSON it reads: an API that negotiates on Accept otherwise
     # answers in its own default format. A caller's own accept wins.
-    spec_headers = S.getprop(spec, "headers")
-
     if S.ismap(spec_headers) and
          not Enum.any?(H.entries(spec_headers), fn {k, _} -> String.downcase(to_string(k)) == "accept" end) do
       S.setprop(spec_headers, "accept", "application/json")
@@ -234,19 +220,19 @@ defmodule ProjectName do
 
   # Is this raw-access op permitted by the SDK's allow.op option?
   defp op_allowed?(client, op) do
-    Utility.allowed?(S.getpath(S.getprop(client, "options"), "allow.op"), op)
+    O.allows?(O.option(get_root_ctx(client), O.derived("allowop")), op)
   end
 
   defp op_denied(client, op) do
-    allow = S.getpath(S.getprop(client, "options"), "allow.op")
-    allow = if is_binary(allow), do: allow, else: ""
+    allow_op = O.entry("allow.op")
+    allow = O.listed(O.option(get_root_ctx(client), allow_op))
 
     S.jm([
       "ok",
       false,
       "err",
       "ProjectNameSDK: " <> op <> ": operation not allowed by" <>
-        " SDK option allow.op value: \"" <> allow <> "\""
+        " SDK option " <> allow_op["path"] <> " value: \"" <> allow <> "\""
     ])
   end
 
@@ -270,9 +256,9 @@ defmodule ProjectName do
         S.jm(["ok", false, "err", err])
 
       _ ->
-        fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
-        ctrl = H.or_(H.to_map(S.getprop(fetchargs, "ctrl")), S.jm([]))
+        ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
         ctx = Context.new(S.jm(["opname", "direct", "ctrl", ctrl]), get_root_ctx(client))
+        S.setprop(S.getprop(ctx, "out"), "direct", fetchargs)
 
         url = H.or_(S.getprop(fetchdef, "url"), "")
         {fetched, fetch_err} = Utility.fetcher(ctx, url, fetchdef)

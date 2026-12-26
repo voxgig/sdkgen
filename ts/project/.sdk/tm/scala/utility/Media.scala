@@ -124,13 +124,10 @@ object Media {
     }
   }
 
-  // A caller's bare stream, read whole within maxBuffer; past it the read
+  // A caller's bare stream, read whole within limit.buffer; past it the read
   // stops, the stream is closed, and nothing is sent.
   private def readWithin(ctx: SCALAPACKAGE.core.Context, stream: java.io.InputStream): Array[Byte] = {
-    val max = Struct.getprop(ctx.options, "maxBuffer") match {
-      case n: java.lang.Number if 0 <= n.doubleValue => n.longValue
-      case _ => 16777216L
-    }
+    val max = Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")), 16777216L)
     val out = new java.io.ByteArrayOutputStream()
     val buf = new Array[Byte](8192)
     var n = stream.read(buf)
@@ -138,7 +135,8 @@ object Media {
       if (max < out.size().toLong + n) {
         try stream.close() catch { case _: Exception => }
         throw ctx.makeError("binary_too_large", "A stream given as the body is read into memory " +
-          "before it is sent, and this one is longer than maxBuffer (" + max + " bytes): " +
+          "before it is sent, and this one is longer than " + OptionUtility.path("limit.buffer") +
+          " (" + max + " bytes): " +
           "send it as client.binary.stream(...), which the binary feature streams.")
       }
       out.write(buf, 0, n)

@@ -21,44 +21,40 @@ let normkey (k : string) : string =
       | c -> Buffer.add_char b (Char.lowercase_ascii c)) k;
   Buffer.contents b
 
-let split_commas (s : string) : string list =
-  List.filter (fun x -> x <> "") (List.map String.trim (String.split_on_char ',' s))
-
-let splitkeys (v : value) : string list =
-  match v with
-  | Str s -> List.filter (fun x -> x <> "") (List.map normkey (split_commas s))
-  | _ -> []
-
+(* The strings a list option holds. *)
 let splitvalues (v : value) : string list =
   match v with
   | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
-  | Str s -> split_commas s
   | _ -> []
 
+let splitkeys (v : value) : string list =
+  List.filter (fun x -> x <> "") (List.map normkey (splitvalues v))
+
 let count_opt (v : value) (dflt : int) : int =
-  let n = match v with
-    | Num n -> Some n
-    | Str s -> float_of_string_opt (String.trim s)
-    | _ -> None in
-  match n with Some n when n >= 0. -> int_of_float (Float.floor n) | _ -> dflt
+  match v with Num n when n >= 0. -> int_of_float (Float.floor n) | _ -> dflt
 
 (* The clean registry: a struct map held on the context as c_cleancfg, whose
  * `values` list stays MUTABLE after make_options - features register what
  * they resolve later. *)
 let make_clean_config (cleanopts : value) : value =
+  let keys = match getp cleanopts "keys" with
+    | List _ as given -> given
+    | _ -> Sdk_option.initial "clean.keys" in
   jo [("active", Bool (getp cleanopts "active" <> Bool false));
-      ("keys", ja (List.map (fun s -> Str s) (splitkeys (getp cleanopts "keys"))));
+      ("keys", ja (List.map (fun s -> Str s) (splitkeys keys)));
       ("values", empty_list ());
       ("mask", (match getp cleanopts "mask" with Str s -> Str s | _ -> Str "[redacted]"));
       ("hint", vint_of (count_opt (getp cleanopts "hint") 0));
       ("min", vint_of (max 1 (count_opt (getp cleanopts "min") 4)))]
 
 (* A context without a registry (make_error accepts a bare one) still masks
- * by the schema defaults. *)
+ * by the schema defaults, read where the option records put them. *)
 let clean_config (ctx : ctx) : value =
   match ctx.c_cleancfg with
   | Map _ as m -> m
-  | _ -> make_clean_config (getp (Sdk_schema.opt_spec_value ()) "clean")
+  | _ ->
+    make_clean_config (jo (List.map (fun key -> (key, Sdk_option.initial ("clean." ^ key)))
+        ["active"; "keys"; "mask"; "hint"; "min"]))
 
 let str_values (v : value) : string list =
   match v with List r -> List.filter_map (function Str s -> Some s | _ -> None) !r | _ -> []
@@ -84,8 +80,7 @@ let clean_add_util (ctx : ctx) (value : string) : unit =
   let minlen = match getp cfg "min" with Num n -> int_of_float n | _ -> 4 in
   match getp cfg "values" with
   | List r when String.length value >= minlen ->
-    while not (Atomic.compare_and_set clean_registering false true) do () done;
-    Fun.protect ~finally:(fun () -> Atomic.set clean_registering false) (fun () ->
+    locked clean_registering (fun () ->
         let have = str_values (List r) in
         let add = List.filter (fun f -> String.length f >= minlen && not (List.mem f have))
             (clean_forms value) in
@@ -120,7 +115,7 @@ let sensitive_key (cfg : value) (key : string option) : bool =
 (* Every scalar under a sensitive name, at any depth and of any shape: a
  * credential mistyped as a map or a number is still a credential, and the
  * validation error that rejects it quotes it. *)
-let clean_add_sensitive (ctx : ctx) (v : value) : unit =
+let clean_add_sensitive ?(under = false) (ctx : ctx) (v : value) : unit =
   let cfg = clean_config ctx in
   let rec walk v under depth seen =
     if depth < clean_maxdepth then begin
@@ -134,7 +129,7 @@ let clean_add_sensitive (ctx : ctx) (v : value) : unit =
         List.iter (fun x -> walk x under (depth + 1) (v :: seen)) !r
       | _ -> ()
     end in
-  walk v false 0 []
+  walk v under 0 []
 
 (* A registered value used as a property name is masked like any other
  * string; names that mask alike take a counter, so none is lost. *)

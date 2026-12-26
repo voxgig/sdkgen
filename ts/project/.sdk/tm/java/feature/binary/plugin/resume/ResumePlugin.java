@@ -332,7 +332,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
           this.out.keep();
           throw this.ctx.makeError("binary_digest_required", "The server offered no digest of "
               + "the whole file with the rest of it, and this SDK requires one (option "
-              + "requireDigest).");
+              + this.env.optionPath("requireDigest") + ").");
         }
         partOf(this.res);
         this.transfer.put("restarted", false);

@@ -6,7 +6,7 @@ private func rawTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declare
   -> ProjectNameError
 {
   let what = declared.map { "of \($0) bytes exceeds" } ?? "is longer than"
-  return ctx.makeError(code, "response: body \(what) maxBuffer (\(max) bytes)")
+  return ctx.makeError(code, "response: body \(what) " + optionPath("limit.buffer") + " (\(max) bytes)")
 }
 
 // The whole body, refused past the bound: by its declared length before a

@@ -59,7 +59,7 @@ inline Value fhResponse(int status, const Value& data, const Value& headers) {
   if (headers.is_map()) {
     for (const auto& kv : *headers.as_map()) {
       std::string lk = kv.first;
-      for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
+      for (auto& c : lk) c = ascii::lower(c);
       map_put(h, lk, kv.second);
     }
   }
@@ -162,7 +162,7 @@ inline std::string urlencode(const std::string& s) {
   static const char* hex = "0123456789ABCDEF";
   std::string out;
   for (unsigned char c : s) {
-    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out.push_back((char)c);
+    if (ascii::alnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out.push_back((char)c);
     else { out.push_back('%'); out.push_back(hex[c >> 4]); out.push_back(hex[c & 15]); }
   }
   return out;
@@ -368,62 +368,11 @@ inline std::shared_ptr<FhHarness> fhMake(FetcherFn server, std::vector<FhFeature
 
 inline std::string fhErrCode(const SdkErrorPtr& err) { return err ? err->code : ""; }
 
-// Whether a client of these options would sign: its scheme is one the hmac
-// feature signs with.
-inline bool fhSigns(const Value& opts) {
-  Value scope = vmap();
-  for (const char* key : {"auth", "server", "base"}) {
-    Value val = opts.is_map() ? mapget(opts, key) : Value::undef();
-    if (!val.is_undef()) map_put(scope, key, val);
-  }
-  std::string name = as_str(Struct::getpath(sdktest::atHome(
-      ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(scope))->options), {"auth", "scheme"}));
-  Value schemes = getp(makeConfig(), "schemes");
-  if (name.empty() || !schemes.is_list()) return false;
-  for (const auto& s : *schemes.as_list()) {
-    if (name == as_str(getp(s, "name"))) return "hmac" == as_str(getp(s, "kind"));
-  }
-  return false;
-}
-
-// A test of where the credential goes needs a scheme that places one. Where a
-// client of these options would sign, they are pinned to the first declared
-// scheme placing a key where the primary does; undef where there is none.
-inline const std::string fhUnkeyed =
-    "a client of these options signs, and this SDK declares no scheme placing a "
-    "credential where its primary does";
-
-inline std::string fhPlacement(const Value& auth) {
-  Value in = getp(auth, "in");
-  return in.is_string() && !in.as_string().empty() ? in.as_string() : "header";
-}
-
-inline Value fhKeyed(const Value& opts) {
-  Value given = opts.is_map() ? vs::clone(opts) : vmap();
-  if (!fhSigns(given)) return given;
-  Value config = makeConfig();
-  Value schemes = getp(config, "schemes");
-  auto signs = [](const Value& s) { return "hmac" == as_str(getp(s, "kind")); };
-  std::string primary = fhPlacement(getp(sdktest::atHome(getp(config, "options")), "auth"));
-  for (const auto& s : *schemes.as_list()) {
-    if (!signs(s) && primary == fhPlacement(getp(s, "auth"))) {
-      Value auth = getp(given, "auth");
-      if (!auth.is_map()) {
-        auth = vmap();
-        map_put(given, "auth", auth);
-      }
-      map_put(auth, "scheme", getp(s, "name"));
-      return given;
-    }
-  }
-  return Value::undef();
-}
-
 // A client that would sign is refused while the signer is off, so where this
 // SDK carries the signer these options switch it on, as a caller would.
 inline Value fhSigned(const Value& opts) {
   Value given = opts.is_map() ? vs::clone(opts) : vmap();
-  if (!fhHasFeature("hmac") || !fhSigns(given)) return given;
+  if (!fhHasFeature("hmac") || !sdktest::signs(given)) return given;
   Value feature = getp(given, "feature");
   if (!feature.is_map()) {
     feature = vmap();

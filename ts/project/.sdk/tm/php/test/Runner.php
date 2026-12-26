@@ -169,6 +169,9 @@ class ProjectNameTestRunner
      * "base" in this block would face no competing value and would silently
      * redirect the whole suite - credential included - to another host.
      */
+    private const LIVE_RESERVED = ['base', 'path', 'server', 'apikey', 'token', 'username', 'password',
+        'key', 'prefix', 'suffix', 'secret'];
+
     public static function live_client_options(): array
     {
         $ctrl = self::load_test_control();
@@ -176,10 +179,9 @@ class ProjectNameTestRunner
         if (!is_array($opts)) {
             return [];
         }
-        $reserved = ['base', 'prefix', 'suffix', 'server', 'apikey', 'secret'];
         $out = [];
         foreach ($opts as $k => $v) {
-            if (!in_array($k, $reserved, true)) {
+            if (!in_array($k, self::LIVE_RESERVED, true)) {
                 $out[$k] = $v;
             }
         }
@@ -336,8 +338,17 @@ class ProjectNameTestRunner
         return $out;
     }
 
-    /** Options a test writes at the generator's paths, at this SDK's model paths. */
+    /**
+     * Options a test writes at the generator's paths, at this SDK's model
+     * paths, with each one this SDK requires that the test leaves out.
+     */
     public static function atPath(mixed $opts): mixed
+    {
+        return self::filled(self::asGiven($opts));
+    }
+
+    /** The same with nothing added: for a test whose subject is an option left out. */
+    public static function asGiven(mixed $opts): mixed
     {
         return self::moved($opts, self::moves(false));
     }
@@ -348,15 +359,105 @@ class ProjectNameTestRunner
         return self::moved($opts, self::moves(true));
     }
 
-    /** Where this SDK's model sets what the generator sets at a path, and back. */
-    public static function pathOf(string $home): string
-    {
-        return self::renamed($home, self::moves(false));
-    }
-
     public static function homeOf(string $path): string
     {
         return self::renamed($path, self::moves(true));
+    }
+
+    // The option ids a scheme binds, a key or user slot before a secret.
+    private const SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret'];
+
+    /** A scheme's options by slot, the credential's slot first. */
+    public static function slotIds(mixed $scheme): array
+    {
+        $slots = is_array($scheme) ? ($scheme['slot'] ?? null) : null;
+        if (!is_array($slots)) {
+            return [];
+        }
+        $rank = fn ($slot): int => false === ($i = array_search($slot, self::SLOTS, true)) ? -1 : $i;
+        $order = array_map('strval', array_keys($slots));
+        usort($order, fn (string $a, string $b): int => $rank($a) <=> $rank($b));
+        return array_map(fn (string $slot) => $slots[$slot], $order);
+    }
+
+    private static ?array $names = null;
+
+    /** The option ids the first set binds, a key or user slot before a secret. */
+    private static function bound(): array
+    {
+        $config = ProjectNameConfig::shared_config();
+        $first = ($config['sets'] ?? [])[0] ?? null;
+        return is_array($first) ? self::setIds($first) : self::slotIds(($config['schemes'] ?? [])[0] ?? null);
+    }
+
+    /**
+     * Each option by its id, and each active one by each path it was set at:
+     * a former path several options list names the one the first set binds,
+     * else the first. Built on first use, as the config is.
+     */
+    private static function names(): array
+    {
+        if (null !== self::$names) {
+            return self::$names;
+        }
+        $bound = self::bound();
+        $entries = [];
+        $byname = [];
+        foreach (ProjectNameSchema::option() as $id => $entry) {
+            $entry['id'] = (string) $id;
+            $entries[] = $entry;
+            $byname[$entry['id']] = $entry;
+        }
+        $claimed = $entries;
+        $order = fn (array $e): array => [in_array($e['id'], $bound, true) ? 0 : 1, (int) $e['slot']];
+        usort($claimed, fn (array $a, array $b): int => $order($a) <=> $order($b));
+        foreach ($claimed as $entry) {
+            foreach (true === $entry['active'] ? $entry['was'] ?? [] : [] as $was) {
+                if (true !== ($byname[$was]['active'] ?? null)) {
+                    $byname[$was] = $entry;
+                }
+            }
+        }
+        $names = array_map('strval', array_keys($byname));
+        // The earlier names a message can quote: camel-cased or dotted, never a word.
+        $quoted = array_values(array_filter($names, fn (string $n): bool =>
+            $n !== $byname[$n]['id'] && 1 === preg_match('/[A-Z.]/', $n)));
+        usort($quoted, fn (string $a, string $b): int => [-strlen($a), $a] <=> [-strlen($b), $b]);
+        // A feature's option by the key its source reads, where no id or former path names it.
+        $bykey = [];
+        foreach ($entries as $entry) {
+            if (true === $entry['active'] && isset($entry['feature'])) {
+                $key = 'feature.' . $entry['feature'] . '.' . $entry['key'];
+                if (!array_key_exists($key, $byname)) {
+                    $bykey[$key] = $entry['id'];
+                }
+            }
+        }
+        return self::$names = [
+            'entries' => $entries,
+            'byname' => $byname,
+            'names' => $names,
+            'quoted' => $quoted,
+            'bykey' => $bykey,
+        ];
+    }
+
+    /**
+     * Where this SDK sets an option a test names by its id or by a path it
+     * was set at. A name no option has, beneath one that has, follows it.
+     */
+    public static function pathOf(string $name): string
+    {
+        $table = self::names();
+        $head = null;
+        foreach ($table['names'] as $n) {
+            if (($name === $n || str_starts_with($name, $n . '.'))
+                && (null === $head || strlen($n) > strlen($head))) {
+                $head = $n;
+            }
+        }
+        return null === $head ? self::renamed($name, self::moves(false))
+            : $table['byname'][$head]['path'] . substr($name, strlen($head));
     }
 
     private static function renamed(string $path, array $moves): string
@@ -377,10 +478,74 @@ class ProjectNameTestRunner
     }
 
     // Each value leaves the maps it emptied and merges into a map already at
-    // its new path. A feature list is moved as the map it names.
+    // its new path.
     private static function moved(mixed $opts, array $moves): mixed
     {
-        if ([] === $moves || !self::plain($opts)) {
+        return [] === $moves ? $opts : self::changed($opts, function (array &$out) use ($moves): void {
+            foreach ($moves as [$from, $to]) {
+                [$found, $val] = self::take($out, explode('.', $from));
+                if ($found) {
+                    self::put($out, explode('.', $to), $val);
+                }
+            }
+        });
+    }
+
+    /**
+     * Options at their paths, with the example of each required one a live
+     * client lacks but those at $left: a feature's only where they, or the
+     * model, turn the feature on, and for the scheme the set their own
+     * credential chooses.
+     */
+    public static function filled(mixed $opts, ?string ...$left): mixed
+    {
+        // The options the model requires, each with the value a test that leaves it out gives.
+        $asked = array_filter(ProjectNameSchema::option(), fn (array $entry): bool => isset($entry['example']));
+        return [] === $asked ? $opts : self::changed($opts ?? [], function (array &$out) use ($asked, $left): void {
+            foreach (['test.active', 'feature.test.active'] as $id) {
+                if (true === self::walk($out, self::pathOf($id))) {
+                    return;
+                }
+            }
+            foreach ($asked as $id => $entry) {
+                if (!in_array($entry['path'], $left, true) && self::vacant($out, $entry['path'])
+                    && (!isset($entry['feature']) || self::turnedOn($out, $entry['feature']))) {
+                    $name = 'auth.scheme' === $id ? (self::setOf($out)['name'] ?? '') : '';
+                    self::put($out, explode('.', $entry['path']), '' === $name ? $entry['example'] : $name);
+                }
+            }
+        });
+    }
+
+    // Whether a value put at a path would replace none.
+    private static function vacant(mixed $node, string $path): bool
+    {
+        foreach (explode('.', $path) as $key) {
+            if (!self::plain($node)) {
+                return false;
+            }
+            if (!array_key_exists($key, $node)) {
+                return true;
+            }
+            $node = $node[$key];
+        }
+        return false;
+    }
+
+    // The options of a client that sets none, read once.
+    private static ?array $started = null;
+
+    private static function turnedOn(array $opts, string $name): bool
+    {
+        $path = self::pathOf('feature.' . $name . '.active');
+        return true === (self::walk($opts, $path)
+            ?? self::walk(self::$started ??= ProjectNameSDK::test()->options, $path));
+    }
+
+    // A copy of options, changed while a feature list is the map it names.
+    private static function changed(mixed $opts, callable $change): mixed
+    {
+        if (!self::plain($opts)) {
             return $opts;
         }
         $out = $opts;
@@ -395,12 +560,7 @@ class ProjectNameTestRunner
                 $out['feature'][$item['name']] = $rest;
             }
         }
-        foreach ($moves as [$from, $to]) {
-            [$found, $val] = self::take($out, explode('.', $from));
-            if ($found) {
-                self::put($out, explode('.', $to), $val);
-            }
-        }
+        $change($out);
         if (null !== $list) {
             $fmap = self::plain($out['feature'] ?? null) ? $out['feature'] : [];
             $names = array_map(fn ($item) => $item['name'], array_filter($list, $named));
@@ -486,50 +646,379 @@ class ProjectNameTestRunner
         return $client;
     }
 
-    public const UNKEYED = 'a client of these options signs, and this SDK declares no scheme '
-        . 'placing a credential where its primary does';
+    /** A value at a dotted path, merged with a map already there unless it replaces it. */
+    public static function place(array &$node, string $path, mixed $value, bool $replace = false): void
+    {
+        $keys = explode('.', $path);
+        $last = array_pop($keys);
+        $here = &$node;
+        foreach ($keys as $key) {
+            if (!self::plain($here[$key] ?? null)) {
+                $here[$key] = [];
+            }
+            $here = &$here[$key];
+        }
+        $old = $here[$last] ?? null;
+        $here[$last] = !$replace && self::plain($old) && self::plain($value)
+            ? array_replace($old, $value) : $value;
+    }
+
+    public static function walk(mixed $node, string $path): mixed
+    {
+        foreach (explode('.', $path) as $key) {
+            $node = $node instanceof \stdClass ? get_object_vars($node) : $node;
+            if (!is_array($node)) {
+                return null;
+            }
+            $node = $node[$key] ?? null;
+        }
+        return $node;
+    }
+
+    public static function present(mixed $node, string $path): bool
+    {
+        foreach (explode('.', $path) as $key) {
+            $node = $node instanceof \stdClass ? get_object_vars($node) : $node;
+            if (!is_array($node) || !array_key_exists($key, $node)) {
+                return false;
+            }
+            $node = $node[$key];
+        }
+        return true;
+    }
+
+    /** The options giving a scheme (the first set's by default) `value` and `second` by slot. */
+    public static function credential(mixed $value, mixed $second = null, ?array $scheme = null): array
+    {
+        $ids = null === $scheme ? self::bound() : self::slotIds($scheme);
+        $opts = [];
+        foreach (array_slice($ids, 0, 2) as $i => $id) {
+            $val = 0 === $i ? $value : $second;
+            if (null !== $val) {
+                self::place($opts, self::settingPath($id), $val);
+            }
+        }
+        return $opts;
+    }
+
+    public static function settingPath(string $id): string
+    {
+        $entry = ProjectNameSchema::option()[$id] ?? [];
+        return $entry['home'] ?? $entry['path'] ?? $id;
+    }
+
+    // An empty array is a list: JSON's empty map decodes to one too.
+    public static function kind(mixed $val): string
+    {
+        return match (true) {
+            null === $val => 'null',
+            is_array($val) && array_is_list($val) => 'list',
+            is_array($val) || $val instanceof \stdClass => 'map',
+            is_bool($val) => 'boolean',
+            is_int($val) || is_float($val) => 'number',
+            is_string($val) => 'string',
+            default => 'other',
+        };
+    }
+
+    public static function number(mixed $val): mixed
+    {
+        if (!(is_int($val) || is_float($val) || (is_string($val) && is_numeric($val)))) {
+            return $val;
+        }
+        $num = (float) $val;
+        return is_finite($num) && floor($num) === $num ? (int) $num : $num;
+    }
 
     /**
-     * Whether a client of these options would sign: its scheme is one the
-     * hmac feature signs with.
+     * A corpus value in a former form, given to `into` in today's; true where
+     * it was one. A map holding keys no option has replaced a scalar: a
+     * number sets each leaf; a string sets a list of its comma-separated
+     * parts, or a number; null switches it off.
      */
+    private static function former(string $name, mixed $value, callable $into): bool
+    {
+        $table = self::names();
+        $vkind = self::kind($value);
+        $mapped = 'map' !== $vkind;
+        foreach ($mapped ? [] : array_keys((array) $value) as $key) {
+            $none = true;
+            foreach ($table['names'] as $n) {
+                if ($n === $name . '.' . $key || str_starts_with($n, $name . '.' . $key . '.')) {
+                    $none = false;
+                    break;
+                }
+            }
+            if ($none) {
+                $mapped = true;
+                break;
+            }
+        }
+        $entry = null;
+        foreach ($table['entries'] as $e) {
+            if (is_array($e['earlier'] ?? null) && in_array($e['earlier']['at'], [$name, self::pathOf($name)], true)
+                && $vkind === $e['earlier']['from'] && $mapped) {
+                $entry = $e;
+                break;
+            }
+        }
+        if (null === $entry) {
+            return false;
+        }
+        if ('option_moved' === $entry['earlier']['code']) {
+            $into($entry['id'], $value);
+        } elseif ('null' === $vkind) {
+            $into($name . '.active', false);
+        } elseif ($entry['id'] !== $name) {
+            foreach ($table['entries'] as $e) {
+                if (true === $e['active'] && str_starts_with($e['id'], $name . '.')) {
+                    $into($e['id'], $value);
+                }
+            }
+        } else {
+            $into($entry['id'], is_array($entry['default'] ?? null)
+                ? array_values(array_filter(array_map('trim', explode(',', (string) $value)),
+                    fn (string $part): bool => '' !== $part))
+                : self::number($value));
+        }
+        return true;
+    }
+
+    /**
+     * The options a corpus case writes, where this SDK sets them: by id or
+     * former path, in today's form, less any it does not take, a retired one
+     * among them. A feature's options in the array form of `feature` stay in
+     * its entry.
+     */
+    public static function translated(mixed $opts): array
+    {
+        $table = self::names();
+        $out = [];
+        $visit = function (array $node, string $prefix, callable $into) use (&$visit, $table): void {
+            foreach ($node as $key => $value) {
+                $name = '' === $prefix ? (string) $key : $prefix . '.' . $key;
+                if (self::former($name, $value, $into)) {
+                    continue;
+                }
+                $deeper = false;
+                if (is_array($value) && [] !== $value && !array_is_list($value)) {
+                    foreach ($table['names'] as $n) {
+                        if (str_starts_with($n, $name . '.')) {
+                            $deeper = true;
+                            break;
+                        }
+                    }
+                }
+                if ($deeper) {
+                    $visit($value, $name, $into);
+                } elseif (false !== ($table['byname'][$name]['active'] ?? null)) {
+                    $into($name, $value);
+                }
+            }
+        };
+        $at = fn (string $name): string => self::pathOf($table['bykey'][$name] ?? $name);
+        $opts = is_array($opts) ? $opts : [];
+        $feature = is_array($opts['feature'] ?? null) && array_is_list($opts['feature']) ? $opts['feature'] : null;
+        $rest = $opts;
+        if (null !== $feature) {
+            unset($rest['feature']);
+        }
+        $visit($rest, '', function (string $name, mixed $value) use (&$out, $at): void {
+            self::place($out, $at($name), $value);
+        });
+        if (null !== $feature) {
+            $own = self::pathOf('feature') . '.';
+            $entries = [];
+            foreach ($feature as $item) {
+                if (!is_array($item) || !is_string($item['name'] ?? null)) {
+                    $entries[] = $item;
+                    continue;
+                }
+                $fentry = ['name' => $item['name']];
+                $block = $own . $item['name'] . '.';
+                $into = function (string $key, mixed $value) use (&$fentry, &$out, $block, $at): void {
+                    $path = $at($key);
+                    if (str_starts_with($path, $block)) {
+                        self::place($fentry, substr($path, strlen($block)), $value);
+                    } else {
+                        self::place($out, $path, $value);
+                    }
+                };
+                $given = $item;
+                unset($given['name']);
+                $visit($given, 'feature.' . $item['name'], $into);
+                $entries[] = $fentry;
+            }
+            self::place($out, self::pathOf('feature'), $entries, true);
+        }
+        return $out;
+    }
+
+    /** A message naming an option by a former name, renamed as this SDK sets it. */
+    public static function renamedText(string $text): string
+    {
+        $table = self::names();
+        foreach ($table['quoted'] as $name) {
+            $path = $table['byname'][$name]['path'];
+            $text = preg_replace_callback('/(?<![\w.$])' . preg_quote($name, '/') . '(?![\w$])/',
+                fn () => $path, $text);
+        }
+        return $text;
+    }
+
+    /**
+     * The set a client of these options (at their paths) uses. A set is
+     * chosen by the values its records hold too.
+     */
+    public static function setOf(?array $opts = null): ?array
+    {
+        $opts = $opts ?? [];
+        $sets = ProjectNameConfig::shared_config()['sets'] ?? [];
+        $ids = ['auth.active', 'auth.scheme', 'server.name', 'base'];
+        foreach ($sets as $set) {
+            foreach ($set['scheme'] ?? [] as $s) {
+                foreach (is_array($s['slot'] ?? null) ? $s['slot'] : [] as $id) {
+                    $ids[] = $id;
+                }
+            }
+        }
+        $scope = [];
+        foreach (array_unique($ids) as $id) {
+            $path = self::pathOf($id);
+            if (self::present($opts, $path)) {
+                self::place($scope, $path, self::walk($opts, $path));
+            }
+        }
+        $name = self::walk(ProjectNameSDK::test(null, $scope)->options, self::pathOf('auth.scheme'));
+        foreach ($sets as $set) {
+            if (null !== $name && $name === ($set['name'] ?? null)) {
+                return $set;
+            }
+        }
+        return null;
+    }
+
+    /** The scheme of a set of one a client of these options uses. */
+    public static function schemeOf(?array $opts = null): ?array
+    {
+        $set = self::setOf($opts);
+        if (1 !== count($set['scheme'] ?? [])) {
+            return null;
+        }
+        foreach (ProjectNameConfig::shared_config()['schemes'] ?? [] as $scheme) {
+            if (($set['scheme'][0]['name'] ?? null) === ($scheme['name'] ?? null)) {
+                return $scheme;
+            }
+        }
+        return null;
+    }
+
+    /** Whether a client of these options would sign. */
     public static function signs(?array $opts = null): bool
     {
-        $scope = array_intersect_key($opts ?? [], array_flip(['auth', 'server', 'base']));
-        $held = self::atHome(ProjectNameSDK::test(null, self::atPath($scope))->options_map());
-        $name = is_array($held['auth'] ?? null) ? ($held['auth']['scheme'] ?? null) : null;
-        foreach (ProjectNameConfig::shared_config()['schemes'] ?? [] as $scheme) {
-            if ($name === ($scheme['name'] ?? null)) {
-                return 'hmac' === ($scheme['kind'] ?? null);
+        foreach (self::setOf($opts)['scheme'] ?? [] as $s) {
+            if ('hmac' === ($s['kind'] ?? null)) {
+                return true;
             }
         }
         return false;
     }
 
-    /**
-     * A test of where the credential goes needs a scheme that places one.
-     * Where a client of these options would sign, they are pinned to the
-     * first declared scheme placing a key where the primary does; null where
-     * there is none.
-     */
-    public static function keyed(?array $opts = null): ?array
+    /** A set's options, scheme by scheme; of a scheme that buys its token, the token. */
+    public static function setIds(?array $set): array
     {
-        $opts = $opts ?? [];
-        if (!self::signs($opts)) {
-            return $opts;
-        }
-        $config = ProjectNameConfig::shared_config();
-        $where = fn ($auth) => (is_array($auth) ? ($auth['in'] ?? null) : null) ?? 'header';
-        $primary = $where(self::atHome($config['options'] ?? [])['auth'] ?? null);
-        foreach ($config['schemes'] ?? [] as $scheme) {
-            if ('hmac' !== ($scheme['kind'] ?? null) && $primary === $where($scheme['auth'] ?? null)) {
-                $opts['auth'] = array_merge(is_array($opts['auth'] ?? null) ? $opts['auth'] : [],
-                    ['scheme' => $scheme['name']]);
-                return $opts;
+        $ids = [];
+        foreach ($set['scheme'] ?? [] as $scheme) {
+            $each = in_array($scheme['kind'] ?? null, ['client', 'refresh'], true)
+                ? [$scheme['slot']['token'] ?? null] : self::slotIds($scheme);
+            foreach ($each as $id) {
+                if (is_string($id) && !in_array($id, $ids, true)) {
+                    $ids[] = $id;
+                }
             }
         }
-        return null;
+        return $ids;
     }
+
+    // The kinds of scheme that place a credential, and those that send it as given.
+    public const PLACING = ['apikey', 'bearer', 'basic'];
+    public const RAW = ['apikey', 'bearer'];
+
+    /**
+     * A test of where the credential goes needs a scheme of one of `kinds`,
+     * sent alone: options whose client would use another set, or that give
+     * only another scheme's records, are pinned to the first such scheme
+     * placing it where the primary does, each credential at the option of
+     * its slot by position; null where there is none.
+     */
+    public static function keyed(?array $opts = null, array $kinds = self::PLACING): ?array
+    {
+        $opts = $opts ?? [];
+        $config = ProjectNameConfig::shared_config();
+        $schemes = $config['schemes'] ?? [];
+        $set = self::setOf($opts);
+        if (null === $set) {
+            return $opts;
+        }
+        $chosen = self::schemeOf($opts);
+        $own = null === $chosen ? self::setIds($set) : self::slotIds($chosen);
+        $table = ProjectNameSchema::option();
+        $held = fn (string $id): bool => self::present($opts, $table[$id]['path']);
+        $given = null;
+        if ([] === array_filter($own, $held)) {
+            foreach ($config['sets'] ?? [] as $each) {
+                foreach ($each['scheme'] ?? [] as $s) {
+                    if (null === $given && in_array($s['kind'] ?? null, $kinds, true)
+                        && [] !== array_filter(self::slotIds($s), $held)) {
+                        $given = $s;
+                    }
+                }
+            }
+        }
+        if (in_array($chosen['kind'] ?? null, $kinds, true) && null === $given) {
+            return $opts;
+        }
+        $alone = [];
+        foreach ($config['sets'] ?? [] as $each) {
+            if (1 === count($each['scheme'] ?? [])) {
+                $alone[] = $each['scheme'][0]['name'] ?? null;
+            }
+        }
+        $where = fn ($s): string => (is_array($s) && is_array($s['auth'] ?? null)
+            ? ($s['auth']['in'] ?? null) : null) ?? 'header';
+        $scheme = null;
+        foreach ($schemes as $s) {
+            if (in_array($s['name'] ?? null, $alone, true) && in_array($s['kind'] ?? null, $kinds, true)
+                && $where($s) === $where($schemes[0] ?? null)) {
+                $scheme = $s;
+                break;
+            }
+        }
+        if (null === $scheme) {
+            return null;
+        }
+        $out = $opts;
+        $to = self::slotIds($scheme);
+        $values = [];
+        foreach (null === $given ? $own : self::slotIds($given) as $id) {
+            $values[] = self::take($out, explode('.', $table[$id]['path']));
+        }
+        self::place($out, self::pathOf('auth.scheme'), $scheme['name']);
+        foreach ($values as $i => [$found, $value]) {
+            if ($found && $i < count($to)) {
+                self::place($out, $table[$to[$i]]['path'], $value);
+            }
+        }
+        return $out;
+    }
+
+    // Why a test of where the credential goes skips: no scheme places one
+    // where the client signs, or each that does encodes the key a raw case
+    // sends as given.
+    public const UNKEYED = 'a client of these options signs, and this SDK declares no scheme '
+        . 'placing a credential where its primary does';
+    public const UNRAW = 'this SDK declares no scheme sending a key as given where its primary '
+        . 'places one';
 
     /**
      * A client that would sign is refused while the signer is off, so where
@@ -543,8 +1032,10 @@ class ProjectNameTestRunner
             || !self::signs($opts)) {
             return $opts;
         }
-        $hmac = $opts['feature']['hmac'] ?? [];
-        $opts['feature']['hmac'] = array_merge(is_array($hmac) ? $hmac : [], ['active' => true]);
+        $feature = self::plain($opts['feature'] ?? null) ? $opts['feature'] : [];
+        $hmac = self::plain($feature['hmac'] ?? null) ? $feature['hmac'] : [];
+        $feature['hmac'] = array_merge($hmac, ['active' => true]);
+        $opts['feature'] = $feature;
         return $opts;
     }
 }

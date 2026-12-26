@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -43,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 
@@ -54,6 +56,7 @@ import org.opentest4j.TestAbortedException;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -158,7 +161,7 @@ final class BinaryHardening {
     out.put("status", status);
     out.put("statusText", 200 == status ? "OK" : "Status " + status);
     Map<String, Object> lower = new LinkedHashMap<>();
-    headers.forEach((k, v) -> lower.put(k.toLowerCase(), v));
+    headers.forEach((k, v) -> lower.put(k.toLowerCase(Locale.ROOT), v));
     out.put("headers", lower);
     if (204 != status && 304 != status && body != null) {
       out.put("body", body instanceof byte[] ? new ByteArrayInputStream((byte[]) body)
@@ -192,7 +195,7 @@ final class BinaryHardening {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
-    options.put("auth", null);
+    options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     options.putAll(sdkopts);
     options.put("base", base);
     Map<String, Object> features = new LinkedHashMap<>();
@@ -337,6 +340,15 @@ final class BinaryHardening {
     return f.get(target);
   }
 
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await(30, TimeUnit.SECONDS);
+    }
+    catch (InterruptedException err) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
   // A local listener that sends a file's headers and part of it, then holds.
   private static String stallBase(String media) throws Exception {
     CountDownLatch release = new CountDownLatch(1);
@@ -349,12 +361,7 @@ final class BinaryHardening {
       OutputStream os = ex.getResponseBody();
       os.write(new byte[1000]);
       os.flush();
-      try {
-        release.await(30, TimeUnit.SECONDS);
-      }
-      catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
+      await(release);
       ex.close();
     });
     server.start();
@@ -453,9 +460,9 @@ final class BinaryHardening {
             if (BinaryTest.has("stream")) {
               for (Object bad : new Object[] {-1, Double.NaN, Double.POSITIVE_INFINITY, 1.5}) {
                 Scripted s = new Scripted((u, d, n) -> answer(200, typed(read), FILE));
-                InputStream reader = new BinaryTest.H(via(s, map("maxBytes", bad)), read)
+                InputStream reader = new BinaryTest.H(via(s, map("size", map("max", bad))), read)
                     .stream(null, null);
-                assertEquals(FILE.length, readAll(reader).length, "maxBytes " + bad);
+                assertEquals(FILE.length, readAll(reader).length, "size.max " + bad);
               }
             }
             Scripted s = new Scripted((u, d, n) -> answer(200, typed(read), FILE));
@@ -604,7 +611,7 @@ final class BinaryHardening {
             Scripted required = new Scripted((u, d, n) -> answer(200, typed(read,
                 "content-encoding", "gzip", digests[0], digests[1], digests[2], digests[3]), FILE));
             assertEquals("binary_digest_required", BinaryTest.refused(() -> new BinaryTest.H(
-                via(required, map("identity", false, "requireDigest", true)), read)
+                via(required, map("identity", false, "digest", map("required", true))), read)
                 .bytes(null, null)).code);
             for (String listed : List.of("identity, identity", " IDENTITY ,identity")) {
               Scripted t = new Scripted((u, d, n) -> answer(200, typed(read, "content-encoding",
@@ -960,6 +967,51 @@ final class BinaryHardening {
           assertTrue(caller.closed.get(), "the caller's stream was not closed");
         });
 
+        add.apply("a read that lands after its call has ended is not reported", () -> {
+          CountDownLatch asked = new CountDownLatch(1);
+          CountDownLatch land = new CountDownLatch(1);
+          InputStream held = new InputStream() {
+            private int reads = 0;
+
+            public int read() {
+              throw new UnsupportedOperationException();
+            }
+
+            public int read(byte[] buf, int off, int len) throws IOException {
+              if (2 == ++this.reads) {
+                asked.countDown();
+                await(land);
+              }
+              return Math.min(len, 1024);
+            }
+          };
+          List<CompletableFuture<Void>> reading = new ArrayList<>();
+          BiFunction<String, Map<String, Object>, Object> early = (url, def) -> {
+            InputStream body = (InputStream) def.get("body");
+            reading.add(CompletableFuture.runAsync(() -> {
+              try {
+                body.readNBytes(2048);
+              }
+              catch (IOException err) {
+                // The call was over.
+              }
+            }));
+            await(asked);
+            return answer(413, map("content-type", "application/json"), "{}");
+          };
+          ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", early)));
+          AtomicInteger reports = new AtomicInteger();
+          Consumer<Map<String, Object>> progress = (p) -> reports.incrementAndGet();
+          assertEquals(413, BinaryTest.refused(() -> new BinaryTest.H(sdk, write).put(
+              sdk.binary.stream(held), null, map("progress", progress))).status);
+          int during = reports.get();
+          // Reports come at most ten a second.
+          Thread.sleep(150);
+          land.countDown();
+          reading.get(0).get(30, TimeUnit.SECONDS);
+          assertEquals("1, 1", during + ", " + reports.get());
+        });
+
         add.apply("H19: a slow transport holds the upload back", () -> {
           AtomicInteger produced = new AtomicInteger();
           int[] seen = {-1};
@@ -1259,9 +1311,15 @@ final class BinaryHardening {
 
       if (featured("netsim")) {
         add.apply("H38: a simulated body fault touches a transfer and nothing else", () -> {
-          Scripted s = new Scripted((u, d, n) -> u.endsWith("/json")
-              ? answer(200, map("content-type", "application/json"), "{\"name\":\"whole\"}")
-              : answer(200, typed(read), FILE));
+          Scripted s = new Scripted((u, d, n) -> {
+            if (!u.endsWith("/json")) {
+              return answer(200, typed(read), FILE);
+            }
+            String body = "{\"name\":\"whole\"}";
+            Map<String, Object> json = answer(200, map("content-type", "application/json"), body);
+            json.put("json", (Supplier<Object>) () -> Json.parse(body));
+            return json;
+          });
           ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", s.fetch),
               "feature", map("netsim", map("active", true, "body", map(
                   "cut", map("after", 10), "corrupt", map("at", 2))))));

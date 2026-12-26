@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 def prepare_body_util(ctx: ProjectNameContext) -> Any:
     op = ctx.op
+    kind = vs.getpath(ctx.point, "body.kind")
+    body: Any = None
 
     if op.input == "data":
         refused = lift_sources(ctx)
@@ -31,16 +33,20 @@ def prepare_body_util(ctx: ProjectNameContext) -> Any:
 
         body = ctx.utility.transform_request(ctx)
 
-        kind = vs.getpath(ctx.point, "body.kind")
         if kind in ("form", "multipart"):
             return _encode_body(ctx, kind, body)
-        return body
+    else:
+        fields = vs.getprop(ctx.point, "fields") if ctx.point is not None else None
+        if isinstance(fields, list) and 0 < len(fields):
+            body = _match_body(ctx, fields)
 
-    fields = vs.getprop(ctx.point, "fields") if ctx.point is not None else None
-    if isinstance(fields, list) and 0 < len(fields):
-        return _match_body(ctx, fields)
+    return _undeclared_body(body) if "none" == kind else body
 
-    return None
+
+# The definition declares no body, so one goes out only where the call gives more
+# than the operation's arguments.
+def _undeclared_body(body: Any) -> Any:
+    return None if vs.isempty(body) else body
 
 
 # The encoded body, with its content type replacing any the headers carry:

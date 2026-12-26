@@ -27,7 +27,7 @@ public class ProxyFeature : BaseFeature
     public int Routed;
     public string Url = "";
 
-    private static readonly Regex HostRe = new(@"^[a-z]+://([^/:]+)", RegexOptions.IgnoreCase);
+    private static readonly Regex HostRe = new(@"^[a-z]+://([^/:]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public ProxyFeature()
     {
@@ -56,7 +56,7 @@ public class ProxyFeature : BaseFeature
             {
                 _target = FirstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy");
             }
-            if (noProxy == null)
+            if (noProxy == null || noProxy.Count == 0)
             {
                 var np = FirstEnv("NO_PROXY", "no_proxy");
                 if (np != "")
@@ -114,7 +114,7 @@ public class ProxyFeature : BaseFeature
             ["proxy"] = _target,
         };
 
-        Routed++;
+        Interlocked.Increment(ref Routed);
         return routed;
     }
 
@@ -136,7 +136,7 @@ public class ProxyFeature : BaseFeature
             {
                 return true;
             }
-            if (host == np || host.EndsWith("." + np.TrimStart('.')))
+            if (host == np || host.EndsWith("." + np.TrimStart('.'), StringComparison.Ordinal))
             {
                 return true;
             }

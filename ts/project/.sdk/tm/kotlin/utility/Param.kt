@@ -76,7 +76,7 @@ fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 fun paramDefault(ctx: Context, name: String, orig: String? = null): Any? {
-  val params = Struct.getprop(ctx.options, "params", null)
+  val params = Option.option(ctx, Option.OPTION["params"])
 
   var v = Struct.getprop(params, name, null)
 

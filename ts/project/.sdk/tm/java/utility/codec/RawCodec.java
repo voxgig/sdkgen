@@ -31,19 +31,9 @@ public final class RawCodec {
   private RawCodec() {}
 
   public static long maxBuffer(Context ctx) {
-    Object[] given = {
-        Option.option(ctx, Option.OPTION.get("limit.buffer")),
-        Option.walk(Schema.optspec(), Option.path("limit.buffer")),
-    };
-    for (Object val : given) {
-      if (val instanceof Number) {
-        double n = ((Number) val).doubleValue();
-        if (Double.isFinite(n) && 0 <= n) {
-          return (long) n;
-        }
-      }
-    }
-    return DEFAULT_MAX;
+    return Transfer.numericOption(Option.option(ctx, Option.OPTION.get("limit.buffer")),
+        Transfer.numericOption(Option.walk(Schema.optspec(), Option.path("limit.buffer")),
+            DEFAULT_MAX));
   }
 
   private static void cancel(Object body) {

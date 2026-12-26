@@ -39,7 +39,8 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
 
-  // Aggregates (mirrors the ts client._metrics record).
+  // Aggregates (mirrors the ts client._metrics record), changed under the lock.
+  private val lock = new Object()
   var total: MetricsBucket = new MetricsBucket()
   var ops: JMap[String, MetricsBucket] = new LinkedHashMap[String, MetricsBucket]()
 
@@ -88,34 +89,40 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
     }
 
     val key = Helpers.opFileKey(ctx)
-
-    var op = this.ops.get(key)
-    if (op == null) {
-      op = new MetricsBucket()
-      this.ops.put(key, op)
-    }
-
-    bump(this.total, ok, dur)
-    bump(op, ok, dur)
-
     // Bytes a file transfer moved, beside the counts; never the bytes.
     val moved = Transfer.moved(ctx)
-    if (moved != null && 0 <= moved._3) {
-      val way = if ("read" == moved._2) "read" else "written"
-      for (bucket <- Seq(this.total, op)) {
-        if (bucket.bytes == null) {
-          bucket.bytes = new LinkedHashMap[String, Object]()
-          bucket.bytes.put("read", java.lang.Long.valueOf(0L))
-          bucket.bytes.put("written", java.lang.Long.valueOf(0L))
-        }
-        bucket.bytes.put(way, java.lang.Long.valueOf(
-          bucket.bytes.get(way).asInstanceOf[java.lang.Long].longValue + moved._3))
+    val sink = this.options.get("sink")
+
+    val counted = lock.synchronized {
+      var op = this.ops.get(key)
+      if (op == null) {
+        op = new MetricsBucket()
+        this.ops.put(key, op)
       }
+
+      bump(this.total, ok, dur)
+      bump(op, ok, dur)
+
+      if (moved != null && 0 <= moved._3) {
+        val way = if ("read" == moved._2) "read" else "written"
+        for (bucket <- Seq(this.total, op)) {
+          if (bucket.bytes == null) {
+            bucket.bytes = new LinkedHashMap[String, Object]()
+            bucket.bytes.put("read", java.lang.Long.valueOf(0L))
+            bucket.bytes.put("written", java.lang.Long.valueOf(0L))
+          }
+          bucket.bytes.put(way, java.lang.Long.valueOf(
+            bucket.bytes.get(way).asInstanceOf[java.lang.Long].longValue + moved._3))
+        }
+      }
+
+      if (sink.isInstanceOf[java.util.function.Consumer[?]]) (this.total.record(), records())
+      else null
     }
 
-    this.options.get("sink") match {
+    sink match {
       case c: java.util.function.Consumer[_] =>
-        val sent = counters(ctx)
+        val sent = counters(ctx, counted._1, counted._2)
         // A failing sink never changes the operation's outcome.
         try {
           c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(sent)
@@ -126,9 +133,17 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
     }
   }
 
+  // records copies the counters, under the lock, for a sink to read.
+  private def records(): JMap[String, JMap[String, Object]] = {
+    val out = new LinkedHashMap[String, JMap[String, Object]]()
+    this.ops.forEach((k, b) => out.put(k, b.record()))
+    out
+  }
+
   // Each bucket is cleaned on its own, so a sensitive word in an operation
   // name cannot mask the counters filed under it.
-  private def counters(ctx: Context): JMap[String, Object] = {
+  private def counters(ctx: Context, total: JMap[String, Object],
+      records: JMap[String, JMap[String, Object]]): JMap[String, Object] = {
     def cleaned(bucket: JMap[String, Object]): JMap[String, Object] = {
       val out =
         if (ctx.utility == null || ctx.utility.clean == null) null
@@ -136,9 +151,9 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
       if (out == null) bucket else out
     }
     val ops = new LinkedHashMap[String, Object]()
-    this.ops.forEach((k, b) => ops.put(k, cleaned(b.record())))
+    records.forEach((k, b) => ops.put(k, cleaned(b)))
     val out = new LinkedHashMap[String, Object]()
-    out.put("total", cleaned(this.total.record()))
+    out.put("total", cleaned(total))
     out.put("ops", ops)
     out
   }

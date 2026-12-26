@@ -15,6 +15,7 @@ class StreamingFeature extends BaseFeature("streaming", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._streaming record).
+  private val lock = new Object()
   var opened: Int = 0
 
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
@@ -37,7 +38,9 @@ class StreamingFeature extends BaseFeature("streaming", "0.0.1", true) {
     val s: java.util.function.Supplier[java.util.Iterator[Object]] = () => iterate(result)
     result.stream = s
 
-    this.opened += 1
+    lock.synchronized {
+      this.opened += 1
+    }
   }
 
   private def iterate(result: Result): java.util.Iterator[Object] = {

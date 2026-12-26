@@ -1,11 +1,11 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileExampleVarName,
-  entityCollection, fileMethods, entitySession,
+  entityCollection, fileMethods, entitySession, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { elixirLit, elixirString } from './utility_elixir'
+import { elixirLit, elixirOptions, elixirString } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -17,12 +17,14 @@ const LOCALS = ['content', 'err', 'handle', 'head', 'info', 'sdk', 'source', 'to
 type Item = { name: string, code: string }
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes. A handle sends no header and no cookie
+// from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
   const idF = entityIdField(ent)
-  const items = 'read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF)
+  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
+    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire)
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => ({
@@ -48,8 +50,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const accessor = Name + '.' + elixirAccessor(ent, entityCollection(model)) + '(sdk)'
   const handle = (slot: string) =>
     mod + '.binary(' + eVar + ('' === slot ? '' : ', ' + elixirString(slot)) + ')'
-  const opened = feature ? 'sdk = ' + Name + '.new(' + Name +
-    '.Helpers.deep(%{"feature" => %{"binary" => %{"active" => true}}}))\n' : ''
+  const opened = feature ? 'sdk = ' + Name + '.new(' + Name + '.Helpers.deep(' +
+    elixirOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + '))\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const H = Name + '.BinaryHandle'
 
@@ -113,8 +117,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns: 'binary()',
         desc: feature ?
           'The content as a binary, whole or one `range` (`[start: 0, length: 4]` or ' +
-          '`[last: 4]`), within `maxBuffer`. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content as a binary, within `maxBuffer`.',
+          '`[last: 4]`)' + within + '. Options: `range`, `acceptWhole`, `ifMatch`.' :
+          'The whole content as a binary' + within + '.',
       },
       put: {
         name: '`put/4`',
@@ -214,7 +218,7 @@ function sessionExample(model: any, ent: any, eVar: string, accessor: string,
   }
   const Name = model.const.Name
   const mod = Name + '.Entity.' + ent.Name
-  const items = fileIdentity(ent, 'create', 'write')
+  const items = fileIdentity(ent, 'create', 'call')
     .map((it) => 'size' === it.name ? { ...it, code: '4' } : it)
   return opened +
     'content = ' + Name + '.Binary.bytes(<<1, 2, 3, 4>>)\n' +

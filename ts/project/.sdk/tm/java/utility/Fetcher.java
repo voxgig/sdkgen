@@ -537,10 +537,10 @@ public final class Fetcher {
     for (Map.Entry<String, List<String>> h : resp.headers().map().entrySet()) {
       List<String> vals = h.getValue();
       if (vals.size() == 1) {
-        headers.put(h.getKey().toLowerCase(), vals.get(0));
+        headers.put(h.getKey().toLowerCase(Locale.ROOT), vals.get(0));
       }
       else {
-        headers.put(h.getKey().toLowerCase(), String.join(", ", vals));
+        headers.put(h.getKey().toLowerCase(Locale.ROOT), String.join(", ", vals));
       }
     }
 
@@ -606,7 +606,7 @@ public final class Fetcher {
   static HttpResponse.BodyHandler<String> decodedText() {
     return info -> {
       String encoding = info.headers().firstValue("content-encoding").orElse("")
-          .trim().toLowerCase();
+          .trim().toLowerCase(Locale.ROOT);
       Charset charset = charsetOf(info.headers().firstValue("content-type").orElse(""));
       return HttpResponse.BodySubscribers.mapping(
           HttpResponse.BodySubscribers.ofByteArray(),

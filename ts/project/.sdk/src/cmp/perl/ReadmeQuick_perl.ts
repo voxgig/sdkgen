@@ -33,7 +33,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 
@@ -183,8 +183,9 @@ else {
 \`\`\`perl
 `)
       if (opnames.includes('create')) {
+        const given = examplePairs('create').join(', ')
         Content(`# Create — returns the ENTITY (call data_get for the record)
-my $created = $client->${eName}->create({ ${examplePairs('create').join(', ')} });
+my $created = $client->${eName}->create({${given && ` ${given} `}});
 
 `)
       }

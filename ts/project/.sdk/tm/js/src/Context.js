@@ -129,10 +129,11 @@ class Context {
 
 
   resolveOp(opname) {
-    let op = getprop(this.opmap, opname)
+    const entname = getprop(this.entity, 'name', '')
+    const cacheKey = entname + ':' + opname
+    let op = getprop(this.opmap, cacheKey)
 
     if (null == op && null != opname) {
-      const entname = getprop(this.entity, 'name', '')
       const opcfg = getpath(this.config, ['entity', entname, 'op', opname])
       let input = 'match'
 
@@ -147,7 +148,7 @@ class Context {
         points: getprop(opcfg, 'points', [])
       })
 
-      setprop(this.opmap, opname, op)
+      setprop(this.opmap, cacheKey, op)
     }
 
     return op

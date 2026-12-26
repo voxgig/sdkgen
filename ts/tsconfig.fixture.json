@@ -18,7 +18,11 @@
     "",
     "tm/ is excluded: a template tree is copied verbatim with placeholder",
     "substitution, so its .ts files are template SOURCE, not modules — the",
-    "same reason tsconfig.scaffold.json excludes fragment/."
+    "same reason tsconfig.scaffold.json excludes fragment/.",
+    "",
+    "`@voxgig/sdkgen` resolves to the built declarations, as it does for an",
+    "author's package, so the generator's own source is checked once, by its",
+    "own strict build, and not again under this lane's settings."
   ],
   "compilerOptions": {
     "target": "ES2021",
@@ -30,7 +34,7 @@
     "esModuleInterop": true,
     "paths": {
       "@voxgig/sdkgen": [
-        "./src/sdkgen.ts"
+        "./dist/sdkgen.d.ts"
       ]
     }
   },

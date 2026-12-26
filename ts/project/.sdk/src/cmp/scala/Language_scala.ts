@@ -47,6 +47,26 @@ function suffixed(name: string, reserved: Set<string>): string {
 }
 
 
+// scalac refuses a field that would override one of these members of Any,
+// AnyRef or Product, backquoted or not.
+const INHERITED_MEMBERS = new Set<string>([
+  'clone', 'finalize', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+  'productArity', 'productElementNames', 'productIterator', 'productPrefix',
+])
+
+
+function scalaName(name: string): string {
+  return INHERITED_MEMBERS.has(name) ? name + '_' : name
+}
+
+
+// A name ending in `_` lexes with the colon after it as one identifier.
+function scalaParam(name: string): string {
+  const field = scalaName(name)
+  return RESERVED.has(field) || field.endsWith('_') ? '`' + field + '`' : field
+}
+
+
 const jsonString = (s: string) => JSON.stringify(s)
 
 
@@ -61,10 +81,14 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
 
 
+const mapOf = (pairs: [string, string][]): string =>
+  javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`), 'java.util.')
+
+
 const grammar: Grammar = {
   str: jsonString, int: '1L', float: '1.0', bool: 'true', nul: 'null',
   arr: 'java.util.List.of()', obj: 'java.util.Map.of()',
-  map: (pairs) => javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`), 'java.util.'),
+  map: mapOf,
   none: () => 'null',
   dropNull: true,
 }
@@ -83,6 +107,7 @@ const LANG: Language = {
       ARRAY: 'java.util.List[Object]',
       OBJECT: 'java.util.Map[String, Object]',
       ANY: 'Object',
+      BINARY: 'Array[Byte]',
     },
     any: 'Object',
   },
@@ -90,6 +115,14 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal: JSON.stringify,
+  },
+
+  value: {
+    // Boxed, as an Object takes neither a number nor a boolean as it stands.
+    num: (n) => Number.isInteger(n) ? `java.lang.Long.valueOf(${n}L)` : `java.lang.Double.valueOf(${n})`,
+    truth: (b) => 'java.lang.Boolean.' + String(b).toUpperCase(),
+    list: (items) => `java.util.List.of(${items.join(', ')})`,
+    map: mapOf,
   },
 
   call: { varName, factory, grammar },
@@ -142,4 +175,6 @@ export {
   javaMap,
   javaMapOf,
   javaMapItems,
+  scalaName,
+  scalaParam,
 }

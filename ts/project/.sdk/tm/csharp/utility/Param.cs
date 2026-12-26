@@ -81,7 +81,7 @@ public static partial class SdkUtility
     // it, else the API's.
     internal static object? ParamDefault(Context ctx, string name, string? orig = null)
     {
-        var defaults = StructUtils.GetProp(ctx.Options, "params");
+        var defaults = SdkOption.Option(ctx, SdkOption.OPTION["params"]);
 
         var val = StructUtils.GetProp(defaults, name);
 

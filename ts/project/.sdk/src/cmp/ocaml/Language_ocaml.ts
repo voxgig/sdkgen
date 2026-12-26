@@ -51,10 +51,14 @@ const varName: LanguageCall['varName'] = ocamlVarName
 const factory: LanguageCall['factory'] = (x) => `(Sdk_client.${ocamlVarName(x.ent.name)} client Noval)`
 
 
+const jo = (pairs: [string, string][]): string => 0 === pairs.length ? '(empty_map ())' :
+  `(jo [${pairs.map(([k, v]) => `(${literal(k)}, ${v})`).join('; ')}])`
+
+
 const grammar: Grammar = {
   str: (s) => `(Str ${literal(s)})`, int: '(Num 1.)', float: '(Num 1.)', bool: '(Bool true)',
   nul: 'Null', arr: '(empty_list ())', obj: '(empty_map ())',
-  map: (pairs) => `(jo [${pairs.map(([k, v]) => `(${literal(k)}, ${v})`).join('; ')}])`,
+  map: jo,
   none: (op) => 'list' === op ? '(empty_map ())' : 'Noval',
 }
 
@@ -65,6 +69,15 @@ const LANG: Language = {
   string: {
     dollar: '\\x24',
     literal,
+  },
+
+  value: {
+    str: grammar.str,
+    num: (n) => `(Num ${n < 0 ? '(' : ''}${n}${Number.isInteger(n) ? '.' : ''}${n < 0 ? ')' : ''})`,
+    truth: (b) => `(Bool ${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr : `(ja [${items.join('; ')}])`,
+    map: jo,
   },
 
   words: 'snake',

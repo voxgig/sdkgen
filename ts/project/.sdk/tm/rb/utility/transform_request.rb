@@ -12,12 +12,13 @@ module ProjectNameUtilities
   end
 
   # A header, cookie or query argument travels where PrepareHeaders or
-  # PrepareQuery sends it, so the body is built from the request data without
-  # it, unless the point marks it as a field the body keeps.
+  # PrepareQuery sends it, and a `path` one in the URL, so the body is built
+  # from the request data without it, unless the point marks it as a field the
+  # body keeps.
   # @param ctx [ProjectNameContext]
   # @return [Array<String>]
   def self.routed_arg_names(ctx)
-    (call_args(ctx, "header") + call_args(ctx, "cookie") + call_args(ctx, "query")).map(&:first)
+    ["header", "cookie", "query", "path"].flat_map { |kind| call_args(ctx, kind) }.map(&:first)
       .reject { |name| field_arg?(ctx, name) }
   end
 

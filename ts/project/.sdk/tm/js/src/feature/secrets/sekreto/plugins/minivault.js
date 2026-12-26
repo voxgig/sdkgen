@@ -14,7 +14,7 @@
 // and does not protect is set out in DOCS.md under "What the mini vault
 // protects".
 
-const { PluginError } = require('@voxgig/plugin-js')
+const { PluginError } = require('../../plugin')
 
 const {
   ERROR_CODE, PROVIDER_EXPORT, SekretoError, checkname, nodemod,

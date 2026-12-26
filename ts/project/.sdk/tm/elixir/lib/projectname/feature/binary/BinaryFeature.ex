@@ -234,7 +234,8 @@ defmodule ProjectName.BinaryFeature do
     max = ProjectName.Transfer.max_buffer(ctx)
 
     if memory and length != nil and length > max do
-      fail(ctx, "binary_too_large", "response: body of #{length} bytes exceeds maxBuffer (#{trunc(max)} bytes)")
+      fail(ctx, "binary_too_large",
+        "response: body of #{length} bytes exceeds #{ProjectName.Option.path("limit.buffer")} (#{trunc(max)} bytes)")
     end
 
     offered = if status == 206, do: "", else: header(headers, "repr-digest")
@@ -250,11 +251,11 @@ defmodule ProjectName.BinaryFeature do
     cond do
       encoded and require ->
         fail(ctx, "binary_digest_required", "The server answered a coded file, whose digest cannot be verified, " <>
-          "and this SDK requires one (option requireDigest).")
+          "and this SDK requires one (option " <> ProjectName.Option.feature_path("binary", "requireDigest") <> ").")
 
       digest == nil and require ->
         fail(ctx, "binary_digest_required", "The server offered no SHA-256 or SHA-512 digest, and this " <>
-          "SDK requires one (option requireDigest).")
+          "SDK requires one (option " <> ProjectName.Option.feature_path("binary", "requireDigest") <> ").")
 
       digest != nil and plugins["digest"] == nil and require ->
         fail(ctx, "binary_feature_inactive", "A digest cannot be verified without the binary feature's " <>
@@ -284,7 +285,10 @@ defmodule ProjectName.BinaryFeature do
         length == nil -> Transfer.numeric_option(S.getprop(opts, "maxBytes"), 1_073_741_824)
         true -> nil
       end,
-      cap_name: if(memory, do: "maxBuffer", else: "maxBytes"),
+      cap_name:
+        if(memory,
+          do: ProjectName.Option.path("limit.buffer"),
+          else: ProjectName.Option.feature_path("binary", "maxBytes")),
       digest: if(plugins["digest"] == nil, do: nil, else: digest)
     }
   end

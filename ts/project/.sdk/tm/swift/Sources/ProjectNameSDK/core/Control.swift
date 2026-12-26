@@ -24,6 +24,22 @@ public final class Control {
   public var cancelled: Bool { signal?() == true }
   // One of the point's declared response types, sent as Accept.
   public var accept: String? = nil
+  // Headers for this call alone, over the client's headers option.
+  public var headers: VMap? = nil
 
   public init() {}
+
+  // Field for field: what a field holds is shared.
+  init(copying ctrl: Control) {
+    throwErr = ctrl.throwErr
+    err = ctrl.err
+    explain = ctrl.explain
+    actor = ctrl.actor
+    paging = ctrl.paging
+    transfer = ctrl.transfer
+    progress = ctrl.progress
+    signal = ctrl.signal
+    accept = ctrl.accept
+    headers = ctrl.headers
+  }
 }

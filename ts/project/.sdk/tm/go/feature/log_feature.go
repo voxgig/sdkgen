@@ -3,6 +3,7 @@ package feature
 import (
 	"context"
 	"log/slog"
+	"math"
 	"os"
 
 	"GOMODULE/core"
@@ -120,14 +121,22 @@ func (f *LogFeature) loghook(hook string, ctx *core.Context, level string) {
 	f.logger.Log(context.Background(), lvl, "hook", attrs...)
 }
 
+// slog names no trace or fatal level, so each sits a step outside those it
+// names, and silent is above every line.
 func logLevel(name string) slog.Level {
 	switch name {
+	case "trace":
+		return slog.LevelDebug - 4
 	case "debug":
 		return slog.LevelDebug
 	case "warn":
 		return slog.LevelWarn
 	case "error":
 		return slog.LevelError
+	case "fatal":
+		return slog.LevelError + 4
+	case "silent":
+		return math.MaxInt
 	}
 	return slog.LevelInfo
 }

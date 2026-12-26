@@ -15,6 +15,7 @@ public final class PagingFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._paging record).
+  private let lock = NSLock()
   public var last: VMap?
 
   private static let linkNextRe = try! NSRegularExpression(
@@ -224,7 +225,7 @@ public final class PagingFeature: BaseFeature {
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
-    let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""
+    let base = ctx.spec?.base ?? option(ctx, OPTION["base"]).asString ?? ""
     if let link = gp(paging, "next").asString, let spec = ctx.spec {
       paging.entries["next"] = .string(PagingFeature.resolve(link, spec.url))
     }
@@ -249,7 +250,9 @@ public final class PagingFeature: BaseFeature {
     }
 
     result.paging = paging
+    lock.lock()
     last = paging
+    lock.unlock()
 
     // VMap is a class, so the caller's map is refilled in place; a fresh map
     // on ctrl never reaches the caller.
@@ -331,6 +334,7 @@ public final class PagingFeature: BaseFeature {
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""
+    spec.followed = true
     spec.query = query
   }
 

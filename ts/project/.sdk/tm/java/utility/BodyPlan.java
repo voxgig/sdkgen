@@ -16,6 +16,19 @@ import JAVAPACKAGE.core.Context;
  */
 public final class BodyPlan {
 
+  /**
+   * A transfer's progress counter. Its report is due in two steps: the numbers
+   * are taken at once, and running it calls the caller.
+   */
+  public interface Tick extends Consumer<Boolean> {
+    Runnable due(boolean last);
+
+    @Override
+    default void accept(Boolean last) {
+      due(Boolean.TRUE.equals(last)).run();
+    }
+  }
+
   // Literal bytes and sources, in wire order.
   public final List<Object> parts;
   public final String type;
@@ -23,6 +36,10 @@ public final class BodyPlan {
   // What a source threw while the transport read it, which the transport
   // reports as its own failure.
   public volatile RuntimeException failure;
+
+  // The attempt whose reads count: one that lands after its request is over
+  // changes nothing.
+  private int attempt = 0;
 
   // Every reader an attempt opened, closed when the request ends.
   private final List<InputStream> readers = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -58,16 +75,15 @@ public final class BodyPlan {
   }
 
   /** One attempt's body, at constant memory, counted into the transfer. */
-  @SuppressWarnings("unchecked")
-  public InputStream open(Context ctx) {
+  public synchronized InputStream open(Context ctx) {
+    int attempt = ++this.attempt;
     Map<String, Object> transfer = ctx == null ? null : ctx.transfer;
     if (transfer != null) {
-      Object attempt = transfer.get("attempt");
-      transfer.put("attempt", (attempt instanceof Number ? ((Number) attempt).intValue() : 0) + 1);
+      Object before = transfer.get("attempt");
+      transfer.put("attempt", (before instanceof Number ? ((Number) before).intValue() : 0) + 1);
       transfer.put("count", 0L);
     }
     Object tick = transfer == null ? null : transfer.get("tick");
-    Consumer<Boolean> ticker = tick instanceof Consumer ? (Consumer<Boolean>) tick : null;
     BodyPlan plan = this;
 
     InputStream body = new InputStream() {
@@ -88,10 +104,24 @@ public final class BodyPlan {
       }
 
       private void counted(int n) {
-        if (transfer != null && 0 < n) {
-          transfer.put("count", ((Number) transfer.get("count")).longValue() + n);
-          if (ticker != null) {
-            ticker.accept(false);
+        Runnable report = null;
+        synchronized (plan) {
+          if (transfer != null && 0 < n && attempt == plan.attempt) {
+            transfer.put("count", ((Number) transfer.get("count")).longValue() + n);
+            report = tick instanceof Tick ? ((Tick) tick).due(false) : null;
+          }
+        }
+        // The caller's callback runs outside the lock: one that waits never
+        // holds up the call.
+        if (report != null) {
+          report.run();
+        }
+      }
+
+      private void failed(RuntimeException err) {
+        synchronized (plan) {
+          if (attempt == plan.attempt) {
+            plan.failure = err;
           }
         }
       }
@@ -118,13 +148,13 @@ public final class BodyPlan {
           return -1;
         }
         catch (RuntimeException err) {
-          plan.failure = err;
+          failed(err);
           throw new IOException(err.getMessage(), err);
         }
         catch (IOException err) {
-          plan.failure = err.getCause() instanceof RuntimeException
+          failed(err.getCause() instanceof RuntimeException
               ? (RuntimeException) err.getCause()
-              : new java.io.UncheckedIOException(err.getMessage(), err);
+              : new java.io.UncheckedIOException(err.getMessage(), err));
           throw err;
         }
       }
@@ -143,6 +173,9 @@ public final class BodyPlan {
 
   /** The request has ended: every reader it opened is closed, every source released. */
   public void release() {
+    synchronized (this) {
+      this.attempt++;
+    }
     for (InputStream reader : this.readers) {
       try {
         reader.close();

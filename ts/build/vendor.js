@@ -55,6 +55,33 @@ const MANIFEST = Path.join(ROOT, 'test', 'vendored.json')
 const SDK = Path.join(ROOT, 'project', '.sdk')
 const CACHE = Path.join(ROOT, 'vendor', '.cache')
 
+// A route's destinations are relative to the scaffold, or to the root it
+// names: `generator` is this package, for a copy the generator runs itself.
+const ROOTS = { generator: ROOT }
+
+function rootDir(root) {
+  if (null == root) return SDK
+  const dir = ROOTS[root]
+  if (null == dir) fail('unknown route root `' + root + '`; known: ' + Object.keys(ROOTS).join(', '))
+  return dir
+}
+
+// The manifest keys a route by library and port, and the sweeps name a
+// destination by its path, each prefixed with the route's root where it
+// names one, so a port vendored into two roots keeps two entries.
+function routeKey(route) {
+  return placed(route.root, route.lib + '/' + route.port)
+}
+
+function placed(root, rel) {
+  return null == root ? rel : root + ':' + rel
+}
+
+function located(rel) {
+  const at = rel.indexOf(':')
+  return -1 === at ? Path.join(SDK, rel) : Path.join(rootDir(rel.slice(0, at)), rel.slice(at + 1))
+}
+
 function main() {
   const args = process.argv.slice(2)
   const check = args.includes('--check')
@@ -72,8 +99,8 @@ function main() {
   // Every destination the COMMITTED manifest names, read before the loop
   // below rewrites entries: a destination dropped from a route is only
   // visible by comparing against what was there before.
-  const previousDests = new Set(
-    Object.values(manifest.library).flatMap((e) => Object.keys(e.file || {})))
+  const previousDests = new Set(Object.values(manifest.library)
+    .flatMap((e) => Object.keys(e.file || {}).map((dest) => placed(e.root, dest))))
 
   const selected = routes.route.filter((r) =>
     (0 === libsel.length || libsel.includes(r.lib)) &&
@@ -110,7 +137,8 @@ function main() {
     const lang = routes.lang[route.lang]
     if (null == lang) fail('routes.json defines no lang entry for: ' + route.lang)
 
-    const key = route.lib + '/' + route.port
+    const key = routeKey(route)
+    const base = rootDir(route.root)
 
     // OFFLINE check: no repo to recompute from, so hold the tree to the
     // COMMITTED manifest - every listed file must exist and hash-match.
@@ -131,7 +159,7 @@ function main() {
         drift++
       }
       for (const [dest, spec] of Object.entries(have.file)) {
-        const abs = Path.join(SDK, dest)
+        const abs = Path.join(base, dest)
         if (!Fs.existsSync(abs)) {
           console.error('MISSING ' + dest)
           drift++
@@ -152,6 +180,7 @@ function main() {
       commit,
       version: version(route, tag),
       tag,
+      root: route.root,
       file: {},
     }
 
@@ -206,7 +235,7 @@ function main() {
       }
       const sha256 = Crypto.createHash('sha256').update(out).digest('hex')
 
-      const abs = Path.join(SDK, dest)
+      const abs = Path.join(base, dest)
       const rec = { sha256, upstream: src }
       if (0 < applied.length) rec.adapt = applied
       entry.file[dest] = rec
@@ -257,7 +286,7 @@ function main() {
   // every unselected route's entry alone (see the header note), so a filtered
   // run cannot tell "not selected" from "no longer exists".
   const wholeRun = 0 === libsel.length && 0 === langsel.length
-  const produced = new Set(routes.route.map((r) => r.lib + '/' + r.port))
+  const produced = new Set(routes.route.map(routeKey))
   const stale = !wholeRun ? [] :
     Object.keys(manifest.library).filter((k) => !produced.has(k))
 
@@ -309,11 +338,11 @@ function main() {
   // shipping it. This is the one place the tool removes a file, which is
   // why it is bounded by the declared `dir` list and by wholeRun.
   for (const rel of orphan) {
-    Fs.unlinkSync(Path.join(SDK, rel))
+    Fs.unlinkSync(located(rel))
     console.log('removed ' + rel + ' (no route produces it)')
   }
   for (const rel of dropped) {
-    Fs.unlinkSync(Path.join(SDK, rel))
+    Fs.unlinkSync(located(rel))
     console.log('removed ' + rel + ' (dropped from its route)')
   }
   manifest.library = Object.fromEntries(
@@ -342,6 +371,10 @@ function runaudit(routes, selected, repodir, tag) {
   for (const r of routes.route) {
     for (const src of Object.keys(r.file)) routed.add(r.lib + ':' + src)
   }
+
+  // A port vendored into two roots draws from the same upstream directories;
+  // each is walked once.
+  const walked = new Set()
 
   let found = 0
   for (const route of selected) {
@@ -373,6 +406,8 @@ function runaudit(routes, selected, repodir, tag) {
 
     const seen = new Set()
     for (const d of [...srcdirs, ...sweep]) {
+      if (walked.has(route.lib + ':' + d)) continue
+      walked.add(route.lib + ':' + d)
       const listed = gitq(dir, ['ls-tree', '-r', '--name-only', tag, '--', d + '/'])
         .split('\n').map((l) => l.trim()).filter(Boolean)
       for (const f of listed) {
@@ -421,13 +456,13 @@ function orphans(routes) {
   const produced = new Set()
   const dirs = new Set()
   for (const r of routes.route) {
-    for (const dest of Object.values(r.file)) produced.add(dest)
-    for (const d of r.dir || []) dirs.add(d)
+    for (const dest of Object.values(r.file)) produced.add(placed(r.root, dest))
+    for (const d of r.dir || []) dirs.add(placed(r.root, d))
   }
 
   const out = []
   for (const d of [...dirs].sort()) {
-    const abs = Path.join(SDK, d)
+    const abs = located(d)
     if (!Fs.existsSync(abs)) continue
     for (const name of Fs.readdirSync(abs).sort()) {
       const rel = Path.posix.join(d, name)
@@ -448,6 +483,7 @@ function routeDrift(have, route, routes, tag) {
   const ver = version(route, tag)
 
   if (have.tag !== tag) out.push('tag ' + have.tag + ' (routes: ' + tag + ')')
+  if (have.root !== route.root) out.push('root ' + have.root + ' (routes: ' + route.root + ')')
   if (have.repo !== url) out.push('repo ' + have.repo + ' (routes: ' + url + ')')
   if (have.version !== ver) out.push('version ' + have.version + ' (routes: ' + ver + ')')
 
@@ -470,11 +506,12 @@ function routeDrift(have, route, routes, tag) {
 
 
 function droppedFiles(routes, previousDests, orphan) {
-  const produced = new Set(routes.route.flatMap((r) => Object.values(r.file)))
+  const produced = new Set(routes.route.flatMap((r) =>
+    Object.values(r.file).map((dest) => placed(r.root, dest))))
   const seen = new Set(orphan)
 
   return [...previousDests].sort().filter((rel) =>
-    !produced.has(rel) && !seen.has(rel) && Fs.existsSync(Path.join(SDK, rel)))
+    !produced.has(rel) && !seen.has(rel) && Fs.existsSync(located(rel)))
 }
 
 
@@ -592,6 +629,7 @@ function sorted(entry) {
     commit: entry.commit,
     version: entry.version,
     tag: entry.tag,
+    ...(null == entry.root ? {} : { root: entry.root }),
     file: Object.fromEntries(
       Object.entries(entry.file).sort(([a], [b]) => a.localeCompare(b))),
   }

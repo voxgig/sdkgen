@@ -36,6 +36,7 @@ import { EntityBase } from './EntityBase_cpp'
 import { EntityTypes } from './EntityTypes_cpp'
 import { PrepareAuth } from './PrepareAuth_cpp'
 import { CodecIndex } from './CodecIndex_cpp'
+import { ownNames } from './utility_cpp'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -60,6 +61,7 @@ const Main = cmp(async function Main(props: any) {
       ...codecExcludes(model)],
     replace: {
       ...props.ctx$.stdrep,
+      ...ownNames(model),
     }
   })
 
@@ -83,6 +85,7 @@ const Main = cmp(async function Main(props: any) {
           from: Path.normalize(__dirname + '/../../../src/cmp/cpp/fragment/Main.fragment.cpp'),
           replace: {
             ...props.ctx$.stdrep,
+            ...ownNames(model),
             ProjectName: model.const.Name,
           }
         },

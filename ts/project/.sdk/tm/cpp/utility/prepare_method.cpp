@@ -1,6 +1,5 @@
 #include "prepare_method.hpp"
 
-#include <cctype>
 
 #include "../core/sdk.hpp"
 
@@ -17,7 +16,7 @@ std::string prepareMethod(CtxPtr ctx) {
   if (pm.is_string()) {
     std::string m = as_str(pm);
     if (!m.empty()) {
-      for (auto& c : m) c = (char)std::toupper((unsigned char)c);
+      for (auto& c : m) c = ascii::upper(c);
       return m;
     }
   }

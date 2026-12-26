@@ -378,7 +378,7 @@ internal static class Fh
     public static FhHarness MakeWith(Dictionary<string, object?>? sdkopts, FetcherFunc? server,
         params (BaseFeature f, Dictionary<string, object?>? options)[] features)
     {
-        var client = ProjectNameSDK.TestSDK(null, sdkopts);
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(sdkopts));
         client.Features = new List<BaseFeature>();
 
         var utility = client.GetUtility();

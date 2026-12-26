@@ -70,7 +70,7 @@ describe('a parent path parameter, on the entity or in the call', () => {
         strictEqual(compiled.status, 0, compiled.stdout + compiled.stderr)
       }
       const mod = require(root)
-      clients[target] = new mod.DemoSDK({ apikey: 'k', system: { fetch } })
+      clients[target] = new mod.DemoSDK({ system: { fetch } })
     }
   })
 

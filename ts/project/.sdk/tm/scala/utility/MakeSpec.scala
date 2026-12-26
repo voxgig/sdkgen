@@ -16,12 +16,11 @@ object MakeSpec {
     }
 
     val point = ctx.point
-    val options = ctx.options
     val utility = ctx.utility
 
-    val base = Struct.getprop(options, "base")
-    val prefix = Struct.getprop(options, "prefix")
-    val suffix = Struct.getprop(options, "suffix")
+    val base = OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))
+    val prefix = OptionUtility.option(ctx, OptionUtility.OPTION.get("path.prefix"))
+    val suffix = OptionUtility.option(ctx, OptionUtility.OPTION.get("path.suffix"))
 
     val parts = Struct.getprop(point, "parts")
 
@@ -35,11 +34,11 @@ object MakeSpec {
 
     ctx.spec.method = utility.prepareMethod(ctx)
 
-    val allowMethodRaw = Struct.getpath(options, java.util.List.of("allow", "method"))
-    val allowMethod = allowMethodRaw match { case s: String => s; case _ => "" }
-    if (!Helpers.allowed(allowMethodRaw, ctx.spec.method)) {
+    if (!OptionUtility.allows(OptionUtility.option(ctx, OptionUtility.DERIVED.allowmethod), ctx.spec.method)) {
+      val allowMethod = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.method")))
       throw ctx.makeError("spec_method_allow",
-        "Method \"" + ctx.spec.method + "\" not allowed by SDK option allow.method value: \"" + allowMethod + "\"")
+        "Method \"" + ctx.spec.method + "\" not allowed by SDK option " + OptionUtility.path("allow.method") +
+          " value: \"" + allowMethod + "\"")
     }
 
     ctx.spec.params = utility.prepareParams(ctx)
@@ -84,19 +83,21 @@ object MakeSpec {
 
     if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("spec", ctx.spec)
 
-    // Whatever prepareAuth sets in the query, under whichever name, is the
-    // credential; a key it leaves as it was is the caller's.
+    // Whatever prepareAuth sets in the query, under whichever name, is a
+    // credential, and so is what the caller sends under a scheme's name.
     val query = new LinkedHashMap[String, Object]()
     if (ctx.spec.query != null) query.putAll(ctx.spec.query)
 
     val spec = utility.prepareAuth(ctx)
+    val names = PrepareHeaders.credentialNames(ctx, PrepareHeaders.configSets(ctx))
     val authquery = new java.util.ArrayList[String]()
     if (spec.query != null) {
       val qit = spec.query.entrySet().iterator()
       while (qit.hasNext) {
         val entry = qit.next()
         if (!query.containsKey(entry.getKey) ||
-          !java.util.Objects.equals(query.get(entry.getKey), entry.getValue)) {
+          !java.util.Objects.equals(query.get(entry.getKey), entry.getValue) ||
+          names.contains(PrepareHeaders.placed("query", entry.getKey))) {
           authquery.add(entry.getKey)
         }
       }

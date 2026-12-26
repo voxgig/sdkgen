@@ -89,7 +89,7 @@ sources as an argument beside the data. That is the same boundary the
 Not every raw body is a file. A transcript, a feed or a CSV export is text,
 and the model says so by not marking the body binary. Text needs no slot:
 it travels as a string under `$body` in the record, through the ordinary
-operation, read into memory within `maxBuffer` and refused past it with
+operation, read into memory within `limit.buffer` and refused past it with
 `response_too_large`. Only bytes are slots.
 
 ## What is core, and what is the feature
@@ -99,7 +99,7 @@ form-encoded cannot be called without a form encoder, and that has nothing
 to do with files. So every target's core runtime carries the body codecs:
 JSON, form, multipart and raw requests, and raw responses read into memory.
 The handle is core too, in its thinnest form: `bytes()` reads a slot whole
-within `maxBuffer`, and `put()` sends a source held in memory.
+within `limit.buffer`, and `put()` sends a source held in memory.
 
 Everything past that is the `binary` feature, and its optional parts are
 plugins, trimmed from an SDK that does not turn them on:
@@ -174,11 +174,11 @@ switch, and where it is not there is none.
 | A capability URL, such as a signed storage link a redirect names, is a secret from the moment the SDK reads it: the whole URL and each query value are masked. | Always | Only `clean.active: false`, which switches off all cleaning. |
 | File bytes never reach a diagnostic. An error, explain record, log, audit record or trace holds a description, `{ binary$, size, type }`, never the bytes or a source's path. | Always | Only `clean.active: false`. |
 | A transfer is complete or it failed: the body must be the length declared, and a partial answer the range asked for. Only a `200`, or a `206` to a range, carries a file. | Always | Nothing; `acceptWhole` takes a whole file in place of a range, and still checks it. |
-| Integrity is verified when the server offers a SHA-256 or SHA-512 digest, and a mismatch fails. MD5 and an `ETag` are not digests. | Verified with the `digest` plugin | Stricter: `requireDigest` refuses a file with no digest. Without the plugin an offered digest is reported unverified. |
+| Integrity is verified when the server offers a SHA-256 or SHA-512 digest, and a mismatch fails. MD5 and an `ETag` are not digests. | Verified with the `digest` plugin | Stricter: `digest.required` refuses a file with no digest. Without the plugin an offered digest is reported unverified. |
 | A save is atomic and never an overwrite: a temporary file beside the destination, owner-only, moved into place when whole, removed on failure; never through a link or onto a directory. | Always | `overwrite: true` on one call replaces an existing file. |
 | A download is the type the operation declares, so an HTML error page is not saved as audio. | Refused | Nothing; a media type the operation declares as an alternative is accepted. |
 | A file is not decompressed: the SDK asks for `identity` and refuses an encoded answer. | Refused | `identity: false` accepts an encoded answer, and still does not decode it. |
-| Memory and disk are bounded: `maxBuffer` for a read into memory, `maxBytes` for a download of undeclared length. | 16 MiB and 1 GiB | Raise either option. |
+| Memory and disk are bounded: `limit.buffer` for a read into memory, `size.max` for a download of undeclared length. | 16 MiB and 1 GiB | Raise either option. |
 | Reads and writes of bytes can be switched off, and policy can name a slot. | Both on | `read: false`, `write: false`, and action-aware rules. |
 
 Two of these, bytes kept out of the record and out of every diagnostic, and

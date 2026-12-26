@@ -7,6 +7,7 @@ import { LANG } from './Language_perl'
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -56,6 +57,8 @@ const station: StationWording = {
   connect: true,
   registers: true,
   vendored: true,
+  options: 'options',
+  prepare: 'prepare',
 }
 
 

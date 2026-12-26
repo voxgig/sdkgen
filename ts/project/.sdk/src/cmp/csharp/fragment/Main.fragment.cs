@@ -18,7 +18,7 @@ public class ProjectNameSDK
     // (field and return types) are unaffected and stay unqualified.
 
     public string Mode = "live";
-    private Dictionary<string, object?> _options;
+    private readonly Dictionary<string, object?> _options;
     private readonly Utility _utility;
     public List<BaseFeature> Features = new();
     // Signs a redirect hop the transport follows; set by a signing feature.
@@ -27,6 +27,9 @@ public class ProjectNameSDK
 
     // The active binary feature, set by its Init; named so no entity accessor can be.
     internal IBinaryTransfers? _binary;
+
+    // What the secrets feature resolved for a record, where it is active.
+    internal Func<string, string?>? _secrets;
 
     public ProjectNameSDK(Dictionary<string, object?>? options = null)
     {
@@ -47,13 +50,16 @@ public class ProjectNameSDK
 
         _options = _utility.MakeOptions(_rootctx);
 
-        if (Equals(global::Voxgig.Struct.StructUtils.GetPath(_options,
-            global::Voxgig.Struct.StructUtils.Jt("feature", "test", "active")), true))
+        var rootctx = _rootctx;
+
+        if (global::ProjectNameSdk.Util.SdkOption.FeatureOption(rootctx, "test", "active") is true)
         {
             Mode = "test";
         }
 
-        _rootctx.Options = _options;
+        // The client reads the table MakeOptions built; the root context holds
+        // a copy of the options made here, so a write into it reaches no request.
+        _rootctx.Options = global::Voxgig.Struct.StructUtils.Clone(_options) as Dictionary<string, object?>;
 
         // Add features in the resolved order (MakeOptions puts an explicit
         // list order first, else defaults to test-first). Ordering matters:
@@ -61,22 +67,17 @@ public class ProjectNameSDK
         // whose model declares `transport: 'wrap'` wrap whatever is
         // current, so `test` must be added before them to sit at the base of
         // the chain.
-        var featureOpts = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(_options, "feature"))
-            ?? new Dictionary<string, object?>();
-        var featureOrder = global::Voxgig.Struct.StructUtils.GetPath(_options,
-            global::Voxgig.Struct.StructUtils.Jt("__derived__", "featureorder")) as List<object?>
-            ?? new List<object?>();
-        bool Active(string fname)
-        {
-            var fopts = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(featureOpts, fname));
-            return fopts != null && fopts.TryGetValue("active", out var active) && active is bool ab && ab;
-        }
-        var extend = (global::Voxgig.Struct.StructUtils.GetProp(_options, "extend") as List<object?>)
+        var featureOrder = global::ProjectNameSdk.Util.SdkOption.Option(rootctx,
+            global::ProjectNameSdk.Util.SdkOption.DERIVED.FeatureOrder) as List<string>
+            ?? new List<string>();
+        bool Active(string fname) =>
+            global::ProjectNameSdk.Util.SdkOption.FeatureOption(rootctx, fname, "active") is true;
+        var extend = (global::ProjectNameSdk.Util.SdkOption.Option(rootctx,
+            global::ProjectNameSdk.Util.SdkOption.OPTION["extend"]) as List<object?>)
             ?.OfType<BaseFeature>().ToList() ?? new List<BaseFeature>();
         var placed = new List<BaseFeature>();
-        foreach (var fnameObj in featureOrder)
+        foreach (var fname in featureOrder)
         {
-            var fname = fnameObj as string ?? "";
             if (!Active(fname))
             {
                 continue;
@@ -96,11 +97,9 @@ public class ProjectNameSDK
         }
 
         // An extend feature is active by its option, else by its own flag.
-        bool ExtActive(BaseFeature feat)
-        {
-            var fopts = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(featureOpts, feat.GetName()));
-            return fopts != null && fopts.TryGetValue("active", out var fa) && fa is bool fab ? fab : feat.GetActive();
-        }
+        bool ExtActive(BaseFeature feat) =>
+            global::ProjectNameSdk.Util.SdkOption.FeatureOption(rootctx, feat.GetName(), "active") is bool fab
+                ? fab : feat.GetActive();
         foreach (var feat in extend)
         {
             if (!placed.Any(p => ReferenceEquals(p, feat)) && ExtActive(feat))
@@ -125,7 +124,7 @@ public class ProjectNameSDK
         _utility.FeatureHook(_rootctx, "PostConstruct");
     }
 
-    public Dictionary<string, object?> OptionsMap()
+    public Dictionary<string, object?> Options()
     {
         return global::Voxgig.Struct.StructUtils.Clone(_options) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
@@ -147,16 +146,12 @@ public class ProjectNameSDK
 
         fetchargs ??= new Dictionary<string, object?>();
 
-        var ctrl = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "ctrl"))
-            ?? new Dictionary<string, object?>();
-
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["opname"] = "prepare",
-            ["ctrl"] = ctrl,
+            ["ctrl"] = global::ProjectNameSdk.Util.SdkUtility.DirectCtrl(fetchargs),
         }, _rootctx);
-
-        var options = _options;
+        ctx.Out["direct"] = fetchargs;
 
         var path = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "path") as string ?? "";
         var method = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "method") as string ?? "";
@@ -166,24 +161,30 @@ public class ProjectNameSDK
         }
         method = method.ToUpperInvariant();
 
-        var allowMethod = global::Voxgig.Struct.StructUtils.GetPath(options, global::Voxgig.Struct.StructUtils.Jt("allow", "method"));
-        if (!global::ProjectNameSdk.Helpers.Allowed(allowMethod, method))
+        if (!global::ProjectNameSdk.Util.SdkOption.Allows(global::ProjectNameSdk.Util.SdkOption.Option(ctx,
+            global::ProjectNameSdk.Util.SdkOption.DERIVED.AllowMethod), method))
         {
+            var allowMethod = global::ProjectNameSdk.Util.SdkOption.ListText(global::ProjectNameSdk.Util.SdkOption.Option(ctx,
+                global::ProjectNameSdk.Util.SdkOption.OPTION["allow.method"]));
             throw ctx.MakeError("spec_method_allow",
-                "Method \"" + method + "\" not allowed by SDK option allow.method value: \"" +
-                (allowMethod as string ?? "") + "\"");
+                "Method \"" + method + "\" not allowed by SDK option " +
+                global::ProjectNameSdk.Util.SdkOption.Path("allow.method") + " value: \"" +
+                allowMethod + "\"");
         }
 
         var pathParams = global::ProjectNameSdk.Util.SdkUtility.DirectParams(ctx, path,
             global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "params")));
-        var query = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "query"))
-            ?? new Dictionary<string, object?>();
+        var query = global::ProjectNameSdk.Util.SdkUtility.Copied(
+            global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "query"));
 
         var headers = utility.PrepareHeaders(ctx);
 
-        var basev = global::Voxgig.Struct.StructUtils.GetProp(options, "base") as string ?? "";
-        var prefix = global::Voxgig.Struct.StructUtils.GetProp(options, "prefix") as string ?? "";
-        var suffix = global::Voxgig.Struct.StructUtils.GetProp(options, "suffix") as string ?? "";
+        var basev = global::ProjectNameSdk.Util.SdkOption.Option(ctx,
+            global::ProjectNameSdk.Util.SdkOption.OPTION["base"]) as string ?? "";
+        var prefix = global::ProjectNameSdk.Util.SdkOption.Option(ctx,
+            global::ProjectNameSdk.Util.SdkOption.OPTION["path.prefix"]) as string ?? "";
+        var suffix = global::ProjectNameSdk.Util.SdkOption.Option(ctx,
+            global::ProjectNameSdk.Util.SdkOption.OPTION["path.suffix"]) as string ?? "";
 
         ctx.Spec = new Spec(new Dictionary<string, object?>
         {
@@ -198,15 +199,6 @@ public class ProjectNameSDK
             ["body"] = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "body"),
             ["step"] = "start",
         });
-
-        // Merge user-provided headers.
-        if (global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "headers") is Dictionary<string, object?> uhm)
-        {
-            foreach (var kv in uhm)
-            {
-                ctx.Spec.Headers[kv.Key] = kv.Value;
-            }
-        }
 
         // A raw request has no point to declare its response type, so it asks
         // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -246,19 +238,20 @@ public class ProjectNameSDK
     // Is this raw-access op permitted by the SDK's allow.op option?
     private bool OpAllowed(string op)
     {
-        return global::ProjectNameSdk.Helpers.Allowed(
-            global::Voxgig.Struct.StructUtils.GetPath(_options, global::Voxgig.Struct.StructUtils.Jt("allow", "op")), op);
+        return global::ProjectNameSdk.Util.SdkOption.Allows(global::ProjectNameSdk.Util.SdkOption.Option(_rootctx,
+            global::ProjectNameSdk.Util.SdkOption.DERIVED.AllowOp), op);
     }
 
     private Dictionary<string, object?> OpDenied(string op)
     {
-        var allow = global::Voxgig.Struct.StructUtils.GetPath(_options, global::Voxgig.Struct.StructUtils.Jt("allow", "op"))
-            as string ?? "";
+        var allow = global::ProjectNameSdk.Util.SdkOption.ListText(global::ProjectNameSdk.Util.SdkOption.Option(_rootctx,
+            global::ProjectNameSdk.Util.SdkOption.OPTION["allow.op"]));
         return new Dictionary<string, object?>
         {
             ["ok"] = false,
             ["err"] = new Exception("ProjectNameSDK: " + op +
-                ": operation not allowed by SDK option allow.op value: \"" +
+                ": operation not allowed by SDK option " +
+                global::ProjectNameSdk.Util.SdkOption.Path("allow.op") + " value: \"" +
                 allow + "\""),
         };
     }
@@ -285,16 +278,12 @@ public class ProjectNameSDK
             };
         }
 
-        fetchargs ??= new Dictionary<string, object?>();
-
-        var ctrl = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "ctrl"))
-            ?? new Dictionary<string, object?>();
-
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["opname"] = "direct",
-            ["ctrl"] = ctrl,
+            ["ctrl"] = global::ProjectNameSdk.Util.SdkUtility.DirectCtrl(fetchargs),
         }, _rootctx);
+        ctx.Out["direct"] = fetchargs;
 
         var url = fetchdef.TryGetValue("url", out var u) ? u as string ?? "" : "";
 
@@ -459,7 +448,13 @@ public class ProjectNameSDK
             as Dictionary<string, object?> ?? new Dictionary<string, object?>();
         testopts["active"] = true;
 
-        global::Voxgig.Struct.StructUtils.SetPath(sdkopts, global::Voxgig.Struct.StructUtils.Jt("feature", "test"), testopts);
+        global::Voxgig.Struct.StructUtils.SetPath(sdkopts,
+            global::ProjectNameSdk.Util.SdkOption.Path("feature") + ".test", new Dictionary<string, object?>());
+        foreach (var kv in testopts)
+        {
+            global::Voxgig.Struct.StructUtils.SetPath(sdkopts,
+                global::ProjectNameSdk.Util.SdkOption.FeaturePath("test", kv.Key), kv.Value);
+        }
 
         var sdk = new ProjectNameSDK(sdkopts)
         {

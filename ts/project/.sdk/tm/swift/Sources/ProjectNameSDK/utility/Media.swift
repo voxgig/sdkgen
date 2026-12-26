@@ -87,11 +87,12 @@ func mediaHeaders(_ point: VMap?, _ headers: VMap) -> VMap {
   return headers
 }
 
-// The bound on a body held in memory: the client's maxBuffer, else the schema's.
+// The bound on a body held in memory: the client's limit.buffer, else the schema's.
 private let rawMaxBuffer: Int64 = 16777216
 
 func maxBuffer(_ ctx: Context) -> Int64 {
-  for val in [gp(ctx.options, "maxBuffer"), gp(SdkSchema.optspec, "maxBuffer")] {
+  for val in [option(ctx, OPTION["limit.buffer"]),
+              optionWalk(SdkSchema.optspec, optionPath("limit.buffer"))] {
     let n = numericOption(val, -1)
     if 0 <= n {
       return n
@@ -133,8 +134,8 @@ func rawBodyOf(_ ctx: Context, _ sources: VMap) throws -> Value {
     if max < Int64(all.count + chunk.count) {
       (body.asNative as? InputStream)?.close()
       throw ctx.makeError("binary_too_large", "A stream given as the body is read into memory before " +
-        "it is sent, and this one is longer than maxBuffer (\(max) bytes): send it as " +
-        "BinarySource.stream(...), which the binary feature streams.")
+        "it is sent, and this one is longer than " + optionPath("limit.buffer") +
+        " (\(max) bytes): send it as BinarySource.stream(...), which the binary feature streams.")
     }
     all.append(chunk)
   }

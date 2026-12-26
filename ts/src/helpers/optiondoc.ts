@@ -5,7 +5,7 @@ import { targetFeatures } from './applicability'
 import { alternatives, isAnyOf, sentinel } from './canonSpec'
 import { renderValue, sentinelName } from './doctext'
 import type { DocText } from './doctext'
-import { OPTION_GROUPS, assembleOptionSpec, isOptionKey, legacyRoot } from './option'
+import { OPTION_GROUPS, assembleOptionSpec, featureOptions, isOptionKey, legacyRoot } from './option'
 import type { OptionRecord } from './option'
 
 
@@ -51,6 +51,9 @@ function optionType(spec: any): string {
     return 'map'
   }
   if (Array.isArray(spec)) {
+    if (S_CHILD === spec[0]) {
+      return 'list'
+    }
     const members = isAnyOf(spec) ? alternatives(spec) : isSentinel(spec[0]) ? spec.slice(1) : null
     return null == members ? 'list' : [...new Set(members.map(optionType))].join(' | ')
   }
@@ -78,6 +81,12 @@ function startValue(spec: any, configured: any): any {
   const entries = Object.entries({ ...specDefault(spec), ...(isMap(configured) ? configured : {}) })
     .filter(([, v]: [string, any]) => !(isMap(v) && 0 === Object.keys(v).length))
   return 0 === entries.length ? undefined : Object.fromEntries(entries)
+}
+
+
+// A record typed apart from its default: the spec holds the type, the table the default.
+function typedDefault(rec: OptionRecord | undefined): any {
+  return undefined === rec?.type ? undefined : rec.default
 }
 
 
@@ -134,8 +143,9 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
           name,
           id: rec?.name,
           group: rec?.group ?? '',
-          type: optionType(spec[key]),
-          value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
+          type: optionType(true === rec?.required ? rec.type ?? spec[key] : spec[key]),
+          value: credential ? undefined : shown(startValue(spec[key],
+            valueAt(configured, at) ?? typedDefault(rec)), name),
           desc: rec?.desc ?? '',
           required: rec?.when?.required.desc ?? '',
           credential,
@@ -187,6 +197,20 @@ function optionDocTexts(kit: any, rows: OptionDocRow[]): DocText[] {
 }
 
 
+// Each option of a feature by the name a caller sets it under: its default,
+// else its type, beside the feature.
+function featureOptionTexts(kit: any, records: OptionRecord[]): DocText[] {
+  return (Object.values(kit.feature ?? {}) as any[]).flatMap((feat: any) =>
+    featureOptions(feat, records).map(([name, rec]) => {
+      const typed = undefined === rec.default || rec.secret
+      return {
+        raw: typed ? optionType(rec.type ?? rec.default) : renderValue(rec.default),
+        vendor: false, at: feat, path: ['option', name, typed ? 'type' : 'value'],
+      }
+    }))
+}
+
+
 // Once the auth facts are known, a row's escaped `required` text replaces its desc.
 function chooseOptionDescs(kit: any, rows: OptionDocRow[]): void {
   const required = true === kit.fact?.auth?.required
@@ -208,6 +232,7 @@ export type {
 
 export {
   chooseOptionDescs,
+  featureOptionTexts,
   optionDocRows,
   optionDocFacts,
   optionDocTexts,

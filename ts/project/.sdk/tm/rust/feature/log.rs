@@ -9,10 +9,13 @@ use crate::utility::voxgigstruct::Value;
 
 fn level_num(level: &str) -> i64 {
     match level {
-        "debug" => 10,
-        "warn" => 30,
-        "error" => 40,
-        _ => 20,
+        "trace" => 10,
+        "debug" => 20,
+        "warn" => 40,
+        "error" => 50,
+        "fatal" => 60,
+        "silent" => 70,
+        _ => 30,
     }
 }
 
@@ -107,7 +110,11 @@ impl Feature for LogFeature {
     fn init(&mut self, _ctx: &Rc<Context>, options: &Value) {
         self.options = options.clone();
         self.active = fopt_bool(options, "active", false);
-        self.level = level_num(&fopt_str(options, "level", "info"));
+        // The level is the built-in logger's: a supplied one takes every record.
+        self.level = match getp(options, "logger") {
+            Value::Func(_) => 0,
+            _ => level_num(&fopt_str(options, "level", "info")),
+        };
     }
 
     fn post_construct(&mut self, ctx: &Rc<Context>) {

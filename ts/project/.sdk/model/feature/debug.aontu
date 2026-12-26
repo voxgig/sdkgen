@@ -13,14 +13,15 @@ main: kit: feature: debug: {
     options: {
       active: *false | boolean
       # maximum retained entries
-      max: 100
+      max: *100 | number
       # header names masked in captured traces IN ADDITION to the SDK's own
       # clean rules (clean.keys and every registered secret value), which
       # apply to the whole entry, url and error message included
-      redact: ['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key']
+      redact: *['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key',
+        'idempotency-key'] | [&: string]
       # each entry also holds what the call built: the context, the spec and
       # the fetch definition, each as the step that built it left it
-      trace: false
+      trace: *false | boolean
     }
   }
 

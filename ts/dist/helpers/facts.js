@@ -1,11 +1,15 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.SET_JOIN = void 0;
 exports.applyFacts = applyFacts;
 exports.fact = fact;
+exports.namedSet = namedSet;
 exports.refuseRootPlan = refuseRootPlan;
 exports.unsignedDigests = unsignedDigests;
-exports.warnRequiredCredentials = warnRequiredCredentials;
-exports.warnUnreadRenames = warnUnreadRenames;
+exports.warnCredentialNames = warnCredentialNames;
+exports.warnDroppedSets = warnDroppedSets;
+exports.warnSetFeatures = warnSetFeatures;
+exports.warnUnusedCredentials = warnUnusedCredentials;
 exports.warnServerSets = warnServerSets;
 exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
@@ -20,12 +24,16 @@ const utility_1 = require("../utility");
 const resolve_1 = require("../action/resolve");
 const applicability_1 = require("./applicability");
 const title_1 = require("./title");
+const term_1 = require("./term");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
 const option_1 = require("./option");
+const optspec_1 = require("./optspec");
+const credential_1 = require("./credential");
 const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
 const diagram_1 = require("./diagram");
+const sentArg_1 = require("./sentArg");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -71,24 +79,30 @@ function applyFacts(model) {
             .filter(([key]) => !DERIVED_FROM.includes(key))), security: mapOr(kit.info?.security) };
     const server = ruleServer(kit.info);
     const servers = declaredServers(kit.info);
-    const schemes = declaredSchemes(kit.info);
+    const declared = declaredSets(kit.info);
+    const schemes = declaredSchemes(kit.info, declared);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const quick = (0, quickstart_1.quickCalls)(model);
+    // The credentials are bound before the rules run: the texts they escape
+    // name the options the primary scheme reads.
     const options = (0, option_1.optionRecords)(model);
-    input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
-        .map((rec) => [rec.name, { path: rec.path }]));
-    // A sentence names a credential option by its path, or by its id where the
-    // model has retired it.
-    input.optname = Object.fromEntries(['apikey', 'password'].map((id) => [id, input.option[id]?.path ?? id]));
+    const binding = (0, credential_1.bindCredentials)(kit, schemes, options, everyDeclared(kit.info, declared));
+    options.push(...(0, credential_1.applyBinding)(options, schemes, binding, mapOr(kit.feature), !(0, utility_1.isAuthActive)(model)));
+    (0, credential_1.refuseRequiredCredentials)(options, binding, schemes);
+    schemes.forEach((s, i) => { s.kind = binding.kind[i]; });
+    input.derive = { ...mapOr(kit.derive), auth: { ...mapOr(kit.derive?.auth), basic: (0, credential_1.primaryBasic)(kit) } };
+    const primary = (0, credential_1.primaryBinding)(binding);
+    const named = (0, credential_1.slotPaths)(options, primary.kind, primary.slot, 2);
+    input.optname = { apikey: named[0] ?? 'apikey', password: named[1] ?? 'password' };
     const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
-    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
+    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc), ...(0, optiondoc_1.featureOptionTexts)(kit, options)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
     const path = (0, shipped_1.factRulesFile)();
     const src = JSON.stringify({
         name: 'string' === typeof model.name ? model.name : '',
         main: { [apidef_1.KIT]: input }, server: server.rule, entity, escape,
         servers: Object.fromEntries(servers.map((s, i) => [String(i), s.rule])),
-        schemes: Object.fromEntries(schemes.map((s, i) => [String(i), s])),
+        schemes: Object.fromEntries(schemes.map((s, i) => [String(i), ruleScheme(s)])),
         quick: Object.fromEntries(QUICK_SCOPES.map((scope) => [scope, (0, quickstart_1.quickCounts)(quick[scope])])),
     }).slice(1, -1) + '\n' + quickTexts(kit) + (0, node_fs_1.readFileSync)(path, 'utf8');
     const errs = [];
@@ -99,11 +113,18 @@ function applyFacts(model) {
     }
     copyFacts(out.main[apidef_1.KIT], kit);
     linkConsumers(kit.target, out.main[apidef_1.KIT].target);
+    (0, term_1.termFacts)(kit.target);
     kit.fact = isMap(kit.fact) ? kit.fact : {};
     kit.fact.active = activeNames(kit.target);
     serverFacts(kit.fact, server, out.server.variables);
-    kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes));
-    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, securityNames(kit.info));
+    kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes), binding, options, true === kit.fact.auth.required);
+    kit.fact.sets = setFacts(declared.sets, kit.fact.schemes, mapOr(out.schemes), options, true === kit.fact.auth.required);
+    authNeeds(kit.fact.auth, kit.fact.schemes, binding, options);
+    kit.fact.auth.dropped = declared.sets.filter((set) => '' !== set.drop)
+        .map((set) => ({ set: set.names.join(SET_JOIN), reason: set.drop }));
+    (0, sentArg_1.sentArgFacts)(kit);
+    kit.fact.auth.unchosen = [];
+    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, kit.fact.sets, declared, text(kit.info?.security?.scheme), kit.fact.auth.unchosen);
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
@@ -112,65 +133,21 @@ function applyFacts(model) {
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
     kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));
     (0, option_1.placeClientOptspec)(kit, kit.fact.optspec);
-    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, input.option));
+    (0, optspec_1.placeExamples)(model);
+    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, kit.fact.sets, options));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
     (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
     kit.fact.quick = quickFacts(quick, out);
+    kit.fact.quick.top.entity = (0, quickstart_1.quickEntity)(model);
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
 }
-// A move takes effect only in a target that reads its options through the
-// table. Any other generates as 4.66.0 did, and the next major refuses it.
-function warnUnreadRenames(model, log) {
-    const kit = model?.main?.[apidef_1.KIT];
-    const moved = isMap(kit) ? (0, option_1.renamedRecords)((0, option_1.optionRecords)(model)) : [];
-    const unread = 0 === moved.length ? [] : activeNames(kit.target)
-        .filter((name) => !(0, applicability_1.providedBy)(kit.target[name]).includes('option'));
-    if (0 === unread.length) {
-        return;
-    }
-    const one = 1 === unread.length;
-    log.warn({
-        point: 'option-unread',
-        moved: moved.map(({ rec, from }) => ({ option: rec.name, from, to: rec.path })),
-        targets: unread,
-        note: 'the model moves ' + moved.map(({ rec, from }) => 'option `' + rec.name + '` from `' + from + '` to `' + rec.path + '`').join(', ') +
-            ', and ' + (one ? 'target ' : 'targets ') + unread.map((name) => '`' + name + '`').join(', ') +
-            (one ? ' does' : ' do') + ' not read options through the table (`provides: { option: true }`). ' +
-            (one ? 'Its client reads' : 'Their clients read') + ' each option at the generator\'s path, ' +
-            'where construction no longer accepts it, so a caller cannot set it, and a default ' +
-            'the config holds there stops every client from being built. Generate ' +
-            (one ? 'it' : 'them') + ' without the move: the next major release refuses it.',
-    });
-}
-// The mark goes unread on a credential: `main.kit.config.auth.required`
-// decides, with its exemptions.
-function warnRequiredCredentials(model, log) {
-    const kit = model?.main?.[apidef_1.KIT];
-    const bound = isMap(kit) ? (0, option_1.schemeBound)(kit) : new Set();
-    const marked = 0 === bound.size ? [] : (0, option_1.optionRecords)(model)
-        .filter((rec) => rec.active && rec.required && bound.has(rec.path));
-    if (0 === marked.length) {
-        return;
-    }
-    const one = 1 === marked.length;
-    log.warn({
-        point: 'option-required-credential',
-        options: marked.map((rec) => rec.name),
-        note: 'the model marks ' + (one ? 'option ' : 'options ') +
-            marked.map((rec) => '`' + rec.name + '`').join(', ') + ' required, and a declared ' +
-            'security scheme authenticates with ' + (one ? 'it' : 'them') + ', so construction ' +
-            'does not check the mark. Set `main.kit.config.auth.required: true` to refuse a client ' +
-            'made without its credential: test mode, an active `secrets` feature and `auth: null` ' +
-            'stay exempt. The next major release refuses the mark.',
-    });
-}
 const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
-const QUICK_NOTES = ['optional', 'unspecified'];
+const QUICK_NOTES = ['optional', 'unspecified', 'required'];
 const QUICK_FORMS = ['option', 'env'];
 // Each quick-start sentence in each form, escaped by the rules: the credential
 // it names is spelled by the rules too. None where the model has no wording.
@@ -183,7 +160,8 @@ function quickTexts(kit) {
     ].join('\n') + '\n';
 }
 // What each quick start shows of the credential, the calls it was judged on,
-// and its sentence in each form, blank where it says nothing.
+// its sentence in each form, and the one above its steps, which names the
+// variables, each blank where it says nothing.
 function quickFacts(quick, out) {
     return Object.fromEntries(QUICK_SCOPES.map((scope) => {
         const decided = out.quick[scope].fact;
@@ -191,6 +169,7 @@ function quickFacts(quick, out) {
         return [scope, {
                 calls: quick[scope].map(({ entity, op, credential }) => ({ entity, op, credential })),
                 credential: decided.credential, key: decided.key, note: decided.note, text,
+                before: (decided.before && out.escape.quick_required_env) || out.escape.quick_blank,
             }];
     }));
 }
@@ -204,6 +183,7 @@ function externalTargets(model) {
         name,
         title: target[name].fact.title,
         surface: target[name].fact.surface,
+        term: target[name].fact.term,
         dir: target[name].fact.dir,
         url: '' === String(target[name].output?.repo ?? '') ? '' : (0, packageMeta_1.repoInfo)(model, name).repoUrl,
     }));
@@ -245,48 +225,60 @@ function declaredServers(info) {
         };
     });
 }
-// aontu cannot compare the members of a map, so a name servers share is made
-// unique here: the first keeps it, and each later one takes the lowest suffix
-// `_<n>` no server holds, so no server loses a name of its own.
-function serverNames(servers, decided, schemes, declared) {
+// aontu cannot compare map members, so a shared server name is made unique:
+// the first keeps it, each later one the lowest free suffix `_<n>`. `scheme`
+// is what a client that reads no sets sends. A scheme accepted although it
+// names no set (the primary, a lone set's scheme, a join of declared schemes)
+// chooses none and is warned of.
+function serverNames(servers, decided, schemes, sets, declared, primary, unchosen) {
     const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i));
     const taken = new Set();
+    const every = [...declared.scheme.keys()];
     return servers.map((server, i) => {
         let name = own[i];
         for (let n = 2; taken.has(name) || (2 < n && own.includes(name)); n++) {
             name = own[i] + '_' + n;
         }
         taken.add(name);
-        let scheme = server.scheme;
-        if ('' !== scheme && !schemes.some((s) => scheme === s.scheme)) {
-            if (null == schemeSet(scheme, declared)) {
-                throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + scheme +
-                    '", which the API does not declare: it declares ' + schemeList(schemes) + '.');
-            }
-            scheme = '';
+        const rule = { name, url: server.rule.url, description: server.rule.description,
+            variables: server.variables };
+        const named = every.includes(server.scheme);
+        const set = '' === server.scheme ? '' : named ?
+            sets.find((s) => 1 === s.scheme.length && server.scheme === s.scheme[0])?.name ?? null :
+            namedSet(server.scheme, sets);
+        if (null != set) {
+            const alone = sets.find((s) => set === s.name)?.scheme;
+            return { ...rule, scheme: 1 === alone?.length ? alone[0] : '', set };
         }
-        return { name, url: server.rule.url, description: server.rule.description,
-            variables: server.variables, scheme };
+        const parts = named ? [server.scheme] : server.scheme.split(SET_JOIN);
+        const known = parts.every((part) => every.includes(part));
+        const accepted = named ? primary === server.scheme || server.scheme === declared.sets[0]?.names[0] ||
+            declared.sets.some((s) => 1 === s.names.length && server.scheme === s.names[0]) :
+            known && 1 < parts.length;
+        if (!accepted) {
+            throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
+                '", which ' + (!known ? 'the API does not declare: it declares ' +
+                (0 === every.length ? 'none' : every.join(', ')) :
+                'no set of the API holds alone: its sets are ' + setList(sets)) + '.');
+        }
+        unchosen.push({ server: name, scheme: server.scheme });
+        const alone = named && schemes.some((s) => server.scheme === s.scheme);
+        return { ...rule, scheme: alone ? server.scheme : '', set: '' };
     });
 }
 const SET_JOIN = '+';
-// A server's scheme that names several declared schemes, joined, to send together.
-function schemeSet(scheme, declared) {
-    if (declared.includes(scheme) || !scheme.includes(SET_JOIN)) {
-        return null;
-    }
-    const names = scheme.split(SET_JOIN);
-    return names.every((n) => declared.includes(n)) ? names : null;
+exports.SET_JOIN = SET_JOIN;
+// The set a name chooses: the schemes' names joined in any order, or one
+// scheme's name for the set that holds it alone.
+function namedSet(name, sets) {
+    const key = setKey(name);
+    return sets.find((s) => key === [...s.scheme].sort().join(SET_JOIN))?.name ?? null;
 }
-// Every scheme name `info.security` holds, in a set of one or of several.
-function securityNames(info) {
-    const security = info?.security;
-    if (!isMap(security)) {
-        return [];
-    }
-    const sets = Array.isArray(security.alternatives) ? security.alternatives : [];
-    return [security, ...sets.flat()]
-        .map((s) => text(s?.scheme)).filter((n) => '' !== n);
+function setKey(name) {
+    return name.split(SET_JOIN).sort().join(SET_JOIN);
+}
+function setList(sets) {
+    return 0 === sets.length ? 'none' : sets.map((s) => s.name).join(', ');
 }
 const HMAC_TOKENS = ['method', 'path', 'query', 'host', 'contenttype', 'nonce', 'timestamp',
     'bodyhash', 'id', 'signature'];
@@ -297,47 +289,114 @@ const HMAC_CHOICES = {
     time: ['unix', 'unixms', 'iso'],
     path: ['path', 'path+query'],
 };
-// The primary, then each alternative a credential alone can meet, the first of
-// a name kept: a set that sends several together is not one a client chooses.
-function declaredSchemes(info) {
+// The declared sets and the schemes they name, each set with why it is not
+// sent, or ''. A model from apidef 8 has the primary alone, then each
+// alternative of `info.security`.
+function declaredSets(info) {
+    const scheme = new Map();
+    let names = [];
+    if (Array.isArray(info?.requirement) && isMap(info?.scheme)) {
+        names = (0, security_1.requiredSets)(info);
+        names.flat().forEach((name) => scheme.set(name, info.scheme[name]));
+    }
+    else if (isMap(info?.security)) {
+        const alternatives = (Array.isArray(info.security.alternatives) ? info.security.alternatives : [])
+            .filter((set) => Array.isArray(set) && 0 < set.length && set.every(isMap));
+        const seen = new Set();
+        for (const set of [[info.security], ...alternatives]) {
+            const key = JSON.stringify(set.map((s) => text(s.scheme)).sort());
+            if (!seen.has(key)) {
+                seen.add(key);
+                names.push(set.map((s) => text(s.scheme)));
+                set.forEach((s) => scheme.has(text(s.scheme)) || scheme.set(text(s.scheme), s));
+            }
+        }
+    }
+    return {
+        sets: names.map((set) => ({ names: set, drop: (0, credential_1.setDrop)(set, (name) => scheme.get(name), names) })),
+        scheme,
+    };
+}
+// Every scheme a set names, sent or not: what the binding counts. The primary
+// is the one `declaredSchemes` names, so each scheme counts in its own kind.
+function everyDeclared(info, declared) {
+    const primary = text(info?.security?.scheme);
+    const names = [...new Set(declared.sets.flatMap((set) => set.names))];
+    return names.map((name) => ({ ...declared.scheme.get(name), scheme: name, primary: name === primary }));
+}
+// The primary, then each scheme a set sends alone, then each sent only with
+// another, each once. `corrected` takes the project's 4.x keys of
+// `main.kit.config.auth`, which correct the first set where it has one scheme.
+function declaredSchemes(info, declared) {
     const security = info?.security;
-    if (!isMap(security)) {
+    const kept = declared.sets.filter((set) => '' === set.drop);
+    if (!isMap(security) || 0 === kept.length) {
         return [];
     }
-    const alone = (Array.isArray(security.alternatives) ? security.alternatives : [])
-        .filter((set) => Array.isArray(set) && 1 === set.length && isMap(set[0]));
-    const seen = new Set();
-    return [{ ...security, primary: true }, ...alone.map((set) => set[0])]
-        .filter((s) => {
-        const name = text(s.scheme);
-        const keep = true === s.primary || ('' !== name && !seen.has(name));
-        seen.add(name);
-        return keep;
-    })
-        .map((s) => {
-        const rule = { scheme: text(s.scheme), type: text(s.type), primary: true === s.primary };
-        for (const key of ['in', 'name', 'prefix']) {
-            if ('string' === typeof s[key]) {
+    const primary = text(security.scheme);
+    const names = [...new Set([primary,
+            ...kept.filter((set) => 1 === set.names.length).map((set) => set.names[0]),
+            ...kept.flatMap((set) => set.names)])];
+    return names.map((name) => {
+        const s = name === primary ? { ...declared.scheme.get(name), ...security } :
+            declared.scheme.get(name);
+        const rule = { scheme: name, type: text(s?.type), primary: name === primary,
+            corrected: name === primary && 1 === kept[0].names.length };
+        for (const key of ['in', 'name', 'prefix', 'http']) {
+            if ('string' === typeof s?.[key]) {
                 rule[key] = s[key];
             }
         }
-        if (isMap(s.hmac)) {
+        if (isMap(s?.hmac)) {
             rule.hmac = s.hmac;
+        }
+        if (isMap(s?.exchange)) {
+            rule.exchange = Object.fromEntries(Object.entries(s.exchange).filter(([key]) => 'active' !== key));
         }
         return rule;
     });
 }
-function schemeFacts(schemes, decided) {
+// What the rules read of a scheme: not its HTTP word or its exchange, which
+// decide its kind before they run.
+function ruleScheme(s) {
+    const { http: _http, exchange: _exchange, ...rule } = s;
+    return rule;
+}
+// The rules decide how many slots a scheme takes; the binding, which records.
+function schemeFacts(schemes, decided, binding, records, required) {
     return schemes.map((s, i) => {
         const f = decided[String(i)]?.fact ?? {};
+        const needs = (0, credential_1.slotPaths)(records, binding.kind[i], binding.slot[i], f.takes, true);
         const out = {
             scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
-            prefix: f.prefix, needs: f.needs, credential: f.credential,
+            prefix: f.prefix, slot: binding.slot[i], needs, credential: required ? [...needs] : [],
         };
         if ('hmac' === f.kind) {
             out.hmac = signingFormat(s.scheme, f.hmac);
         }
+        if (null != s.exchange) {
+            out.exchange = s.exchange;
+        }
         return out;
+    });
+}
+// Each set's records: those its schemes send, or for an exchange kind the
+// token a caller may hold; a record the project switches off is not sent.
+function setFacts(sets, schemes, decided, records, required) {
+    const sent = (s) => {
+        const at = schemes.indexOf(s);
+        const takes = credential_1.EXCHANGE_KINDS.includes(s.kind) ? 1 : decided[String(at)]?.fact?.takes ?? 0;
+        return credential_1.KIND_SLOTS[s.kind].slice(0, takes).map(([slotname]) => s.slot[slotname])
+            .filter((id) => false !== records.find((rec) => id === rec.name)?.active);
+    };
+    return sets.filter((set) => '' === set.drop).map((set) => {
+        const members = set.names.map((name) => schemes.find((s) => name === s.scheme));
+        const option = [...new Set(members.flatMap(sent))];
+        return {
+            name: set.names.join(SET_JOIN), scheme: [...set.names], option,
+            credential: required ? [...option] : [],
+            feature: [...new Set(members.map((s) => (0, credential_1.kindFeature)(s.kind)).filter((f) => '' !== f))],
+        };
     });
 }
 // The rules split the templates; what no target could sign with fails here.
@@ -377,21 +436,65 @@ function signingFormat(scheme, format) {
     }
     return format;
 }
-function schemeList(schemes) {
-    const names = schemes.map((s) => s.scheme).filter((name) => '' !== name);
-    return 0 === names.length ? 'none' : names.join(', ');
+// The primary's: the options it reads (`needs`), and those construction is
+// refused without, none unless the project requires them (`credential`).
+function authNeeds(auth, schemes, binding, records) {
+    const primary = schemes.find((s) => s.primary);
+    const bound = (0, credential_1.primaryBinding)(binding);
+    const needs = null != primary ? primary.needs : (0, credential_1.slotPaths)(records, bound.kind, bound.slot, true !== auth.takes ? 0 : true === auth.secret ? 2 : 1, true);
+    auth.kind = bound.kind;
+    auth.slot = bound.slot;
+    auth.needs = needs;
+    auth.credential = true === auth.required ? [...needs] : [];
+    auth.renamed = binding.renamed;
+}
+// A scheme that shares its kind takes an id from its name; where another holds
+// that id, it takes the next free number, which `bind` can replace.
+function warnCredentialNames(model, log) {
+    const renamed = model?.main?.[apidef_1.KIT]?.fact?.auth?.renamed;
+    if (!Array.isArray(renamed) || 0 === renamed.length) {
+        return;
+    }
+    log.warn({
+        point: 'credential-name',
+        renamed,
+        note: renamed.map((r) => 'security scheme `' + r.scheme + '` reads option `' + r.to +
+            '`' + ('' === r.from ? '' : ', as `' + r.from + '` is taken')).join('; ') +
+            '. To choose the options, bind them under main.kit.config.auth.bind.',
+    });
+}
+// A credential no scheme reads, at a path the project gave it: a client given
+// it there is refused, so the path only misleads.
+function warnUnusedCredentials(model, log) {
+    const moved = Object.values(mapOr(model?.main?.[apidef_1.KIT]?.fact?.option)).filter((rec) => 'string' === typeof rec?.unused && '' !== rec.unused && rec.path !== (0, option_1.shippedPath)(rec.name));
+    if (0 === moved.length) {
+        return;
+    }
+    log.warn({
+        point: 'credential-unused',
+        unused: moved.map((rec) => ({ option: rec.name, path: rec.path, reason: rec.unused })),
+        note: moved.map((rec) => 'option `' + rec.name + '` is set at `' + rec.path +
+            '`, which no security scheme reads: ' + rec.unused).join('; ') +
+            '. A client given it there is refused: remove its path from main.kit.option, or bind ' +
+            'a scheme to it under main.kit.config.auth.bind.',
+    });
 }
 // Rows that depend on every scheme, which aontu cannot iterate, keyed by option
-// id. A scheme is worth naming only where there is another to choose.
-function schemeListings(decided, auth, schemes, option) {
+// id. A scheme is worth naming only where there is another to choose. A
+// credential is listed where a scheme sends it, and the primary's first always.
+function schemeListings(decided, auth, schemes, sets, records) {
     const listed = (yes) => ({ listed: true === auth.apikey && yes });
     const signed = schemes.some((s) => 'hmac' === s.kind);
-    const password = option.password?.path;
+    const first = (0, credential_1.slotPaths)(records, auth.kind, auth.slot, 1);
+    const sent = new Set([...first, ...auth.needs, ...schemes.flatMap((s) => s.needs)]);
+    const credentials = Object.fromEntries(records
+        .filter((rec) => rec.active && 'credential' === rec.group && null == rec.feature &&
+        !credential_1.EXCHANGE_IDS.includes(rec.name))
+        .map((rec) => [rec.name, listed(sent.has(rec.path))]));
     return {
         ...mapOr(decided),
-        password: listed(true === auth.secret ||
-            schemes.some((s) => !s.primary && undefined !== password && s.needs.includes(password))),
-        'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
+        ...credentials,
+        'auth.scheme': listed(1 < sets.length),
         'system.now': listed(signed),
         'system.nonce': listed(signed),
     };
@@ -577,22 +680,68 @@ function warnUnsignedDigests(model, log) {
     }
     return unsigned;
 }
-// A client sends one scheme per server, so a server that names a set has none
-// of its own.
+// A client that sends one scheme per server cannot send a server's set of
+// several, and sends the scheme it is given, else the API's own.
 function warnServerSets(model, log) {
     const kit = model?.main?.[apidef_1.KIT];
-    const servers = Array.isArray(kit?.info?.servers) ? kit.info.servers : [];
     const decided = Array.isArray(kit?.fact?.servers) ? kit.fact.servers : [];
-    const sets = servers.map((server, i) => '' !== text(server?.scheme) && '' === decided[i]?.scheme ?
-        `server "${decided[i].name}" names the set "${server.scheme}"` : '')
-        .filter((said) => '' !== said);
+    const sets = decided.filter((server) => '' !== text(server?.set) && '' === server.scheme)
+        .map((server) => `server "${server.name}" defaults to the set "${server.set}"`);
     if (0 < sets.length) {
         log?.warn?.({
             point: 'server-scheme-set', sets,
-            note: sets.join('; ') + '. This release sends one scheme per server, so such a server' +
-                ' uses the scheme the client is given, else the API\'s own',
+            note: sets.join('; ') + '. A target whose client sends one scheme per server uses the' +
+                ' scheme the client is given there, else the API\'s own',
+        });
+    }
+    const unchosen = Array.isArray(kit?.fact?.auth?.unchosen) ? kit.fact.auth.unchosen : [];
+    if (0 < unchosen.length) {
+        log?.warn?.({
+            point: 'server-scheme-unchosen', unchosen,
+            note: unchosen.map((u) => `server "${u.server}" defaults to "${u.scheme}"`).join('; ') +
+                ', which names no set of the API a client can choose. A client that reads sets chooses' +
+                ' its set there as it would with no default; its sets are ' +
+                setList(Array.isArray(kit.fact.sets) ? kit.fact.sets : []),
         });
     }
     return sets;
+}
+// A set no client can send is left out; with none left, the SDK declares no
+// security.
+function warnDroppedSets(model, log) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const dropped = Array.isArray(kit?.fact?.auth?.dropped) ? kit.fact.auth.dropped : [];
+    if (0 < dropped.length) {
+        const none = !Array.isArray(kit.fact.sets) || 0 === kit.fact.sets.length;
+        log?.warn?.({
+            point: 'security-set-dropped', dropped,
+            note: dropped.map((d) => 'the security set `' + d.set + '` is left out: ' + d.reason)
+                .join('; ') + (none ? '. No set is left, so the SDK declares no security' : ''),
+        });
+    }
+    return dropped;
+}
+// The first set's features the model leaves off: without them a client that
+// chooses it, and holds no token, sends it without what they add.
+function warnSetFeatures(model, log) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const first = Array.isArray(kit?.fact?.sets) ? kit.fact.sets[0] : undefined;
+    const off = (first?.feature ?? [])
+        .filter((name) => true !== kit.feature?.[name]?.fact?.on);
+    if (0 < off.length) {
+        log?.warn?.({
+            point: 'security-set-feature', set: first.name, feature: off,
+            note: 'the first security set, `' + first.name + '`, needs the ' + off.join(' and ') +
+                ' feature' + (1 < off.length ? 's' : '') + ', which ' +
+                off.map((name) => null == kit.feature?.[name] ? name + ' is not in the model' :
+                    name + ' is off unless a client switches it on').join(' and ') +
+                '. A client without ' + (1 < off.length ? 'them' : 'it') + ' sends the set without' +
+                (off.includes('hmac') ? ' a signature' : '') +
+                (2 === off.length ? ' or' : '') +
+                (off.includes('secrets') ? ' a token, unless it gives one' : '') +
+                ', and one that requires its credential refuses it',
+        });
+    }
+    return off;
 }
 //# sourceMappingURL=facts.js.map

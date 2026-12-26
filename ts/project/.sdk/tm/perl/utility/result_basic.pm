@@ -28,8 +28,14 @@ my $credential_hint = sub {
   return '' if ($status != 401 && $status != 403)
     || !ProjectNameHelpers::is_false($mark->{sent}) || !@$needs;
   return ': auth is switched off for this client' if ProjectNameHelpers::is_true($mark->{off});
-  return '' unless @$unset;
-  return ': the ' . join(' and ', @$unset) . (1 < @$unset ? ' options are' : ' option is') . ' not set';
+  my $named = 2 < @$unset ? join(', ', @$unset[0 .. $#$unset - 1]) . " and $unset->[-1]"
+    : join(' and ', @$unset);
+  my $feature = $mark->{feature};
+  my @missing = (
+    (@$unset ? ("the $named" . (1 < @$unset ? ' options are' : ' option is') . ' not set') : ()),
+    (defined $feature && !ref $feature ? ("the $feature feature is not active") : ()),
+  );
+  return @missing ? ': ' . join(1 < @$unset ? ', and ' : ' and ', @missing) : '';
 };
 
 # (ProjectNameContext $ctx) -> ProjectNameResult|undef

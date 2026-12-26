@@ -22,6 +22,7 @@ class ProjectNameTelemetryFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @spans = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -51,7 +52,7 @@ class ProjectNameTelemetryFeature < ProjectNameBaseFeature
     }
     @spans[ctx] = span
     t = _telemetry
-    t["active"] += 1 unless t.nil?
+    @lock.synchronize { t["active"] += 1 } unless t.nil?
   end
 
   def PreRequest(ctx)
@@ -91,8 +92,10 @@ class ProjectNameTelemetryFeature < ProjectNameBaseFeature
 
     t = _telemetry
     unless t.nil?
-      t["active"] -= 1
-      t["spans"] << out
+      @lock.synchronize do
+        t["active"] -= 1
+        t["spans"] << out
+      end
     end
 
     exporter = @options["exporter"]

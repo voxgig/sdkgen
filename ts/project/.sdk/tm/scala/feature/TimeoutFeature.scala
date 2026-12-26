@@ -1,10 +1,10 @@
 package SCALAPACKAGE.feature
 
-import java.util.{Map => JMap}
+import java.util.{ArrayList, LinkedHashMap, Map => JMap}
 import java.util.concurrent.{CompletableFuture, CompletionException, TimeUnit, TimeoutException}
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Supplier
-import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
+import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, SdkClient}
 import SCALAPACKAGE.utility.Transfer
 
 // Per-request timeout: races each attempt against a deadline.
@@ -13,6 +13,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
 
+  private val lock = new Object()
   var count: Int = 0
   var ms: Int = 0
 
@@ -43,8 +44,9 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     val now = FeatureOptions.foptNow(this.options)
     val start = now.getAsLong
     val arrived = new AtomicLong(Long.MaxValue)
+    val apart = new Apart(ctx, fetchdef)
     val sup: Supplier[Object] = () => {
-      try inner(ctx, url, fetchdef)
+      try inner(apart.ctx, url, apart.fetchdef)
       finally arrived.set(now.getAsLong)
     }
     val fut = CompletableFuture.supplyAsync(sup)
@@ -55,9 +57,11 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
       catch {
         case e: java.util.concurrent.ExecutionException =>
           if (deadline < arrived.get - start) throw timeout(ctx, deadline)
+          apart.keep()
           throw unwrap(e)
       }
       if (deadline < arrived.get - start) throw timeout(ctx, deadline)
+      apart.keep()
       out
     }
     catch {
@@ -66,6 +70,43 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
         Thread.currentThread().interrupt()
         throw new RuntimeException("interrupted")
     }
+  }
+
+  // An attempt's own copy of what a transport writes on a call: past the
+  // deadline it goes on writing while the caller reads the call. keep hands
+  // those writes back, once the caller has taken the attempt's answer.
+  private class Apart(live: Context, sent: JMap[String, Object]) {
+    val ctx: Context = live.clone()
+    val fetchdef: JMap[String, Object] = new LinkedHashMap[String, Object](sent)
+    private val kept = new ArrayList[Runnable]()
+
+    ctx.out = mine(live.out)
+    if (live.ctrl != null) {
+      ctx.ctrl = live.ctrl.clone()
+      ctx.ctrl.explain = mine(live.ctrl.explain)
+    }
+    private val headers = Helpers.toMapAny(sent.get("headers"))
+    private val own = mine(headers)
+    if (own != null) fetchdef.put("headers", own)
+    if (live.spec != null) {
+      ctx.spec = live.spec.clone()
+      if (live.spec.headers eq headers) ctx.spec.headers = own
+    }
+
+    // Only what changed goes back: an explain map a caller cannot write to
+    // is left alone by a transport that writes none.
+    private def mine(map: JMap[String, Object]): JMap[String, Object] = {
+      if (map == null) return null
+      val copy = new LinkedHashMap[String, Object](map)
+      kept.add(() => {
+        new ArrayList[String](map.keySet()).forEach((name) => if (!copy.containsKey(name)) map.remove(name))
+        copy.forEach((name, value) =>
+          if (!map.containsKey(name) || (value ne map.get(name))) map.put(name, value))
+      })
+      copy
+    }
+
+    def keep(): Unit = kept.forEach((hand) => hand.run())
   }
 
   // The response, or the caller's cancel, whichever comes first.
@@ -101,7 +142,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     ctx.makeError("timeout", "Request exceeded timeout of " + deadline + "ms")
   }
 
-  private def track(deadline: Int): Unit = {
+  private def track(deadline: Int): Unit = lock.synchronized {
     this.count += 1
     this.ms = deadline
   }

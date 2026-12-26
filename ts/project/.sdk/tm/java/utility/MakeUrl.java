@@ -10,7 +10,7 @@ import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.utility.struct.Struct;
 
-final class MakeUrl {
+public final class MakeUrl {
 
   private MakeUrl() {}
 
@@ -30,18 +30,26 @@ final class MakeUrl {
           "Expected context result property to be defined.");
     }
 
+    // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    String path = spec.path == null ? "" : spec.path;
+    String route = partUrl(path)[0];
+    String tail = path.substring(route.length());
     List<Object> joinParts = new ArrayList<>();
     joinParts.add(spec.base);
     joinParts.add(spec.prefix);
-    joinParts.add(spec.path);
+    joinParts.add(route);
     joinParts.add(spec.suffix);
     String url = Struct.join(joinParts, "/", true);
+    if (spec.followed) {
+      url = spec.base + "/" + route.replaceFirst(spec.base.isEmpty() ? "^/+" : "^/", "");
+    }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
-    Object orig = ctx.point == null ? null : Struct.getprop(ctx.point, "orig", null);
-    boolean slashed = (orig instanceof String && ((String) orig).endsWith("/")) ||
-        (spec.path != null && spec.path.endsWith("/"));
+    // A followed link keeps its own ending, whatever the route's.
+    Object orig = spec.followed || ctx.point == null ? null : Struct.getprop(ctx.point, "orig", null);
+    boolean slashed = (orig instanceof String && partUrl((String) orig)[0].endsWith("/")) ||
+        route.endsWith("/");
     if (slashed && (spec.suffix == null || spec.suffix.isEmpty()) && !url.endsWith("/")) {
       url = url + "/";
     }
@@ -66,8 +74,10 @@ final class MakeUrl {
           throw ctx.makeError("url_param_invalid",
               "URL path parameter " + key + " cannot be \"" + text + "\".");
         }
-        url = url.replaceAll("\\{" + Struct.escre(key) + "\\}",
-            java.util.regex.Matcher.quoteReplacement(Struct.escurl(text)));
+        String placeholder = "\\{" + Struct.escre(key) + "\\}";
+        String fill = java.util.regex.Matcher.quoteReplacement(Struct.escurl(text));
+        url = url.replaceAll(placeholder, fill);
+        tail = tail.replaceAll(placeholder, fill);
         resmatch.put(key, val);
       }
     }
@@ -75,9 +85,9 @@ final class MakeUrl {
     // A placeholder left in the route would send the request to the wrong route.
     // The base's own placeholders are server variables, resolved with the options.
     String base = null == spec.base ? "" : spec.base.replaceAll("/+$", "");
-    String route = url.startsWith(base) ? url.substring(base.length()) : url;
+    String filled = (url.startsWith(base) ? url.substring(base.length()) : url) + tail;
     List<String> unfilled = new ArrayList<>();
-    java.util.regex.Matcher found = PLACEHOLDER.matcher(route);
+    java.util.regex.Matcher found = PLACEHOLDER.matcher(filled);
     while (found.find()) {
       unfilled.add(found.group());
     }
@@ -87,7 +97,10 @@ final class MakeUrl {
     }
 
     // Append query string from spec.query.
-    String qsep = "?";
+    String[] parts = partUrl(tail);
+    String own = parts[1];
+    url += own;
+    String qsep = own.isEmpty() ? "?" : own.endsWith("?") || own.endsWith("&") ? "" : "&";
     for (List<Object> item : Struct.items(spec.query)) {
       String key = item.get(0) instanceof String ? (String) item.get(0) : "";
       Object val = item.get(1);
@@ -104,7 +117,14 @@ final class MakeUrl {
 
     result.resmatch = resmatch;
 
-    return url;
+    return url + parts[2];
+  }
+
+  /** A URL's or a path's route, its query with the ?, and its fragment with the #. */
+  public static String[] partUrl(String url) {
+    int hash = (url + "#").indexOf('#');
+    int query = (url.substring(0, hash) + "?").indexOf('?');
+    return new String[] { url.substring(0, query), url.substring(query, hash), url.substring(hash) };
   }
 
   private static final Map<String, String> QUERY_DELIMITER =

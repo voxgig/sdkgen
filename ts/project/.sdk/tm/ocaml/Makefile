@@ -74,14 +74,15 @@ CORPUS = SDKREL/.sdk/test/test.json
 # because ocaml links a FIXED order and compiles a module before anything
 # that calls it — there is no link-time reordering.
 #
-# sdk_schema.ml is the model's option spec and entity specs; sdk_make_options.ml
-# reads it, and the validate feature reads its entity specs.
+# sdk_schema.ml is the model's option spec, option table and entity specs;
+# sdk_option.ml, which follows it, reads every option through its table, and
+# the validate feature reads its entity specs.
 #
 # sdk_prepare_auth.ml is GENERATED (src/cmp/ocaml/PrepareAuth_ocaml.ts), not
 # copied from the template tree: WHERE the credential goes - a header, a query
 # parameter or a cookie, and under what name - is a fact about the API, and a
-# template can hold only one answer. It goes after sdk_helpers.ml, whose
-# client/value accessors it uses, and before sdk_runtime.ml, which binds
+# template can hold only one answer. It goes after sdk_prepare_headers.ml,
+# whose header helpers it uses, and before sdk_runtime.ml, which binds
 # `prepare_auth_util` to it and registers that in the utility record.
 #
 # The body codecs under codec/ ship only when the model's points use them, so
@@ -103,9 +104,9 @@ UTILITY_SRC = sdk_media.ml sdk_prepare_method.ml sdk_clean.ml sdk_op_key.ml \
   sdk_fetcher.ml sdk_make_options.ml sdk_make_context.ml
 
 RUNTIME = utility/vregex.ml utility/voxgig_struct.ml sdk_json.ml \
-  sdk_types.ml sdk_helpers.ml sdk_sha2.ml sdk_schema.ml sdk_prepare_auth.ml \
-  sdk_binary.ml $(CODEC_SRC) sdk_codec.ml \
-  $(UTILITY_SRC) sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
+  sdk_types.ml sdk_helpers.ml sdk_sha2.ml sdk_schema.ml sdk_option.ml \
+  sdk_binary.ml $(CODEC_SRC) sdk_codec.ml $(UTILITY_SRC) \
+  sdk_prepare_auth.ml sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
 
 # The vendored corpus engine plus the adapter that drives it. Order matters:
 # the adapter references the vendored module.
@@ -148,7 +149,8 @@ CODEC_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
 
 # Every binary slot through the binary feature; its generated build fragment
 # names the suite when the SDK carries the feature.
-BINARY_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml $(BINARY_TESTS)
+BINARY_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
+  test/testutil.ml $(BINARY_TESTS)
 
 # The struct corpus needs only the struct library and the corpus engine —
 # omni carries its own JSON reader and regex engine, so nothing of the SDK

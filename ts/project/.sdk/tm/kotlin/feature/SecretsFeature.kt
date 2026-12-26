@@ -19,40 +19,45 @@ import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
 import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.Sekreto
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
-import KOTLINPACKAGE.feature.secrets.sekreto.envkey
+import KOTLINPACKAGE.feature.secrets.sekreto.checkname
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
+import KOTLINPACKAGE.utility.dropCaller
+import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.fetcher
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.getOnlyRefusal
+import KOTLINPACKAGE.utility.ownNames
+import KOTLINPACKAGE.utility.registerQuery
 import KOTLINPACKAGE.utility.resolveLocation
+import KOTLINPACKAGE.utility.schemeNames
+import KOTLINPACKAGE.utility.sentCookies
+import KOTLINPACKAGE.utility.setCookies
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.partUrl
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
 // access-token exchange some APIs require on top of it. The kotlin port of
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, and (for
 // the reasons below) the go file's structure rather than the ts one's.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme binds keeps its meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - one named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
 //
-// WHERE THE CREDENTIAL LIVES. Not in the options map. utility/PrepareAuth.kt's
-// prepareAuth calls `ctx.client.optionsMap()`, which is `Struct.clone(this
-// .options)`, on EVERY request - so a feature that wrote the resolved value
-// into the live options map would have one thread walking a
-// LinkedHashMap while another mutated it: a ConcurrentModificationException,
-// not merely a torn read. The credential is therefore held in FEATURE STATE
-// behind a lock, the options map stays frozen after construction, and the
-// credential header is rewritten per request at the transport - built
-// the same way prepareAuth builds it, from the same options.auth name and
-// prefix, so the two cannot drift. This is go's structural deviation, adopted for a
-// sharper version of go's own reason.
+// WHERE THE CREDENTIAL LIVES. In feature state behind a lock, never in the
+// options: they are fixed at construction, and a request runs on the caller's
+// thread, so a feature that wrote the resolved value into them would race
+// every concurrent operation. The credential is placed per request at the
+// transport - where and as prepareAuth places it, from the same auth
+// options, so the two cannot drift. This is go's structural deviation,
+// adopted for a sharper version of go's own reason.
 //
 // WHERE RESOLUTION HAPPENS. At the TRANSPORT SEAM, not in the PreSpec hook.
 // Resolution is effectively async (providers do IO) while prepareAuth is
@@ -102,6 +107,29 @@ private fun expiry(expires: Any?): Long? {
 // the grant is chosen at run time, so its serialisation is repeated here.
 private fun formPart(value: String): String = java.net.URLEncoder.encode(value, Charsets.UTF_8)
 
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused; without a token,
+// the URL with no such pair.
+private fun requery(url: String, name: String, token: String?): String {
+  val key = Struct.escurl(name)
+  val (base, query, fragment) = partUrl(url)
+  val pairs = if (query.length < 2) listOf() else query.substring(1).split("&")
+  val first = pairs.indexOfFirst { key == it.substringBefore("=") }
+  val kept = pairs.filter { key != it.substringBefore("=") }.toMutableList()
+  if (null != token) {
+    kept.add(if (first < 0) kept.size else first, key + "=" + Struct.escurl(token))
+  }
+  return base + (if (kept.isEmpty()) "" else "?" + kept.joinToString("&")) + fragment
+}
+
+// The credentials given in code, each under its record's own name: a store
+// keyed as the environment would meet two records whose names differ in `.` and `_`.
+private class SecretsGiven(private val given: Map<String, String>) : Provider {
+  override fun lookup(name: String): String? = given[name]
+
+  override fun describe(): String = "options"
+}
+
 @Suppress("UNCHECKED_CAST")
 class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
@@ -116,17 +144,22 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   }
   private var fopts: MutableMap<String, Any?>? = null
 
-  // The LIVE options map (the root context's options - the same instance
-  // SdkClient holds). READ ONLY: this feature never writes to it.
-  private var liveopts: MutableMap<String, Any?> = linkedMapOf()
-
-  // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and composes Basic where the primary or a
-  // scheme the caller may choose is Basic.
+  // What prepareAuth places: the config declares auth only where it places
+  // a credential, and the client's set gives each scheme's kind and placement.
   private var declared: Boolean = false
-  private var basic: Boolean = false
+  private var target: Map<String, Any?>? = null
+  private var lone: Boolean = true
+  private var tokenid: String? = null
 
-  private var secretname: String = "apikey"
+  // Each record the chain is asked for, by its option's id, in the set's
+  // order; the records a scheme sends with; and what the chain held for each.
+  private val names = linkedMapOf<String, String>()
+  private val sends = linkedSetOf<String>()
+  private val held = linkedMapOf<String, String?>()
+
+  private var secretname: String = ""
+  private var refreshname: String = ""
+  private var clientnames: Pair<String, String> = CLIENT_ID to CLIENT_SECRET
   private var cache: Boolean = true
   private var sek: Sekreto? = null
 
@@ -166,7 +199,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val method: String,
     val request: String,
     val response: String,
-    val scope: String,
+    var scope: String,
     val statuses: List<Int>,
     val retries: Int,
     val redirect: String,
@@ -195,33 +228,49 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // has to stay live to be worth anything.
   fun sekreto(): Sekreto? = this.sek
 
-  // The resolved credential ("" when none) - the state the transport
-  // injects. Tests and callers read it HERE rather than from the options
-  // map, which this feature never mutates.
-  fun credential(): String = getcred()
+  // What the chain resolved for a record, or the token the exchange holds
+  // ("" when none) - the state the transport injects. Tests and callers read
+  // it HERE rather than from the options map, which this feature never mutates.
+  fun credential(id: String? = null): String =
+    if (id == null || id == this.tokenid) getcred() else this.lock.withLock { this.held[id] ?: "" }
 
   // Sync by feature contract: build the chain, never look anything up here.
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
     this.client = ctx.client
     this.rootctx = ctx
     this.fopts = options
-    this.liveopts = ctx.options ?: linkedMapOf()
     this.active = FeatureOptions.foptBool(options, "active", false)
 
-    val authdecl = (ctx.config?.get("options") as? Map<*, *>)?.get("auth") as? Map<*, *>
-    this.declared = null != authdecl
-    this.basic = true == authdecl?.get("basic") ||
-      (ctx.config?.get("schemes") as? List<*>).orEmpty().any { "basic" == (it as? Map<*, *>)?.get("kind") }
+    // What prepareAuth places, with auth on or off. A bought token goes to
+    // the scheme that buys one, else to the set's first that sends a credential.
+    val schemes = Option.setSchemes(Option.declaredSet(ctx))
+    val target = schemes.firstOrNull { this.name == it["feature"] } ?: schemes.firstOrNull { "hmac" != it["kind"] }
+    this.target = target
+    this.lone = 1 == schemes.size
+    this.declared = Option.configOption(ctx, Option.OPTION["auth"]) is Map<*, *>
+    this.tokenid = Option.slotId(target)
 
     if (!this.active) {
       return
     }
+    ctx.client?.secrets = { id -> credential(id) }
 
-    this.secretname = FeatureOptions.foptStr(options, "name", "apikey")
+    // The provider chain is asked for each credential by its option's id, or
+    // for the one of a set of one scheme by the name the caller gives.
+    val named = FeatureOptions.foptStr(options, "name", "")
+    fun nameOf(scheme: Map<String, Any?>, id: String): String =
+      if (this.lone && "" != named && id == Option.slotId(scheme)) named else id
+    val tokenid = this.tokenid
+    this.secretname = if (target == null || tokenid == null) named else nameOf(target, tokenid)
+    // A refresh token is asked for by its record's id, else the credential's name.
+    val refreshid = if (this.name == target?.get("feature"))
+      (target["slot"] as? Map<*, *>)?.get("refresh") as? String else null
+    this.refreshname = if (refreshid == null) this.secretname else if (this.lone && "" != named) named else refreshid
     this.cache = FeatureOptions.foptBool(options, "cache", true)
 
+    // A set with no scheme to place a bought token buys none.
     val xopts = FeatureOptions.foptMap(options, "exchange")
-    if (FeatureOptions.foptBool(xopts, "active", false)) {
+    if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       val statuses = mutableListOf<Int>()
       for (s in (FeatureOptions.foptList(xopts, "statuses") ?: mutableListOf())) {
         if (s is Number) {
@@ -246,42 +295,71 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       )
     }
 
-    // The explicit credential, when set, is the first store in the chain.
+    // The explicit credentials, where set, are the first store in the chain.
     //
-    // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token, or the client's own id and
-    // secret, and `apikey` means the opposite thing - an access token the
-    // caller already holds - so the explicit seats belong to the exchange's
-    // options, and apikey is left alone to serve as the starting access
-    // token (see hold).
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead: a REFRESH token,
+    // or the client's own id and secret. The credential option then means the
+    // opposite thing - an access token the caller already holds - and is left
+    // alone to serve as the starting access token (see hold).
     val x = this.exchange
-    val seats = when {
-      null == x -> listOf(this.secretname to (this.liveopts["apikey"] as? String ?: ""))
-      x.client -> listOf(
-        CLIENT_ID to FeatureOptions.foptStr(xopts, "clientid", ""),
-        CLIENT_SECRET to FeatureOptions.foptStr(xopts, "clientsecret", ""),
-      )
-      else -> listOf(this.secretname to FeatureOptions.foptStr(xopts, "refresh", ""))
-    }
-
     val providers = mutableListOf<Any?>()
     val seated = linkedMapOf<String, String>()
 
-    for ((seat, explicit) in seats) {
-      if ("" == explicit) {
-        continue
+    fun give(seat: String, explicit: Any?) {
+      if (explicit !is String || "" == explicit) {
+        return
       }
       register(explicit)
+      if ("" == seat) {
+        return
+      }
       try {
-        seated[envkey(seat)] = explicit
+        seated[checkname(seat)] = explicit
       } catch (err: RuntimeException) {
         this.initerr = this.initerr ?: err
       }
     }
+    fun value(id: String?): Any? = if (id == null) null else Option.option(ctx, Option.OPTION[id])
+
+    for (scheme in schemes) {
+      if (x != null && scheme === target) {
+        continue
+      }
+      val ids = if (this.name == scheme["feature"]) listOf(Option.slotId(scheme))
+        else (scheme["slot"] as? Map<*, *>)?.values?.toList() ?: listOf()
+      for (id in ids) {
+        if (id !is String || this.names.containsKey(id)) {
+          continue
+        }
+        this.names[id] = nameOf(scheme, id)
+        give(nameOf(scheme, id), value(id))
+        if (id == Option.slotId(scheme)) {
+          this.sends.add(id)
+        }
+      }
+    }
+
+    // The exchange reads the records of the scheme it buys for, where the
+    // set has one, else the feature's own options.
+    val slot = if (this.name == target?.get("feature")) target["slot"] as? Map<*, *> else null
+    fun slotOf(key: String): String? = slot?.get(key) as? String
+    if (x != null && x.client) {
+      this.clientnames = (slotOf("id") ?: CLIENT_ID) to (slotOf("secret") ?: CLIENT_SECRET)
+      give(this.clientnames.first,
+        if (slotOf("id") != null) value(slotOf("id")) else FeatureOptions.foptStr(xopts, "clientid", ""))
+      give(this.clientnames.second,
+        if (slotOf("secret") != null) value(slotOf("secret")) else FeatureOptions.foptStr(xopts, "clientsecret", ""))
+      if (slotOf("scope") != null) {
+        x.scope = value(slotOf("scope")) as? String ?: ""
+      }
+    } else if (x != null) {
+      give(this.refreshname,
+        if (slotOf("refresh") != null) value(slotOf("refresh")) else FeatureOptions.foptStr(xopts, "refresh", ""))
+    }
 
     if (seated.isNotEmpty()) {
-      providers.add(ProviderSpec(kind = "memory", name = "options", values = seated))
+      providers.add(SecretsGiven(seated))
     }
 
     for (p in (FeatureOptions.foptList(options, "providers") ?: mutableListOf())) {
@@ -419,9 +497,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
   }
 
-  // prepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
-  private fun authon(): Boolean = this.declared && null != this.liveopts["auth"]
+  // prepareAuth's decision: auth the config declares, not switched off by the caller.
+  private fun authon(): Boolean =
+    this.declared && false != Option.option(this.rootctx, Option.OPTION["auth.active"])
 
   // Resolve once, reporting whether a credential came out of it. That
   // boolean is the whole of what resolve() needs to tell a cacheable HIT
@@ -432,41 +510,56 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return false
     }
 
+    // A miss after a hit, with caching off, withdraws the credential. A
+    // credential each scheme sends decides the hit. A provider ERROR throws
+    // out of here and fails the op (via the transport gate); only a MISS
+    // (null) falls through.
+    var hit = true
+    val found = linkedMapOf<String, String?>()
+    for ((id, name) in this.names) {
+      found[id] = s.tryget(name)
+      register(found[id])
+      if (id in this.sends && null == found[id]) {
+        hit = false
+      }
+    }
+    this.lock.withLock { this.held.putAll(found) }
+
     if (true == this.exchange?.client) {
-      val foundid = secret(s, CLIENT_ID)
-      val foundsecret = secret(s, CLIENT_SECRET)
+      val foundid = secret(s, this.clientnames.first)
+      val foundsecret = secret(s, this.clientnames.second)
       this.lock.withLock {
         this.clientid = foundid
         this.clientsecret = foundsecret
       }
-      return hold()
+      return hold() && hit
     }
-
-    // A provider ERROR throws out of here and fails the op (via the
-    // transport gate); only a MISS (null) falls through.
-    val found = s.tryget(this.secretname)
-    register(found)
 
     if (null == this.exchange) {
       this.lock.withLock {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
-        // not keep going out on the wire. (An explicit apikey OPTION is
-        // never lost here - it seats FIRST in the chain as a memory
-        // provider, so the chain HITS while one is set and this branch is
-        // unreachable.)
-        this.cred = found ?: ""
+        // not keep going out on the wire. (An explicit credential OPTION is
+        // never lost here - it seats FIRST in the chain as the `options`
+        // provider, so the chain HITS while one is set.)
+        this.cred = this.tokenid?.let { this.held[it] } ?: ""
       }
-      return null != found
+      return hit
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
-    // may already hold a usable access token, and the API is what gets to
+    // every later purchase, asked for by its record's id and then by the
+    // credential's name. A miss is not fatal here - the credential the caller
+    // set may already be a usable access token, and the API is what gets to
     // say whether it does.
-    this.refresh = found ?: ""
+    var refresh = s.tryget(this.refreshname)
+    if (null == refresh && "" != this.secretname && this.secretname != this.refreshname) {
+      refresh = s.tryget(this.secretname)
+    }
+    register(refresh)
+    this.refresh = refresh ?: ""
 
-    return hold()
+    return hold() && hit
   }
 
   private fun secret(s: Sekreto, name: String): String {
@@ -478,9 +571,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private fun hold(): Boolean {
     var apikey = getcred()
     if ("" == apikey) {
-      // A starting access token supplied as the OPTION: read from the
-      // frozen options map (no feature ever writes it).
-      val given = this.liveopts["apikey"]
+      // A starting access token supplied as the OPTION.
+      val given = this.tokenid?.let { Option.option(this.rootctx, Option.OPTION[it]) }
       if (given is String) {
         apikey = given
       }
@@ -516,24 +608,32 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     if (null != ie) {
       throw ie
     }
+
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    val own = ownNames(ctx)
+    val owned = owns(own, this.target)
+    if (this.lone && owned) {
+      registerQuery(this.rootctx!!, url)
+      return inner(ctx, url, fetchdef)
+    }
     resolve()
     renew()
 
-    // Inject the resolved credential into THIS request's header. The header
-    // was built by prepareAuth from the options apikey; the chain-resolved
-    // value lives in feature state instead (see `cred`), so the wrapper
-    // writes it here - same construction, same suppression rules - and the
-    // shared options map stays untouched.
-    val token = getcred()
-    if ("" != token) {
-      reauth(fetchdef, token)
+    // Inject the resolved credential into THIS request, where prepareAuth
+    // placed the credential option; the chain-resolved value lives in feature
+    // state instead (see `cred`), so the wrapper writes it here - same
+    // construction, same suppression rules - and the shared options map
+    // stays untouched.
+    val sendurl = place(own, url, fetchdef)
+    registerQuery(this.rootctx!!, sendurl)
+
+    // A refusal of the call's own credential is not one of an expired token.
+    if (null == this.exchange || owned) {
+      return inner(ctx, sendurl, fetchdef)
     }
 
-    if (null == this.exchange) {
-      return inner(ctx, url, fetchdef)
-    }
-
-    return withrefresh(ctx, url, fetchdef, inner)
+    return withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
   // renew replaces a token past the life its purchase stated. A failed
@@ -552,9 +652,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // withrefresh buys a token and tries the request again when the API says
   // the current one is spent.
   //
-  // The retry rewrites the credential header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left, and it carries the token that just failed.
+  // The retry rewrites the credential where the synchronous prepareAuth
+  // placed it before this request left, holding the token that just failed:
+  // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
+  // sent again.
   private fun withrefresh(
     ctx: Context,
     url: String,
@@ -569,13 +670,14 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     val x = this.exchange!!
     var attempt = 0
+    var sendurl = url
 
     while (true) {
       // The credential THIS attempt goes out with, captured before it
       // leaves: it is what tells a stale refusal apart from a fresh one.
       val used = getcred()
 
-      val res = inner(ctx, url, fetchdef)
+      val res = inner(ctx, sendurl, fetchdef)
 
       if (attempt >= x.retries || !spent(res)) {
         return res
@@ -603,7 +705,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         }
       }
 
-      reauth(fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, this.target, token)
 
       attempt++
     }
@@ -621,37 +723,74 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return this.lock.withLock { this.cred }
   }
 
-  private fun reauth(fetchdef: MutableMap<String, Any?>, token: String) {
-    val headers = Helpers.toMapAny(fetchdef["headers"]) ?: return
-
-    // Suppressed auth means NO header, the same answer prepareAuth gives.
-    // Reached defensively - withrefresh does not retry at all when auth is
-    // null - but this is the function that writes the credential, so it is
-    // where the rule has to hold. The options map is FROZEN after
-    // construction (this feature never writes it), so the raw read is safe
-    // on any thread.
-    val auth = this.liveopts["auth"]
-    if (!authon() || auth !is Map<*, *>) {
-      headers.remove("authorization")
-      return
+  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // placed each scheme's credential, over what the caller set under a scheme's
+  // name and beside what the call passes: the token held for the scheme it
+  // goes to, each other scheme's record. The hmac feature reads a signing
+  // scheme's records itself, beneath this wrapper.
+  private fun place(own: List<String>, url: String, fetchdef: MutableMap<String, Any?>): String {
+    val signing = true == Option.featureOption(this.rootctx, "hmac", "active")
+    val tokens = mutableListOf<Pair<Map<String, Any?>, String>>()
+    val lacking = mutableListOf<Map<String, Any?>>()
+    for (scheme in Option.setSchemes(Option.declaredSet(this.rootctx))) {
+      val signs = "hmac" == scheme["kind"]
+      if ((signs && signing) || owns(own, scheme)) {
+        continue
+      }
+      val token = if (scheme["name"] == this.target?.get("name")) getcred()
+        else if (signs) ""
+        else Option.slotId(scheme)?.let { id -> this.lock.withLock { this.held[id] } } ?: ""
+      if ("" == token) lacking.add(scheme) else tokens.add(scheme to token)
     }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    val rawname = (auth as Map<String, Any?>)["name"]
-    val name =
-      if (rawname is String && "" != rawname) rawname.lowercase() else "authorization"
-
-    val value = if (this.basic && true == auth["basic"]) pair(token) else token
-
-    val prefix = auth["prefix"]
-    headers[name] =
-      if (prefix is String && "" != prefix) "$prefix $value" else value
+    if (tokens.isEmpty() || !authon()) {
+      return url
+    }
+    var sendurl = url
+    for (name in dropCaller(this.rootctx, Helpers.toMapAny(fetchdef["headers"]) ?: linkedMapOf(), own, lacking)) {
+      sendurl = requery(sendurl, name, null)
+    }
+    for ((scheme, token) in tokens) {
+      sendurl = reauth(sendurl, fetchdef, scheme, token)
+    }
+    return sendurl
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
-  private fun pair(token: String): String {
-    val secret = this.liveopts["secret"] as? String ?: ""
-    val pair = Base64.getEncoder().encodeToString("$token:$secret".toByteArray(Charsets.UTF_8))
+  // Whether a call passes a scheme's credential itself.
+  private fun owns(own: List<String>, scheme: Map<String, Any?>?): Boolean =
+    scheme != null && schemeNames(this.rootctx, listOf(scheme), this.lone).any { it in own }
+
+  // A scheme's credential where prepareAuth places it: a header, the query of
+  // the URL sent, or the cookie. A set of one scheme takes the client's
+  // auth.name and auth.prefix options; several, the scheme's own.
+  private fun reauth(url: String, fetchdef: MutableMap<String, Any?>, scheme: Map<String, Any?>?,
+    token: String): String {
+    val auth = scheme?.get("auth") as? Map<*, *>
+    val given = if (this.lone) Option.option(this.rootctx, Option.OPTION["auth.name"]) else null
+    val name = listOf(given, auth?.get("name")).filterIsInstance<String>().firstOrNull { "" != it } ?: "Authorization"
+    val prefix = (if (this.lone) Option.option(this.rootctx, Option.OPTION["auth.prefix"]) else auth?.get("prefix"))
+      as? String ?: ""
+    val value = if ("basic" == scheme?.get("kind")) pair(scheme, token) else token
+
+    val where = auth?.get("in")
+    if ("query" == where) {
+      return requery(url, name, value)
+    }
+    val headers = Helpers.toMapAny(fetchdef["headers"]) ?: return url
+    if ("cookie" == where) {
+      setCookies(headers, sentCookies(headers, listOf(name)) + "$name=$value")
+    } else {
+      // The header prepareAuth wrote, lower-cased.
+      dropHeaders(headers, listOf(name))
+      headers[name.lowercase()] = if ("" != prefix) "$prefix $value" else value
+    }
+    return url
+  }
+
+  // Under Basic the token is the user half: prepareAuth's pair.
+  private fun pair(scheme: Map<String, Any?>, token: String): String {
+    val pass = Option.heldOption(this.rootctx, Option.slotId(scheme, "pass")) as? String ?: ""
+    val pair = Base64.getEncoder().encodeToString("$token:$pass".toByteArray(Charsets.UTF_8))
     register(pair)
     return pair
   }
@@ -763,28 +902,31 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val x = this.exchange!!
     val (clientid, clientsecret) = this.lock.withLock { this.clientid to this.clientsecret }
 
+    // Each named by the option the caller sets it with.
+    val slot = if (this.name == this.target?.get("feature")) this.target?.get("slot") as? Map<*, *> else null
+    fun pathOf(key: String, fallback: String): String =
+      (slot?.get(key) as? String)?.let { Option.OPTION[it]?.path } ?: Option.featurePath("secrets", fallback)
     if (x.client) {
-      for ((held, name, option) in listOf(
-        Triple(clientid, CLIENT_ID, "clientid"),
-        Triple(clientsecret, CLIENT_SECRET, "clientsecret"),
+      for ((held, name, at) in listOf(
+        Triple(clientid, this.clientnames.first, pathOf("id", "exchange.clientid")),
+        Triple(clientsecret, this.clientnames.second, pathOf("secret", "exchange.clientsecret")),
       )) {
         if ("" == held) {
           throw SekretoError(
             "secrets: no client credentials: the provider chain has no '" + name +
-              "', and feature.secrets.exchange." + option + " is unset")
+              "', and " + at + " is unset")
         }
       }
     } else if ("" == this.refresh) {
       throw SekretoError(
-        "secrets: no refresh token: the provider chain has no '" +
-          this.secretname + "', and feature.secrets.exchange.refresh is unset")
+        "secrets: no refresh token: the provider chain has no '" + this.refreshname +
+          (if ("" != this.secretname && this.secretname != this.refreshname) "' or '" + this.secretname else "") +
+          "', and " + pathOf("refresh", "exchange.refresh") + " is unset")
     }
-
-    val options = this.client!!.optionsMap()
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    val baseraw = options["base"]
+    val baseraw = Option.option(this.rootctx, Option.OPTION["base"])
     val base = (if (baseraw is String) baseraw else "").trimEnd('/')
     val url = if ("" != x.url) x.url else base + "/" + x.path.trimStart('/')
 

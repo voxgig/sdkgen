@@ -103,7 +103,7 @@ const Main = cmp(async function Main(props: any) {
           '/(?<indent>[ \\t]*)#[ \\t]*#SecretsResolve[ \\t]*\\n?/':
             ({ indent }: any) => !secrets ? '' :
               `${indent}if getattr(self, "_secrets", None) is not None:\n` +
-              `${indent}    self._secrets.resolve()\n\n`,
+              `${indent}    self._secrets.PreSpec(ctx)\n\n`,
 
           '#Feature-Hook': ({ name, indent }: any) => Content({ indent }, `
 self._utility.feature_hook(self._rootctx, "${name}")

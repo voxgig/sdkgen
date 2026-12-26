@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_cpp'
-import { cppVarName } from './utility_cpp'
+import { cppVarName, ownNames } from './utility_cpp'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -116,6 +116,7 @@ SdkEntityPtr resume(const BinarySessionToken& token) override {
         from: ff + 'Entity.fragment.cpp',
         replace: {
           ...entrep,
+          ...ownNames(model),
           ProjectName: model.const.Name,
           EntityName: entity.Name,
           entityname: entity.name,

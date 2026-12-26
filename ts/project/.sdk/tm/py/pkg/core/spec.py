@@ -19,6 +19,7 @@ class ProjectNameSpec:
     url: str
     path: str
     authquery: list[str]
+    followed: bool
 
     def __init__(self, specmap: dict[str, Any] | None = None) -> None:
         if specmap is None:
@@ -40,3 +41,5 @@ class ProjectNameSpec:
         # The query parameters prepare_auth placed: the credential, which the
         # request sends and the entity's match leaves out.
         self.authquery = specmap.get("authquery", [])
+        # Whether the path is a followed link's, not the route's.
+        self.followed = specmap.get("followed", False)

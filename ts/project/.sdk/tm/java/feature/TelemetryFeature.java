@@ -28,6 +28,7 @@ public class TelemetryFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._telemetry record).
+  private final Object lock = new Object();
   public List<Map<String, Object>> spans = new ArrayList<>();
   public int activeSpans = 0;
 
@@ -64,7 +65,9 @@ public class TelemetryFeature extends BaseFeature {
     span.put("name", entity + "." + opname);
     span.put("start", FeatureOptions.foptNow(this.options).getAsLong());
     ctx.out.put(TELEMETRY_SPAN_KEY, span);
-    this.activeSpans++;
+    synchronized (this.lock) {
+      this.activeSpans++;
+    }
   }
 
   @Override
@@ -128,8 +131,10 @@ public class TelemetryFeature extends BaseFeature {
       out = cleaned == null ? span : cleaned;
     }
 
-    this.activeSpans--;
-    this.spans.add(out);
+    synchronized (this.lock) {
+      this.activeSpans--;
+      this.spans.add(out);
+    }
 
     if (this.options.get("exporter") instanceof Consumer) {
       // A failing exporter never changes the operation's outcome.

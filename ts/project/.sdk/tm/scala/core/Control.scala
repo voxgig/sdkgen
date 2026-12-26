@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{Map => JMap}
 
 // Per-call control state: throw behaviour, explain capture, actor, paging.
-class Control {
+class Control extends Cloneable {
 
   // Tri-state: null (default: throw), TRUE, or FALSE (return fallback data).
   var throwing: java.lang.Boolean = null
@@ -31,6 +31,12 @@ class Control {
   def cancelled: Boolean = signal != null && signal.isDone
   // One of the point's declared response types, sent as Accept.
   var accept: String = null
+
+  // Headers for this call alone, over the client's headers option.
+  var headers: JMap[String, Object] = null
+
+  // Field for field: what a field holds is shared.
+  override def clone(): Control = super.clone().asInstanceOf[Control]
 }
 
 object Control {

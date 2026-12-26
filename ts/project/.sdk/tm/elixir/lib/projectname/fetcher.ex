@@ -4,6 +4,7 @@ defmodule ProjectName.Fetcher do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Context, Transfer, Utility}
+  alias ProjectName.Option, as: O
 
   @default_user_agent "PROJECTUSERAGENT"
 
@@ -17,24 +18,23 @@ defmodule ProjectName.Fetcher do
        Context.make_error(ctx, "fetch_mode_block",
          "Request blocked by mode: \"" <> to_string(mode) <> "\" (URL was: \"" <> fullurl <> "\")")}
     else
-      options = H.opts_map(client)
-
-      if S.getpath(options, "feature.test.active") == true do
+      if O.feature_option(ctx, "test", "active") == true do
         {nil,
          Context.make_error(ctx, "fetch_test_block",
            "Request blocked as test feature is active (URL was: \"" <> fullurl <> "\")")}
       else
-        sys_fetch = S.getpath(options, "system.fetch")
+        sys_fetch = O.option(ctx, O.entry("system.fetch"))
 
         # A request that moves a file asks any fetch not to follow, and the
         # hop rule below decides each redirect, unless the caller set one.
+        # Asked in a copy: a retry sends the same definition again.
         governed = governed?(ctx, fetchdef)
         follows = S.getprop(fetchdef, "redirect") in [nil, "follow"]
-        if governed, do: S.setprop(fetchdef, "redirect", "manual")
+        fetchdef = if governed, do: unfollowed(fetchdef), else: fetchdef
 
         cond do
           sys_fetch == nil ->
-            case tls_trust(options) do
+            case tls_trust(ctx) do
               {:error, msg} ->
                 {nil, Context.make_error(ctx, "fetch_tls", msg)}
 
@@ -48,7 +48,7 @@ defmodule ProjectName.Fetcher do
             if governed, do: follow_redirects(ctx, fullurl, fetchdef, 0, send, true, follows, false), else: send.(fullurl, fetchdef)
 
           true ->
-            {nil, Context.make_error(ctx, "fetch_invalid", "system.fetch is not a valid function")}
+            {nil, Context.make_error(ctx, "fetch_invalid", O.path("system.fetch") <> " is not a valid function")}
         end
       end
     end
@@ -57,6 +57,13 @@ defmodule ProjectName.Fetcher do
   # A request that moves a file: a transfer's, or one whose body carries one.
   defp governed?(ctx, fetchdef),
     do: ProjectName.Transfer.of(ctx, fetchdef) != nil or map_size(S.getprop(ctx, "sources") || %{}) > 0
+
+  defp unfollowed(fetchdef) do
+    asked = S.jm([])
+    Enum.each(H.entries(fetchdef), fn {key, value} -> S.setprop(asked, key, value) end)
+    S.setprop(asked, "redirect", "manual")
+    asked
+  end
 
   # The guard's refusal of a request the secrets feature's providers send, or nil.
   @spec getonly_error(Utility.vmap(), binary(), binary()) :: Utility.sdk_error() | nil
@@ -141,9 +148,9 @@ defmodule ProjectName.Fetcher do
 
   # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
   # the authority. Empty is unset: nil for neither.
-  defp tls_trust(options) do
+  defp tls_trust(ctx) do
     text = fn key ->
-      case S.getpath(options, "tls." <> key) do
+      case O.option(ctx, O.entry("tls." <> key)) do
         v when is_binary(v) -> String.trim(v)
         _ -> ""
       end
@@ -156,7 +163,7 @@ defmodule ProjectName.Fetcher do
     cond do
       fingerprint == "" and ca == "" -> nil
       fingerprint != "" and not Regex.match?(~r/^[0-9a-f]{64}$/, pin) ->
-        {:error, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"}
+        {:error, O.path("tls.fingerprint") <> " is not a SHA-256 fingerprint of 64 hex digits"}
       true -> %{pin: if(fingerprint == "", do: nil, else: Base.decode16!(pin, case: :lower)), ca: ca}
     end
   end
@@ -259,7 +266,7 @@ defmodule ProjectName.Fetcher do
 
     cond do
       trust.ca != "" and authority == [] ->
-        {:error, "tls.ca holds no PEM certificate"}
+        {:error, O.path("tls.ca") <> " holds no PEM certificate"}
 
       trust.pin == nil ->
         {:ok, verified.(authority)}
@@ -277,7 +284,7 @@ defmodule ProjectName.Fetcher do
               {:ok, der} ->
                 if :crypto.hash(:sha256, der) == trust.pin,
                   do: {:ok, verified.([der])},
-                  else: {:error, "the server's certificate is not the one tls.fingerprint names"}
+                  else: {:error, "the server's certificate is not the one " <> O.path("tls.fingerprint") <> " names"}
 
               _ ->
                 {:error, "the server presented no certificate"}
@@ -485,7 +492,13 @@ defmodule ProjectName.Fetcher do
     method =
       H.or_(S.getprop(fetchdef, "method"), "GET") |> to_string() |> String.downcase() |> String.to_atom()
 
-    body = S.getprop(fetchdef, "body")
+    # :httpc refuses a POST or a PATCH without a body, so a write's is then empty.
+    body =
+      case S.getprop(fetchdef, "body") do
+        nil when method in [:post, :put, :patch] -> ""
+        given -> given
+      end
+
     headers_node = H.or_(S.getprop(fetchdef, "headers"), S.jm([]))
 
     has_ua =
@@ -495,11 +508,12 @@ defmodule ProjectName.Fetcher do
     with_body = method in [:post, :put, :patch, :delete] and (is_binary(body) or streamed)
     content_type? = fn {k, _v} -> String.downcase(to_string(k)) == "content-type" end
 
-    # :httpc takes a body's content type beside the headers, not among them.
+    # :httpc takes a body's content type beside the headers, not among them, and
+    # leaves an empty one out where the body is empty too.
     ctype =
       case Enum.find(H.entries(headers_node), content_type?) do
         {_k, v} -> to_string(v)
-        nil -> "application/json"
+        nil -> if body == "", do: "", else: "application/json"
       end
 
     pairs =

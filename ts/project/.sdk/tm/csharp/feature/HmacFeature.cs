@@ -9,6 +9,8 @@ using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -42,7 +44,7 @@ public class HmacFeature : BaseFeature
             return;
         }
 
-        Format = SigningFormat(ctx.Options);
+        Format = SigningFormat(ctx);
         if (null == Format)
         {
             return;
@@ -69,24 +71,26 @@ public class HmacFeature : BaseFeature
     private Dictionary<string, object?> Sign(Context ctx, string url, Dictionary<string, object?> fetchdef)
     {
         var format = Format!;
-        var options = ctx.Options ?? new Dictionary<string, object?>();
-        var testmode = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "testmode")) is bool tm && tm;
+        var testmode = SdkOption.Option(ctx, SdkOption.DERIVED.TestMode) is true;
 
-        var held = Held();
-        var id = Filled(held) ? held! : StructUtils.GetProp(options, "apikey") as string ?? "";
-        var secret = StructUtils.GetProp(options, "secret") as string ?? "";
-        if ("" == id || "" == secret)
+        var scheme = SigningScheme(ctx);
+        // Each read as the secrets feature resolved it, where it is on.
+        var secret = SdkOption.HeldOption(ctx, SdkOption.SlotId(scheme, "secret")) as string ?? "";
+        var id = SdkOption.HeldOption(ctx, SdkOption.SlotId(scheme, "id")) as string ?? "";
+        if (!Filled(id) || !Filled(secret))
         {
             if (testmode)
             {
                 return fetchdef;
             }
-            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret " +
-                "options, and " + ("" != id ? "secret" : "apikey") + " is not set");
+            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + SlotPath(scheme, "id") +
+                " and " + SlotPath(scheme, "secret") + " options, and " +
+                SlotPath(scheme, Filled(id) ? "secret" : "id") + " is not set");
         }
 
         var key = KeyBytes(secret, Str(format, "decode")) ??
-            throw Refuse(ctx, "hmac_secret", "the secret option is not " + Str(format, "decode"));
+            throw Refuse(ctx, "hmac_secret",
+                "the " + SlotPath(scheme, "secret") + " option is not " + Str(format, "decode"));
 
         var signParts = Parts(format, "sign");
         var valueParts = Parts(format, "value");
@@ -103,7 +107,11 @@ public class HmacFeature : BaseFeature
             fetchdef = WithBodyType(fetchdef);
         }
 
-        var seam = testmode ? StructUtils.GetProp(options, "system") : null;
+        var seam = testmode ? new Dictionary<string, object?>
+        {
+            ["now"] = SdkOption.Option(ctx, SdkOption.OPTION["system.now"]),
+            ["nonce"] = SdkOption.Option(ctx, SdkOption.OPTION["system.nonce"]),
+        } : null;
         var nonce = StructUtils.GetProp(format, "nonce");
         var bodyFormat = StructUtils.GetProp(format, "body");
         var at = new Uri(new Uri("file:///"), url);
@@ -130,7 +138,7 @@ public class HmacFeature : BaseFeature
         values["signature"] = Encode(Hmac(Str(format, "digest"), key,
             Encoding.UTF8.GetBytes(Fill(signParts, values))), Str(format, "output"));
 
-        Signed++;
+        Interlocked.Increment(ref Signed);
         var output = new Dictionary<string, object?>(fetchdef)
         {
             ["headers"] = WithHeader(StructUtils.GetProp(fetchdef, "headers"), Str(format, "header"),
@@ -141,25 +149,20 @@ public class HmacFeature : BaseFeature
 
     private ProjectNameError Refuse(Context ctx, string code, string why)
     {
-        Refused++;
+        Interlocked.Increment(ref Refused);
         return ctx.MakeError(code, why);
     }
 
-    // The secrets feature, where this SDK carries it, holds what it resolved or
-    // bought; it is reached by name because a trimmed SDK has no such class.
-    private string? Held()
-    {
-        var secrets = _client?.Features.FirstOrDefault(f => "secrets" == f.GetName() && f.GetActive());
-        return secrets?.GetType().GetMethod("Credential")?.Invoke(secrets, null) as string;
-    }
+    // The chosen set's signing scheme; none where the client authenticates some other way.
+    private static Dictionary<string, object?>? SigningScheme(Context ctx) =>
+        SdkOption.SetSchemes(SdkOption.AuthSet(ctx)).FirstOrDefault(s => "hmac".Equals(StructUtils.GetProp(s, "kind")));
 
-    // The chosen scheme's format; none where the client authenticates some other way.
-    public static Dictionary<string, object?>? SigningFormat(Dictionary<string, object?>? options)
-    {
-        var scheme = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme"));
-        return null == StructUtils.GetProp(options, "auth") || !"hmac".Equals(StructUtils.GetProp(scheme, "kind"))
-            ? null : StructUtils.GetProp(scheme, "hmac") as Dictionary<string, object?>;
-    }
+    public static Dictionary<string, object?>? SigningFormat(Context ctx) =>
+        StructUtils.GetProp(SigningScheme(ctx), "hmac") as Dictionary<string, object?>;
+
+    // Where a caller sets the option a slot of the scheme reads.
+    private static string SlotPath(Dictionary<string, object?>? scheme, string slot) =>
+        SdkOption.Path(SdkOption.SlotId(scheme, slot) ?? slot);
 
     private static bool Filled(object? value) => value is string s && "" != s;
 
@@ -187,7 +190,7 @@ public class HmacFeature : BaseFeature
         {
             null => Array.Empty<byte>(),
             byte[] bytes => bytes,
-            _ => Encoding.UTF8.GetBytes(body.ToString() ?? ""),
+            _ => Encoding.UTF8.GetBytes(Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture) ?? ""),
         };
     }
 
@@ -262,7 +265,7 @@ public class HmacFeature : BaseFeature
             {
                 if (name == e.Key.ToString()?.ToLowerInvariant())
                 {
-                    return e.Value?.ToString() ?? "";
+                    return Convert.ToString(e.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 }
             }
         }

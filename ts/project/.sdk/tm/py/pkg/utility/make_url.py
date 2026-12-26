@@ -24,7 +24,13 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
         return "", ctx.make_error("url_no_result",
             "Expected context result property to be defined.")
 
-    url = vs.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", True)
+    # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    path = spec.path if isinstance(spec.path, str) else ""
+    route = part_url(path)[0]
+    tail = path[len(route):]
+    url = vs.join([spec.base, spec.prefix, route, spec.suffix], "/", True)
+    if getattr(spec, "followed", False):
+        url = spec.base + "/" + (route.removeprefix("/") if spec.base else route.lstrip("/"))
     resmatch: dict[str, Any] = {}
 
     # Sent with the request, never recorded as the entity's match.
@@ -32,9 +38,10 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
 
     # A route ending in a slash keeps it, as defined or as passed to direct(), for
     # Django, and a host with no path takes /, or luasocket reads a query as the host.
-    orig = vs.getprop(ctx.point, "orig") if ctx.point is not None else None
-    slashed = (isinstance(orig, str) and orig.endswith("/")) or \
-        (isinstance(spec.path, str) and spec.path.endswith("/"))
+    # A followed link keeps its own ending, whatever the route's.
+    orig = None if ctx.point is None or getattr(spec, "followed", False) else \
+        vs.getprop(ctx.point, "orig")
+    slashed = (isinstance(orig, str) and part_url(orig)[0].endswith("/")) or route.endswith("/")
     if slashed and not spec.suffix and not url.endswith("/"):
         url += "/"
     authority = url.find("://")
@@ -54,19 +61,21 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
                         "URL path parameter " + key + " cannot be \"" + val_str + "\".")
                 encoded = vs.escurl(val_str)
                 url = url.replace("{" + key + "}", encoded)
+                tail = tail.replace("{" + key + "}", encoded)
                 resmatch[key] = val
 
     # A placeholder left in the route would send the request to the wrong route.
     # The base's own placeholders are server variables, resolved with the options.
     base = spec.base.rstrip("/") if isinstance(spec.base, str) else ""
-    route = url[len(base):] if url.startswith(base) else url
-    unfilled = _PLACEHOLDER.findall(route)
+    unfilled = _PLACEHOLDER.findall((url[len(base):] if url.startswith(base) else url) + tail)
     if 0 < len(unfilled):
         return "", ctx.make_error("url_param_missing",
             "URL path has no value for " + ", ".join(unfilled) + ".")
 
     # Append query string from spec.query.
-    qsep = "?"
+    _, own, fragment = part_url(tail)
+    url += own
+    qsep = "?" if "" == own else "" if own[-1] in "?&" else "&"
     query_items = vs.items(getattr(spec, "query", None))
     if query_items is not None:
         for item in query_items:
@@ -81,7 +90,14 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
 
     result.resmatch = resmatch
 
-    return url, None
+    return url + fragment, None
+
+
+# A URL's or a path's route, its query with the ?, and its fragment with the #.
+def part_url(url: str) -> tuple[str, str, str]:
+    bare = url.partition("#")[0]
+    route = bare.partition("?")[0]
+    return route, bare[len(route):], url[len(bare):]
 
 
 _QUERY_DELIMITER = {

@@ -24,27 +24,27 @@ use ProjectNameSDK;
 }
 
 {
-  my $sdk = ProjectNameSDK->test({ 'net' => { 'failTimes' => 1, 'failStatus' => 503 } }, undef);
+  my $sdk = ProjectNameSDK->test({ 'net' => { 'fail' => { 'times' => 1, 'status' => 503 } } }, undef);
   my $res = $sdk->direct({ 'path' => '/ping' });
-  ok(!$res->{ok}, 'failStatus simulation fails the call');
+  ok(!$res->{ok}, 'a simulated failure fails the call');
   is($res->{status}, 503, 'simulated failure status is surfaced');
 }
 
-for my $opts (undef, { 'net' => { 'failTimes' => 1, 'failStatus' => 503 } }) {
+for my $opts (undef, { 'net' => { 'fail' => { 'times' => 1, 'status' => 503 } } }) {
   my $res = ProjectNameSDK->test($opts, undef)->direct({ 'path' => '/ping' });
   ok(!exists $res->{text}, 'a test-mode result has no text');
 }
 
 {
-  my $sdk = ProjectNameSDK->test({ 'net' => { 'errorTimes' => 1 } }, undef);
+  my $sdk = ProjectNameSDK->test({ 'net' => { 'error' => { 'times' => 1 } } }, undef);
   my $res = $sdk->direct({ 'path' => '/ping' });
-  ok(!$res->{ok}, 'errorTimes simulation fails the call');
-  like('' . $res->{err}, qr/connection error/i, 'errorTimes yields a connection error');
+  ok(!$res->{ok}, 'a simulated connection error fails the call');
+  like('' . $res->{err}, qr/connection error/i, 'a simulated connection error says so');
 }
 
 {
   my $delay = 60;
-  my $sdk = ProjectNameSDK->test({ 'net' => { 'latency' => $delay } }, undef);
+  my $sdk = ProjectNameSDK->test({ 'net' => { 'latency' => { 'min' => $delay, 'max' => $delay } } }, undef);
   my $start = Time::HiRes::time();
   $sdk->direct({ 'path' => '/ping' });
   my $elapsed = int((Time::HiRes::time() - $start) * 1000);

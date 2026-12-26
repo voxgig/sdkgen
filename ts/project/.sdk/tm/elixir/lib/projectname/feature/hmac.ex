@@ -7,6 +7,7 @@
 defmodule ProjectName.Feature.Hmac do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
+  alias ProjectName.Option, as: O
 
   def new do
     f = F.base("hmac")
@@ -19,7 +20,7 @@ defmodule ProjectName.Feature.Hmac do
 
   def init(f, ctx, options) do
     active = F.init_common(f, ctx, options)
-    format = if active, do: signing_format(S.getprop(ctx, "options")), else: nil
+    format = if active, do: signing_format(ctx), else: nil
 
     if format != nil do
       S.setprop(f, "format", format)
@@ -49,22 +50,29 @@ defmodule ProjectName.Feature.Hmac do
     nil
   end
 
-  # The chosen scheme's format; none where the client authenticates some other way.
-  def signing_format(options) do
-    scheme = S.getpath(options, "__derived__.scheme")
-
-    if S.getprop(options, "auth") != nil and S.ismap(scheme) and S.getprop(scheme, "kind") == "hmac",
-      do: S.getprop(scheme, "hmac"),
-      else: nil
+  # The scheme of the client's set that signs, and its format; none where the
+  # client authenticates some other way.
+  def signing_scheme(ctx) do
+    O.schemes(O.auth_set(ctx)) |> Enum.find(&(S.getprop(&1, "kind") == "hmac"))
   end
+
+  def signing_format(ctx) do
+    case signing_scheme(ctx) do
+      nil -> nil
+      scheme -> S.getprop(scheme, "hmac")
+    end
+  end
+
+  # Where a caller sets the option a slot of the scheme reads.
+  defp slot_path(scheme, slot), do: O.path(O.slot_id(scheme, slot) || slot)
 
   defp sign(f, ctx, url, fetchdef) do
     format = S.getprop(f, "format")
-    options = S.getprop(ctx, "options")
-    testmode = S.getpath(options, "__derived__.testmode") == true
-    held = held(f)
-    id = if filled?(held), do: held, else: str(S.getprop(options, "apikey"))
-    secret = str(S.getprop(options, "secret"))
+    testmode = O.option(ctx, O.derived("testmode")) == true
+    scheme = signing_scheme(ctx)
+    # Each read as the secrets feature resolved it, where it is on.
+    id = str(O.held_option(ctx, O.slot_id(scheme, "id")))
+    secret = str(O.held_option(ctx, O.slot_id(scheme, "secret")))
     sign_parts = list(S.getprop(format, "sign"))
     value_parts = list(S.getprop(format, "value"))
     hashed = "bodyhash" in sign_parts or "bodyhash" in value_parts
@@ -75,11 +83,11 @@ defmodule ProjectName.Feature.Hmac do
 
       "" == id or "" == secret ->
         refuse(f, ctx, "hmac_credential",
-          "the hmac scheme signs with the apikey and secret options, and " <>
-            if("" != id, do: "secret", else: "apikey") <> " is not set")
+          "the hmac scheme signs with the #{slot_path(scheme, "id")} and #{slot_path(scheme, "secret")} " <>
+            "options, and " <> slot_path(scheme, if("" != id, do: "secret", else: "id")) <> " is not set")
 
       nil == key_bytes(secret, S.getprop(format, "decode")) ->
-        refuse(f, ctx, "hmac_secret", "the secret option is not #{S.getprop(format, "decode")}")
+        refuse(f, ctx, "hmac_secret", "the #{slot_path(scheme, "secret")} option is not #{S.getprop(format, "decode")}")
 
       hashed and is_atom(body_bytes(ctx, fetchdef)) ->
         refuse(f, ctx, "hmac_body",
@@ -94,13 +102,12 @@ defmodule ProjectName.Feature.Hmac do
 
         key = key_bytes(secret, S.getprop(format, "decode"))
         body = if hashed, do: body_bytes(ctx, fetchdef), else: ""
-        seam = if testmode, do: S.getprop(options, "system"), else: nil
         nonce = S.getprop(format, "nonce")
         bodyformat = S.getprop(format, "body")
         at = URI.parse(url)
         query = at.query || ""
-        seam_nonce = S.getprop(seam, "nonce")
-        seam_now = S.getprop(seam, "now")
+        seam_nonce = if testmode, do: O.option(ctx, O.entry("system.nonce"))
+        seam_now = if testmode, do: O.option(ctx, O.entry("system.now"))
 
         values = %{
           "method" => String.upcase(str(S.getprop(fetchdef, "method")) |> default("GET")),
@@ -133,7 +140,7 @@ defmodule ProjectName.Feature.Hmac do
           encode(hmac(S.getprop(format, "digest"), key, fill(sign_parts, values)), S.getprop(format, "output"))
 
         values = Map.put(values, "signature", signature)
-        S.setprop(f, "signed", S.getprop(f, "signed") + 1)
+        count(f, "signed")
 
         out = S.jm([])
         Enum.each(S.keysof(fetchdef), fn k -> S.setprop(out, k, S.getprop(fetchdef, k)) end)
@@ -150,21 +157,14 @@ defmodule ProjectName.Feature.Hmac do
   end
 
   defp refuse(f, ctx, code, why) do
-    S.setprop(f, "refused", S.getprop(f, "refused") + 1)
+    count(f, "refused")
     {nil, ProjectName.Context.make_error(ctx, code, why)}
   end
 
+  defp count(f, key), do: F.locked(f, fn -> S.setprop(f, key, S.getprop(f, key) + 1) end)
+
   # The secrets feature, where this SDK carries it, holds what it resolved or
   # bought; it is reached by name because a trimmed SDK has no such module.
-  defp held(f) do
-    secrets = ProjectName.Feature.Secrets
-
-    if Code.ensure_loaded?(secrets) and function_exported?(secrets, :credential, 1),
-      do: apply(secrets, :credential, [S.getprop(f, "client")]),
-      else: nil
-  end
-
-  defp filled?(v), do: is_binary(v) and v != ""
   defp str(v), do: if(is_binary(v), do: v, else: "")
   defp default("", d), do: d
   defp default(v, _), do: v
@@ -258,12 +258,13 @@ defmodule ProjectName.Feature.Hmac do
     end
   end
 
-  # The type the transport gives a body it sends without one.
+  # The type the transport gives a body it sends without one, and an empty body none.
   defp with_body_type(fetchdef) do
     method = String.upcase(str(S.getprop(fetchdef, "method")))
     headers = S.getprop(fetchdef, "headers")
+    body = S.getprop(fetchdef, "body")
 
-    if method in ["POST", "PUT", "PATCH", "DELETE"] and is_binary(S.getprop(fetchdef, "body")) and
+    if method in ["POST", "PUT", "PATCH", "DELETE"] and is_binary(body) and "" != body and
          "" == header_value(headers, "content-type") do
       out = S.jm([])
       Enum.each(S.keysof(fetchdef), fn k -> S.setprop(out, k, S.getprop(fetchdef, k)) end)

@@ -1,5 +1,6 @@
 // Structured hook logging (mirrors feature/log.rs), stderr lines. Logs every
-// pipeline hook with operation + spec summary when active; `level` filters.
+// pipeline hook with operation + spec summary when active; `level` filters
+// (trace < debug < info < warn < error < fatal < silent).
 
 #include "sdk.h"
 
@@ -17,10 +18,13 @@ typedef struct {
 } LogFeature;
 
 static int64_t level_num(const char* level) {
-  if (strcmp(level, "debug") == 0) return 10;
-  if (strcmp(level, "warn") == 0) return 30;
-  if (strcmp(level, "error") == 0) return 40;
-  return 20; // info
+  if (strcmp(level, "trace") == 0) return 10;
+  if (strcmp(level, "debug") == 0) return 20;
+  if (strcmp(level, "warn") == 0) return 40;
+  if (strcmp(level, "error") == 0) return 50;
+  if (strcmp(level, "fatal") == 0) return 60;
+  if (strcmp(level, "silent") == 0) return 70;
+  return 30; // info, as is any other name
 }
 
 static const char* log_name(Feature* f) { return ((LogFeature*)f)->name; }
@@ -32,7 +36,9 @@ static void log_init(Feature* f, Context* ctx, voxgig_value* options) {
   LogFeature* lf = (LogFeature*)f;
   lf->options = options;
   lf->active = fopt_bool(options, "active", false);
-  lf->level = level_num(fopt_str(options, "level", "info"));
+  // The level is the built-in logger's: a supplied one takes every record.
+  lf->level = voxgig_is_func(getp(options, "logger"))
+    ? 0 : level_num(fopt_str(options, "level", "info"));
 }
 
 static void loghook(LogFeature* lf, const char* hook, Context* ctx) {

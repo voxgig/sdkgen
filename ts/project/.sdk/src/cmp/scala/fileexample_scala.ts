@@ -1,11 +1,12 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
-import type { FileLang } from '@voxgig/sdkgen'
+import type { FileLang, OptionPairs } from '@voxgig/sdkgen'
 
-import { scalaVarName, scalaPackage, scalaLit } from './utility_scala'
+import { scalaVarName, scalaPackage, scalaLit, scalaOptionMap } from './utility_scala'
 
 import { LANG, javaMapItems, javaMapOf } from './Language_scala'
 
@@ -17,12 +18,14 @@ const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 type Item = { name: string, code: string }
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes. A handle sends no header and no cookie
+// from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
   const idF = entityIdField(ent)
-  const items = javaMapItems('read' === way ? matchExampleItems(ent, op, idF) :
+  const items = javaMapItems(('read' === way ? matchExampleItems(ent, op, idF) :
     requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire))
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => ({
@@ -35,6 +38,15 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 function mapLiteral(items: Item[]): string {
   return 0 === items.length ? 'new java.util.LinkedHashMap[String, Object]()' :
     javaMapOf(items.map((it) => JSON.stringify(it.name) + ', ' + it.code), 'java.util.')
+}
+
+
+// A lone map at the top breaks after its key, as the example has always shown it.
+function openedMap(pairs: OptionPairs): string {
+  const [key, value] = pairs[0]
+  return 1 === pairs.length && Array.isArray(value) ?
+    'java.util.Map.of(' + JSON.stringify(key) + ',\n  ' + scalaOptionMap(value) + ')' :
+    scalaOptionMap(pairs)
 }
 
 
@@ -55,9 +67,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const opened = 'val client = new ' + SDK + '(' + (feature ?
-    'java.util.Map.of("feature",\n  java.util.Map.of("binary", java.util.Map.of("active", true)))' :
-    'null') + ')\n'
+  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
+  const opened = 'val client = new ' + SDK + '(' +
+    (0 === switched.length ? 'null' : openedMap(switched)) + ')\n'
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'val ' + eVar + ' = client.' + accessor + '(null).asInstanceOf[' + cls + ']\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -119,9 +133,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts, ctrl)',
         returns: 'Array[Byte]',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), ' +
-          'within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' +
+          within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',
@@ -223,7 +237,7 @@ function sessionExample(ent: any, eVar: string, accessor: string, cls: string, i
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'write').map((it) => 'size' === it.name ?
+  const items = fileIdentity(ent, 'create', 'call').map((it) => 'size' === it.name ?
     { ...it, code: /L$/.test(it.code) ? '4L' : /\.0$/.test(it.code) ? '4.0' : '4' } : it)
   return imports + opened +
     'val content = client.binary.bytes(Array[Byte](1, 2, 3, 4))\n' +

@@ -64,17 +64,17 @@ object Fetcher {
   // the authority. Empty is unset; null for neither.
   def tlsTrust(ctx: Context): (String, String) = {
     if (ctx == null || ctx.client == null) return null
-    val options = ctx.client.optionsMap()
-    def text(key: String): String = Struct.getpath(options, java.util.List.of("tls", key)) match {
+    def text(id: String): String = OptionUtility.option(ctx, OptionUtility.OPTION.get(id)) match {
       case v: String => v.trim
       case _ => ""
     }
-    val fingerprint = text("fingerprint")
-    val ca = text("ca")
+    val fingerprint = text("tls.fingerprint")
+    val ca = text("tls.ca")
     if (fingerprint.isEmpty && ca.isEmpty) return null
     val pin = fingerprint.toLowerCase(java.util.Locale.ROOT).stripPrefix("sha256:").replace(":", "")
     if (fingerprint.nonEmpty && !pin.matches("[0-9a-f]{64}")) {
-      throw ctx.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+      throw ctx.makeError("fetch_tls",
+        OptionUtility.path("tls.fingerprint") + " is not a SHA-256 fingerprint of 64 hex digits")
     }
     (if (fingerprint.isEmpty) "" else pin, ca)
   }
@@ -109,7 +109,8 @@ object Fetcher {
           if (chain == null || chain.isEmpty) throw new CertificateException("the server presented no certificate")
           if (chained != null) chained.checkServerTrusted(chain, auth)
           val seen = MessageDigest.getInstance("SHA-256").digest(chain(0).getEncoded).map(b => "%02x".format(b)).mkString
-          if (pin != seen) throw new CertificateException("the server's certificate is not the one tls.fingerprint names")
+          if (pin != seen) throw new CertificateException(
+            "the server's certificate is not the one " + OptionUtility.path("tls.fingerprint") + " names")
           chain(0).checkValidity()
         }
 
@@ -406,11 +407,11 @@ object Fetcher {
     while (hit.hasNext) {
       val h = hit.next()
       val vals = h.getValue
-      if (vals.size() == 1) headers.put(h.getKey.toLowerCase, vals.get(0))
-      else headers.put(h.getKey.toLowerCase, String.join(", ", vals))
+      if (vals.size() == 1) headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), vals.get(0))
+      else headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), String.join(", ", vals))
     }
 
-    val encoding = resp.headers().firstValue("content-encoding").orElse("").trim.toLowerCase
+    val encoding = resp.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
     val bodyText = resp.body() match {
       case null => ""
       case in: java.io.InputStream if 200 <= resp.statusCode() && resp.statusCode() < 300 =>
@@ -453,7 +454,7 @@ object Fetcher {
   // deflate Content-Encoding is undone: HttpClient decodes none, and a server
   // may compress its answer whatever the request asked for.
   def decodedText(): HttpResponse.BodyHandler[String] = (info: HttpResponse.ResponseInfo) => {
-    val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase
+    val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
     val charset = charsetOf(info.headers().firstValue("content-type").orElse(""))
     HttpResponse.BodySubscribers.mapping[Array[Byte], String](
       HttpResponse.BodySubscribers.ofByteArray(),
@@ -543,13 +544,12 @@ object Fetcher {
         "Request blocked by mode: \"" + ctx.client.mode + "\" (URL was: \"" + fullurl + "\")")
     }
 
-    val options = ctx.client.optionsMap()
-    if (java.lang.Boolean.TRUE == Struct.getpath(options, java.util.List.of("feature", "test", "active"))) {
+    if (java.lang.Boolean.TRUE == OptionUtility.featureOption(ctx, "test", "active")) {
       throw ctx.makeError("fetch_test_block",
         "Request blocked as test feature is active (URL was: \"" + fullurl + "\")")
     }
 
-    var sysFetch = Struct.getpath(options, java.util.List.of("system", "fetch"))
+    var sysFetch = OptionUtility.option(ctx, OptionUtility.OPTION.get("system.fetch"))
     if (sysFetch eq Struct.UNDEF) sysFetch = null
 
     val transfer = Transfer.transferOf(ctx, fetchdef)
@@ -564,7 +564,7 @@ object Fetcher {
           (u, d) => bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
         (d) => if (governed(ctx, d)) followRedirects(ctx, fullurl, d, 0, supplied) else supplied(fullurl, d)
       case _ =>
-        throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
+        throw ctx.makeError("fetch_invalid", OptionUtility.path("system.fetch") + " is not a valid function")
     }
     if (transfer == null) send(fetchdef) else Transfer.timed(ctx, fetchdef, send)
   }

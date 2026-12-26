@@ -10,7 +10,13 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_spec", "Expected context spec property to be defined.") unless spec
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
-    url = ProjectNameStruct.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", true)
+    # join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    path = spec.path.is_a?(String) ? spec.path : ""
+    route = PartUrl.call(path)[0]
+    tail = path[route.length..]
+    url = ProjectNameStruct.join([spec.base, spec.prefix, route, spec.suffix], "/", true)
+    followed = spec.respond_to?(:followed) && spec.followed
+    url = "#{spec.base}/#{route.sub(spec.base.empty? ? %r{\A/+} : %r{\A/}, "")}" if followed
     resmatch = {}
 
     # Sent with the request, never recorded as the entity's match.
@@ -18,9 +24,9 @@ module ProjectNameUtilities
 
     # A route ending in a slash keeps it, as defined or as passed to direct(), for
     # Django, and a host with no path takes /, or luasocket reads a query as the host.
-    orig = ctx.point ? ProjectNameStruct.getprop(ctx.point, "orig") : nil
-    slashed = (orig.is_a?(String) && orig.end_with?("/")) ||
-      (spec.path.is_a?(String) && spec.path.end_with?("/"))
+    # A followed link keeps its own ending, whatever the route's.
+    orig = ctx.point && !followed ? ProjectNameStruct.getprop(ctx.point, "orig") : nil
+    slashed = (orig.is_a?(String) && PartUrl.call(orig)[0].end_with?("/")) || route.end_with?("/")
     if slashed && spec.suffix.to_s.empty? && !url.end_with?("/")
       url += "/"
     end
@@ -41,6 +47,7 @@ module ProjectNameUtilities
           end
           encoded = ProjectNameStruct.escurl(val_str)
           url = url.gsub(placeholder, encoded)
+          tail = tail.gsub(placeholder, encoded)
           resmatch[key] = val
         end
       end
@@ -49,14 +56,15 @@ module ProjectNameUtilities
     # A placeholder left in the route would send the request to the wrong route.
     # The base's own placeholders are server variables, resolved with the options.
     base = spec.base.is_a?(String) ? spec.base.sub(%r{/+\z}, "") : ""
-    route = url.delete_prefix(base)
-    unfilled = route.scan(/\{[^{}\/]+\}/)
+    unfilled = (url.delete_prefix(base) + tail).scan(/\{[^{}\/]+\}/)
     unless unfilled.empty?
       return "", ctx.make_error("url_param_missing", "URL path has no value for #{unfilled.join(', ')}.")
     end
 
     # Append query string from spec.query.
-    qsep = "?"
+    _, own, fragment = PartUrl.call(tail)
+    url += own
+    qsep = own.empty? ? "?" : own.end_with?("?", "&") ? "" : "&"
     query_items = ProjectNameStruct.items(spec.respond_to?(:query) ? spec.query : nil)
     if query_items
       query_items.each do |item|
@@ -73,8 +81,11 @@ module ProjectNameUtilities
     end
 
     result.resmatch = resmatch
-    return url, nil
+    return url + fragment, nil
   }
+
+  # A URL's or a path's route, its query with the ?, and its fragment with the #.
+  PartUrl = ->(url) { url.match(/\A([^?#]*)(\??[^#]*)(.*)\z/m).captures }
 
   MAKE_URL_QUERY_DELIMITER = {
     "spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"

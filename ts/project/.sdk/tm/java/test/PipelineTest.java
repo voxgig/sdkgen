@@ -22,12 +22,14 @@ import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
@@ -35,8 +37,10 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
@@ -74,14 +78,20 @@ public class PipelineTest {
   }
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   static Resolved resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("feature", feature);
+    options = RunnerSupport.atPath(options);
+    Map<String, Object> server = new LinkedHashMap<>();
+    server.put("name", RunnerSupport.walk(options, RunnerSupport.pathOf("server.name")));
+    server.put("url", "https://order.example.test");
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    cfg.put("servers", List.of(server));
     Map<String, Object> generated = new LinkedHashMap<>();
     for (String name : List.of("cache", "metrics", "retry", "test")) {
       generated.put(name, new LinkedHashMap<>());
@@ -90,18 +100,23 @@ public class PipelineTest {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", RunnerSupport.atPath(options));
+    ctxmap.put("options", options);
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
     return new Resolved(utility.makeOptions.apply(ctx), ctx);
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   static String featureOrder(Resolved resolved) {
     Object raw = Option.option(resolved.ctx(), Option.DERIVED.featureorder);
     List<String> names = new ArrayList<>();
     if (raw instanceof List) {
       for (Object o : (List<Object>) raw) {
-        names.add(o instanceof String ? (String) o : "");
+        String name = o instanceof String ? (String) o : "";
+        if (Boolean.TRUE.equals(Option.featureOption(resolved.ctx(), name, "active"))) {
+          names.add(name);
+        }
       }
     }
     return String.join(",", names);
@@ -558,6 +573,127 @@ public class PipelineTest {
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  static Spec undeclaredBodySpec(Map<String, Object> data, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("method", "PUT", "parts", List.of("thing", "{id}", "seen"),
+        "params", List.of("id"),
+        "args", fhMap(
+            "params", List.of(fhMap("name", "id", "orig", "id", "kind", "param")),
+            "header", List.of(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+            "query", List.of(fhMap("name", "full", "orig", "full", "kind", "query")),
+            "path", List.of(fhMap("name", "id"))),
+        "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+        "body", fhMap("kind", "none"));
+    ctx.reqdata = data;
+    ctx.ctrl.headers = call;
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)));
+    ctx.spec.params = utility.prepareParams.apply(ctx);
+    ctx.spec.body = utility.prepareBody.apply(ctx);
+    utility.makeFetchDef.apply(ctx);
+    return ctx.spec;
+  }
+
+  // The call's own headers, or else the client's.
+  static Map<String, Object> ownHeaders(Map<String, Object> call) {
+    return call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call);
+  }
+
+  static Object sentHeaders(String method, Object body, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.ctrl.headers = call;
+    ctx.spec = reqSpec();
+    ctx.spec.method = method;
+    ctx.spec.body = body;
+    ctx.spec.headers = ownHeaders(call);
+    return utility.makeFetchDef.apply(ctx).get("headers");
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+    assertEquals(fhMap(), sentHeaders("DELETE", null, null));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+    Map<String, Object> own = fhMap("Content-Type", "text/plain");
+    assertEquals(own, sentHeaders("DELETE", null, own));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+    assertEquals(ownHeaders(null), sentHeaders("DELETE", fhMap("x", 1), null));
+    assertEquals(ownHeaders(null), sentHeaders("GET", null, null));
+  }
+
+  @Test
+  public void prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true), null);
+    assertEquals(null, spec.body);
+    assertEquals(fhMap(), spec.headers);
+    assertEquals(fhMap("id", "t1"), spec.params);
+  }
+
+  @Test
+  public void prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"));
+    assertEquals(null, spec.body);
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers);
+  }
+
+  @Test
+  public void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"), null);
+    assertEquals(fhMap("note", "n"), spec.body);
+    assertEquals(fhMap("content-type", "application/json"), spec.headers);
+  }
+
+  // With no origin in the base, a path that starts with // names a host.
+  @Test
+  public void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    for (String[] c : new String[][] {
+        {"http://h", "/v1//a", "http://h/v1//a"},
+        {"http://h", "//other.test/a", "http://h//other.test/a"},
+        {"", "//other.test/a", "/other.test/a"}}) {
+      Context ctx = plCtx(client, utility, null);
+      ctx.spec = new Spec(fhMap("base", c[0], "path", c[1]));
+      ctx.spec.followed = true;
+      ctx.result = new Result(new LinkedHashMap<>());
+      assertEquals(c[2], utility.makeUrl.apply(ctx));
+    }
+  }
+
+  @Test
+  public void makeUrl_theParametersFollowTheQueryAPathHolds() {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    java.util.function.BiFunction<String, Map<String, Object>, String> asked = (path, query) -> {
+      Context ctx = plCtx(client, utility, null);
+      ctx.spec = new Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query));
+      ctx.spec.authquery.add("api_key");
+      ctx.result = new Result(new LinkedHashMap<>());
+      String url = utility.makeUrl.apply(ctx);
+      assertFalse(ctx.result.resmatch.containsKey("api_key"));
+      return url;
+    };
+    assertEquals("http://h/x?page=2", asked.apply("/x?page=2", fhMap()));
+    assertEquals("http://h/x?page=2&size=5", asked.apply("/x?page=2", fhMap("size", 5)));
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked.apply("/x?page=2", fhMap("api_key", "KEY01")));
+    assertEquals("http://h/x?page=2&size=5#top", asked.apply("/x?page=2#top", fhMap("size", 5)));
+    assertEquals("http://h/x?size=5", asked.apply("/x?", fhMap("size", 5)));
+    assertEquals("http://h/x/?next=https://a/b", asked.apply("/x/?next=https://a/b", fhMap()));
+    assertEquals("http://h/x/u1?user=u1", asked.apply("/x/{id}?user={id}", fhMap()));
+    assertEquals("url_param_missing", errCodeOf(() -> asked.apply("/x?user={name}", fhMap())));
+  }
+
   @Test
   public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     String field = "CANARY-PW-j4k8m2n6p0";
@@ -744,12 +880,16 @@ public class PipelineTest {
     return "query".equals(where) ? spec.query : spec.headers;
   }
 
-  // `basic: false` is explicit: an HTTP Basic API's generated config carries
-  // `auth.basic: true`, testSDK merges it in, and the branch it selects needs
-  // a secret as well. With none supplied that branch deliberately writes
-  // nothing, which the probe below would read as a public API.
+  // The options auth block every case passes.
   static Map<String, Object> authBlock(String prefix) {
-    return fhMap("prefix", prefix, "basic", Boolean.FALSE);
+    return fhMap("prefix", prefix);
+  }
+
+  // A credential, the first scheme's slots set in order, beside other options.
+  static Map<String, Object> authWith(List<Object> values, Map<String, Object> more) {
+    Map<String, Object> opts = RunnerSupport.credential(values.toArray());
+    opts.putAll(more);
+    return opts;
   }
 
   // Run prepareAuth with both containers present and see which one the
@@ -757,7 +897,11 @@ public class PipelineTest {
   // places no credential at all - a public API - which is a legitimate
   // shape, and the tests below assert exactly that instead.
   static AuthCred authProbe(Map<String, Object> sdkopts) {
-    ProjectNameSDK client = plClient(sdkopts);
+    return authFound(plClient(sdkopts));
+  }
+
+  // Where a client's own prepareAuth places its credential on a blank spec.
+  static AuthCred authFound(ProjectNameSDK client) {
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
     ctx.spec = authSpec();
@@ -778,6 +922,16 @@ public class PipelineTest {
     return null;
   }
 
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  static final boolean SEVERAL = !RunnerSupport.sets().isEmpty()
+      && 1 < Option.setSchemes(RunnerSupport.sets().get(0)).size();
+
+  static void authSingle() {
+    Assumptions.assumeFalse(SEVERAL,
+        "the first set of this SDK sends several schemes, each placed where the API declares it");
+  }
+
   // A client that signs leaves the credential to the hmac feature, so these
   // cases run on the scheme keyed pins, and skip where the API declares none.
   static Map<String, Object> authKeyed(Map<String, Object> sdkopts) {
@@ -787,17 +941,37 @@ public class PipelineTest {
   }
 
   static AuthCred authCredential() {
-    return authProbe(authKeyed(fhMap("apikey", "K", "auth", authBlock("Bearer"))));
+    return authProbe(authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("Bearer")))));
   }
 
-  // Every credential this SDK could possibly place: both credentials and
-  // Basic switched on, so whichever branch the API has, something lands
-  // unless the API is public.
+  // Every credential this SDK could place: each slot its scheme binds set, so
+  // something lands unless the API is public.
   static AuthCred authAnyCredential() {
-    return authProbe(authKeyed(fhMap(
-        "apikey", "K",
-        "secret", "S",
-        "auth", fhMap("prefix", "Bearer", "basic", Boolean.TRUE))));
+    return authProbe(authKeyed(authWith(List.of("K", "S"), fhMap("auth", authBlock("Bearer")))));
+  }
+
+  // The scheme the cases run on decides what goes out: a key or a token as it
+  // is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+  static boolean authBasic() {
+    Map<String, Object> chosen = RunnerSupport.schemeOf(
+        authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("Bearer")))));
+    return null != chosen && "basic".equals(chosen.get("kind"));
+  }
+
+  // A primary scheme that is static and signs nothing places its credential.
+  static boolean authStatic() {
+    Object first = Config.sharedConfig().get("schemes");
+    return first instanceof List && !((List<Object>) first).isEmpty()
+        && RunnerSupport.PLACING.contains(
+            Helpers.toMapAny(((List<Object>) first).get(0)).get("kind"));
+  }
+
+  static String b64(String text) {
+    return java.util.Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static String authSent(String key) {
+    return authBasic() ? b64(key + ":") : key;
   }
 
   // Runs prepareAuth over a fresh spec, seeding the credential slot first
@@ -822,9 +996,16 @@ public class PipelineTest {
     return new Object[] { bag.get(cred.name()), bag.containsKey(cred.name()) };
   }
 
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+  static Object authLeft() {
+    AuthCred cred = authCredential();
+    return null == cred ? null : cred.pair() + "stale";
+  }
+
   @Test
   public void prepareAuth_guardsMissingSpec() {
-    ProjectNameSDK client = plClient(fhMap("apikey", "K"));
+    authSingle();
+    ProjectNameSDK client = plClient(RunnerSupport.credential("K"));
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
     ctx.spec = null;
@@ -835,19 +1016,22 @@ public class PipelineTest {
   // probe misses: every one of them takes the public-API path instead.
   @Test
   public void prepareAuth_probeFindsTheCredentialThisSdkPlaces() {
-    assertEquals(null == authCredential(), null == authAnyCredential(),
+    authSingle();
+    AuthCred cred = authCredential();
+    assertEquals(null == cred, null == authAnyCredential(),
         "the probe missed a credential this SDK places, so every case "
         + "takes the public-API path");
+    assertFalse(authStatic() && null == cred,
+        "the probe found no credential, though the primary scheme places one");
   }
 
   @Test
-  public void prepareAuth_placedWhereThisApiPutsIt() {
+  public void prepareAuth_credentialPlacedWhereThisApiPutsIt() {
+    authSingle();
     AuthCred cred = authCredential();
     if (cred == null) {
       // A public API places nothing, and that is the whole assertion.
-      Object[] got = authPlaced(fhMap(
-          "apikey", "K",
-          "auth", authBlock("Bearer")), null);
+      Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", authBlock("Bearer"))), null);
       assertFalse((Boolean) got[1], "expected no credential placed at all");
       return;
     }
@@ -862,52 +1046,108 @@ public class PipelineTest {
     }
     // A header credential is prefix-joined; a query credential is the raw
     // key, because a query parameter has nowhere to put a scheme name.
-    assertEquals("query".equals(cred.where()) ? "K" : "Bearer K", cred.value());
+    assertEquals("query".equals(cred.where()) ? "K" : "Bearer " + authSent("K"), cred.value());
   }
 
   @Test
-  public void prepareAuth_rawApikeyEmptyPrefixAsIs() {
-    Object[] got = authPlaced(fhMap(
-        "apikey", "K",
-        "auth", authBlock("")), null);
+  public void prepareAuth_rawCredentialEmptyPrefixAsIs() {
+    authSingle();
+    Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", authBlock(""))), null);
     AuthCred cred = authCredential();
     if (cred == null) {
       assertFalse((Boolean) got[1], "expected no credential placed at all");
       return;
     }
-    assertEquals(cred.pair() + "K", got[0]);
+    assertEquals(cred.pair() + authSent("K"), got[0]);
   }
 
   @Test
-  public void prepareAuth_emptyApikeyDropsCredential() {
-    Object[] got = authPlaced(fhMap(
-        "apikey", "",
-        "auth", authBlock("Bearer")), "stale");
-    assertFalse((Boolean) got[1], "expected the credential dropped");
+  public void prepareAuth_emptyCredentialPlacesNone() {
+    authSingle();
+    assertEquals(authLeft(),
+        authPlaced(authWith(List.of(""), fhMap("auth", authBlock("Bearer"))), "stale")[0]);
   }
 
   @Test
-  public void prepareAuth_missingApikeyDropsCredential() {
+  public void prepareAuth_authSwitchedOffPlacesNoCredential() {
+    authSingle();
+    assertEquals(authLeft(),
+        authPlaced(authWith(List.of("K"), fhMap("auth", fhMap("active", false))), "stale")[0]);
+  }
+
+  @Test
+  public void prepareAuth_missingCredentialOptionPlacesNoCredential() {
+    authSingle();
     Map<String, Object> sdkopts = fhMap("auth", authBlock("Bearer"));
-    Object apikey = RunnerSupport.atHome(plClient(sdkopts).optionsMap()).get("apikey");
-    if (apikey instanceof String && !"".equals(apikey)) {
-      // SDK options carry a configured apikey; case not reproducible here.
-      return;
+    Map<String, Object> options = RunnerSupport.atHome(plClient(authKeyed(sdkopts)).options());
+    for (String id : RunnerSupport.slotIds(RunnerSupport.schemeOf(null))) {
+      Object value = RunnerSupport.walk(options, id);
+      Assumptions.assumeFalse(value instanceof String && !"".equals(value),
+          "SDK options carry a configured credential; case not reproducible here");
     }
-    Object[] got = authPlaced(sdkopts, "stale");
-    assertFalse((Boolean) got[1], "expected the credential dropped");
+    assertEquals(authLeft(), authPlaced(sdkopts, "stale")[0]);
   }
 
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one. A query argument gives way.
   @Test
-  public void prepareAuth_publicApiNoAuthBlockDropsCredential() {
-    Map<String, Object> sdkopts = authKeyed(fhMap("apikey", "K"));
-    if (RunnerSupport.atHome(plClient(sdkopts).optionsMap()).get("auth") != null) {
-      // Option validation supplies an auth shape for this SDK, so a truly
-      // auth-less client cannot be constructed here.
+  public void prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
+    authSingle();
+    AuthCred cred = authCredential();
+    if (null == cred) {
       return;
     }
-    Object[] got = authPlaced(sdkopts, "stale");
-    assertFalse((Boolean) got[1], "expected the credential dropped");
+    String pair = cred.pair();
+    String kind = !pair.isEmpty() ? "cookie" : "query".equals(cred.where()) ? "query" : "header";
+    String name = pair.isEmpty() ? cred.name() : pair.substring(0, pair.length() - 1);
+    String upper = name.toUpperCase(Locale.ROOT);
+    if (upper.equals(name)) {
+      upper = name.toLowerCase(Locale.ROOT);
+    }
+    Map<String, Object> seeded = switch (kind) {
+      case "header" -> fhMap("x-other", "1", upper, "stale");
+      case "cookie" -> fhMap("Cookie", "other=1; " + upper + "=2; " + name + "=stale");
+      default -> fhMap("other", "1", upper, "2", name, "stale");
+    };
+    Map<String, Object> wanted = switch (kind) {
+      case "header" -> fhMap("x-other", "1", name, authSent("K"));
+      case "cookie" -> fhMap("cookie", "other=1; " + upper + "=2; " + name + "=K");
+      default -> fhMap("other", "1", upper, "2", name, "K");
+    };
+    for (boolean passed : new boolean[] {false, true}) {
+      ProjectNameSDK client = plClient(authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("")))));
+      Context ctx = plCtx(client, client.getUtility(), null);
+      ctx.spec = authSpec();
+      ctx.point = fhMap("args", fhMap(kind, List.of(fhMap("name", "own", "orig", name))));
+      ctx.reqmatch = passed ? fhMap("own", "stale") : fhMap();
+      authBag(ctx.spec, cred.where()).putAll(seeded);
+      client.getUtility().prepareAuth.apply(ctx);
+      assertEquals(passed && !"query".equals(kind) ? seeded : wanted, authBag(ctx.spec, cred.where()),
+          "passed: " + passed);
+    }
+  }
+
+  // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  // Lob documents its key as the user with a blank password.
+  @Test
+  public void prepareAuth_httpBasicSendsTheUserWithABlankPassword() {
+    authSingle();
+    AuthCred cred = authCredential();
+    assertFalse(authBasic() && null == cred,
+        "the probe found no credential where the scheme is HTTP Basic");
+    Assumptions.assumeTrue(authBasic() && "headers".equals(cred.where())
+        && "".equals(cred.pair()), "the scheme these cases run on is not HTTP Basic in a header");
+    Map<String, Object> auth = fhMap("auth", authBlock("Basic"));
+    List<Object[]> cases = new ArrayList<>();
+    cases.add(new Object[] {List.of("K", "S"), "Basic " + b64("K:S")});
+    cases.add(new Object[] {List.of("K"), "Basic " + b64("K:")});
+    cases.add(new Object[] {List.of("K", ""), "Basic " + b64("K:")});
+    for (Object[] c : cases) {
+      assertEquals(c[1], authPlaced(authWith((List<Object>) c[0], auth), null)[0],
+          String.valueOf(c[0]));
+    }
+    assertEquals(authLeft(), authPlaced(authWith(List.of("", "S"), auth), "stale")[0],
+        "a blank user should place no credential");
   }
 
   // --- makePoint: allow.op ---------------------------------------------------
@@ -921,7 +1161,7 @@ public class PipelineTest {
         "name", "load", "entity", "episode", "input", "match", "points", points));
     // Options of its own, read as given: a context with no table.
     ctx.optable = null;
-    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", allow)));
+    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", List.of(allow))));
     ctx.reqmatch = reqmatch;
     ctx.match = new LinkedHashMap<>();
     try {

@@ -2,8 +2,9 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a wall-clock deadline; if the deadline wins, the request resolves
 // to a `timeout` error instead of hanging. The inner transport is left to
-// finish on its own (detached) thread — its answer is let go when it lands —
-// matching how the ts feature lets the losing racer resolve unobserved.
+// finish on its own (detached) thread and its own copy of the call — its
+// answer is let go when it lands — matching how the ts feature lets the
+// losing racer resolve unobserved.
 
 #ifndef SDK_FEATURE_TIMEOUT_HPP
 #define SDK_FEATURE_TIMEOUT_HPP
@@ -18,6 +19,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "../core/types.hpp"
 #include "base.hpp"
@@ -31,7 +34,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._timeout record).
+  // Activity tracking (mirrors the ts client._timeout record), changed under
+  // the lock.
   int count = 0;
   int ms = 0;
 
@@ -51,6 +55,54 @@ public:
   }
 
 private:
+  std::mutex lock;
+
+  // An attempt's own copy of what a transport writes on a call: past the
+  // deadline it goes on writing while the caller reads the call. keep hands
+  // those writes back, once the caller has taken the attempt's answer.
+  class Apart {
+  public:
+    CtxPtr ctx;
+    Value fetchdef;
+
+    Apart(const CtxPtr& live_, const Value& def)
+        : ctx(std::make_shared<Context>(*live_)), fetchdef(copy(def)), live(live_) {
+      if (live->ctrl) {
+        ctx->ctrl = std::make_shared<Control>(*live->ctrl);
+        ctx->ctrl->explain = mine(live->ctrl->explain);
+      }
+      Value headers = getp(def, "headers");
+      Value own = mine(headers);
+      if (own.is_map()) map_put(fetchdef, "headers", own);
+      if (live->spec) {
+        ctx->spec = std::make_shared<Spec>(*live->spec);
+        const Value& sent = live->spec->headers;
+        if (own.is_map() && sent.is_map() && sent.as_map() == headers.as_map()) {
+          ctx->spec->headers = own;
+        }
+      }
+    }
+
+    void keep() {
+      live->out = ctx->out;
+      for (auto& hand : kept) *hand.first.as_map() = *hand.second.as_map();
+    }
+
+  private:
+    CtxPtr live;
+    std::vector<std::pair<Value, Value>> kept;
+
+    static Value copy(const Value& map) {
+      return map.is_map() ? Value(std::make_shared<vs::Map>(*map.as_map())) : map;
+    }
+
+    Value mine(const Value& map) {
+      Value own = copy(map);
+      if (own.is_map()) kept.emplace_back(map, own);
+      return own;
+    }
+  };
+
   Value withTimeout(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                     std::function<Value(CtxPtr, const std::string&, const Value&)> inner) {
     // A file transfer is bounded by its connect and idle limits instead,
@@ -72,11 +124,12 @@ private:
     auto prom = std::make_shared<std::promise<Value>>();
     auto late = std::make_shared<Late>();
     std::future<Value> fut = prom->get_future();
-    std::thread([ctx, url, fetchdef, inner, prom, now, arrived, late]() {
+    Apart apart(ctx, fetchdef);
+    std::thread([own = apart.ctx, url, sent = apart.fetchdef, inner, prom, now, arrived, late]() {
       try {
-        Value out = inner(ctx, url, fetchdef);
+        Value out = inner(own, url, sent);
         arrived->store(now());
-        std::lock_guard<std::mutex> lock(late->mu);
+        std::lock_guard<std::mutex> hold(late->mu);
         if (late->gone) util::cancelBody(out);
         else prom->set_value(out);
       } catch (...) {
@@ -101,6 +154,7 @@ private:
       abandon(fut, late);
       throw timeout(ctx, deadline);
     }
+    apart.keep();
     return fut.get();
   }
 
@@ -112,7 +166,7 @@ private:
   // The caller gives up on the attempt: an answer already landed is let go
   // here, and one still to come by the worker.
   static void abandon(std::future<Value>& fut, const std::shared_ptr<Late>& late) {
-    std::lock_guard<std::mutex> lock(late->mu);
+    std::lock_guard<std::mutex> hold(late->mu);
     late->gone = true;
     if (fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
     try {
@@ -143,6 +197,7 @@ private:
   }
 
   void track(int deadline) {
+    std::lock_guard<std::mutex> hold(lock);
     count++;
     ms = deadline;
   }

@@ -75,7 +75,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
@@ -90,15 +89,11 @@ const Config = cmp(async function Config(props: any) {
   const baseUrl = configDef.options.base
 
   const serverBlock = null == server ? '' :
-    '            "server": {\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `                ${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
-    '            },\n'
+    `            "server": ${formatPyDict(server, 3)},\n`
 
   const authBlock = null != auth
     ? `            "auth": {
-                "prefix": "${auth.prefix}",${auth.basic ? `
-                "basic": True,` : ''}${null == auth.in ? '' : `
-                "in": "${auth.in}",`}${null == auth.name ? '' : `
+                "prefix": "${auth.prefix}",${null == auth.name ? '' : `
                 "name": "${auth.name}",`}
             },\n`
     : ''
@@ -200,15 +195,6 @@ def make_config():
         "options": {
             "base": "${baseUrl}",
 ${serverBlock}${authBlock}            "headers": ${formatPyDict(headers, 3)},
-            "entity": {
-`)
-
-    each(entity, (entity: any) => {
-      Content(`                "${entity.name}": {},
-`)
-    })
-
-    Content(`            },
         },
         "entity": ${templateSafe(LANG, formatPyDict(
 configDef.entity, 2))},
@@ -220,8 +206,8 @@ ${constructEntries(configDef)}    }
 
 
 // The servers a caller names, the options a client is refused without, the
-// options that set its credential, and the security schemes it can choose
-// between.
+// options that set its credential, the security schemes it can choose
+// between, and the sets of them a request sends together.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `        "servers": ${templateSafe(LANG, formatPyDict(configDef.servers, 2))},\n`) +
@@ -230,7 +216,9 @@ function constructEntries(configDef: any): string {
     (null == configDef.needs ? '' :
       `        "needs": ${formatPyDict(configDef.needs, 2)},\n`) +
     (null == configDef.schemes ? '' :
-      `        "schemes": ${templateSafe(LANG, formatPyDict(configDef.schemes, 2))},\n`)
+      `        "schemes": ${templateSafe(LANG, formatPyDict(configDef.schemes, 2))},\n`) +
+    (null == configDef.sets ? '' :
+      `        "sets": ${templateSafe(LANG, formatPyDict(configDef.sets, 2))},\n`)
 }
 
 

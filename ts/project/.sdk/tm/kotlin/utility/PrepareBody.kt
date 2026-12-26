@@ -7,6 +7,9 @@ import KOTLINPACKAGE.core.EncodeFn
 import KOTLINPACKAGE.utility.struct.Struct
 
 fun prepareBody(ctx: Context): Any? {
+  val kind = Struct.getprop(Struct.getprop(ctx.point, "body", null), "kind", null)
+  var body: Any? = null
+
   if ("data" == ctx.op.input) {
     Sources.liftSources(ctx)
 
@@ -17,20 +20,22 @@ fun prepareBody(ctx: Context): Any? {
       return Media.rawBody(ctx, raw)
     }
 
-    val body = ctx.utility!!.transformRequest(ctx)
+    body = ctx.utility!!.transformRequest(ctx)
 
-    val kind = Struct.getprop(Struct.getprop(ctx.point, "body", null), "kind", null)
     if ("form" == kind || "multipart" == kind) {
       return encodeBody(ctx, kind as String, body)
     }
-    return body
+  } else {
+    val fields = Struct.getprop(ctx.point, "fields")
+    if (fields is List<*> && fields.isNotEmpty()) body = matchBody(ctx, fields)
   }
-  val fields = Struct.getprop(ctx.point, "fields")
-  if (fields is List<*> && fields.isNotEmpty()) {
-    return matchBody(ctx, fields)
-  }
-  return null
+
+  return if ("none" == kind) undeclaredBody(body) else body
 }
+
+// The definition declares no body, so one goes out only where the call gives more
+// than the operation's arguments.
+private fun undeclaredBody(body: Any?): Any? = if (Struct.isempty(body)) null else body
 
 // The encoded body, with its content type replacing any the headers carry:
 // a multipart boundary is the encoder's alone to choose.

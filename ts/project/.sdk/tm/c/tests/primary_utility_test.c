@@ -7,6 +7,7 @@
 
 #include "feature_harness.h" // fh_response + Fetcher helpers + ctest.h
 
+#include <locale.h>
 #include <stdio.h>
 
 static int TESTS = 0;
@@ -22,6 +23,13 @@ static Utility* U;
 static void base_client(void) {
   C = test_sdk(v_undef(), v_undef());
   U = sdk_get_utility(C);
+}
+
+// Auth off, in test mode as base_client is, so a server variable the API
+// leaves empty takes its test value rather than refusing the options.
+static voxgig_value* testmode_options(void) {
+  return at_path(cmap(2, "auth", cmap(1, "active", v_bool(false)),
+                      "test", cmap(1, "active", v_bool(true))));
 }
 
 static Context* test_ctx(void) {
@@ -106,7 +114,7 @@ static void test_primary_utility_exists(void) {
   CHECK(voxgig_is_map(prepare_headers_util(ctx)), "prepare_headers is map");
   CHECK(voxgig_is_map(prepare_query_util(ctx)), "prepare_query is map");
   CHECK(voxgig_is_map(prepare_params_util(ctx)), "prepare_params is map");
-  ctx->options = at_path(cmap(1, "auth", v_null()));
+  ctx->options = testmode_options();
   CHECK(voxgig_is_map(make_options_util(ctx, NULL)), "make_options is map");
   clean_util(ctx, v_str("x"));
 }
@@ -187,7 +195,7 @@ static void test_primary_prepare_body_basic(void) {
 static void test_primary_make_options_basic(void) {
   base_client();
   Context* ctx = test_ctx();
-  ctx->options = at_path(cmap(1, "auth", v_null()));
+  ctx->options = testmode_options();
   voxgig_value* opts = make_options_util(ctx, NULL);
   CHECK(voxgig_is_map(opts), "make_options map");
   CHECK(!v_is_noval(getp(at_home(opts), "base")), "make_options has base");
@@ -203,7 +211,7 @@ static void test_primary_make_context_basic(void) {
 static void test_primary_make_spec_basic(void) {
   base_client();
   Context* ctx = full_ctx();
-  ctx->options = sdk_options_map(C);
+  ctx->options = sdk_options(C);
   PNError* err = NULL;
   Spec* spec = make_spec_util(ctx, &err);
   CHECK(err == NULL, "make_spec: no error");
@@ -280,6 +288,58 @@ static void test_primary_make_fetch_def_compact_body(void) {
   fd = make_fetch_def_util(ctx, &err);
   CHECK(err == NULL, "make_fetch_def string: no error");
   CHECK_STR_EQ(get_str(fd, "body"), given, "make_fetch_def string: as given");
+}
+
+static void test_primary_make_fetch_def_number_digits(void) {
+  base_client();
+  Context* ctx = full_ctx();
+  ctx->spec = spec_new(cmap(8, "base", v_str("http://localhost:8080"), "prefix", v_str(""),
+                            "path", v_str("items"), "suffix", v_str(""), "params", v_map(),
+                            "query", v_map(), "headers", v_map(), "method", v_str("POST")));
+  ctx->spec->body = cmap(1, "n", clist(3, v_num(1234567.89), v_num(0.1234567890123456),
+                                       v_int(INT64_C(9007199254740993))));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  voxgig_value* fd = make_fetch_def_util(ctx, &err);
+  CHECK(err == NULL, "make_fetch_def number digits: no error");
+  CHECK_STR_EQ(get_str(fd, "body"), "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}",
+               "make_fetch_def number digits: every digit");
+}
+
+static void test_primary_make_fetch_def_decimal_comma(void) {
+  const char* names[] = { "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "nl_NL.UTF-8" };
+  const char* name = NULL;
+  for (size_t i = 0; NULL == name && i < sizeof(names) / sizeof(names[0]); i++) {
+    if (NULL != setlocale(LC_ALL, names[i]) && 0 == strcmp(localeconv()->decimal_point, ",")) {
+      name = names[i];
+    }
+  }
+  if (NULL == name) {
+    setlocale(LC_ALL, "C");
+    printf("primary: the decimal-comma test was skipped: no decimal-comma locale is installed\n");
+    return;
+  }
+
+  base_client();
+  Context* ctx = full_ctx();
+  ctx->spec = spec_new(cmap(8, "base", v_str("http://localhost:8080"), "prefix", v_str(""),
+                            "path", v_str("items"), "suffix", v_str(""), "params", v_map(),
+                            "query", v_map(), "headers", v_map(), "method", v_str("POST")));
+  ctx->spec->body = cmap(1, "n", clist(2, v_num(53.3498053), v_num(1234567.89)));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  voxgig_value* fd = make_fetch_def_util(ctx, &err);
+  CHECK(err == NULL, "make_fetch_def decimal comma: no error");
+  CHECK_STR_EQ(get_str(fd, "body"), "{\"n\":[53.3498053,1234567.89]}",
+               "make_fetch_def decimal comma: the body");
+
+  voxgig_value* parsed = json_parse("[53.3498053,1234567.89]");
+  voxgig_list* nums = voxgig_is_list(parsed) ? voxgig_as_list(parsed) : NULL;
+  CHECK(NULL != nums && 2 == voxgig_list_len(nums) &&
+          53.3498053 == voxgig_as_double(voxgig_list_get(nums, 0)) &&
+          1234567.89 == voxgig_as_double(voxgig_list_get(nums, 1)),
+        "make_fetch_def decimal comma: a response reads every digit");
+  setlocale(LC_ALL, "C");
 }
 
 static void test_primary_make_point_basic(void) {
@@ -481,13 +541,22 @@ static void test_primary_feature_hook_basic(void) {
   CHECK(called, "feature_hook dispatched TestHook");
 }
 
+// A context with options of its own and no table, from which a feature's
+// options are read.
+static Context* feature_ctx(const char* name, bool active) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  cs.client = C;
+  cs.utility = U;
+  cs.options = at_path(cmap(1, "feature", cmap(1, name, cmap(1, "active", v_bool(active)))));
+  return make_context_util(cs, NULL);
+}
+
 static void test_primary_feature_init_basic(void) {
   base_client();
   bool init_called = false;
-  Context* ctx = test_ctx();
-  char* path = feature_path("initfeat", "active");
-  option_place(ctx->options, path, v_bool(true));
-  free(path);
+  Context* ctx = feature_ctx("initfeat", true);
   feature_init_util(ctx, init_feature("initfeat", &init_called));
   CHECK(init_called, "feature_init calls init for active feature");
 }
@@ -495,10 +564,7 @@ static void test_primary_feature_init_basic(void) {
 static void test_primary_feature_init_inactive(void) {
   base_client();
   bool init_called = false;
-  Context* ctx = test_ctx();
-  char* path = feature_path("nofeat", "active");
-  option_place(ctx->options, path, v_bool(false));
-  free(path);
+  Context* ctx = feature_ctx("nofeat", false);
   feature_init_util(ctx, init_feature("nofeat", &init_called));
   CHECK(!init_called, "feature_init skips inactive feature");
 }
@@ -510,7 +576,7 @@ static void test_primary_feature_init_inactive(void) {
 static void test_primary_fetcher_live(void) {
   voxgig_value* calls = v_list();
   ProjectNameSDK* live = projectname_sdk_new(at_path(cmap(3, "base", v_str(PU_LIVE_BASE),
-      "auth", v_null(), "system", cmap(1, "fetch", vfn(pu_sysfetch, calls)))), NULL);
+      "auth", cmap(1, "active", v_bool(false)), "system", cmap(1, "fetch", vfn(pu_sysfetch, calls)))), NULL);
   Utility* util = sdk_get_utility(live);
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -530,7 +596,7 @@ static void test_primary_fetcher_live(void) {
 
 static void test_primary_fetcher_blocked_test_mode(void) {
   ProjectNameSDK* blocked = projectname_sdk_new(at_path(cmap(3, "base", v_str(PU_LIVE_BASE),
-      "auth", v_null(), "system", cmap(1, "fetch", vfn(pu_sysfetch, v_list())))), NULL);
+      "auth", cmap(1, "active", v_bool(false)), "system", cmap(1, "fetch", vfn(pu_sysfetch, v_list())))), NULL);
   free(blocked->mode);
   blocked->mode = strdup("test");
   Utility* util = sdk_get_utility(blocked);
@@ -552,7 +618,7 @@ static void test_primary_fetcher_blocked_test_mode(void) {
 // Nothing listens on port 9: a request the guard let through fails there.
 static void test_primary_fetcher_getonly_guard(void) {
   ProjectNameSDK* live = projectname_sdk_new(at_path(cmap(2, "base", v_str("http://127.0.0.1:9"),
-    "auth", v_null())), NULL);
+    "auth", cmap(1, "active", v_bool(false)))), NULL);
   Utility* util = sdk_get_utility(live);
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -588,7 +654,7 @@ static void test_primary_fetcher_getonly_guard(void) {
 
 static void test_primary_new_sdk_smoke(void) {
   ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(2, "base", v_str(PU_LIVE_BASE),
-    "auth", v_null())), NULL);
+    "auth", cmap(1, "active", v_bool(false)))), NULL);
   CHECK_STR_EQ(client->mode, "live", "new sdk mode live");
 }
 
@@ -611,6 +677,8 @@ int main(void) {
   RUN(test_primary_make_fetch_def_basic);
   RUN(test_primary_make_fetch_def_with_body);
   RUN(test_primary_make_fetch_def_compact_body);
+  RUN(test_primary_make_fetch_def_number_digits);
+  RUN(test_primary_make_fetch_def_decimal_comma);
   RUN(test_primary_make_point_basic);
   RUN(test_primary_make_request_basic);
   RUN(test_primary_make_response_basic);

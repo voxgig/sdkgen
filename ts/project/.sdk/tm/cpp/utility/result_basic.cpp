@@ -1,6 +1,7 @@
 #include "result_basic.hpp"
 
 #include <string>
+#include <vector>
 
 #include "../core/sdk.hpp"
 
@@ -10,8 +11,8 @@ namespace util {
 namespace {
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options the set takes that the client has not set, and
+// the feature it needed, or says auth is switched off. No mark, no hint.
 std::string credentialHint(CtxPtr ctx, int64_t status) {
   auto found = ctx->out.extra.find("credential");
   Value mark = ctx->out.extra.end() == found ? Value::undef() : found->second;
@@ -23,16 +24,27 @@ std::string credentialHint(CtxPtr ctx, int64_t status) {
   if (is_true(getp(mark, "off"))) {
     return ": auth is switched off for this client";
   }
-  Value unset = getp(mark, "unset");
-  size_t left = unset.is_list() ? unset.as_list()->size() : 0;
-  if (0 == left) {
-    return "";
+  std::vector<std::string> unset;
+  Value listed = getp(mark, "unset");
+  if (listed.is_list()) {
+    for (const auto& name : *listed.as_list()) unset.push_back(Struct::stringify(name));
   }
   std::string named;
-  for (const auto& name : *unset.as_list()) {
-    named += (named.empty() ? "" : " and ") + Struct::stringify(name);
+  for (size_t i = 0; i < unset.size(); i++) {
+    std::string sep = 0 == i ? "" : 2 < unset.size() && i + 1 < unset.size() ? ", " : " and ";
+    named += sep + unset[i];
   }
-  return ": the " + named + (1 < left ? " options are" : " option is") + " not set";
+  std::vector<std::string> missing;
+  if (!unset.empty()) {
+    missing.push_back("the " + named + (1 < unset.size() ? " options are" : " option is") + " not set");
+  }
+  Value feature = getp(mark, "feature");
+  if (feature.is_string()) missing.push_back("the " + feature.as_string() + " feature is not active");
+  std::string out;
+  for (const auto& part : missing) {
+    out += (out.empty() ? ": " : 1 < unset.size() ? ", and " : " and ") + part;
+  }
+  return out;
 }
 
 }  // namespace

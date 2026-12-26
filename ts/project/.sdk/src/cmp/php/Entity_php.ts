@@ -13,6 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_php'
+import { ownLibraries } from './utility_php'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -28,6 +29,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const entrep = {
     ...stdrep,
+    ...ownLibraries(model),
   }
 
   names(entrep, entity.Name, 'EntityName')

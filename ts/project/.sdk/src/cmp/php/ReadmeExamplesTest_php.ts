@@ -9,7 +9,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_php'
-import { formatPhpArray, phpOptionArray, phpPair } from './utility_php'
+import { formatPhpArray, phpOptionArray } from './utility_php'
 
 import { phpEntityAccessor } from './Language_php'
 
@@ -60,10 +60,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const switched = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     optionPairs(model, [['feature.binary.active', 'true']]) : []
   const sdkopts = 0 === switched.length ? 'null' : phpOptionArray(switched)
-  const auth = optionPath(model, 'auth')
-  const credhint = JSON.stringify(null == auth ? 'Pass the credential it names.' :
-    'Pass the credential it names, or ' + phpPair(auth, 'null') +
-    ' for a client that calls only operations needing none.')
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = JSON.stringify(null == authActive ? 'Pass the credential it names.' :
+    'Pass the credential it names, or set ' + authActive +
+    ' to false for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -79,16 +79,20 @@ declare(strict_types=1);
 // ../REFERENCE.md, extracts every fenced php block (tagged by source doc +
 // index) and enforces:
 //
-//   1. SYNTAX — 'php -l' on every block (a leading <?php is prepended when the
-//      snippet omits one). Every documented php example must parse.
+//   1. SYNTAX — every block the RUN gate does not execute is parsed in this
+//      process (a leading <?php is prepended when the snippet omits one).
+//      Every documented php example must parse.
 //   2. RUN — every RUNNABLE block (one that constructs the SDK, drives
 //      \\$client->, or performs an entity op load/list/create/update/patch/remove) is
-//      EXECUTED offline in seeded test mode (${model.const.Name}SDK::test)
-//      against the real SDK. The captured output is scanned for a real
+//      EXECUTED offline in test mode against the real SDK. A mock client the
+//      block makes itself, ${model.const.Name}SDK::test(...), runs as printed;
+//      any other is seeded. The captured output is scanned for a real
 //      PHP-level error (undefined method, wrong-arg-count, TypeError, ...)
 //      REGARDLESS of exit code, so a bug a documented try/catch swallows and
 //      echoes cannot slip through. Expected not-found domain errors are
-//      tolerated. Each runs in a directory of its own as the current one, as
+//      tolerated, except in a block that makes its own mock client, which must
+//      seed what it loads, or in a file example, whose record and content are
+//      seeded. Each runs in a directory of its own as the current one, as
 //      a file example writes there. A block that drives an upload session is
 //      syntax-checked only: the mock answers no session. Each
 //      new ${model.const.Name}SDK the block runs is also built as written,
@@ -96,7 +100,7 @@ declare(strict_types=1);
 //      FAILS the block: a reader running it would get that error. An
 //      environment variable the block reads, unset here, and a credential
 //      option it passes empty, hold a placeholder for that build. A
-//      construction whose one argument is a name the block never assigns is a
+//      construction whose arguments are all names the block never assigns is a
 //      signature, and runs seeded only; one whose arguments cannot be
 //      evaluated here, or that fails with any other error, is not judged.
 //   3. COMPLETENESS — every block is partitioned into exactly one of
@@ -158,7 +162,7 @@ ${idFieldLines}
     // Documented SDK method names — used only to recognise the NARROW
     // signature/method-table "illustration" class.
     private const METHODS = [
-        'options_map', 'get_utility', 'prepare', 'direct',
+        'get_utility', 'prepare', 'direct',
         'data_get', 'data_set', 'match_get', 'match_set', 'make', 'get_name',
     ];
 
@@ -178,6 +182,10 @@ ${idFieldLines}
     // call gets for a record the mock does not hold.
     private const UNCAUGHT = '/^(?:FATAL: |PHP Fatal error: +Uncaught |Fatal error: +Uncaught )(.*)$/m';
     private const NOT_FOUND = '/\\b404\\b|not found/i';
+    // A file's handle, not the client's builder of the same name. A file
+    // example's record is seeded, so a not-found there fails, as it does in a
+    // block that makes its own mock client.
+    private const FILE_HANDLE = '/(?<!\\$client)->binary\\(/';
 
     // The three documentation sources this gate covers.
     private function docs(): array
@@ -307,12 +315,14 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
     }
 
     /**
-     * Every php block that is NOT executed must parse (php -l).
+     * Every php block that is NOT executed must parse, by PHP's own parser in
+     * this process. It parses without compiling, so what only a compile
+     * refuses, such as a function declared twice in one block, passes here.
      *
      * Runnable blocks are deliberately excluded: test_php_examples_run_offline
      * executes them, and a syntax error there fails that gate with a better
-     * message than a lint pass gives. Linting them as well spawned a second php
-     * process per runnable block for a result the run already establishes.
+     * message than a parse alone gives, so parsing them as well would repeat
+     * what the run already establishes.
      *
      * The non-runnable blocks — illustrations and signature snippets — are
      * never executed, so this is the ONLY syntax check they get, and dropping
@@ -326,15 +336,12 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
                 continue;
             }
             $block = $blk['code'];
-            $code = preg_match('/^\\s*<\\?php/', $block) ? $block : "<?php\\n" . $block;
-            $tmp = tempnam(sys_get_temp_dir(), 'readme_php_') . '.php';
-            file_put_contents($tmp, $code);
-            $out = [];
-            $rc = 0;
-            exec('php -l ' . escapeshellarg($tmp) . ' 2>&1', $out, $rc);
-            @unlink($tmp);
-            if ($rc !== 0) {
-                $failures[] = $blk['doc'] . ' #' . $blk['n'] . ":\\n" . implode("\\n", $out) . "\\n" . $block;
+            $code = preg_match('/^\\s*<\\?php/', $block) ? $block : '<?php ' . $block;
+            try {
+                token_get_all($code, TOKEN_PARSE);
+            } catch (\\ParseError $e) {
+                $failures[] = $blk['doc'] . ' #' . $blk['n'] . ":\\nline " . $e->getLine() . ': '
+                    . $e->getMessage() . "\\n" . $block;
             }
         }
         $this->assertSame([], $failures, "docs php blocks with syntax errors:\\n" . implode("\\n\\n", $failures));
@@ -381,15 +388,17 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
     /**
      * Rewrite a runnable block into an executable offline test-mode program: the
      * doc's own require of the SDK file is stripped (we require it by absolute
-     * path); any real client constructor (new <Sdk>SDK / <Sdk>SDK::test), its
-     * argument list matched to the parenthesis that balances it, becomes
-     * <Sdk>SDK::test(<fixtures>), each new <Sdk>SDK but a signature built as
-     * written first; a block that only uses \\$client gets such a constructor
-     * prepended. Answers the program and how many signatures it holds.
+     * path); a mock client the block makes itself, <Sdk>SDK::test, stays as
+     * printed; any new <Sdk>SDK or signature, its argument list matched to the
+     * parenthesis that balances it, becomes <Sdk>SDK::test(<fixtures>), each
+     * new <Sdk>SDK but a signature built as written first; a block that only
+     * uses \\$client gets such a constructor prepended. Answers the program,
+     * how many signatures it holds, and how many mock clients of its own.
      */
     private function toRunner(string $block, string $sdk): array
     {
         $signatures = 0;
+        $mocks = 0;
         $cls = self::SDK_CLASS;
         $fixtures = var_export($this->fixturesFor($block), true) . ', ' . var_export(self::SDK_OPTS, true);
         $seeded = 'fn() => ' . $cls . '::test(' . $fixtures . ')';
@@ -402,14 +411,16 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
         );
         $ctorRe = '/(?<how>new\\s+' . preg_quote($cls, '/') . '|' . preg_quote($cls, '/') . '::test)(?<args>\\((?:[^()]++|(?&args))*\\))?/';
         if (preg_match($ctorRe, $body)) {
-            $body = preg_replace_callback($ctorRe, function ($m) use ($cls, $fixtures, $seeded, $block, &$signatures) {
-                if (!str_starts_with($m['how'], 'new')) {
-                    return $cls . '::test(' . $fixtures . ')';
-                }
+            $body = preg_replace_callback($ctorRe, function ($m) use ($cls, $fixtures, $seeded, $block, &$signatures, &$mocks) {
+                $new = str_starts_with($m['how'], 'new');
                 $args = trim(substr($m['args'] ?? '()', 1, -1));
                 if ($this->isSignature($args, $block)) {
-                    $signatures++;
+                    $signatures += $new ? 1 : 0;
                     return $cls . '::test(' . $fixtures . ')';
+                }
+                if (!$new) {
+                    $mocks++;
+                    return $m[0];
                 }
                 return 'readme_as_written(' . $seeded . ', fn() => readme_args(' . $args . '))';
             }, $body);
@@ -417,21 +428,26 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
             $body = '$client = ' . $cls . '::test(' . $fixtures . ");\\n" . $body;
         }
         return ["<?php\\nrequire_once " . var_export($sdk, true) . ";\\n" . $this->asWritten($block) . $body,
-            $signatures];
+            $signatures, $mocks];
     }
 
     /**
-     * A construction whose whole argument list is one name the block never
-     * assigns is a signature, the parameter named under its heading.
+     * A construction whose arguments are all names the block never assigns is
+     * a signature, the parameters named under its heading.
      */
     private function isSignature(string $args, string $block): bool
     {
-        if (preg_match('/^\\$?[A-Za-z_]\\w*$/', $args) !== 1 || in_array(strtolower($args), ['null', 'true', 'false'], true)) {
-            return false;
+        foreach (array_map('trim', explode(',', $args)) as $arg) {
+            if (preg_match('/^\\$?[A-Za-z_]\\w*$/', $arg) !== 1 || in_array(strtolower($arg), ['null', 'true', 'false'], true)) {
+                return false;
+            }
+            $name = preg_quote($arg, '/');
+            if (preg_match('/' . $name . '\\s*=(?![=>])|\\bas\\s+(?:\\$\\w+\\s*=>\\s*)?' . $name . '\\b|\\b(?:global|static)\\s+[^;]*' .
+                $name . '\\b/', $block) === 1) {
+                return false;
+            }
         }
-        $name = preg_quote($args, '/');
-        return preg_match('/' . $name . '\\s*=(?![=>])|\\bas\\s+(?:\\$\\w+\\s*=>\\s*)?' . $name . '\\b|\\b(?:global|static)\\s+[^;]*' .
-            $name . '\\b/', $block) !== 1;
+        return true;
     }
 
     /**
@@ -535,7 +551,8 @@ HELPER;
      * catch (Throwable) and echoes via getMessage(): the captured output is
      * scanned for FATAL either way, so a programming error in a documented
      * try/catch cannot slip through. An SDK error the snippet leaves uncaught
-     * fails it too, unless it is a not-found.
+     * fails it too, unless it is a not-found outside a file example and a
+     * block's own mock client.
      */
     public function test_php_examples_run_offline(): void
     {
@@ -574,12 +591,14 @@ HELPER;
             $dir = sys_get_temp_dir() . '/readme_batch_' . getmypid() . '_' . bin2hex(random_bytes(4));
             @mkdir($dir, 0700, true);
             $paths = [];
+            $mocked = [];
             foreach ($runnable as $i => $blk) {
                 $f = $dir . '/snip_' . $i . '.php';
-                [$program, $signatures] = $this->toRunner($blk['code'], $sdk);
+                [$program, $signatures, $mocks] = $this->toRunner($blk['code'], $sdk);
                 $tally['signatures'] += $signatures;
                 file_put_contents($f, $program);
                 $paths[$i] = $f;
+                $mocked[$i] = $mocks > 0;
             }
 
             $driver = $dir . '/_driver.php';
@@ -597,7 +616,8 @@ HELPER;
                     $rc = $src;
                 }
                 $uncaught = preg_match(self::UNCAUGHT, $seg, $raised) === 1 &&
-                    preg_match(self::NOT_FOUND, $raised[1]) !== 1;
+                    (preg_match(self::NOT_FOUND, $raised[1]) !== 1 || $mocked[$i] ||
+                        preg_match(self::FILE_HANDLE, $blk['code']) === 1);
                 if (preg_match(self::FATAL, $seg) === 1 || $uncaught) {
                     $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' (exit ' . $rc . "):\\n" . $seg . "\\n" . $blk['code'];
                 }

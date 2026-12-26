@@ -39,7 +39,7 @@ func (e *EntyClass) Update(reqdata map[string]any, ctrl map[string]any) (any, er
 // EntityNameUpdateData and returns an EntityName. It delegates to the untyped
 // Update (identical runtime) and converts at the typed boundary.
 func (e *EntyClass) UpdateTyped(reqdata EntityNameUpdateData, ctrl map[string]any) (EntityName, error) {
-	res, err := e.Update(asMap(reqdata), ctrl)
+	res, err := e.Update(asData(reqdata), ctrl)
 	if err != nil {
 		return EntityName{}, err
 	}

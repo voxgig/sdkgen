@@ -62,7 +62,7 @@ object Response {
       (if (text != null && !isBinaryResponse(ctx.point, ctype)) ", body: " + preview(ctx, text) else "")
 
     failed match {
-      case null if ctype.isEmpty || ctype.toLowerCase.contains("json") =>
+      case null if ctype.isEmpty || ctype.toLowerCase(java.util.Locale.ROOT).contains("json") =>
         ctx.makeError("response_json_invalid", "response: body is not valid JSON (" + detail + ")")
       case null =>
         ctx.makeError("response_content_type",

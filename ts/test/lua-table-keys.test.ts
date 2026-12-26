@@ -61,10 +61,10 @@ describe('lua table key guard', () => {
       'ReadmeRef_lua.ts',
       'ReadmeTopHowto_lua.ts',
       'ReadmeTopQuick_lua.ts',
-      'ReadmeTopTest_lua.ts',
       'TestEntity_lua.ts',
       'Wording_lua.ts',
       'fileexample_lua.ts',
+      'utility_lua.ts',
     ])
   })
 

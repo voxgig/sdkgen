@@ -172,7 +172,8 @@ module ProjectNameBinaryResume
           let_go.call(res)
           out["keep"].call
           raise ctx.make_error("binary_digest_required", "The server offered no digest of the whole " \
-            "file with the rest of it, and this SDK requires one (option requireDigest).")
+            "file with the rest of it, and this SDK requires one (option " \
+            "#{ProjectNameUtilities.feature_path("binary", "requireDigest")}).")
         end
         part_of.call(res)
         transfer["restarted"] = false

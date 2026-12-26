@@ -1,0 +1,104 @@
+import { after, before, describe, test } from 'node:test'
+import { deepStrictEqual } from 'node:assert'
+import { spawnSync } from 'node:child_process'
+
+import Fs from 'node:fs'
+import Os from 'node:os'
+import Path from 'node:path'
+
+import { entityOnly, generateLoadable, makeModel } from './generateharness'
+
+
+const TSC = Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc')
+
+const TRANSFORM = 't: { req: "\`reqdata\`", res: "\`body\`" }'
+const ROUTE = 'o: "/blob", s: [{ lit: "blob" }], g: {}'
+const BY_ID = `g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
+    o: "/blob/{id}", s: [{ lit: "blob" }, { var: "id" }]`
+
+// An entity with a global's name, a list field, and a patch and an update of different members.
+const BLOB = entityOnly(`
+main: kit: entity: blob: {
+  alias: field: {}
+  name: "blob"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`", ro: true }
+    "size": { h: 'Size', n: "size", r: false, t: "\`$INTEGER\`" }
+    "tags": { h: 'Tags', n: "tags", r: false, t: "\`$ARRAY\`" }
+  }
+  op: {
+    load: { name: "load", points: [ { m: "GET", ${BY_ID}, ${TRANSFORM} } ] }
+    list: { name: "list", points: [ { m: "GET", ${ROUTE}, ${TRANSFORM} } ] }
+    create: { name: "create", points: [ { m: "POST", ${ROUTE}, ${TRANSFORM}, bf: ["tags"] } ] }
+    update: { name: "update", points: [ { m: "PUT", ${BY_ID}, ${TRANSFORM}, bf: ["size"] } ] }
+    patch: { name: "patch", points: [ { m: "PATCH", ${BY_ID}, ${TRANSFORM}, bf: ["tags"] } ] }
+    remove: { name: "remove", points: [ { m: "DELETE", ${BY_ID}, ${TRANSFORM} } ] }
+  }
+}
+
+main: kit: flow: BasicBlobFlow: {
+  entity: "blob", kind: "basic", name: "BasicBlobFlow"
+  step: [ { o: "load", i: { ref: "blob_ref01", srcdatavar: "blob_ref01_data", suffix: "_dt0" } } ]
+}
+`)
+
+const USE = `// @ts-check
+const { BlobEntity } = require('./entity/BlobEntity')
+
+/** @type {import('./DemoTypes').Blob} */
+exports.record = { id: 'b1', size: 1, tags: ['a', 1] }
+/** @type {import('./DemoTypes').Blob} */
+// @ts-expect-error tags is a list
+exports.word = { id: 'b1', tags: 'a' }
+/** @type {Blob} */
+exports.own = new Blob(['a'])
+
+/** @param {InstanceType<typeof BlobEntity>} blob */
+exports.calls = async (blob) => {
+  await blob.load({ id: 'b1' })
+  await blob.list({ size: 1 })
+  await blob.create({ tags: ['a'] })
+  await blob.update({ id: 'b1', size: 1 })
+  await blob.patch({ id: 'b1', tags: ['a'] })
+  await blob.remove({ id: 'b1' })
+  // @ts-expect-error a load takes the id
+  await blob.load({ size: 1 })
+  // @ts-expect-error a size is a number
+  await blob.list({ size: 'a' })
+  // @ts-expect-error a create takes the tags alone
+  await blob.create({ size: 1 })
+  // @ts-expect-error an update takes the size
+  await blob.update({ id: 'b1', tags: ['a'] })
+  // @ts-expect-error a patch takes the tags
+  await blob.patch({ id: 'b1', size: 1 })
+  // @ts-expect-error a remove takes the id
+  await blob.remove({ size: 1 })
+}
+`
+
+
+describe('the JSDoc types of a generated js SDK', () => {
+
+  let tmp = ''
+  let root = ''
+
+  before(async () => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-jstypes-'))
+    root = (await generateLoadable(makeModel(['js'], undefined, BLOB), tmp)).js
+  })
+
+  after(() => {
+    if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('js: a checked file reads the types, beside a global of the same name', () => {
+    const types = Path.join(root, 'src', 'DemoTypes.js')
+    Fs.writeFileSync(types, '// @ts-check\n' + Fs.readFileSync(types, 'utf8'))
+    Fs.writeFileSync(Path.join(root, 'src', 'use.js'), USE)
+
+    const checked = spawnSync(process.execPath, [TSC, '-p', 'jsconfig.json', '--noEmit'],
+      { cwd: root, encoding: 'utf8', timeout: 120000 })
+    deepStrictEqual({ status: checked.status, out: checked.stdout + checked.stderr }, { status: 0, out: '' })
+  })
+})

@@ -3,10 +3,10 @@
 
 import {
   cmp, each,
-  File, Content, Folder,
+  File, Content, Folder, snakify,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,16 +15,24 @@ import {
 
 import { cVarName } from './utility_c'
 
-import { LANG } from './Language_c'
+import { LANG, cTypeName } from './Language_c'
+
+
+// A member takes its name's words in snake case; one written so already stays.
+function cMember(name: string): string {
+  return cVarName(/^_*[a-z][a-z0-9_]*$/.test(name) ? name : snakify(name.replace(/\W/g, '_')) || 'f')
+}
 
 
 // One C struct member line. `optional` -> a trailing marker (C has no
-// Option<T>). Member names are snake_case + keyword-safe via cVarName.
-function memberLine(name: string, sentinel: any, optional: boolean, requiredBy?: string[]): string {
-  const ct = canonToType(sentinel, LANG)
+// Option<T>), and the name on the wire where the member's is another.
+function memberLine(member: string, it: any): string {
+  const ct = canonToType(it.type, LANG)
   const sep = ct.endsWith('*') ? '' : ' '
-  const by = null == requiredBy ? '' : '; required by ' + requiredBy.join(', ')
-  return `  ${ct}${sep}${cVarName(name)};${optional ? '  // optional' + by : ''}\n`
+  const by = null == it.requiredBy ? '' : '; required by ' + it.requiredBy.join(', ')
+  const notes = [it.optional ? 'optional' + by : '', it.name === member ? '' : JSON.stringify(it.name)]
+    .filter((note) => '' !== note).join('; ')
+  return `  ${ct}${sep}${member};${'' === notes ? '' : '  // ' + notes}\n`
 }
 
 
@@ -32,17 +40,10 @@ function emitStruct(comment: string, typeName: string, items: any[]): void {
   Content(`${comment}
 typedef struct {
 `)
-  const seen = new Set<string>()
-  let count = 0
-  items.forEach((it: any) => {
-    if (null == it || null == it.name) return
-    const ident = cVarName(it.name)
-    if (seen.has(ident)) return
-    seen.add(ident)
-    Content(memberLine(it.name, it.type, !!it.optional, it.requiredBy))
-    count++
-  })
-  if (0 === count) {
+  const named = items.filter((it: any) => null != it?.name)
+  memberNames(named.map((it: any) => it.name), cMember)
+    .forEach((member, i) => Content(memberLine(member, named[i])))
+  if (0 === named.length) {
     Content(`  char _unused;  // placeholder: no modelled members
 `)
   }
@@ -92,12 +93,13 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
       entityList.forEach((ent: any) => {
         const Name = ent.Name
+        const TypeName = cTypeName(ent, entityCollection(model))
         const fields = (ent.fields ? each(ent.fields) : [])
           .filter((f: any) => f.a !== false)
 
         emitStruct(
-          `// ${Name} is the typed data model for the ${ent.name} entity.`,
-          Name,
+          `// ${TypeName} is the typed data model for the ${ent.name} entity.`,
+          TypeName,
           fields.map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))
         )
 

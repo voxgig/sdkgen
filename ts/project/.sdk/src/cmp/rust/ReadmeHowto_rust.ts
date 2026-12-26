@@ -1,30 +1,17 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, clientPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
-  nom,
 } from '@voxgig/apidef'
 
-import { crateIdent, rustOptions, rustVarName, rustMethodName } from './utility_rust'
+import { crateIdent, rustOptions, rustVarName, rustMethodName, testExample } from './utility_rust'
 
 import { LANG } from './Language_rust'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
-
-
-// A type-correct rust expression constructing a voxgig struct Value.
-function rustLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'Value::Null'
-  if ('INTEGER' === k || 'NUMBER' === k) return 'Value::Num(1.0)'
-  if ('BOOLEAN' === k) return 'Value::Bool(true)'
-  if ('ARRAY' === k) return 'Value::empty_list()'
-  if ('OBJECT' === k) return 'Value::empty_map()'
-  return 'Value::str("example")'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -34,51 +21,31 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `Value::str(std::env::var("${env}").unwrap_or_default())`])
   const baseClient = `${model.const.Name}SDK::new(` +
-    rustOptions(optionPairs(model, [...credential, ['base', 'Value::str("http://localhost:8080")']]), '') + ')'
+    rustOptions(clientPairs(model, target, LANG, [...credential, ['base', 'Value::str("http://localhost:8080")']]), '') + ')'
 
   const rustcrate = crateIdent(model)
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
-  const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = exampleEntity ? rustVarName(exampleEntity.name) : 'entity'
   const method = exampleEntity ? rustMethodName(exampleEntity.name) : 'entity'
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'Value::Noval'
-  if (exampleEntity && isMatchOp) {
-    const items = matchExampleItems(exampleEntity, primaryOp, idF)
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? `jo(vec![${items.map((it: any) => `(${JSON.stringify(it.name)}, ${it.name === idF ? 'Value::str("test01")' : rustLit(it.type)})`).join(', ')}])`
-      : 'Value::Noval'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = requiredItems(exampleEntity, 'list')
-    testArg = `jo(vec![${chosen.map((it: any) => `(${JSON.stringify(it.name)}, ${rustLit(it.type)})`).join(', ')}])`
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = 0 < chosen.length
-      ? `jo(vec![${chosen.map((it: any) => `(${JSON.stringify(it.name)}, ${rustLit(it.type)})`).join(', ')}])`
-      : 'Value::empty_map()'
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line. A direct()-only SDK shows a direct() call.
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per mock record on Ok, and Err on failure.
-for ${eVar} in client.${method}(Value::Noval).list(${testArg}, Value::Noval).unwrap() {
+for ${eVar} in client.${method}(Value::Noval).list(${test.arg}, Value::Noval).unwrap() {
     println!("{:?}", ${eVar}.data(None));
 }`
     : primaryOp
     ? `// Entity ops return the entity on Ok and Err on failure.
-let ${eVar} = client.${method}(Value::Noval).${primaryOp}(${testArg}, Value::Noval).unwrap();
+let ${eVar} = client.${method}(Value::Noval).${primaryOp}(${test.arg}, Value::Noval).unwrap();
 // ${eVar}.data(None) is the mock response record`
     : `let result = client.direct(jo(vec![
     ("path", Value::str("/api/resource")),
@@ -138,12 +105,13 @@ println!("{:?}", getp(&fetchdef, "headers"));
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`rust
 use ${rustcrate}::{jo, test_sdk, ${model.const.Name}EntityBase, Entity, Value};
 
-let client = test_sdk(Value::Noval, Value::Noval);
+let client = ${test.client};
 
 ${testModeExample}
 \`\`\`

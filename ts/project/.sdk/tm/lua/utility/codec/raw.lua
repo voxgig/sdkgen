@@ -4,6 +4,9 @@ local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local schema = require("schema")
 local xfer = require("utility.transfer")
+local optionmod = require("utility.option")
+
+local BUFFER = optionmod.OPTION["limit.buffer"]
 
 local M = {}
 
@@ -13,15 +16,15 @@ local DEFAULT_MAX = 16777216
 ---@param ctx ProjectNameContext
 ---@return integer
 function M.max_buffer(ctx)
-  return xfer.numeric_option(vs.getprop(ctx.options or {}, "maxBuffer"),
-    xfer.numeric_option(vs.getprop(schema.OPTSPEC or {}, "maxBuffer"), DEFAULT_MAX))
+  return xfer.numeric_option(optionmod.option(ctx, BUFFER),
+    xfer.numeric_option(optionmod.walk(schema.OPTSPEC, BUFFER.path), DEFAULT_MAX))
 end
 
 
 local function too_large(ctx, code, max, declared)
   return ctx:make_error(code, "response: body " .. (declared == nil and "is longer than" or
     "of " .. string.format("%d", declared) .. " bytes exceeds") ..
-    " maxBuffer (" .. string.format("%d", max) .. " bytes)")
+    " " .. BUFFER.path .. " (" .. string.format("%d", max) .. " bytes)")
 end
 
 

@@ -23,6 +23,11 @@
 
 (def SDK-NAME "ProjectName")
 
+;; Letter case as ASCII has it. clojure.string follows the machine's language:
+;; in Turkish the small letter of I is not i.
+(defn lower [s] (.toLowerCase (str s) java.util.Locale/ROOT))
+(defn upper [s] (.toUpperCase (str s) java.util.Locale/ROOT))
+
 ;; ---------------------------------------------------------------------------
 ;; Minimal JSON reader -> struct nodes (LinkedHashMap / ArrayList / Long /
 ;; Double / String / Boolean / nil). Shared by the live transport and tests.
@@ -188,12 +193,6 @@
 ;; ctx.make_error(code, msg)
 (defn ctx-error [ctx code msg] (make-error-obj code msg ctx))
 
-;; Whether a comma-separated allow option names the item: whole names, any case.
-(defn allowed? [names item]
-  (and (string? names) (string? item) (not= "" item)
-       (boolean (some #(.equalsIgnoreCase ^String (str/trim %) ^String item)
-                      (str/split names #"," -1)))))
-
 ;; ---------------------------------------------------------------------------
 ;; Client accessors. A client is a plain map holding atoms (so it is shared by
 ;; reference; the atoms carry the mutable slots).
@@ -202,18 +201,19 @@
 (defn client-mode [client] (deref (:mode client)))
 (defn client-set-mode! [client m] (reset! (:mode client) m))
 (defn client-features [client] (:features client)) ;; atom of vector
-(defn client-options-map [client]
-  (let [o (vs/clone (deref (:options client)))] (if (vs/ismap o) o (vs/jm))))
+;; A copy of what the caller set: the client's own map, made at construction.
+(defn client-options [client]
+  (let [held (or (:_options client) (:options client))
+        o (vs/clone (when (instance? clojure.lang.IDeref held) @held))]
+    (if (vs/ismap o) o (vs/jm))))
 (defn client-track [client k] (get (deref (:store client)) k))
 (defn client-track-set! [client k v] (swap! (:store client) assoc k v) v)
 (defn client-track-update! [client k f] (swap! (:store client) update k f))
 (defn client-root-ctx [client] (deref (:root-ctx client)))
 (defn client-utility [client] (:utility client))
 
-;; The secrets feature supplies the credential at the transport, after the
-;; construction check and the auth step.
-(defn secrets-active? [options]
-  (true? (vs/getpath options "feature.secrets.active")))
+;; Every option is read through the table make-options builds: see option.clj.
+(load "option")
 
 ;; ---------------------------------------------------------------------------
 ;; Utility object: an atom wrapping a map of pipeline functions plus :struct,
@@ -287,7 +287,9 @@
            :path    (g "path" "")
            ;; The query parameters prepare-auth placed: the credential, which
            ;; the request sends and the entity's match leaves out.
-           :authquery (g "authquery" [])})))
+           :authquery (g "authquery" [])
+           ;; Whether the path is a followed link's, not the route's.
+           :followed (g "followed" false)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Result (atom-map).
@@ -341,7 +343,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :transfer nil
-                             :progress nil :signal nil :accept nil}))
+                             :progress nil :signal nil :accept nil :headers nil}))
 
 ;; A call's signal cancels it: a function of no arguments, true once cancelled.
 (defn cancelled? [signal] (and (fn? signal) (true? (signal))))
@@ -378,6 +380,8 @@
                  (when (fn? (mget ctrl-raw "progress")) (oset! c :progress (mget ctrl-raw "progress")))
                  (when (fn? (mget ctrl-raw "signal")) (oset! c :signal (mget ctrl-raw "signal")))
                  (when (string? (mget ctrl-raw "accept")) (oset! c :accept (mget ctrl-raw "accept")))
+                 ;; Headers for this call alone, over the client's headers option.
+                 (when (vs/ismap (mget ctrl-raw "headers")) (oset! c :headers (mget ctrl-raw "headers")))
                  c)
                (and (nil? (cprop "opname")) (bget :ctrl)) (bget :ctrl)
                :else (make-control))
@@ -385,6 +389,8 @@
         config (let [c (cprop "config")] (if (vs/ismap c) c (bget :config)))
         entopts (let [e (cprop "entopts")] (if (vs/ismap e) e (bget :entopts)))
         options (let [o (cprop "options")] (if (vs/ismap o) o (bget :options)))
+        ;; The option table make-options builds, read for every option.
+        optable (or (cprop "optable") (bget :optable))
         ;; The clean registry, beside the options rather than in them.
         cleancfg (or (cprop "cleancfg") (bget :cleancfg))
         entity (or (cprop "entity") (bget :entity))
@@ -402,7 +408,7 @@
         ctx (atom {:id (str "C" (+ 10000000 (rand-int 89999999)))
                    :out (atom (vs/jm))
                    :client client :utility utility :ctrl ctrl :meta meta
-                   :config config :entopts entopts :options options :cleancfg cleancfg
+                   :config config :entopts entopts :options options :optable optable :cleancfg cleancfg
                    :entity entity
                    :shared shared :opmap opmap
                    :data (dmap "data") :reqdata (dmap "reqdata")
@@ -487,11 +493,7 @@
   "Initialises a feature its options switch on. ctx: the context atom; f:
   a feature atom. Returns nil."
   [ctx f]
-  (let [fname (feature-get-name f)
-        opts (oget ctx :options)
-        feature-opts (when opts (vs/getprop opts "feature"))
-        fopts (let [fo (when (vs/ismap feature-opts) (vs/getprop feature-opts fname))]
-                (if (vs/ismap fo) fo (vs/jm)))]
+  (let [fopts (feature-options ctx (feature-get-name f))]
     (when (= true (mget fopts "active"))
       ((get (deref f) "init") ctx fopts))))
 
@@ -555,19 +557,27 @@
 
 (defn- keyname [k] (cond (nil? k) "" (keyword? k) (name k) :else (str k)))
 
-(defn- normkey [k] (str/replace (str/lower-case (keyname k)) #"[-_]" ""))
+(defn- normkey [k] (str/replace (lower (keyname k)) #"[-_]" ""))
 
-(defn- splitkeys [keys]
-  (->> (str/split (str (or keys "")) #"\s*,\s*") (map normkey) (remove empty?) vec))
+(defn clean-values [values]
+  (if (instance? java.util.List values) (filterv string? values) []))
 
-(defn splitvalues [values]
-  (if (or (vs/islist values) (sequential? values))
-    (filterv string? (vec values))
-    (->> (str/split (str (or values "")) #"\s*,\s*") (remove empty?) vec)))
+(defn- clean-keys [keys]
+  (->> (clean-values keys) (map normkey) (remove empty?) vec))
 
-(defn- count-opt [v dflt]
-  (let [n (try (long (Math/floor (Double/parseDouble (str v)))) (catch Exception _ nil))]
-    (if (and n (<= 0 n)) n dflt)))
+(defn- clean-count [v dflt]
+  (if (and (number? v) (not (and (float? v) (Double/isInfinite (double v))))
+           (== v (Math/floor (double v))) (<= 0 v))
+    (long v)
+    dflt))
+
+;; Each clean setting's default: the table's where the spec holds a type, else the spec's.
+(defn clean-defaults []
+  (into {} (for [k ["active" "keys" "values" "mask" "hint" "min"]]
+             (let [entry (OPTION (str "clean." k))]
+               [k (if (contains? entry :default)
+                    (:default entry)
+                    (vs/getpath @optspec-parsed (or (:path entry) (str "clean." k))))]))))
 
 ;; The clean registry: a java.util.Map, held on the context as :cleancfg,
 ;; whose `values` list can be replaced after make-options - features
@@ -576,20 +586,22 @@
 (defn make-clean-config [cleanopts]
   (let [o (fn [k] (mget cleanopts k))
         keys (vs/jt)]
-    (doseq [k (splitkeys (o "keys"))] (.add ^java.util.List keys k))
+    (doseq [k (clean-keys (o "keys"))] (.add ^java.util.List keys k))
     (doto (java.util.concurrent.ConcurrentHashMap.)
       (.put "active" (not= false (o "active")))
       (.put "keys" keys)
       (.put "values" (vs/jt))
       (.put "mask" (let [m (o "mask")] (if (string? m) m "[redacted]")))
-      (.put "hint" (count-opt (o "hint") 0))
-      (.put "min" (max 1 (count-opt (o "min") 4))))))
+      (.put "hint" (clean-count (o "hint") 0))
+      (.put "min" (max 1 (clean-count (o "min") 4))))))
 
 ;; A context without a registry (make-error accepts a bare one) still masks
-;; by the schema defaults.
+;; by the defaults.
 (defn- clean-config [ctx]
   (let [cfg (when (instance? clojure.lang.IDeref ctx) (oget ctx :cleancfg))]
-    (if (vs/ismap cfg) cfg (make-clean-config (vs/getprop @optspec-parsed "clean")))))
+    (if (vs/ismap cfg)
+      cfg
+      (make-clean-config (clean-defaults)))))
 
 ;; The encoded forms a value travels in.
 (defn- clean-forms [^String value]
@@ -654,8 +666,10 @@
 ;; validation error that rejects it quotes it.
 (defn u-clean-add-sensitive
   "Registers every scalar under a sensitive key name, at any depth, as a
-  secret. ctx: the context atom; val: any value. Returns nil."
-  ([ctx val] (u-clean-add-sensitive ctx (clean-config ctx) val false 0 []))
+  secret. ctx: the context atom; val: any value; under: true where val is
+  itself a credential. Returns nil."
+  ([ctx val] (u-clean-add-sensitive ctx val false))
+  ([ctx val under] (u-clean-add-sensitive ctx (clean-config ctx) val under 0 []))
   ([ctx cfg val under depth seen]
    (cond
      (or (nil? val) (<= CLEAN-MAXDEPTH depth)) nil
@@ -946,7 +960,7 @@
   (let [point (oget ctx :point)
         m (when point (vs/getprop point "method"))]
     (if (and (string? m) (not= "" m))
-      (str/upper-case m)
+      (upper m)
       ;; NO CATCH-ALL "GET". The ts reference returns methodMap[key], which is
       ;; undefined for an op the map does not name, so the request is refused
       ;; rather than issued. Defaulting to GET made every unrecognised op — a
@@ -985,7 +999,7 @@
 (def RAW-BODY "$body")
 
 (defn json-media? [media]
-  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim str/lower-case)]
+  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim lower)]
     (or (= "application/json" m) (= "text/json" m) (str/ends-with? m "+json"))))
 
 (def ^:private TEXT-MEDIA ["json" "xml" "html" "javascript" "ecmascript" "yaml" "urlencoded" "graphql"])
@@ -993,7 +1007,7 @@
 ;; A type whose body is text: none declared, text/*, or a structured text
 ;; format. A body of any other type is bytes, which no message quotes.
 (defn text-media? [media]
-  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim str/lower-case)]
+  (let [m (-> (if (string? media) media "") (str/split #";" 2) first (or "") str/trim lower)]
     (boolean (or (= "" m) (str/starts-with? m "text/") (some #(str/includes? m %) TEXT-MEDIA)))))
 
 ;; A response whose body is bytes: by the model, or by the type it declares.
@@ -1029,8 +1043,8 @@
 (defn chosen-media
   "The declared type a call names with ctrl.accept, in its declared spelling."
   [point accept]
-  (let [want (str/lower-case (str/trim (str accept)))]
-    (first (filter #(= want (str/lower-case %)) (declared-media point)))))
+  (let [want (lower (str/trim (str accept)))]
+    (first (filter #(= want (lower %)) (declared-media point)))))
 
 (defn raw-request? [point]
   (let [body (when point (vs/getprop point "body"))]
@@ -1049,7 +1063,7 @@
     :else body))
 
 (defn- media-header? [^java.util.Map headers name]
-  (boolean (some (fn [k] (and (string? k) (= name (str/lower-case k)))) (vec (.keySet headers)))))
+  (boolean (some (fn [k] (and (string? k) (= name (lower k)))) (vec (.keySet headers)))))
 
 ;; A caller's accept wins. A declared request type replaces each JSON
 ;; content-type, the SDK default, and leaves any other the caller set.
@@ -1062,7 +1076,7 @@
         media (when (vs/ismap body) (vs/getprop body "media"))]
     (when (and (contains? #{"raw" "json"} kind) (string? media) (seq media))
       (doseq [k (vec (.keySet headers))]
-        (when (and (string? k) (= "content-type" (str/lower-case k)) (json-media? (.get headers k)))
+        (when (and (string? k) (= "content-type" (lower k)) (json-media? (.get headers k)))
           (.remove headers k)))
       (when-not (media-header? headers "content-type")
         (.put headers "content-type" media))))
@@ -1094,43 +1108,198 @@
              :when (and (not= "" cookie) (not (contains? names name)))]
          cookie)))
 
+(defn drop-headers!
+  "Removes the headers of these lower-case names, whatever their own case.
+  headers: a java.util.Map, or nil; names: a collection of strings."
+  [headers names]
+  (when (instance? java.util.Map headers)
+    (let [names (set names)]
+      (doseq [k (vec (.keySet ^java.util.Map headers))
+              :when (contains? names (lower k))]
+        (.remove ^java.util.Map headers k)))))
+
+(defn direct-ctrl
+  "The control of a direct call, with the headers it passes beside it over the
+  control's own. fetchargs: a java.util.Map, or nil."
+  [fetchargs]
+  (let [copied (fn [given] (java.util.LinkedHashMap. ^java.util.Map (or (to-map given) {})))
+        ctrl (copied (vs/getprop fetchargs "ctrl"))
+        own (to-map (vs/getprop fetchargs "headers"))]
+    (when own
+      (let [headers (copied (vs/getprop ctrl "headers"))]
+        (drop-headers! headers (map lower (.keySet ^java.util.Map own)))
+        (.putAll ^java.util.Map headers own)
+        (.put ^java.util.Map ctrl "headers" headers)))
+    ctrl))
+
+(defn sent-cookies
+  "The cookies these headers send, however the header is spelled, less the
+  named ones. headers: a java.util.Map, or nil; names: a collection of strings."
+  [headers names]
+  (let [names (set names)]
+    (vec (for [[k v] (when (vs/ismap headers) headers)
+               :when (and (string? v) (= "cookie" (lower k)))
+               cookie (cookie-keep v names)]
+           cookie))))
+
+(defn set-cookies!
+  "Sends these cookies, strings, in one cookie header. headers: a java.util.Map."
+  [^java.util.Map headers cookies]
+  (drop-headers! headers ["cookie"])
+  (when (seq cookies) (.put headers "cookie" (str/join "; " cookies))))
+
+;; A name after the place it is sent in. A header's has no case; a cookie's
+;; and a query parameter's have one.
+(defn- placed [where name] (str where ":" (if (= "header" where) (lower name) name)))
+
+(defn- parted [pair]
+  (let [[name value] (str/split pair #"=" 2)] [(str/trim name) (str/trim (or value ""))]))
+
+(defn- unescaped [^String text]
+  (try (java.net.URLDecoder/decode ^String (str/replace text "+" "%2B") "UTF-8")
+       (catch IllegalArgumentException _ text)))
+
+(declare part-url)
+
+;; The names, decoded, and the values of the query a path holds.
+(defn- path-query [path]
+  (let [query (if (string? path) (str/replace-first (second (part-url path)) "?" "") "")]
+    (vec (for [pair (str/split query #"&")
+               :when (not= "" pair)
+               :let [[name value] (parted pair)]]
+           [(unescaped name) value]))))
+
+(defn- names-in [headers query path]
+  (let [given (fn [bag] (when (vs/ismap bag) (filter #(some? (vs/getprop bag %)) (vs/keysof bag))))]
+    (-> #{}
+        (into (map #(placed "header" %)) (given headers))
+        (into (map #(placed "cookie" (first (parted %)))) (sent-cookies headers []))
+        (into (map #(placed "query" %)) (concat (given query) (map first (path-query path)))))))
+
+(defn own-names
+  "The names a call passes itself: in its headers, in the header and cookie
+  arguments its operation declares, and in the query of a direct call or of the
+  path, a set. A query argument gives way to the client's credential: the types
+  name it, so a call may pass a placeholder there. ctx: the context atom."
+  [ctx]
+  (let [point (oget ctx :point)
+        direct (mget (some-> (ctx-out ctx) deref) "direct")
+        given (fn [kind] (for [[_ wire v] (call-args ctx kind) :when (some? v)] [wire v]))]
+    (-> (names-in (some-> (oget ctx :ctrl) (oget :headers)) (vs/getprop direct "query")
+                  (or (vs/getprop direct "path") (vs/getprop point "orig")))
+        (into (map #(placed "header" (first %))) (given "header"))
+        (into (comp (mapcat (fn [[wire v]] (cookie-keep (cookie-pair wire v) #{})))
+                    (map #(placed "cookie" (first (parted %)))))
+              (given "cookie")))))
+
+;; The names what the request carries is sent under.
+(defn- sent-names [ctx]
+  (let [spec (oget ctx :spec)]
+    (names-in (oget spec :headers) (oget spec :query) (oget spec :path))))
+
+;; The sets of schemes the config declares, in order.
+(defn- declared-sets [ctx]
+  (let [sets (vs/getprop (oget ctx :config) "sets")] (if (vs/islist sets) (vec sets) [])))
+
+;; The names the schemes send a credential under, a lone one's as the client
+;; renames it too.
+(defn- scheme-names [ctx schemes lone]
+  (let [asked (when lone (option ctx (OPTION "auth.name")))
+        sent (fn [scheme]
+               (if (= "hmac" (vs/getprop scheme "kind"))
+                 [["header" (vs/getpath scheme "hmac.header")]]
+                 (let [where (or (not-empty (vs/getpath scheme "auth.in")) "header")]
+                   [[where (vs/getpath scheme "auth.name")] [where asked]])))]
+    (into #{} (comp (mapcat sent)
+                    (filter (fn [[_ name]] (and (string? name) (not= "" name))))
+                    (map (fn [[where name]] (placed where name))))
+          schemes)))
+
+;; The names these sets and the client's own send a credential under.
+(defn- credential-names [ctx sets]
+  (let [schemes (set-schemes (declared-set ctx))]
+    (into (scheme-names ctx schemes (= 1 (count schemes)))
+          (scheme-names ctx (mapcat set-schemes sets) false))))
+
+(defn carries?
+  "Whether one of these names, a set, is one the scheme sends under."
+  [ctx scheme lone held]
+  (boolean (some held (scheme-names ctx [scheme] lone))))
+
+;; Beside a credential of the client's, what the caller set under a scheme's
+;; name stays only where the call passes it or its scheme lacks a credential.
+;; Takes the rest out of the headers, and returns the query parameters that go.
+(defn drop-caller! [ctx headers own lacking]
+  (let [lone (= 1 (count (set-schemes (declared-set ctx))))
+        kept (into own (scheme-names ctx lacking lone))
+        gone (remove kept (credential-names ctx (take 1 (declared-sets ctx))))
+        sent-in (fn [where] (vec (for [name gone :when (str/starts-with? name where)] (subs name (count where)))))]
+    (drop-headers! headers (sent-in "header:"))
+    (let [cookies (sent-cookies headers (sent-in "cookie:"))]
+      (when (< (count cookies) (count (sent-cookies headers []))) (set-cookies! headers cookies)))
+    (sent-in "query:")))
+
+(defn- register-named! [ctx names where name & values]
+  (when (contains? names (placed where name))
+    (doseq [v values :when (some? v)] (ucall ctx :clean-add (vs/stringify v)))))
+
+(defn register-query!
+  "Registers what the query of a URL or a path carries under a scheme's name."
+  ([ctx url] (register-query! ctx url nil))
+  ([ctx url params]
+   (let [names (credential-names ctx (declared-sets ctx))]
+     (doseq [[name value] (path-query url)]
+       (if-let [[_ param] (re-matches #"\{(.*)\}" value)]
+         (register-named! ctx names "query" name (vs/getprop params param))
+         (register-named! ctx names "query" name value (unescaped value)))))))
+
+;; A value the caller sends under a scheme's name is a credential: a redirect
+;; to another origin and a cleaned copy drop only what the registry knows. A
+;; parameter the call does not pass itself may yet give way to what the secrets
+;; feature resolves, so that feature registers those it leaves.
+(defn- register-caller! [ctx own]
+  (let [spec (oget ctx :spec)
+        headers (oget spec :headers)
+        query (oget spec :query)
+        names (credential-names ctx (declared-sets ctx))
+        resolves (true? (feature-option ctx "secrets" "active"))]
+    (doseq [k (when (vs/ismap headers) (vs/keysof headers))]
+      (register-named! ctx names "header" k (vs/getprop headers k)))
+    (doseq [[name value] (map parted (sent-cookies headers []))]
+      (register-named! ctx names "cookie" name value (unescaped value)))
+    (doseq [k (when (vs/ismap query) (vs/keysof query))
+            :when (or (not resolves) (contains? own (placed "query" k)))]
+      (register-named! ctx names "query" k (vs/getprop query k)))
+    (register-query! ctx (oget spec :path) (oget spec :params))))
+
 (defn u-prepare-headers
   "The request headers, a java.util.Map from name to string. ctx: the
   context atom."
   [ctx]
-  (let [options (client-options-map (oget ctx :client))
-        headers (vs/getprop options "headers")
-        out (media-headers (oget ctx :point)
-                           (if (nil? headers) (vs/jm)
-                               (let [o (vs/clone headers)] (if (vs/ismap o) o (vs/jm)))))]
+  (let [own (let [o (vs/clone (option ctx (OPTION "headers")))] (if (vs/ismap o) o (vs/jm)))
+        call (some-> (oget ctx :ctrl) (oget :headers))
+        ;; A call's own headers replace the client's of the same name, whatever its case.
+        _ (when (vs/ismap call)
+            (u-clean-add-sensitive ctx (vs/jm "headers" call))
+            (doseq [name (vec (.keySet ^java.util.Map call))]
+              (let [v (.get ^java.util.Map call name)]
+                (drop-headers! own [(lower name)])
+                (when (some? v) (.put ^java.util.Map own name v)))))
+        out (media-headers (oget ctx :point) own)]
     ;; A header argument replaces a default of the same name, whatever its case.
     (doseq [[_ wire v] (call-args ctx "header")]
       (when (some? v)
-        (let [key (str/lower-case wire)]
-          (doseq [k (vec (.keySet ^java.util.Map out))]
-            (when (and (string? k) (= key (str/lower-case k)))
-              (.remove ^java.util.Map out k)))
+        (let [key (lower wire)]
+          (drop-headers! out [key])
           (.put ^java.util.Map out key (vs/stringify v)))))
     ;; A cookie argument travels in the cookie header, form serialized and
-    ;; percent-encoded, replacing a cookie of the same name among those the
-    ;; caller's headers already send.
-    (let [sent (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))]
-      (when (seq sent)
-        (let [names (set (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) sent))
-              given (vec (filter (fn [k] (and (string? k) (= "cookie" (str/lower-case k))))
-                                 (vec (.keySet ^java.util.Map out))))
-              kept (vec (for [k given
-                              :let [v (.get ^java.util.Map out k)]
-                              :when (string? v)
-                              cookie (cookie-keep v names)]
-                          cookie))
-              pairs (vec (for [[wire v] sent
-                               :let [pair (cookie-pair wire v)]
-                               :when (not= "" pair)]
-                           pair))]
-          (doseq [k given] (.remove ^java.util.Map out k))
-          (when (seq (concat kept pairs))
-            (.put ^java.util.Map out "cookie" (str/join "; " (concat kept pairs)))))))
+    ;; percent-encoded, replacing a same-named cookie the caller's headers send.
+    (let [args (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))
+          names (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) args)
+          pairs (remove #{""} (map (fn [[wire v]] (cookie-pair wire v)) args))]
+      ;; One cookie header goes out, however often the caller spells its name.
+      (when (or (seq args) (< 1 (count (filter #(= "cookie" (lower %)) (.keySet ^java.util.Map out)))))
+        (set-cookies! out (into (sent-cookies out names) pairs))))
     out))
 
 ;; The name a point gives a parameter in the call, if it renames it.
@@ -1163,7 +1332,7 @@
   else the API's. ctx: the context atom; name, orig: strings."
   ([ctx name] (param-default ctx name nil))
   ([ctx name orig]
-   (let [params (vs/getprop (oget ctx :options) "params")
+   (let [params (option ctx (OPTION "params"))
          v (vs/getprop params name)]
      (if (and (nil? v) (string? orig) (seq orig)) (vs/getprop params orig) v))))
 
@@ -1424,10 +1593,12 @@
            ["header" "cookie" "query"]))))
 
 ;; A header, cookie or query argument travels where u-prepare-headers or
-;; u-prepare-query sends it, so the body is built from the request data
-;; without it, unless the point marks it as a field the body keeps.
+;; u-prepare-query sends it, and a `path` one in the URL, so the body is built
+;; from the request data without it, unless the point marks it as a field the
+;; body keeps.
 (defn- routed-arg-names [ctx]
-  (->> (concat (call-args ctx "header") (call-args ctx "cookie") (call-args ctx "query"))
+  (->> ["header" "cookie" "query" "path"]
+       (mapcat (partial call-args ctx))
        (map first)
        (remove (partial field-arg? ctx))
        vec))
@@ -1500,22 +1671,22 @@
       encoded
       (do (when (instance? java.util.Map headers)
             (doseq [k (vec (.keySet ^java.util.Map headers))]
-              (when (and (string? k) (= "content-type" (str/lower-case k))) (.remove ^java.util.Map headers k)))
+              (when (and (string? k) (= "content-type" (lower k))) (.remove ^java.util.Map headers k)))
             (.put ^java.util.Map headers "content-type" (get encoded "type")))
           (get encoded "body")))))
 
 ;; A caller's bare stream as the body is read into memory before the first
-;; attempt, so a retry sends the same bytes; past maxBuffer the read stops
-;; there and the call fails before any request.
-;; The maxBuffer option, read by one rule for every bound it sets.
+;; attempt, so a retry sends the same bytes; past the buffer limit the read
+;; stops there and the call fails before any request.
+;; The buffer limit option, read by one rule for every bound it sets.
 (declare numeric-option)
 
 (defn buffer-max
-  "The maxBuffer option, else its declared default. ctx: the context atom.
-  Returns a whole number of bytes."
+  "The limit.buffer option, else its declared default. ctx: the context
+  atom. Returns a whole number of bytes."
   [ctx]
-  (numeric-option (vs/getprop (oget ctx :options) "maxBuffer")
-                  (numeric-option (vs/getprop (optspec) "maxBuffer") 16777216)))
+  (numeric-option (option ctx (OPTION "limit.buffer"))
+                  (numeric-option (vs/getpath (optspec) (:path (OPTION "limit.buffer"))) 16777216)))
 
 (defn- read-within [ctx ^java.io.InputStream in]
   (let [max (buffer-max ctx)
@@ -1529,28 +1700,35 @@
           (do (try (.close in) (catch Throwable _ nil))
               (ctx-error ctx "binary_too_large"
                          (str "A stream given as the body is read into memory before it is sent, and this one is "
-                              "longer than maxBuffer (" max " bytes): send it as (sdk.client/binary-stream client "
-                              "stream), which the binary feature streams.")))
+                              "longer than " (:path (OPTION "limit.buffer")) " (" max " bytes): send it as "
+                              "(sdk.client/binary-stream client stream), which the binary feature streams.")))
           :else (do (.write out buf 0 n) (recur)))))))
+
+;; The definition declares no body, so one goes out only where the call gives
+;; more than the operation's arguments.
+(defn- undeclared-body [body] (when-not (vs/isempty body) body))
 
 (defn u-prepare-body
   "The request body: the transformed data, or its encoded form for a form
   or multipart point; nil for an op that sends none. ctx: the context atom."
   [ctx]
-  (if (not= "data" (op-input (oget ctx :op)))
-    (match-body ctx)
-    (let [refused (binary/lift-sources! ctx)
-          kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")]
-      (cond
-        refused (ctx-error ctx (first refused) (second refused))
-        (= "raw" kind) (let [raw (get (oget ctx :sources) RAW-BODY)]
-                         (cond
-                           (and (binary/source? raw) (binary/in-memory? raw)) (.-data ^sdk.binary.BinarySource raw)
-                           (binary/source? raw) (binary/body-plan [raw] (.-type ^sdk.binary.BinarySource raw))
-                           (instance? java.io.InputStream raw) (read-within ctx raw)
-                           :else raw))
-        (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
-        :else (ucall ctx :transform-request)))))
+  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
+        body (if (not= "data" (op-input (oget ctx :op)))
+               (match-body ctx)
+               (let [refused (binary/lift-sources! ctx)]
+                 (cond
+                   refused (ctx-error ctx (first refused) (second refused))
+                   (= "raw" kind) (let [raw (get (oget ctx :sources) RAW-BODY)]
+                                    (cond
+                                      (and (binary/source? raw) (binary/in-memory? raw))
+                                      (.-data ^sdk.binary.BinarySource raw)
+                                      (binary/source? raw)
+                                      (binary/body-plan [raw] (.-type ^sdk.binary.BinarySource raw))
+                                      (instance? java.io.InputStream raw) (read-within ctx raw)
+                                      :else raw))
+                   (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
+                   :else (ucall ctx :transform-request))))]
+    (if (= "none" kind) (undeclared-body body) body)))
 
 ;; ---- graphql ---------------------------------------------------------------
 ;;
@@ -1580,7 +1758,7 @@
   (let [ext (vs/getprop gqlerr "extensions")
         code (let [c (vs/getprop ext "code")]
                (if (and (string? c) (seq c)) c (vs/getprop ext "type")))
-        raw (str/upper-case (if (string? code) code ""))]
+        raw (upper (if (string? code) code ""))]
     (cond
       (or (str/includes? raw "AUTH") (str/includes? raw "FORBIDDEN")
           (str/includes? raw "UNAUTHENTICATED")) "request_auth"
@@ -1660,26 +1838,24 @@
         (oset! result :ok false)
         true))))
 
-;; WHERE THE CREDENTIAL GOES IS A FACT ABOUT THE API, so HEADER-AUTH,
-;; OPTION-APIKEY, NOT-FOUND and u-prepare-auth are GENERATED into
-;; src/sdk/prepare_auth.clj rather than written here.
+;; WHERE THE CREDENTIAL GOES IS A FACT ABOUT THE API, so u-prepare-auth is
+;; GENERATED into src/sdk/prepare_auth.clj rather than written here.
 ;;
 ;; apidef resolves the security scheme's `in` and `name` into
 ;; main.kit.info.security - joplin's says `in: "query", name: "token"` - and
 ;; this file used to hardcode an `authorization` HEADER, so an
 ;; apiKey-in-query API got a header it does not read and never got the query
-;; parameter it does. Header, query and cookie need three different bodies
-;; and a hand-written file has to pick one, so cmp/clojure/PrepareAuth_
-;; clojure.ts emits the branch the API actually uses and nothing else.
+;; parameter it does. cmp/clojure/PrepareAuth_clojure.ts emits the code for
+;; each placement the API's schemes use, header, query or cookie, and nothing
+;; else.
 ;;
 ;; `load`, NOT `require`: the generated file opens with `(in-ns 'sdk.core)`
 ;; and is read INTO THIS NAMESPACE, right here, where the defn used to be.
-;; A namespace of its own would need sdk.core's oget / ctx-error /
-;; client-options-map while base-utility-map below needs its u-prepare-auth -
+;; A namespace of its own would need sdk.core's oget / ctx-error / option
+;; while base-utility-map below needs its u-prepare-auth -
 ;; a load cycle, which Clojure refuses. This is the idiom clojure.core itself
 ;; uses to split across files, every helper above is already in scope, and
-;; both `:prepare-auth u-prepare-auth` below and `core/HEADER-AUTH` (read by
-;; feature/secrets) go on resolving exactly as before.
+;; `:prepare-auth u-prepare-auth` below goes on resolving exactly as before.
 (load "prepare_auth")
 
 ;; Whether the call or its entity holds a select.exist key of a point: one of
@@ -1734,15 +1910,15 @@
         [nil preset]
         (do (oset! ctx :point preset) [(oget ctx :point) nil]))
       (let [op (oget ctx :op)
-            options (oget ctx :options)
-            allow-op (vs/getpath options "allow.op")]
+            allow-op (option ctx (DERIVED "allowop"))]
         (cond
-          (not (some #(allowed? allow-op %) (op-keys ctx)))
-          (let [action (op-action ctx)]
+          (not (some #(allows allow-op %) (op-keys ctx)))
+          (let [action (op-action ctx)
+                given (option ctx (OPTION "allow.op"))]
             [nil (ctx-error ctx "point_op_allow"
                             (str "Operation \"" (op-name op) (when action (str ":" action))
-                                 "\" not allowed by SDK option allow.op value: \""
-                                 (if (string? allow-op) allow-op "") "\""))])
+                                 "\" not allowed by SDK option " (:path (OPTION "allow.op")) " value: \""
+                                 (listed given) "\""))])
           (zero? (vs/size (op-points op)))
           [nil (ctx-error ctx "point_no_points"
                           (str "Operation \"" (op-name op) "\" has no endpoint definitions."))]
@@ -1882,19 +2058,19 @@
       [nil (out-get ctx "spec")]
       (do (oset! ctx :spec (out-get ctx "spec")) [(oget ctx :spec) nil]))
     (let [point (oget ctx :point)
-          options (oget ctx :options)
-          base (or (vs/getprop options "base") "")
-          prefix (or (vs/getprop options "prefix") "")
-          suffix (or (vs/getprop options "suffix") "")
+          base (or (option ctx (OPTION "base")) "")
+          prefix (or (option ctx (OPTION "path.prefix")) "")
+          suffix (or (option ctx (OPTION "path.suffix")) "")
           parts (let [p (when point (vs/getprop point "parts"))] (if (vs/islist p) p (vs/jt)))
           spec (make-spec (vs/jm "base" base "prefix" prefix "parts" parts "suffix" suffix "step" "start"))]
       (oset! ctx :spec spec)
       (oset! spec :method (ucall ctx :prepare-method))
-      (let [allow-method (vs/getpath options "allow.method")]
-        (if (not (allowed? allow-method (oget spec :method)))
+      (let [allow-method (option ctx (OPTION "allow.method"))]
+        (if (not (allows (option ctx (DERIVED "allowmethod")) (oget spec :method)))
           [nil (ctx-error ctx "spec_method_allow"
-                          (str "Method \"" (oget spec :method) "\" not allowed by SDK option allow.method value: \""
-                               (if (string? allow-method) allow-method "") "\""))]
+                          (str "Method \"" (oget spec :method) "\" not allowed by SDK option "
+                               (:path (OPTION "allow.method")) " value: \""
+                               (listed allow-method) "\""))]
           (do
             (oset! spec :params (ucall ctx :prepare-params))
             (oset! spec :query (ucall ctx :prepare-query))
@@ -1905,7 +2081,7 @@
                                 (if-let [accept (chosen-media point want)]
                                   (let [^java.util.Map headers (oget spec :headers)]
                                     (doseq [k (vec (.keySet headers))]
-                                      (when (= "accept" (str/lower-case (str k))) (.remove headers k)))
+                                      (when (= "accept" (lower (str k))) (.remove headers k)))
                                     (.put headers "accept" accept)
                                     nil)
                                   (let [declared (str/join ", " (declared-media point))]
@@ -1938,15 +2114,16 @@
 
 (defn- finish-spec [ctx spec]
   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "spec" spec))
-  ;; Whatever prepare-auth sets in the query, under whichever name, is the
-  ;; credential; a key it leaves as it was is the caller's.
+  ;; Whatever prepare-auth sets in the query, under whichever name, is a
+  ;; credential, and so is what the caller sends under a scheme's name.
   (let [query (java.util.LinkedHashMap. ^java.util.Map (or (oget spec :query) (vs/jm)))
         [s err] (ucall ctx :prepare-auth)]
     (if err [nil err]
-        (do
+        (let [names (credential-names ctx (declared-sets ctx))]
           (oset! s :authquery
                  (vec (for [[k v] (or (oget s :query) (vs/jm))
-                            :when (or (not (.containsKey query k)) (not= (.get query k) v))]
+                            :when (or (not (.containsKey query k)) (not= (.get query k) v)
+                                      (contains? names (placed "query" k)))]
                         k)))
           (oset! ctx :spec s) [s nil]))))
 
@@ -1987,6 +2164,10 @@
               []
               [(str (vs/escurl k) "=" (str/join (get query-delimiter style ",") parts))])))))))
 
+;; A URL's or a path's route, its query with the ?, and its fragment with the #.
+(defn part-url [url]
+  (subvec (re-find #"(?s)^([^?#]*)(\??[^#]*)(.*)$" url) 1))
+
 (defn u-make-url
   "The full request URL. ctx: the context atom. Returns [url err], url a
   string."
@@ -1996,16 +2177,25 @@
       (nil? spec) ["" (ctx-error ctx "url_no_spec" "Expected context spec property to be defined.")]
       (nil? result) ["" (ctx-error ctx "url_no_result" "Expected context result property to be defined.")]
       :else
-      (let [url (atom (vs/join (vs/jt (oget spec :base) (oget spec :prefix) (oget spec :path) (oget spec :suffix)) "/" true))
+      (let [;; join merges the // in a path's own query or a followed link; with no
+            ;; origin before it, a leading // names a host.
+            path (str (oget spec :path))
+            route (first (part-url path))
+            tail (atom (subs path (count route)))
+            url (atom (if (oget spec :followed)
+                        (str (oget spec :base) "/"
+                             (str/replace-first route (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
+                        (vs/join (vs/jt (oget spec :base) (oget spec :prefix) route (oget spec :suffix)) "/" true)))
             resmatch (vs/jm)
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
-            orig (when point (vs/getprop point "orig"))]
+            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))]
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
-        (when (and (or (and (string? orig) (str/ends-with? orig "/"))
-                       (str/ends-with? (str (oget spec :path)) "/"))
+        ;; A followed link keeps its own ending, whatever the route's.
+        (when (and (or (and (string? orig) (str/ends-with? (first (part-url orig)) "/"))
+                       (str/ends-with? route "/"))
                    (empty? (str (oget spec :suffix)))
                    (not (str/ends-with? @url "/")))
           (swap! url str "/"))
@@ -2019,6 +2209,7 @@
                     val-str (if (string? v) v (vs/stringify v))
                     encoded (vs/escurl val-str)]
                 (reset! url (str/replace @url placeholder encoded))
+                (reset! tail (str/replace @tail placeholder encoded))
                 (.put ^java.util.Map resmatch k v)))))
         ;; A placeholder left in the route would send the request to the wrong
         ;; route. The base's own placeholders are server variables, resolved
@@ -2027,11 +2218,14 @@
           ["" (ctx-error ctx "url_param_invalid" (str "URL path parameter " dk " cannot be \"" dv "\"."))]
           (if-let [unfilled (let [base (str/replace (str (or (oget spec :base) "")) #"/+$" "")]
                               (seq (re-seq #"\{[^{}/]+\}"
-                                           (if (str/starts-with? @url base) (subs @url (count base)) @url))))]
+                                           (str (if (str/starts-with? @url base) (subs @url (count base)) @url)
+                                                @tail))))]
             ["" (ctx-error ctx "url_param_missing"
                            (str "URL path has no value for " (str/join ", " unfilled) "."))]
             (do
-              (let [qsep (atom "?")]
+              (let [[_ own fragment] (part-url @tail)
+                    qsep (atom (cond (= "" own) "?" (re-find #"[?&]$" own) "" :else "&"))]
+                (swap! url str own)
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
@@ -2039,11 +2233,20 @@
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
                       (when-not (contains? authquery k)
-                        (.put ^java.util.Map resmatch k v))))))
+                        (.put ^java.util.Map resmatch k v)))))
+                (swap! url str fragment))
               (oset! result :resmatch resmatch)
               [@url nil])))))))
 
 (declare plan-body)
+
+;; A server may refuse a content type without a body. A GET, where none does,
+;; keeps the client's, and a call that passes a type itself keeps its own.
+(defn- drop-unused-type! [ctx spec]
+  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
+        bare (and (nil? (oget spec :body)) (or (= "DELETE" (oget spec :method)) (= "none" kind)))]
+    (when (and bare (not (contains? (own-names ctx) (placed "header" "content-type"))))
+      (drop-headers! (oget spec :headers) ["content-type"]))))
 
 (defn u-make-fetch-def
   "The fetch definition: url, method, headers and body. ctx: the context
@@ -2058,6 +2261,7 @@
             (if err [nil err]
                 (do
                   (oset! spec :url url)
+                  (drop-unused-type! ctx spec)
                   (let [fetchdef (vs/jm "url" url "method" (oget spec :method) "headers" (oget spec :headers))
                         body (oget spec :body)
                         transfer (oget ctx :transfer)
@@ -2069,7 +2273,7 @@
                                (nil? (vs/getprop transfer "receive")))
                       (let [headers (vs/jm)]
                         (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
-                          (when-not (= "accept-encoding" (str/lower-case (str (vs/getprop item 0))))
+                          (when-not (= "accept-encoding" (lower (str (vs/getprop item 0))))
                             (.put ^java.util.Map headers (vs/getprop item 0) (vs/getprop item 1))))
                         (.put ^java.util.Map headers "accept-encoding" "identity")
                         (.put ^java.util.Map fetchdef "headers" headers)))
@@ -2093,7 +2297,7 @@
   (let [headers (vs/jm)
         size (binary/plan-size plan)]
     (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
-      (when-not (= "content-length" (str/lower-case (str (vs/getprop item 0))))
+      (when-not (= "content-length" (lower (str (vs/getprop item 0))))
         (.put ^java.util.Map headers (vs/getprop item 0) (vs/getprop item 1))))
     (when (some? size) (.put ^java.util.Map headers "content-length" (str size)))
     (.put fetchdef "headers" headers)
@@ -2148,7 +2352,9 @@
                                                                 (vary-meta (make-error-obj "fetch_transport"
                                                                                            (str "The request failed (" (.getSimpleName (class e)) ")."))
                                                                            assoc :cause e))])
-                                                     (finally (release-sources! ctx))))
+                                                     (finally
+                                                       (when (binary/plan? (oget spec :body)) (binary/plan-over (oget spec :body)))
+                                                       (release-sources! ctx))))
                         ;; A source that failed while the transport read it
                         ;; says why; the transport's own report names only itself.
                         plan (oget spec :body)
@@ -2176,8 +2382,9 @@
                     [resp nil]))))))))
 
 ;; A 401 or 403 to a request the auth step marked as sent without a
-;; credential names the options the scheme takes that the client has not set,
-;; or says auth is switched off. No mark, no hint.
+;; credential names the options the set takes that the client has not set,
+;; then the feature it needs that is off, or says auth is switched off. No
+;; mark, no hint.
 (defn- credential-hint [ctx status]
   (let [mark (when (some-> (ctx-out ctx) deref) (out-get ctx "credential"))
         needs (vs/getprop mark "needs")
@@ -2188,9 +2395,16 @@
       (or (not (and (number? status) (or (== 401 status) (== 403 status))))
           (not= false (vs/getprop mark "sent")) (empty? needs)) ""
       (= true (vs/getprop mark "off")) ": auth is switched off for this client"
-      (empty? unset) ""
-      :else (str ": the " (str/join " and " unset)
-                 (if (< 1 (count unset)) " options are" " option is") " not set"))))
+      :else
+      (let [n (count unset)
+            named (if (< 2 n)
+                    (str (str/join ", " (butlast unset)) " and " (last unset))
+                    (str/join " and " unset))
+            feature (vs/getprop mark "feature")
+            missing (cond-> []
+                      (pos? n) (conj (str "the " named (if (< 1 n) " options are" " option is") " not set"))
+                      (string? feature) (conj (str "the " feature " feature is not active")))]
+        (if (empty? missing) "" (str ": " (str/join (if (< 1 n) ", and " " and ") missing)))))))
 
 (defn u-result-basic
   "Copies the status and error of the response onto the result. ctx: the
@@ -2224,7 +2438,7 @@
 
 (defn header-value [headers name]
   (or (some (fn [item]
-              (when (= name (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+              (when (= name (lower (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
             (or (when (vs/ismap headers) (vs/items headers)) []))
       ""))
 
@@ -2249,7 +2463,7 @@
     (cond
       (sdk-error? failed) (assoc failed :msg (str (:msg failed) " (" detail ")"))
       (some? failed) (ctx-error ctx (or (err-code failed) "") (str (err-msg failed) " (" detail ")"))
-      (or (= "" ctype) (str/includes? (str/lower-case ctype) "json"))
+      (or (= "" ctype) (str/includes? (lower ctype) "json"))
       (ctx-error ctx "response_json_invalid" (str "response: body is not valid JSON (" detail ")"))
       :else
       (ctx-error ctx "response_content_type" (str "response: expected JSON, got " ctype " (" detail ")")))))
@@ -2280,7 +2494,7 @@
 
 ;; An error answer to a file point, read to a small bound for its preview and
 ;; the rest let go. java.net.http gives a body that is not a file's whole,
-;; so there maxBuffer alone bounds it.
+;; so there the buffer limit alone bounds it.
 (defn- error-preview [response]
   (let [out (java.io.ByteArrayOutputStream.)
         in (oget response :stream)]
@@ -2442,370 +2656,9 @@
       (oget result :resdata)
       (ucall ctx :make-error nil))))
 
-;; Public camelCase option key -> the kebab-case keyword naming a utility
-;; member, or nil when the key is not a public name.
-;;
-;; Public utility names are camelCase and carry neither a hyphen nor an
-;; underscore, so either means the caller named something of their own -
-;; possibly the INTERNAL spelling of a real member. `make-error` must stay an
-;; extension in :custom; replacing the pipeline function with a non-callable
-;; would break the error path on the next request, silently.
-;; `str` is the clojure.string ALIAS in this namespace, so core's str is
-;; qualified here rather than shadowed.
-(defn- util-member [k]
-  (let [n (name k)]
-    (when-not (or (str/includes? n "-") (str/includes? n "_"))
-      (keyword (str/replace n #"([A-Z])"
-                            (fn [[_ c]]
-                              (clojure.core/str "-" (str/lower-case c))))))))
-
-;; A feature's name is not a field name: only the sensitive names inside its
-;; settings count, so `secrets` does not make every setting a secret. Entity
-;; blocks hold entity settings and seeded records, never a credential, and
-;; rbac's rules are keyed by entity and operation names.
-(defn- clean-add-options [ctx opts]
-  (let [plain (fn [block fname]
-                (omit-keys block (if (= "rbac" fname) ["entity" "rules"] ["entity"])))
-        top (dissoc (into {} opts) "feature" "entity")
-        feature (vs/getprop opts "feature")]
-    (u-clean-add-sensitive ctx (cond-> top (contains? top "test") (update "test" plain nil)))
-    (doseq [[fname fopts] (cond (vs/ismap feature)
-                                (map #(vector % (vs/getprop feature %)) (vs/keysof feature))
-                                (vs/islist feature)
-                                (map #(vector (when (vs/ismap %) (vs/getprop % "name")) %) feature)
-                                :else [[nil feature]])]
-      (u-clean-add-sensitive ctx (plain fopts fname)))))
-
-;; The model's options for a feature sit beneath the caller's, key by key: a
-;; key the caller sets replaces the default whole, so a list is never merged.
-(defn- feature-defaults! [opts cfgfeature]
-  (let [given (vs/getprop opts "feature")]
-    (when (and (vs/ismap cfgfeature) (or (nil? given) (vs/ismap given)))
-      (let [out (vs/jm)]
-        (when (vs/ismap given)
-          (doseq [k (vs/keysof given)] (.put ^java.util.Map out k (vs/getprop given k))))
-        (doseq [fname (vs/keysof cfgfeature)]
-          (let [dflt (vs/getprop (vs/getprop cfgfeature fname) "options")
-                fopts (vs/getprop out fname)]
-            (when (and (vs/ismap dflt)
-                       (if (nil? fopts) (true? (vs/getprop dflt "active")) (vs/ismap fopts)))
-              (let [merged (vs/clone dflt)]
-                (when (vs/ismap fopts)
-                  (doseq [k (vs/keysof fopts)] (.put ^java.util.Map merged k (vs/getprop fopts k))))
-                (.put ^java.util.Map out fname merged)))))
-        (.put ^java.util.Map opts "feature" out)))))
-
-;; The caller's scheme, else the named server's, else the default server's
-;; where the caller gave no base, else the primary.
-(defn- auth-scheme [ctx cleanctx config given sdkname]
-  (let [maps (fn [v] (if (vs/islist v) (filterv vs/ismap (vec v)) []))
-        schemes (maps (vs/getprop config "schemes"))]
-    (when-not (or (empty? schemes)
-                  (and (vs/ismap given) (.containsKey ^java.util.Map given "auth")
-                       (nil? (.get ^java.util.Map given "auth"))))
-      (let [refuse (fn [code msg]
-                     (sdk-throw (ctx-error ctx code (u-clean cleanctx (str sdkname ": " msg)))))
-            servers (maps (vs/getprop config "servers"))
-            gs (vs/getprop given "server")
-            gb (vs/getprop given "base")
-            server (cond (string? gs) (first (filter #(= gs (vs/getprop % "name")) servers))
-                         (not (and (string? gb) (seq gb))) (first servers))
-            asked (let [a (vs/getprop given "auth")] (when (vs/ismap a) (vs/getprop a "scheme")))
-            sname (if (and (string? asked) (seq asked)) asked (when server (vs/getprop server "scheme")))]
-        (if-not (and (string? sname) (seq sname))
-          (first schemes)
-          ;; A declared name, else a kind exactly one scheme has.
-          (let [kinded (filterv #(= sname (vs/getprop % "kind")) schemes)
-                found (or (first (filter #(= sname (vs/getprop % "name")) schemes))
-                          (when (= 1 (count kinded)) (first kinded)))
-                names (filterv #(and (string? %) (seq %)) (map #(vs/getprop % "name") schemes))
-                ;; PrepareAuth places a credential where the primary scheme does, and nowhere else.
-                where (fn [auth] (let [w (when (vs/ismap auth) (vs/getprop auth "in"))]
-                                   (if (and (string? w) (seq w)) w "header")))
-                primary (where (vs/getpath config "options.auth"))]
-            (when (and (nil? found) (< 1 (count kinded)))
-              (refuse "scheme_ambiguous"
-                      (str "the API declares " (count kinded) " '" sname "' schemes: name one of "
-                           (str/join ", " (map #(vs/getprop % "name") kinded)))))
-            (when (nil? found)
-              (refuse "scheme_unknown"
-                      (str "no auth scheme is named '" sname "': the API declares "
-                           (if (seq names) (str/join ", " names) "none"))))
-            (when (and (not= "hmac" (vs/getprop found "kind"))
-                       (not= primary (where (vs/getprop found "auth"))))
-              (refuse "scheme_placement"
-                      (str "the auth scheme '" sname "' sends its credential in the "
-                           (where (vs/getprop found "auth")) ", and this client places one in the "
-                           primary)))
-            found))))))
-
-;; [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
-(defn- optional-entry? [spec]
-  (let [cnt (vs/getelem spec 1)
-        least (vs/getprop cnt "min")]
-    (boolean (and (vs/islist spec) (= "`$NOF`" (vs/getelem spec 0))
-                  (= "`$NIL`" (vs/getelem spec -1)) (vs/ismap cnt)
-                  (= 1 (count (vs/keysof cnt))) (number? least) (== 1 least)))))
-
-;; An absent value gives no keys. A map spec left with no named key validates
-;; as open, unless its `$CHILD` names every given key anyway.
-(defn- unused-optional [spec given]
-  (let [given (if (nil? given) (vs/jm) given)]
-    (if (and (vs/ismap spec) (vs/ismap given))
-      (let [names (set (vs/keysof given))
-            ks (vs/keysof spec)
-            out (filterv #(and (not (str/includes? % "$")) (not (contains? names %))
-                               (optional-entry? (vs/getprop spec %)))
-                         ks)
-            named (some #(and (not (str/includes? % "$")) (not (some #{%} out))) ks)]
-        (if (or named (vs/haskey spec "`$CHILD`")) out []))
-      [])))
-
-;; The spec less the optional entries the options leave out, one per set:
-;; validating their alternatives is the bulk of a client's construction.
-(defonce ^:private given-optspecs (atom {}))
-
-(defn- given-optspec [optspec opts]
-  (let [top (unused-optional optspec opts)
-        named (unused-optional (vs/getprop optspec "feature") (vs/getprop opts "feature"))]
-    (if (and (empty? top) (empty? named))
-      optspec
-      (or (get @given-optspecs [top named])
-          (let [spec (vs/clone optspec)]
-            (doseq [name top] (vs/delprop spec name))
-            (doseq [name named] (vs/delprop (vs/getprop spec "feature") name))
-            (swap! given-optspecs assoc [top named] spec)
-            spec)))))
-
-(defn u-make-options
-  "The client options, merged over the config's and validated. ctx: the
-  context atom. Returns a java.util.Map."
-  [ctx]
-  (let [options (or (oget ctx :options) (vs/jm))
-        custom-utils (vs/getprop options "utility")]
-    ;; A key naming a real utility member REPLACES it; anything else is
-    ;; attached as a custom extra. Shelving everything in :custom - a map
-    ;; nothing reads - made `{"utility" {"fetcher" ...}}`, the documented
-    ;; transport seam, a silent no-op here while ts honoured it.
-    (when (and (vs/ismap custom-utils) (oget ctx :utility))
-      (let [util (oget ctx :utility)
-            members (deref util)]
-        (doseq [item (or (vs/items custom-utils) [])]
-          (let [k (vs/getprop item 0)
-                v (vs/getprop item 1)
-                member (util-member k)]
-            (if (and member (not= member :custom) (contains? members member))
-              (oset! util member v)
-              (.put ^java.util.Map (oget util :custom) k v))))))
-    (let [;; `auth` nil is the documented way to disable auth outright, and
-          ;; u-prepare-auth honours it before it ever reads the apikey. It
-          ;; cannot survive validate: a stored null reads as "no value", so the
-          ;; optspec's `auth` default fires and the suppression silently
-          ;; becomes "use default auth" - transmitting the credential the
-          ;; caller withheld. Withhold the key for validate, then put the nil
-          ;; back. Same fix as ts/js/go makeOptions.
-          ;;
-          ;; `.containsKey` rather than a nil check on the value: the latter
-          ;; cannot tell an ABSENT auth from a suppressed one, and only the
-          ;; second is a suppression.
-          auth-suppressed (and (vs/ismap options)
-                               (.containsKey ^java.util.Map options "auth")
-                               (nil? (.get ^java.util.Map options "auth")))
-          opts0 (let [c (vs/clone options)] (if (vs/ismap c) c (vs/jm)))
-          _ (when auth-suppressed (.remove ^java.util.Map opts0 "auth"))
-          ;; Feature add-order. options.feature may be given as an ordered
-          ;; ARRAY of {name active ...opts} entries (array position = add
-          ;; order) or a {name {opts}} map. Normalize an array to a map (so
-          ;; merge/validate/init are unchanged) and remember the explicit
-          ;; order; a map defaults to test-first so the `test` mock transport
-          ;; is the base of the transport wrapper chain.
-          explicit-order
-          (let [feature-raw (vs/getprop opts0 "feature")]
-            (when (vs/islist feature-raw)
-              (let [fmap (vs/jm) order (vs/jt)]
-                (doseq [entry (vec feature-raw)]
-                  (when (vs/ismap entry)
-                    (let [nm (vs/getprop entry "name")]
-                      (when (string? nm)
-                        (let [fopts (vs/clone entry)]
-                          (vs/delprop fopts "name")
-                          (.put ^java.util.Map fmap nm fopts)
-                          (.add ^java.util.List order nm))))))
-                (.put ^java.util.Map opts0 "feature" fmap)
-                order)))
-          config (or (oget ctx :config) (vs/jm))
-          cfgopts (let [c (vs/getprop config "options")] (if (vs/ismap c) c (vs/jm)))
-          _ (feature-defaults! opts0 (vs/getprop config "feature"))
-          ;; THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-          ;;
-          ;; Built from the model: main.kit.optspec for the standard
-          ;; options, plus one entry per feature this target carries, from
-          ;; that feature's own config.options / config.optspec. Editing
-          ;; this file to add an option would put it back where it was —
-          ;; one of twenty hand-maintained copies of a schema nothing
-          ;; cross-checked — so add it to the model instead.
-          optspec @optspec-parsed
-          ;; The secret registry exists BEFORE validation, fed from the raw
-          ;; input, so the constructor's own rejection of a mistyped
-          ;; credential is clean too. A shallow merge over the schema
-          ;; defaults: the clean block is flat.
-          cleancfg (make-clean-config
-                    (let [out (vs/jm)]
-                      (doseq [src [(vs/getprop optspec "clean") (vs/getprop cfgopts "clean")
-                                   (vs/getprop opts0 "clean")]]
-                        (when (vs/ismap src)
-                          (doseq [k (vs/keysof src)] (.put ^java.util.Map out k (vs/getprop src k)))))
-                      out))
-          cleanctx (atom {:cleancfg cleancfg})
-          _ (clean-add-options cleanctx (omit-keys opts0 ["clean"]))
-          _ (doseq [raw (concat (splitvalues (vs/getpath cfgopts "clean.values"))
-                                (splitvalues (vs/getpath opts0 "clean.values")))]
-              (u-clean-add cleanctx raw))
-          sdkname (let [n (vs/getpath config "main.name")]
-                    (if (and (string? n) (seq n)) n "SDK"))
-          ;; The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-          scheme (auth-scheme ctx cleanctx config options sdkname)
-          scheme-auth (when scheme (vs/getprop scheme "auth"))
-          cfgopts (if (vs/ismap scheme-auth)
-                    (doto ^java.util.Map (vs/clone cfgopts) (.put "auth" scheme-auth))
-                    cfgopts)
-          sys-fetch (vs/getpath opts0 "system.fetch")
-          ;; Cloned: merge writes through the nested maps of what it reads.
-          merged (vs/merge (vs/jt (vs/jm) (vs/clone cfgopts) opts0))
-          validated (try (vs/validate merged (given-optspec optspec merged))
-                         (catch RuntimeException e
-                           (throw (RuntimeException. ^String (u-clean cleanctx (str (.getMessage e)))))))
-          opts (if (vs/ismap validated) validated (vs/jm))
-          ;; Restore the suppression the optspec default would otherwise erase.
-          _ (when auth-suppressed (.put ^java.util.Map opts "auth" nil))
-          testmode (or (true? (vs/getpath opts "test.active"))
-                       (true? (vs/getpath opts "feature.test.active")))
-          ;; A server named by the caller gives the base URL, unless the caller
-          ;; gave one, and its own variables' defaults.
-          wanted (vs/getprop options "server")
-          server (if (string? wanted)
-                   (let [servers (vs/getprop config "servers")
-                         declared (filter #(and (vs/ismap %) (string? (vs/getprop % "name")))
-                                          (if (vs/islist servers) (seq servers) []))
-                         named (first (filter #(= wanted (vs/getprop % "name")) declared))]
-                     (when (nil? named)
-                       (sdk-throw (ctx-error ctx "server_unknown"
-                                    (u-clean cleanctx
-                                             (str sdkname ": no server is named '" wanted
-                                                  "': the API declares "
-                                                  (if (seq declared)
-                                                    (str/join ", " (map #(vs/getprop % "name") declared))
-                                                    "none"))))))
-                     (let [given-base (vs/getprop options "base")]
-                       (when-not (and (string? given-base) (seq given-base))
-                         (vs/setprop opts "base" (vs/getprop named "url"))))
-                     (let [v (vs/getprop named "variables")] (if (vs/ismap v) v (vs/jm))))
-                   (let [v (vs/getprop opts "server")] (if (vs/ismap v) v (vs/jm))))
-          ;; Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-          ;; Every placeholder must resolve to a non-empty value: from the
-          ;; server variables. A placeholder that resolves to "" is a
-          ;; construction ERROR in live mode - the URL cannot work - but in test
-          ;; mode substitutes the deterministic value "test-<name>" so offline
-          ;; tests need no configuration.
-          ;;
-          ;; Accepting `server` in the option spec without this is a trap: the
-          ;; option validates and is then ignored, so a templated URL still
-          ;; reaches the wire with a literal {name} in it.
-          base (vs/getprop opts "base")
-          _ (when (and (string? base) (.contains ^String base "{"))
-              (let [resolved (str/replace
-                               base #"\{([A-Za-z0-9_]+)\}"
-                               (fn [[_ name]]
-                                 (let [v (vs/getprop server name)
-                                       v (if (string? v) v "")]
-                                   (cond
-                                     (seq v) v
-                                     testmode (str "test-" name)
-                                     :else
-                                     (throw (IllegalArgumentException.
-                                              (str sdkname ": the server variable '" name
-                                                   "' is required: the API base URL is '" base
-                                                   "' - pass {\"server\" {\"" name "\" \"...\"}}"
-                                                   " in the SDK options")))))))]
-                (vs/setprop opts "base" resolved)))
-          ;; An active feature is one this SDK generates, or one an extend atom
-          ;; carries: the constructor can add no other.
-          _ (let [cfgf (vs/getprop config "feature")
-                  generated (vec (sort (map str (if (vs/ismap cfgf) (or (vs/keysof cfgf) []) []))))
-                  ext (vs/getprop opts "extend")
-                  known (into (set generated)
-                              (keep #(when (instance? clojure.lang.Atom %) (:name @%))
-                                    (if (vs/islist ext) (vec ext) [])))
-                  fmap (vs/getprop opts "feature")
-                  unknown (first (filter #(and (true? (vs/getprop (vs/getprop fmap %) "active"))
-                                               (not (contains? known %)))
-                                         (sort (map str (if (vs/ismap fmap) (or (vs/keysof fmap) []) [])))))]
-              (when unknown
-                (sdk-throw (ctx-error ctx "feature_unknown"
-                             (u-clean cleanctx
-                                      (str sdkname ": no feature is named '" unknown
-                                           "': the SDK generates "
-                                           (if (seq generated) (str/join ", " generated) "none")))))))
-          ;; Refused without the credential the scheme needs, unless auth is
-          ;; off, the client is in test mode, or the secrets feature supplies it
-          ;; later.
-          missing (let [cred (or (when scheme (vs/getprop scheme "credential"))
-                                 (vs/getprop config "credential"))]
-                    (vec (filter (fn [cname]
-                                   (and (string? cname)
-                                        (let [v (vs/getprop opts cname)]
-                                          (not (and (string? v) (seq v))))))
-                                 (if (vs/islist cred) (seq cred) []))))
-          _ (when (and (seq missing) (not auth-suppressed) (not testmode)
-                       (not (secrets-active? opts)))
-              (sdk-throw (ctx-error ctx "auth_required"
-                           (u-clean cleanctx
-                                    (str sdkname ": the API requires a credential: set the "
-                                         (str/join " and " missing) " option"
-                                         (if (> (count missing) 1) "s" "")
-                                         ", or, for a client that calls only endpoints needing"
-                                         " no credential, pass {\"auth\" nil}")))))
-          _ (when (and scheme (not auth-suppressed))
-              (let [optauth (vs/getprop opts "auth")]
-                (when (vs/ismap optauth)
-                  (.put ^java.util.Map optauth "scheme" (vs/getprop scheme "name"))))
-              (when (and (= "hmac" (vs/getprop scheme "kind")) (not testmode)
-                         (not (true? (vs/getpath opts "feature.hmac.active"))))
-                (let [cfgf (vs/getprop config "feature")
-                      carried (and (vs/ismap cfgf) (some? (vs/getprop cfgf "hmac")))]
-                  (sdk-throw (ctx-error ctx "hmac_inactive"
-                               (u-clean cleanctx
-                                        (str sdkname ": the auth scheme '" (vs/getprop scheme "name")
-                                             "' signs every request, and the hmac feature that signs "
-                                             (if carried "is not active: set feature.hmac.active, or"
-                                                 "is not in this SDK:")
-                                             " choose another scheme with auth.scheme")))))))]
-      (when sys-fetch
-        (when (not (vs/ismap (vs/getprop opts "system"))) (.put ^java.util.Map opts "system" (vs/jm)))
-        (.put ^java.util.Map (vs/getprop opts "system") "fetch" sys-fetch))
-      (let [;; Resolve the feature add-order: an explicit array order (above)
-            ;; wins, and the names it leaves out follow it test-first, then
-            ;; sorted, so the outcome is deterministic and `test` is the base
-            ;; transport of a map.
-            feature-order
-            (let [fmap (let [f (vs/getprop opts "feature")] (if (vs/ismap f) f (vs/jm)))
-                  given (set (or explicit-order []))
-                  names (vec (sort (remove given (map str (or (vs/keysof fmap) [])))))
-                  order (vs/jt)]
-              (doseq [n (or explicit-order [])] (.add ^java.util.List order n))
-              (when (some #(= % "test") names) (.add ^java.util.List order "test"))
-              (doseq [n names] (when (not= n "test") (.add ^java.util.List order n)))
-              order)
-            derived (vs/jm "featureorder" feature-order)]
-        (.put ^java.util.Map derived "testmode" testmode)
-        (when (and scheme (not auth-suppressed))
-          (.put ^java.util.Map derived "scheme" (vs/clone scheme)))
-        (.put ^java.util.Map opts "__derived__" derived)
-        ;; Beside the options, not in them: options-map hands them to callers.
-        (oset! ctx :cleancfg cleancfg)
-        ;; Again over the merged result: the config's own defaults can carry one.
-        (clean-add-options cleanctx (omit-keys opts ["clean" "__derived__"]))
-        opts))))
+;; make-options builds the option table every read goes through. Loaded, not
+;; required, for the reason prepare_auth is.
+(load "make_options")
 
 ;; ---------------------------------------------------------------------------
 ;; File transfers: what a request that moves a slot's bytes is held to beyond
@@ -2819,10 +2672,6 @@
 (def ^:private IDEMPOTENT #{"GET" "HEAD" "OPTIONS" "PUT" "DELETE" "TRACE"})
 
 (defn- deref-of [x] (if (instance? clojure.lang.IDeref x) @x x))
-
-(defn- ctx-options [ctx]
-  (let [client (when (instance? clojure.lang.IDeref ctx) (oget ctx :client))]
-    (deref-of (:options client))))
 
 ;; The transfer record a request carries: the fetch definition's mark, else
 ;; the call's own.
@@ -2848,12 +2697,12 @@
 
 ;; Zero switches a limit off.
 (defn transfer-limits [ctx]
-  (let [o (vs/getpath (ctx-options ctx) "feature.binary")]
+  (let [o (feature-options ctx "binary")]
     {:connect (numeric-option (vs/getprop o "connect") TRANSFER-CONNECT)
      :idle (numeric-option (vs/getprop o "idle") TRANSFER-IDLE)}))
 
 (defn header [headers nm]
-  (or (some (fn [item] (when (= nm (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+  (or (some (fn [item] (when (= nm (lower (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
             (or (when (vs/ismap headers) (vs/items headers)) []))
       ""))
 
@@ -2883,11 +2732,11 @@
 ;; The codings an answer lists, "" where it lists none but identity.
 (defn content-coding [headers]
   (->> (str/split (header headers "content-encoding") #",")
-       (map #(str/lower-case (str/trim %)))
+       (map #(lower (str/trim %)))
        (remove #{"" "identity"})
        (str/join ", ")))
 
-(defn essence [t] (-> (str (or t "")) (str/split #";" 2) first (or "") str/trim str/lower-case))
+(defn essence [t] (-> (str (or t "")) (str/split #";" 2) first (or "") str/trim lower))
 
 ;; A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
 (defn declared-type? [point answered]
@@ -3024,9 +2873,9 @@
                 out))))))))
 
 (defn transfer-hosts [ctx]
-  (let [l (vs/getpath (ctx-options ctx) "feature.binary.hosts")]
+  (let [l (feature-option ctx "binary" "hosts")]
     (if (vs/islist l)
-      (vec (for [h l :when (and (string? h) (not= "" h))] (str/lower-case (str/trim h))))
+      (vec (for [h l :when (and (string? h) (not= "" h))] (lower (str/trim h))))
       [])))
 
 (defn transfer-streamed? [fetchdef]
@@ -3038,11 +2887,11 @@
 ;; A method whose request may be sent again with the same effect, or one the
 ;; idempotency feature keyed.
 (defn transfer-idempotent? [ctx fetchdef]
-  (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))
-        key (vs/getpath (ctx-options ctx) "feature.idempotency.header")
-        key (str/lower-case (if (and (string? key) (not= "" key)) key "idempotency-key"))]
+  (let [method (upper (str (or (vs/getprop fetchdef "method") "GET")))
+        key (feature-option ctx "idempotency" "header")
+        key (lower (if (and (string? key) (not= "" key)) key "idempotency-key"))]
     (boolean (or (contains? IDEMPOTENT method)
-                 (some #(= key (str/lower-case (str (vs/getprop % 0))))
+                 (some #(= key (lower (str (vs/getprop % 0))))
                        (or (vs/items (vs/getprop fetchdef "headers")) []))))))
 
 (defn- byte-count [v]
@@ -3066,7 +2915,7 @@
          "bytes" (if (number? n) (long n) (byte-count body))}))))
 
 (defn- port-part [^URI uri]
-  (let [port (.getPort uri) scheme (str/lower-case (str (.getScheme uri)))]
+  (let [port (.getPort uri) scheme (lower (str (.getScheme uri)))]
     (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port))))
 
 (declare u-clean-add)
@@ -3100,22 +2949,22 @@
             (transfer-register-capability ctx (str to))))
         (catch Exception _ nil)))))
 
-(defn- loopback? [^URI uri] (contains? LOOPBACK (str/lower-case (str (.getHost uri)))))
+(defn- loopback? [^URI uri] (contains? LOOPBACK (lower (str (.getHost uri)))))
 
 (defn- transfer-origin [^URI uri]
-  [(str/lower-case (str (.getScheme uri))) (str/lower-case (str (.getHost uri))) (str (port-part uri))])
+  [(lower (str (.getScheme uri))) (lower (str (.getHost uri))) (str (port-part uri))])
 
 ;; Why a file transfer may not take a redirect hop, or nil.
 (defn transfer-hop-refusal [ctx transfer fetchdef from-url to-url]
   (let [from (URI/create from-url)
         to (URI/create to-url)
         hosts (transfer-hosts ctx)
-        host (str/lower-case (str (.getHost to)))
+        host (lower (str (.getHost to)))
         listed (boolean (some (hash-set host (str host (port-part to)) (str host ":" (.getPort to))) hosts))
-        scheme (str/lower-case (str (.getScheme to)))]
+        scheme (lower (str (.getScheme to)))]
     (cond
       (not (#{"http" "https"} scheme)) "it leaves http and https"
-      (and (= "https" (str/lower-case (str (.getScheme from)))) (= "http" scheme)) "it leaves https for http"
+      (and (= "https" (lower (str (.getScheme from)))) (= "http" scheme)) "it leaves https for http"
       (= (transfer-origin from) (transfer-origin to)) nil
       (and (transfer-upload? transfer fetchdef) (not listed)) "an upload never follows a redirect to another origin"
       (and (seq hosts) (not listed)) "its host is not one the binary feature's hosts option names"
@@ -3240,17 +3089,21 @@
 
 ;; The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 ;; the authority. Empty is unset: nil for neither, and a message for a pin
-;; that is not one.
-(defn tls-trust [options]
-  (let [text (fn [k] (let [v (vs/getpath options (str "tls." k))] (if (string? v) (str/trim v) "")))
-        fingerprint (text "fingerprint")
-        ca (text "ca")
-        pin (-> (str/lower-case fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
-    (cond
-      (and (= "" fingerprint) (= "" ca)) nil
-      (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
-      "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
-      :else {:pin (if (= "" fingerprint) "" pin) :ca ca})))
+;; that is not one. Given an options map, it reads both at their paths.
+(defn tls-trust
+  ([options]
+   (tls-trust (vs/getpath options (:path (OPTION "tls.fingerprint")))
+              (vs/getpath options (:path (OPTION "tls.ca")))))
+  ([fingerprintopt caopt]
+   (let [text (fn [v] (if (string? v) (str/trim v) ""))
+         fingerprint (text fingerprintopt)
+         ca (text caopt)
+         pin (-> (lower fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
+     (cond
+       (and (= "" fingerprint) (= "" ca)) nil
+       (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
+       (str (:path (OPTION "tls.fingerprint")) " is not a SHA-256 fingerprint of 64 hex digits")
+       :else {:pin (if (= "" fingerprint) "" pin) :ca ca}))))
 
 (defn- refuse-cert [msg]
   (throw (java.security.cert.CertificateException. ^String msg)))
@@ -3283,7 +3136,8 @@
               (when authority (.checkServerTrusted ^javax.net.ssl.X509TrustManager authority chain auth))
               (let [^java.security.cert.X509Certificate leaf (aget chain 0)]
                 (when (not= pin (sha256-hex (.getEncoded leaf)))
-                  (refuse-cert "the server's certificate is not the one tls.fingerprint names"))
+                  (refuse-cert (str "the server's certificate is not the one "
+                                   (:path (OPTION "tls.fingerprint")) " names")))
                 (.checkValidity leaf)))
             (getAcceptedIssuers [_] (make-array java.security.cert.X509Certificate 0))))]
     (doto (javax.net.ssl.SSLContext/getInstance "TLS")
@@ -3318,7 +3172,7 @@
 ;; answer whatever the request asked for. Deflate is zlib-wrapped, or raw as
 ;; some servers send it.
 (defn- decode-body ^bytes [^bytes body encoding]
-  (let [enc (str/lower-case (str/trim (str encoding)))
+  (let [enc (lower (str/trim (str encoding)))
         n (if (nil? body) 0 (alength body))]
     (cond
       (zero? n) body
@@ -3342,7 +3196,7 @@
 (defn- body-publisher [fetchdef clock]
   (let [given (vs/getprop fetchdef "body")
         streamed (and (instance? java.io.InputStream given) (= "half" (vs/getprop fetchdef "duplex")))
-        length (some (fn [item] (when (= "content-length" (str/lower-case (str (vs/getprop item 0))))
+        length (some (fn [item] (when (= "content-length" (lower (str (vs/getprop item 0))))
                                   (Long/parseLong (str (vs/getprop item 1)))))
                      (or (vs/items (vs/getprop fetchdef "headers")) []))]
     (if streamed
@@ -3362,7 +3216,7 @@
 ;; A GET-only live run refuses any other method before it is sent. The error
 ;; names the path alone: the query can carry a credential.
 (defn getonly-refusal [ctx fullurl method-str]
-  (let [method (str/upper-case (str method-str))
+  (let [method (upper (str method-str))
         method (if (= "" method) "GET" method)]
     (when (and (= "TRUE" (System/getenv "VOXGIG_GETONLY_GUARD")) (not= "GET" method))
       (let [rest-url (if (str/includes? fullurl "://")
@@ -3383,7 +3237,7 @@
     (try
       (let [builder (HttpRequest/newBuilder (URI/create fullurl))
             has-ua (atom false)]
-        (.method builder (str/upper-case method-str) (body-publisher fetchdef clock))
+        (.method builder (upper method-str) (body-publisher fetchdef clock))
         ;; A bound in milliseconds, for a caller beneath the timeout feature;
         ;; a file transfer is timed by its clock instead.
         (let [bound (vs/getprop fetchdef "timeout")]
@@ -3391,8 +3245,8 @@
             (.timeout builder (java.time.Duration/ofMillis (long bound)))))
         (doseq [item (or (vs/items headers) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-            (when (and (string? v) (not (RESTRICTED-HEADERS (str/lower-case (str k)))))
-              (when (= (str/lower-case (str k)) "user-agent") (reset! has-ua true))
+            (when (and (string? v) (not (RESTRICTED-HEADERS (lower (str k)))))
+              (when (= (lower (str k)) "user-agent") (reset! has-ua true))
               (.setHeader builder (str k) v))))
         ;; The default User-Agent is recorded with the headers the request sent.
         (when-not @has-ua
@@ -3402,7 +3256,7 @@
         (let [streamed (= "half" (vs/getprop fetchdef "duplex"))
               transfer (vs/getprop fetchdef "transfer")
               reading (and (instance? java.util.Map transfer) (= "read" (vs/getprop transfer "direction"))
-                           (= "GET" (str/upper-case method-str)))
+                           (= "GET" (upper method-str)))
               ;; A streamed body is never sent twice by the client itself.
               client (client-for (or streamed (= "manual" (vs/getprop fetchdef "redirect"))) trust)
               handler (if reading (HttpResponse$BodyHandlers/ofInputStream) (HttpResponse$BodyHandlers/ofByteArray))
@@ -3448,7 +3302,7 @@
 (defn- answer-headers [resp]
   (let [resp-headers (vs/jm)]
     (doseq [[k vlist] (.map (.headers ^java.net.http.HttpResponse resp))]
-      (.put ^java.util.Map resp-headers (str/lower-case k) (str/join "," vlist)))
+      (.put ^java.util.Map resp-headers (lower k) (str/join "," vlist)))
     resp-headers))
 
 ;; A file's 2xx body as the caller takes it: the response's InputStream,
@@ -3647,28 +3501,29 @@
     (if (not= (client-mode client) "live")
       [nil (ctx-error ctx "fetch_mode_block"
                       (str "Request blocked by mode: \"" (client-mode client) "\" (URL was: \"" fullurl "\")"))]
-      (let [options (client-options-map client)]
-        (if (= true (vs/getpath options "feature.test.active"))
-          [nil (ctx-error ctx "fetch_test_block"
-                          (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
-          (let [sys-fetch (vs/getpath options "system.fetch")
-                ;; A request that moves a file asks any fetch not to follow,
-                ;; and the hop rule decides each redirect, unless the caller set one.
-                governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
-                follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
-            (when (and governed (instance? java.util.Map fetchdef)) (.put ^java.util.Map fetchdef "redirect" "manual"))
-            (cond
-              (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
-                                     trust (tls-trust options)]
-                                 (cond
-                                   refused [nil refused]
-                                   (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
-                                   :else (follow-redirects ctx fullurl fetchdef
-                                                           (fn [u d] (default-http-fetch u d trust ctx)) governed follows)))
-              (vs/isfunc sys-fetch)
-              (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
-                (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))
-              :else [nil (ctx-error ctx "fetch_invalid" "system.fetch is not a valid function")])))))))
+      (if (= true (feature-option ctx "test" "active"))
+        [nil (ctx-error ctx "fetch_test_block"
+                        (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
+        (let [sys-fetch (option ctx (OPTION "system.fetch"))
+              ;; A request that moves a file asks any fetch not to follow,
+              ;; and the hop rule decides each redirect, unless the caller set
+              ;; one. Asked in a copy: a retry sends the same definition again.
+              governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
+              follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
+          (cond
+            (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
+                                   trust (tls-trust (option ctx (OPTION "tls.fingerprint"))
+                                                    (option ctx (OPTION "tls.ca")))]
+                               (cond
+                                 refused [nil refused]
+                                 (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
+                                 :else (follow-redirects ctx fullurl fetchdef
+                                                         (fn [u d] (default-http-fetch u d trust ctx)) governed follows)))
+            (vs/isfunc sys-fetch)
+            (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
+              (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))
+            :else [nil (ctx-error ctx "fetch_invalid"
+                                  (str (:path (OPTION "system.fetch")) " is not a valid function"))]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The base utility map (keys mirror the reference utility members).

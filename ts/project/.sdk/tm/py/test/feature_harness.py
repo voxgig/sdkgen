@@ -21,10 +21,9 @@ from projectname_sdk.core.control import ProjectNameControl
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.spec import ProjectNameSpec
-from projectname_sdk.utility.clean import clean_util, clean_add_util, make_clean_config
-from projectname_sdk.schema import OPTSPEC
+from projectname_sdk.utility.clean import clean_add_util, clean_defaults, clean_util, make_clean_config
 
-from test.runner import at_home, at_path
+from test.runner import at_path
 
 
 # True when this SDK was generated with the named feature.
@@ -36,7 +35,7 @@ def has_feature(name):
 # A clean registry of the client's own, as make_options builds it, with the
 # given secret values registered and, where given, its own sensitive key names.
 def clean_config(*secrets, keys=None):
-    cleanopts = dict(at_home(OPTSPEC).get("clean") or {})
+    cleanopts = clean_defaults()
     if keys is not None:
         cleanopts["keys"] = keys
     cleancfg = make_clean_config(cleanopts)
@@ -142,9 +141,6 @@ class _Client:
         self.mode = mode
         self.features = []
         self.options = options
-
-    def options_map(self):
-        return self.options
 
 
 # Which request argument an operation reads, as the generated operation

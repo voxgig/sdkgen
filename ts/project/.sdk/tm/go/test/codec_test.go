@@ -410,10 +410,10 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 				if "raw" == rb["kind"] && writes {
 					point, opname := point, opname
 					out = append(out, codecCase{
-						name: label + " refuses a bare stream past maxBuffer, read no further",
+						name: label + " refuses a bare stream past limit.buffer, read no further",
 						run: func(t *testing.T, client *sdk.ProjectNameSDK, net *codecNet) {
 							small, err := sdk.NewProjectNameSDK(atPath(map[string]any{
-								"base": atHome(client.OptionsMap())["base"], "auth": nil, "maxBuffer": 1024}))
+								"base": atHome(client.Options())["base"], "auth": map[string]any{"active": false}, "limit": map[string]any{"buffer": 1024}}))
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -425,7 +425,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							perr, _ := err.(*sdk.ProjectNameError)
 							if nil == perr || "binary_too_large" != perr.Code ||
 								!strings.Contains(perr.Msg, "client.Binary.Stream(") {
-								t.Fatalf("a bare stream past maxBuffer was not refused: %v", err)
+								t.Fatalf("a bare stream past limit.buffer was not refused: %v", err)
 							}
 							if 4 < pulled.pulled {
 								t.Fatalf("the stream was read on to chunk %d", pulled.pulled)
@@ -575,7 +575,7 @@ func codecOp(ent sdk.ProjectNameEntityBase, opname string, args map[string]any) 
 }
 
 func TestCodec(t *testing.T) {
-	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil}))
+	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +623,7 @@ func TestCodec(t *testing.T) {
 			net.arrivals = nil
 			net.answer = codecAnswer{}
 			net.mu.Unlock()
-			client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": nil}))
+			client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": map[string]any{"active": false}}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -940,6 +940,7 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 	// A route with no path parameter names the one record held, so a record
 	// not held is asked of a client that holds none.
 	bare := sdk.TestSDK(map[string]any{"entity": map[string]any{ename: map[string]any{}}}, nil)
+	var explain map[string]any
 	ask := func(row codecMockRow) map[string]any {
 		opname, point := "load", readpoint
 		if "GET" != row.method {
@@ -958,7 +959,7 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 			held = bare
 		}
 		utility := held.GetUtility()
-		ctx := utility.MakeContext(map[string]any{"opname": opname, "ctrl": map[string]any{},
+		ctx := utility.MakeContext(map[string]any{"opname": opname, "ctrl": map[string]any{"explain": explain},
 			"reqmatch": match, "reqdata": match}, held.GetRootCtx())
 		ctx.Op = sdk.NewOperation(map[string]any{"entity": ename, "name": opname, "input": "match"})
 		ctx.Point = point
@@ -1008,6 +1009,24 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 	if 34 != len(etag) || '"' != etag[0] {
 		t.Fatalf("the etag is not strong: %s", etag)
 	}
+
+	// A route with no parameter keeps the explain record it finds, whose map
+	// the caller may be reading.
+	routed := readpoint
+	readpoint = map[string]any{}
+	for name, value := range routed {
+		readpoint[name] = value
+	}
+	readpoint["parts"] = []any{"one"}
+	earlier := map[string]any{"query": "q"}
+	explain = map[string]any{"test": earlier}
+	check(codecMockRow{method: "GET", status: 200, want: "0123456789"})
+	record, _ := explain["test"].(map[string]any)
+	if nil == record["slot"] || "q" != record["query"] || 1 != len(earlier) {
+		t.Fatalf("the explain record is %v, and the one before it %v", record, earlier)
+	}
+	readpoint, explain = routed, nil
+
 	whole := map[string]string{"content-length": "10"}
 	for _, row := range []codecMockRow{
 		{headers: map[string]any{"range": "bytes=2-4"}, status: 206, want: "234",
@@ -1159,7 +1178,7 @@ func codecOrigins(t *testing.T) {
 	defer other.Close()
 	otherbase = strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 
-	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil}))
+	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1236,9 +1255,11 @@ func codecOrigins(t *testing.T) {
 			if "read" == one.way {
 				want, _ = one.point["response"].(map[string]any)["media"].(string)
 			}
-			client, err := sdk.NewProjectNameSDK(atPath(signed(map[string]any{"base": api.URL, "apikey": originSecret, "secret": originSecret,
-				"clean":   map[string]any{"values": originSecret},
-				"headers": map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}})))
+			options := credential(originSecret, originSecret)
+			options["base"] = api.URL
+			options["clean"] = map[string]any{"values": []any{originSecret}}
+			options["headers"] = map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}
+			client, err := sdk.NewProjectNameSDK(atPath(signed(options)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1305,7 +1326,7 @@ func codecOrigins(t *testing.T) {
 
 // A live client, and a context to call its fetcher with directly.
 func codecLive(t *testing.T, base string, binary map[string]any) (*sdk.ProjectNameSDK, func() *core.Context) {
-	options := map[string]any{"base": base, "auth": nil, "clean": map[string]any{"values": originSecret}}
+	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "clean": map[string]any{"values": []any{originSecret}}}
 	if nil != binary {
 		options["feature"] = map[string]any{"binary": binary}
 	}
@@ -1661,7 +1682,7 @@ func (codecEndless) Read(buf []byte) (int, error) {
 // Without the binary feature, a slot's Bytes() holds the same type, identity
 // and length rules as the feature, through the same functions.
 func codecCoreRead(t *testing.T) {
-	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil}))
+	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1704,7 +1725,7 @@ func codecCoreRead(t *testing.T) {
 			}
 			return map[string]any{"status": status, "statusText": "OK", "headers": hm, "stream": body}, nil
 		}
-		client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://api.test", "auth": nil,
+		client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://api.test", "auth": map[string]any{"active": false},
 			"system": map[string]any{"fetch": fetch}}))
 		if err != nil {
 			t.Fatal(err)

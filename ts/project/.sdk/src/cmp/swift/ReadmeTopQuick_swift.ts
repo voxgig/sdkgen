@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,12 +7,13 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
+import { swiftVarName, swiftListMatch, swiftString, quickClient, quickOptions } from './utility_swift'
+
+import { LANG } from './Language_swift'
 
 
-// A type-correct Swift `Value` literal for a param: numeric/boolean/array/
-// object params render a typed literal; strings render the quoted placeholder.
-// The SDK's loose object model means every value is a `Value` inside a `VMap`.
+// A type-correct Swift `Value` literal for a param: a typed literal for a
+// number, boolean, array or object, else the quoted placeholder.
 function swiftLit(type: any, placeholder: string = 'example'): string {
   const k = canonScalarKey(type)
   if ('NULL' === k) return '.null'
@@ -28,14 +29,14 @@ function swiftLit(type: any, placeholder: string = 'example'): string {
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const { target, ctx$: { model } } = props
 
-  const SDK = model.const.Name + 'SDK'
   const MODULE = model.const.Name + 'Sdk'
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   // ProcessInfo, which reads the credential, is Foundation's.
@@ -44,17 +45,7 @@ import ${MODULE}
 ${showKey ? 'import Foundation\n' : ''}
 `)
 
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorLines = [
-    ...(showKey ? [`options.entries["apikey"] = .string(\n    ProcessInfo.processInfo.environment["${envName(model)}_APIKEY"] ?? "")`] : []),
-    ...(showSecret ? [`options.entries["secret"] = .string(\n    ProcessInfo.processInfo.environment["${envName(model)}_SECRET"] ?? "")`] : []),
-    ...(0 === svars.length ? [] : ['let server = VMap()',
-      ...svars.map((v: any) => `server.entries["${v.name}"] = .string("<${v.name}>")`),
-      'options.entries["server"] = .map(server)']),
-  ]
-  const ctor = 0 === ctorLines.length
-    ? `let client = ${SDK}()`
-    : ['let options = VMap()', ...ctorLines, `let client = ${SDK}(options)`].join('\n')
+  const ctor = quickClient(model, quickOptions(model, target, showKey, showSecret))
 
   Content(`${ctor}
 
@@ -65,6 +56,7 @@ ${showKey ? 'import Foundation\n' : ''}
     const eVar = swiftVarName(exampleEntity.name)
     const eNameLower = eName.toLowerCase()
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes an empty match.
     const idF = entityIdField(exampleEntity)
@@ -97,6 +89,16 @@ for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
 let ${eVar} = try client.${eName}().load(${loadArg}, nil)
 if let ${eVar}Entity = ${eVar}.asNative as? Entity {
     print(${eVar}Entity.data())
+}
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`// ${entityOpPhrase(primary, eNameLower)} (returns the entity, throws on error)
+let ${v} = try ${factory}.${primary}(${arg}, nil)
+if let ${v}Entity = ${v}.asNative as? Entity {
+    print(${v}Entity.data())
 }
 `)
     }

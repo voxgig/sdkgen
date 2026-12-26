@@ -123,8 +123,8 @@ class ProjectNameClean
 
     // A feature's name is not a field name: only the sensitive names inside
     // its settings count, so `secrets` does not make every setting a secret.
-    // Entity blocks (per-entity settings, seeded records) hold no credential,
-    // and nor do rbac's rules, keyed by entity and operation names.
+    // The test feature's entity data holds no credential, and nor do rbac's
+    // rules, keyed by entity and operation names.
     /**
      * @param ?ProjectNameContext $ctx
      * @param array<string, mixed> $opts
@@ -133,10 +133,7 @@ class ProjectNameClean
     public static function add_options(?ProjectNameContext $ctx, array $opts): void
     {
         $feature = $opts['feature'] ?? null;
-        unset($opts['feature'], $opts['entity']);
-        if (array_key_exists('test', $opts)) {
-            $opts['test'] = self::plain_settings($opts['test'], null);
-        }
+        unset($opts['feature']);
         self::add_sensitive($ctx, $opts);
         $feature = is_object($feature) ? get_object_vars($feature) : $feature;
         foreach (is_array($feature) ? $feature : [$feature] as $fname => $fopts) {
@@ -192,7 +189,7 @@ class ProjectNameClean
             : (is_array($cleanopts) ? $cleanopts : []);
         return (object)[
             'active' => ($opts['active'] ?? null) !== false,
-            'keys' => self::splitkeys($opts['keys'] ?? null),
+            'keys' => self::clean_keys($opts['keys'] ?? null),
             'values' => [],
             'mask' => is_string($opts['mask'] ?? null) ? $opts['mask'] : '[redacted]',
             'hint' => self::count($opts['hint'] ?? null, 0),
@@ -200,21 +197,29 @@ class ProjectNameClean
         ];
     }
 
-    // The comma-separated literal values a caller registers; a list is taken
-    // as-is for a caller that has one.
     /**
      * @param mixed $values
      * @return list<string>
      */
-    public static function splitvalues(mixed $values): array
+    public static function clean_values(mixed $values): array
     {
-        if (is_array($values)) {
-            return array_values(array_filter($values, 'is_string'));
+        return is_array($values) ? array_values(array_filter($values, 'is_string')) : [];
+    }
+
+    // Each clean setting's default: the table's where the spec holds a type, else the spec's.
+    /**
+     * @return array<string, mixed>
+     */
+    public static function defaults(): array
+    {
+        require_once __DIR__ . '/Option.php';
+        $out = [];
+        foreach (['active', 'keys', 'values', 'mask', 'hint', 'min'] as $key) {
+            $entry = ProjectNameOption::entry('clean.' . $key) ?? [];
+            $out[$key] = array_key_exists('default', $entry) ? $entry['default']
+                : ProjectNameOption::walk(ProjectNameSchema::optspec(), ProjectNameOption::path('clean.' . $key));
         }
-        $parts = preg_split('/\s*,\s*/', null === $values ? '' : (string)$values) ?: [];
-        return array_values(array_filter($parts, function (string $v): bool {
-            return '' !== $v;
-        }));
+        return $out;
     }
 
     // A context without a registry (make_error is reached with a bare one)
@@ -225,13 +230,7 @@ class ProjectNameClean
         if (null !== $ctx && $ctx->cleancfg instanceof \stdClass) {
             return $ctx->cleancfg;
         }
-        require_once __DIR__ . '/Option.php';
-        $spec = [];
-        foreach (['active', 'keys', 'mask', 'hint', 'min'] as $key) {
-            $spec[$key] = ProjectNameOption::walk(ProjectNameSchema::optspec(),
-                ProjectNameOption::path('clean.' . $key));
-        }
-        return self::config($spec);
+        return self::config(self::defaults());
     }
 
     private static function normkey(mixed $key): string
@@ -239,12 +238,12 @@ class ProjectNameClean
         return str_replace(['-', '_'], '', strtolower((string)$key));
     }
 
-    private static function splitkeys(mixed $keys): array
+    // The names a list of keys gives, each as a key is compared.
+    private static function clean_keys(mixed $keys): array
     {
-        $parts = preg_split('/\s*,\s*/', null === $keys ? '' : (string)$keys) ?: [];
         $out = [];
-        foreach ($parts as $part) {
-            $nk = self::normkey($part);
+        foreach (self::clean_values($keys) as $key) {
+            $nk = self::normkey($key);
             if ('' !== $nk) {
                 $out[] = $nk;
             }
@@ -252,14 +251,12 @@ class ProjectNameClean
         return $out;
     }
 
-    // The spec carries numbers as strings, so every target reads it alike.
     private static function count(mixed $val, int $dflt): int
     {
-        if (!is_numeric($val)) {
-            return $dflt;
+        if (is_float($val) && is_finite($val) && floor($val) === $val) {
+            $val = (int)$val;
         }
-        $n = (int)floor((float)$val);
-        return 0 <= $n ? $n : $dflt;
+        return is_int($val) && 0 <= $val ? $val : $dflt;
     }
 
     // The encoded forms a value travels in: Basic and Bearer both carry

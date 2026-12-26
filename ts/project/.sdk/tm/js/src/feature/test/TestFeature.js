@@ -32,6 +32,17 @@ function ownIdField(config, getpath, entityName) {
 }
 
 
+// Whether a route takes this parameter beside `{id}`. The key then stands for
+// `id` alone, and the seed says what the parameter holds.
+function besideId(config, getpath, entityName, field) {
+  return field !== declaredIdField(config, getpath, entityName) &&
+    ['load', 'remove', 'update', 'patch'].some((opname) =>
+      (getpath(config, ['entity', entityName, 'op', opname, 'points']) || [])
+        .map(pathParams)
+        .some((names) => names.includes('id') && names.includes(field)))
+}
+
+
 // The keys besides `id` a record is found by: declared field, then route param.
 function ownIdFields(config, getpath, entityName) {
   const fields = [ownIdField(config, getpath, entityName), routeIdField(config, getpath, entityName)]
@@ -370,8 +381,11 @@ class TestFeature extends BaseFeature {
     walk(entity, (k, v, _parent, path) => {
       if (2 === size(path)) {
         setprop(v, 'id', k)
-        for (const idField of ownIdFields(ctx.config, struct.getpath, String(path[0]))) {
-          setprop(v, idField, k)
+        const name = String(path[0])
+        for (const idField of ownIdFields(ctx.config, struct.getpath, name)) {
+          if (null == struct.getprop(v, idField) || !besideId(ctx.config, struct.getpath, name, idField)) {
+            setprop(v, idField, k)
+          }
         }
       }
       return v
@@ -879,17 +893,22 @@ class TestFeature extends BaseFeature {
         const v = paramValue(ctx, ctx.point, k)
         const ka = getprop(op.alias, k)
 
-        let qor = [{ [k]: v }]
-        if (null != ka) {
-          qor.push({ [ka]: v })
-        }
-
-        // An ALTERNATIVE, never a replacement: the parameter name still
-        // matches a record that happens to carry it flat, so a seed written
-        // either way is found. `$OR` is what makes that safe.
         const kf = getprop(idfrom, k)
-        if (null != kf && k !== kf) {
-          qor.push(nest(kf, v))
+
+        let qor = []
+        // A record's id is its map key, so a number is also tried as its text.
+        for (const form of 'number' === typeof v ? [v, String(v)] : [v]) {
+          qor.push({ [k]: form })
+          if (null != ka) {
+            qor.push({ [ka]: form })
+          }
+
+          // An ALTERNATIVE, never a replacement: the parameter name still
+          // matches a record that happens to carry it flat, so a seed written
+          // either way is found. `$OR` is what makes that safe.
+          if (null != kf && k !== kf) {
+            qor.push(nest(kf, form))
+          }
         }
 
         qor = { '`$OR`': qor }

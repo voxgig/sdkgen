@@ -11,6 +11,9 @@
 -- The tls option's ca replaces the store of (1) and (4); its fingerprint
 -- stands in for (1) and (4), and leaves (2) in force with the dates checked.
 
+local OPTION = require("utility.option").OPTION
+local ascii = require("utility.ascii")
+
 local M = {}
 
 -- Bundles, then hashed directories, where systems keep their trusted roots.
@@ -107,7 +110,7 @@ end
 
 
 local function unbracket(host)
-  return (string.gsub(string.lower(host), "^%[(.*)%]$", "%1"))
+  return (string.gsub(ascii.lower(host), "^%[(.*)%]$", "%1"))
 end
 
 local function is_address(host)
@@ -117,7 +120,7 @@ end
 -- A DNS name against one certificate name: a wildcard stands for the whole
 -- left-most label, and never for a label of a public suffix alone.
 local function name_matches(pattern, host)
-  pattern = string.lower(pattern)
+  pattern = ascii.lower(pattern)
   if pattern == host then
     return true
   end
@@ -140,7 +143,7 @@ local function certifies(cert, host)
   local san = ext[SAN] or {}
   if is_address(host) then
     for _, ip in ipairs(san.iPAddress or {}) do
-      if string.lower(ip) == host then
+      if ascii.lower(ip) == host then
         return true
       end
     end
@@ -166,19 +169,17 @@ end
 -- The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 -- the authority. Empty is unset; nil for neither, and the reason for a pin
 -- that is not one.
-function M.trust(options)
-  local tls = type(options) == "table" and options.tls or nil
-  local function text(key)
-    local v = type(tls) == "table" and tls[key] or nil
+function M.trust(fingerprintopt, caopt)
+  local function text(v)
     return type(v) == "string" and (string.gsub(v, "^%s*(.-)%s*$", "%1")) or ""
   end
-  local fingerprint, ca = text("fingerprint"), text("ca")
+  local fingerprint, ca = text(fingerprintopt), text(caopt)
   if fingerprint == "" and ca == "" then
     return nil
   end
-  local pin = string.gsub(string.gsub(string.lower(fingerprint), "^sha256:", ""), ":", "")
+  local pin = string.gsub(string.gsub(ascii.lower(fingerprint), "^sha256:", ""), ":", "")
   if fingerprint ~= "" and string.find(pin, "^" .. string.rep("%x", 64) .. "$") == nil then
-    return nil, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+    return nil, OPTION["tls.fingerprint"].path .. " is not a SHA-256 fingerprint of 64 hex digits"
   end
   return { pin = fingerprint ~= "" and pin or nil, ca = ca }
 end
@@ -190,7 +191,7 @@ local function ca_context(ssl, ca)
   local file = os.tmpname()
   local f = io.open(file, "w")
   if f == nil then
-    return nil, "tls.ca cannot be written for the TLS library to read"
+    return nil, OPTION["tls.ca"].path .. " cannot be written for the TLS library to read"
   end
   f:write(ca)
   f:close()
@@ -199,7 +200,7 @@ local function ca_context(ssl, ca)
   })
   os.remove(file)
   if ctx == nil then
-    return nil, "tls.ca holds no PEM certificate: " .. tostring(err)
+    return nil, OPTION["tls.ca"].path .. " holds no PEM certificate: " .. tostring(err)
   end
   return ctx
 end
@@ -244,7 +245,7 @@ end
 -- socket.http's `create` for an https URL: a connection verified before any
 -- byte of the request is written. Nil and the reason when it cannot verify.
 function M.create(fullurl, trust)
-  if string.find(string.lower(fullurl), "^https:") == nil then
+  if string.find(ascii.lower(fullurl), "^https:") == nil then
     return nil
   end
   local ok, ssl = pcall(require, "ssl")
@@ -279,9 +280,10 @@ function M.create(fullurl, trust)
         socket.try(nil, "certificate verify failed: the certificate does not name " .. host)
       end
       if trust ~= nil and trust.pin ~= nil then
-        if string.lower(string.gsub(cert:digest("sha256") or "", ":", "")) ~= trust.pin then
+        if ascii.lower(string.gsub(cert:digest("sha256") or "", ":", "")) ~= trust.pin then
           self.sock:close()
-          socket.try(nil, "the server's certificate is not the one tls.fingerprint names")
+          socket.try(nil, "the server's certificate is not the one " ..
+            OPTION["tls.fingerprint"].path .. " names")
         end
         if trust.ca == "" and not cert:validat(os.time()) then
           self.sock:close()

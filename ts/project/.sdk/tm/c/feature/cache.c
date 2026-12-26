@@ -7,8 +7,8 @@
 // cryptographic commitment.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,7 +49,7 @@ typedef struct {
 static char* str_upper(const char* s) {
   size_t n = strlen(s);
   char* r = (char*)malloc(n + 1);
-  for (size_t i = 0; i < n; i++) r[i] = (char)toupper((unsigned char)s[i]);
+  for (size_t i = 0; i < n; i++) r[i] = (char)ascii_upper((unsigned char)s[i]);
   r[n] = '\0';
   return r;
 }
@@ -57,7 +57,7 @@ static char* str_upper(const char* s) {
 static char* str_lower(const char* s) {
   size_t n = strlen(s);
   char* r = (char*)malloc(n + 1);
-  for (size_t i = 0; i < n; i++) r[i] = (char)tolower((unsigned char)s[i]);
+  for (size_t i = 0; i < n; i++) r[i] = (char)ascii_lower((unsigned char)s[i]);
   r[n] = '\0';
   return r;
 }
@@ -76,13 +76,13 @@ static bool option_list_match(voxgig_value* options, const char* key,
       voxgig_value* item = l->items[i];
       if (voxgig_is_string(item)) {
         const char* s = voxgig_as_string(item);
-        if (ci ? (strcasecmp(s, needle) == 0) : (strcmp(s, needle) == 0)) return true;
+        if (ci ? (ascii_casecmp(s, needle) == 0) : (strcmp(s, needle) == 0)) return true;
       }
     }
     return false;
   }
   for (size_t i = 0; i < ndefaults; i++) {
-    if (ci ? (strcasecmp(defaults[i], needle) == 0) : (strcmp(defaults[i], needle) == 0))
+    if (ci ? (ascii_casecmp(defaults[i], needle) == 0) : (strcmp(defaults[i], needle) == 0))
       return true;
   }
   return false;
@@ -144,12 +144,7 @@ static char* header_text(voxgig_value* v) {
     snprintf(b, sizeof(b), "%lld", (long long)voxgig_as_int(v));
     return strdup(b);
   }
-  if (voxgig_is_double(v)) {
-    double d = voxgig_as_double(v);
-    if (d == (double)(long long)d) snprintf(b, sizeof(b), "%lld", (long long)d);
-    else snprintf(b, sizeof(b), "%g", d);
-    return strdup(b);
-  }
+  if (voxgig_is_double(v)) return voxgig_stringify(v, -1);
   if (voxgig_is_bool(v)) return strdup(voxgig_as_bool(v) ? "true" : "false");
   return NULL;
 }
@@ -258,7 +253,7 @@ static int64_t lifetime(voxgig_value* headers, int64_t ttl) {
   if (voxgig_is_map(headers)) {
     voxgig_map* hm = voxgig_as_map(headers);
     for (size_t i = 0; i < hm->len; i++) {
-      if (strcasecmp(hm->entries[i].key, "cache-control") == 0) {
+      if (ascii_casecmp(hm->entries[i].key, "cache-control") == 0) {
         free(control);
         char* raw = header_text(hm->entries[i].value);
         control = raw ? str_lower(raw) : NULL;
@@ -272,9 +267,9 @@ static int64_t lifetime(voxgig_value* headers, int64_t ttl) {
     char* comma = strchr(part, ',');
     if (comma) *comma = '\0';
     char* next = comma ? comma + 1 : NULL;
-    while (isspace((unsigned char)*part)) part++;
+    while (ascii_space((unsigned char)*part)) part++;
     size_t n = strlen(part);
-    while (n > 0 && isspace((unsigned char)part[n - 1])) part[--n] = '\0';
+    while (n > 0 && ascii_space((unsigned char)part[n - 1])) part[--n] = '\0';
     if (strcmp(part, "no-store") == 0 || strcmp(part, "private") == 0 ||
         strcmp(part, "no-cache") == 0) {
       free(control);
@@ -282,13 +277,13 @@ static int64_t lifetime(voxgig_value* headers, int64_t ttl) {
     }
     if (strncmp(part, "max-age", 7) == 0) {
       char* v = part + 7;
-      while (isspace((unsigned char)*v)) v++;
+      while (ascii_space((unsigned char)*v)) v++;
       if (*v != '=') { part = next; continue; }
       v++;
-      while (isspace((unsigned char)*v)) v++;
+      while (ascii_space((unsigned char)*v)) v++;
       if (*v == '"') v++;
       char* end = v;
-      while (isdigit((unsigned char)*end)) end++;
+      while (ascii_digit((unsigned char)*end)) end++;
       if (end != v && end - v < 16 && (*end == '\0' || (*end == '"' && end[1] == '\0'))) {
         int64_t secs = (int64_t)strtoll(v, NULL, 10);
         if (secs * 1000 < life) life = secs * 1000;
@@ -315,7 +310,7 @@ static bool json(voxgig_value* res) {
   voxgig_map* hm = voxgig_as_map(rh);
   for (size_t i = 0; i < hm->len; i++) {
     voxgig_value* v = hm->entries[i].value;
-    if (0 == strcasecmp(hm->entries[i].key, "content-type") && voxgig_is_string(v)) {
+    if (0 == ascii_casecmp(hm->entries[i].key, "content-type") && voxgig_is_string(v)) {
       const char* t = voxgig_as_string(v);
       return '\0' == t[strspn(t, " \t")] || media_is_json(t);
     }

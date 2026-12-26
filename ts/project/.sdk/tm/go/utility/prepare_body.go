@@ -10,7 +10,9 @@ import (
 
 func prepareBodyUtil(ctx *core.Context) any {
 	op := ctx.Op
+	kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
 
+	var body any
 	if op.Input == "data" {
 		if err := liftSources(ctx); err != nil {
 			return err
@@ -24,22 +26,30 @@ func prepareBodyUtil(ctx *core.Context) any {
 			}
 			return rawBody(ctx, ctx.Sources)
 		}
-		body := ctx.Utility.TransformRequest(ctx)
+		body = ctx.Utility.TransformRequest(ctx)
 		if _, failed := body.(error); failed {
 			return body
 		}
-		kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
 		if "form" == kind || "multipart" == kind {
 			return encodeBody(ctx, kind, body)
 		}
-		return body
+	} else if fields, ok := vs.GetProp(ctx.Point, "fields").([]any); ok && 0 < len(fields) {
+		body = matchBody(ctx, fields)
 	}
 
-	if fields, ok := vs.GetProp(ctx.Point, "fields").([]any); ok && 0 < len(fields) {
-		return matchBody(ctx, fields)
+	if "none" == kind {
+		return undeclaredBody(body)
 	}
+	return body
+}
 
-	return nil
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments.
+func undeclaredBody(body any) any {
+	if vs.IsEmpty(body) {
+		return nil
+	}
+	return body
 }
 
 // The encoded body, with its content type replacing any the headers carry:

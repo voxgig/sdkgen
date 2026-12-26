@@ -13,14 +13,18 @@ const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 const KEY = 'definition-test-key'
 
 
-function loadTs(rel: string): any {
-  const file = Path.join(TM, rel)
-  const js = transform(readFileSync(file, 'utf8'), {
-    transforms: ['typescript', 'imports'],
-    filePath: file,
-  }).code
+// A runner as a generated SDK loads it, beside a test utility that gives the
+// credential to the options an HTTP Basic primary binds.
+const UTILITY = { credential: (value: any, second?: any) => ({ username: value, password: second }) }
+
+function loadRunner(lang: 'ts' | 'js'): any {
+  const file = Path.join(TM, lang, 'test', 'definition-runner.' + lang)
+  const text = readFileSync(file, 'utf8')
+  const js = 'ts' === lang ?
+    transform(text, { transforms: ['typescript', 'imports'], filePath: file }).code : text
   const mod: any = { exports: {} }
-  new Function('exports', 'require', 'module', js)(mod.exports, require, mod)
+  const load = (id: string) => './utility/index' === id ? UTILITY : require(id)
+  new Function('exports', 'require', 'module', js)(mod.exports, load, mod)
   return mod.exports
 }
 
@@ -81,8 +85,8 @@ function point(headers: any[], cookies: any[], auth: any = null) {
 describe('definition runner', () => {
 
   const impls: Record<string, any> = {
-    ts: loadTs('ts/test/definition-runner.ts').runDefinitionPoint,
-    js: require(Path.join(TM, 'js', 'test', 'definition-runner.js')).runDefinitionPoint,
+    ts: loadRunner('ts').runDefinitionPoint,
+    js: loadRunner('js').runDefinitionPoint,
   }
 
   for (const [lang, run] of Object.entries(impls)) {

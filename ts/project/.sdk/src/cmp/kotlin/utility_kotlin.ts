@@ -4,10 +4,21 @@ import * as Path from 'node:path'
 
 import {
   camelify,
+  credentialIds,
   canonScalarKey,
+  envName,
+  fact,
+  clientPairs,
   requiredItems,
+  serverVariableOption,
   stringLiteral,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
@@ -105,7 +116,63 @@ function kotlinListMatch(entity: any): string {
 }
 
 
+// Options as a map literal, each at its record's path. A block is a map of its
+// own pairs opened with `nest`; `lines` puts each top-level option on a line.
+function kotlinOptions(pairs: OptionPairs, nest: string, lines = false): string {
+  const value = (v: any): string => Array.isArray(v) ? nest + items(v).join(', ') + ')' : v
+  const items = (block: OptionPairs): string[] =>
+    block.map(([key, v]) => kotlinString(key) + ' to ' + value(v))
+  return 'mutableMapOf<String, Any?>(' + (lines ?
+    items(pairs).map((item) => '\n    ' + item + ',').join('') + '\n)' :
+    items(pairs).join(', ') + ')')
+}
+
+
+// The options a quick start's client is given: its credential read from the
+// environment where the start shows one, each server variable the URL has no
+// default for, and each option the model requires.
+function quickOptions(model: any, target: any, showKey: boolean,
+  showSecret: boolean): OptionPairs {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [first, second] = credentialIds(model)
+  return clientPairs(model, target, LANG, [
+    ...(showKey && null != first ?
+      [[first, `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != second ?
+      [[second, `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+}
+
+
+function quickClient(model: any, options: OptionPairs): string {
+  const SDK = model.const.Name + 'SDK'
+  return 0 === options.length ? `${SDK}()` :
+    `${SDK}(${kotlinOptions(options, 'mutableMapOf<String, Any?>(', true)})`
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'null' :
+    kotlinOptions([['entity', [[ent.name, [[key, record]]]]]], 'mapOf(', true)
+  return {
+    client: `${model.const.Name}SDK.testSDK(${seed}, null)`,
+    arg: null == call ? 'null' : kotlinOptions(call, 'mapOf('),
+    seeded: null != record,
+  }
+}
+
+
 export {
+  kotlinOptions,
+  quickClient,
+  quickOptions,
   kotlinString,
   kotlinListMatch,
   cleanModel,
@@ -113,4 +180,5 @@ export {
   kotlinVarName,
   jsonAppendLines,
   projectPath,
+  testExample,
 }

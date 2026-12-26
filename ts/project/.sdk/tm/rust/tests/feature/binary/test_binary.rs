@@ -326,7 +326,10 @@ fn slots() -> Found {
     let config = make_config();
     let entmap = getp(&config, "entity");
     let mut out = Found { read: Vec::new(), write: Vec::new(), multipart: Vec::new() };
-    let probe = new_client(o(vec![("auth", Value::Null)]));
+    let probe = new_client(o(vec![
+        ("base", Value::str("http://api.test")),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+    ]));
     let binary = |v: &Value| getp(v, "binary") == Value::Bool(true);
     let kind = |v: &Value| get_str(v, "kind").unwrap_or_default();
     let named = |point: &Value| get_str(&getp(point, "select"), "$action").unwrap_or_default();
@@ -392,7 +395,7 @@ fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client 
             setp(&binary, k, v.clone());
         }
     }
-    let all = jo(vec![("base", Value::str(base)), ("auth", Value::Null), ("feature", jo(vec![("binary", binary)]))]);
+    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))])), ("feature", jo(vec![("binary", binary)]))]);
     if let Value::Map(m) = &sdkopts {
         for (k, v) in m.borrow().iter() {
             setp(&all, k, v.clone());
@@ -613,15 +616,15 @@ fn read_cases(s: &Slot) -> Vec<Case> {
     }));
 
     let sl = s.clone();
-    add("past maxBuffer is refused in memory", Box::new(move |net| {
-        let h = handle(&client(net, Value::Noval, o(vec![("maxBuffer", n(100))])), &sl);
+    add("past limit.buffer is refused in memory", Box::new(move |net| {
+        let h = handle(&client(net, Value::Noval, o(vec![("limit", o(vec![("buffer", n(100))]))])), &sl);
         eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_too_large".into(), "refused")
     }));
 
     let sl = s.clone();
-    add("past maxBuffer with no declared length is refused as it arrives", Box::new(move |net| {
+    add("past limit.buffer with no declared length is refused as it arrives", Box::new(move |net| {
         net.fault("chunked", None);
-        let h = handle(&client(net, Value::Noval, o(vec![("maxBuffer", n(100))])), &sl);
+        let h = handle(&client(net, Value::Noval, o(vec![("limit", o(vec![("buffer", n(100))]))])), &sl);
         eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_too_large".into(), "refused")
     }));
 
@@ -647,9 +650,9 @@ fn read_cases(s: &Slot) -> Vec<Case> {
     }));
 
     let sl = s.clone();
-    add("requireDigest refuses a file with no digest", Box::new(move |net| {
+    add("digest.required refuses a file with no digest", Box::new(move |net| {
         net.fault("nodigest", None);
-        let h = handle(&client(net, o(vec![("requireDigest", Value::Bool(true))]), Value::Noval), &sl);
+        let h = handle(&client(net, o(vec![("digest", o(vec![("required", Value::Bool(true))]))]), Value::Noval), &sl);
         eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_digest_required".into(), "refused")
     }));
 
@@ -801,10 +804,10 @@ fn read_cases(s: &Slot) -> Vec<Case> {
         }));
 
         let sl = s.clone();
-        add("an undeclared length past maxBytes fails, and leaves no partial file", Box::new(move |net| {
+        add("an undeclared length past size.max fails, and leaves no partial file", Box::new(move |net| {
             net.fault("chunked", None);
             let dir = tmpdir();
-            let h = handle(&client(net, o(vec![("maxBytes", n(100))]), Value::Noval), &sl);
+            let h = handle(&client(net, o(vec![("size", o(vec![("max", n(100))]))]), Value::Noval), &sl);
             eq(code(h.save(&dir.join("x.bin").to_string_lossy(), Value::Noval, BinaryCtrl::default())), "binary_too_large".into(), "refused")?;
             eq(listing(&dir), Vec::<String>::new(), "listing")
         }));
@@ -1020,8 +1023,8 @@ fn write_cases(s: &Slot) -> Vec<Case> {
         }));
 
         let sl = s.clone();
-        add("a stream source past maxBuffer still moves, unbuffered", Box::new(move |net| {
-            let cl = client(net, Value::Noval, o(vec![("maxBuffer", n(1024))]));
+        add("a stream source past limit.buffer still moves, unbuffered", Box::new(move |net| {
+            let cl = client(net, Value::Noval, o(vec![("limit", o(vec![("buffer", n(1024))]))]));
             let h = handle(&cl, &sl);
             let body: Vec<u8> = (0..64u8).flat_map(|i| vec![i; 512]).collect();
             let src = cl.binary().stream(std::io::Cursor::new(body), None, None, None).map_err(|e| e.msg)?;
@@ -1659,7 +1662,7 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
             for bad in [-1.0, 1.5, 1e20] {
                 let (t, f2) = (ty.clone(), f.clone());
                 let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f2[..])));
-                let opts = o(vec![("maxBytes", Value::Num(bad)), ("idle", Value::Num(bad)), ("connect", Value::Num(bad))]);
+                let opts = o(vec![("size", o(vec![("max", Value::Num(bad))])), ("idle", Value::Num(bad)), ("connect", Value::Num(bad))]);
                 let h = handle(&via(fetch, opts), &rd);
                 let got = if has("stream") {
                     let mut all = Vec::new();
@@ -1668,12 +1671,12 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
                 } else {
                     h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?
                 };
-                eq(got.len(), f.len(), &format!("maxBytes {}", bad))?;
+                eq(got.len(), f.len(), &format!("size.max {}", bad))?;
                 let (t, f3) = (ty.clone(), f.clone());
                 let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f3[..])));
                 let cl = client_at("http://api.test", Value::Noval,
-                    jo(vec![("maxBuffer", Value::Num(bad)), ("system", jo(vec![("fetch", fetch)]))]));
-                eq(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?.len(), f.len(), &format!("maxBuffer {}", bad))?;
+                    jo(vec![("limit", jo(vec![("buffer", Value::Num(bad))])), ("system", jo(vec![("fetch", fetch)]))]));
+                eq(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?.len(), f.len(), &format!("limit.buffer {}", bad))?;
             }
             let (fetch, calls) = scripted(|_, _, _| Value::Noval);
             eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(span(9007199254740991.0, 2.0), BinaryCtrl::default())),
@@ -1839,7 +1842,7 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
             for require in [false, true] {
                 let (t, f1, d) = (ty.clone(), f.clone(), dg.clone());
                 let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("content-encoding", "gzip"), ("content-digest", &d), ("repr-digest", &d)]), Some(&f1[..])));
-                let h = handle(&via(fetch, o(vec![("identity", Value::Bool(false)), ("requireDigest", Value::Bool(require))])), &rd);
+                let h = handle(&via(fetch, o(vec![("identity", Value::Bool(false)), ("digest", o(vec![("required", Value::Bool(require))]))])), &rd);
                 if require {
                     eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_digest_required".into(), "required")?;
                 } else {
@@ -2397,7 +2400,7 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
                 let faults = o(vec![("cut", o(vec![("after", n(10))])), ("corrupt", o(vec![("at", n(2))]))]);
                 let cl = new_client(o(vec![
                     ("base", Value::str(net.base.clone())),
-                    ("auth", Value::Null),
+                    ("auth", jo(vec![("active", Value::Bool(false))])),
                     ("feature", o(vec![
                         ("binary", o(vec![("active", Value::Bool(true))])),
                         ("netsim", o(vec![("active", Value::Bool(true)), ("body", faults)])),
@@ -2521,6 +2524,74 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
                 let e = entity(cl, &w.entity).expect("the generated table names the entity");
                 (e.op)(&w.op, select_args(&w), Value::Noval, OpWith::sources(vec![("$body".to_string(), src)]))
             }), ty, f.clone())
+        }));
+    }
+
+    // The same rule holds a file given as data, bytes or a string.
+    let as_data = |send: Rc<dyn Fn(&Client, Value) -> Result<Value, ProjectNameError>>, f: Rc<Vec<u8>>| -> R {
+        let size = |def: &Value| RUSTCRATE::utility::media::body_bytes(&getp(def, "body")).map_or(0, |b| b.len());
+        let refusals = [
+            (Some("https://elsewhere.test/moved"), "an upload never follows a redirect to another origin"),
+            (None, "it names no location"),
+        ];
+        for bytes in [true, false] {
+            let file = || if bytes {
+                RUSTCRATE::utility::media::bytes_value(&f)
+            } else {
+                Value::str(String::from_utf8_lossy(&f).into_owned())
+            };
+            for status in [307u16, 308] {
+                for (location, why) in refusals {
+                    let (fetch, calls) = scripted(move |_, _, _| match location {
+                        Some(l) => answer(status, &[("location", l)], Some(b"")),
+                        None => answer(status, &[], Some(b"")),
+                    });
+                    let e = refused(send(&via(fetch, Value::Noval), file()))?;
+                    eq(e.code.as_str(), "binary_redirect_refused", &format!("{} {:?}: {}", status, location, e.msg))?;
+                    check(e.msg.contains(why), &e.msg)?;
+                    eq(calls.borrow().len(), 1, "requests")?;
+                }
+
+                let (fetch, calls) = scripted(move |url, _, _| if url.ends_with("/moved") {
+                    json_ok()
+                } else {
+                    answer(status, &[("location", "/moved")], Some(b""))
+                });
+                send(&via(fetch, Value::Noval), file()).map_err(|e| format!("{}: {}", status, e.msg))?;
+                let calls = calls.borrow();
+                eq(calls.len(), 2, &format!("{} requests", status))?;
+                eq(calls[1].0.as_str(), "http://api.test/moved", &status.to_string())?;
+                eq(size(&calls[1].1), size(&calls[0].1), &status.to_string())?;
+                check(f.len() <= size(&calls[1].1), &status.to_string())?;
+            }
+        }
+        Ok(())
+    };
+    let as_data = Rc::new(as_data);
+
+    if let Some(multi) = found.multipart.first().cloned() {
+        let (d, f) = (as_data.clone(), file.clone());
+        add("H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, or fails", Box::new(move || {
+            let (m, field) = (multi.clone(), multipart_field(&multi));
+            d(Rc::new(move |cl, file| {
+                let e = entity(cl, &m.entity).expect("the generated table names the entity");
+                let args = select_args(&m);
+                setp(&args, &field, file);
+                (e.op)(&m.op, args, Value::Noval, OpWith::default())
+            }), f.clone())
+        }));
+    }
+
+    if let Some(write) = found.write.first().cloned() {
+        let (d, f) = (as_data.clone(), file.clone());
+        add("H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails", Box::new(move || {
+            let w = write.clone();
+            d(Rc::new(move |cl, file| {
+                let e = entity(cl, &w.entity).expect("the generated table names the entity");
+                let args = select_args(&w);
+                setp(&args, "$body", file);
+                (e.op)(&w.op, args, Value::Noval, OpWith::default())
+            }), f.clone())
         }));
     }
     out
@@ -3265,7 +3336,7 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
                 let e = h.save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default()).err();
                 Ok((k, h, e, before))
             };
-            let require = || o(vec![("requireDigest", Value::Bool(true))]);
+            let require = || o(vec![("digest", o(vec![("required", Value::Bool(true))]))]);
 
             let (k, _, e, _) = resumed(vec![("content-digest", Some(wrong.clone()))], Value::Noval)?;
             eq(e.map(|e| e.code), Some("binary_digest_mismatch".into()), "a wrong digest of the part passed")?;
@@ -3639,7 +3710,10 @@ struct SessionRef {
 fn sessions() -> Vec<SessionRef> {
     let config = make_config();
     let entmap = getp(&config, "entity");
-    let probe = new_client(o(vec![("auth", Value::Null)]));
+    let probe = new_client(o(vec![
+        ("base", Value::str("http://api.test")),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+    ]));
     let mut out = Vec::new();
     for ename in keys(&entmap) {
         let Some(e) = entity(&probe, &ename) else { continue };

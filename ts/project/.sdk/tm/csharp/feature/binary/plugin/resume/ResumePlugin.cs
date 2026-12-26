@@ -310,7 +310,8 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                     _env.CancelBody(_res);
                     _out.Keep();
                     throw _ctx.MakeError("binary_digest_required", "The server offered no digest of the whole " +
-                        "file with the rest of it, and this SDK requires one (option requireDigest).");
+                        "file with the rest of it, and this SDK requires one (option " +
+                        SdkOption.FeaturePath("binary", "requireDigest") + ").");
                 }
                 PartOf(_res);
                 _transfer["restarted"] = false;

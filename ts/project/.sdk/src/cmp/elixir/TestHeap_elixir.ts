@@ -122,7 +122,7 @@ defmodule ${Name}.HeapTest do
     testopts = S.jm(["entity", S.jm([@entity, held])])
     if net != nil, do: S.setprop(testopts, "net", net)
     feature = S.jm(Enum.flat_map(features, fn {name, opts} -> [name, S.jm(["active", true | opts])] end))
-    ${Name}.test(testopts, S.jm(["feature", feature]))
+    ${Name}.test(testopts, ${Name}.Omni.at_path(S.jm(["feature", feature])))
   end
 
   defp args(i) do
@@ -202,11 +202,11 @@ defmodule ${Name}.HeapTest do
   defp setup_calls do
     base = client()
     cache = if has("cache"), do: client([{"cache", []}])
-    timeout = if has("timeout"), do: client([{"timeout", ["ms", 20]}], S.jm(["latency", 200]))
+    timeout = if has("timeout"), do: client([{"timeout", ["ms", 20]}], S.jm(["latency", S.jm(["min", 200, "max", 200])]))
 
     retried =
       if has("retry") do
-        for _ <- 1..@n, do: client([{"retry", ["minDelay", 1, "maxDelay", 1]}], S.jm(["failTimes", 1]))
+        for _ <- 1..@n, do: client([{"retry", ["delay", S.jm(["min", 1, "max", 1])]}], S.jm(["fail", S.jm(["times", 1])]))
       end
 
     ents = %{base: ent(base), cache: cache && ent(cache), timeout: timeout && ent(timeout),
@@ -340,7 +340,7 @@ defmodule ${Name}.HeapTest do
     end
 
     later = fn hold ->
-      c = ${Name}.new(S.jm(["auth", nil, "base", "http://heap.test", "system", S.jm(["fetch", fetch.(hold)])]))
+      c = ${Name}.new(${Name}.Omni.at_path(S.jm(["auth", ${Name}.Omni.auth_off(), "base", "http://heap.test", "system", S.jm(["fetch", fetch.(hold)])])))
       load(ent(c), args(1))
       {fd, method} = Agent.get(stored, & &1)
 

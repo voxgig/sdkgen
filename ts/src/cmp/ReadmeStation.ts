@@ -151,63 +151,144 @@ active instance without sending a request — run it in CI.`
 }
 
 
-function secretName(port: StationWording, slug: string, env: string): string {
+// The option names any sdkgen SDK has used for a credential: station takes
+// them out of every set of options it builds, named or not.
+const CREDENTIAL_OPTIONS = ['apikey', 'token', 'username', 'password', 'secret']
+
+
+function codeList(names: string[]): string {
+  const quoted = names.map((name) => '`' + name + '`')
+  return 1 < quoted.length ? quoted.slice(0, -1).join(', ') + ' and ' + quoted[quoted.length - 1] :
+    quoted[0]
+}
+
+
+// The secret each credential option resolves from: a second, Basic's
+// password, takes `.secret` in place of `.apikey`.
+function secretNames(needs: string[], base: string, env: string): { names: string, vars: string } {
+  if (2 !== needs.length) {
+    return { names: '`' + base + '.apikey`', vars: 'the `' + env + '_APIKEY` environment variable' }
+  }
+  return {
+    names: '`' + base + '.apikey` for the `' + needs[0] + '` option and `' + base +
+      '.secret` for `' + needs[1] + '`',
+    vars: 'the `' + env + '_APIKEY` and `' + env + '_SECRET` environment variables',
+  }
+}
+
+
+// What becomes of a key the application holds, by the calls this README
+// binds with, each of which builds the client's options.
+function keyOut(port: StationWording, needs: string[], slug: string,
+  methods: { options: string, prepare: string }): string {
+  const builds = [
+    ...(false !== port.frontDoor ? ['`station.sdk()`'] : []),
+    true === port.connect ? '`station.connect()`' : '`station.options()`',
+  ].join(' and ')
+  const other = needs.filter((need) => !CREDENTIAL_OPTIONS.includes(need))
+  const named = false !== port.frontDoor ?
+    `\`station.sdk('${slug}')\`, or options that name it, \`{ instance: '${slug}' }\`` :
+    false !== port.tagged ? `\`station.options('${slug}')\`` :
+      `options that name it, \`{ instance: '${slug}' }\``
+  const unnamed = 0 === other.length ? '' : `
+${codeList(other)} ${1 < other.length ? 'come' : 'comes'} out only where station knows the
+instance before construction: ${named}. Otherwise ${1 < other.length ? 'they stay' : 'it stays'} in
+the client, and station warns.`
+
+  return `Station takes the key out of the options it builds, through ${builds},
+before the constructor runs, so \`${methods.options}\` and \`${methods.prepare}\` output never
+carry it: they hold station's inert placeholder, or no credential. A key
+passed to the constructor in options station did not build, or added to
+them afterwards, stays in them.${unnamed} \`station.tap(...)\` shows live traffic.
+
+`
+}
+
+
+// A signing scheme's key is the SDK's: station resolves and places none.
+function signingKey(needs: string[], slug: string, options: string): string {
+  const known = needs.some((need) => CREDENTIAL_OPTIONS.includes(need)) ?
+    ` once station knows the instance, \`{ instance: '${slug}' }\`` : ''
+  return `### The signing key stays with the SDK
+
+This SDK signs each request with its own \`hmac\` feature, after
+station's transport wrap, so station holds no key for it and places
+none: construction leaves the signing key in the options${known}, where the
+SDK reads it, and \`${options}\` shows it. Station warns that it does not
+hold an hmac key, and its scrub still keeps the key's values out of
+what it records. \`station.tap(...)\` shows live traffic.
+
+`
+}
+
+
+function secretName(port: StationWording, kit: any, slug: string, env: string): string {
+  const needs: string[] = fact(kit, 'auth').needs
+  const methods = { options: port.options ?? 'options()', prepare: port.prepare ?? 'prepare()' }
+  if (fact(kit, 'schemes').some((s: any) => s.primary && 'hmac' === s.kind)) {
+    return signingKey(needs, slug, methods.options)
+  }
+
   const secretbase = env.toLowerCase()
-  const secretname = secretbase + '.apikey'
+  const two = 2 === needs.length
+  const { names, vars } = secretNames(needs, secretbase, env)
+  const second = two ? ', and `.secret` for the second of its two values' : ''
+  const tagged = two ?
+    `\`${slug}$test\` → \`${secretbase}_test.apikey\` and \`${secretbase}_test.secret\` →
+\`${env}_TEST_APIKEY\` and \`${env}_TEST_SECRET\`` :
+    `\`${slug}$test\` →
+\`${secretbase}_test.apikey\` → \`${env}_TEST_APIKEY\``
+  const pin = two ? '; it names the first, and the second keeps its derived name' : ''
+  const out = keyOut(port, needs, slug, methods)
 
   if (true === port.envSecret && false === port.tagged) {
     return `### The secret comes from the environment
 
 The credential comes from the environment, under a name derived from the
-API's slug, \`${slug}\`: \`${secretname}\`, read as the \`${env}_APIKEY\`
-environment variable this README already documents. To pin a name
-instead, set \`secret\` on the instance block. This SDK's station library
-does not use [sekreto](https://github.com/voxgig/sekreto): it reads the
-environment alone, and a profile that names any other store gets a
-warning event at \`open()\`. The key stays out of \`options()\` and
-\`prepare()\` output; \`station.tap(...)\` shows live traffic.
+API's slug, \`${slug}\`: ${names}, read as ${vars}
+this README already documents. To pin a name instead, set \`secret\` on
+the instance block${pin}. This SDK's station library does not use
+[sekreto](https://github.com/voxgig/sekreto): it reads the environment
+alone, and a profile that names any other store gets a warning event at
+\`open()\`.
 
-`
+${out}`
   }
 
   if (true === port.envSecret) {
     return `### The secret name derives from the instance
 
 The credential comes from the environment under a name derived from the
-**instance** name — the instance token lowercased, plus \`.apikey\`. The
-untagged instance \`${slug}\` derives \`${secretname}\`, read as the
-\`${env}_APIKEY\` environment variable this README already documents,
-unchanged. A tagged instance derives its own: \`${slug}$test\` →
-\`${secretbase}_test.apikey\` → \`${env}_TEST_APIKEY\` — each instance is
+**instance** name — the instance token lowercased, plus \`.apikey\`${second}.
+The untagged instance \`${slug}\` derives ${names}, read as
+${vars} this README already documents, unchanged. A
+tagged instance derives its own: ${tagged} — each instance is
 a separate credentialed use of the API, and its env var is derivable from
 the name you chose. To pin a name instead, set \`secret\` on the instance
-block, or at the api level for several instances sharing one key. This
-SDK's station library does not use
+block, or at the api level for several instances sharing one key${pin}.
+This SDK's station library does not use
 [sekreto](https://github.com/voxgig/sekreto): it reads the environment
 alone, and a profile that names any other store gets a warning event at
-\`open()\`. The key stays out of \`options()\` and \`prepare()\` output;
-\`station.tap(...)\` shows live traffic.
+\`open()\`.
 
-`
+${out}`
   }
 
   return `### The secret name derives from the instance
 
 The credential comes from [sekreto](https://github.com/voxgig/sekreto)
 under a name derived from the **instance** name — the instance token
-lowercased, plus \`.apikey\`. The untagged instance \`${slug}\` derives
-\`${secretname}\` — by default the \`${env}_APIKEY\` environment
-variable this README already documents, unchanged. A tagged instance
-derives its own: \`${slug}$test\` → \`${secretbase}_test.apikey\` →
-\`${env}_TEST_APIKEY\` — each instance is a separate credentialed use
+lowercased, plus \`.apikey\`${second}. The untagged instance \`${slug}\`
+derives ${names} — by default ${vars} this README
+already documents, unchanged. A tagged instance derives its own:
+${tagged} — each instance is a separate credentialed use
 of the API, and its env var is derivable from the name you chose. To
 pin a name instead, set \`secret\` on the instance block, or at the
-api level for several instances sharing one key. Point a profile at a
-vault later and application code does not change; sekreto's own
-documentation covers the stores. The key stays out of \`options()\` and
-\`prepare()\` output; \`station.tap(...)\` shows live traffic.
+api level for several instances sharing one key${pin}. Point a profile at
+a vault later and application code does not change; sekreto's own
+documentation covers the stores.
 
-`
+${out}`
 }
 
 const ReadmeStation = cmp(function ReadmeStation(props: any) {
@@ -227,7 +308,7 @@ const ReadmeStation = cmp(function ReadmeStation(props: any) {
   const connect = true === port.connect
   const frontdoor = false !== port.frontDoor
   const tagged = false !== port.tagged
-  const secret = fact(model.main[KIT], 'auth').apikey ? secretName(port, slug, env) : ''
+  const secret = fact(model.main[KIT], 'auth').apikey ? secretName(port, model.main[KIT], slug, env) : ''
 
   Content(`
 ## Use with Station

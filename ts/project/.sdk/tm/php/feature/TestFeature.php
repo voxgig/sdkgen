@@ -160,13 +160,15 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             // empty `$AND` does in select; a non-empty miss matches nothing.
             // `id.from` places a part in a nested field: an alternative to the flat key.
             $idfrom = \Voxgig\Struct\Struct::getpath($fctx->config, ['entity', $entname, 'id', 'from']);
-            $nested_match = function ($e, $k, $v) use ($idfrom) {
+            // PHP holds an array key such as '8' as an integer, so a number is compared as text.
+            $text = static fn ($v) => is_int($v) || is_float($v) ? (string)$v : $v;
+            $nested_match = function ($e, $k, $v) use ($idfrom, $text) {
                 $kf = is_array($idfrom) ? ($idfrom[$k] ?? null) : null;
                 return is_string($kf) && $kf !== $k &&
-                    \Voxgig\Struct\Struct::getpath($e, explode('.', $kf)) === $v;
+                    $text(\Voxgig\Struct\Struct::getpath($e, explode('.', $kf))) === $text($v);
             };
 
-            $find_first = function (array $entmap, $match, $alias) use ($nested_match) {
+            $find_first = function (array $entmap, $match, $alias) use ($nested_match, $text) {
                 if (!is_array($match) || empty($match)) {
                     foreach ($entmap as $e) {
                         if (is_array($e)) return $e;
@@ -179,11 +181,11 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     foreach ($match as $k => $v) {
                         if ($v === null || $v === '__UNDEFINED__') continue;
                         $ev = $e[$k] ?? null;
-                        if ($ev !== $v && !$nested_match($e, $k, $v)) {
+                        if ($text($ev) !== $text($v) && !$nested_match($e, $k, $v)) {
                             // Try alias key if any
                             $ka = is_array($alias) ? ($alias[$k] ?? null) : null;
                             $aliased = ($ka !== null) ? ($e[$ka] ?? null) : null;
-                            if ($aliased !== $v) {
+                            if ($text($aliased) !== $text($v)) {
                                 $ok = false;
                                 break;
                             }
@@ -194,7 +196,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return null;
             };
 
-            $find_all = function (array $entmap, $match, $alias) use ($nested_match) {
+            $find_all = function (array $entmap, $match, $alias) use ($nested_match, $text) {
                 if (!is_array($match) || empty($match)) {
                     return array_values($entmap);
                 }
@@ -205,10 +207,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     foreach ($match as $k => $v) {
                         if ($v === null || $v === '__UNDEFINED__') continue;
                         $ev = $e[$k] ?? null;
-                        if ($ev !== $v && !$nested_match($e, $k, $v)) {
+                        if ($text($ev) !== $text($v) && !$nested_match($e, $k, $v)) {
                             $ka = is_array($alias) ? ($alias[$k] ?? null) : null;
                             $aliased = ($ka !== null) ? ($e[$ka] ?? null) : null;
-                            if ($aliased !== $v) { $ok = false; break; }
+                            if ($text($aliased) !== $text($v)) { $ok = false; break; }
                         }
                     }
                     if ($ok) $out[] = $e;

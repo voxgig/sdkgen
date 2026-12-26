@@ -37,17 +37,7 @@ object FeatureAdd {
 
 object FeatureInit {
   def featureInit(ctx: Context, f: Feature): Unit = {
-    val fname = f.getName()
-    var fopts: JMap[String, Object] = new LinkedHashMap[String, Object]()
-
-    if (ctx.options != null) {
-      val featureOpts = Helpers.toMapAny(Struct.getprop(ctx.options, "feature"))
-      if (featureOpts != null) {
-        val fo = Helpers.toMapAny(Struct.getprop(featureOpts, fname))
-        if (fo != null) fopts = fo
-      }
-    }
-
+    val fopts = OptionUtility.featureOptions(ctx, f.getName())
     if (java.lang.Boolean.TRUE == fopts.get("active")) f.init(ctx, fopts)
   }
 }

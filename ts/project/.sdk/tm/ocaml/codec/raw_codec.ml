@@ -7,8 +7,9 @@ open Sdk_helpers
 let default_max = 16777216
 
 let max_buffer (ctx : ctx) : int =
-  Sdk_binary.numeric_option (getp ctx.c_options "maxBuffer")
-    (Sdk_binary.numeric_option (getp (Sdk_schema.opt_spec_value ()) "maxBuffer") default_max)
+  let limit = Sdk_option.entry "limit.buffer" in
+  Sdk_binary.numeric_option (Sdk_option.option ctx limit)
+    (Sdk_binary.numeric_option (Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys) default_max)
 
 let too_large (code : string) (max : int) (declared : int option) : exn =
   Body_error (mk_error code
@@ -16,7 +17,7 @@ let too_large (code : string) (max : int) (declared : int option) : exn =
                  (match declared with
                   | Some n -> "of " ^ string_of_int n ^ " bytes exceeds"
                   | None -> "is longer than") ^
-                 " maxBuffer (" ^ string_of_int max ^ " bytes)"))
+                 " " ^ Sdk_option.path "limit.buffer" ^ " (" ^ string_of_int max ^ " bytes)"))
 
 (* What system.fetch returned as the body: a string, a list of chunks, or a
  * reader called for each next chunk until it answers none. Refused past the

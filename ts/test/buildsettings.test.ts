@@ -183,7 +183,7 @@ describe('build settings of the JVM and .NET targets', () => {
           ok(m[1].includes('-XX:+UseSerialGC'), path + ':' + m[1])
         }
       }
-      strictEqual(children, 2, target + ': the probe JVMs found')
+      strictEqual(children, 3, target + ': the probe JVMs found')
     })
   }
 })

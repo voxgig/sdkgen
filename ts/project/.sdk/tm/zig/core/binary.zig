@@ -8,6 +8,7 @@ const err = @import("error.zig");
 const control_mod = @import("control.zig");
 const ctxmod = @import("context.zig");
 const schema = @import("schema.zig");
+const option = @import("../utility/option.zig");
 const types = @import("types.zig");
 
 const Value = h.Value;
@@ -499,8 +500,8 @@ fn as_size(v: Value) ?usize {
 
 pub fn max_buffer(ctx: *Context) usize {
     const transfer = @import("transfer.zig");
-    const spec = transfer.numericOption(h.getp(schema.shared_optspec(), "maxBuffer"), DEFAULT_MAX_BUFFER, 0);
-    return @intCast(transfer.numericOption(h.getp(ctx.options, "maxBuffer"), spec, 0));
+    const spec = transfer.numericOption(option.walk(schema.shared_optspec(), option.path("limit.buffer")), DEFAULT_MAX_BUFFER, 0);
+    return @intCast(transfer.numericOption(option.option(ctx, option.entry("limit.buffer")), spec, 0));
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

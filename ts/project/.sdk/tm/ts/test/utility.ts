@@ -182,7 +182,8 @@ function describeLive(result: any): string {
 }
 
 
-const LIVE_RESERVED = ['base', 'prefix', 'suffix', 'server', 'apikey', 'secret']
+const LIVE_RESERVED = ['base', 'path', 'server', 'apikey', 'token', 'username', 'password', 'key',
+  'prefix', 'suffix', 'secret']
 
 function liveClientOptions(): Record<string, any> {
   const opts = loadTestControl()?.test?.client?.options

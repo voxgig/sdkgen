@@ -141,8 +141,7 @@ final class MakePoint {
 
     Object allowop = Option.option(ctx, Option.DERIVED.allowop);
     if (OpKey.opKeys(ctx).stream().noneMatch((key) -> Option.allows(allowop, key))) {
-      Object allowOpRaw = Option.option(ctx, Option.OPTION.get("allow.op"));
-      String allowOp = allowOpRaw instanceof String ? (String) allowOpRaw : "";
+      String allowOp = Option.allowText(Option.option(ctx, Option.OPTION.get("allow.op")));
       String action = OpKey.opAction(ctx);
       throw ctx.makeError("point_op_allow",
           "Operation \"" + op.name + (action == null ? "" : ":" + action)

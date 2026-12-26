@@ -71,6 +71,9 @@ function Context.new(ctxmap, basectx)
     if type(ctrl_raw.accept) == "string" then
       self.ctrl.accept = ctrl_raw.accept
     end
+    if type(ctrl_raw.headers) == "table" then
+      self.ctrl.headers = ctrl_raw.headers
+    end
     if type(ctrl_raw.paging) == "table" then
       self.ctrl.paging = ctrl_raw.paging
     end
@@ -127,6 +130,14 @@ function Context.new(ctxmap, basectx)
   self.cleancfg = helpers.get_ctx_prop(ctxmap, "cleancfg")
   if self.cleancfg == nil and basectx ~= nil then
     self.cleancfg = basectx.cleancfg
+  end
+
+  -- The table make_options builds: every option, each read once at its path.
+  local ot = helpers.get_ctx_prop(ctxmap, "optable")
+  if type(ot) == "table" then
+    self.optable = ot
+  elseif basectx ~= nil then
+    self.optable = basectx.optable
   end
 
   -- Entity
@@ -298,6 +309,35 @@ end
 
 function Context.__tojson(self)
   return self:to_json()
+end
+
+
+-- A built client's root context holds its options aside, so an assignment
+-- meets __newindex, which refuses it.
+local FIXED = setmetatable({}, { __mode = "k" })
+
+local Fixed = {
+  __index = function(self, key)
+    if key == "options" then
+      return FIXED[self]
+    end
+    return Context.__index(self, key)
+  end,
+  __newindex = function(self, key, val)
+    if key == "options" then
+      error("the client's options are fixed at construction: build another client for other options", 2)
+    end
+    rawset(self, key, val)
+  end,
+  __tostring = Context.__tostring,
+  __tojson = Context.__tojson,
+}
+
+
+function Context:fix_options()
+  FIXED[self] = rawget(self, "options")
+  rawset(self, "options", nil)
+  setmetatable(self, Fixed)
 end
 
 

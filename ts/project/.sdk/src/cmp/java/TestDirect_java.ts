@@ -126,7 +126,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     `      Map<String, Object> serveropt = new LinkedHashMap<>();\n` +
     svars.map((v: any) =>
       `      serveropt.put(${lit(v.name)}, env.get(${lit(ENVVAR.server[v.name])}));\n`).join('') +
-    `      mergedOpts.put("server", serveropt);\n`
+    `      mergedOpts.put("server", jm("variable", serveropt));\n`
 
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
@@ -564,7 +564,7 @@ ${authActive ? `    envm.put(${lit(ENVVAR.apikey)}, "");\n` : ''}${authSecret ? 
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> mergedOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-${authActive ? `      mergedOpts.put("apikey", env.get(${lit(ENVVAR.apikey)}));\n` : ''}${authSecret ? `      mergedOpts.put("secret", env.get(${lit(ENVVAR.secret)}));\n` : ''}${serverLiveField}      setup.client = new ${SDK}(RunnerSupport.atPath(mergedOpts));
+${authActive ? `      mergedOpts.putAll(RunnerSupport.credential(env.get(${lit(ENVVAR.apikey)})${authSecret ? `, env.get(${lit(ENVVAR.secret)})` : ''}));\n` : ''}${serverLiveField}      setup.client = new ${SDK}(RunnerSupport.atPath(mergedOpts));
       setup.live = true;
 
       Map<String, Object> idmap = new LinkedHashMap<>();
@@ -599,7 +599,7 @@ ${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent(${lit(key)}, ${javaLite
         };
 
     setup.client = new ${SDK}(RunnerSupport.atPath(jm(
-        "auth", null,
+        "auth", jm("active", false),
         "base", "http://localhost:8080",
         "system", jm("fetch", mockFetch))));
     setup.live = false;

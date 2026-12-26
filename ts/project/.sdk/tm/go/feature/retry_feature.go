@@ -87,7 +87,7 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 		}
 
 		wait := f.backoff(res, attempt, minDelay, maxDelay, factor)
-		f.track(attempt+1, res, err, wait)
+		f.track(ctx, attempt+1, res, err, wait)
 		utility.CancelBody(res)
 		if werr := fwait(f.options, signal, wait); werr != nil {
 			return nil, werr
@@ -283,7 +283,7 @@ func fimfFixdate(s string) (int64, bool) {
 	return at.UnixMilli(), true
 }
 
-func (f *RetryFeature) track(attempt int, res any, err error, wait int) {
+func (f *RetryFeature) track(ctx *core.Context, attempt int, res any, err error, wait int) {
 	entry := map[string]any{
 		"attempt": attempt,
 		"wait":    wait,
@@ -292,7 +292,7 @@ func (f *RetryFeature) track(attempt int, res any, err error, wait int) {
 		entry["status"] = status
 	}
 	if err != nil {
-		entry["error"] = err.Error()
+		entry["error"] = ctx.Utility.Clean(ctx, err.Error())
 	}
 
 	f.mu.Lock()

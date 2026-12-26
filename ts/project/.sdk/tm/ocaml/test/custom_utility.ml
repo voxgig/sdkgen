@@ -21,7 +21,7 @@ let () =
       List.iter (fun (key, tag) ->
           setp utility_opts key (vfunc1 (fun _ -> jo [("util", Str tag)]))) utils;
       let client =
-        Sdk_client.test_with Noval (jo [("apikey", Str "APIKEY01"); ("utility", utility_opts)]) in
+        Sdk_client.test_with Noval (at_path (bound ~key:"APIKEY01" (jo [("utility", utility_opts)]))) in
       let u = client.cl_utility in
       List.iter (fun (key, tag) ->
           let f = getp u.u_custom key in

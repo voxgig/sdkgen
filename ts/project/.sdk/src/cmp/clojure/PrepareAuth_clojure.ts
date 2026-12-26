@@ -16,18 +16,21 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const model: Model = props.ctx$.model
   const authFact = fact(model.main[KIT], 'auth')
-  // A scheme the caller may choose instead of the primary needs its branch too.
-  const schemes = fact(model.main[KIT], 'schemes')
+
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres: string[] = [...new Set<string>([authFact.in, ...placed.map((s: any) => s.in)])]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   File({ name: 'prepare_auth.' + target.ext }, () => {
     Content(render({
       Name: model.const.Name,
-      active: !authFact.suppressed,
-      where: authFact.in,
-      name: authFact.name,
-      basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
-      signed: schemes.some((s: any) => 'hmac' === s.kind),
-      prefix: authFact.prefix,
+      suppressed: !!authFact.suppressed,
+      headerAuth: 'header' === authFact.in ? String(authFact.name).toLowerCase() : 'authorization',
+      wheres,
+      basic,
     }))
   })
 })
@@ -35,12 +38,10 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 type AuthSpec = {
   Name: string
-  active: boolean
-  where: string
-  name: string
+  suppressed: boolean
+  headerAuth: string
+  wheres: string[]
   basic: boolean
-  signed: boolean
-  prefix: string
 }
 
 
@@ -49,262 +50,160 @@ function render(spec: AuthSpec): string {
 ;;
 ;; PART OF THE sdk.core NAMESPACE, not a namespace of its own: core.clj reads
 ;; this file with \`(load "prepare_auth")\` at the point u-prepare-auth used to
-;; be defined, so oget / ctx-error / client-options-map are already in scope
-;; and base-utility-map's \`:prepare-auth u-prepare-auth\` still resolves.
+;; be defined, so oget / ctx-error / option are already in scope and
+;; base-utility-map's \`:prepare-auth u-prepare-auth\` still resolves.
 (in-ns 'sdk.core)
 
+;; The primary scheme's header name, kept for a project's own code.
+(def HEADER-AUTH ${cljstr(spec.headerAuth)})
 `
 
-  if (!spec.active) return renderInactive(spec, head)
-
-  if ('query' === spec.where) return renderQuery(spec, head)
-  if ('cookie' === spec.where) return renderCookie(spec, head)
-
-  return renderHeader(spec, head)
-}
-
-
-function headerName(name: string): string {
-  return String(name).toLowerCase()
-}
-
-
-function headerAuthConst(spec: AuthSpec): string {
-  return 'header' === spec.where ? headerName(spec.name) : 'authorization'
-}
-
-
-function renderHeader(spec: AuthSpec, head: string): string {
-  return head + `(def HEADER-AUTH ${cljstr(headerName(spec.name))})
-(def OPTION-APIKEY "apikey")
-` + (spec.basic ? `(def OPTION-SECRET "secret")
-` : '') + `(def NOT-FOUND "__NOTFOUND__")
-${authName('HEADER-AUTH', true)}
-;; A call passing the credential header as an argument its operation
-;; declares sends that value, under the declared or the run-time name.
-;; A redirect to another origin drops what the registry knows.
-(defn- own-header? [ctx options]
-  (let [named (hash-set HEADER-AUTH (prepare-auth-name options))
-        own (filter (fn [[_ wire v]]
-                      (and (some? v) (contains? named (.toLowerCase ^String wire java.util.Locale/ROOT))))
-                    (call-args ctx "header"))]
-    (doseq [[_ _ v] own] (ucall ctx :clean-add (vs/stringify v)))
-    (boolean (seq own))))
-
-(defn u-prepare-auth
-  "Places the credential the API declares on the request spec. ctx: the
-  context atom. Returns [spec err], spec a spec atom."
-  [ctx]
-  (let [spec (oget ctx :spec)]
-    (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
-        (let [headers (oget spec :headers)
-              options (client-options-map (oget ctx :client))]
-          (cond
-            (own-header? ctx options) (do (credential-mark! ctx options true) [spec nil])
-            ;; Public APIs that need no auth omit the options.auth block entirely.
-            ${unauthed(spec.signed)} (do (vs/delprop headers HEADER-AUTH) ${offMark(spec.signed)} [spec nil])
-            :else
-            (let [cred (prepare-auth-name options)
-                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)
-                  sent (not (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey "")))))]
-              ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred HEADER-AUTH) (vs/delprop headers HEADER-AUTH))
-${spec.basic ? basicBlock() : headerPlace(14)}
-              (credential-mark! ctx options sent)
-              [spec nil]))))))
-`
-}
-
-
-// A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so it places none, as no auth does.
-function unauthed(signed: boolean): string {
-  return !signed ? '(nil? (vs/getprop options "auth"))'
-    : '(or (nil? (vs/getprop options "auth")) (= "hmac" (vs/getpath options "__derived__.scheme.kind")))'
-}
-
-
-// The no-auth exit marks the call; the signing exit it shares leaves no mark.
-function offMark(signed: boolean): string {
-  return !signed ? '(credential-mark! ctx options false)'
-    : '(when (nil? (vs/getprop options "auth")) (credential-mark! ctx options false))'
-}
-
-
-function headerPlace(col: number): string {
-  const p = ' '.repeat(col)
-  return `${p}(if (not sent)
-${p}  (vs/delprop headers cred)
-${p}  (let [auth-prefix (or (vs/getpath options "auth.prefix") "")
-${p}        apikey-val (if (string? apikey) apikey "")]
-${p}    (.put ^java.util.Map headers cred
-${p}          (if (= auth-prefix "") apikey-val (str auth-prefix " " apikey-val)))))`
-}
-
-
-function basicBlock(): string {
-  return `              ;; True HTTP Basic Auth joins the two credentials, base64-encoded -
-              ;; a single token in the header (the branch below) can never
-              ;; authenticate against an API that actually checks
-              ;; \`Authorization: Basic base64(user:pass)\`. The password may
-              ;; be empty (RFC 7617): Lob, for one, documents the key as the
-              ;; user with a blank password (\`curl -u key:\`).
-              (if (= true (vs/getpath options "auth.basic"))
-                (let [secret (vs/getprop options OPTION-SECRET NOT-FOUND)
-                      missing? (fn [v] (or (nil? v)
-                                           (and (string? v) (or (= v NOT-FOUND) (= v "")))))]
-                  (if (missing? apikey)
-                    (vs/delprop headers cred)
-                    (let [auth-prefix (or (vs/getpath options "auth.prefix") "")
-                          b64 (.encodeToString (java.util.Base64/getEncoder)
-                                               (.getBytes ^String (str apikey ":" (if (missing? secret) "" secret)) "UTF-8"))]
-                      ;; The joined, encoded pair is a wire form neither
-                      ;; credential's own registration covers.
-                      (ucall ctx :clean-add b64)
-                      (.put ^java.util.Map headers cred
-                            (if (= auth-prefix "") b64 (str auth-prefix " " b64))))))
-${headerPlace(16)})`
-}
-
-
-function renderQuery(spec: AuthSpec, head: string): string {
-  return head + `;; Retained for feature/secrets, whose re-auth writes an Authorization
-;; header; this SDK's own credential is a query parameter (see QUERY-AUTH).
-(def HEADER-AUTH ${cljstr(headerAuthConst(spec))})
-(def QUERY-AUTH ${cljstr(spec.name)})
-(def OPTION-APIKEY "apikey")
-(def NOT-FOUND "__NOTFOUND__")
-${authName('QUERY-AUTH', false)}
-(defn u-prepare-auth [ctx]
-  (let [spec (oget ctx :spec)]
-    (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
-        (let [query (oget spec :query)
-              options (client-options-map (oget ctx :client))]
-          (if ${unauthed(spec.signed)}
-            ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (vs/delprop query QUERY-AUTH) ${offMark(spec.signed)} [spec nil])
-            (let [cred (prepare-auth-name options)
-                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)
-                  sent (not (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey "")))))]
-              ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred QUERY-AUTH) (vs/delprop query QUERY-AUTH))
-              (if (not sent)
-                (vs/delprop query cred)
-                (let [apikey-val (if (string? apikey) apikey "")]
-                  ;; NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
-                  ;; thing any API reads: the prefix is a header convention, so it is
-                  ;; dropped here deliberately rather than silently concatenated.
-                  (.put ^java.util.Map query cred apikey-val)))
-              (credential-mark! ctx options sent)
-              [spec nil]))))))
-`
-}
-
-
-function renderCookie(spec: AuthSpec, head: string): string {
-  return head + `;; Retained for feature/secrets, whose re-auth writes an Authorization
-;; header; this SDK's own credential is a cookie (see COOKIE-AUTH).
-(def HEADER-AUTH ${cljstr(headerAuthConst(spec))})
-(def HEADER-COOKIE "cookie")
-(def COOKIE-AUTH ${cljstr(spec.name)})
-(def OPTION-APIKEY "apikey")
-(def NOT-FOUND "__NOTFOUND__")
-${authName('COOKIE-AUTH', false)}
-;; The cookie header minus the named pair, every other cookie left untouched.
-(defn- cookies-without-cred [headers cred]
-  (let [existing (vs/getprop headers HEADER-COOKIE)]
-    (if (or (not (string? existing)) (= "" existing))
-      ""
-      (str/join "; " (cookie-keep existing #{cred})))))
-
-;; Set (a string) or remove (nil) the named pair, leaving the rest in place.
-(defn- apply-cookie! [headers cred value]
-  (let [rest (cookies-without-cred headers cred)]
-    (if (nil? value)
-      (if (= "" rest)
-        (vs/delprop headers HEADER-COOKIE)
-        (.put ^java.util.Map headers HEADER-COOKIE rest))
-      (let [pair (str cred "=" value)]
-        (.put ^java.util.Map headers HEADER-COOKIE
-              (if (= "" rest) pair (str rest "; " pair)))))))
-
-(defn u-prepare-auth [ctx]
-  (let [spec (oget ctx :spec)]
-    (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
-        (let [headers (oget spec :headers)
-              options (client-options-map (oget ctx :client))]
-          (if ${unauthed(spec.signed)}
-            ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (apply-cookie! headers COOKIE-AUTH nil) ${offMark(spec.signed)} [spec nil])
-            (let [cred (prepare-auth-name options)
-                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)
-                  sent (not (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey "")))))]
-              ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred COOKIE-AUTH) (apply-cookie! headers COOKIE-AUTH nil))
-              (if (not sent)
-                (apply-cookie! headers cred nil)
-                ;; NO PREFIX IN A COOKIE either - a cookie carries a bare
-                ;; \`name=value\` pair, not a header's scheme-prefixed credential.
-                (apply-cookie! headers cred (if (string? apikey) apikey "")))
-              (credential-mark! ctx options sent)
-              [spec nil]))))))
-`
-}
-
-
-// NO AUTH AT ALL — the auth fact says it is suppressed. The SDK gets a u-prepare-auth that is
-// honest about it rather than one that deletes a header nobody set. The
-// function stays because core.clj's u-make-spec calls it unconditionally and
-// base-utility-map binds it unconditionally.
-function renderInactive(spec: AuthSpec, head: string): string {
-  return head + `;; This SDK is configured with authentication off, so there is no credential
+  // NO AUTH AT ALL: the auth fact says it is suppressed. The function stays,
+  // because core.clj's u-make-spec calls it and base-utility-map binds it.
+  if (spec.suppressed) {
+    return head + `
+;; This SDK is configured with authentication off, so there is no credential
 ;; to place.
-;; HEADER-AUTH remains part of sdk.core's public surface because
-;; feature/secrets reads core/HEADER-AUTH.
-(def HEADER-AUTH ${cljstr(headerAuthConst(spec))})
-(def OPTION-APIKEY "apikey")
-(def NOT-FOUND "__NOTFOUND__")
-
 (defn u-prepare-auth [ctx]
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         [spec nil])))
 `
-}
+  }
 
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
 
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
-function authName(declared: string, header: boolean): string {
-  return `
-;; The client's auth.name option, when set, replaces the name the API declares.
-(defn- prepare-auth-name [options]
-  (let [given (vs/getpath options "auth.name")]
-    (if (and (string? given) (not= "" given)) ${header ? '(.toLowerCase ^String given java.util.Locale/ROOT)' : 'given'} ${declared})))
+  return head + `
+(defn- auth-text [v] (when (and (string? v) (not= "" v)) v))
 
-${!header ? '' : `;; A header the caller set under the scheme's name in another case is not
-;; cleared, and goes out.
-(defn- own-spelled? [headers options]
-  (let [named (hash-set ${declared} (prepare-auth-name options))]
-    (boolean (and (vs/ismap headers)
-                  (some #(contains? named (.toLowerCase ^String % java.util.Locale/ROOT)) (vs/keysof headers))))))
+;; Where a scheme sends its credential, and under what name. A set of one
+;; scheme takes the client's auth.name and auth.prefix options, beneath which
+;; make-options sets the scheme's own.
+(defn- auth-placement [ctx scheme lone]
+  (let [auth (let [a (vs/getprop scheme "auth")] (if (vs/ismap a) a (vs/jm)))
+        where (or (auth-text (vs/getprop auth "in")) "header")
+        asked (when lone (auth-text (option ctx (OPTION "auth.name"))))
+        name (or asked (let [n (vs/getprop auth "name")] (if (nil? n) "" (str n))))
+        prefix (if lone (option ctx (OPTION "auth.prefix")) (vs/getprop auth "prefix"))]
+    {:where where
+     :name (if (= "header" where) (lower name) name)
+     :prefix (if (string? prefix) prefix "")}))
 
-`};; Whether a credential went onto this request under the scheme's name, kept on
-;; the call's context for the error a 401 or 403 becomes. None where the secrets
-;; feature places the credential, later and perhaps on another thread.
-(defn- credential-mark! [ctx options sent]
-  (when (and (some-> (ctx-out ctx) deref) (not (secrets-active? options))${!header ? '' : `
-             (or sent (not (own-spelled? (some-> (oget ctx :spec) (oget :headers)) options)))`})
-    (out-set! ctx "credential"
-              (if sent
-                (vs/jm "sent" true)
-                (let [needs (vs/getpath options "__derived__.scheme.needs")
-                      needs (if (vs/islist needs) needs (vs/getprop (oget ctx :config) "needs"))
-                      needs (if (vs/islist needs) (vec needs) [])
-                      unset (filterv #(let [v (vs/getprop options (str %))] (not (and (string? v) (not= "" v)))) needs)]
-                  (vs/jm "sent" false "off" (nil? (vs/getprop options "auth"))
-                         "needs" (java.util.ArrayList. ^java.util.Collection needs)
-                         "unset" (java.util.ArrayList. ^java.util.Collection unset)))))))
+;; Sets the credential where its scheme places it.
+(defn- auth-place! [ctx where name value]
+  (let [spec (oget ctx :spec)
+        ^java.util.Map headers (oget spec :headers)]
+    (cond${query ? `
+      (= "query" where) (.put ^java.util.Map (oget spec :query) name value)
+` : ''}${cookie ? `
+      ;; A cookie has no header of its own: its pair sits in the cookie header.
+      (= "cookie" where)
+      (set-cookies! headers (conj (sent-cookies headers [name]) (str name "=" value)))
+` : ''}
+      :else
+      (do (drop-headers! headers [name]) (.put headers name value)))))
+
+;; What a scheme sends: its option. The secrets feature resolves at the
+;; transport, after this step, and places what it holds there; read here, a
+;; value it held would outlive a revocation.
+(defn- auth-credential [ctx scheme]
+${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded. The password
+  ;; may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  ;; a blank password (\`curl -u key:\`).
+  (if (= "basic" (vs/getprop scheme "kind"))
+    (let [user (slot-option ctx scheme "user")]
+      (when-not (or (nil? user) (= "" user))
+        (let [pass (slot-option ctx scheme "pass")
+              b64 (.encodeToString (java.util.Base64/getEncoder)
+                                   (.getBytes ^String (str user ":" (if (nil? pass) "" pass)) "UTF-8"))]
+          ;; The joined, encoded pair is a wire form neither credential's own
+          ;; registration covers.
+          (ucall ctx :clean-add b64)
+          b64)))
+    (slot-option ctx scheme)))` : `  (slot-option ctx scheme))`}
+
+;; Whether the set's credential went onto this request, kept on the call's
+;; context for the error a 401 or 403 becomes, with the feature it needed and
+;; lacked. A scheme this step did not place counts as sent where what the
+;; caller set carries it, and with every one so carried there is no mark. None
+;; where the secrets or station feature places the credential, later and
+;; perhaps on another thread.
+(defn- credential-mark! [ctx authset lacking carried feature]
+  (when (and (some-> (ctx-out ctx) deref) (not (secrets-active? ctx)))
+    (let [lone (= 1 (count (set-schemes authset)))
+          missing (filterv #(not (carries? ctx % lone carried)) lacking)]
+      (if (empty? missing)
+        (when (empty? lacking) (out-set! ctx "credential" (vs/jm "sent" true)))
+        (let [path (fn [id] (or (:path (OPTION id)) id))
+              needs (mapv path (let [o (vs/getprop authset "option")] (if (vs/islist o) (vec o) [])))
+              theirs (into #{} (comp (mapcat #(let [s (vs/getprop % "slot")]
+                                                (if (vs/ismap s) (map (fn [k] (vs/getprop s k)) (vs/keysof s)) [])))
+                                     (map path))
+                           missing)
+              unset (filterv #(and (contains? theirs %)
+                                   (let [v (option-at ctx %)] (not (and (string? v) (not= "" v)))))
+                             needs)
+              mark (vs/jm "sent" false "off" (false? (option ctx (OPTION "auth.active")))
+                          "needs" (java.util.ArrayList. ^java.util.Collection needs)
+                          "unset" (java.util.ArrayList. ^java.util.Collection unset))]
+          (when (some? feature) (.put ^java.util.Map mark "feature" feature))
+          (out-set! ctx "credential" mark))))))
+
+(defn u-prepare-auth
+  "Places the credential each scheme of the client's set declares on the
+  request spec. ctx: the context atom. Returns [spec err], spec a spec atom."
+  [ctx]
+  (let [spec (oget ctx :spec)]
+    (if (nil? spec)
+      [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
+      (let [authset (declared-set ctx)
+            schemes (set-schemes authset)
+            lone (= 1 (count schemes))
+            off (false? (option ctx (OPTION "auth.active")))
+            own (own-names ctx)]
+        (let [lack (fn [tally scheme feature]
+                     (-> tally (assoc :marked true) (update :lacking conj scheme) (update :feature #(or % feature))))
+              ;; A client with auth switched off sends no credential, and is
+              ;; marked before its set is read.
+              {:keys [marked signed sends lacking feature]}
+              (reduce
+               (fn [tally scheme]
+                 (let [signs (= "hmac" (vs/getprop scheme "kind"))
+                       ;; What a call passes itself under the scheme's name is its credential.
+                       owned (carries? ctx scheme lone own)]
+                   (cond
+                     off (if owned tally (lack tally scheme nil))
+
+                     ;; The hmac feature writes the signature on each attempt, after this step.
+                     (and signs (true? (feature-option ctx "hmac" "active"))) (assoc tally :signed true)
+                     owned (assoc tally :marked true)
+                     signs (lack tally scheme "hmac")
+
+                     :else
+                     (let [at (auth-placement ctx scheme lone)
+                           cred (auth-credential ctx scheme)]
+                       (if (or (nil? cred) (= "" cred))
+                         ;; A token is bought by the secrets feature where the caller holds none.
+                         (lack tally scheme (when (= "secrets" (vs/getprop scheme "feature")) "secrets"))
+                         (let [value (if (string? cred) cred "")
+                               ;; A raw credential (empty prefix, e.g. an apiKey scheme) goes in
+                               ;; as-is; only a non-empty prefix (Bearer/Basic/OAuth) is
+                               ;; space-joined. A query or a cookie carries no prefix.
+                               value (if (and (= "header" (:where at)) (not= "" (:prefix at)))
+                                       (str (:prefix at) " " value)
+                                       value)]
+                           (-> tally (assoc :marked true) (update :sends conj [(:where at) (:name at) value]))))))))
+               {:marked off :signed false :sends [] :lacking [] :feature nil} schemes)
+              _ (when (or signed (seq sends))
+                  (doseq [name (drop-caller! ctx (oget spec :headers) own lacking)]
+                    (vs/delprop (oget spec :query) name)))
+              ;; What the caller set carries, read before the credentials go in.
+              _ (register-caller! ctx own)
+              carried (sent-names ctx)]
+          (doseq [[where name value] sends] (auth-place! ctx where name value))
+          (when marked (credential-mark! ctx authset lacking carried feature))
+          [spec nil])))))
 `
 }
 

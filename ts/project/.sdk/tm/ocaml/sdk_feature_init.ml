@@ -5,10 +5,5 @@ open Sdk_types
 open Sdk_helpers
 
 let feature_init_util (ctx : ctx) (f : feature) : unit =
-  let fname = f.f_name in
-  let fopts = ref (empty_map ()) in
-  (match getp ctx.c_options "feature" with
-   | Map _ as feature_opts ->
-     (match getp feature_opts fname with Map _ as fo -> fopts := fo | _ -> ())
-   | _ -> ());
-  if getp !fopts "active" = Bool true then f.f_init ctx !fopts
+  let fopts = Sdk_option.feature_options ctx f.f_name in
+  if getp fopts "active" = Bool true then f.f_init ctx fopts

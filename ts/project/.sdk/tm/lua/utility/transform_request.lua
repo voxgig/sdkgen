@@ -47,11 +47,12 @@ local function field_arg(ctx, name)
 end
 
 -- A header, cookie or query argument travels where prepare_headers_util or
--- prepare_query_util sends it, so the body is built from the request data
--- without it, unless the point marks it as a field the body keeps.
+-- prepare_query_util sends it, and a `path` one in the URL, so the body is
+-- built from the request data without it, unless the point marks it as a field
+-- the body keeps.
 local function routed_arg_names(ctx)
   local names = {}
-  for _, kind in ipairs({ "header", "cookie", "query" }) do
+  for _, kind in ipairs({ "header", "cookie", "query", "path" }) do
     for _, arg in ipairs(helpers.call_args(ctx, kind)) do
       if not field_arg(ctx, arg.name) then
         names[#names + 1] = arg.name

@@ -10,6 +10,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.struct.Struct
@@ -21,15 +22,9 @@ object RawCodec {
 
   private const val RAW_BODY = "\$body"
 
-  fun maxBuffer(ctx: Context): Long {
-    for (v in listOf(ctx.options?.get("maxBuffer"), Schema.optspec["maxBuffer"])) {
-      if (v is Number) {
-        val n = v.toDouble()
-        if (n.isFinite() && 0 <= n) return n.toLong()
-      }
-    }
-    return DEFAULT_MAX
-  }
+  fun maxBuffer(ctx: Context): Long =
+    Transfer.numericOption(Option.option(ctx, Option.OPTION["limit.buffer"]),
+      Transfer.numericOption(Option.walk(Schema.optspec, Option.path("limit.buffer")), DEFAULT_MAX))
 
   private fun cancel(body: Any?) {
     if (body is Closeable) {
@@ -43,7 +38,7 @@ object RawCodec {
 
   private fun tooLarge(ctx: Context, code: String, max: Long, declared: Long?): SdkError =
     ctx.makeError(code, "response: body " + (if (declared == null) "is longer than"
-    else "of $declared bytes exceeds") + " maxBuffer ($max bytes)")
+    else "of $declared bytes exceeds") + " " + Option.path("limit.buffer") + " ($max bytes)")
 
   // The whole body, refused past the bound: by its declared length before a
   // byte is read, else by the count as it arrives.

@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, primaryOpCall } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -32,13 +32,14 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   const apikeyImport = showKey ? `import os\n` : ''
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`python
 ${apikeyImport}from ${model.const.Name.toLowerCase()}_sdk import ${model.const.Name}SDK
@@ -53,9 +54,8 @@ client = ${ctor}
     // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
     const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     const idF = entityIdField(exampleEntity)
-
-    let hasCall = false
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (a list of entities, one per record; raises on error)
@@ -63,7 +63,6 @@ ${entityListVar(eVar, LANG)} = client.${eName}().list(${listMatchArg(LANG, examp
 for ${eVar} in ${entityListVar(eVar, LANG)}:
     print(${eVar}.data_get())
 `)
-      hasCall = true
     }
 
     if (opnames.includes('load')) {
@@ -80,7 +79,14 @@ for ${eVar} in ${entityListVar(eVar, LANG)}:
 ${eVar} = client.${eName}().load(${loadArg})
 print(${eVar}.data_get())
 `)
-      hasCall = true
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const call = primaryOpCall(LANG, eName, eVar, primary, idF, exampleEntity)
+      Content(`# ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity, raises on error)
+${call.resultVar} = ${call.expr}
+print(${call.resultVar}.data_get())
+`)
     }
   }
 

@@ -2,10 +2,10 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, listMatchArg, dataArg, idLiteral,
+  cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, requiredItems, dataArg, idLiteral,
   consumedTarget, fact, targetFeatures, entitySlots,
   File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
-  optionPath, serverVariableOption, JSON_LANG,
+  credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
 import type { McpTool } from '@voxgig/sdkgen'
@@ -57,7 +57,8 @@ type ToolSpec = {
 }
 
 // What each tool takes and says. `field` is the argument the operation reads.
-// The list, load and remove help depends on the entities a tool serves; see specOf.
+// What the list, load and remove tools say of their query depends on the
+// entities they serve; see specOf.
 const TOOL_SPEC: Record<string, ToolSpec> = {
   list: {
     type: 'ListArgs', field: 'Query', key: 'query', optional: true,
@@ -100,12 +101,15 @@ const TOOL_SPEC: Record<string, ToolSpec> = {
 
 // A tool's spec for the entities it serves: a list says which of them need a
 // parent, and the first page only when the SDK pages; a load or remove shows
-// the match its entities share, if they share one.
+// the match its entities share, if they share one, and which need none. The
+// query is required only where every entity needs it: the SDK names the
+// parameter a call leaves out.
 function specOf(tool: McpTool, paging: boolean): ToolSpec {
   const spec = { ...TOOL_SPEC[tool.op] }
   const names = entityNames(tool)
   if ('list' === tool.op) {
-    const parented = tool.entities.filter((ent: any) => '{}' !== listMatchArg(JSON_LANG, ent))
+    const parented = tool.entities
+      .filter((ent: any) => requiredItems(ent, 'list').some((it: any) => null == it.wire))
       .map((ent: any) => String(ent.name).toLowerCase())
     const rest = paging ? 'omit it for the first page' : 'omit it to list without a filter'
     spec.optional = parented.length < names.length
@@ -117,15 +121,22 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
     spec.returns = paging ? 'the first page of records under `items`' : 'the records under `items`'
   }
   else if ('load' === tool.op || 'remove' === tool.op) {
-    const matches = [...new Set(tool.entities.map((ent: any) => {
-      const idF = entityIdField(ent)
-      return JSON.stringify(JSON.parse(matchArg(JSON_LANG, ent, tool.op, idF, idLiteral(ent, tool.op, idF))))
-    }))]
-    spec.help = 1 !== matches.length ? spec.help + ' by its identifying fields' :
-      '{}' === matches[0] ? 'empty match map, as the record needs no naming' :
-        spec.help + ', such as ' + matches[0]
+    const matches = tool.entities.map((ent: any) => JSON.stringify(JSON.parse(matchOf(ent, tool.op))))
+    const naming = [...new Set(matches.filter((match) => '{}' !== match))]
+    const unnamed = names.filter((_name, i) => '{}' === matches[i])
+    spec.optional = 0 < unnamed.length
+    spec.help = 0 === naming.length ? 'optional match map; omit it, as the record needs no naming' :
+      spec.help + (1 === naming.length ? ', such as ' + naming[0] : ' by its identifying fields') +
+      (spec.optional ? '; ' + phrase(unnamed) + (1 < unnamed.length ? ' need none' : ' needs none') : '')
   }
   return spec
+}
+
+
+// The match a load or remove of the entity must send, as JSON.
+function matchOf(ent: any, op: string): string {
+  const idF = entityIdField(ent)
+  return matchArg(JSON_LANG, ent, op, idF, idLiteral(ent, op, idF))
 }
 
 
@@ -134,16 +145,15 @@ function entityNames(tool: McpTool): string[] {
 }
 
 
-// The arguments an agent sends to the tool, for its first entity. A list
-// sends a query only for a route parameter it must fill.
+// The arguments an agent sends to the tool, for its first entity: a query only
+// where the call must fill a parameter.
 function toolExample(tool: McpTool): string {
   const ent: any = tool.entities[0]
   const name = String(ent.name).toLowerCase()
   const spec = TOOL_SPEC[tool.op]
-  const idF = entityIdField(ent)
-  const arg = 'Data' === spec.field ? dataArg(JSON_LANG, ent, tool.op, idF) :
-    matchArg(JSON_LANG, ent, tool.op, idF, idLiteral(ent, tool.op, idF))
-  return 'list' === tool.op && '{}' === arg ? `{ "entity": "${name}" }` :
+  const arg = 'Data' === spec.field ? dataArg(JSON_LANG, ent, tool.op, entityIdField(ent)) :
+    matchOf(ent, tool.op)
+  return 'Query' === spec.field && '{}' === arg ? `{ "entity": "${name}" }` :
     `{ "entity": "${name}", "${spec.key}": ${arg} }`
 }
 
@@ -162,17 +172,27 @@ function tagText(text: string): string {
 
 type Need = { kind: string, name: string, value: string, note: string, row: string, help: string }
 
+// Whether the primary scheme signs each request: its secret is never sent.
+function signs(kit: any): boolean {
+  return (fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)
+}
+
+
 // What a run reads from the environment beyond the base URL: the credential
 // and each server variable the API requires, with an example value each.
 function environment(model: any): Need[] {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
+  const signed = signs(kit)
   return [
     ...(auth.apikey ? [{ kind: 'apikey', name: env.apikey, value: 'apikey_xxx', note: 'API key',
-      row: 'API key sent with every request.', help: 'api key' }] : []),
+      row: signed ? 'Id of the key each request is signed with.' : 'API key sent with every request.',
+      help: 'api key' }] : []),
     ...(auth.secret ? [{ kind: 'secret', name: env.secret, value: 'secret_xxx', note: 'API secret',
-      row: 'Secret sent with the API key, as HTTP Basic credentials.', help: 'api secret' }] : []),
+      row: signed ? 'Secret each request is signed with. It is never sent.' :
+        'Secret sent with the API key, as HTTP Basic credentials.',
+      help: 'api secret' }] : []),
     ...(fact(kit, 'server') as any[]).filter((v: any) => v.required).map((v: any) => ({
       kind: 'server', name: env.server[v.name],
       value: 'your-' + v.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -185,16 +205,18 @@ function environment(model: any): Need[] {
 
 
 // The variables that set the options the scheme takes. None where the primary
-// scheme signs: the hmac feature refuses before sending while one is unset.
+// scheme signs, unless construction refuses a client without them: the hmac
+// feature refuses before sending while one is unset.
 function credentialNames(model: any): string[] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+  if (!fact(kit, 'auth').refuses && signs(kit)) {
     return []
   }
   const byPath: Record<string, string> = {}
-  for (const [id, name] of [['apikey', env.apikey], ['password', env.secret]]) {
-    const path = optionPath(model, id)
+  const ids = credentialIds(model)
+  for (const [id, name] of [[ids[0], env.apikey], [ids[1], env.secret]]) {
+    const path = null == id ? null : optionPath(model, id)
     if (null != path) {
       byPath[path] = name
     }
@@ -215,13 +237,6 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 }
 
 
-// Whether the project requires its credential, so a client without it is
-// refused before any request.
-function requiresCredential(model: any): boolean {
-  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
-}
-
-
 // The README's sentence on the line a refused client adds.
 function refusedText(names: string[], says: string, where: string): string {
   const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
@@ -233,8 +248,8 @@ refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
 }
 
 
-// The variables the credential is read from, as a Go slice; empty for an API
-// with no scheme that takes an option, or whose primary scheme signs.
+// The variables the credential is read from, as a Go slice; empty where no
+// refusal names one.
 function credentialVars(model: any): string {
   const names = credentialNames(model)
   return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
@@ -246,9 +261,10 @@ function readPaths(model: any): { [read in 'apikey' | 'secret' | 'server' | 'bas
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const servers = (fact(kit, 'server') as any[]).filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   return {
-    apikey: auth.apikey ? optionPath(model, 'apikey') : null,
-    secret: auth.secret ? optionPath(model, 'password') : null,
+    apikey: auth.apikey && null != credId ? optionPath(model, credId) : null,
+    secret: auth.secret && null != secretId ? optionPath(model, secretId) : null,
     server: 0 < servers.length ? optionPath(model, serverVariableOption(model)) : null,
     base: optionPath(model, 'base'),
   }
@@ -737,7 +753,7 @@ ${toolRef}${fileRef}### Transports & flags
 ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${baseEnv}\` | ${servered ?
     'The whole API base URL, in place of the server variables.' :
     'Optional override of the API base URL.'} |
-${requiresCredential(model)
+${fact(model.main[KIT], 'auth').refuses
   ? refusedText(credentialNames(model), 'the server logs the SDK\'s error, then', 'and exits')
   : unsetText(credentialNames(model), 'a tool call', 'the tool\'s error text ends with', 'on a line of its own', '.')}${smoke}
 ## Explanation

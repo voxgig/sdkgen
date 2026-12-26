@@ -31,12 +31,12 @@ const TestSetup = cmp(function TestSetup(props: any) {
     (authActive ? [[ENVVAR.apikey, ''], ...(authSecret ? [[ENVVAR.secret, '']] : [])] : [])
       .concat(svars.map((v: any) => [ENVVAR.server[v.name], v.dflt]))
       .map(([name, dflt]: any) => [lit(name), JSON.stringify(dflt)]))
-  const envOptions = entries('\n\t\t',
-    (authActive ? [['apikey', ENVVAR.apikey], ...(authSecret ? [['secret', ENVVAR.secret]] : [])] : [])
-      .map(([key, name]: any) => [lit(key), `env[${lit(name)}]`])
-      .concat(0 === svars.length ? [] : [['"server"', 'map[string]any{' +
-        entries('\n\t\t\t', svars.map((v: any) =>
-          [lit(v.name), `env[${lit(ENVVAR.server[v.name])}]`])) + '\n\t\t}']]))
+  const credentialArgs = (authActive ? [ENVVAR.apikey, ...(authSecret ? [ENVVAR.secret] : [])] : [])
+    .map((name: string) => `env[${lit(name)}]`).join(', ')
+  const serverOption = 0 === svars.length ? '' :
+    '\n\topts["server"] = map[string]any{"variable": map[string]any{' +
+    entries('\n\t\t', svars.map((v: any) =>
+      [lit(v.name), `env[${lit(ENVVAR.server[v.name])}]`])) + '\n\t}}'
 
   File({ name: 'setup_test.' + target.ext }, () => {
     Content(`package sdktest
@@ -62,7 +62,8 @@ func liveEnvDefaults() map[string]any {
 
 // The client options a live client takes from that environment.
 func liveEnvOptions(env map[string]any) map[string]any {
-	return map[string]any{${envOptions}${'' === envOptions ? '' : '\n\t'}}
+	opts := credential(${credentialArgs})${serverOption}
+	return opts
 }
 
 // What one entity's basic setup reads: its fixture, its *_ENTID variable,
@@ -245,7 +246,7 @@ func setupDirect(entid string, examples map[string]any, mockres any) *directTest
 	}
 
 	client := newClient(atPath(map[string]any{
-		"auth": nil,
+		"auth": map[string]any{"active": false},
 		"base": "http://localhost:8080",
 		"system": map[string]any{
 			"fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),

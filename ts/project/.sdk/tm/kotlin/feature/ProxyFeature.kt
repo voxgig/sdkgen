@@ -18,6 +18,7 @@ class ProxyFeature : BaseFeature("proxy", "0.0.1", true) {
   private var noProxy: MutableList<String> = mutableListOf()
 
   // Activity tracking (mirrors the ts client._proxy record).
+  private val lock = Any()
   var routed = 0
   var url = ""
 
@@ -39,7 +40,7 @@ class ProxyFeature : BaseFeature("proxy", "0.0.1", true) {
       if ("" == this.url) {
         this.url = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
       }
-      if (noProxyRaw == null) {
+      if (noProxyRaw.isNullOrEmpty()) {
         val np = firstEnv("NO_PROXY", "no_proxy")
         if ("" != np) {
           noProxyRaw = np.split(",").toMutableList()
@@ -91,7 +92,9 @@ class ProxyFeature : BaseFeature("proxy", "0.0.1", true) {
     val out = LinkedHashMap(fetchdef)
     out["proxy"] = this.target
 
-    this.routed++
+    synchronized(this.lock) {
+      this.routed++
+    }
     return out
   }
 

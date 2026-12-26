@@ -5,7 +5,7 @@ import java.util.concurrent.{ConcurrentHashMap, ThreadLocalRandom}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Per-operation context threaded through the pipeline and feature hooks.
-class Context(ctxmap: JMap[String, Object], basectx: Context) {
+class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable {
 
   var id: String = "C" + (ThreadLocalRandom.current().nextInt(90000000) + 10000000)
   var out: JMap[String, Object] = new LinkedHashMap[String, Object]()
@@ -17,7 +17,11 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
   var point: JMap[String, Object] = null
   var config: JMap[String, Object] = null
   var entopts: JMap[String, Object] = null
+  // Open, as the tests build contexts by hand outside the SDK's package: the
+  // root context's is a copy, and neither a write nor a new map reaches a request.
   var options: JMap[String, Object] = null
+  // The option table makeOptions builds; read it through utility/Option.scala.
+  var optable: Array[Object] = null
   // The clean registry, beside the options rather than in them.
   var cleancfg: Object = null
   var opmap: JMap[String, Operation] = null
@@ -56,6 +60,7 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
           m.get("explain") match { case e: JMap[_, _] => ctrl.explain = e.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("actor") match { case a: String => ctrl.actor = a; case _ => }
           m.get("accept") match { case a: String => ctrl.accept = a; case _ => }
+          m.get("headers") match { case h: JMap[_, _] => ctrl.headers = h.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("paging") match { case p: JMap[_, _] => ctrl.paging = p.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("transfer") match { case t: JMap[_, _] => ctrl.transfer = t.asInstanceOf[JMap[String, Object]]; case _ => }
           ctrl.progress = m.get("progress")
@@ -88,6 +93,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     // Options
     Helpers.getCtxProp(ctxmap, "options") match { case o: JMap[_, _] => options = o.asInstanceOf[JMap[String, Object]]; case _ => }
     if (options == null && basectx != null) options = basectx.options
+    Helpers.getCtxProp(ctxmap, "optable") match { case t: Array[Object] => optable = t; case _ => }
+    if (optable == null && basectx != null) optable = basectx.optable
     cleancfg = Helpers.getCtxProp(ctxmap, "cleancfg")
     if (cleancfg == null && basectx != null) cleancfg = basectx.cleancfg
 
@@ -177,6 +184,9 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     val stored = opmap.putIfAbsent(cacheKey, newop)
     if (stored != null) stored else newop
   }
+
+  // Field for field: what a field holds is shared.
+  override def clone(): Context = super.clone().asInstanceOf[Context]
 
   def makeError(code: String, msg: String): SdkError = new SdkError(code, msg, this)
 

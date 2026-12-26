@@ -44,15 +44,9 @@ object Transfer {
     else null
   }
 
-  def binaryOptions(ctx: Context): JMap[String, Object] = {
-    if (ctx == null) return new LinkedHashMap[String, Object]()
-    val options = if (ctx.options != null) ctx.options
-      else if (ctx.client != null) ctx.client.optionsMap() else null
-    Helpers.toMapAny(Struct.getpath(options, java.util.List.of("feature", "binary"))) match {
-      case null => new LinkedHashMap[String, Object]()
-      case m => m
-    }
-  }
+  def binaryOptions(ctx: Context): JMap[String, Object] =
+    if (ctx == null) new LinkedHashMap[String, Object]()
+    else OptionUtility.featureOptions(ctx, "binary")
 
   val MaxSafe: Long = 9007199254740991L
 
@@ -321,8 +315,7 @@ object Transfer {
   def idempotent(ctx: Context, fetchdef: JMap[String, Object]): Boolean = {
     val method = String.valueOf(fetchdef.getOrDefault("method", "GET")).toUpperCase(java.util.Locale.ROOT)
     if (Idempotent.contains(method)) return true
-    val name = Struct.getpath(if (ctx == null) null else ctx.options,
-      java.util.List.of("feature", "idempotency", "header")) match {
+    val name = OptionUtility.featureOption(ctx, "idempotency", "header") match {
       case s: String if s.nonEmpty => s.toLowerCase(java.util.Locale.ROOT)
       case _ => "idempotency-key"
     }

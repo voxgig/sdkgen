@@ -7,12 +7,12 @@
 -- shares: a top-level feature/ container, synchronous hooks that cannot
 -- fail an operation, and a transport that both raw paths cross.
 --
--- The SDK's `apikey` option keeps exactly its old meaning: an explicit
--- credential given in code. This feature makes it ONE SOURCE among several
--- rather than the only one: when active, the apikey is resolved through a
--- sekreto chain in which the explicit option (when set) is the FIRST
--- provider - a `memory` store named `options` - so an explicit value always
--- wins, by sekreto's own first-hit rule rather than by special-case logic.
+-- The credential option the client's scheme binds keeps its meaning: an
+-- explicit credential given in code. This feature makes it ONE SOURCE among
+-- several rather than the only one: when active, the credential is resolved
+-- through a sekreto chain in which the explicit option (when set) is the
+-- FIRST provider - one named `options` - so an explicit value always wins,
+-- by sekreto's own first-hit rule rather than by special-case logic.
 --
 -- WHY THE TRANSPORT, NOT A HOOK. Every entity op runs feature_hook("PreSpec")
 -- before make_spec builds the auth header, so a hook COULD resolve in time -
@@ -22,7 +22,7 @@
 -- is the one seam every wire path crosses: entity ops (make_request), the
 -- raw paths (_raw_request) and the exchange retries all come through it. It
 -- resolves there, rewrites the credential header prepare_auth built from
--- the options apikey, and - this is the point - REFUSES TO SEND while the
+-- the credential option, and - this is the point - REFUSES TO SEND while the
 -- chain is broken.
 --
 -- MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
@@ -66,6 +66,11 @@ local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
 local fetcher_util = require("utility.fetcher")
 local getonly_refusal = require("utility.getonly")
+local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
+
+local option = optionmod.option
+local OPTION = optionmod.OPTION
 
 
 local SecretsFeature = {}
@@ -92,6 +97,13 @@ local GRANT_CLIENT = "client_credentials"
 local CLIENT_ID = "client.id"
 local CLIENT_SECRET = "client.secret"
 
+-- Each kind's slots in the order the model lists them.
+local SLOT_ORDER = { "key", "token", "user", "pass", "id", "secret", "scope", "refresh" }
+local SLOT_RANK = {}
+for i, slot in ipairs(SLOT_ORDER) do
+  SLOT_RANK[slot] = i
+end
+
 
 -- Renewed a minute early, as sekreto renews its own tokens, and never within
 -- a second of the purchase. A response without expires_in sets no expiry.
@@ -116,8 +128,8 @@ end
 
 local function origin(u)
   local parsed = require("socket.url").parse(u) or {}
-  local scheme = string.lower(parsed.scheme or "")
-  return scheme .. "://" .. string.lower(parsed.host or "") .. ":" ..
+  local scheme = ascii.lower(parsed.scheme or "")
+  return scheme .. "://" .. ascii.lower(parsed.host or "") .. ":" ..
     tostring(parsed.port or (scheme == "https" and 443 or 80))
 end
 
@@ -157,6 +169,29 @@ local function optnum(map, key, dflt)
 end
 
 
+-- The URL with the credential's pair in its query, as make_url writes one,
+-- holding the token in place of the one the API refused; with no token the
+-- pair is taken out.
+local function requery(url, name, token)
+  local key = vs.escurl(name)
+  local base, query, fragment = helpers.part_url(url)
+  local kept, first = {}, nil
+  if #query > 1 then
+    for pair in string.gmatch(string.sub(query, 2) .. "&", "([^&]*)&") do
+      if string.match(pair, "^[^=]*") == key then
+        first = first or #kept + 1
+      else
+        kept[#kept + 1] = pair
+      end
+    end
+  end
+  if token ~= nil then
+    table.insert(kept, first or #kept + 1, key .. "=" .. vs.escurl(token))
+  end
+  return base .. (#kept == 0 and "" or "?" .. table.concat(kept, "&")) .. fragment
+end
+
+
 -- The plugin DEFINITIONS the model selected for this feature, emitted by
 -- Config_lua into config_plugins.lua from the catalogue's active
 -- `plugin.def` entries. Upstream sekreto's contract since the registry
@@ -171,7 +206,7 @@ local function feature_plugins(name)
   local ok, accessor = pcall(require, "config_plugins")
   if not ok then
     if type(accessor) == "string"
-      and accessor:find("module 'config_plugins' not found", 1, true) ~= nil
+      and accessor:find("^module '[^']*config_plugins' not found") ~= nil
     then
       return {}, nil
     end
@@ -192,17 +227,28 @@ function SecretsFeature.new()
   self.client = nil
   self.options = nil
 
-  -- The LIVE options table (the root context's, which is client.options):
-  -- read for `apikey` and for the `auth` suppression, never written.
-  self._liveopts = nil
-
-  -- What prepare_auth was generated from: the config declares auth only
-  -- where it places a credential, and composes Basic where the primary or a
-  -- scheme the caller may choose is Basic.
+  -- What prepare_auth places: the config declares auth only where it places
+  -- a credential, and the client's set gives each scheme's kind and placement.
   self._declared = false
+  self._target = nil
+  self._schemes = {}
+  self._lone = true
   self._basic = false
+  self._where = "header"
+  self._credname = "Authorization"
+  self._prefix = ""
+  self._tokenid = nil
 
-  self._secretname = "apikey"
+  -- Each record the chain is asked for, by its option's id: the name it is
+  -- asked by, whether a scheme sends it, and what the chain gave.
+  self._names = {}
+  self._order = {}
+  self._sends = {}
+  self._held = {}
+
+  self._secretname = ""
+  self._refreshname = ""
+  self._clientnames = { CLIENT_ID, CLIENT_SECRET }
   self._cache = true
   self._sek = nil
 
@@ -221,7 +267,8 @@ function SecretsFeature.new()
   self._resolved = false
   self._initerr = nil
 
-  -- The context this feature was initialised against: where clean_add is.
+  -- The context this feature was initialised against: where clean_add is,
+  -- and the table the client's options are read from.
   self._rootctx = nil
 
   return self
@@ -243,31 +290,80 @@ end
 function SecretsFeature:init(ctx, options)
   self.client = ctx.client
   self.options = options or {}
-  self._liveopts = ctx.options or {}
   self._rootctx = ctx
   self.active = (self.options["active"] == true)
 
-  local declared = vs.getpath(ctx.config, "options.auth")
-  self._declared = type(declared) == "table"
-  self._basic = self._declared and declared["basic"] == true
-  local schemes = vs.getpath(ctx.config, "schemes")
-  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
-    if type(scheme) == "table" and scheme["kind"] == "basic" then
-      self._basic = true
+  -- What prepare_auth places: the config declares auth only where it places
+  -- a credential, and the client's set gives each scheme's kind and
+  -- placement, with auth on or off. A bought token goes to the scheme that
+  -- buys one, else to the set's first that sends a credential.
+  local set = optionmod.declared_set(ctx)
+  local schemes = {}
+  for _, s in ipairs(type(set) == "table" and type(set.scheme) == "table" and set.scheme or {}) do
+    if type(s) == "table" then
+      schemes[#schemes + 1] = s
     end
   end
+  local target = nil
+  for _, s in ipairs(schemes) do
+    if target == nil and s.feature == self.name then
+      target = s
+    end
+  end
+  for _, s in ipairs(schemes) do
+    if target == nil and s.kind ~= "hmac" then
+      target = s
+    end
+  end
+  self._target = target
+  self._schemes = schemes
+  self._lone = #schemes == 1
+  local auth = type(target) == "table" and type(target.auth) == "table" and target.auth or {}
+  self._declared = optionmod.config_option(ctx, OPTION.auth) ~= nil
+  self._basic = type(target) == "table" and target.kind == "basic"
+  local where = auth["in"]
+  self._where = (where == "query" or where == "cookie") and where or "header"
+  self._credname = optstr(auth, "name", "Authorization")
+  self._prefix = type(auth.prefix) == "string" and auth.prefix or ""
+  self._tokenid = optionmod.slot_id(target)
 
   if not self.active then
     return
   end
 
-  self._secretname = optstr(self.options, "name", "apikey")
+  -- The provider chain is asked for each credential by its option's id, or
+  -- for the one of a set of one scheme by the name the caller gives.
+  local named = optstr(self.options, "name", nil)
+  local function name_of(scheme, id)
+    if self._lone and named ~= nil and id == optionmod.slot_id(scheme) then
+      return named
+    end
+    return id
+  end
+  if target == nil or self._tokenid == nil then
+    self._secretname = named or ""
+  else
+    self._secretname = name_of(target, self._tokenid)
+  end
+  -- A refresh token is asked for by its record's id, else the credential's name.
+  local refreshid = nil
+  if type(target) == "table" and target.feature == self.name and type(target.slot) == "table" then
+    refreshid = target.slot.refresh
+  end
+  if type(refreshid) ~= "string" then
+    self._refreshname = self._secretname
+  elseif self._lone and named ~= nil then
+    self._refreshname = named
+  else
+    self._refreshname = refreshid
+  end
   self._cache = (self.options["cache"] ~= false)
 
   -- Exchange config, normalised once. Nil when off, so every later
-  -- decision is a nil check.
+  -- decision is a nil check. A set with no scheme to place a bought
+  -- token buys none.
   local xopts = helpers.to_map(self.options["exchange"])
-  if xopts ~= nil and xopts["active"] == true then
+  if target ~= nil and xopts ~= nil and xopts["active"] == true then
     local statuses = {}
     if type(xopts["statuses"]) == "table" then
       for _, s in ipairs(xopts["statuses"]) do
@@ -308,42 +404,97 @@ function SecretsFeature:init(ctx, options)
   -- The explicit credential, when set, is the first store in the chain.
   --
   -- WHICH option that is depends on the exchange. Without one, the secret
-  -- being resolved IS the credential the transport sends, so `apikey` is
-  -- it. With one, the secret is a REFRESH token, or the client's own id and
-  -- secret, and `apikey` means the opposite thing - an access token the
-  -- caller already holds - so the explicit seats belong to the exchange's
-  -- options, and apikey is left alone to serve as the starting access
-  -- token (see _hold).
-  local seats = {}
-  if self._exchange == nil then
-    seats = { { self._secretname, self._liveopts["apikey"] } }
-  elseif self._exchange.grant == GRANT_CLIENT then
-    seats = { { CLIENT_ID, xopts["clientid"] }, { CLIENT_SECRET, xopts["clientsecret"] } }
-  else
-    seats = { { self._secretname, xopts["refresh"] } }
-  end
-
+  -- being resolved IS the credential the transport sends, so the scheme's
+  -- credential option is it. With one, the secret is a REFRESH token, or
+  -- the client's own id and secret, and the credential option means the
+  -- opposite thing - an access token the caller already holds - so the
+  -- explicit seats belong to `refresh` and `client`, and the credential
+  -- option is left alone to serve as the starting access token (see _hold).
   local specs = {}
   local seated = nil
 
-  for _, seat in ipairs(seats) do
-    local explicit = seat[2]
-    if type(explicit) == "string" and explicit ~= "" then
-      self:_register(explicit)
-      local ok, key = pcall(sekreto.envkey, seat[1], "")
-      if ok then
-        seated = seated or {}
-        seated[key] = explicit
+  local function give(name, explicit)
+    if type(explicit) ~= "string" or explicit == "" then
+      return
+    end
+    self:_register(explicit)
+    if name ~= "" then
+      seated = seated or {}
+      seated[name] = explicit
+    end
+  end
+  local function value(id)
+    return id ~= nil and option(ctx, OPTION[id]) or nil
+  end
+
+  -- A scheme that buys its token is asked for that token alone, and with
+  -- the exchange on, the chain holds what buys it instead.
+  for _, s in ipairs(schemes) do
+    if self._exchange == nil or s ~= target then
+      local own = optionmod.slot_id(s)
+      local ids = {}
+      if s.feature == self.name then
+        ids = { own }
       else
-        -- An invalid secret `name` is a misconfiguration, and sekreto's own
-        -- message says which. Refused at the gate rather than skipped.
-        self._initerr = self._initerr or key
+        local slots = {}
+        for slot in pairs(type(s.slot) == "table" and s.slot or {}) do
+          slots[#slots + 1] = slot
+        end
+        table.sort(slots, function(a, b)
+          local ra, rb = SLOT_RANK[a] or #SLOT_ORDER + 1, SLOT_RANK[b] or #SLOT_ORDER + 1
+          if ra ~= rb then
+            return ra < rb
+          end
+          return ascii.less(a, b)
+        end)
+        for _, slot in ipairs(slots) do
+          ids[#ids + 1] = s.slot[slot]
+        end
+      end
+      for _, id in ipairs(ids) do
+        if type(id) == "string" and self._names[id] == nil then
+          self._names[id] = name_of(s, id)
+          self._order[#self._order + 1] = id
+          give(name_of(s, id), value(id))
+          if id == own then
+            self._sends[id] = true
+          end
+        end
       end
     end
   end
 
+  -- The exchange reads the records of the scheme it buys for, where the
+  -- set has one, else the feature's own options.
+  local slot = {}
+  if type(target) == "table" and target.feature == self.name and type(target.slot) == "table" then
+    slot = target.slot
+  end
+  local function seat(id, key)
+    if id ~= nil then
+      return value(id)
+    end
+    return xopts[key]
+  end
+  if self._exchange ~= nil and self._exchange.grant == GRANT_CLIENT then
+    self._clientnames = { slot.id or CLIENT_ID, slot.secret or CLIENT_SECRET }
+    give(self._clientnames[1], seat(slot.id, "clientid"))
+    give(self._clientnames[2], seat(slot.secret, "clientsecret"))
+    if slot.scope ~= nil then
+      local scope = value(slot.scope)
+      self._exchange.scope = type(scope) == "string" and scope or ""
+    end
+  elseif self._exchange ~= nil then
+    give(self._refreshname, seat(slot.refresh, "refresh"))
+  end
+
+  -- Each value under its record's own name: keyed as environment variables,
+  -- two records could meet under one key.
   if seated ~= nil then
-    specs[#specs + 1] = { kind = "memory", name = "options", values = seated }
+    specs[#specs + 1] = {
+      lookup = function(name) return seated[name] end,
+      describe = function() return "options" end,
+    }
   end
 
   -- The chain, entry by entry. A table is handed to sekreto verbatim - a
@@ -416,11 +567,14 @@ function SecretsFeature:sekreto()
 end
 
 
--- The resolved credential (nil when none) - the state the transport
--- injects. Tests and callers read it here rather than from the options
--- map, which this feature never mutates.
-function SecretsFeature:credential()
-  return self._cred
+-- What the chain resolved for a record, or the token the exchange holds
+-- (nil when none): the state the transport places. Tests and callers read
+-- it here, as the options never carry it.
+function SecretsFeature:credential(id)
+  if id == nil or id == self._tokenid then
+    return self._cred
+  end
+  return self._held[id]
 end
 
 
@@ -430,10 +584,11 @@ function SecretsFeature:init_error()
 end
 
 
--- One resolution. A settled SUCCESS is kept only when caching is on
+-- One resolution. A settled HIT is kept only when caching is on
 -- (`cache = false` means every request asks the chain again); a FAILURE
 -- is never kept, so a transient vault outage does not poison the client
--- permanently - the next operation asks the chain again.
+-- permanently - the next operation asks the chain again. Nor is a MISS,
+-- which sekreto never caches either.
 function SecretsFeature:_resolve()
   if self._initerr ~= nil then
     return self._initerr
@@ -443,81 +598,111 @@ function SecretsFeature:_resolve()
     return nil
   end
 
-  local err = self:_resolve_once()
-  if err ~= nil then
-    self._resolved = false
-    return err
-  end
-
-  self._resolved = true
-  return nil
+  local hit, err = self:_resolve_once()
+  self._resolved = err == nil and hit
+  return err
 end
 
 
--- prepare_auth's decision: auth the config declares, not suppressed by
--- clearing `options.auth`.
+-- prepare_auth's decision: auth the config declares, not switched off by the caller.
 function SecretsFeature:_authon()
-  return self._declared and type(self._liveopts["auth"]) == "table"
+  return self._declared and option(self._rootctx, OPTION["auth.active"]) ~= false
 end
 
 
-function SecretsFeature:_resolve_once()
-  if self._sek == nil or not self:_authon() then
-    return nil
-  end
-
-  if self._exchange ~= nil and self._exchange.grant == GRANT_CLIENT then
-    for _, held in ipairs({ { "_clientid", CLIENT_ID }, { "_clientsecret", CLIENT_SECRET } }) do
-      local ok, found = pcall(self._sek.tryget, self._sek, held[2])
-      if not ok then
-        return found
-      end
-      self:_register(found)
-      self[held[1]] = found
-    end
-    return self:_hold()
-  end
-
-  -- Miss-vs-error: `tryget` answers nil for "no store has it" and RAISES
-  -- for "a store could not answer" - only the miss falls through.
-  local ok, found = pcall(self._sek.tryget, self._sek, self._secretname)
+-- Miss-vs-error: `tryget` answers nil for "no store has it" and RAISES for
+-- "a store could not answer" - only the miss falls through.
+function SecretsFeature:_secret(name)
+  local ok, found = pcall(self._sek.tryget, self._sek, name)
   if not ok then
-    return found
+    return nil, found
   end
   self:_register(found)
+  if found == nil then
+    return nil, nil
+  end
+  return tostring(found), nil
+end
+
+
+-- Resolve once, answering whether a credential came out of it, and the
+-- error that stopped it.
+function SecretsFeature:_resolve_once()
+  if self._sek == nil or not self:_authon() then
+    return false, nil
+  end
+
+  -- Each record is asked of the chain by its id. A hit is the credential. An
+  -- UNCACHED miss after an earlier hit is a revocation: the chain now says
+  -- no provider has the secret, so the resolved value must not keep going
+  -- out on the wire - nil RETRACTS it. (An explicit credential option is
+  -- never lost here: it seats FIRST in the chain, so the chain HITS while
+  -- one is set.) A credential each scheme sends decides the hit.
+  local hit = true
+  for _, id in ipairs(self._order) do
+    local found, err = self:_secret(self._names[id])
+    if err ~= nil then
+      return false, err
+    end
+    self._held[id] = found
+    if self._sends[id] and found == nil then
+      hit = false
+    end
+  end
+
+  -- The client-credentials grant asks the chain for the client's pair, not for `name`.
+  if self._exchange ~= nil and self._exchange.grant == GRANT_CLIENT then
+    local id, iderr = self:_secret(self._clientnames[1])
+    if iderr ~= nil then
+      return false, iderr
+    end
+    local secret, secreterr = self:_secret(self._clientnames[2])
+    if secreterr ~= nil then
+      return false, secreterr
+    end
+    self._clientid = id
+    self._clientsecret = secret
+    local holderr = self:_hold()
+    return holderr == nil and hit, holderr
+  end
 
   if self._exchange == nil then
-    -- A hit is the credential. An UNCACHED miss after an earlier hit is a
-    -- revocation: the chain now says no provider has the secret, so the
-    -- resolved value must not keep going out on the wire - nil RETRACTS
-    -- it. (An explicit apikey OPTION is never lost here: it seats FIRST
-    -- in the chain as a memory provider, so the chain HITS while one is
-    -- set and the miss branch is unreachable.)
-    self._cred = found
-    return nil
+    self._cred = self._tokenid ~= nil and self._held[self._tokenid] or nil
+    return hit, nil
+  end
+
+  local found, err = self:_secret(self._refreshname)
+  if err ~= nil then
+    return false, err
+  end
+  if found == nil and self._secretname ~= "" and self._secretname ~= self._refreshname then
+    found, err = self:_secret(self._secretname)
+    if err ~= nil then
+      return false, err
+    end
   end
 
   -- Exchanging: what the chain resolved is the REFRESH token, kept for
-  -- every later purchase. A miss is not fatal here - an explicit `apikey`
-  -- may already hold a usable access token, and the API is what gets to
+  -- every later purchase. A miss is not fatal here - an explicit credential
+  -- option may already hold a usable access token, and the API is what gets to
   -- say whether it does.
   self._refresh = found
 
-  return self:_hold()
+  local holderr = self:_hold()
+  return holderr == nil and hit, holderr
 end
 
 
 function SecretsFeature:_hold()
-  local apikey = self._cred
-  if type(apikey) ~= "string" or apikey == "" then
-    -- A starting access token supplied as the OPTION, read from the live
-    -- options (no feature ever writes it).
-    apikey = self._liveopts["apikey"]
-    if type(apikey) == "string" and apikey ~= "" then
-      self._cred = apikey
+  local given = self._cred
+  if type(given) ~= "string" or given == "" then
+    -- A starting access token supplied as the credential option.
+    given = self._tokenid ~= nil and option(self._rootctx, OPTION[self._tokenid]) or nil
+    if type(given) == "string" and given ~= "" then
+      self._cred = given
     end
   end
-  if type(apikey) == "string" and apikey ~= "" then
+  if type(given) == "string" and given ~= "" then
     -- A starting access token was supplied. Spend it: if it is stale the
     -- API answers with an expiry status and the transport wrapper buys
     -- another, which is the same path expiry takes anyway.
@@ -532,6 +717,15 @@ end
 -- The transport wrapper: whatever transport was current at init, behind
 -- the fail-closed gate.
 function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
+  -- A call that passes the client's one credential itself needs nothing
+  -- resolved or bought for it.
+  local own = helpers.own_names(ctx)
+  local owned = self._target ~= nil and self:_owns(own, self._target)
+  if self._initerr == nil and self._lone and owned then
+    helpers.register_query(self._rootctx, fullurl)
+    return inner(ctx, fullurl, fetchdef)
+  end
+
   -- Fail-closed, at the ONE seam every wire path crosses. A construction
   -- failure or a provider ERROR refuses the request with sekreto's own
   -- message - never an unauthenticated send. resolve() is cached: a
@@ -546,21 +740,68 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   end
   self:_renew()
 
-  -- Inject the resolved credential into THIS request's header. The header
-  -- was built by prepare_auth from the options apikey; the chain-resolved
-  -- value lives in feature state instead (see _cred), so the wrapper
-  -- writes it here - same construction, same suppression rule - and the
-  -- shared options map stays untouched.
-  local cred = self._cred
-  if type(cred) == "string" and cred ~= "" then
-    self:_reauth(fetchdef, cred)
+  if self:_authon() then
+    fullurl = self:_place(own, fullurl, fetchdef)
   end
+  helpers.register_query(self._rootctx, fullurl)
 
-  if self._exchange == nil then
+  -- A refusal of the call's own credential is not one of an expired token.
+  if self._exchange == nil or owned then
     return inner(ctx, fullurl, fetchdef)
   end
 
   return self:_with_refresh(ctx, fullurl, fetchdef, inner)
+end
+
+
+-- Whether a call passes a scheme's credential itself.
+function SecretsFeature:_owns(own, scheme)
+  for _, name in ipairs(helpers.scheme_names(self._rootctx, { scheme }, self._lone)) do
+    if own[name] then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- Place each credential of the set the chain or the exchange holds, where
+-- prepare_auth placed the scheme's option, over what the caller set under a
+-- scheme's name and beside what the call passes: prepare_auth runs before
+-- this seam and reads the options, and what is held here never lands in them.
+-- A signing scheme's keys are the signer's to read.
+function SecretsFeature:_place(own, url, fetchdef)
+  local signing = optionmod.feature_option(self._rootctx, "hmac", "active") == true
+  local held = {}
+  local lacking = {}
+  for _, scheme in ipairs(self._schemes) do
+    local signs = scheme.kind == "hmac"
+    if not (signs and signing) and not self:_owns(own, scheme) then
+      local id = optionmod.slot_id(scheme)
+      local value = nil
+      if scheme == self._target then
+        value = self._cred
+      elseif not signs and id ~= nil then
+        value = self._held[id]
+      end
+      if type(value) == "string" and value ~= "" then
+        held[#held + 1] = { scheme = scheme, value = value }
+      else
+        lacking[#lacking + 1] = scheme
+      end
+    end
+  end
+
+  if #held > 0 then
+    local headers = type(fetchdef) == "table" and fetchdef["headers"] or nil
+    for _, name in ipairs(helpers.drop_caller(self._rootctx, headers, own, lacking)) do
+      url = requery(url, name, nil)
+    end
+  end
+  for _, each in ipairs(held) do
+    url = self:_reauth(url, fetchdef, each.value, each.scheme)
+  end
+  return url
 end
 
 
@@ -575,9 +816,9 @@ end
 
 
 -- Buy a token and try the request again when the API says the current one
--- is spent. The retry rewrites the credential header IN PLACE on the
--- fetchdef, because the header was built before this request left and it
--- carries the token that just failed.
+-- is spent. The retry places the credential again, because prepare_auth
+-- placed it before this request left and it carries the token that just
+-- failed.
 function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
   -- A refusal of an unauthenticated request is not an expired token, and
   -- retrying would transmit the credential that auth off withholds.
@@ -620,7 +861,7 @@ function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
       token = bought
     end
 
-    self:_reauth(fetchdef, token)
+    fullurl = self:_reauth(fullurl, fetchdef, token)
 
     attempt = attempt + 1
   end
@@ -641,56 +882,65 @@ function SecretsFeature:_spent(res)
 end
 
 
--- Write the credential into the request the way prepare_auth writes it.
-function SecretsFeature:_reauth(fetchdef, token)
+-- Where prepare_auth placed a scheme's credential, the target's by default:
+-- a header, the query of the URL it returns, or the cookie. A set of one
+-- scheme takes the client's auth.name and auth.prefix options.
+function SecretsFeature:_reauth(url, fetchdef, token, scheme)
+  scheme = scheme or self._target
+  local target = self._target == nil or scheme == self._target
+  local auth = type(scheme) == "table" and type(scheme.auth) == "table" and scheme.auth or {}
+  local where, declared, basic = self._where, self._credname, self._basic
+  if not target then
+    local at = auth["in"]
+    where = (at == "query" or at == "cookie") and at or "header"
+    declared = optstr(auth, "name", "Authorization")
+    basic = scheme.kind == "basic"
+  end
+  local rootctx = self._rootctx
+  local given = self._lone and option(rootctx, OPTION["auth.name"]) or nil
+  local name = (type(given) == "string" and given ~= "") and given or declared
+
+  if where == "query" then
+    return requery(url, name, token)
+  end
+
   local headers = helpers.to_map(type(fetchdef) == "table" and fetchdef["headers"] or nil)
   if headers == nil then
-    return
+    return url
   end
 
-  -- Suppressed auth means NO header, the same answer prepare_auth gives.
-  -- Lua cannot spell `auth: null` in the options a caller passes (a table
-  -- stores no nil, and validate then fills the default), so the only
-  -- expressible suppression is clearing `client.options.auth` after
-  -- construction; this is the live table, so it is honoured here too.
-  if not self:_authon() then
-    headers["authorization"] = nil
-    return
-  end
-  local auth = self._liveopts["auth"]
-
-  -- The header prepare_auth writes: auth.name, lower-cased.
-  local name = auth["name"]
-  if type(name) ~= "string" or name == "" then
-    name = "authorization"
-  end
-  name = string.lower(name)
-
-  local value = token
-  if self._basic and auth["basic"] == true then
-    value = self:_pair(token)
+  if where == "cookie" then
+    local cookies = helpers.sent_cookies(headers, { name })
+    cookies[#cookies + 1] = name .. "=" .. token
+    helpers.set_cookies(headers, cookies)
+    return url
   end
 
-  local prefix = auth["prefix"]
+  local value = basic and self:_pair(token, scheme) or token
+  local prefix = auth.prefix
+  if self._lone then
+    prefix = option(rootctx, OPTION["auth.prefix"])
+  end
   if type(prefix) ~= "string" then
     prefix = ""
   end
 
-  if prefix == "" then
-    headers[name] = value
-  else
-    headers[name] = prefix .. " " .. value
-  end
+  -- Empty prefix (raw apiKey credential) must not add a leading space.
+  local wire = helpers.fold(name)
+  helpers.drop_headers(headers, { wire })
+  headers[wire] = prefix == "" and value or prefix .. " " .. value
+  return url
 end
 
 
--- Under Basic the token is the key half, as apikey is: prepare_auth's pair.
-function SecretsFeature:_pair(token)
-  local secret = self._liveopts["secret"]
-  if type(secret) ~= "string" then
-    secret = ""
+-- Under Basic the token is the user half: prepare_auth's pair.
+function SecretsFeature:_pair(token, scheme)
+  scheme = scheme or self._target
+  local pass = optionmod.held_option(self._rootctx, optionmod.slot_id(scheme, "pass"))
+  if type(pass) ~= "string" then
+    pass = ""
   end
-  local pair = base64(token .. ":" .. secret)
+  local pair = base64(token .. ":" .. pass)
   self:_register(pair)
   return pair
 end
@@ -724,28 +974,41 @@ function SecretsFeature:_buy_once()
   local x = self._exchange
   local client = x.grant == GRANT_CLIENT
 
+  -- Each named by the option the caller sets it with.
+  local target = self._target
+  local slot = {}
+  if type(target) == "table" and target.feature == self.name and type(target.slot) == "table" then
+    slot = target.slot
+  end
+  local function path(id, key)
+    if id ~= nil and OPTION[id] ~= nil then
+      return OPTION[id].path
+    end
+    return optionmod.feature_path("secrets", key)
+  end
   if client then
-    for _, held in ipairs({
-      { self._clientid, CLIENT_ID, "clientid" },
-      { self._clientsecret, CLIENT_SECRET, "clientsecret" },
-    }) do
-      if type(held[1]) ~= "string" or held[1] == "" then
+    local held = {
+      { value = self._clientid, name = self._clientnames[1], at = path(slot.id, "exchange.clientid") },
+      { value = self._clientsecret, name = self._clientnames[2], at = path(slot.secret, "exchange.clientsecret") },
+    }
+    for _, each in ipairs(held) do
+      if type(each.value) ~= "string" or each.value == "" then
         return nil, sekreto.SekretoError(
           "secrets: no client credentials: the provider chain has no '" ..
-          held[2] .. "', and feature.secrets.exchange." .. held[3] .. " is unset")
+          each.name .. "', and " .. each.at .. " is unset")
       end
     end
   elseif type(self._refresh) ~= "string" or self._refresh == "" then
     return nil, sekreto.SekretoError(
-      "secrets: no refresh token: the provider chain has no '" ..
-      self._secretname .. "', and feature.secrets.exchange.refresh is unset")
+      "secrets: no refresh token: the provider chain has no '" .. self._refreshname ..
+      ((self._secretname ~= "" and self._secretname ~= self._refreshname)
+        and ("' or '" .. self._secretname) or "") ..
+      "', and " .. path(slot.refresh, "exchange.refresh") .. " is unset")
   end
-
-  local options = self.client:options_map()
 
   -- Without exchange.url the token endpoint is RELATIVE to the base, which
   -- already carries whatever account or tenant segment the server URL declares.
-  local base = vs.getprop(options, "base")
+  local base = option(self._rootctx, OPTION.base)
   if type(base) ~= "string" then
     base = ""
   end

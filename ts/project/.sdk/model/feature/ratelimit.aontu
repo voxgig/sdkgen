@@ -13,7 +13,7 @@ main: kit: feature: ratelimit: {
     options: {
       active: *false | boolean
       # tokens per second
-      rate: 5
+      rate: *5 | number
     }
   }
 

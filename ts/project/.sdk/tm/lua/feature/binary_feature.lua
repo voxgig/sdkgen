@@ -13,8 +13,10 @@ local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local xfer = require("utility.transfer")
+local optionmod = require("utility.option")
 local BaseFeature = require("feature.base_feature")
 local session = require("feature.binary.binary_session")
+local ascii = require("utility.ascii")
 
 local BinaryFeature = {}
 BinaryFeature.__index = BinaryFeature
@@ -50,7 +52,7 @@ local function feature_plugins(name)
   local ok, accessor = pcall(require, "config_plugins")
   if not ok then
     if type(accessor) == "string"
-      and accessor:find("module 'config_plugins' not found", 1, true) ~= nil
+      and accessor:find("^module '[^']*config_plugins' not found") ~= nil
     then
       return {}
     end
@@ -107,7 +109,7 @@ function BinaryFeature:plugin_names()
   for name in pairs(self.plugins) do
     out[#out + 1] = name
   end
-  table.sort(out)
+  table.sort(out, ascii.less)
   return out
 end
 
@@ -238,7 +240,7 @@ function BinaryFeature.safe_name(name)
   if base == "" then
     return nil
   end
-  local stem = string.lower(string.match(base, "^[^%.]*"))
+  local stem = ascii.lower(string.match(base, "^[^%.]*"))
   if RESERVED[stem] or string.match(stem, "^com%d$") or string.match(stem, "^lpt%d$") then
     base = "_" .. base
   end
@@ -261,7 +263,7 @@ function BinaryFeature.disposition_params(header)
     if semi ~= nil and semi < eq then
       at = semi
     else
-      local name = string.lower((string.gsub(string.sub(header, at + 1, eq - 1), "^%s*(.-)%s*$", "%1")))
+      local name = ascii.lower((string.gsub(string.sub(header, at + 1, eq - 1), "^%s*(.-)%s*$", "%1")))
       local i = eq + 1
       while string.sub(header, i, i) == " " or string.sub(header, i, i) == "\t" do
         i = i + 1
@@ -335,7 +337,7 @@ function BinaryFeature.offered_digest(header)
   for item in string.gmatch(header, "[^,]+") do
     local alg, value = string.match(item, "^%s*([%w%-]+)%s*=%s*(.-)%s*$")
     if alg ~= nil then
-      found[string.lower(alg)] = value
+      found[ascii.lower(alg)] = value
     end
   end
   for _, alg in ipairs(DIGESTS) do
@@ -395,14 +397,14 @@ function BinaryFeature:PreRequest(ctx)
   local function set(name, value)
     local drop = {}
     for key in pairs(headers) do
-      if type(key) == "string" and string.lower(key) == name then
+      if type(key) == "string" and ascii.lower(key) == name then
         drop[#drop + 1] = key
       end
     end
     for _, key in ipairs(drop) do
       headers[key] = nil
     end
-    headers[name] = tostring(value)
+    headers[name] = ascii.text(value)
   end
 
   local own = type(transfer.session) == "table" and transfer.session.headers or nil
@@ -751,10 +753,11 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   transfer.total = length
 
   local memory = mode == "memory"
-  local max = xfer.numeric_option(vs.getprop(ctx.options, "maxBuffer"), MAX_BUFFER)
+  local buffer = optionmod.OPTION["limit.buffer"]
+  local max = xfer.numeric_option(optionmod.option(ctx, buffer), MAX_BUFFER)
   if memory and length ~= nil and length > max then
     raise(ctx:make_error("binary_too_large", "response: body of " .. string.format("%d", length) ..
-      " bytes exceeds maxBuffer (" .. string.format("%d", max) .. " bytes)"))
+      " bytes exceeds " .. buffer.path .. " (" .. string.format("%d", max) .. " bytes)"))
   end
 
   local offered = status ~= 206 and hv("repr-digest") or nil
@@ -771,10 +774,11 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   -- A resume's partial answer: the plugin asks for a digest of the whole file.
   local resuming = status == 206 and transfer.resumeFrom ~= nil
   if digest == nil and require_digest and not resuming then
+    local requirepath = optionmod.feature_path("binary", "requireDigest")
     raise(ctx:make_error("binary_digest_required", encoded and "The server answered a coded " ..
-      "file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
-      or "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " ..
-      "(option requireDigest)."))
+      "file, whose digest cannot be verified, and this SDK requires one (option " ..
+      requirepath .. ")." or "The server offered no SHA-256 or SHA-512 digest, and this SDK " ..
+      "requires one (option " .. requirepath .. ")."))
   end
   if encoded and named ~= nil and not named.invalid then
     info.digest = { algorithm = named.algorithm, verified = false, reason = "coded" }
@@ -791,7 +795,7 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   return {
     length = length,
     cap = memory and max or (length == nil and maxbytes or nil),
-    capname = memory and "maxBuffer" or "maxBytes",
+    capname = memory and buffer.path or optionmod.feature_path("binary", "maxBytes"),
     digest = self.plugins.digest ~= nil and digest or nil,
     coded = encoded,
   }

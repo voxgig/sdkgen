@@ -12,6 +12,7 @@ public final class StreamingFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._streaming record).
+  private let lock = NSLock()
   public var opened = 0
 
   public override init() {
@@ -40,7 +41,9 @@ public final class StreamingFeature: BaseFeature {
     // Weak: the closure lives on the result, whose entities hold the client.
     result.stream = { [weak result] in result.map { self.iterate($0) } ?? [] }
 
+    lock.lock()
     opened += 1
+    lock.unlock()
   }
 
   private func iterate(_ result: Result) -> [Value] {

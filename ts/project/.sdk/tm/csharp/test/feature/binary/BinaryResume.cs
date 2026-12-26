@@ -114,7 +114,7 @@ public partial class BinaryTest
         {
             var stream = conn.GetStream();
             var head = new StringBuilder();
-            while (!head.ToString().EndsWith("\r\n\r\n"))
+            while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
             {
                 var b = stream.ReadByte();
                 if (b < 0)
@@ -220,7 +220,7 @@ public partial class BinaryTest
         }
     }
 
-    private static string[] Partials(string dir) => Entries(dir).Where(f => f.EndsWith(".part")).ToArray();
+    private static string[] Partials(string dir) => Entries(dir).Where(f => f.EndsWith(".part", StringComparison.Ordinal)).ToArray();
 
     private static Dictionary<string, object?> With(Dictionary<string, object?> token, string key, object? value)
     {
@@ -458,7 +458,7 @@ public partial class BinaryTest
                 ("entity", Map((read.Entity, Map(("p1", Params(read.Point)))))),
                 ("binary", Map((read.Entity, Map(("p1", Map(("" == read.Name ? "$body" : read.Name,
                     Map(("data", new ReadOnlyMemory<byte>(seed)), ("type", media))))))))),
-                ("net", net)), Map(("feature", Map(("binary", Map(("active", true)))))));
+                ("net", net)), TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
 
             Add("offline: a cut in the store's answer is resumed to the whole file", _ =>
             {

@@ -28,9 +28,9 @@ func TestNetsim(t *testing.T) {
 		}
 	})
 
-	t.Run("failstatus-simulation-surfaces-status", func(t *testing.T) {
+	t.Run("a-simulated-failure-surfaces-its-status", func(t *testing.T) {
 		client := sdk.TestSDK(map[string]any{
-			"net": map[string]any{"failTimes": 1, "failStatus": 503},
+			"net": map[string]any{"fail": map[string]any{"times": 1, "status": 503}},
 		}, nil)
 		res, err := client.Direct(map[string]any{"path": "/ping"})
 		if err != nil {
@@ -47,7 +47,7 @@ func TestNetsim(t *testing.T) {
 	t.Run("mock-offers-no-text", func(t *testing.T) {
 		for _, opts := range []map[string]any{
 			nil,
-			{"net": map[string]any{"failTimes": 1, "failStatus": 503}},
+			{"net": map[string]any{"fail": map[string]any{"times": 1, "status": 503}}},
 		} {
 			res, err := sdk.TestSDK(opts, nil).Direct(map[string]any{"path": "/ping"})
 			if err != nil {
@@ -62,7 +62,7 @@ func TestNetsim(t *testing.T) {
 	t.Run("latency-simulation-delays-request", func(t *testing.T) {
 		delay := 60
 		client := sdk.TestSDK(map[string]any{
-			"net": map[string]any{"latency": delay},
+			"net": map[string]any{"latency": map[string]any{"min": delay, "max": delay}},
 		}, nil)
 		start := time.Now()
 		_, err := client.Direct(map[string]any{"path": "/ping"})

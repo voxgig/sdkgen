@@ -13,6 +13,7 @@ import { ReadmeExplanation, ReadmeErrors, applyFacts } from '../dist/sdkgen.js'
 import { ReadmeStation } from '../dist/cmp/ReadmeStation.js'
 import { PIPELINE_STAGES, pipelineLength } from '../dist/cmp/FeatureHook'
 import { generateDocs, TARGETS, SDK_TARGETS } from './textguard'
+import { bindBundled } from './generateharness'
 
 
 // A logger stub keeps the optional-component warning out of the test
@@ -35,6 +36,12 @@ function shippedOptions(): any {
     _option = base.main.kit.option
   }
   return JSON.parse(JSON.stringify(_option))
+}
+
+const HMAC = {
+  header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+  digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+  nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
 }
 
 function makeModel(config?: any, features: any = {}, info?: any) {
@@ -274,35 +281,51 @@ describe('ReadmeErrors', () => {
       strictEqual(said(await render(ReadmeErrors, lang, makeModel(key))),
         'Unauthorized: the apikey option is not set', lang)
       strictEqual(said(await render(ReadmeErrors, lang, makeModel(basic))),
-        'Unauthorized: the apikey and secret options are not set', lang + ': Basic')
+        'Unauthorized: the username and password options are not set', lang + ': Basic')
       const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
       ok(!/not set|switched off/.test(none), lang + ': no scheme, no option to name')
     }
   })
 
-  // The hmac feature writes the signature after the auth step, so a request
-  // under a scheme that signs is never marked.
-  test('a scheme that signs gets no ending, and the paragraph says so or is left out', async () => {
-    const hmac = {
-      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
-      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
-      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
-    }
+  // The hmac feature writes the signature after the auth step, so a signed
+  // request is never marked.
+  test('a signed request gets no ending, and only auth switched off gets one where the primary signs', async () => {
+    const hmac = HMAC
     const key = { scheme: 'apiKey', type: 'apiKey', in: 'header', name: 'X-Api-Key' }
     const signs = makeModel({ auth: { active: true } }, {}, { security: { scheme: 'hmac', type: 'hmac', hmac } })
-    deepStrictEqual(signs.main.kit.fact.auth.needs, ['apikey', 'secret'], 'the signing scheme takes both options')
+    deepStrictEqual(signs.main.kit.fact.auth.needs, ['key.id', 'key.secret'], 'the signing scheme takes both options')
     const either = makeModel({ auth: { active: true } }, {},
       { security: { ...key, alternatives: [[{ scheme: 'hmac', type: 'hmac', hmac }]] } })
+    const required = makeModel({ auth: { active: true, required: true } }, {},
+      { security: { scheme: 'hmac', type: 'hmac', hmac } })
     const plain = makeModel({ auth: { active: true } }, {}, { security: key })
-    const line = /A request under a scheme that signs gets neither ending\./
+    const line = /A signed request gets neither ending\./
+    const answered = (out: string) => out.match(/An operation answered[^]*?\n\n/)?.[0]
     for (const lang of ['ts', 'go', 'c']) {
-      const signed = await render(ReadmeErrors, lang, signs)
-      ok(!signed.includes('An operation answered'), lang + ': the primary scheme signs')
+      const tail = `\`request: 401: Unauthorized: auth is switched off for this client\`.
+The ending states a fact about the client's options, not about what
+reached the server, so a credential added another way, such as under
+another name, by a hook or by the caller's own transport, does not change
+it. A request gets no ending where the caller set the
+\`Authorization\` header itself.
+A signed request gets no ending.
+
+`
+      strictEqual(answered(await render(ReadmeErrors, lang, signs)),
+        `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the client has auth
+switched off, the message ends by saying so:
+` + tail, lang + ': the primary scheme signs')
+      strictEqual(answered(await render(ReadmeErrors, lang, required)),
+        `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. A client made with its
+\`key.id\` or \`key.secret\` option unset is refused, so outside test mode the one ending the message can gain
+is for a client with auth switched off:
+` + tail, lang + ': the primary scheme signs, and the project requires its credential')
       const chosen = await render(ReadmeErrors, lang, either)
       ok(chosen.includes('An operation answered'), lang + ': a key scheme is the primary')
       ok(line.test(chosen), lang + ': a scheme the caller may choose signs')
-      const paragraph = (await render(ReadmeErrors, lang, plain)).match(/An operation answered[^]*?\n\n/)?.[0]
-      strictEqual(paragraph, `An operation answered \`401\` or \`403\` fails with the code
+      strictEqual(answered(await render(ReadmeErrors, lang, plain)), `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. Where the client put no credential on
 the request and its \`apikey\` option is not set, the message ends by saying
 so:
@@ -310,13 +333,46 @@ so:
 With auth switched off, it ends \`auth is switched off for this client\`
 instead. The ending states a fact about the client's options, not about
 what reached the server, so a credential added another way, such as
-another header, a cookie, a hook or the caller's own transport, does not
+under another name, by a hook or by the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
-on it, from its options or from a header the call passed, or where it
-carries a header the caller set in the \`headers\` option under the
-scheme's own header name.
+on it, or where it carries one the caller set under the scheme's own name.
 
 `, lang + ': no scheme signs')
+    }
+  })
+
+  // A client whose set needs a feature it has off is built, in a target that
+  // answers the wording question, and an unauthorized answer names the feature.
+  // Every bundled target answers it; a target that supplies no wording module,
+  // as a pack's does before its own release, reads as 5.3.0 did.
+  test('a set whose feature is off gets an ending naming it, where the target builds the client', async () => {
+    const hmac = {
+      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
+    }
+    const feature = (name: string) => ({ [name]: { active: true, name, title: name,
+      config: { options: { active: false } } } })
+    const signs = { security: { scheme: 'hmac', type: 'hmac', hmac } }
+    const ending = '`request: 401: Unauthorized: the hmac feature is not active`'
+    const bound = (config: any, features: any) => {
+      const model = makeModel(config, features, signs)
+      return bindBundled({ ...model, main: { ...model.main, kit: { ...model.main.kit,
+        target: { ts: { name: 'ts' }, js: { name: 'js' }, go: { name: 'go' }, packed: { name: 'packed' } } } } })
+    }
+    for (const [lang, built] of [['ts', true], ['js', true], ['go', true], ['packed', false]] as [string, boolean][]) {
+      const out = await render(ReadmeErrors, lang, bound({ auth: { active: true } }, feature('hmac')))
+      strictEqual(out.includes(ending), built, lang + ': ' + out)
+      ok(!built || out.includes('Where the `hmac` feature is not active, a request of a set that signs'),
+        lang + ': the SDK carries no secrets feature')
+      const both = await render(ReadmeErrors, lang, bound({ auth: { active: true } },
+        { ...feature('hmac'), ...feature('secrets') }))
+      ok(!built || both.includes('Where neither the `hmac` nor the `secrets` feature is active'), lang)
+      const without = await render(ReadmeErrors, lang, bound({ auth: { active: true } }, {}))
+      ok(!without.includes(ending), lang + ': the SDK carries no hmac feature')
+      const required = await render(ReadmeErrors, lang,
+        bound({ auth: { active: true, required: true } }, feature('hmac')))
+      ok(!required.includes(ending), lang + ': construction refuses where the credential is required')
     }
   })
 
@@ -333,7 +389,7 @@ scheme's own header name.
       ok(one.includes('`request: 401: Unauthorized: auth is switched off for this client`'), lang)
       ok(!/not set|neither ending/.test(one), lang + ': an ending the client cannot reach')
       const two = await render(ReadmeErrors, lang, makeModel(basic))
-      ok(two.includes('`apikey` or `secret` option unset is refused'), lang + ': Basic')
+      ok(two.includes('`username` or `password` option unset is refused'), lang + ': Basic')
       ok(!/not set/.test(two), lang + ': Basic, an ending the client cannot reach')
       const kept = await render(ReadmeErrors, lang, makeModel(key, secrets))
       ok(kept.includes('option unset is refused unless its `secrets` feature\nis active'), lang + ': secrets')
@@ -350,6 +406,43 @@ scheme's own header name.
       ok(line.test(await render(ReadmeErrors, lang, makeModel(key, secrets(true)))), lang)
       ok(!line.test(await render(ReadmeErrors, lang, makeModel(key))), lang + ': no secrets feature')
       ok(!line.test(await render(ReadmeErrors, lang, makeModel(key, secrets(false)))), lang + ': secrets off')
+    }
+  })
+
+  // Station places the credential after the auth step too, so it is named
+  // beside secrets wherever the SDK carries it.
+  test('an SDK with the station feature names it beside secrets', async () => {
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+    const required = { auth: { ...key.auth, required: true } }
+    const feature = (name: string, active: boolean = true) => ({ [name]: {
+      active, name, title: name, config: { options: { active: false } } } })
+    const both = { ...feature('secrets'), ...feature('station') }
+    for (const lang of ['ts', 'go', 'c']) {
+      const alone = await render(ReadmeErrors, lang, makeModel(key, feature('station')))
+      ok(/Nor does a client whose `station` feature is active, since the feature\nplaces/.test(alone),
+        lang + ': ' + alone)
+      const two = await render(ReadmeErrors, lang, makeModel(key, both))
+      ok(two.includes('Nor does a client whose `secrets` or `station` feature is active,\nsince either ' +
+        'feature places its credential'), lang + ': ' + two)
+      const off = await render(ReadmeErrors, lang, makeModel(key, feature('station', false)))
+      ok(!/station/.test(off), lang + ': station off')
+      ok(!/station/.test(await render(ReadmeErrors, lang, makeModel(key))), lang + ': no station feature')
+      const refused = await render(ReadmeErrors, lang, makeModel(required, feature('station')))
+      ok(refused.includes('option unset is refused unless its `station` feature\nis active'), lang)
+      const either = await render(ReadmeErrors, lang, makeModel(required, both))
+      ok(either.includes('option unset is refused unless its `secrets` or `station` feature\nis active'),
+        lang + ': ' + either)
+      const signs = (features: any) => render(ReadmeErrors, lang,
+        makeModel({ auth: { active: true } }, features, { security: { scheme: 'hmac', type: 'hmac', hmac: HMAC } }))
+      for (const [label, features, says] of [
+        ['station', feature('station'), 'Nor does a client whose `station` feature is active.\n'],
+        ['both', both, 'Nor does a client whose `secrets` or `station` feature is active.\n'],
+        ['secrets', feature('secrets'), 'Nor does a client whose `secrets` feature is active, since the feature\nplaces'],
+      ] as [string, any, string][]) {
+        const out = await signs(features)
+        ok(out.includes(says), lang + ', signing, ' + label + ': ' + out)
+        strictEqual(out.includes('places its credential'), 'secrets' === label, lang + ', signing, ' + label)
+      }
     }
   })
 
@@ -420,6 +513,88 @@ describe('ReadmeStation', () => {
     const out = await renderStation(stationModel({ active: true }, false, ts), ts.ts)
     match(out, /## Use with Station/)
     ok(!/secret name|APIKEY/.test(out), out)
+  })
+
+  // Over the shipped option records, so the auth facts name the options a
+  // scheme reads, and with the target's own modules bound.
+  const stationOver = (config: any, name: string, info?: any) => {
+    const model = makeModel(config,
+      { station: { active: true, name: 'station', config: { options: { active: false } } } }, info)
+    model.main.kit.target = { [name]: { name } }
+    return renderStation(bindBundled(model), { name })
+  }
+  const flat = (text: string) => text.replace(/\s+/g, ' ')
+  const KEY = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+  const BASIC = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' } }
+
+  // Station takes the key out of the options it builds, before construction.
+  test('the README says which paths keep the key out, by the client\'s own methods', async () => {
+    const PATHS: Record<string, [string, string, string]> = {
+      ts: ['`station.sdk()` and `station.connect()`', 'options()', 'prepare()'],
+      go: ['`station.sdk()` and `station.options()`', 'Options()', 'Prepare()'],
+      rb: ['`station.sdk()` and `station.connect()`', 'options', 'prepare'],
+      c: ['`station.sdk()` and `station.options()`', 'sdk_options()', 'sdk_prepare()'],
+      csharp: ['`station.options()`', 'Options()', 'Prepare()'],
+      lua: ['`station.connect()`', 'options()', 'prepare()'],
+      elixir: ['`station.options()`', 'options/1', 'prepare/2'],
+    }
+    for (const [name, [paths, options, prepare]] of Object.entries(PATHS)) {
+      ok(flat(await stationOver(KEY, name)).includes('through ' + paths + ', before the constructor ' +
+        'runs, so `' + options + '` and `' + prepare + '` output never carry it'), name)
+    }
+    for (const name of SDK_TARGETS.filter((t) => !PORTLESS.includes(t))) {
+      const out = flat(await stationOver(KEY, name))
+      ok(out.includes('A key passed to the constructor in options station did not build, or added to ' +
+        'them afterwards, stays in them.'), name + ': ' + out)
+      ok(!/stays out of|\.secret|_SECRET/.test(out), name + ': ' + out)
+    }
+  })
+
+  test('under HTTP Basic the README names the second secret beside the first', async () => {
+    for (const name of ['ts', 'c', 'lua']) {
+      const out = flat(await stationOver(BASIC, name))
+      ok(out.includes('`demo.apikey` for the `username` option and `demo.secret` for `password`'),
+        name + ': ' + out)
+      ok(out.includes('the `DEMO_APIKEY` and `DEMO_SECRET` environment variables'), name)
+      ok(out.includes('it names the first, and the second keeps its derived name'), name)
+    }
+    for (const name of ['ts', 'c']) {
+      const out = flat(await stationOver(BASIC, name))
+      ok(out.includes('plus `.apikey`, and `.secret` for the second of its two values.'), name)
+      ok(out.includes('`demo$test` → `demo_test.apikey` and `demo_test.secret` → `DEMO_TEST_APIKEY` ' +
+        'and `DEMO_TEST_SECRET`'), name + ': ' + out)
+    }
+  })
+
+  // An unnamed construction takes out only the names every sdkgen SDK has used.
+  test('a credential named after its scheme comes out only where the instance is named', async () => {
+    const two = { security: { scheme: 'partner', type: 'apiKey', in: 'header', name: 'X-Partner',
+      alternatives: [[{ scheme: 'admin', type: 'apiKey', in: 'header', name: 'X-Admin' }]] } }
+    const model = makeModel({ auth: { active: true } }, {}, two)
+    deepStrictEqual(model.main.kit.fact.auth.needs, ['partner'], 'the primary takes its scheme\'s name')
+    const NAMED: Record<string, string> = {
+      ts: '`station.sdk(\'demo\')`, or options that name it, `{ instance: \'demo\' }`',
+      csharp: '`station.options(\'demo\')`',
+      lua: 'options that name it, `{ instance: \'demo\' }`',
+    }
+    for (const [name, named] of Object.entries(NAMED)) {
+      const out = flat(await stationOver({ auth: { active: true } }, name, two))
+      ok(out.includes('`partner` comes out only where station knows the instance before construction: ' +
+        named + '. Otherwise it stays in the client, and station warns.'), name + ': ' + out)
+    }
+    ok(!/comes out only/.test(await stationOver(KEY, 'ts')), 'a key every SDK names')
+  })
+
+  // A signing scheme's key is the SDK's: station resolves no secret for it.
+  test('under a signing scheme the README keeps the key with the SDK', async () => {
+    const hmac = { security: { scheme: 'hmac', type: 'hmac', hmac: HMAC } }
+    for (const [name, options] of [['ts', 'options()'], ['go', 'Options()']]) {
+      const out = flat(await stationOver({ auth: { active: true } }, name, hmac))
+      ok(out.includes('### The signing key stays with the SDK'), name + ': ' + out)
+      ok(out.includes('station holds no key for it and places none: construction leaves the signing ' +
+        'key in the options, where the SDK reads it, and `' + options + '` shows it.'), name + ': ' + out)
+      ok(!/\.apikey|secret name|never carry it/.test(out), name + ': ' + out)
+    }
   })
 
   // What each station port offers, read from the ports. clojure, ocaml, scala

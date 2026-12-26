@@ -20,6 +20,9 @@ main: kit: target: wtest: {
   module: name: '$$name$$'
   base: 'BASE'
 
+  # The option table it reads: a target that declares none is not generated.
+  provides: { option: 5 }
+
   # Feature source lives in the template tree under `feature/`, discovered by
   # the walk rather than declared here (helpers/featureSource).
   srcfeature: false

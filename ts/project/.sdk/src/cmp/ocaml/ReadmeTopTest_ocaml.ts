@@ -1,64 +1,32 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlListMatch, ocamlOpField, ocamlVarName, ocamlString } from './utility_ocaml'
-
-
-// A type-correct OCaml `value` literal for a field's canonical type.
-function ocamlLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'Null'
-  if ('INTEGER' === k || 'NUMBER' === k) return '(Num 1.)'
-  if ('BOOLEAN' === k) return '(Bool true)'
-  if ('ARRAY' === k) return '(empty_list ())'
-  if ('OBJECT' === k) return '(empty_map ())'
-  return '(Str "example")'
-}
+import { ocamlOpField, ocamlVarName, testExample } from './utility_ocaml'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
-  const { target, ctx$: { model } } = props
+  const { ctx$: { model } } = props
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
   // Pick an entity with a real op (prefer a read op) — never fabricate a
   // `load` on an op-less entity.
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
+  const { client, arg, seeded } = testExample(model, exampleEntity, primaryOp)
 
   Content(`\`\`\`ocaml
 let () =
-  let client = Sdk_client.test () in
+${seeded ? '  (* Seed fixture data so offline calls resolve without a live server. *)\n' : ''}  let client = ${client} in
 `)
 
   if (exampleEntity && primaryOp) {
     const fn = ocamlVarName(exampleEntity.name)
-    const idF = entityIdField(exampleEntity)
     const field = ocamlOpField(primaryOp)
-    const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-    let arg = 'Noval'
-    if ('list' === primaryOp) {
-      arg = ocamlListMatch(exampleEntity)
-    } else if (isMatchOp) {
-      // Every REQUIRED match key (id first).
-      const items = matchExampleItems(exampleEntity, primaryOp, idF)
-        .sort((a: any, b: any) =>
-          (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-      arg = 0 < items.length
-        ? `(jo [${items.map((it: any) =>
-          `("${ocamlString(it.name)}", ${it.name === idF ? '(Str "test01")' : ocamlLit(it.type)})`).join('; ')}])`
-        : '(empty_map ())'
-    } else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
-      const items = requestExampleItems(exampleEntity, primaryOp)
-        .filter((it: any) => it.name !== idF && it.name !== 'id')
-      const required = items.filter((it: any) => !it.optional)
-      const chosen = required.length ? required : items.slice(0, 3)
-      arg = `(jo [${chosen.map((it: any) => `("${ocamlString(it.name)}", ${ocamlLit(it.type)})`).join('; ')}])`
-    }
     // The op resolves to the ENTITY (list: one per record); the record is
     // reached with e_data_get.
     Content('list' === primaryOp
@@ -67,6 +35,11 @@ let () =
 `
       : `  let result = (Sdk_client.${fn} client Noval).${field} ${arg} Noval in
   print_endline (stringify (result.e_data_get ()))
+`)
+  }
+  else {
+    // `let ... in` needs an expression after it.
+    Content(`  ignore client
 `)
   }
 

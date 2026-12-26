@@ -17,6 +17,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.BinaryFeature
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Transfer
 
 private val PLUGIN = mapOf("tus" to "session-tus", "ietf" to "session-rufh")
@@ -108,7 +109,7 @@ private fun originOf(uri: URI): String {
 }
 
 private fun apiOrigin(ctx: Context): String? = try {
-  val base = ctx.options?.get("base") as? String ?: ctx.client?.optionsMap()?.get("base") as? String
+  val base = Option.option(ctx, Option.OPTION["base"]) as? String
   base?.let { URI(it) }?.takeIf { it.scheme != null && it.host != null }?.let { originOf(it) }
 } catch (e: Exception) {
   null

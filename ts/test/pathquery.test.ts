@@ -362,6 +362,28 @@ describe('prepareHeaders', () => {
   }
 
 
+  const droppers: Record<string, any> = {
+    ts: loadTemplate('ts/src/utility/PrepareHeadersUtility.ts').dropCaller,
+    js: require(Path.join(TM, 'js', 'src', 'utility', 'PrepareHeadersUtility.js')).dropCaller,
+  }
+  const sets = [{ scheme: [{ kind: 'apikey', auth: { in: 'cookie', name: 'session' } }] }]
+
+  for (const [lang, dropCaller] of Object.entries(droppers)) {
+    test(lang + ': a cookie header with no cookie left in it does not go out', () => {
+      for (const [sent, left] of [
+        [{ Cookie: 'session=OLD', accept: 'text/plain' }, { accept: 'text/plain' }],
+        [{ Cookie: 'session=OLD;', cookie: 'session=OTHER' }, {}],
+        [{ Cookie: 'session=OLD; theme=dark' }, { cookie: 'theme=dark' }],
+        [{ Cookie: ' theme=dark;' }, { Cookie: ' theme=dark;' }],
+      ]) {
+        const headers = { ...sent }
+        dropCaller({ ...hctx({}, {}, {}), config: { sets } }, headers, [], [])
+        deepStrictEqual(headers, left, JSON.stringify(sent))
+      }
+    })
+  }
+
+
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/prepare_headers.c', 'voxgig_value* prepare_headers_util('],
     clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-headers'],
@@ -397,7 +419,7 @@ describe('prepareHeaders', () => {
       const body = src.slice(at, at + 2500)
       const reads = callsArgs('header').test(body) ||
         (/\bargs\b\W{1,12}header\b/.test(body) && /\borig\b/.test(body))
-      if (!reads || !/lower|downcase|\blc\b/i.test(body)) {
+      if (!reads || !/lower|downcase|\blc\b|\bfold\b/i.test(body)) {
         missing.push(lang)
       }
     }
@@ -405,19 +427,22 @@ describe('prepareHeaders', () => {
   })
 
   // Source again: the cookie list is read, each argument goes through the
-  // pairing helper, which percent-encodes, and the pairs are joined into the
-  // cookie header with the separator the cookie syntax uses.
+  // pairing helper, which percent-encodes, and the pairs go to the one that
+  // joins them into the cookie header, with the separator that syntax uses.
   test('every target sends a cookie argument in the cookie header', () => {
+    const read = (rel: string) => readFileSync(Path.join(TM, rel), 'utf8')
+    const helpers: Record<string, string> = { lua: read('lua/core/helpers.lua') }
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
-      const src = readFileSync(Path.join(TM, rel), 'utf8')
-      const at = src.indexOf(def)
-      const body = src.slice(at, at + 6000)
+      const src = read(rel)
+      const body = src.slice(src.indexOf(def)).slice(0, 6000)
+      const defines = (name: RegExp, holds: RegExp, span: number) => (src + (helpers[lang] ?? ''))
+        .split(name).slice(1).some((after) => holds.test(after.slice(0, span)))
       const reads = callsArgs('cookie').test(body) || /\bargs\b\W{1,12}cookie\b/.test(body)
-      const encodes = src.split(/cookie[_-]?pair/i).slice(1)
-        .some((after) => /esc_?url/i.test(after.slice(0, 1500)))
-      if (!reads || !/cookie[_-]?pair/i.test(body) || !encodes ||
-        !/["']cookie["']/.test(body) || !/["']; ["']/.test(body)) {
+      if (!reads || !/cookie[_-]?pair|arg_cookies/i.test(body) || !/set[_-]?cookies/i.test(body) ||
+        !defines(/cookie[_-]?pair/i, /esc_?url/i, 1500) ||
+        !defines(/(?:function|func?|fn|defn?|sub|void|let) (?:self\.|helpers\.)?set[_-]?cookies/i,
+          /["']cookie["'][^]*?(?:["']; ["']|\(joined\()|["']; ["'][^]*?["']cookie["']/, 400)) {
         missing.push(lang)
       }
     }
@@ -431,7 +456,7 @@ describe('prepareHeaders', () => {
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const body = src.slice(src.indexOf(def), src.indexOf(def) + 2500)
-      if (!/\bdelete\b|\bdel\b|delete_if|[Rr]emove|erase|unset|delprop|=\s*nil\b/.test(body)) {
+      if (!/[Dd]rop_?[Hh]eaders?|\bdelete\b|\bdel\b|delete_if|[Rr]emove|erase|unset|delprop|=\s*nil\b/.test(body)) {
         missing.push(lang)
       }
     }
@@ -549,6 +574,49 @@ describe('makeUrl', () => {
       deepStrictEqual(direct('lobby_group/', { suffix: '.json' }), 'https://api.test/lobby_group/.json')
     })
 
+    // With no origin in the base, a path that starts with // names a host.
+    test(lang + ': a followed link is sent as written, and names no host', () => {
+      const followed = (base: string, path: string) => makeUrl({
+        ...uctx('/items/', { base, path, followed: true, query: { page: 2 } }),
+        utility: { struct: { ...urlStruct, join: realJoin } },
+      })
+      deepStrictEqual(followed('https://api.test', '/v1//items'), 'https://api.test/v1//items?page=2')
+      deepStrictEqual(followed('https://api.test', '//other.test/items'),
+        'https://api.test//other.test/items?page=2')
+      deepStrictEqual(followed('', '//other.test/items'), '/other.test/items?page=2')
+      deepStrictEqual(followed('', '///other.test/items'), '/other.test/items?page=2')
+      deepStrictEqual(followed('', '/v1//items'), '/v1//items?page=2')
+    })
+
+    // struct's join merges the // a query may hold, so that join builds these URLs.
+    test(lang + ': the parameters follow the query a path holds, and its fragment ends the URL', () => {
+      const direct = (path: string, spec: any = {}) => makeUrl({
+        ...uctx('', { path, params: { id: 'u 1' }, ...spec }), point: undefined,
+        utility: { struct: { ...urlStruct, join: realJoin } },
+      })
+      deepStrictEqual(direct('/x?page=2'), 'https://api.test/x?page=2')
+      deepStrictEqual(direct('/x?page=2', { query: { size: 5 } }), 'https://api.test/x?page=2&size=5')
+      deepStrictEqual(direct('/x?page=2#top', { query: { size: 5 } }), 'https://api.test/x?page=2&size=5#top')
+      deepStrictEqual(direct('/x#top', { query: { size: 5 } }), 'https://api.test/x?size=5#top')
+      deepStrictEqual(direct('/x?', { query: { size: 5 } }), 'https://api.test/x?size=5')
+      deepStrictEqual(direct('/x?page=2&', { query: { size: 5 } }), 'https://api.test/x?page=2&size=5')
+      deepStrictEqual(direct('/x?next=https://a/b'), 'https://api.test/x?next=https://a/b')
+      deepStrictEqual(direct('/x/?page=2', { prefix: '/v1/' }), 'https://api.test/v1/x/?page=2')
+      deepStrictEqual(direct('?page=2', { base: 'https://api.test/v1' }), 'https://api.test/v1?page=2')
+      deepStrictEqual(direct('/x/{id}?user={id}'), 'https://api.test/x/u%201?user=u%201')
+      for (const path of ['/x?user={name}', '/x#{name}']) {
+        const url = direct(path)
+        ok(url instanceof Error, lang + ': ' + path + ' made ' + url)
+        deepStrictEqual(url.message, 'url_param_missing')
+      }
+    })
+
+    test(lang + ': a credential the query holds is not recorded as the match', () => {
+      const c = uctx('/x', { path: 'x?page=2', query: { api_key: 'KEY01', size: 5 }, authquery: ['api_key'] })
+      deepStrictEqual(makeUrl(c), 'https://api.test/x?page=2&api_key=KEY01&size=5')
+      deepStrictEqual(c.result, { resmatch: { size: 5 } })
+    })
+
     // A URL resolver removes a dot segment, and `..` the segment before it too.
     test(lang + ': a path parameter that is a dot segment is refused', () => {
       for (const id of ['.', '..']) {
@@ -612,11 +680,26 @@ describe('makeUrl', () => {
       const body = src.slice(src.indexOf(def), src.indexOf(def) + 2500)
       const from = body.indexOf('query as the host.')
       const rule = -1 === from ? '' : body.slice(from, body.indexOf('://', from))
-      if (!/\borig\b/.test(rule) || !/path/i.test(rule)) {
+      if (!/\borig\b/.test(rule) || !/route/i.test(rule)) {
         missing.push(lang)
       }
     }
     deepStrictEqual(missing, [], 'targets whose makeUrl drops the slash a direct() path ends with')
+  })
+
+  // The join merges the // a query may hold, and the slash rule reads the
+  // route: both come after the path is parted. The pipeline suites run it.
+  test('every target parts a path at its query before it joins the route', () => {
+    const missing: string[] = []
+    for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
+      const src = readFileSync(Path.join(TM, rel), 'utf8')
+      const body = src.slice(src.indexOf(def), src.indexOf(def) + 2500)
+      const part = body.search(/part[-_]?url/i)
+      if (-1 === part || body.search(/["']:\/\/["']/) < part) {
+        missing.push(lang)
+      }
+    }
+    deepStrictEqual(missing, [], 'targets whose makeUrl takes a query for part of the route')
   })
 
   // One fleet SDK sent DELETE /permission/{id} for a call that never named an
@@ -627,7 +710,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      if (!src.slice(at, at + 4500).includes('url_param_missing')) {
+      if (!src.slice(at, at + 5000).includes('url_param_missing')) {
         missing.push(lang)
       }
     }
@@ -641,7 +724,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      if (!src.slice(at, at + 4500).includes('url_param_invalid')) {
+      if (!src.slice(at, at + 5000).includes('url_param_invalid')) {
         missing.push(lang)
       }
     }
@@ -655,7 +738,7 @@ describe('makeUrl', () => {
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
-      const body = src.slice(src.indexOf(def), src.indexOf(def) + 3500)
+      const body = src.slice(src.indexOf(def), src.indexOf(def) + 5000)
       const from = body.indexOf('left in the route')
       const guard = -1 === from ? '' : body.slice(from, body.indexOf('url_param_missing', from))
       if (!/base/i.test(guard) || !TRIM.test(guard)) {
@@ -672,7 +755,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      const body = src.slice(at, at + 4000)
+      const body = src.slice(at, at + 5000)
       if (!/query/i.test(body) || !/["']\?["']/.test(body)) {
         missing.push(lang)
       }

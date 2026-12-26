@@ -48,6 +48,20 @@ is replaced:
 `ProjectName` alone appears ~800 times across the templates — it is the
 workhorse substitution.
 
+Four targets also write a name that every SDK would share, and generation
+replaces it with the SDK's own, so that one program can hold two generated
+SDKs. For an SDK named `acme`:
+
+| Target | A template writes | The SDK holds |
+| --- | --- | --- |
+| `lua` | `require("core.context")` | `require("acme_sdk.core.context")` |
+| `php` | `\Voxgig\Struct\Struct` | `\AcmeSDK\Struct\Struct` |
+| `rb` | `VoxgigSekreto`, `VoxgigPlugin` | `AcmeSekreto`, `AcmePlugin` |
+| `cpp` | `namespace sdk {` and `}  // namespace sdk` | the same, around an inline namespace `acme_sdk` |
+
+A `cpp` template keeps the comment on its closing brace, because that is where
+generation closes the inner namespace.
+
 Templates are copied by the `Copy()` component. Trailing-tilde files
 (`*~`) and anything matched by a target's `exclude` list are skipped.
 

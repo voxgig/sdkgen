@@ -29,18 +29,23 @@ fun resultBasic(ctx: Context): KOTLINPACKAGE.core.Result {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options the set takes that the client has not set, and
+// the feature it lacked, or says auth is switched off. No mark, no hint.
 private fun credentialHint(ctx: Context, status: Int): String {
   val mark = ctx.out["credential"] as? Map<*, *>
   val needs = mark?.get("needs") as? List<*> ?: emptyList<Any?>()
-  val unset = mark?.get("unset") as? List<*> ?: emptyList<Any?>()
+  val unset = (mark?.get("unset") as? List<*> ?: emptyList<Any?>()).map { it.toString() }
   if ((401 != status && 403 != status) || false != mark?.get("sent") || needs.isEmpty()) {
     return ""
   }
   if (true == mark?.get("off")) {
     return ": auth is switched off for this client"
   }
-  return if (unset.isEmpty()) "" else
-    ": the " + unset.joinToString(" and ") + (if (1 < unset.size) " options are" else " option is") + " not set"
+  val last = unset.size - 1
+  val named = if (1 < last) unset.subList(0, last).joinToString(", ") + " and " + unset[last]
+    else unset.joinToString(" and ")
+  val missing = (if (unset.isEmpty()) listOf() else
+    listOf("the " + named + (if (1 < unset.size) " options are" else " option is") + " not set")) +
+    ((mark?.get("feature") as? String)?.let { listOf("the $it feature is not active") } ?: listOf())
+  return if (missing.isEmpty()) "" else ": " + missing.joinToString(if (1 < unset.size) ", and " else " and ")
 }

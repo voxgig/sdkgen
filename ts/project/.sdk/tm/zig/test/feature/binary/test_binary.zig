@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const sdk = @import("sdk");
+const fh = @import("fh");
 const ents = @import("codec_entities.zig");
 
 const h = sdk.h;
@@ -334,13 +335,13 @@ fn client(opts: Value, sdkopts: Value) *sdk.SDK {
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
     const all = h.jo(&.{
-        .{ "auth", h.vnull() },
+        .{ "auth", fh.auth_off() },
         .{ "base", h.vstr(BASE) },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
-    return switch (sdk.SDK.new(all)) {
+    return switch (sdk.SDK.new(fh.at_path(all))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -709,11 +710,11 @@ fn readCases(out: *std.ArrayList(Case), s: Slot) void {
     add(out, s, .wrongtype, "an undeclared media type is refused");
     add(out, s, .gzip, "a compressed answer is refused");
     add(out, s, .short, "fewer bytes than declared is a failed transfer");
-    add(out, s, .max_buffer, "past maxBuffer is refused in memory");
-    add(out, s, .max_buffer_counted, "past maxBuffer with no declared length is refused as it arrives");
+    add(out, s, .max_buffer, "past limit.buffer is refused in memory");
+    add(out, s, .max_buffer_counted, "past limit.buffer with no declared length is refused as it arrives");
     add(out, s, .digest_mismatch, "a digest that does not match fails closed");
     add(out, s, .sha512, "a SHA-512 Content-Digest is verified");
-    add(out, s, .require_digest, "requireDigest refuses a file with no digest");
+    add(out, s, .require_digest, "digest.required refuses a file with no digest");
     add(out, s, .read_denied, "read: false refuses before any request");
     add(out, s, .progress, "progress reports the count, and once at the end");
     add(out, s, .limit_silent, "a fetch that answers past connect fails connect");
@@ -736,7 +737,7 @@ fn readCases(out: *std.ArrayList(Case), s: Slot) void {
         add(out, s, .save_long_ascii, "a destination name of 255 bytes (ASCII) saves, and leaves no partial file");
         add(out, s, .save_long_multibyte, "a destination name of 255 bytes (multi-byte) saves, and leaves no partial file");
         add(out, s, .save_failed, "a failed save leaves no partial file");
-        add(out, s, .save_max_bytes, "an undeclared length past maxBytes fails, and leaves no partial file");
+        add(out, s, .save_max_bytes, "an undeclared length past size.max fails, and leaves no partial file");
         add(out, s, .save_cancelled, "a cancelled save leaves no partial file");
         for (SAFE) |pair| {
             out.append(A(), .{
@@ -774,7 +775,7 @@ fn writeCases(out: *std.ArrayList(Case), s: Slot) void {
         add(out, s, .put_stream, "put() streams a source once, and refuses it spent");
         add(out, s, .marked_stream, "a streamed upload is marked a transfer, with no reopen");
         add(out, s, .broken_source, "a source that fails mid-send under its transfer limits is refused, its error not repeated");
-        add(out, s, .past_max_buffer, "a stream source past maxBuffer still moves, unbuffered");
+        add(out, s, .past_max_buffer, "a stream source past limit.buffer still moves, unbuffered");
         add(out, s, .limit_upload, "an upload the server stops reading fails idle");
     } else {
         add(out, s, .stream_source_inactive, "binary.stream() names the stream plugin");
@@ -855,7 +856,7 @@ fn run(c: Case) !void {
         },
         .max_buffer, .max_buffer_counted => {
             if (c.which == .max_buffer_counted) setFault("chunked", null);
-            const e = try ent(client(none, h.jo(&.{.{ "maxBuffer", h.vnum(100) }})), s);
+            const e = try ent(client(none, h.jo(&.{.{ "limit", h.jo(&.{.{ "buffer", h.vnum(100) }}) }})), s);
             try expectCode(e.xbytes.?(e.ptr, s.slot, none, .{}), "binary_too_large", "refused");
         },
         .digest_mismatch => {
@@ -881,7 +882,7 @@ fn run(c: Case) !void {
         },
         .require_digest => {
             setFault("nodigest", null);
-            const e = try ent(client(h.jo(&.{.{ "requireDigest", h.vbool(true) }}), none), s);
+            const e = try ent(client(h.jo(&.{.{ "digest", h.jo(&.{.{ "required", h.vbool(true) }}) }}), none), s);
             try expectCode(e.xbytes.?(e.ptr, s.slot, none, .{}), "binary_digest_required", "refused");
         },
         .read_denied => {
@@ -1007,7 +1008,7 @@ fn run(c: Case) !void {
         .save_max_bytes => {
             setFault("chunked", null);
             const dir = tmpdir();
-            const e = try ent(client(h.jo(&.{.{ "maxBytes", h.vnum(100) }}), none), s);
+            const e = try ent(client(h.jo(&.{.{ "size", h.jo(&.{.{ "max", h.vnum(100) }}) }}), none), s);
             try expectCode(e.xsave.?(e.ptr, s.slot, join(dir, "x.bin"), none, .{}), "binary_too_large", "refused");
             try emptyDir(dir);
         },
@@ -1181,7 +1182,7 @@ fn run(c: Case) !void {
             try check(std.mem.indexOf(u8, x.msg, "the source broke mid-send") == null, x.msg);
         },
         .past_max_buffer => {
-            const cl = client(none, h.jo(&.{.{ "maxBuffer", h.vnum(1024) }}));
+            const cl = client(none, h.jo(&.{.{ "limit", h.jo(&.{.{ "buffer", h.vnum(1024) }}) }}));
             const e = try ent(cl, s);
             const data = A().alloc(u8, 64 * 512) catch unreachable;
             for (data, 0..) |*byte, i| byte.* = @intCast(i / 512);
@@ -1416,7 +1417,7 @@ fn offlineSeeded(s: Slot, digest: ?[]const u8, typed: bool) *sdk.SDK {
         .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ key, seed }}) }}) }}) },
     });
-    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
 }
 
 const StoreWhich = enum { read, untyped, range, if_match, digest, stream, save, put, put_digest, put_stream };
@@ -1670,13 +1671,13 @@ fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
     const all = h.jo(&.{
-        .{ "auth", h.vnull() },
+        .{ "auth", fh.auth_off() },
         .{ "base", h.vstr(BASE) },
         .{ "system", h.jo(&.{.{ "fetch", fetch }}) },
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
-    return switch (sdk.SDK.new(all)) {
+    return switch (sdk.SDK.new(fh.at_path(all))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -1774,7 +1775,7 @@ fn hH5() !void {
     // A NaN or an infinity cannot reach the options: validation refuses it.
     for ([_]f64{ -1, 1.5, 1e20 }) |bad| {
         const s = script(200, withType(&.{}), HFILE);
-        const opts = h.jo(&.{ .{ "maxBytes", .{ .float = bad } }, .{ "idle", .{ .float = bad } }, .{ "connect", .{ .float = bad } } });
+        const opts = h.jo(&.{ .{ "size", h.jo(&.{.{ "max", .{ .float = bad } }}) }, .{ "idle", .{ .float = bad } }, .{ "connect", .{ .float = bad } } });
         const e = try readEnt(s.fetch(), opts);
         if (has("stream")) {
             const rs = try okOf(e.xstream.?(e.ptr, hr.?.slot, h.vnull(), .{}));
@@ -1782,21 +1783,21 @@ fn hH5() !void {
             var buf: [4096]u8 = undefined;
             while (true) {
                 switch (rs.read(&buf)) {
-                    .err => |x| return fail("maxBytes {d}: {s}", .{ bad, x.msg }),
+                    .err => |x| return fail("size.max {d}: {s}", .{ bad, x.msg }),
                     .n => |k| {
                         if (0 == k) break;
                         n += k;
                     },
                 }
             }
-            try eqNum(n, HFILE.len, "maxBytes");
+            try eqNum(n, HFILE.len, "size.max");
         } else {
             try eqNum((try okOf(bytesOf(e, h.vnull(), .{}))).len, HFILE.len, "bytes");
         }
         const t = script(200, withType(&.{}), HFILE);
-        const cl = via(t.fetch(), h.vnull(), h.jo(&.{.{ "maxBuffer", .{ .float = bad } }}));
+        const cl = via(t.fetch(), h.vnull(), h.jo(&.{.{ "limit", h.jo(&.{.{ "buffer", .{ .float = bad } }}) }}));
         const ce = try ent(cl, hr.?);
-        try eqNum((try okOf(bytesOf(ce, h.vnull(), .{}))).len, HFILE.len, "maxBuffer");
+        try eqNum((try okOf(bytesOf(ce, h.vnull(), .{}))).len, HFILE.len, "limit.buffer");
     }
     const s = script(200, withType(&.{}), HFILE);
     try expectCode(bytesOf(try readEnt(s.fetch(), h.vnull()), span(9007199254740991, 2), .{}), "binary_range_invalid", "past 2^53");
@@ -1955,7 +1956,7 @@ fn hH29() !void {
     const dg = sha("sha-256", "\x1f\x8b CODED BYTES");
     for ([_]bool{ false, true }) |require| {
         const s = script(200, withType(&.{ .{ "content-encoding", "gzip" }, .{ "content-digest", dg }, .{ "repr-digest", dg } }), HFILE);
-        const e = try readEnt(s.fetch(), h.jo(&.{ .{ "identity", h.vbool(false) }, .{ "requireDigest", h.vbool(require) } }));
+        const e = try readEnt(s.fetch(), h.jo(&.{ .{ "identity", h.vbool(false) }, .{ "digest", h.jo(&.{.{ "required", h.vbool(require) }}) } }));
         if (require) {
             try expectCode(bytesOf(e, h.vnull(), .{}), "binary_digest_required", "required");
         } else {
@@ -2648,6 +2649,59 @@ fn tH34Body() !void {
     try redirected(sendBody);
 }
 
+// The same rule holds a file given as data, a string here.
+fn redirectedData(send: *const fn (cl: *sdk.SDK, given: Value) sdk.binary.Res(Value)) !void {
+    const refusals = [_][2][]const u8{
+        .{ "https://elsewhere.test/moved", "an upload never follows a redirect to another origin" },
+        .{ "", "it names no location" },
+    };
+    for ([_]i64{ 307, 308 }) |status| {
+        moved_status = status;
+        for (refusals) |r| {
+            moved_far = r[0];
+            const s = scriptWith(moved);
+            const e = try errOf(send(via(s.fetch(), h.vnull(), h.vnull()), h.vstr(HFILE)));
+            try eqStr(e.code, "binary_redirect_refused", fmt("{d} {s}: {s}", .{ status, r[0], e.msg }));
+            try check(std.mem.indexOf(u8, e.msg, r[1]) != null, e.msg);
+            try eqNum(s.calls(), 1, "requests");
+        }
+        moved_far = null;
+        moved_sizes.clearRetainingCapacity();
+        const near = scriptWith(moved);
+        _ = try okOf(send(via(near.fetch(), h.vnull(), h.vnull()), h.vstr(HFILE)));
+        try eqNum(near.calls(), 2, "requests");
+        try check(std.mem.endsWith(u8, near.urls.items[1], "/moved"), near.urls.items[1]);
+        try eqNum(moved_sizes.items[1], moved_sizes.items[0], "the body went again whole");
+        try check(HFILE.len <= moved_sizes.items[1], "the file went again");
+    }
+}
+
+fn dataOp(cl: *sdk.SDK, slot: Slot, name: []const u8, given: Value) sdk.binary.Res(Value) {
+    const e = ents.entity(cl, slot.entity) orelse return .{ .err = Err.make("no_entity", "no entity") };
+    const args = opArgs(slot);
+    h.setp(args, name, given);
+    return switch (e.op(e.ptr, slot.op, args, h.vnull(), .{})) {
+        .err => |x| .{ .err = x },
+        .ok => |v| .{ .ok = v },
+    };
+}
+
+fn sendMultiData(cl: *sdk.SDK, given: Value) sdk.binary.Res(Value) {
+    return dataOp(cl, hm.?, multiField(), given);
+}
+
+fn sendBodyData(cl: *sdk.SDK, given: Value) sdk.binary.Res(Value) {
+    return dataOp(cl, hw.?, "$body", given);
+}
+
+fn tH34MultiData() !void {
+    try redirectedData(sendMultiData);
+}
+
+fn tH34BodyData() !void {
+    try redirectedData(sendBodyData);
+}
+
 test "binary: transport" {
     const found = slots();
     if (nothing(found)) return noSlot();
@@ -2678,6 +2732,8 @@ test "binary: transport" {
     }
     if (hm != null) add(&all, "H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", tH34Multi);
     if (hw != null) add(&all, "H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", tH34Body);
+    if (hm != null) add(&all, "H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, or fails", tH34MultiData);
+    if (hw != null) add(&all, "H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails", tH34BodyData);
 
     var failed: usize = 0;
     for (all.items) |c| {
@@ -3025,7 +3081,7 @@ fn offlineResume(net: Value, opts: Value) *sdk.SDK {
     });
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
-    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }}));
+    return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }})));
 }
 
 fn bodyFault(kind: []const u8, fields: Value) Value {
@@ -3357,7 +3413,7 @@ fn hH41() !void {
     kover = &.{.{ .name = "content-digest", .value = part256 }};
     k = try keptPartial();
     var before = k.bytes();
-    try expectCode((try resumeWith(k, restOver, opt("requireDigest", h.vbool(true)))).r, "binary_digest_required", "a digest of the part stood for the file");
+    try expectCode((try resumeWith(k, restOver, opt("digest", h.jo(&.{.{ "required", h.vbool(true) }})))).r, "binary_digest_required", "a digest of the part stood for the file");
     try check(!exists(k.file), "required");
     try check(eql(k.bytes(), before), "required: the partial changed");
 
@@ -3370,7 +3426,7 @@ fn hH41() !void {
     for ([_][]const u8{ "sha-256", "sha-512" }) |alg| {
         kover = &.{.{ .name = "repr-digest", .value = sha(alg, kfull()) }};
         k = try keptPartial();
-        got = try resumeWith(k, restOver, opt("requireDigest", h.vbool(true)));
+        got = try resumeWith(k, restOver, opt("digest", h.jo(&.{.{ "required", h.vbool(true) }})));
         _ = try okOf(got.r);
         try check(eql(readFile(k.file), kfull()), alg);
         const d = (got.e.xinfo.?(got.e.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
@@ -3839,7 +3895,7 @@ fn tH38() !void {
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ s.slot, h.vstr(seed) }}) }}) }}) },
         .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
     });
-    const cl = sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    const cl = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
     const e = try ent(cl, s);
     _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");

@@ -41,6 +41,8 @@ pub const CtxSpec = struct {
     entopts: ?Value = null,
     options: ?Value = null,
     cleancfg: ?Value = null,
+    // The option table make_options builds; a child context reads its base's.
+    optable: ?[]const Value = null,
     entity: ?Entity = null,
     shared: ?Value = null,
     opmap: ?*OpMap = null,
@@ -69,9 +71,12 @@ pub const Context = struct {
     point: Value,
     config: Value,
     entopts: Value,
+    // The validated options, as a hook sees them. zig cannot stop a write here;
+    // a context made from a client reads its option table instead.
     options: Value,
     // The clean registry, beside the options rather than in them.
     cleancfg: Value,
+    optable: ?[]const Value = null,
     opmap: *OpMap,
     response: ?*Response,
     result: ?*SdkResult,
@@ -120,6 +125,7 @@ pub const Context = struct {
             }
             if (h.getp(cm, "signal") == .function) c.signal = h.getp(cm, "signal");
             if (h.get_str(cm, "accept")) |a| c.accept = a;
+            if (h.getp(cm, "headers") == .object) c.headers = h.getp(cm, "headers");
             ctrl = c;
         } else if (ctxspec.ctrl_obj) |co| {
             ctrl = co;
@@ -142,6 +148,7 @@ pub const Context = struct {
         const entopts: Value = ctxspec.entopts orelse (if (basectx) |b| b.entopts else h.vnull());
         const options: Value = ctxspec.options orelse (if (basectx) |b| b.options else h.vnull());
         const cleancfg: Value = ctxspec.cleancfg orelse (if (basectx) |b| b.cleancfg else h.vnull());
+        const optable: ?[]const Value = ctxspec.optable orelse (if (basectx) |b| b.optable else null);
         const entity: ?Entity = ctxspec.entity orelse (if (basectx) |b| b.entity else null);
         const shared: Value = ctxspec.shared orelse blk: {
             if (basectx) |b| {
@@ -188,6 +195,7 @@ pub const Context = struct {
             .entopts = entopts,
             .options = options,
             .cleancfg = cleancfg,
+            .optable = optable,
             .opmap = opmap,
             .response = response,
             .result = result,

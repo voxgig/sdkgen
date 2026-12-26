@@ -12,6 +12,7 @@ import { hasPackageName, packageName, packageVersion, registryState, releaseBran
 
 import { npmTrustScript } from '../admin/npm-trust'
 import { fact } from '../helpers/facts'
+import { languageFor } from '../helpers/targetLanguage'
 
 
 const PublishWorkflow = cmp(function PublishWorkflow(props: any) {
@@ -81,6 +82,7 @@ function publishWorkflow(
   const tagged = '' !== fact(target, 'tag')
   const branch = releaseBranch(model)
   const pkg = packageName(model, name)
+  const buildFirst = false !== languageFor(model, name).commands?.buildFirst
   const setup = null == repository ? '' : `
 # .sdk/admin/setup-npm-trust.sh registers exactly this, and with --check
 # reports any drift from it.
@@ -193,10 +195,10 @@ jobs:
 
       - run: npm install
         working-directory: ${dir}
-
+${buildFirst ? `
       - run: npm run build
         working-directory: ${dir}
-
+` : ''}
       - run: npm test
         working-directory: ${dir}
 

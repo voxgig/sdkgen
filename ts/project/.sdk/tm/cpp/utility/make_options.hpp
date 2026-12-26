@@ -7,8 +7,8 @@ namespace util {
 
 Value makeOptions(CtxPtr ctx);
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 bool secretsActive(const Value& options);
 
 // The first digest a signing scheme needs that this SDK cannot compute, or "".

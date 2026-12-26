@@ -6,6 +6,7 @@ import {
   getModelPath
 } from '@voxgig/apidef'
 
+import { zigAccessor } from './Language_zig'
 import { zigVarName } from './utility_zig'
 
 
@@ -18,7 +19,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const method = zigVarName(entity.name)
+  const method = zigAccessor(entity.name)
   const mod = zigVarName(entity.name)
 
   // `self: *@This()` refers to the enclosing SDK struct without needing the
