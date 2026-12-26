@@ -149,6 +149,9 @@ function placeExamples(model) {
 function requiredOptions(model, target, on = []) {
     const name = 'string' === typeof target ? target : target.name;
     const asked = (0, facts_1.fact)(model.main[apidef_1.KIT], 'required');
+    if (0 === asked.length) {
+        return [];
+    }
     const active = (feature) => on.includes(feature) ||
         true === model.main[apidef_1.KIT].feature?.[feature]?.fact?.on;
     return optionTable(model, name)

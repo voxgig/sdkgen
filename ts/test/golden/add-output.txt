@@ -32,7 +32,7 @@ src/cmp/c/ReadmeTopHowto_c.ts 29dab568ebe0
 src/cmp/c/ReadmeTopQuick_c.ts 7e8890652dde
 src/cmp/c/ReadmeTopTest_c.ts 1f7c12717193
 src/cmp/c/Schema_c.ts acd45e7160f2
-src/cmp/c/TestClean_c.ts d054870b1cfa
+src/cmp/c/TestClean_c.ts 67336804253f
 src/cmp/c/TestDirect_c.ts 568691362005
 src/cmp/c/TestEntity_c.ts 90f014eeb67c
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
@@ -321,7 +321,7 @@ src/cmp/cpp/ReadmeTopHowto_cpp.ts 8c2b80557967
 src/cmp/cpp/ReadmeTopQuick_cpp.ts 284bb470f6cb
 src/cmp/cpp/ReadmeTopTest_cpp.ts 233a589fd0ad
 src/cmp/cpp/Schema_cpp.ts f20255a31cce
-src/cmp/cpp/TestClean_cpp.ts e39aa12a7a31
+src/cmp/cpp/TestClean_cpp.ts 28045f60e2c8
 src/cmp/cpp/TestDirect_cpp.ts 905ae8153564
 src/cmp/cpp/TestEntity_cpp.ts 8c6719b3a1ac
 src/cmp/cpp/Test_cpp.ts 5cc9ed7dcac5
@@ -609,7 +609,7 @@ src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts d6b84bfa0456
 src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
-src/cmp/elixir/TestClean_elixir.ts c379983729ae
+src/cmp/elixir/TestClean_elixir.ts 984eaee1f1c7
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
 src/cmp/elixir/TestHeap_elixir.ts 45567747bdad
@@ -1310,7 +1310,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts ea22e690b612
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
-src/cmp/lua/TestClean_lua.ts 7681244e2603
+src/cmp/lua/TestClean_lua.ts e2fda4d2b043
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
 src/cmp/lua/TestEntity_lua.ts 7e55b46b898e
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1438,7 +1438,7 @@ src/cmp/ocaml/ReadmeTopQuick_ocaml.ts a3f03d758ea8
 src/cmp/ocaml/ReadmeTopTest_ocaml.ts d9115bcc007b
 src/cmp/ocaml/Schema_ocaml.ts 5e0c30e4729c
 src/cmp/ocaml/SdkError_ocaml.ts b810d6ced5f3
-src/cmp/ocaml/TestClean_ocaml.ts 9b5e6071490e
+src/cmp/ocaml/TestClean_ocaml.ts 58c7aba8d270
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
 src/cmp/ocaml/TestEntity_ocaml.ts a7ae8ead75c2
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
@@ -2065,7 +2065,7 @@ src/cmp/rust/ReadmeTopQuick_rust.ts 2fe50dcbaa2f
 src/cmp/rust/ReadmeTopTest_rust.ts 5daa066ec687
 src/cmp/rust/Schema_rust.ts f47c2c1d2b6d
 src/cmp/rust/SdkError_rust.ts 44f812a8460e
-src/cmp/rust/TestClean_rust.ts 8c69f5dadab1
+src/cmp/rust/TestClean_rust.ts eea8c296a3e1
 src/cmp/rust/TestCodec_rust.ts 627f43679a71
 src/cmp/rust/TestDirect_rust.ts dd6a3f325388
 src/cmp/rust/TestEntity_rust.ts 4730be027d10
@@ -2658,7 +2658,7 @@ src/cmp/zig/ReadmeTopHowto_zig.ts 82b80f7a5795
 src/cmp/zig/ReadmeTopQuick_zig.ts 73a4c8faaf6b
 src/cmp/zig/ReadmeTopTest_zig.ts 6fbb997e505a
 src/cmp/zig/Schema_zig.ts 1b8ca79de827
-src/cmp/zig/TestClean_zig.ts ceb9a915d2f8
+src/cmp/zig/TestClean_zig.ts 5942b5129c75
 src/cmp/zig/TestCodec_zig.ts 6736151710bf
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
 src/cmp/zig/TestEntity_zig.ts 916c73fdaf17

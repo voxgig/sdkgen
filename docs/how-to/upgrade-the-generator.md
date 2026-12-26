@@ -6230,8 +6230,8 @@ own tests and documents. The diff of `.sdk/model/entity` after `generate` lists
 the names that changed, each on an `n:` line. The `or:` line that follows it
 holds the declared name.
 
-**No client refuses an earlier name.** A list, load or remove sends it as a
-query parameter that the API does not declare, and a create, update or patch
+**No client refuses an earlier name.** A list, load, or remove sends it as a
+query parameter that the API does not declare, and a create, update, or patch
 sends it in the body. The types of `ts` report one that a call writes out in
 its argument.
 
@@ -6264,7 +6264,7 @@ passed nothing beyond the arguments of such an operation, a create, update or
 patch sent `{}` as JSON, or the arguments that share a name with a field of the
 record. It now sends no body and no `Content-Type`, because some servers refuse
 a request that declares JSON and holds none. A `Content-Type` that the call
-passes in its own `headers` still goes out. A list, load or remove that the API
+passes in its own `headers` still goes out. A list, load, or remove that the API
 routes to such an operation sent no body before, and now sends no
 `Content-Type` either.
 
@@ -6367,7 +6367,7 @@ one has to change.
 ### Install a `lua` or `perl` SDK as a package
 
 An SDK installed as a rock, or with `perl Makefile.PL` and `make install`, did
-not load. LuaRocks refused the rockspec, for its filename and for two of its
+not load. LuaRocks refused the rockspec because of its filename and two of its
 fields, and the rockspec listed few of the modules that the SDK holds. On the
 Perl side, `make install` installed the files of `lib/` and no others. Now each
 package installs every module, and the SDK loads from where the package put it.
@@ -6520,7 +6520,7 @@ set of several schemes.
 
 An API definition can name its key twice: as the security scheme, and as a
 parameter that each operation requires. The client sends its own key by itself,
-in a header, a cookie or the query. It does the same with a header that the
+in a header, a cookie, or the query. It does the same with a header that the
 project sets for every request in `main.kit.config.headers`, such as
 `X-Version`. Yet a call that left such a parameter out could reach another
 route, because the parameter was among the names that choose one. Here each

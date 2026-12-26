@@ -193,9 +193,9 @@ reaches the tier when it carries both.
 ### An operation that declares no body
 
 A point whose `nb` is `true` has no `rb`, and `configDefinition` gives it a
-`body` of the kind `none`. A create, update or patch sends such a point a body
+`body` of the kind `none`. A create, update, or patch sends such a point a body
 only where the call passes a name that is none of the operation's arguments,
-whatever its value, and sends it as JSON. A list, load or remove sends it none.
+whatever its value, and sends it as JSON. A list, load, or remove sends it none.
 With no body, the request keeps no `Content-Type` but one that the call passes
 itself, in its `headers` or as a header argument. On a point without `nb`, a
 create, update or patch that passes the arguments alone sends those whose names
@@ -1626,7 +1626,7 @@ set holds several schemes refuses `auth.name` and `auth.prefix` with
 `set_placement`, naming the set, since one name cannot place them all.
 
 A request carries the client's own credential where the client holds one,
-and otherwise what the caller wrote, in the header, the cookie or the query
+and otherwise what the caller wrote, in the header, the cookie, or the query
 parameter that a scheme names. Header names are compared without case, and
 the names of cookies and parameters with it. Where the client sends a
 credential for any scheme of its set, be it an option's, one the

@@ -201,7 +201,7 @@ the call's first request. So does a request the transport redirects to
 another origin, which may not carry the credential header.
 
 A credential the caller sets under another name than the scheme's still gets
-the ending. One under the scheme's own name, in the header, the cookie or the
+the ending. One under the scheme's own name, in the header, the cookie, or the
 query parameter that carries its credential, counts as sent, so the message
 is bare. It goes out as the caller wrote it while the client places no
 credential of its own. Where the client places one, a value from its
