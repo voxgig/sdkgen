@@ -632,7 +632,7 @@ sub request_spec {
 
 sub direct_via {
   my ($fetch) = @_;
-  my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => undef,
+  my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 },
     'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch } }));
   return $sdk->direct({ 'path' => '/thing' });
 }
