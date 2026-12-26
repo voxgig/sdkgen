@@ -15,9 +15,13 @@ type MediaCase = {
   // The raw body, passed as `$body`: bytes from hex, or text.
   bodyHex?: string
   bodyText?: string
+  // What the call returns: the text its record holds under `$body`, or direct()'s data.
+  answer?: string
   expect: {
     // Text the error line holds, where the operation raises before sending.
     raises?: string[]
+    // Text the error line holds, where the answer fails the call.
+    fails?: string[]
     method: string
     path: string
     // null: no Accept header at all.
@@ -208,6 +212,11 @@ const MEDIA_MODEL =
 
 const BYTES = '89504e470d0a1a0a00ff'
 const TEXT = '# Café ☕\n'
+
+// The event stream that answers a URL ending in `stream`, and its source in the probes.
+const EVENTS = 'data: one\n\ndata: two\n\n'
+const EVENTS_TYPE = 'Text/Event-Stream; charset=utf-8'
+const EVENTS_SOURCE = JSON.stringify(EVENTS)
 
 const MEDIA_CASES: MediaCase[] = [
   {
@@ -501,6 +510,24 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'an event stream that answers a JSON operation is its record\'s text',
+    entity: 'cat', op: 'load', input: { id: 'stream' }, answer: EVENTS,
+    expect: { method: 'GET', path: '/cat/stream', accept: 'application/json' },
+  },
+  {
+    name: 'an event stream that answers direct() is its data',
+    entity: 'cat', op: 'direct', input: { path: '/cat/stream' }, answer: EVENTS,
+    expect: { method: 'GET', path: '/cat/stream', accept: 'application/json' },
+  },
+  {
+    name: 'an event stream that answers a list fails it',
+    entity: 'cat', op: 'list', input: { class: 'stream' },
+    expect: {
+      fails: ['expected JSON, got Text/Event-Stream'],
+      method: 'GET', path: '/cat', accept: 'application/json', query: { class: 'stream' },
+    },
+  },
+  {
     name: 'a body with no declared type is JSON, as before',
     entity: 'planet', op: 'create', input: { title: 'Mars' },
     expect: {
@@ -543,12 +570,12 @@ function mediaRaised(cases: MediaCase[], out: string): (string | null)[] {
 
 
 // A case that must raise, against the error line its operation printed, and
-// one without a body, which must return.
+// one without a body or with an answer to compare, which must return.
 function mediaRaises(cases: MediaCase[], out: string): string[] {
   const raised = mediaRaised(cases, out)
-  return cases.flatMap((c, i) => c.expect.noBody && null != raised[i] ?
+  return cases.flatMap((c, i) => (c.expect.noBody || null != c.answer) && null != raised[i] ?
     [i + ' ' + c.name + ': the call raised ' + JSON.stringify(raised[i])] :
-    (c.expect.raises || [])
+    (c.expect.raises || c.expect.fails || [])
       .filter((text) => !String(raised[i] ?? '').includes(text))
       .map((text) => i + ' ' + c.name + ': the error ' + JSON.stringify(raised[i]) +
         ' does not name ' + JSON.stringify(text)))
@@ -690,11 +717,11 @@ function mediaPrinted(out: string): MediaRecord[] {
 }
 
 
-// Records every request it is sent, and answers JSON: a list for a
-// collection route, else a record. A write or a DELETE is refused where servers
-// refuse one: its empty body is declared as JSON or as a type Fastify has no
-// parser for, its body is declared as nothing, or it is a write that states no
-// length.
+// Records each request, and answers JSON, a list for a collection route, or an
+// event stream where the URL ends in `stream`. A write or a DELETE is refused
+// where servers refuse one: its empty body is declared as JSON or as a type
+// Fastify has no parser for, its body is declared as nothing, or it is a write
+// that states no length.
 const MEDIA_SERVER = `
 const http = require('node:http')
 const fs = require('node:fs')
@@ -708,6 +735,11 @@ const server = http.createServer((req, res) => {
       method: req.method, url: req.url, headers: req.headers,
       bodyHex: sent.toString('hex'),
     }) + '\\n')
+    if (/[/=]stream$/.test(req.url)) {
+      res.writeHead(200, { 'content-type': '${EVENTS_TYPE}' })
+      res.write(${EVENTS_SOURCE}.slice(0, 11))
+      return setTimeout(() => res.end(${EVENTS_SOURCE}.slice(11)), 10)
+    }
     const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase()
     const chunked = null != req.headers['transfer-encoding']
     const length = req.headers['content-length']
@@ -740,8 +772,11 @@ const base = process.env.MEDIA_BASE
     if (null != c.bodyText) input.$body = c.bodyText
     const accessor = c.entity.charAt(0).toUpperCase() + c.entity.slice(1)
     try {
-      if ('direct' !== c.op) await client[accessor]()[c.op](input, c.ctrl)
-      else if (!(await client.direct(input)).ok) throw new Error('the direct call failed')
+      const direct = 'direct' === c.op
+      const res = direct ? await client.direct(input) : await client[accessor]()[c.op](input, c.ctrl)
+      if (direct && !res.ok) throw new Error('the direct call failed')
+      const got = null == c.answer ? undefined : direct ? res.data : res.data().$body
+      if (c.answer !== got) throw new Error('the answer was ' + JSON.stringify(got))
     }
     catch (err) {
       console.log('media-probe: case ' + i + ': ' + err.message)
@@ -808,9 +843,14 @@ func TestMediaProbe(t *testing.T) {
 		}
 		ctrl, _ := c["ctrl"].(map[string]any)
 		var cerr error
+		var got any
 		switch c["op"] {
 		case "load":
-			_, cerr = ent.Load(input, ctrl)
+			var out any
+			if out, cerr = ent.Load(input, ctrl); cerr == nil {
+				record, _ := out.(sdk.DemoEntity).Data().(map[string]any)
+				got = record["$body"]
+			}
 		case "list":
 			_, cerr = ent.List(input, ctrl)
 		case "create":
@@ -824,9 +864,13 @@ func TestMediaProbe(t *testing.T) {
 		case "direct":
 			var res map[string]any
 			res, cerr = client.Direct(input)
+			got = res["data"]
 			if cerr == nil && res["ok"] != true {
 				cerr = fmt.Errorf("the direct call failed")
 			}
+		}
+		if want, ok := c["answer"]; ok && cerr == nil && want != got {
+			cerr = fmt.Errorf("the answer was %#v", got)
 		}
 		if cerr != nil {
 			fmt.Printf("media-probe: case %d: %v\n", i, cerr)
@@ -858,6 +902,9 @@ def printer(url, fetchdef):
     print('MEDIA-REQUEST ' + json.dumps({
         'url': url, 'method': fetchdef.get('method'), 'headers': fetchdef.get('headers'),
         'bodyHex': bytes(body or b'').hex()}))
+    if url.endswith(('/stream', '=stream')):
+        return {'status': 200, 'statusText': 'OK', 'headers': {'content-type': '${EVENTS_TYPE}'},
+                'json': lambda: None, 'body': ${EVENTS_SOURCE}, 'unreadable': True}, None
     return {'status': 200, 'statusText': 'OK', 'headers': {},
             'json': lambda: {'id': 'x01'}, 'body': '{}'}, None
 
@@ -876,10 +923,14 @@ for i, c in enumerate(cases):
         data['$body'] = c['bodyText']
     ent = getattr(client, c['entity'].capitalize())()
     try:
-        if 'direct' != c['op']:
-            getattr(ent, c['op'])(data, c.get('ctrl'))
-        elif not client.direct(data).get('ok'):
+        direct = 'direct' == c['op']
+        res = client.direct(data) if direct else getattr(ent, c['op'])(data, c.get('ctrl'))
+        if direct and not res.get('ok'):
             raise Exception('the direct call failed')
+        if 'answer' in c:
+            got = res['data'] if direct else res.data_get().get('$body')
+            if c['answer'] != got:
+                raise Exception('the answer was ' + repr(got))
     except Exception as e:
         print('media-probe: case %d: %s' % (i, e))
 print('media-probe: ran %d cases' % len(cases))
@@ -901,10 +952,12 @@ cases.each_with_index do |c, i|
   data['$body'] = c['bodyText'] if c['bodyText']
   ent = client.send(c['entity'].capitalize)
   begin
-    if 'direct' != c['op']
-      ent.send(c['op'], data, c['ctrl'])
-    elsif !client.direct(data)['ok']
-      raise 'the direct call failed'
+    direct = 'direct' == c['op']
+    res = direct ? client.direct(data) : ent.send(c['op'], data, c['ctrl'])
+    raise 'the direct call failed' if direct && !res['ok']
+    if c['answer']
+      got = direct ? res['data'] : res.data_get['$body']
+      raise "the answer was #{got.inspect}" if c['answer'] != got
     end
   rescue StandardError => e
     puts "media-probe: case #{i}: #{e.message}"
@@ -933,10 +986,16 @@ foreach ($cases as $i => $c) {
     }
     $accessor = ucfirst($c['entity']);
     try {
-        if ('direct' !== $c['op']) {
-            $client->$accessor()->{$c['op']}($data, $c['ctrl'] ?? null);
-        } elseif (empty($client->direct($data)['ok'])) {
+        $direct = 'direct' === $c['op'];
+        $res = $direct ? $client->direct($data) : $client->$accessor()->{$c['op']}($data, $c['ctrl'] ?? null);
+        if ($direct && empty($res['ok'])) {
             throw new Exception('the direct call failed');
+        }
+        if (isset($c['answer'])) {
+            $got = $direct ? $res['data'] : ($res->data_get()['$body'] ?? null);
+            if ($c['answer'] !== $got) {
+                throw new Exception('the answer was ' . var_export($got, true));
+            }
         }
     } catch (Throwable $e) {
         echo 'media-probe: case ' . $i . ': ' . $e->getMessage() . "\n";
@@ -967,8 +1026,13 @@ for my $i (0 .. $#$cases) {
   my $accessor = ucfirst $c->{entity};
   my $op = $c->{op};
   eval {
-    if ('direct' ne $op) { $client->$accessor->$op(\%data, $c->{ctrl}) }
-    elsif (!$client->direct(\%data)->{ok}) { die "the direct call failed\n" }
+    my $direct = 'direct' eq $op;
+    my $res = $direct ? $client->direct(\%data) : $client->$accessor->$op(\%data, $c->{ctrl});
+    die "the direct call failed\n" if $direct && !$res->{ok};
+    if (defined $c->{answer}) {
+      my $got = $direct ? $res->{data} : $res->data_get->{'$body'};
+      die 'the answer was ' . ($got // 'undef') . "\n" if !defined $got || $c->{answer} ne $got;
+    }
     1;
   } or print "media-probe: case $i: $@\n";
 }
@@ -1001,6 +1065,10 @@ local function printer(url, fetchdef)
     url = url, method = fetchdef.method, headers = fetchdef.headers,
     bodyHex = type(body) == "string" and hex(body) or "",
   }))
+  if url:find("[/=]stream$") then
+    return { status = 200, statusText = "OK", headers = { ["content-type"] = "${EVENTS_TYPE}" },
+      json = function() return nil end, body = ${EVENTS_SOURCE}, unreadable = true }, nil
+  end
   return { status = 200, statusText = "OK", headers = {},
     json = function() return { id = "x01" } end, body = "{}" }, nil
 end
@@ -1017,11 +1085,18 @@ for i, c in ipairs(cases) do
   if c.bodyText then data["$body"] = c.bodyText end
   local accessor = c.entity:sub(1, 1):upper() .. c.entity:sub(2)
   local ok, res, err = pcall(function()
+    local got
     if c.op == "direct" then
-      return nil, not client:direct(data).ok and "the direct call failed" or nil
+      local out = client:direct(data)
+      if not out.ok then return nil, "the direct call failed" end
+      got = out.data
+    else
+      local ent = client[accessor](client)
+      local out, failed = ent[c.op](ent, data, c.ctrl)
+      if failed ~= nil then return nil, failed end
+      got = c.answer and out:data_get()["$body"]
     end
-    local ent = client[accessor](client)
-    return ent[c.op](ent, data, c.ctrl)
+    return nil, c.answer and c.answer ~= got and "the answer was " .. tostring(got) or nil
   end)
   if not ok then
     print("media-probe: case " .. n .. ": " .. tostring(res))

@@ -850,3 +850,100 @@ describe('pipeline:result helpers', () => {
     ok(!message.includes(secret.slice(0, 8)), message)
   })
 })
+
+
+// A server that answers with an event stream where the model gives JSON: its text is the record.
+describe('pipeline:event stream', () => {
+
+  const TYPE = 'text/event-stream'
+  const TEXT = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n'
+  const reply = (body: any, type = TYPE, status = 200) =>
+    new globalThis.Response(body, { status, headers: { 'content-type': type } })
+
+  // One operation through the pipeline's own steps, over a web Response.
+  const ran = async (opname: string, res: any, over?: any): Promise<any> => {
+    const ctx = base({
+      op: { name: opname, entity: 'x' },
+      utility: utilWith(async () => res),
+      spec: { method: 'POST', headers: {}, base: 'http://h', path: 'thing' },
+      point: { response: { kind: 'json', media: 'application/json' }, transform: { res: '`body.item`' } },
+      ...over,
+    })
+    await (stdutil as any).makeRequest(ctx)
+    await (stdutil as any).makeResponse(ctx)
+    ;(stdutil as any).makeResult(ctx)
+    return ctx
+  }
+
+  test('its text is the record, which no response transform reads', async () => {
+    for (const opname of ['load', 'create', 'update', 'patch', 'remove']) {
+      const { result } = await ran(opname, reply(TEXT))
+      deepStrictEqual([result.err, result.ok, result.resdata, result.text],
+        [undefined, true, { $body: TEXT }, TEXT], opname)
+    }
+  })
+
+  test('its type counts in any case, and with parameters', async () => {
+    for (const type of ['text/event-stream; charset=utf-8', 'TEXT/Event-Stream', 'text/event-stream;x=y']) {
+      deepStrictEqual((await ran('create', reply(TEXT, type))).result.resdata, { $body: TEXT }, type)
+    }
+  })
+
+  test('an empty one is an empty text, and a 204 has none', async () => {
+    deepStrictEqual((await ran('load', reply(''))).result.resdata, { $body: '' })
+    const none = (await ran('load', reply(null, TYPE, 204))).result
+    deepStrictEqual([none.err, none.ok, none.resdata], [undefined, true, undefined])
+  })
+
+  // A server may send plain JSON under this type, which has always given its record.
+  test('a body that is one JSON value is its record, not a text', async () => {
+    deepStrictEqual((await ran('load', reply('{"item": {"id": "e1"}}'))).result.resdata, { id: 'e1' })
+  })
+
+  test('a list, another type and a failed status keep their errors', async () => {
+    const code = async (opname: string, res: any) => (await ran(opname, res)).result.err?.code
+    strictEqual(await code('list', reply(TEXT)), 'response_content_type')
+    strictEqual(await code('load', reply(TEXT, 'text/html')), 'response_content_type')
+    strictEqual(await code('load', reply(TEXT, 'text/plain')), 'response_content_type')
+    const { err: refused } = (await ran('load', reply(TEXT, TYPE, 401))).result
+    strictEqual(refused.code, 'request_status')
+    ok(refused.message.includes('body: event: ping'), refused.message)
+  })
+
+  test('it is held to limit.buffer, and a long one is let go', async () => {
+    const options = { limit: { buffer: 64 } }
+    strictEqual((await ran('load', reply('x'.repeat(64)), { options })).result.resdata.$body.length, 64)
+    let sent = 0
+    let released = false
+    const long = new ReadableStream({
+      pull: (c: any) => 1000 < ++sent ? c.close() : c.enqueue(new TextEncoder().encode(TEXT)),
+      cancel: () => { released = true },
+    })
+    const { result } = await ran('load', reply(long), { options })
+    strictEqual(result.err?.code, 'response_too_large')
+    ok(released && sent < 10, 'the stream was read on to chunk ' + sent)
+  })
+
+  test('a cleaned copy masks a secret in it, and calls it no file', async () => {
+    const secret = 'PIPELINE-STREAM-a1b2c3d4e5f6'
+    const ctx = await ran('load', reply('data: ' + secret + '\n\n'), {
+      cleancfg: { active: true, keys: [], values: [], mask: '[redacted]', hint: 0, min: 4 },
+    })
+    ;(stdutil as any).cleanAdd(ctx, secret)
+    strictEqual((stdutil as any).clean(ctx, ctx.result).body.$body, 'data: [redacted]\n\n')
+  })
+
+  test('direct answers its text as the data', async () => {
+    const direct = async (res: any): Promise<any> => (new ProjectNameSDK(atPath({
+      base: 'http://h', system: { fetch: async () => res },
+    })) as any).direct({ method: 'POST', path: 'thing', body: { stream: true } })
+    for (const text of [TEXT, '']) {
+      const { ok: fine, data, text: whole, err: failed } = await direct(reply(text, TYPE + '; charset=utf-8'))
+      deepStrictEqual([failed, fine, data, whole], [undefined, true, text, text])
+    }
+    deepStrictEqual((await direct(reply('{"id": "e1"}'))).data, { id: 'e1' })
+    strictEqual((await direct(reply(TEXT, 'text/html'))).err.code, 'response_content_type')
+    const refused = await direct(reply(TEXT, TYPE, 401))
+    deepStrictEqual([refused.ok, refused.err.code], [false, 'request_status'])
+  })
+})

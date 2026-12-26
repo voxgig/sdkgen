@@ -744,7 +744,7 @@ src/cmp/go/fragment/EntityLoadOp.fragment.go abc0af44b045
 src/cmp/go/fragment/EntityPatchOp.fragment.go e8c74c1b81d0
 src/cmp/go/fragment/EntityRemoveOp.fragment.go bb0ed7bae141
 src/cmp/go/fragment/EntityUpdateOp.fragment.go e369a4687185
-src/cmp/go/fragment/Main.fragment.go 5c27894f25b8
+src/cmp/go/fragment/Main.fragment.go 1ae656345baa
 src/cmp/go/fragment/MainStation.fragment.go e616381f6804
 src/cmp/go/tsconfig.json 720a3f229019
 src/cmp/go/utility_go.ts 88ab5386f18b
@@ -756,7 +756,7 @@ tm/go/core/error.go c24846011bf8
 tm/go/core/helpers.go d56924b1e01d
 tm/go/core/operation.go aef48c3c0f8c
 tm/go/core/option.go b3a9300f232e
-tm/go/core/response.go 46c544f24065
+tm/go/core/response.go 120d636daae1
 tm/go/core/result.go 52ba12dbf9a9
 tm/go/core/spec.go f2aa9d4df0dc
 tm/go/core/target.go bad745ed3ff7
@@ -781,7 +781,7 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go 0c1b7e54211c
 tm/go/test/omnismoke_test.go fb76d8db5060
-tm/go/test/pipeline_test.go 74d0e90e9349
+tm/go/test/pipeline_test.go 282c18a42982
 tm/go/test/primary_utility_test.go 8ab0e1aa9f9d
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
@@ -794,12 +794,12 @@ tm/go/utility/clean.go 0221fe1281d4
 tm/go/utility/codec/form_codec.go e58b4324ae4e
 tm/go/utility/codec/handle_codec.go 6d240abd5293
 tm/go/utility/codec/multipart_codec.go d07e67a8451f
-tm/go/utility/codec/raw_codec.go 2d1392634128
+tm/go/utility/codec/raw_codec.go 5af44dc18bd9
 tm/go/utility/done.go f3472740a2c4
 tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go 0d383f1d688b
-tm/go/utility/fetcher.go e8fc3159b794
+tm/go/utility/fetcher.go a70516bd545c
 tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 66866f0e2325
@@ -822,13 +822,13 @@ tm/go/utility/prepare_path.go 9abb91c60ce8
 tm/go/utility/prepare_query.go 692f876bffa5
 tm/go/utility/register.go 35a53c05a409
 tm/go/utility/result_basic.go dabc3082aecf
-tm/go/utility/result_body.go 781c735c9e4b
+tm/go/utility/result_body.go 3d3fb7e6af68
 tm/go/utility/result_headers.go 1bf8bf65b390
 tm/go/utility/struct/voxgigstruct.go 4332da0dc300
 tm/go/utility/transfer.go ddbcd9367e4b
 tm/go/utility/transfer_test.go d44ea42ef3cc
 tm/go/utility/transform_request.go dc6752005331
-tm/go/utility/transform_response.go 3c0e1101ed39
+tm/go/utility/transform_response.go 0682f3df17d8
 
 ## target go-cli
 model/feature/feature-index.aontu 0351fe150e6a
@@ -1054,7 +1054,7 @@ src/cmp/js/fragment/EntityLoadOp.fragment.js cd8065c660ac
 src/cmp/js/fragment/EntityPatchOp.fragment.js a7bbc2aeb1e5
 src/cmp/js/fragment/EntityRemoveOp.fragment.js 9bf2036021f2
 src/cmp/js/fragment/EntityUpdateOp.fragment.js 57f24717d5ce
-src/cmp/js/fragment/Main.fragment.js 95fb4902d7c0
+src/cmp/js/fragment/Main.fragment.js 991a77793a15
 src/cmp/js/fragment/MainStation.fragment.js c19757d85e46
 src/cmp/js/fragment/SdkError.fragment.js 22b5a9cd3050
 src/cmp/js/utility_js.ts 52a9f58c2a49
@@ -1065,7 +1065,7 @@ tm/js/src/Control.js 3f879ee15c25
 tm/js/src/Operation.js 6bfeaa721d05
 tm/js/src/Point.js b1fd0ebbb3f3
 tm/js/src/README.md 595588a11ce3
-tm/js/src/Response.js 1cf0e9aae9f7
+tm/js/src/Response.js 273a9b34a2fb
 tm/js/src/Result.js 0cd509cec67d
 tm/js/src/Spec.js f07b6acf9d62
 tm/js/src/feature/README.md 630422c5567f
@@ -1090,7 +1090,7 @@ tm/js/src/utility/MakeResponseUtility.js 643560d88b96
 tm/js/src/utility/MakeResultUtility.js b0df1fbc1b9e
 tm/js/src/utility/MakeSpecUtility.js 125397a1ea9b
 tm/js/src/utility/MakeUrlUtility.js 38e8052f590f
-tm/js/src/utility/MediaUtility.js bb72366c3cbc
+tm/js/src/utility/MediaUtility.js 2b7a900b901a
 tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 0c8727ae125d
 tm/js/src/utility/ParamUtility.js cf25fdddc2e5
@@ -1102,17 +1102,17 @@ tm/js/src/utility/PreparePathUtility.js dff2f2890d6a
 tm/js/src/utility/PrepareQueryUtility.js a0e5b9a60668
 tm/js/src/utility/README.md 443e45445e95
 tm/js/src/utility/ResultBasicUtility.js a522374ab3b8
-tm/js/src/utility/ResultBodyUtility.js a3dd02758a9d
+tm/js/src/utility/ResultBodyUtility.js 2de09234849d
 tm/js/src/utility/ResultHeadersUtility.js fdce9805b2e9
 tm/js/src/utility/StructUtility.js a97ebbb616e4
 tm/js/src/utility/TransferUtility.js 182667cc6e5c
 tm/js/src/utility/TransformRequestUtility.js b9dae0389abe
-tm/js/src/utility/TransformResponseUtility.js 2a33ce623a93
+tm/js/src/utility/TransformResponseUtility.js e39ff8ecac4b
 tm/js/src/utility/Utility.js 1c8eb4862f7f
 tm/js/src/utility/codec/FormCodec.js 4abe9781c737
 tm/js/src/utility/codec/HandleCodec.js 1deccc856c38
 tm/js/src/utility/codec/MultipartCodec.js e6b1a42e2261
-tm/js/src/utility/codec/RawCodec.js ba83ec168a26
+tm/js/src/utility/codec/RawCodec.js d7402aa5a2be
 tm/js/test/README.md e621bcce9282
 tm/js/test/codec.test.js b101d2926414
 tm/js/test/construction.test.js f66c6b7ee2b9
@@ -1129,7 +1129,7 @@ tm/js/test/live-scenarios.js 9a1909229845
 tm/js/test/netsim.test.js bca95157cae2
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js 69dd851054cf
+tm/js/test/pipeline.test.js 28a8e47fb9f5
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -2539,7 +2539,7 @@ src/cmp/ts/fragment/EntityLoadOp.fragment.ts bebd4859bb54
 src/cmp/ts/fragment/EntityPatchOp.fragment.ts f63ae011b963
 src/cmp/ts/fragment/EntityRemoveOp.fragment.ts 46650cf4a893
 src/cmp/ts/fragment/EntityUpdateOp.fragment.ts bafda2377d56
-src/cmp/ts/fragment/Main.fragment.ts 7af9a7d85795
+src/cmp/ts/fragment/Main.fragment.ts 391428c43773
 src/cmp/ts/fragment/MainStation.fragment.ts 87d629c6b32f
 src/cmp/ts/fragment/SdkError.fragment.ts cbfaeffafd6a
 src/cmp/ts/tsconfig.json 720a3f229019
@@ -2550,7 +2550,7 @@ tm/ts/src/Control.ts 2109de89d1e9
 tm/ts/src/Operation.ts ca7fe2dc17d6
 tm/ts/src/Point.ts 46fa62e63b95
 tm/ts/src/README.md 595588a11ce3
-tm/ts/src/Response.ts e29ca32157f6
+tm/ts/src/Response.ts 322d86902cf9
 tm/ts/src/Result.ts 4f983fb0bf12
 tm/ts/src/Spec.ts 348c1844cce5
 tm/ts/src/feature/README.md 630422c5567f
@@ -2576,7 +2576,7 @@ tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
 tm/ts/src/utility/MakeResultUtility.ts 12ba4647d7b9
 tm/ts/src/utility/MakeSpecUtility.ts b79291966da4
 tm/ts/src/utility/MakeUrlUtility.ts 55ae0707df2d
-tm/ts/src/utility/MediaUtility.ts 161c5bc23d16
+tm/ts/src/utility/MediaUtility.ts 36886a36c8dc
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts c5722d7b803a
 tm/ts/src/utility/ParamUtility.ts 06cf5bac06a6
@@ -2588,17 +2588,17 @@ tm/ts/src/utility/PreparePathUtility.ts 5c86ef5a025d
 tm/ts/src/utility/PrepareQueryUtility.ts 6eab459f2368
 tm/ts/src/utility/README.md b5e4e3a70bcd
 tm/ts/src/utility/ResultBasicUtility.ts 0ad8c87d5b09
-tm/ts/src/utility/ResultBodyUtility.ts 20a9beacb5d9
+tm/ts/src/utility/ResultBodyUtility.ts 67cd55c1ee30
 tm/ts/src/utility/ResultHeadersUtility.ts 3324ad7c75f2
 tm/ts/src/utility/StructUtility.ts d9559121fc2d
 tm/ts/src/utility/TransferUtility.ts 9da6de7dd52a
 tm/ts/src/utility/TransformRequestUtility.ts aff9abaa9d61
-tm/ts/src/utility/TransformResponseUtility.ts 41fb5e4d265a
+tm/ts/src/utility/TransformResponseUtility.ts 4fa1d500d897
 tm/ts/src/utility/Utility.ts 14c85c4fc7e4
 tm/ts/src/utility/codec/FormCodec.ts e7330a16d504
 tm/ts/src/utility/codec/HandleCodec.ts 8139777af52b
 tm/ts/src/utility/codec/MultipartCodec.ts 5f11a2c0b162
-tm/ts/src/utility/codec/RawCodec.ts eb42d2cab84a
+tm/ts/src/utility/codec/RawCodec.ts 97fb7017286c
 tm/ts/test/README.md 087d364e7b4f
 tm/ts/test/codec.test.ts 8b6e8b09783c
 tm/ts/test/construction.test.ts 63f818ae0cdb
@@ -2615,7 +2615,7 @@ tm/ts/test/live-scenarios.ts 2e59ade69a4b
 tm/ts/test/netsim.test.ts 6b1f21b2417f
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts 35366a0c7489
+tm/ts/test/pipeline.test.ts 2b78f9d3f695
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b
