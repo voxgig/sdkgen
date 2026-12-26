@@ -1801,6 +1801,12 @@ pub fn is_json_media(media: []const u8) bool {
         (m.len >= 5 and std.ascii.eqlIgnoreCase(m[m.len - 5 ..], "+json"));
 }
 
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+pub fn is_event_stream(status: i64, headers: Value) bool {
+    return status < 400 and status != 204 and status != 304 and
+        std.mem.eql(u8, transfer_mod.essence(body_header(headers, "content-type")), "text/event-stream");
+}
+
 fn media_text(v: Value) ?[]const u8 {
     return if (v == .string and v.string.len != 0) v.string else null;
 }
@@ -2720,6 +2726,14 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
             }
             const json = resp.json;
             const body = resp.body;
+            if (res.err == null and (resp.stream == .function or !h.is_noval(body)) and
+                is_event_answer(ctx, res.status, resp.headers))
+            {
+                read_events(ctx, resp, res) catch {
+                    res.err = ctx.take_err();
+                };
+                return result;
+            }
             if (json == .function and !h.is_noval(body)) {
                 res.body = h.call_json(json);
             }
@@ -2731,6 +2745,125 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
         }
     }
     return result;
+}
+
+// An event stream where the model gives JSON. A list keeps its error: a
+// stream is no list of records.
+fn is_event_answer(ctx: *Context, status: i64, headers: Value) bool {
+    const kind = h.get_str(h.getp(ctx.point, "response"), "kind") orelse "";
+    return !std.mem.eql(u8, ctx.op.name, "list") and !std.mem.eql(u8, kind, "raw") and
+        is_event_stream(status, headers);
+}
+
+// An event stream's text as the record. JSON sent under this type is read as
+// JSON. A stream is read once, so its text comes first.
+fn read_events(ctx: *Context, response: *Response, result: *SdkResult) E!void {
+    if (response.stream != .function) {
+        const given = h.call_json(response.json);
+        if (!h.is_noval(given)) {
+            result.body = given;
+            if (response.body == .string) result.text = response.body;
+            return;
+        }
+    }
+    const text = try read_text(ctx, response);
+    const parsed: Value = if (response.stream == .function)
+        jsonparse.json_parse(text.string) catch h.vnull()
+    else
+        h.vnull();
+    result.body = if (h.is_noval(parsed)) text_record(text) else parsed;
+    result.text = text;
+}
+
+// Whether the record is an event stream's text, which no response transform reads.
+fn is_event_record(ctx: *Context, result: *SdkResult) bool {
+    const response = ctx.response orelse return false;
+    return h.get_str(result.body, RAW_BODY) != null and is_event_answer(ctx, result.status, response.headers);
+}
+
+// The whole body as text, within the bound.
+pub fn read_text(ctx: *Context, response: *Response) E!Value {
+    return h.vstr(try read_bounded(ctx, response, binary.max_buffer(ctx), "response_too_large", false));
+}
+
+pub fn text_record(text: Value) Value {
+    return h.jo(&.{.{ RAW_BODY, text }});
+}
+
+// Tells the transport that the rest of the body is not read.
+pub fn release_body(response: *Response) void {
+    if (response.cancel == .function) _ = h.call_vfn(response.cancel, h.vnull());
+}
+
+fn body_too_large(ctx: *Context, code: []const u8, max: usize, declared: ?usize) E {
+    const at = option.path("limit.buffer");
+    const msg = if (declared) |n|
+        std.fmt.allocPrint(h.A(), "response: body of {d} bytes exceeds {s} ({d} bytes)", .{ n, at, max })
+    else
+        std.fmt.allocPrint(h.A(), "response: body is longer than {s} ({d} bytes)", .{ at, max });
+    return ctx.fail(code, msg catch "response: body exceeds its limit");
+}
+
+// A body in chunks, as one slice: each chunk's bytes, in order.
+fn joined_chunks(chunks: []const Value) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (chunks) |chunk| {
+        out.appendSlice(h.A(), if (chunk == .string) chunk.string else h.stringify(chunk)) catch {};
+    }
+    return out.toOwnedSlice(h.A()) catch "";
+}
+
+// The whole body, refused past the bound: by its declared length before a
+// byte is taken, else by the count. A file is also held to its declared
+// length, and a read that fails is a truncated transfer.
+pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []const u8, file: bool) E![]const u8 {
+    const stated: ?u64 = switch (transfer_mod.headerInteger(response.headers, "content-length")) {
+        .unfit => {
+            release_body(response);
+            return body_too_large(ctx, code, max, null);
+        },
+        .value => |n| n,
+        .absent => null,
+    };
+    if (stated) |n| {
+        if (max < n) {
+            release_body(response);
+            return body_too_large(ctx, code, max, @intCast(@min(n, std.math.maxInt(usize))));
+        }
+    }
+    // A body handed over as a stream is read no further than the bound.
+    const body: []const u8 = if (response.stream == .function) blk: {
+        var out: std.ArrayList(u8) = .empty;
+        while (out.items.len <= max) {
+            const chunk = h.call_vfn(response.stream, h.vnull());
+            if (chunk != .string) {
+                const lapse: ?*err.ProjectNameError = if (ctx.transfer()) |t| t.lapse else null;
+                release_body(response);
+                if (file) return ctx.fail_err(transfer_mod.bodyFailure(lapse, out.items.len, stated));
+                if (lapse) |l| return ctx.fail_err(l);
+                return ctx.fail("response_body_read", "response: body could not be read");
+            }
+            if (0 == chunk.string.len) break;
+            out.appendSlice(h.A(), chunk.string) catch {};
+            if (file) {
+                if (transfer_mod.lengthFailure(out.items.len, stated, false)) |e| return ctx.fail_err(e);
+            }
+        }
+        break :blk out.items;
+    } else switch (response.body) {
+        .null => "",
+        .string => |s| s,
+        .array => |chunks| joined_chunks(chunks.data.items),
+        else => |v| h.stringify(v),
+    };
+    if (max < body.len) {
+        release_body(response);
+        return body_too_large(ctx, code, max, null);
+    }
+    if (file) {
+        if (transfer_mod.lengthFailure(body.len, stated, true)) |e| return ctx.fail_err(e);
+    }
+    return body;
 }
 
 const PREVIEW_LENGTH = 160;
@@ -3035,6 +3168,11 @@ pub fn transform_response_util(ctx: *Context) Value {
 
     const res = result orelse return h.vnull();
     if (!res.ok) return h.vnull();
+
+    if (is_event_record(ctx, res)) {
+        res.resdata = res.body;
+        return res.body;
+    }
 
     const transform = h.to_map(h.getp(point, "transform"));
     if (h.is_noval(transform)) return h.vnull();

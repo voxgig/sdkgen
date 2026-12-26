@@ -84,6 +84,16 @@ func resultBodyUtil(_ ctx: Context) -> Result {
         result.body = parsed
       }
     }
+    if let resp = response, result.err == nil, resp.stream != nil || !isNil(resp.body),
+      isEventAnswer(ctx, result.status, resp.headers)
+    {
+      do {
+        try readEvents(ctx, resp, result)
+      } catch {
+        result.err = error
+      }
+      return result
+    }
     if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
       result.body = jf()
     }
@@ -96,6 +106,134 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   }
 
   return result!
+}
+
+// An event stream where the model gives JSON. A list keeps its error: a
+// stream is no list of records.
+private func isEventAnswer(_ ctx: Context, _ status: Int, _ headers: Value) -> Bool {
+  return ctx.op?.name != "list" && gpath(ctx.point, "response", "kind").asString != "raw"
+    && isEventStream(status, headers)
+}
+
+// An event stream's text as the record. JSON sent under this type is read as
+// JSON. A stream is read once, so its text comes first.
+private func readEvents(_ ctx: Context, _ response: Response, _ result: Result) throws {
+  if response.stream == nil, let read = response.jsonFunc {
+    let body = read()
+    if !isNil(body) {
+      result.body = body
+      result.text = response.body.asString
+      return
+    }
+  }
+  let text = try readText(ctx, response)
+  result.text = text
+  if let body = try? JSON.parse(text), !isNil(body) {
+    result.body = body
+  } else {
+    result.body = textRecord(text)
+  }
+}
+
+// Whether the record is an event stream's text, which no response transform reads.
+private func isEventRecord(_ ctx: Context, _ result: Result) -> Bool {
+  guard let response = ctx.response, gp(result.body, rawBodyKey).asString != nil else { return false }
+  return isEventAnswer(ctx, result.status, response.headers)
+}
+
+// The whole body as text, within the bound.
+func readText(_ ctx: Context, _ response: Response?) throws -> String {
+  let bytes = try readBounded(ctx, response, maxBuffer(ctx), "response_too_large")
+  var text = String(decoding: bytes, as: UTF8.self)
+  if text.hasPrefix("\u{FEFF}") {
+    text.removeFirst()
+  }
+  return text
+}
+
+func textRecord(_ text: String) -> Value {
+  return .map(vm((rawBodyKey, .string(text))))
+}
+
+private func bodyTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declared: Int64?)
+  -> ProjectNameError
+{
+  let what = declared.map { "of \($0) bytes exceeds" } ?? "is longer than"
+  return ctx.makeError(code, "response: body \(what) " + optionPath("limit.buffer") + " (\(max) bytes)")
+}
+
+// The whole body, refused past the bound: by its declared length before a
+// byte is read, else by the count as it arrives. A file's is also held to the
+// length it declares, and a read that fails is a truncated transfer.
+func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String, _ file: Bool = false)
+  throws -> Data
+{
+  var declared: Int64? = nil
+  switch headerInteger(response?.headers ?? .noval, "content-length") {
+  case .value(let n):
+    declared = n
+  case .unfit:
+    response?.cancel?()
+    throw file ? ctx.makeError("binary_too_large", "response: body declares a length that does not " +
+      "fit a safe integer") : bodyTooLarge(ctx, code, max, nil)
+  case .undeclared:
+    break
+  }
+  if let declared = declared, max < declared {
+    response?.cancel?()
+    throw bodyTooLarge(ctx, code, max, declared)
+  }
+  let length = file ? declared : nil
+
+  if let reader = response?.stream {
+    var all = Data()
+    do {
+      while true {
+        let chunk: Data?
+        do {
+          chunk = try reader()
+        } catch {
+          throw file ? bodyFailure(ctx, error, Int64(all.count), length) : error
+        }
+        guard let got = chunk else {
+          break
+        }
+        all.append(got)
+        if let failed = lengthFailure(ctx, Int64(all.count), length, false) {
+          throw failed
+        }
+        if max < Int64(all.count) {
+          throw bodyTooLarge(ctx, code, max, nil)
+        }
+      }
+    } catch {
+      response?.cancel?()
+      throw error
+    }
+    if let failed = lengthFailure(ctx, Int64(all.count), length, true) {
+      throw failed
+    }
+    return all
+  }
+
+  let body = response?.body ?? .noval
+  let bytes: Data
+  switch body {
+  case .noval, .null:
+    bytes = Data()
+  case .string(let text):
+    bytes = Data(text.utf8)
+  default:
+    bytes = bytesOf(body) ?? Data(itemText(body).utf8)
+  }
+
+  if max < Int64(bytes.count) {
+    throw bodyTooLarge(ctx, code, max, nil)
+  }
+  if let failed = lengthFailure(ctx, Int64(bytes.count), length, true) {
+    throw failed
+  }
+  return bytes
 }
 
 // The most of an error answer's body read for its preview.
@@ -259,6 +397,11 @@ func transformResponseUtil(_ ctx: Context) -> Value {
   if let sp = ctx.spec { sp.step = "resform" }
 
   guard let result = ctx.result, result.ok else { return .noval }
+
+  if isEventRecord(ctx, result) {
+    result.resdata = result.body
+    return result.body
+  }
 
   guard let tfm = gp(ctx.point, "transform").asMap else { return .noval }
   let resform = gp(tfm, "res")

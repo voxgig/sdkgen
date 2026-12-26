@@ -17,6 +17,11 @@ object Media {
     m == "application/json" || m == "text/json" || m.endsWith("+json")
   }
 
+  // A server's event stream: text, and no record. A 204 or a 304 has no body.
+  def isEventStream(status: Int, headers: Object): Boolean =
+    status < 400 && 204 != status && 304 != status && "text/event-stream" ==
+      Transfer.essence(SCALAPACKAGE.core.Response.headerValue(headers, "content-type"))
+
   // Every response type a point declares, in model order.
   def declaredMedia(point: Object): JList[String] = {
     val res = Struct.getprop(point, "response")
@@ -127,7 +132,7 @@ object Media {
   // A caller's bare stream, read whole within limit.buffer; past it the read
   // stops, the stream is closed, and nothing is sent.
   private def readWithin(ctx: SCALAPACKAGE.core.Context, stream: java.io.InputStream): Array[Byte] = {
-    val max = Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")), 16777216L)
+    val max = maxBuffer(ctx)
     val out = new java.io.ByteArrayOutputStream()
     val buf = new Array[Byte](8192)
     var n = stream.read(buf)
@@ -144,4 +149,9 @@ object Media {
     }
     out.toByteArray
   }
+
+  def maxBuffer(ctx: SCALAPACKAGE.core.Context): Long =
+    Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")),
+      Transfer.numericOption(OptionUtility.walk(SCALAPACKAGE.core.Schema.optspec, OptionUtility.path("limit.buffer")),
+        16777216L))
 }

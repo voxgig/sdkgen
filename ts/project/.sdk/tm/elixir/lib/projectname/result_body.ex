@@ -3,7 +3,7 @@
 defmodule ProjectName.ResultBody do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Fetcher, Media, ResultBasic, Utility}
+  alias ProjectName.{Context, Fetcher, Media, ResultBasic, Transfer, Utility}
 
   @spec result_body_impl(Utility.vmap()) :: Utility.vmap() | nil
   def result_body_impl(ctx) do
@@ -12,20 +12,160 @@ defmodule ProjectName.ResultBody do
     raw = S.getprop(S.getprop(S.getprop(ctx, "utility"), "codec"), "raw")
     status = S.getprop(result, "status")
 
-    if result != nil and response != nil and is_function(raw, 1) and
-         S.getprop(S.getprop(S.getprop(ctx, "point"), "response"), "kind") == "raw" and
-         S.getprop(result, "err") == nil and S.getprop(response, "err") == nil and
-         is_integer(status) and status < 400 do
-      raw.(ctx)
-    else
-      if is_integer(status) and status >= 400 and S.getprop(response, "stream") != nil and
-           Media.binary_response?(S.getprop(ctx, "point"), body_header(S.getprop(response, "headers"), "content-type")),
-         do: error_preview(response)
+    cond do
+      result != nil and response != nil and is_function(raw, 1) and
+        S.getprop(S.getprop(S.getprop(ctx, "point"), "response"), "kind") == "raw" and
+        S.getprop(result, "err") == nil and S.getprop(response, "err") == nil and
+        is_integer(status) and status < 400 ->
+        raw.(ctx)
 
-      json_body(ctx, response, result)
+      result != nil and response != nil and S.getprop(result, "err") == nil and
+        (S.getprop(response, "stream") != nil or S.getprop(response, "body") != nil) and
+          event_answer?(ctx, status, S.getprop(response, "headers")) ->
+        read_events(ctx, response, result)
+
+      true ->
+        if is_integer(status) and status >= 400 and S.getprop(response, "stream") != nil and
+             Media.binary_response?(S.getprop(ctx, "point"), body_header(S.getprop(response, "headers"), "content-type")),
+           do: error_preview(response)
+
+        json_body(ctx, response, result)
     end
 
     result
+  end
+
+  # An event stream where the model gives JSON. A list keeps its error: a
+  # stream is no list of records.
+  defp event_answer?(ctx, status, headers) do
+    S.getprop(S.getprop(ctx, "op"), "name") != "list" and
+      S.getprop(S.getprop(S.getprop(ctx, "point"), "response"), "kind") != "raw" and
+      Media.event_stream?(status, headers)
+  end
+
+  # An event stream's text as the record. JSON sent under this type is read as
+  # JSON. A stream is read once, so its text comes first.
+  defp read_events(ctx, response, result) do
+    streamed = S.getprop(response, "stream") != nil
+    given = if streamed, do: nil, else: json_or_nil(S.getprop(response, "json_func"))
+
+    if given != nil do
+      body = S.getprop(response, "body")
+      S.setprop(result, "body", given)
+      if is_binary(body), do: S.setprop(result, "text", body)
+    else
+      case read_text(ctx, response) do
+        {:ok, text} ->
+          # The reader takes a word for the literal it starts like: only a map
+          # or a list is JSON here.
+          json =
+            case streamed and Fetcher.safe_json(text) do
+              {:ok, v} -> if S.ismap(v) or S.islist(v), do: v
+              _ -> nil
+            end
+
+          S.setprop(result, "body", json || text_record(text))
+          S.setprop(result, "text", text)
+
+        {:error, err} ->
+          S.setprop(result, "err", err)
+      end
+    end
+  end
+
+  defp json_or_nil(jf) do
+    if is_function(jf, 0), do: jf.()
+  rescue
+    _ -> nil
+  end
+
+  # Whether the record is an event stream's text, which no response transform
+  # reads.
+  @spec event_record?(Utility.vmap()) :: boolean()
+  def event_record?(ctx) do
+    result = S.getprop(ctx, "result")
+
+    is_binary(S.getprop(S.getprop(result, "body"), Media.raw_body_key())) and
+      event_answer?(ctx, S.getprop(result, "status"), S.getprop(S.getprop(ctx, "response"), "headers"))
+  end
+
+  # The whole body as text, within the bound.
+  def read_text(ctx, response) do
+    case read_bounded(ctx, response, Transfer.max_buffer(ctx), "response_too_large") do
+      {:ok, bytes} -> {:ok, Fetcher.lossy_text(bytes)}
+      failed -> failed
+    end
+  end
+
+  def text_record(text), do: S.jm([Media.raw_body_key(), text])
+
+  defp body_too_large(ctx, code, max, declared) do
+    Context.make_error(ctx, code, "response: body " <>
+      if(declared == nil, do: "is longer than", else: "of #{declared} bytes exceeds") <>
+      " " <> ProjectName.Option.path("limit.buffer") <> " (#{max} bytes)")
+  end
+
+  # The transport's bytes where it kept them apart from the text it decoded;
+  # a body that arrives in chunks is an enumerable of binaries.
+  defp body_of(response) do
+    read = S.getprop(response, "bytes_func")
+    stream = S.getprop(response, "stream")
+
+    cond do
+      stream != nil -> stream
+      is_function(read, 0) -> read.()
+      true -> S.getprop(response, "body")
+    end
+  end
+
+  # {:ok, bytes} or {:error, err}: refused by the declared length before a
+  # byte is pulled, else by the count as it arrives. A file (`strict`) is
+  # also held to its declared length, and a read that fails is truncated.
+  def read_bounded(ctx, response, max, code, strict \\ false) do
+    declared = Transfer.header_integer(S.getprop(response, "headers"), "content-length")
+
+    cond do
+      declared == :unfit ->
+        Transfer.cancel_body(response)
+        {:error, Context.make_error(ctx, code, "response: body declares a length that does not fit a safe integer")}
+
+      declared != nil and declared > max ->
+        Transfer.cancel_body(response)
+        {:error, body_too_large(ctx, code, max, declared)}
+
+      true ->
+        length = if strict, do: declared, else: nil
+        body = body_of(response)
+        chunks = if is_binary(body) or body == nil, do: [body || ""], else: body
+        counted = :counters.new(1, [])
+        failed = fn e -> raise Transfer.body_failure(ctx, e, :counters.get(counted, 1), length) end
+
+        try do
+          Enum.reduce_while(Transfer.guarded(chunks, failed), {:ok, [], 0}, fn chunk, {:ok, acc, count} ->
+            bytes = if is_binary(chunk), do: chunk, else: to_string(chunk)
+            count = count + byte_size(bytes)
+            :counters.put(counted, 1, count)
+
+            cond do
+              (err = Transfer.length_failure(ctx, count, length, false)) != nil -> {:halt, {:error, err}}
+              count > max -> {:halt, {:error, body_too_large(ctx, code, max, nil)}}
+              true -> {:cont, {:ok, [acc, bytes], count}}
+            end
+          end)
+          |> case do
+            {:ok, acc, count} ->
+              case Transfer.length_failure(ctx, count, length, true) do
+                nil -> {:ok, IO.iodata_to_binary(acc)}
+                err -> {:error, err}
+              end
+
+            err ->
+              err
+          end
+        rescue
+          e in ProjectName.Error -> {:error, e}
+        end
+    end
   end
 
   @error_body_max 65536
@@ -36,7 +176,7 @@ defmodule ProjectName.ResultBody do
   defp error_preview(response) do
     taken =
       try do
-        Enum.reduce_while(response |> S.getprop("stream") |> ProjectName.Transfer.guarded(& raise(&1)), {[], 0}, fn chunk, {acc, n} ->
+        Enum.reduce_while(response |> S.getprop("stream") |> Transfer.guarded(& raise(&1)), {[], 0}, fn chunk, {acc, n} ->
           chunk = if is_binary(chunk), do: chunk, else: to_string(chunk)
           room = @error_body_max - n
 
@@ -50,7 +190,7 @@ defmodule ProjectName.ResultBody do
         _ -> ""
       end
 
-    ProjectName.Transfer.cancel_body(response)
+    Transfer.cancel_body(response)
     text = Fetcher.lossy_text(taken)
     S.setprop(response, "body", text)
 

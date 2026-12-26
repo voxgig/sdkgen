@@ -1228,7 +1228,7 @@ class MediaProbe {
 const SCALA_PROBE = String.raw`
 import java.nio.file.{Files, Paths}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
-import voxgig.demosdk.core.{DemoSDK, SdkEntity}
+import voxgig.demosdk.core.{DemoSDK, Entity, SdkEntity}
 import voxgig.demosdk.utility.Json
 
 object MediaProbeMain {
@@ -1260,16 +1260,21 @@ object MediaProbeMain {
           case _ => client.planet(null)
         }
         val ctrl = c.get("ctrl").asInstanceOf[JMap[String, Object]]
+        var got: Object = null
         c.get("op") match {
           case "direct" =>
-            if (java.lang.Boolean.TRUE != client.direct(data).get("ok")) throw new Exception("the direct call failed")
-          case "load" => ent.load(data, ctrl)
+            val res = client.direct(data)
+            if (java.lang.Boolean.TRUE != res.get("ok")) throw new Exception("the direct call failed")
+            got = res.get("data")
+          case "load" =>
+            got = ent.load(data, ctrl).asInstanceOf[Entity].data().asInstanceOf[JMap[String, Object]].get("$body")
           case "list" => ent.list(data, ctrl)
           case "create" => ent.create(data, ctrl)
           case "update" => ent.update(data, ctrl)
           case "patch" => ent.patch(data, ctrl)
           case _ => ent.remove(data, ctrl)
         }
+        if (c.get("answer") != null && c.get("answer") != got) throw new Exception("the answer was " + got)
       }
       catch {
         case e: Exception => println("media-probe: case " + i + ": " + e.getMessage)
@@ -1323,18 +1328,24 @@ public static class MediaProbe
                     _ => client.Planet(),
                 };
                 var ctrl = c.TryGetValue("ctrl", out var cv) ? cv as Dictionary<string, object?> : null;
+                object? got = null;
                 switch ((string)c["op"]!)
                 {
                     case "direct":
-                        if (client.Direct(data).GetValueOrDefault("ok") is not true) throw new Exception("the direct call failed");
+                        var res = client.Direct(data);
+                        if (res.GetValueOrDefault("ok") is not true) throw new Exception("the direct call failed");
+                        got = res.GetValueOrDefault("data");
                         break;
-                    case "load": ent.Load(data, ctrl); break;
+                    case "load":
+                        got = ((Dictionary<string, object?>)((IEntity)ent.Load(data, ctrl)!).Data()!).GetValueOrDefault("$body");
+                        break;
                     case "list": ent.List(data, ctrl); break;
                     case "create": ent.Create(data, ctrl); break;
                     case "update": ent.Update(data, ctrl); break;
                     case "patch": ent.Patch(data, ctrl); break;
                     default: ent.Remove(data, ctrl); break;
                 }
+                if (c.TryGetValue("answer", out var answer) && !Equals(answer, got)) throw new Exception("the answer was " + got);
             }
             catch (Exception e)
             {
@@ -1386,16 +1397,23 @@ final class MediaProbeTest: XCTestCase {
         default: ent = client.Planet(nil)
         }
         let ctrl = gp(c, "ctrl").asMap
+        var got: Value = .noval
         switch gp(c, "op").asString {
         case "direct":
-          if gp(client.direct(data), "ok") != .bool(true) { print("media-probe: case \(i): the direct call failed") }
-        case "load": _ = try ent.load(data, ctrl)
+          let res = client.direct(data)
+          if gp(res, "ok") != .bool(true) { print("media-probe: case \(i): the direct call failed") }
+          got = gp(res, "data")
+        case "load":
+          let loaded = try ent.load(data, ctrl).asNative as? DemoEntityBase
+          got = gp(loaded?.data(nil) ?? .noval, "$body")
         case "list": _ = try ent.list(data, ctrl)
         case "create": _ = try ent.create(data, ctrl)
         case "update": _ = try ent.update(data, ctrl)
         case "patch": _ = try ent.patch(data, ctrl)
         default: _ = try ent.remove(data, ctrl)
         }
+        let answer = gp(c, "answer")
+        if !isNil(answer) && answer != got { print("media-probe: case \(i): the answer was \(stringify(got))") }
       } catch {
         print("media-probe: case \(i): \(error)")
       }
@@ -1439,13 +1457,20 @@ defmodule Demo.MediaProbeTest do
             _ -> {Demo.planet(client), Demo.Entity.Planet}
           end
 
-        case S.getprop(c, "op") do
-          "direct" ->
-            if S.getprop(Demo.direct(client, data), "ok") != true, do: raise("the direct call failed")
+        got =
+          case S.getprop(c, "op") do
+            "direct" ->
+              res = Demo.direct(client, data)
+              if S.getprop(res, "ok") != true, do: raise("the direct call failed")
+              S.getprop(res, "data")
 
-          op ->
-            apply(mod, String.to_atom(op), [ent, data, S.getprop(c, "ctrl")])
-        end
+            op ->
+              loaded = apply(mod, String.to_atom(op), [ent, data, S.getprop(c, "ctrl")])
+              if S.getprop(c, "answer") != nil, do: S.getprop(mod.data_get(loaded), "$body")
+          end
+
+        want = S.getprop(c, "answer")
+        if want != nil and got != want, do: raise("the answer was " <> inspect(got))
       rescue
         e -> IO.puts("media-probe: case #{i}: #{Exception.message(e)}")
       end
@@ -1498,8 +1523,10 @@ const CLOJURE_PROBE = String.raw`
                 ["cat" "update"] e-cat/update
                 ["cat" "remove"] e-cat/remove
                 ["cat" "direct"] (fn [_ent args _ctrl]
-                                   (when-not (true? (vs/getprop (api/direct client args) "ok"))
-                                     (throw (Exception. "the direct call failed"))))
+                                   (let [res (api/direct client args)]
+                                     (when-not (true? (vs/getprop res "ok"))
+                                       (throw (Exception. "the direct call failed")))
+                                     res))
                 ["picture" "load"] e-picture/load
                 ["picture" "update"] e-picture/update
                 ["picture" "patch"] e-picture/patch
@@ -1512,8 +1539,11 @@ const CLOJURE_PROBE = String.raw`
                 ["finding" "patch"] e-finding/patch
                 ["card" "create"] e-card/create
                 ["card" "update"] e-card/update
-                e-planet/create)]
-        (f ent data (or (vs/getprop c "ctrl") (vs/jm))))
+                e-planet/create)
+            out (f ent data (or (vs/getprop c "ctrl") (vs/jm)))
+            want (vs/getprop c "answer")
+            got (when want (if (= "direct" op) (vs/getprop out "data") (vs/getprop ((:data-get out)) "$body")))]
+        (when (not= want got) (throw (Exception. (str "the answer was " (pr-str got))))))
       (catch Throwable e (println (str "media-probe: case " i ": " (.getMessage e)))))))
 
 (println (str "media-probe: ran " (vs/size cases) " cases"))
@@ -1854,6 +1884,13 @@ fn printer(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
         .{ "bodyHex", h.vstr(if (body == .string) hexOf(body.string) else "") },
     }));
     std.debug.print("MEDIA-REQUEST {s}\n", .{line});
+    if (std.mem.endsWith(u8, h.scalar_str(h.get_elem(arg, h.vnum(0), vnull())), "stream")) return h.jo(&.{
+        .{ "status", h.vnum(200) },
+        .{ "statusText", h.vstr("OK") },
+        .{ "headers", h.jo(&.{.{ "content-type", h.vstr("${EVENTS_TYPE}") }}) },
+        .{ "body", h.vstr(${EVENTS_SOURCE}) },
+        .{ "unreadable", h.vbool(true) },
+    });
     return h.jo(&.{
         .{ "status", h.vnum(200) },
         .{ "statusText", h.vstr("OK") },
@@ -1868,6 +1905,13 @@ fn report(i: usize, r: anytype) void {
     switch (r) {
         .ok => {},
         .err => |e| std.debug.print("media-probe: case {d}: {s}\n", .{ i, e.msg }),
+    }
+}
+
+fn answered(i: usize, c: Value, got: Value) void {
+    const want = h.getp(c, "answer");
+    if (want == .string and !h.veq(want, got)) {
+        std.debug.print("media-probe: case {d}: the answer was {s}\n", .{ i, h.jsonify_compact(got) });
     }
 }
 
@@ -1894,14 +1938,20 @@ test "media probe" {
         const op = h.scalar_str(h.getp(c, "op"));
         const is = std.mem.eql;
         const ctrl = if (h.getp(c, "ctrl") == .object) h.getp(c, "ctrl") else h.omap();
-        if (is(u8, entity, "cat") and is(u8, op, "load")) report(i, client.cat(vnull()).load(data, ctrl));
+        if (is(u8, entity, "cat") and is(u8, op, "load")) {
+            const loaded = client.cat(vnull()).load(data, ctrl);
+            report(i, loaded);
+            if (loaded == .ok) answered(i, c, h.getp(loaded.ok.asEntity().data(null), "$body"));
+        }
         if (is(u8, entity, "cat") and is(u8, op, "list")) report(i, client.cat(vnull()).list(data, ctrl));
         if (is(u8, entity, "cat") and is(u8, op, "create")) report(i, client.cat(vnull()).create(data, ctrl));
         if (is(u8, entity, "cat") and is(u8, op, "update")) report(i, client.cat(vnull()).update(data, ctrl));
         if (is(u8, entity, "cat") and is(u8, op, "remove")) report(i, client.cat(vnull()).remove(data, ctrl));
         if (is(u8, op, "direct")) {
-            const okv = h.getp(client.direct(data), "ok");
+            const res = client.direct(data);
+            const okv = h.getp(res, "ok");
             if (okv != .bool or !okv.bool) std.debug.print("media-probe: case {d}: the direct call failed\n", .{i});
+            answered(i, c, h.getp(res, "data"));
         }
         if (is(u8, entity, "picture") and is(u8, op, "load")) report(i, client.picture(vnull()).load(data, ctrl));
         if (is(u8, entity, "picture") and is(u8, op, "update")) report(i, client.picture(vnull()).update(data, ctrl));
@@ -1943,8 +1993,19 @@ let fetch = Func (fun _ args _ _ ->
         ("method", getp fetchdef "method");
         ("headers", getp fetchdef "headers");
         ("bodyHex", Str body)]));
-    jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
-        ("body", Str "{}"); ("json", json_thunk (jo [("id", Str "x01")]))])
+    if String.ends_with ~suffix:"stream" (vstring (getelem args (Num 0.))) then
+      jo [("status", Num 200.); ("statusText", Str "OK");
+          ("headers", jo [("content-type", Str "${EVENTS_TYPE}")]);
+          ("body", Str ${EVENTS_SOURCE}); ("unreadable", Bool true)]
+    else
+      jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
+          ("body", Str "{}"); ("json", json_thunk (jo [("id", Str "x01")]))])
+
+let answered (i : int) (c : value) (got : value) : unit =
+  match getp c "answer", got with
+  | Str want, Str text when want = text -> ()
+  | Str _, _ -> Printf.printf "media-probe: case %d: the answer was %s\n" i (stringify got)
+  | _ -> ()
 
 let run (ent : entity_obj) (op : value) (input : value) (ctrl : value) : unit =
   match op with
@@ -1978,10 +2039,12 @@ let () =
       let ctrl = match getp c "ctrl" with Map _ as m -> m | _ -> empty_map () in
       try match getp c "op" with
         | Str "direct" ->
-          (match getp (Sdk_client.direct client input) "ok" with
-           | Bool true -> ()
-           | _ -> failwith "the direct call failed")
-        | op -> run ent op input ctrl
+          let res = Sdk_client.direct client input in
+          if getp res "ok" <> Bool true then failwith "the direct call failed";
+          answered i c (getp res "data")
+        | op ->
+          run ent op input ctrl;
+          answered i c (getp (ent.e_data_get ()) "$body")
       with e -> Printf.printf "media-probe: case %d: %s\n" i (Printexc.to_string e))
     cases;
   Printf.printf "media-probe: ran %d cases\n" (List.length cases)

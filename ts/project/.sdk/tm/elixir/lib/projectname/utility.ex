@@ -201,6 +201,7 @@ defmodule ProjectName.Utility do
   defdelegate json_media?(media), to: Media
   defdelegate text_media?(media), to: Media
   defdelegate binary_response?(point, type), to: Media
+  defdelegate event_stream?(status, headers), to: Media
   defdelegate declared_media(point), to: Media
   defdelegate chosen_media(point, accept), to: Media
   defdelegate accept_of(point), to: Media

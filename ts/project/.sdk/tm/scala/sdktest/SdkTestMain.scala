@@ -1862,6 +1862,155 @@ object SdkTestMain {
     }, "expected the stream read whole, got " + body)
   }
 
+  // ---- event streams -------------------------------------------------------
+
+  private val EVENTS = "text/event-stream"
+  private val STREAM = "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  private def esReply(status: Int, ctype: String, text: String): com.sun.net.httpserver.HttpHandler =
+    (exchange: com.sun.net.httpserver.HttpExchange) => {
+      val body = text.getBytes("UTF-8")
+      exchange.getRequestBody.readAllBytes()
+      exchange.getResponseHeaders.set("content-type", ctype)
+      exchange.sendResponseHeaders(status, if (body.isEmpty) -1L else body.length.toLong)
+      exchange.getResponseBody.write(body)
+      exchange.close()
+    }
+
+  // What the call gives, handed the base URL of a server that answers so.
+  private def esServed[T](answer: com.sun.net.httpserver.HttpHandler)(call: String => T): T = {
+    val server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/", answer)
+    server.start()
+    try call("http://127.0.0.1:" + server.getAddress.getPort)
+    finally server.stop(0)
+  }
+
+  private def esLive(sdkopts: JMap[String, Object]): ProjectNameSDK =
+    new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.merge(om("auth" -> om("active" -> B(false))), sdkopts)))
+
+  // One operation through the pipeline's own steps and the SDK's own transport.
+  private def esAnswered(opname: String, sdkopts: JMap[String, Object],
+      answer: com.sun.net.httpserver.HttpHandler): Context = {
+    val client = esLive(sdkopts)
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> opname), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> opname))
+    ctx.point = om("response" -> om("kind" -> "json", "media" -> "application/json"),
+      "transform" -> om("res" -> "`body.item`"))
+    esServed(answer) { base =>
+      ctx.spec = new Spec(om("base" -> base, "path" -> "thing", "method" -> "POST",
+        "headers" -> om(), "step" -> "s"))
+      utility.makeRequest(ctx)
+      utility.makeResponse(ctx)
+      utility.makeResult(ctx)
+    }
+    ctx
+  }
+
+  private def testEventStreamRecord(): Unit = {
+    for (opname <- Seq("load", "create", "update", "patch", "remove")) {
+      val result = esAnswered(opname, om(), esReply(200, EVENTS, STREAM)).result
+      check("eventStream." + opname + ".ok", result.ok, "err=" + result.err)
+      eq("eventStream." + opname + ".text", STREAM, result.text)
+      eq("eventStream." + opname + ".record", om("$body" -> STREAM), result.resdata)
+    }
+    for (ctype <- Seq(EVENTS + "; charset=utf-8", "TEXT/Event-Stream", EVENTS + ";x=y")) {
+      eq("eventStream.type." + ctype, om("$body" -> STREAM),
+        esAnswered("create", om(), esReply(200, ctype, STREAM)).result.resdata)
+    }
+
+    val empty = esAnswered("load", om(), esReply(200, EVENTS, "")).result
+    check("eventStream.empty.ok", empty.ok, "err=" + empty.err)
+    eq("eventStream.empty.record", om("$body" -> ""), empty.resdata)
+    val none = esAnswered("load", om(), esReply(204, EVENTS, "")).result
+    check("eventStream.204.ok", none.ok, "err=" + none.err)
+    eq("eventStream.204.record", null, none.resdata)
+
+    // A server may send plain JSON under this type, which has always given its record.
+    eq("eventStream.oneJsonValue", om("id" -> "e1"), esAnswered("load", om(),
+      esReply(200, EVENTS, "{\"item\": {\"id\": \"e1\"}}")).result.resdata)
+  }
+
+  // A stream that a transport of the caller's hands over is read once.
+  private def testEventStreamHandedOver(): Unit =
+    for ((text, record) <- Seq(STREAM -> om("$body" -> STREAM),
+        "{\"item\": {\"id\": \"e1\"}}" -> om("id" -> "e1"))) {
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+        val body = new java.io.ByteArrayInputStream(text.getBytes("UTF-8"))
+        val json: Supplier[Object] = () => SCALAPACKAGE.utility.Json.parse(new String(body.readAllBytes(), "UTF-8"))
+        om("status" -> I(200), "headers" -> om("content-type" -> EVENTS), "body" -> body, "json" -> json)
+      }
+      val result = esAnswered("load", om("system" -> om("fetch" -> fetch)), esReply(500, "text/html", "")).result
+      check("eventStream.handedOver.ok", result.ok, "err=" + result.err)
+      eq("eventStream.handedOver.text", text, result.text)
+      eq("eventStream.handedOver.record", record, result.resdata)
+    }
+
+  private def testEventStreamKeepsErrors(): Unit =
+    for ((opname, status, ctype, code) <- Seq(("list", 200, EVENTS, "response_content_type"),
+        ("load", 200, "text/html", "response_content_type"), ("load", 200, "text/plain", "response_content_type"),
+        ("load", 401, EVENTS, "request_status"))) {
+      val name = "eventStream.kept." + opname + "." + status + "." + ctype
+      val result = esAnswered(opname, om(), esReply(status, ctype, STREAM)).result
+      check(name + ".ok", !result.ok, "the call succeeded")
+      eq(name + ".code", code, fhErrCode(result.err))
+      check(name + ".text", String.valueOf(result.err).contains("body: event: ping"), "err=" + result.err)
+    }
+
+  // The second goes on for seconds, so a client that reads it whole waits for its end.
+  private def testEventStreamBound(): Unit = {
+    val bound = om("limit" -> om("buffer" -> I(64)))
+    eq("eventStream.bound.kept", om("$body" -> "x" * 64),
+      esAnswered("load", bound, esReply(200, EVENTS, "x" * 64)).result.resdata)
+
+    val whole = new java.util.concurrent.atomic.AtomicBoolean()
+    val result = esAnswered("load", bound, (exchange: com.sun.net.httpserver.HttpExchange) => {
+      exchange.getResponseHeaders.set("content-type", EVENTS)
+      exchange.sendResponseHeaders(200, 0L)
+      for (_ <- 0 until 500) {
+        exchange.getResponseBody.write(STREAM.getBytes("UTF-8"))
+        exchange.getResponseBody.flush()
+        java.util.concurrent.locks.LockSupport.parkNanos(20000000L)
+      }
+      whole.set(true)
+      exchange.close()
+    }).result
+    eq("eventStream.bound.code", "response_too_large", fhErrCode(result.err))
+    check("eventStream.bound.letGo", !whole.get(), "the stream was read whole")
+  }
+
+  // A cleaned copy masks a secret in it, and calls it no file.
+  private def testEventStreamClean(): Unit = {
+    val secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    val ctx = esAnswered("load", om("clean" -> om("values" -> jl(secret), "mask" -> "[redacted]")),
+      esReply(200, EVENTS, "data: " + secret + "\n\n"))
+    eq("eventStream.clean", om("$body" -> "data: [redacted]\n\n"), ctx.utility.clean(ctx, ctx.result.body))
+  }
+
+  private def testEventStreamDirect(): Unit = {
+    def direct(answer: com.sun.net.httpserver.HttpHandler): JMap[String, Object] = esServed(answer) { base =>
+      esLive(om("base" -> base)).direct(om("method" -> "POST", "path" -> "thing", "body" -> om("stream" -> B(true))))
+    }
+    for (text <- Seq(STREAM, "")) {
+      val res = direct(esReply(200, EVENTS + "; charset=utf-8", text))
+      eq("eventStream.direct.ok", B(true), res.get("ok"))
+      eq("eventStream.direct.data", text, res.get("data"))
+      eq("eventStream.direct.text", text, res.get("text"))
+      check("eventStream.direct.err", !res.containsKey("err"), "err=" + res.get("err"))
+    }
+    eq("eventStream.direct.oneJsonValue", om("id" -> "e1"),
+      direct(esReply(200, EVENTS, "{\"id\": \"e1\"}")).get("data"))
+    for ((status, ctype, code) <- Seq((200, "text/html", "response_content_type"), (401, EVENTS, "request_status"))) {
+      val res = direct(esReply(status, ctype, STREAM))
+      eq("eventStream.direct.kept." + status, B(false), res.get("ok"))
+      eq("eventStream.direct.kept." + status + ".code", code, res.get("err") match {
+        case e: RuntimeException => fhErrCode(e)
+        case other => other
+      })
+    }
+  }
+
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
@@ -1888,7 +2037,10 @@ object SdkTestMain {
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
       "unusedContentType" -> testUnusedContentType,
-      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
+      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer,
+      "eventStreamRecord" -> testEventStreamRecord, "eventStreamHandedOver" -> testEventStreamHandedOver,
+      "eventStreamKeepsErrors" -> testEventStreamKeepsErrors, "eventStreamBound" -> testEventStreamBound,
+      "eventStreamClean" -> testEventStreamClean, "eventStreamDirect" -> testEventStreamDirect)
 
     suites.foreach { case (name, fn) =>
       try fn()
