@@ -969,8 +969,13 @@ defmodule ProjectName.ConstructionTest do
     schemes = Omni.schemes_of(first_set())
     declared = if length(schemes) == 1 and not Omni.credentialed?(options), do: declared_header(hd(schemes))
 
-    if declared == nil do
-      IO.puts("renamed: skipped, the first set of this SDK places no one header a client could rename")
+    why =
+      if declared == nil,
+        do: "renamed: skipped, the first set of this SDK places no one header a client could rename",
+        else: resolved()
+
+    if why do
+      IO.puts(why)
     else
       renamed = "X-App-Id"
       names = spellings(declared) ++ spellings(renamed)
@@ -1017,12 +1022,20 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
-  # A direct call's headers replace the client's of the same name, so one goes out.
+  # A direct call's headers replace the client's of the same name, and the credential
+  # it would send there, so one goes out.
   test "a direct call's header replaces the client's whatever its case" do
-    for name <- ["x-probe-a" | declared_headers(Omni.schemes_of(first_set()))],
+    schemes = Omni.schemes_of(first_set())
+    declared = declared_headers(schemes)
+    off = [{"auth", Omni.auth_off()}]
+    keys = for path <- first_needs(), do: {Omni.home_of(path), "KEYED01"}
+    keyed = if length(schemes) == 1, do: Enum.map(declared, &{&1, keys}), else: []
+
+    for {name, given} <- Enum.map(["x-probe-a" | declared], &{&1, off}) ++ keyed,
         [lower, upper] = spellings(name),
         {client, call} <- [{lower, upper}, {upper, lower}] do
-      options = S.jm(["auth", Omni.auth_off(), "headers", S.jm([client, "CLIENT01"])])
+      options = S.jm([])
+      for {at, value} <- [{"headers", S.jm([client, "CLIENT01"])} | given], do: S.setpath(options, at, value)
       {_client, wire} = sent_with(options, S.jm([call, "CALL01"]))
       assert ["CALL01"] == values_of(wire, name), "#{call} over #{client}: #{inspect(wire)}"
     end
@@ -1042,8 +1055,10 @@ defmodule ProjectName.ConstructionTest do
         first == [] or Enum.any?(declared_headers(Omni.schemes_of(set)), &(String.downcase(&1) in lower))
       end)
 
-    if several ++ others == [] do
-      set_skip("no set of this SDK leaves a header for the caller to set")
+    why = if several ++ others == [], do: "no set of this SDK leaves a header for the caller to set", else: resolved()
+
+    if why do
+      set_skip(why)
     else
       ask = fn set, own, keys ->
         S.setpath(keys, Omni.id_home("headers"), S.jm([own, "CALLER01"]))

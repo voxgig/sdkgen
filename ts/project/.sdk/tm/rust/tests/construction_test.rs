@@ -1548,6 +1548,9 @@ fn construction_a_callers_header_under_a_renamed_credential() {
         println!("renamed: skipped, the first set of this SDK places no one header a client could rename");
         return;
     };
+    if resolved_config() {
+        return;
+    }
     let renamed = "X-App-Id";
     let mut without = vec![vec![("auth.active", Value::Bool(false))]];
     if first_named("credential").is_empty() {
@@ -1600,15 +1603,30 @@ fn construction_a_clients_header_replaces_a_default_whatever_its_case() {
     }
 }
 
-// A direct call's headers replace the client's of the same name, so one goes out.
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
 #[test]
 fn construction_a_direct_calls_header_replaces_the_clients_whatever_its_case() {
-    let names = ["x-probe-a".to_string()].into_iter().chain(first_headers().into_iter().take(1));
-    for name in names {
+    let lone = sets().first().is_some_and(|set| 1 == items(set, "scheme").len());
+    let mut cases = vec![("x-probe-a".to_string(), false)];
+    for declared in first_headers().into_iter().take(1) {
+        cases.push((declared.clone(), false));
+        if lone {
+            cases.push((declared, true));
+        }
+    }
+    for (name, keyed) in cases {
         let [lower, upper] = spellings(&name);
         for (client, call) in [(&lower, &upper), (&upper, &lower)] {
             let options = Value::empty_map();
-            place_all(&options, vec![("auth", off()), ("headers", header(client, "CLIENT01"))]);
+            if keyed {
+                for path in first_named("needs") {
+                    place(&options, &path, Value::str("KEYED01"), false);
+                }
+            } else {
+                place_all(&options, vec![("auth", off())]);
+            }
+            place_all(&options, vec![("headers", header(client, "CLIENT01"))]);
             let (_, wire) = sent_with(options, header(call, "CALL01"));
             assert_eq!(values_of(&wire, &name), ["CALL01"], "{} over {}: {:?}", call, client, wire);
         }
@@ -1631,6 +1649,9 @@ fn construction_a_callers_header_beside_a_set() {
     let others: Vec<&Value> = raw.iter().filter(|set| !first.is_empty() && !shares(set)).collect();
     if several.is_empty() && others.is_empty() {
         println!("sets: skipped, no set of this SDK leaves a header for the caller to set");
+        return;
+    }
+    if resolved_config() {
         return;
     }
     let send = |set: &Value, own: &str, keys: Value| {

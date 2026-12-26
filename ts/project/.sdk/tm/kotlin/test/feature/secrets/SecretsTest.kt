@@ -2020,10 +2020,11 @@ class SecretsTest {
         val w = refusing()
         val client = secretsClient(w, chained(state))
         client.direct(map("path" to "/thing", "ctrl" to map("headers" to map(name to "OWN01"))))
+        client.direct(map("path" to "/thing", "headers" to map(name to "OWN01")))
         callByArgument(client, name)
 
         assertEquals(0, w.token().size, "$state: a token was bought")
-        assertEquals(2, w.api().size, "$state: a refusal was retried")
+        assertEquals(3, w.api().size, "$state: a refusal was retried")
         own += w.api().size
         for (call in w.api()) {
           assertEquals(listOf("OWN01"), valuesOf(call.headers, name), "$state: $name: ${call.headers}")

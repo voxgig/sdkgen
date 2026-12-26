@@ -2335,10 +2335,11 @@ func TestSecretsBesideACallersHeader(t *testing.T) {
 				client := secretsClient(w, with(chained(t, state), map[string]any{"base": base}))
 				client.Direct(map[string]any{"path": "/thing",
 					"ctrl": map[string]any{"headers": map[string]any{name: "OWN01"}}})
+				client.Direct(map[string]any{"path": "/thing", "headers": map[string]any{name: "OWN01"}})
 				byArgument(t, client, name)
 
-				if api := w.api(); 0 != len(w.token()) || 2 != len(api) {
-					t.Fatalf("%s: expected no purchase and two calls, got %d and %d", state, len(w.token()), len(api))
+				if api := w.api(); 0 != len(w.token()) || 3 != len(api) {
+					t.Fatalf("%s: expected no purchase and three calls, got %d and %d", state, len(w.token()), len(api))
 				}
 				for _, call := range w.api() {
 					own++

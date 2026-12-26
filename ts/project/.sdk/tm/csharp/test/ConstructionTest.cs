@@ -1438,6 +1438,11 @@ public class ConstructionTest
             Console.WriteLine("renamed: skipped, the first set of this SDK places no one header a client could rename");
             return;
         }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
+            return;
+        }
         const string renamed = "X-App-Id";
         var without = new List<Dictionary<string, object?>>
         {
@@ -1493,23 +1498,28 @@ public class ConstructionTest
         }
     }
 
-    // A direct call's headers replace the client's of the same name, so one goes out.
+    // A direct call's headers replace the client's of the same name, and the credential
+    // it would send there, so one goes out.
     [Fact]
     public void ADirectCallsHeaderReplacesTheClientsWhateverItsCase()
     {
-        var names = new List<string> { "x-probe-a" };
-        names.AddRange(SchemesOf(First).Take(1).Select(DeclaredHeader).Where(name => "" != name));
-        foreach (var name in names)
+        var switchedOff = new Dictionary<string, object?> { ["auth"] = Off() };
+        var cases = new List<(string Name, Dictionary<string, object?> Options)> { ("x-probe-a", switchedOff) };
+        foreach (var declared in SchemesOf(First).Take(1).Select(DeclaredHeader).Where(name => "" != name))
+        {
+            cases.Add((declared, switchedOff));
+            if (1 == SchemesOf(First).Count)
+            {
+                cases.Add((declared, Holding(FirstNeeds(SdkConfig.MakeConfig()), "KEYED01")));
+            }
+        }
+        foreach (var (name, options) in cases)
         {
             var both = Spellings(name);
             for (var i = 0; i < both.Length; i++)
             {
                 var given = HeadersOf(
-                    new Dictionary<string, object?>
-                    {
-                        ["auth"] = Off(),
-                        ["headers"] = new Dictionary<string, object?> { [both[i]] = "CLIENT01" },
-                    },
+                    With(options, ("headers", new Dictionary<string, object?> { [both[i]] = "CLIENT01" })),
                     new Dictionary<string, object?>
                     {
                         ["headers"] = new Dictionary<string, object?> { [both[1 - i]] = "CALL01" },
@@ -1535,6 +1545,11 @@ public class ConstructionTest
         if (0 == several.Count + others.Count)
         {
             Console.WriteLine("sets: skipped, no set of this SDK leaves a header for the caller to set");
+            return;
+        }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
             return;
         }
         int beside = 0, dropped = 0, kept = 0;

@@ -2898,10 +2898,12 @@ fn a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing() {
             let client = sdk_in(&wire, state, Value::empty_map());
             let ctrl = jo(vec![("headers", header(&name, "OWN01"))]);
             client.direct(jo(vec![("path", Value::str("/thing")), ("ctrl", ctrl)])).expect("direct answers");
+            let beside = jo(vec![("path", Value::str("/thing")), ("headers", header(&name, "OWN01"))]);
+            client.direct(beside).expect("direct answers");
             call_by_argument(&client, &name);
 
             assert_eq!(wire.token().len(), 0, "{}: a token was bought", state);
-            assert_eq!(wire.api().len(), 2, "{}: a refusal was retried", state);
+            assert_eq!(wire.api().len(), 3, "{}: a refusal was retried", state);
             for call in wire.api() {
                 own += 1;
                 assert_eq!(values_of(&call, &name), ["OWN01"], "{}: {}: {:?}", state, name, call.headers);

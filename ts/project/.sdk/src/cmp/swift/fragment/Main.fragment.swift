@@ -123,9 +123,7 @@ public final class ProjectNameSDK {
 
     let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
 
-    let ctrl = gp(fetchargs, "ctrl").asMap ?? ProjectNameSdk.VMap()
-
-    let ctx = utility.makeContext(["opname": "prepare", "ctrl": ctrl], rootctx)
+    let ctx = utility.makeContext(["opname": "prepare", "ctrl": directCtrl(fetchargs)], rootctx)
 
     let path = gp(fetchargs, "path").asString ?? ""
     var method = gp(fetchargs, "method").asString ?? ""
@@ -159,14 +157,6 @@ public final class ProjectNameSDK {
     specmap.entries["body"] = gp(fetchargs, "body")
     specmap.entries["step"] = .string("start")
     ctx.spec = ProjectNameSdk.Spec(specmap)
-
-    // These replace the client's of the same name, whatever its case.
-    if let uhm = gp(fetchargs, "headers").asMap {
-      dropHeaders(ctx.spec!.headers, uhm.entries.keys)
-      for (k, v) in uhm.entries {
-        ctx.spec!.headers.entries[k] = v
-      }
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -226,10 +216,7 @@ public final class ProjectNameSDK {
       return r
     }
 
-    let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
-    let ctrl = gp(fetchargs, "ctrl").asMap ?? ProjectNameSdk.VMap()
-
-    let ctx = utility.makeContext(["opname": "direct", "ctrl": ctrl], rootctx)
+    let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargsIn)], rootctx)
 
     let url = gp(fetchdef, "url").asString ?? ""
 

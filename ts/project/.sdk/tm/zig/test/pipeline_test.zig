@@ -1226,6 +1226,7 @@ test "construction keyless: a caller's header under a renamed credential" {
         std.debug.print("renamed: skipped, the first set of this SDK places no one header a client could rename\n", .{});
         return error.SkipZigTest;
     }
+    if (try keylessResolved()) return error.SkipZigTest;
     const renamed = "X-App-Id";
     const both = spellings(declared[0]) ++ spellings(renamed);
     var sent: usize = 0;
@@ -1274,13 +1275,19 @@ test "construction keyless: a client's header replaces a default whatever its ca
     }
 }
 
-// A direct call's headers replace the client's of the same name, so one goes out.
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
 test "construction keyless: a direct call's header replaces the client's whatever its case" {
     const declared = declaredHeaders(firstSet());
-    for ([_][]const u8{ "x-probe-a", if (0 < declared.len) declared[0] else "x-probe-b" }) |name| {
+    const lone = 0 < declared.len and 1 == fh.schemes_of(firstSet()).len;
+    const named = if (0 < declared.len) declared[0] else "x-probe-b";
+    for ([_][]const u8{ "x-probe-a", named, named }, 0..) |name, at| {
+        if (2 == at and !lone) continue;
         const both = spellings(name);
         for ([_]usize{ 0, 1 }) |i| {
-            const opts = h.jo(&.{ .{ "auth", fh.auth_off() }, .{ "headers", oneHeader(both[i], "CLIENT01") } });
+            const opts = h.jo(&.{.{ "headers", oneHeader(both[i], "CLIENT01") }});
+            if (2 > at) h.setp(opts, "auth", fh.auth_off());
+            if (2 == at) for (firstNeeds()) |need| sdk.option.place(opts, fh.home_of(need), h.vstr("KEYED01"));
             const out = try sentWith(opts, oneHeader(both[1 - i], "CALL01"));
             const went = sentHeader(out.headers, name);
             if (1 != went.count) std.debug.print("{s} over {s}: {s}\n", .{ both[1 - i], both[i], h.stringify(out.headers) });
@@ -1773,6 +1780,7 @@ test "construction sets: a caller's header beside a set" {
         if (0 < first.len and !shareHeader(first, declaredHeaders(set))) try others.append(h.A(), set);
     }
     if (0 == several.items.len + others.items.len) return setSkip("no set of this SDK leaves a header for the caller to set");
+    if (try keylessResolved()) return error.SkipZigTest;
     var beside: usize = 0;
     var dropped: usize = 0;
     var kept: usize = 0;

@@ -132,6 +132,23 @@ class ProjectNamePrepareHeaders
         }
     }
 
+    // The control of a direct call, with the headers it passes beside it over the control's own.
+    /**
+     * @param array<string, mixed> $fetchargs
+     * @return array<string, mixed>
+     */
+    public static function directCtrl(array $fetchargs): array
+    {
+        $ctrl = ProjectNameHelpers::to_map($fetchargs['ctrl'] ?? null) ?? [];
+        $own = $fetchargs['headers'] ?? null;
+        if (is_array($own)) {
+            $headers = ProjectNameHelpers::to_map($ctrl['headers'] ?? null) ?? [];
+            self::dropHeaders($headers, array_map(fn ($name) => strtolower((string)$name), array_keys($own)));
+            $ctrl['headers'] = $own + $headers;
+        }
+        return $ctrl;
+    }
+
     // The lower-case names of the headers a call passes itself.
     /** @return list<string> */
     public static function ownHeaders(ProjectNameContext $ctx): array

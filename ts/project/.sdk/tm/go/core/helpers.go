@@ -2,14 +2,14 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
 
-// UnsupportedOp is returned by entity stub methods for operations the
-// underlying API spec doesn't define. The static ProjectNameEntityBase interface
-// requires every CRUD method on every entity, so absent ops must still be
-// callable — they error at runtime instead of failing to compile.
+// UnsupportedOp is returned by entity stub methods for operations the API does
+// not define: the ProjectNameEntityBase interface requires every CRUD method
+// of every entity, so an absent one errors at runtime.
 func UnsupportedOp(opname, entityname string) (any, error) {
 	return nil, fmt.Errorf("operation '%s' not supported by entity '%s'", opname, entityname)
 }
@@ -36,6 +36,23 @@ func DropHeaders(headers map[string]any, names ...string) {
 			delete(headers, key)
 		}
 	}
+}
+
+// DirectCtrl returns the control of a direct call, with the headers the call
+// passes beside it over the control's own.
+func DirectCtrl(fetchargs map[string]any) map[string]any {
+	ctrl := map[string]any{}
+	maps.Copy(ctrl, ToMapAny(fetchargs["ctrl"]))
+	if own := headersOf(fetchargs["headers"]); nil != own {
+		headers := map[string]any{}
+		maps.Copy(headers, headersOf(ctrl["headers"]))
+		for name := range own {
+			DropHeaders(headers, strings.ToLower(name))
+		}
+		maps.Copy(headers, own)
+		ctrl["headers"] = headers
+	}
+	return ctrl
 }
 
 func ToMapAny(v any) map[string]any {

@@ -953,6 +953,7 @@ class ConstructionTest < Minitest::Test
   def test_construction_a_callers_header_under_a_renamed_credential
     declared = FIRST.nil? || 1 != FIRST["scheme"].length ? "" : declared_header(FIRST["scheme"][0])
     skip("the first set of this SDK places no one header a client could rename") if declared.empty? || KEYED
+    skip_resolved
     renamed = "X-App-Id"
     without = [{ "auth" => { "name" => renamed, "active" => false } }]
     without << { "auth" => { "name" => renamed } } if FIRST_REQUIRED.empty?
@@ -984,12 +985,18 @@ class ConstructionTest < Minitest::Test
     end
   end
 
-  # A direct call's headers replace the client's of the same name, so one goes out.
+  # A direct call's headers replace the client's of the same name, and the credential
+  # it would send there, so one goes out.
   def test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case
-    names = ["x-probe-a", FIRST.nil? ? "" : declared_header(FIRST["scheme"][0])].reject(&:empty?)
-    names.flat_map { |name| spellings(name).permutation(2).to_a }.each do |own, call|
-      _, given = headers_of({ "auth" => OFF, "headers" => { own => "CLIENT01" } }, { "headers" => { call => "CALL01" } })
-      assert_equal ["CALL01"], values_of(given, own), given.inspect
+    declared = FIRST.nil? ? "" : declared_header(FIRST["scheme"][0])
+    cases = [["x-probe-a", { "auth" => OFF }]]
+    cases << [declared, { "auth" => OFF }] unless declared.empty?
+    cases << [declared, holding(FIRST_NEEDS, "KEYED01")] unless declared.empty? || 1 != FIRST["scheme"].length
+    cases.each do |name, options|
+      spellings(name).permutation(2).each do |own, call|
+        _, given = headers_of(options.merge("headers" => { own => "CLIENT01" }), { "headers" => { call => "CALL01" } })
+        assert_equal ["CALL01"], values_of(given, own), given.inspect
+      end
     end
   end
 
@@ -1007,6 +1014,7 @@ class ConstructionTest < Minitest::Test
     end
     others = [] if first.empty?
     skip("no set of this SDK leaves a header for the caller to set") if several.empty? && others.empty?
+    skip_resolved
     given = []
     send = lambda do |set, own, keys|
       answer401(keys.merge("auth" => { "scheme" => set["name"] }, "headers" => { own => "CALLER01" }), given)

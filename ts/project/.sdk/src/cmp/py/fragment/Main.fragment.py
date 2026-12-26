@@ -9,7 +9,7 @@ from projectname_sdk.utility.option import (
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
 from projectname_sdk.utility.media import header_value, is_binary_response
-from projectname_sdk.utility.prepare_headers import drop_headers
+from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
 # Load utility registration (populates Utility._registrar)
@@ -145,13 +145,9 @@ class ProjectNameSDK:
         if fetchargs is None:
             fetchargs = {}
 
-        ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl"))
-        if ctrl is None:
-            ctrl = {}
-
         ctx = utility.make_context({
             "opname": "prepare",
-            "ctrl": ctrl,
+            "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
 
         # #SecretsResolve
@@ -200,13 +196,6 @@ class ProjectNameSDK:
             "body": vs.getprop(fetchargs, "body"),
             "step": "start",
         })
-
-        # These replace the client's of the same name, whatever its case.
-        uh = vs.getprop(fetchargs, "headers")
-        if isinstance(uh, dict):
-            for k, v in uh.items():
-                drop_headers(ctx.spec.headers, [str(k).lower()])
-                ctx.spec.headers[k] = v
 
         # A raw request has no point to declare its response type, so it asks
         # for the JSON it reads: an API that negotiates on Accept otherwise
@@ -262,15 +251,9 @@ class ProjectNameSDK:
             # That error never passes through make_error, so it is cleaned.
             return {"ok": False, "err": utility.clean(self._rootctx, err)}
 
-        if fetchargs is None:
-            fetchargs = {}
-        ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl"))
-        if ctrl is None:
-            ctrl = {}
-
         ctx = utility.make_context({
             "opname": "direct",
-            "ctrl": ctrl,
+            "ctrl": direct_ctrl(fetchargs),
         }, self._rootctx)
 
         url = fetchdef.get("url", "")

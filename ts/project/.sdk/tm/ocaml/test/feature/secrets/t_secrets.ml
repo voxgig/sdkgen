@@ -1424,10 +1424,12 @@ let () =
               ignore (Sdk_client.direct client
                         (jo [("path", Str "/thing"); ("method", Str "GET");
                              ("ctrl", jo [("headers", header name "OWN01")])]));
+              ignore (Sdk_client.direct client
+                        (jo [("path", Str "/thing"); ("method", Str "GET"); ("headers", header name "OWN01")]));
               call_by_argument client name;
 
               check_int (state ^ ": no token bought") (List.length (token_calls r)) 0;
-              check_int (state ^ ": no refusal retried") (List.length (api_calls r)) 2;
+              check_int (state ^ ": no refusal retried") (List.length (api_calls r)) 3;
               List.iter (fun call ->
                   incr own;
                   check (state ^ ": " ^ name ^ ": " ^ stringify (headers_of call))

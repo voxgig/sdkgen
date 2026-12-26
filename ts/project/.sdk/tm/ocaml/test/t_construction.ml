@@ -1039,6 +1039,7 @@ let () =
         | _ -> [] in
       match declared with
       | [] -> print_endline "renamed: skipped, the first set of this SDK places no one header a client could rename"
+      | _ when resolved () <> None -> Option.iter print_endline (resolved ())
       | name :: _ ->
         let renamed = "X-App-Id" in
         let without = [(id_home "auth.active", Bool false)]
@@ -1084,18 +1085,25 @@ let () =
             [lower; String.capitalize_ascii lower])
         (keysof defaults))
 
-(* A direct call's headers replace the client's of the same name, so one goes out. *)
+(* A direct call's headers replace the client's of the same name, and the credential
+ * it would send there, so one goes out. *)
 let () =
   test "construction.a direct call's header replaces the client's whatever its case" (fun () ->
-      List.iter (fun name ->
+      let off = [("auth", auth_off ())] in
+      let keys = List.map (fun path -> (home_of path, Str "KEYED01")) (first_needs ()) in
+      let keyed = match first_set () with
+        | Some set when List.length (schemes_of set) = 1 -> List.map (fun name -> (name, keys)) (first_headers ())
+        | _ -> [] in
+      List.iter (fun (name, given) ->
           let lower = String.lowercase_ascii name in
           let upper = String.capitalize_ascii lower in
           List.iter (fun (client, call) ->
-              let options = jo [("auth", auth_off ()); ("headers", jo [(client, Str "CLIENT01")])] in
+              let options = empty_map () in
+              List.iter (fun (at, v) -> place options at v) (("headers", jo [(client, Str "CLIENT01")]) :: given);
               let (_, wire) = sent_with options (jo [(call, Str "CALL01")]) in
               check (call ^ " over " ^ client ^ ": " ^ shown wire) (values_of wire name = ["CALL01"]))
             [(lower, upper); (upper, lower)])
-        ("x-probe-a" :: first_headers ()))
+        (List.map (fun name -> (name, off)) ("x-probe-a" :: first_headers ()) @ keyed))
 
 (* In a set of several, the caller's header stands in for the scheme it names
  * and goes out beside the credentials of the others. Under the first set's
@@ -1110,6 +1118,7 @@ let () =
       let others = List.filter (fun set -> first <> [] && not (shares set)) raw in
       if List.length several + List.length others = 0 then
         set_skip "no set of this SDK leaves a header for the caller to set"
+      else if resolved () <> None then Option.iter print_endline (resolved ())
       else begin
         let send set own keys =
           place keys (id_home "headers") (jo [(own, Str "CALLER01")]);

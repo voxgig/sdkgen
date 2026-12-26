@@ -132,6 +132,26 @@ func dropHeaders(_ headers: VMap, _ names: [String]) {
   }
 }
 
+// The control of a direct call, with the headers it passes beside it over the control's own.
+func directCtrl(_ fetchargs: VMap?) -> VMap {
+  let ctrl = VMap()
+  for (k, v) in gp(fetchargs, "ctrl").asMap?.entries ?? [:] {
+    ctrl.entries[k] = v
+  }
+  if let own = gp(fetchargs, "headers").asMap {
+    let headers = VMap()
+    for (k, v) in ctrl.entries["headers"]?.asMap?.entries ?? [:] {
+      headers.entries[k] = v
+    }
+    dropHeaders(headers, own.entries.keys)
+    for (k, v) in own.entries {
+      headers.entries[k] = v
+    }
+    ctrl.entries["headers"] = .map(headers)
+  }
+  return ctrl
+}
+
 // The lower-case names of the headers a call passes itself.
 func ownHeaders(_ ctx: Context) -> [String] {
   var own = callArgs(ctx, "header").filter { !isNil($0.val) }.map { $0.wire }

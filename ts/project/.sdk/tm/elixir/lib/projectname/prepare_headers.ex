@@ -73,6 +73,28 @@ defmodule ProjectName.PrepareHeaders do
     :ok
   end
 
+  # The control of a direct call, with the headers it passes beside it over the control's own.
+  @spec direct_ctrl(term()) :: Utility.vmap()
+  def direct_ctrl(fetchargs) do
+    ctrl = copied(S.getprop(fetchargs, "ctrl"))
+    own = S.getprop(fetchargs, "headers")
+
+    if S.ismap(own) do
+      headers = copied(S.getprop(ctrl, "headers"))
+      drop_headers(headers, Enum.map(S.keysof(own), &String.downcase/1))
+      Enum.each(H.entries(own), fn {key, val} -> S.setprop(headers, key, val) end)
+      S.setprop(ctrl, "headers", headers)
+    end
+
+    ctrl
+  end
+
+  defp copied(given) do
+    out = S.jm([])
+    if S.ismap(given), do: Enum.each(H.entries(given), fn {key, val} -> S.setprop(out, key, val) end)
+    out
+  end
+
   # The lower-case names of the headers a call passes itself.
   @spec own_headers(Utility.vmap()) :: [binary()]
   def own_headers(ctx) do

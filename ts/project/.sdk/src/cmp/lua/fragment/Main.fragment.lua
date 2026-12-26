@@ -264,11 +264,9 @@ function ProjectNameSDK:prepare(fetchargs)
 
   fetchargs = fetchargs or {}
 
-  local ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl")) or {}
-
   local ctx = utility.make_context({
     opname = "prepare",
-    ctrl = ctrl,
+    ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
 
   local path = vs.getprop(fetchargs, "path") or ""
@@ -308,17 +306,6 @@ function ProjectNameSDK:prepare(fetchargs)
     body = vs.getprop(fetchargs, "body"),
     step = "start",
   })
-
-  -- These replace the client's of the same name, whatever its case.
-  local uh = vs.getprop(fetchargs, "headers")
-  if type(uh) == "table" then
-    for k in pairs(uh) do
-      helpers.drop_headers(ctx.spec.headers, { helpers.fold(k) })
-    end
-    for k, v in pairs(uh) do
-      ctx.spec.headers[k] = v
-    end
-  end
 
   -- A raw request has no point to declare its response type, so it asks
   -- for the JSON it reads: an API that negotiates on Accept otherwise
@@ -384,12 +371,9 @@ function ProjectNameSDK:_raw_request(fetchargs)
     return { ok = false, err = err }, nil
   end
 
-  fetchargs = fetchargs or {}
-  local ctrl = helpers.to_map(vs.getprop(fetchargs, "ctrl")) or {}
-
   local ctx = utility.make_context({
     opname = "direct",
-    ctrl = ctrl,
+    ctrl = helpers.direct_ctrl(fetchargs),
   }, self._rootctx)
 
   local url = fetchdef["url"] or ""

@@ -130,6 +130,24 @@ public final class PrepareHeaders {
     headers.keySet().removeIf(k -> k != null && drop.contains(k.toLowerCase(Locale.ROOT)));
   }
 
+  /** The control of a direct call, with the headers it passes beside it over the control's own. */
+  public static Map<String, Object> directCtrl(Map<String, Object> fetchargs) {
+    Map<String, Object> ctrl = copied(Struct.getprop(fetchargs, "ctrl"));
+    Map<String, Object> own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"));
+    if (own != null) {
+      Map<String, Object> headers = copied(ctrl.get("headers"));
+      dropHeaders(headers, own.keySet());
+      headers.putAll(own);
+      ctrl.put("headers", headers);
+    }
+    return ctrl;
+  }
+
+  private static Map<String, Object> copied(Object val) {
+    Map<String, Object> given = Helpers.toMapAny(val);
+    return given == null ? new LinkedHashMap<>() : new LinkedHashMap<>(given);
+  }
+
   /** The lower-case names of the headers a call passes itself. */
   public static List<String> ownHeaders(Context ctx) {
     List<String> own = new ArrayList<>();

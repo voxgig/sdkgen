@@ -1121,6 +1121,7 @@ final class ConstructionTest: XCTestCase {
       !setsCredential(SdkRunner.atHome(gp(config, "options").asMap)) else {
       throw XCTSkip("the first set of this SDK places no one header a client could rename")
     }
+    try skipResolved()
     let renamed = "X-App-Id"
     var without = [vm(("auth", .map(vm(("name", .string(renamed)), ("active", .bool(false))))))]
     if firstRequired(config).isEmpty {
@@ -1166,14 +1167,22 @@ final class ConstructionTest: XCTestCase {
     }
   }
 
-  // A direct call's headers replace the client's of the same name, so one goes out.
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
   func testADirectCallsHeaderReplacesTheClientsWhateverItsCase() throws {
-    let names = ["x-probe-a"] + schemesOf(firstSet).prefix(1).compactMap { declaredHeader($0) }
-    for name in names {
+    let first = schemesOf(firstSet)
+    var cases: [(String, VMap)] = [("x-probe-a", vm(("auth", off)))]
+    for declared in first.prefix(1).compactMap({ declaredHeader($0) }) {
+      cases.append((declared, vm(("auth", off))))
+      if 1 == first.count {
+        cases.append((declared, holding(firstNeeds(SdkConfig.makeConfig()), .string("KEYED01"))))
+      }
+    }
+    for (name, options) in cases {
       let both = spellings(name)
       for (client, call) in [(both[0], both[1]), (both[1], both[0])] {
         let headers = try sentWith(
-          vm(("auth", off), ("headers", .map(vm((client, .string("CLIENT01")))))),
+          with(options, "headers", .map(vm((client, .string("CLIENT01"))))),
           vm(("headers", .map(vm((call, .string("CALL01"))))))).headers
         XCTAssertEqual(["CALL01"], valuesOf(headers, name), call + " over " + client + ": \(headers)")
       }
@@ -1203,6 +1212,7 @@ final class ConstructionTest: XCTestCase {
     if several.isEmpty && others.isEmpty {
       throw XCTSkip("no set of this SDK leaves a header for the caller to set")
     }
+    try skipResolved()
 
     var beside = 0
     for set in several {

@@ -1206,6 +1206,7 @@ bool header_names_has(const HeaderNames* names, const char* name); // name lower
 void header_names_free(HeaderNames* names);
 char* header_lower(const char* name); // malloc'd
 void drop_header(voxgig_value* headers, const char* name);
+voxgig_value* direct_ctrl(voxgig_value* fetchargs);
 HeaderNames own_headers(Context* ctx);
 HeaderNames scheme_headers(Context* ctx, voxgig_value** schemes, size_t n, bool lone);
 bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const HeaderNames* held);

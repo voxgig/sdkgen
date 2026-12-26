@@ -1903,11 +1903,12 @@ test "secrets active: a call's own header goes out as passed, and its refusal bu
                 .{ "path", h.vstr("/thing") },
                 .{ "ctrl", h.jo(&.{.{ "headers", one_header(name, "OWN01") }}) },
             }));
+            _ = client.direct(h.jo(&.{ .{ "path", h.vstr("/thing") }, .{ "headers", one_header(name, "OWN01") } }));
             try call_by_argument(client, name);
 
-            if (0 != w.token_calls() or 2 != w.api().len) std.debug.print("{s}, {s}: {d} token(s), {d} request(s)\n", .{ @tagName(state), name, w.token_calls(), w.api().len });
+            if (0 != w.token_calls() or 3 != w.api().len) std.debug.print("{s}, {s}: {d} token(s), {d} request(s)\n", .{ @tagName(state), name, w.token_calls(), w.api().len });
             try testing.expectEqual(@as(usize, 0), w.token_calls());
-            try testing.expectEqual(@as(usize, 2), w.api().len);
+            try testing.expectEqual(@as(usize, 3), w.api().len);
             for (w.api()) |c| {
                 own += 1;
                 const values = values_of(c, name);

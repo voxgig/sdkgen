@@ -114,6 +114,20 @@ sub drop_headers {
   return;
 }
 
+# The control of a direct call, with the headers it passes beside it over the control's own.
+# (HashRef? $fetchargs) -> HashRef
+sub direct_ctrl {
+  my ($fetchargs) = @_;
+  my %ctrl = %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {} };
+  my $own = ProjectNameHelpers::gp($fetchargs, 'headers');
+  if (Voxgig::Struct::ismap($own)) {
+    my %headers = %{ ProjectNameHelpers::to_map($ctrl{'headers'}) || {} };
+    drop_headers(\%headers, keys %$own);
+    $ctrl{'headers'} = { %headers, %$own };
+  }
+  return \%ctrl;
+}
+
 # The lower-case names of the headers a call passes itself.
 # (ProjectNameContext $ctx) -> Str list
 sub own_headers {

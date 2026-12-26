@@ -971,6 +971,8 @@ def test_construction_a_callers_header_under_a_renamed_credential():
         if FIRST is not None and 1 == len(FIRST["scheme"]) else ""
     if "" == declared or KEYED:
         pytest.skip("the first set of this SDK places no one header a client could rename")
+    if resolved() is not None:
+        pytest.skip(resolved())
     renamed = "X-App-Id"
     without = [{"auth": {"name": renamed, "active": False}}]
     if not FIRST_REQUIRED:
@@ -1001,12 +1003,19 @@ def test_construction_a_clients_header_replaces_a_default_whatever_its_case():
         assert ["CLIENT01"] == values_of(given, own), given
 
 
-# A direct call's headers replace the client's of the same name, so one goes out.
+# A direct call's headers replace the client's of the same name, and the credential
+# it would send there, so one goes out.
 def test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case():
-    names = {"x-probe-a", declared_header(FIRST["scheme"][0]) if FIRST is not None else ""} - {""}
-    for lower, upper in [spellings(name) for name in sorted(names)]:
+    declared = declared_header(FIRST["scheme"][0]) if FIRST is not None else ""
+    cases = [("x-probe-a", {"auth": OFF})]
+    if "" != declared:
+        cases.append((declared, {"auth": OFF}))
+    if "" != declared and 1 == len(FIRST["scheme"]):
+        cases.append((declared, holding(FIRST_NEEDS, "KEYED01")))
+    for name, options in cases:
+        lower, upper = spellings(name)
         for own, call in ((lower, upper), (upper, lower)):
-            _, given = headers_of({"auth": OFF, "headers": {own: "CLIENT01"}}, {"headers": {call: "CALL01"}})
+            _, given = headers_of(dict(options, headers={own: "CLIENT01"}), {"headers": {call: "CALL01"}})
             assert ["CALL01"] == values_of(given, lower), given
 
 
@@ -1025,6 +1034,8 @@ def test_construction_a_callers_header_beside_a_set():
               not any(declared_header(x).lower() in lowered for x in s["scheme"])]
     if not several and not others:
         pytest.skip("no set of this SDK leaves a header for the caller to set")
+    if resolved() is not None:
+        pytest.skip(resolved())
     given = []
 
     def send(found, own, keys):

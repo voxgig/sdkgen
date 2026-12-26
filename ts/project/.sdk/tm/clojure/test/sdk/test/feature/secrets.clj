@@ -637,14 +637,15 @@
            (let [stub (grant-fetch :api (constantly 401))
                  sdk (client-in stub state)]
              (client/direct sdk (vs/jm "path" "/thing" "ctrl" (vs/jm "headers" (vs/jm name "OWN01"))))
+             (client/direct sdk (vs/jm "path" "/thing" "headers" (vs/jm name "OWN01")))
              (by-argument sdk name)
              (t/is-eq (count (token-calls stub)) 0 (str state ": a token was bought"))
-             (t/is-eq (count (api-calls stub)) 2 (str state ": a refusal was retried"))
+             (t/is-eq (count (api-calls stub)) 3 (str state ": a refusal was retried"))
              (doseq [call (api-calls stub)]
                (t/is-eq (values-of call name) ["OWN01"] (str state ": " name ": " (pr-str (:headers call))))
                (swap! kept inc))))
          (println (str "secrets: the call's own header kept on " @kept " of "
-                       (* 2 (count states) (count names)) " request(s)")))))
+                       (* 3 (count states) (count names)) " request(s)")))))
 
     (t/run-check
      rec "secrets-the-clients-header-gives-way-to-a-credential-the-client-holds-and-to-nothing-else"

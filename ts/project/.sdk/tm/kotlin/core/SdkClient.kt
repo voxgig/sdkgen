@@ -3,8 +3,8 @@ package KOTLINPACKAGE.core
 import java.util.function.Supplier
 
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.directCtrl
 import KOTLINPACKAGE.utility.directParams
-import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -139,14 +139,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
 
     val fetchargs = fetchargsIn ?: linkedMapOf()
 
-    var ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"))
-    if (ctrl == null) {
-      ctrl = linkedMapOf()
-    }
-
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "prepare"
-    ctxmap["ctrl"] = ctrl
+    ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
     val pathRaw = Struct.getprop(fetchargs, "path")
@@ -189,13 +184,6 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     specmap["body"] = Struct.getprop(fetchargs, "body", null)
     specmap["step"] = "start"
     ctx.spec = Spec(specmap)
-
-    // These replace the client's of the same name, whatever its case.
-    val uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
-    if (uheaders != null) {
-      dropHeaders(ctx.spec!!.headers, uheaders.keys)
-      ctx.spec!!.headers.putAll(uheaders)
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -297,14 +285,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
 
     val fetchargs = fetchargsIn ?: linkedMapOf()
 
-    var ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"))
-    if (ctrl == null) {
-      ctrl = linkedMapOf()
-    }
-
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["opname"] = "direct"
-    ctxmap["ctrl"] = ctrl
+    ctxmap["ctrl"] = directCtrl(fetchargs)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
     val out = linkedMapOf<String, Any?>()

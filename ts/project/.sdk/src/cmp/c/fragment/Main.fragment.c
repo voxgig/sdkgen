@@ -107,13 +107,10 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
 
   fetchargs = voxgig_is_map(fetchargs) ? fetchargs : voxgig_new_map();
 
-  voxgig_value* ctrl = to_map(getp(fetchargs, "ctrl"));
-  if (!voxgig_is_map(ctrl)) ctrl = voxgig_new_map();
-
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.opname = "prepare";
-  cs.ctrl = ctrl;
+  cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
 
   const char* path = get_str(fetchargs, "path");
@@ -157,16 +154,6 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
     "step", v_str("start"));
   Spec* spec = spec_new(specmap);
   ctx->spec = spec;
-
-  // These replace the client's of the same name, whatever its case.
-  voxgig_value* uh = getp(fetchargs, "headers");
-  if (voxgig_is_map(uh)) {
-    voxgig_map* m = voxgig_as_map(uh);
-    for (size_t i = 0; i < m->len; i++) drop_header(spec->headers, m->entries[i].key);
-    for (size_t i = 0; i < m->len; i++) {
-      setp(spec->headers, m->entries[i].key, voxgig_retain(m->entries[i].value));
-    }
-  }
 
   // A raw request has no point to declare its response type, so it asks for
   // the JSON it reads: an API that negotiates on Accept otherwise answers in
@@ -223,13 +210,10 @@ static voxgig_value* sdk_raw_request(
     return err_map(perr->msg);
   }
 
-  voxgig_value* ctrl = to_map(getp(fetchargs, "ctrl"));
-  if (!voxgig_is_map(ctrl)) ctrl = voxgig_new_map();
-
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.opname = "direct";
-  cs.ctrl = ctrl;
+  cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
 
   const char* url = get_str(fetchdef, "url");

@@ -146,13 +146,10 @@ public class ProjectNameSDK
 
         fetchargs ??= new Dictionary<string, object?>();
 
-        var ctrl = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "ctrl"))
-            ?? new Dictionary<string, object?>();
-
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["opname"] = "prepare",
-            ["ctrl"] = ctrl,
+            ["ctrl"] = global::ProjectNameSdk.Util.SdkUtility.DirectCtrl(fetchargs),
         }, _rootctx);
 
         var path = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "path") as string ?? "";
@@ -201,16 +198,6 @@ public class ProjectNameSDK
             ["body"] = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "body"),
             ["step"] = "start",
         });
-
-        // These replace the client's of the same name, whatever its case.
-        if (global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "headers") is Dictionary<string, object?> uhm)
-        {
-            global::ProjectNameSdk.Util.SdkUtility.DropHeaders(ctx.Spec.Headers, uhm.Keys);
-            foreach (var kv in uhm)
-            {
-                ctx.Spec.Headers[kv.Key] = kv.Value;
-            }
-        }
 
         // A raw request has no point to declare its response type, so it asks
         // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -290,15 +277,10 @@ public class ProjectNameSDK
             };
         }
 
-        fetchargs ??= new Dictionary<string, object?>();
-
-        var ctrl = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "ctrl"))
-            ?? new Dictionary<string, object?>();
-
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["opname"] = "direct",
-            ["ctrl"] = ctrl,
+            ["ctrl"] = global::ProjectNameSdk.Util.SdkUtility.DirectCtrl(fetchargs),
         }, _rootctx);
 
         var url = fetchdef.TryGetValue("url", out var u) ? u as string ?? "" : "";

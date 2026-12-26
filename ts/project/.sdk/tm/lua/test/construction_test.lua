@@ -1254,6 +1254,11 @@ describe("construction", function()
       pending("renamed: skipped, the first set of this SDK places no one header a client could rename")
       return
     end
+    local why = resolved()
+    if why ~= nil then
+      pending(why)
+      return
+    end
     local renamed = "X-App-Id"
     local without = { { auth = { name = renamed, active = false } } }
     if #FIRST_REQUIRED == 0 then without[2] = { auth = { name = renamed } } end
@@ -1297,13 +1302,18 @@ describe("construction", function()
   end)
 
 
+  -- And the credential the client would send there.
   it("a direct call's headers replace the client's of the same name", function()
-    local names = { "x-probe-a" }
-    names[2] = headers_in({ FIRST ~= nil and schemes_of(FIRST)[1] or nil })[1]
-    for _, name in ipairs(names) do
+    local first = FIRST ~= nil and schemes_of(FIRST) or {}
+    local declared = headers_in({ first[1] })[1]
+    local cases = { { "x-probe-a", off() } }
+    if declared ~= nil then cases[2] = { declared, off() } end
+    if declared ~= nil and #first == 1 then cases[3] = { declared, holding(FIRST_NEEDS, "KEYED01") } end
+    for _, case in ipairs(cases) do
+      local name = case[1]
       local lower, upper = table.unpack(spellings(name))
       for _, pair in ipairs({ { lower, upper }, { upper, lower } }) do
-        local _, given = headers_of(with(off(), { headers = { [pair[1]] = "CLIENT01" } }),
+        local _, given = headers_of(with(case[2], { headers = { [pair[1]] = "CLIENT01" } }),
           { headers = { [pair[2]] = "CALL01" } })
         assert.are.same({ "CALL01" }, values_of(given, name),
           "the call's " .. pair[2] .. " beside the client's " .. pair[1])
@@ -1333,6 +1343,11 @@ describe("construction", function()
     end
     if #several + #others == 0 then
       pending("sets: skipped, no set of this SDK leaves a header for the caller to set")
+      return
+    end
+    local why = resolved()
+    if why ~= nil then
+      pending(why)
       return
     end
     local function send(set, own, keys)

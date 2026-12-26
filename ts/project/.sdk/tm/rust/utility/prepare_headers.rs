@@ -89,6 +89,29 @@ pub fn drop_headers(headers: &Value, names: &[String]) {
     }
 }
 
+/// The control of a direct call, with the headers it passes beside it over the control's own.
+pub fn direct_ctrl(fetchargs: &Value) -> Value {
+    let copied = |given: Value| {
+        let out = Value::empty_map();
+        if let Value::Map(m) = given {
+            for (k, v) in m.borrow().iter() {
+                setp(&out, k, v.clone());
+            }
+        }
+        out
+    };
+    let ctrl = copied(getp(fetchargs, "ctrl"));
+    if let Value::Map(own) = getp(fetchargs, "headers") {
+        let headers = copied(getp(&ctrl, "headers"));
+        drop_headers(&headers, &own.borrow().keys().cloned().collect::<Vec<String>>());
+        for (k, v) in own.borrow().iter() {
+            setp(&headers, k, v.clone());
+        }
+        setp(&ctrl, "headers", headers);
+    }
+    ctrl
+}
+
 /// The lower-case names of the headers a call passes itself.
 pub fn own_headers(ctx: &Rc<Context>) -> Vec<String> {
     let mut own: Vec<String> = call_args(ctx, "header")

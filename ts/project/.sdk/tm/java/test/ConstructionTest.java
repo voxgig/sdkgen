@@ -1602,6 +1602,7 @@ public class ConstructionTest {
     String declared = 1 == first.size() ? declaredHeader(first.get(0)) : "";
     Assumptions.assumeTrue(!declared.isEmpty() && !keylessConfigured(configured(Config.makeConfig())),
         "the first set of this SDK places no one header a client could rename");
+    skipResolved();
     String renamed = "X-App-Id";
     List<Map<String, Object>> without = new ArrayList<>();
     without.add(fhMap("auth", fhMap("name", renamed, "active", false)));
@@ -1648,19 +1649,25 @@ public class ConstructionTest {
     }
   }
 
-  // A direct call's headers replace the client's of the same name, so one goes out.
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
   @Test
   public void aDirectCallsHeaderReplacesTheClientsWhateverItsCase() {
-    List<String> names = new ArrayList<>(List.of("x-probe-a"));
+    Map<String, Object> off = fhMap("auth", fhMap("active", false));
+    List<Map.Entry<String, Map<String, Object>>> cases = new ArrayList<>(List.of(Map.entry("x-probe-a", off)));
     List<Map<String, Object>> first = Option.setSchemes(firstSet());
     if (!first.isEmpty() && !declaredHeader(first.get(0)).isEmpty()) {
-      names.add(declaredHeader(first.get(0)));
+      cases.add(Map.entry(declaredHeader(first.get(0)), off));
+      if (1 == first.size()) {
+        cases.add(Map.entry(declaredHeader(first.get(0)), holding(firstPaths("option", "needs"), "KEYED01")));
+      }
     }
-    for (String name : names) {
+    for (Map.Entry<String, Map<String, Object>> one : cases) {
+      String name = one.getKey();
       List<String> both = spellings(name);
       for (int i = 0; i < both.size(); i++) {
         Map<String, Object> given = headersOf(
-            fhMap("auth", fhMap("active", false), "headers", fhMap(both.get(i), "CLIENT01")),
+            merged(one.getValue(), fhMap("headers", fhMap(both.get(i), "CLIENT01"))),
             fhMap("headers", fhMap(both.get(1 - i), "CALL01"))).headers();
         assertEquals(List.of("CALL01"), valuesOf(given, name),
             both.get(1 - i) + " over " + both.get(i) + ": " + given);
@@ -1698,6 +1705,7 @@ public class ConstructionTest {
     }
     Assumptions.assumeTrue(!several.isEmpty() || !others.isEmpty(),
         "no set of this SDK leaves a header for the caller to set");
+    skipResolved();
 
     int beside = 0;
     for (Map<String, Object> set : several) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
+from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.param import call_args
 from projectname_sdk.utility.media import media_headers
@@ -92,6 +93,17 @@ def drop_headers(headers: Any, names: list[str]) -> None:
     if isinstance(headers, dict):
         for key in [k for k in headers if isinstance(k, str) and k.lower() in names]:
             del headers[key]
+
+
+# The control of a direct call, with the headers it passes beside it over the control's own.
+def direct_ctrl(fetchargs: Any) -> dict[str, Any]:
+    ctrl = dict(to_map(vs.getprop(fetchargs, "ctrl")) or {})
+    own = vs.getprop(fetchargs, "headers")
+    if isinstance(own, dict):
+        headers = dict(to_map(ctrl.get("headers")) or {})
+        drop_headers(headers, [str(name).lower() for name in own])
+        ctrl["headers"] = {**headers, **own}
+    return ctrl
 
 
 # The lower-case names of the headers a call passes itself.

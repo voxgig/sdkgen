@@ -1813,17 +1813,18 @@ defmodule ProjectName.SecretsTest do
           client = client_in(r, state, [])
           ctrl = S.jm(["headers", S.jm([name, "OWN01"])])
           ProjectName.direct(client, S.jm(["path", "/thing", "ctrl", ctrl]))
+          ProjectName.direct(client, S.jm(["path", "/thing", "headers", S.jm([name, "OWN01"])]))
           call_by_argument(client, name)
 
           assert token(r) == [], "#{state}: a token was bought"
-          assert length(api(r)) == 2, "#{state}: a refusal was retried"
+          assert length(api(r)) == 3, "#{state}: a refusal was retried"
 
           for call <- api(r) do
             assert values_of(call, name) == ["OWN01"], "#{state}: #{name}: #{inspect(call.headers)}"
           end
         end
 
-      own = 2 * length(@states) * length(owned())
+      own = 3 * length(@states) * length(owned())
       IO.puts("secrets: the call's own header kept on #{length(List.flatten(kept))} of #{own} request(s)")
     end
 

@@ -902,10 +902,12 @@
             {first-set :set credential :required needs :needs} (first-set-facts cfg)
             schemes (schemes-of first-set)
             configured (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
-            declared (when (and (= 1 (count schemes)) (not configured)) (declared-header (first schemes)))]
-        (if (nil? declared)
-          (do (println "renamed: skipped, the first set of this SDK places no one header a client could rename")
-              :skipped)
+            declared (when (and (= 1 (count schemes)) (not configured)) (declared-header (first schemes)))
+            why (if (nil? declared)
+                  "renamed: skipped, the first set of this SDK places no one header a client could rename"
+                  (resolved))]
+        (if why
+          (do (println why) :skipped)
           (let [renamed "X-App-Id"
                 names (into (spellings declared) (spellings renamed))
                 without (if (empty? credential) [off vs/jm] [off])
@@ -933,15 +935,21 @@
               :let [[_ wire] (sent-with (doto (off) (.put "headers" (vs/jm own "CLIENT01"))))]]
         (t/is-eq (values-of wire name) ["CLIENT01"] (str own ": " (pr-str wire))))))
 
-  ;; A direct call's headers replace the client's of the same name, so one goes out.
+  ;; A direct call's headers replace the client's of the same name, and the credential
+  ;; it would send there, so one goes out.
   (t/run-check rec "construction-a-direct-calls-header-replaces-the-clients-whatever-its-case"
     (fn []
-      (doseq [name (cons "x-probe-a" (declared-headers (schemes-of (first (sets)))))
-              :let [[lower upper] (spellings name)]
-              [ours theirs] [[lower upper] [upper lower]]
-              :let [options (doto (off) (.put "headers" (vs/jm ours "CLIENT01")))
-                    [_ wire] (sent-with options (vs/jm theirs "CALL01"))]]
-        (t/is-eq (values-of wire name) ["CALL01"] (str theirs " over " ours ": " (pr-str wire))))))
+      (let [{first-set :set needs :needs} (first-set-facts (config/make-config))
+            schemes (schemes-of first-set)
+            declared (declared-headers schemes)
+            keyed (fn [] (t/holding (map t/home-of needs) "KEYED01"))]
+        (doseq [[name given] (concat (for [name (cons "x-probe-a" declared)] [name off])
+                                     (when (= 1 (count schemes)) (for [name declared] [name keyed])))
+                :let [[lower upper] (spellings name)]
+                [ours theirs] [[lower upper] [upper lower]]
+                :let [options (t/place (given) "headers" (vs/jm ours "CLIENT01"))
+                      [_ wire] (sent-with options (vs/jm theirs "CALL01"))]]
+          (t/is-eq (values-of wire name) ["CALL01"] (str theirs " over " ours ": " (pr-str wire)))))))
 
   ;; In a set of several, the caller's header stands in for the scheme it names
   ;; and goes out beside the credentials of the others. Under the first set's
@@ -959,11 +967,13 @@
             ask (fn [s own options]
                   (answer-401 (doto (naming options (set-name s)) (.put "headers" (vs/jm own "CALLER01")))))
             beside (atom 0)
-            without (atom 0)]
-        (if (and (empty? several) (empty? others))
-          (do (println (str "SKIP construction-a-callers-header-beside-a-set: "
-                            "no set of this SDK leaves a header for the caller to set"))
-              :skipped)
+            without (atom 0)
+            why (if (and (empty? several) (empty? others))
+                  (str "SKIP construction-a-callers-header-beside-a-set: "
+                       "no set of this SDK leaves a header for the caller to set")
+                  (resolved))]
+        (if why
+          (do (println why) :skipped)
           (do
             (doseq [s several
                     [at scheme] (map-indexed vector (schemes-of s))

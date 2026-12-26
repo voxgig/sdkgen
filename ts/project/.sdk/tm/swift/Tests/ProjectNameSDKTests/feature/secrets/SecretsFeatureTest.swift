@@ -1892,11 +1892,12 @@ final class SecretsFeatureTest: XCTestCase {
         let client = clientIn(w, state)
         let ctrl = vm(("headers", .map(vm((name, .string("OWN01"))))))
         _ = client.direct(vm(("path", .string("/thing")), ("ctrl", .map(ctrl))))
+        _ = client.direct(vm(("path", .string("/thing")), ("headers", .map(vm((name, .string("OWN01")))))))
         callByArgument(client, name)
 
         let which = state + ": " + name + ": " + w.wire()
         XCTAssertEqual(0, w.token().count, which + ": a token was bought")
-        XCTAssertEqual(2, w.api().count, which + ": a refusal was retried")
+        XCTAssertEqual(3, w.api().count, which + ": a refusal was retried")
         own += w.api().count
         for call in w.api() {
           let values = valuesOf(call, name)

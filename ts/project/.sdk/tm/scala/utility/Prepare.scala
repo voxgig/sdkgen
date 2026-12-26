@@ -203,6 +203,24 @@ object PrepareHeaders {
     headers.keySet().removeIf(k => k != null && drop.contains(lower(k)))
   }
 
+  // The control of a direct call, with the headers it passes beside it over the control's own.
+  def directCtrl(fetchargs: JMap[String, Object]): JMap[String, Object] = {
+    val ctrl = copied(Struct.getprop(fetchargs, "ctrl"))
+    val own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
+    if (own != null) {
+      val headers = copied(ctrl.get("headers"))
+      dropHeaders(headers, own.keySet().toArray(Array.empty[String]).toSeq)
+      headers.putAll(own)
+      ctrl.put("headers", headers)
+    }
+    ctrl
+  }
+
+  private def copied(value: Object): JMap[String, Object] = {
+    val given = Helpers.toMapAny(value)
+    if (given == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](given)
+  }
+
   // The lower-case names of the headers a call passes itself.
   def ownHeaders(ctx: Context): List[String] = {
     val own = scala.collection.mutable.ArrayBuffer[String]()

@@ -1796,9 +1796,10 @@ sub values_of {
     for my $name (@owned) {
       my ($stub, $sdk) = $with_chain->($state);
       $sdk->direct({ 'path' => '/thing', 'ctrl' => { 'headers' => { $name => 'OWN01' } } });
+      $sdk->direct({ 'path' => '/thing', 'headers' => { $name => 'OWN01' } });
       $by_argument->($sdk, $name);
       is(scalar @{ token_calls($stub) }, 0, "own: $state, $name: no token bought");
-      is(scalar @{ api_calls($stub) }, 2, "own: $state, $name: no refusal retried");
+      is(scalar @{ api_calls($stub) }, 3, "own: $state, $name: no refusal retried");
       for my $call (@{ api_calls($stub) }) {
         $own++;
         $kept++ if is_deeply(values_of($call, $name), ['OWN01'], "own: $state, $name: sent as passed");

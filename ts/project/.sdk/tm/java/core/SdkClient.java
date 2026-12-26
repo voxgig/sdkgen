@@ -184,14 +184,9 @@ public abstract class SdkClient {
       fetchargs = new LinkedHashMap<>();
     }
 
-    Map<String, Object> ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"));
-    if (ctrl == null) {
-      ctrl = new LinkedHashMap<>();
-    }
-
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("opname", "prepare");
-    ctxmap.put("ctrl", ctrl);
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
 
     Object pathRaw = Struct.getprop(fetchargs, "path");
@@ -235,13 +230,6 @@ public abstract class SdkClient {
     specmap.put("body", Struct.getprop(fetchargs, "body", null));
     specmap.put("step", "start");
     ctx.spec = new Spec(specmap);
-
-    // These replace the client's of the same name, whatever its case.
-    Map<String, Object> uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"));
-    if (uheaders != null) {
-      PrepareHeaders.dropHeaders(ctx.spec.headers, uheaders.keySet());
-      ctx.spec.headers.putAll(uheaders);
-    }
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -354,14 +342,9 @@ public abstract class SdkClient {
       fetchargs = new LinkedHashMap<>();
     }
 
-    Map<String, Object> ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"));
-    if (ctrl == null) {
-      ctrl = new LinkedHashMap<>();
-    }
-
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("opname", "direct");
-    ctxmap.put("ctrl", ctrl);
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
 
     Map<String, Object> out = new LinkedHashMap<>();

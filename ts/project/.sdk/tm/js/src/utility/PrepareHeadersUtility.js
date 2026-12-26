@@ -108,6 +108,22 @@ function dropHeaders(headers, names) {
 }
 
 
+// The control of a direct call, with the headers it passes beside it over the control's own.
+/**
+ * @param {any} fetchargs
+ * @returns {any}
+ */
+function directCtrl(fetchargs) {
+  const ctrl = fetchargs?.ctrl || {}
+  if (null == fetchargs?.headers) {
+    return ctrl
+  }
+  const headers = { ...ctrl.headers }
+  dropHeaders(headers, Object.keys(fetchargs.headers).map((name) => name.toLowerCase()))
+  return { ...ctrl, headers: { ...headers, ...fetchargs.headers } }
+}
+
+
 // The lower-case names of the headers a call passes itself.
 /**
  * @param {Context} ctx
@@ -186,6 +202,7 @@ function registerHeaders(ctx) {
 module.exports = {
   prepareHeaders,
   cookieKeep,
+  directCtrl,
   dropCallerHeaders,
   dropHeaders,
   ownHeaders,

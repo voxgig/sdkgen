@@ -1913,10 +1913,11 @@ ROUTER;
             foreach (self::ownNames() as $name) {
                 [$wire, $client] = $this->chained($state);
                 $client->direct(['path' => '/thing', 'ctrl' => ['headers' => [$name => 'OWN01']]]);
+                $client->direct(['path' => '/thing', 'headers' => [$name => 'OWN01']]);
                 $this->callByArgument($client, $name);
 
                 $this->assertSame([], $wire->token(), $state . ': a token was bought');
-                $this->assertCount(2, $wire->api(), $state . ': a refusal was retried');
+                $this->assertCount(3, $wire->api(), $state . ': a refusal was retried');
                 $own += count($wire->api());
                 foreach ($wire->api() as $call) {
                     $this->assertSame(['OWN01'], self::valuesOf($call, $name), $state . ': ' . $name);

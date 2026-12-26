@@ -1051,6 +1051,8 @@ SKIP: {
   my $declared = 1 == @first ? declared_header($first[0]) : '';
   skip 'renamed: the first set of this SDK places no one header a client could rename', 1
     if '' eq $declared || $KEYED;
+  my $why = resolved();
+  skip $why, 1 if defined $why;
   my $renamed = 'X-App-Id';
   my @without = ({ 'auth' => { 'name' => $renamed, 'active' => Voxgig::Struct::JFALSE() } });
   push @without, { 'auth' => { 'name' => $renamed } } unless @FIRST_REQUIRED;
@@ -1084,14 +1086,20 @@ SKIP: {
 }
 
 
-# A direct call's headers replace the client's of the same name, so one goes out.
+# A direct call's headers replace the client's of the same name, and the credential
+# it would send there, so one goes out.
 {
   my @first = defined $FIRST ? schemes_of($FIRST) : ();
-  for my $name ('x-probe-a', grep { '' ne $_ } map { declared_header($_) } @first[0 .. (@first ? 0 : -1)]) {
+  my $declared = @first ? declared_header($first[0]) : '';
+  my @cases = (['x-probe-a', $OFF]);
+  push @cases, [$declared, $OFF] if '' ne $declared;
+  push @cases, [$declared, holding(\@FIRST_NEEDS, 'KEYED01')] if '' ne $declared && 1 == @first;
+  for my $case (@cases) {
+    my ($name, $options) = @$case;
     my ($lower, $upper) = spellings($name);
     for my $pair ([$lower, $upper], [$upper, $lower]) {
       my ($own, $call) = @$pair;
-      my (undef, $given) = headers_of({ %$OFF, 'headers' => { $own => 'CLIENT01' } },
+      my (undef, $given) = headers_of({ %$options, 'headers' => { $own => 'CLIENT01' } },
         { 'headers' => { $call => 'CALL01' } });
       is_deeply(values_of($given, $own), ['CALL01'], "direct: the call's $call replaces the client's $own");
     }
@@ -1113,6 +1121,8 @@ SKIP: {
     $set != $FIRST && !grep { $first{ lc declared_header($_) } } schemes_of($set)
   } @raw;
   skip 'sets: no set of this SDK leaves a header for the caller to set', 1 unless @several || @others;
+  my $why = resolved();
+  skip $why, 1 if defined $why;
   my $given = [];
   my $send = sub {
     my ($set, $own, $keys) = @_;

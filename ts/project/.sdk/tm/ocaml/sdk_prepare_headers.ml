@@ -22,6 +22,23 @@ let drop_headers (headers : value) (names : string list) : unit =
       if List.mem (String.lowercase_ascii key) names then ignore (delprop headers (Str key)))
     (keysof headers)
 
+(* The control of a direct call, with the headers it passes beside it over the control's own. *)
+let direct_ctrl (fetchargs : value) : value =
+  let put into from = List.iter (fun key -> setp into key (getp from key)) (keysof from) in
+  let copied given =
+    let out = empty_map () in
+    (match given with Map _ -> put out given | _ -> ());
+    out in
+  let ctrl = copied (getp fetchargs "ctrl") in
+  (match getp fetchargs "headers" with
+   | Map _ as own ->
+     let headers = copied (getp ctrl "headers") in
+     drop_headers headers (List.map String.lowercase_ascii (keysof own));
+     put headers own;
+     setp ctrl "headers" headers
+   | _ -> ());
+  ctrl
+
 (* The lower-case names of the headers a call passes itself. *)
 let own_headers (ctx : ctx) : string list =
   let given = function Noval | Null -> false | _ -> true in

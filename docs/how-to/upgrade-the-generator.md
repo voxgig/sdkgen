@@ -6108,6 +6108,11 @@ header of an entity operation's control does. Earlier releases compared the
 two names as written, so a request held both the client's `X-Trace` and the
 call's `x-trace`.
 
+The same holds for the header that carries the credential: one that you pass
+there goes out in place of the client's credential, as one in the call's
+control does. In 5.4.1 the credential replaced a lower-case `authorization`
+passed there, and an `Authorization` was in the request beside it.
+
 ### Expect the client's `headers` to replace a default in any case
 
 A header that you set in the client's `headers` option now replaces the
@@ -6119,13 +6124,13 @@ the default was the one sent, and in `go` one of the two, by chance.
 
 ### Expect the `secrets` feature to leave the header a call passes
 
-A call can pass the credential header itself, as a header argument that its
-operation declares or in the `headers` of its control argument. With the
-`secrets` feature active, that header now goes out as the call passed it, and
-the client buys no token when the API refuses it. Earlier releases replaced
-it with a credential of the client's: in most targets on every request, and
-in `ts`, `js`, `py`, `rb` and `php` on the request sent again with a token
-bought after the refusal.
+A call can pass the credential header itself: as a header argument that its
+operation declares, in the `headers` of its control argument, or in the
+`headers` of `direct()`. With the `secrets` feature active, that header now
+goes out as the call passed it, and the client buys no token when the API
+refuses it. Earlier releases replaced it with a credential of the client's:
+in most targets on every request, and in `ts`, `js`, `py`, `rb` and `php` on
+the request sent again with a token bought after the refusal.
 
 The feature also leaves a header of the `headers` option alone while its
 chain resolves nothing, and with auth off, as a client without the feature

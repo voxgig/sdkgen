@@ -1391,6 +1391,7 @@ class ConstructionTest extends TestCase
         if ('' === $declared || self::keyed()) {
             $this->markTestSkipped('the first set of this SDK places no one header a client could rename');
         }
+        $this->skipResolved();
         $renamed = 'X-App-Id';
         $without = [['auth' => ['name' => $renamed, 'active' => false]]];
         if ([] === self::firstRequired()) {
@@ -1431,13 +1432,22 @@ class ConstructionTest extends TestCase
         }
     }
 
-    // A direct call's headers replace the client's of the same name, so one goes out.
+    // A direct call's headers replace the client's of the same name, and the credential
+    // it would send there, so one goes out.
     public function test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case(): void
     {
-        foreach (array_merge(['x-probe-a'], array_slice(self::headerNames(self::firstSet()), 0, 1)) as $name) {
+        $first = self::firstSet();
+        $cases = [['x-probe-a', ['auth' => self::OFF]]];
+        foreach (array_slice(self::headerNames($first), 0, 1) as $declared) {
+            $cases[] = [$declared, ['auth' => self::OFF]];
+            if (1 === count($first['scheme'])) {
+                $cases[] = [$declared, self::holding(self::firstNeeds(), 'KEYED01')];
+            }
+        }
+        foreach ($cases as [$name, $options]) {
             [$lower, $upper] = self::spellings($name);
             foreach ([[$lower, $upper], [$upper, $lower]] as [$own, $call]) {
-                [, $given] = $this->headersOf(['auth' => self::OFF, 'headers' => [$own => 'CLIENT01']],
+                [, $given] = $this->headersOf(array_merge($options, ['headers' => [$own => 'CLIENT01']]),
                     ['headers' => [$call => 'CALL01']]);
                 $this->assertSame(['CALL01'], self::valuesOf($given, $own), json_encode($given));
             }
@@ -1459,6 +1469,7 @@ class ConstructionTest extends TestCase
         if ([] === $several && [] === $others) {
             $this->markTestSkipped('no set of this SDK leaves a header for the caller to set');
         }
+        $this->skipResolved();
         $given = [];
         $send = function (array $set, string $own, array $keys) use (&$given): string {
             return $this->answer401(array_merge($keys,

@@ -1769,10 +1769,11 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
         const stub = stubfetch({ apiStatus: [401] })
         const sdk = ownSdk(stub, chained(state))
         await sdk.direct({ path: '/thing', ctrl: { headers: { [name]: 'OWN01' } } })
+        await sdk.direct({ path: '/thing', headers: { [name]: 'OWN01' } })
         await byArgument(sdk, name)
 
         assert.equal(stub.token().length, 0, state + ': a token was bought')
-        assert.equal(stub.api().length, 2, state + ': a refusal was retried')
+        assert.equal(stub.api().length, 3, state + ': a refusal was retried')
         seen.own += stub.api().length
         for (const call of stub.api()) {
           assert.deepEqual(valuesOf(call.headers, name), ['OWN01'], state + ': ' + name)

@@ -273,6 +273,32 @@ function helpers.drop_headers(headers, names)
   end
 end
 
+-- The control of a direct call, with the headers it passes beside it over the control's own.
+---@param fetchargs table|nil
+---@return table
+function helpers.direct_ctrl(fetchargs)
+  local ctrl = {}
+  for key, val in pairs(helpers.to_map(vs.getprop(fetchargs, "ctrl")) or {}) do
+    ctrl[key] = val
+  end
+  local own = vs.getprop(fetchargs, "headers")
+  if type(own) == "table" then
+    local headers, names = {}, {}
+    for key, val in pairs(helpers.to_map(ctrl.headers) or {}) do
+      headers[key] = val
+    end
+    for key in pairs(own) do
+      names[#names + 1] = helpers.fold(key)
+    end
+    helpers.drop_headers(headers, names)
+    for key, val in pairs(own) do
+      headers[key] = val
+    end
+    ctrl.headers = headers
+  end
+  return ctrl
+end
+
 
 -- The lower-case names of the headers a call passes itself, as a set.
 ---@param ctx ProjectNameContext

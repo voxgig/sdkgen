@@ -1726,9 +1726,10 @@ describe("secrets", function()
           local label = state .. ", " .. name
           local w, client = chained(state)
           client:direct({ path = "/thing", ctrl = { headers = { [name] = "OWN01" } } })
+          client:direct({ path = "/thing", headers = { [name] = "OWN01" } })
           by_argument(client, name)
           assert.are.equal(0, #w.token(), label .. ": the tokens bought")
-          assert.are.equal(2, #w.api(), label .. ": the requests sent")
+          assert.are.equal(3, #w.api(), label .. ": the requests sent")
           for _, call in ipairs(w.api()) do
             own = own + 1
             assert.are.same({ "OWN01" }, values_of(call, name), label)

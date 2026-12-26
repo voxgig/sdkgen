@@ -1397,10 +1397,11 @@ class TestSecretsBesideACallersHeader(unittest.TestCase):
                 stub = StubFetch([401])
                 sdk = self._ownsdk(stub, self._chained(state))
                 sdk.direct({"path": "/thing", "ctrl": {"headers": {name: "OWN01"}}})
+                sdk.direct({"path": "/thing", "headers": {name: "OWN01"}})
                 self._by_argument(sdk, name)
 
                 self.assertEqual(0, len(stub.token()), state + ": a token was bought")
-                self.assertEqual(2, len(stub.api()), state + ": a refusal was retried")
+                self.assertEqual(3, len(stub.api()), state + ": a refusal was retried")
                 seen["own"] += len(stub.api())
                 for call in stub.api():
                     self.assertEqual(["OWN01"], values_of(call["headers"], name), state + ": " + name)

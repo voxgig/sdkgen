@@ -1147,9 +1147,8 @@ planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
 
 `direct()` and `prepare()` take the same control under `ctrl`, and
 `graphql()` as its last argument. The `headers` that `direct()` and
-`prepare()` take beside `path` also replace the client's of the same name,
-whatever its case, but otherwise count as the client's own: one named as the
-credential header gives way to a credential the client sends.
+`prepare()` take beside `path` are the call's own too, and one of them
+replaces a header of the same name in `ctrl`, whatever its case.
 
 ## Test kit
 

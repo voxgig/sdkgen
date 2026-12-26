@@ -165,11 +165,9 @@ class ProjectNameSDK implements \JsonSerializable
         $utility = $this->_utility;
         $fetchargs = $fetchargs ?? [];
 
-        $ctrl = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "ctrl")) ?? [];
-
         $ctx = ($utility->make_context)([
             "opname" => "prepare",
-            "ctrl" => $ctrl,
+            "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
 
         $path = Struct::getprop($fetchargs, "path") ?? "";
@@ -203,15 +201,6 @@ class ProjectNameSDK implements \JsonSerializable
             "body" => Struct::getprop($fetchargs, "body"),
             "step" => "start",
         ]);
-
-        // These replace the client's of the same name, whatever its case.
-        $uh = Struct::getprop($fetchargs, "headers");
-        if (is_array($uh)) {
-            foreach ($uh as $k => $v) {
-                ProjectNamePrepareHeaders::dropHeaders($ctx->spec->headers, [strtolower((string)$k)]);
-                $ctx->spec->headers[$k] = $v;
-            }
-        }
 
         // A raw request has no point to declare its response type, so it asks
         // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -287,12 +276,9 @@ class ProjectNameSDK implements \JsonSerializable
             return ["ok" => false, "err" => $err];
         }
 
-        $fetchargs = $fetchargs ?? [];
-        $ctrl = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "ctrl")) ?? [];
-
         $ctx = ($utility->make_context)([
             "opname" => "direct",
-            "ctrl" => $ctrl,
+            "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
 
         $url = $fetchdef["url"] ?? "";

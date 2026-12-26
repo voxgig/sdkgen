@@ -1930,10 +1930,13 @@ static void t_calls_own_header_goes_out_as_passed(void) {
       PNError* err = NULL;
       sdk_direct(sdk, cmap(3, "path", v_str("/thing"), "method", v_str("GET"), "ctrl", ctrl), &err);
       CHECK(NULL == err, which);
+      sdk_direct(sdk, cmap(3, "path", v_str("/thing"), "method", v_str("GET"),
+        "headers", cmap(1, name, v_str("OWN01"))), &err);
+      CHECK(NULL == err, which);
       call_by_argument(sdk, name);
 
       CHECK_INT_EQ(r->token, 0, which);
-      CHECK_INT_EQ(r->api, 2, which);
+      CHECK_INT_EQ(r->api, 3, which);
       for (int i = 0; i < r->api; i++) {
         char* values = values_of(r, api_call(r, i), name);
         CHECK_STR_EQ(values, "OWN01", which);

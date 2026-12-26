@@ -185,19 +185,9 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		fetchargs = map[string]any{}
 	}
 
-	var ctrl map[string]any
-	if c := vs.GetProp(fetchargs, "ctrl"); c != nil {
-		if cm, ok := c.(map[string]any); ok {
-			ctrl = cm
-		}
-	}
-	if ctrl == nil {
-		ctrl = map[string]any{}
-	}
-
 	ctx := utility.MakeContext(map[string]any{
 		"opname": "prepare",
-		"ctrl":   ctrl,
+		"ctrl":   DirectCtrl(fetchargs),
 	}, sdk.rootctx)
 
 	path, _ := vs.GetProp(fetchargs, "path").(string)
@@ -237,16 +227,6 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		"body":    vs.GetProp(fetchargs, "body"),
 		"step":    "start",
 	})
-
-	// These replace the client's of the same name, whatever its case.
-	if uh := vs.GetProp(fetchargs, "headers"); uh != nil {
-		if uhm, ok := uh.(map[string]any); ok {
-			for k, v := range uhm {
-				DropHeaders(ctx.Spec.Headers, strings.ToLower(k))
-				ctx.Spec.Headers[k] = v
-			}
-		}
-	}
 
 	// A raw request has no point to declare its response type, so it asks
 	// for the JSON it reads: an API that negotiates on Accept otherwise
@@ -307,23 +287,9 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		return map[string]any{"ok": false, "err": sdk.cleanErr(sdk.rootctx, err)}, nil
 	}
 
-	if fetchargs == nil {
-		fetchargs = map[string]any{}
-	}
-
-	var ctrl map[string]any
-	if c := vs.GetProp(fetchargs, "ctrl"); c != nil {
-		if cm, ok := c.(map[string]any); ok {
-			ctrl = cm
-		}
-	}
-	if ctrl == nil {
-		ctrl = map[string]any{}
-	}
-
 	ctx := utility.MakeContext(map[string]any{
 		"opname": "direct",
-		"ctrl":   ctrl,
+		"ctrl":   DirectCtrl(fetchargs),
 	}, sdk.rootctx)
 
 	url, _ := fetchdef["url"].(string)
@@ -435,9 +401,8 @@ func (sdk *ProjectNameSDK) Graphql(
 
 	// Errors are read BEFORE any status check: a GraphQL parse or validation
 	// failure comes back as HTTP 400 carrying the standard { errors: [...] }
-	// body, and the raw path represents a non-2xx as ok:false with no err —
-	// so returning early on status would discard the server's own
-	// diagnostics, which are the only useful part of that response.
+	// body, and returning early on the status would discard the server's own
+	// diagnostics.
 	errors, _ := vs.GetPath(res, []any{"data", "errors"}).([]any)
 
 	if 0 < len(errors) {

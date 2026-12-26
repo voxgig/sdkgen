@@ -85,6 +85,20 @@ module ProjectNameUtilities
     headers.delete_if { |key, _| names.include?(key.to_s.downcase) } if headers.is_a?(Hash)
   end
 
+  # The control of a direct call, with the headers it passes beside it over the control's own.
+  # @param fetchargs [Hash, nil]
+  # @return [Hash]
+  def self.direct_ctrl(fetchargs)
+    ctrl = (ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}).dup
+    own = ProjectNameStruct.getprop(fetchargs, "headers")
+    if own.is_a?(Hash)
+      headers = (ProjectNameHelpers.to_map(ctrl["headers"]) || {}).dup
+      drop_headers(headers, own.keys.map { |name| name.to_s.downcase })
+      ctrl["headers"] = headers.merge(own)
+    end
+    ctrl
+  end
+
   # The lower-case names of the headers a call passes itself.
   # @param ctx [ProjectNameContext]
   # @return [Array<String>]

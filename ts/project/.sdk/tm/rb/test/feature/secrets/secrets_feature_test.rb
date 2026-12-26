@@ -1745,10 +1745,11 @@ class SecretsFeatureTest < Minitest::Test
     %w[option empty key token].product(OWNED).each do |state, name|
       with_chain(state) do |wire, client|
         client.direct({ "path" => "/thing", "ctrl" => { "headers" => { name => "OWN01" } } })
+        client.direct({ "path" => "/thing", "headers" => { name => "OWN01" } })
         call_by_argument(client, name)
 
         assert_empty wire.token, "#{state}: a token was bought"
-        assert_equal 2, wire.api.length, "#{state}: a refusal was retried"
+        assert_equal 3, wire.api.length, "#{state}: a refusal was retried"
         own += wire.api.length
         wire.api.each do |call|
           assert_equal ["OWN01"], SecretsFeatureTest.values_of(call, name), "#{state}: #{name}"

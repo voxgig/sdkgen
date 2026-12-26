@@ -1956,10 +1956,11 @@ public class SecretsFeatureTest {
         Wire wire = refusing();
         ProjectNameSDK client = liveClient(wire, chained(state));
         client.direct(map("path", "/thing", "ctrl", map("headers", map(name, "OWN01"))));
+        client.direct(map("path", "/thing", "headers", map(name, "OWN01")));
         callByArgument(client, name);
 
         assertEquals(0, wire.token().size(), state + ": a token was bought");
-        assertEquals(2, wire.api().size(), state + ": a refusal was retried");
+        assertEquals(3, wire.api().size(), state + ": a refusal was retried");
         own += wire.api().size();
         for (Call call : wire.api()) {
           assertEquals(List.of("OWN01"), valuesOf(call, name), state + ": " + name + ": " + call.headers);

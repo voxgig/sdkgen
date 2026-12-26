@@ -2969,11 +2969,16 @@ public class SecretsFeatureTest
                         ["headers"] = new Dictionary<string, object?> { [name] = "OWN01" },
                     },
                 });
+                client.Direct(new Dictionary<string, object?>
+                {
+                    ["path"] = "/thing",
+                    ["headers"] = new Dictionary<string, object?> { [name] = "OWN01" },
+                });
                 CallByArgument(client, name);
 
                 var which = state + ": " + name + ": ";
                 Assert.True(0 == w.Token().Count, which + "a token was bought");
-                Assert.True(2 == w.Api().Count, which + "a refusal was retried: " + w.Report());
+                Assert.True(3 == w.Api().Count, which + "a refusal was retried: " + w.Report());
                 own += w.Api().Count;
                 foreach (var call in w.Api())
                 {

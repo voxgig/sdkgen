@@ -1001,6 +1001,10 @@ test('construction: a caller\'s header under a renamed credential', async (t) =>
   if ('' === declared || KEYED) {
     return t.skip('the first set of this SDK places no one header a client could rename')
   }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
+  }
   const renamed = 'X-App-Id'
   const auth = { name: renamed }
   const without = [{ auth: { ...auth, active: false } }, ...(0 === FIRST_REQUIRED.length ? [{ auth }] : [])]
@@ -1037,13 +1041,21 @@ test('construction: a client\'s header replaces a default whatever its case', as
 })
 
 
-// A direct call's headers replace the client's of the same name, so one goes out.
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
 test('construction: a direct call\'s header replaces the client\'s whatever its case', async () => {
-  const names = [...new Set(['x-probe-a', declaredHeader(FIRST?.scheme[0])])].filter((name) => '' !== name)
-  for (const name of names) {
+  const declared = declaredHeader(FIRST?.scheme[0])
+  const cases = [['x-probe-a', { auth: OFF }]]
+  if ('' !== declared) {
+    cases.push([declared, { auth: OFF }])
+  }
+  if ('' !== declared && 1 === FIRST?.scheme.length) {
+    cases.push([declared, holding(FIRST_NEEDS, 'KEYED01')])
+  }
+  for (const [name, options] of cases) {
     const [lower, upper] = spellings(name)
     for (const [client, call] of [[lower, upper], [upper, lower]]) {
-      const { given } = await headersOf({ auth: OFF, headers: { [client]: 'CLIENT01' } },
+      const { given } = await headersOf({ ...options, headers: { [client]: 'CLIENT01' } },
         { headers: { [call]: 'CALL01' } })
       deepStrictEqual(valuesOf(given, name), ['CALL01'], JSON.stringify(given))
     }
@@ -1063,6 +1075,10 @@ test('construction: a caller\'s header beside a set', async (t) => {
     first.some((name) => name.toLowerCase() === declaredHeader(x).toLowerCase())))
   if (0 === several.length && 0 === others.length) {
     return t.skip('no set of this SDK leaves a header for the caller to set')
+  }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
   }
   const given = []
   const send = (set, own, keys) =>

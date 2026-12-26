@@ -192,6 +192,27 @@ void drop_header(voxgig_value* headers, const char* name) {
   }
 }
 
+static voxgig_value* copied(voxgig_value* given) {
+  voxgig_value* out = voxgig_new_map();
+  voxgig_map* m = voxgig_is_map(given) ? voxgig_as_map(given) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) setp(out, m->entries[i].key, v_share(m->entries[i].value));
+  return out;
+}
+
+// The control of a direct call, with the headers it passes beside it over the control's own.
+voxgig_value* direct_ctrl(voxgig_value* fetchargs) {
+  voxgig_value* ctrl = copied(getp(fetchargs, "ctrl"));
+  voxgig_value* own = getp(fetchargs, "headers");
+  if (voxgig_is_map(own)) {
+    voxgig_value* headers = copied(getp(ctrl, "headers"));
+    voxgig_map* m = voxgig_as_map(own);
+    for (size_t i = 0; i < m->len; i++) drop_header(headers, m->entries[i].key);
+    for (size_t i = 0; i < m->len; i++) setp(headers, m->entries[i].key, v_share(m->entries[i].value));
+    setp(ctrl, "headers", headers);
+  }
+  return ctrl;
+}
+
 // The names of the headers a call passes itself.
 HeaderNames own_headers(Context* ctx) {
   HeaderNames own = { NULL, 0 };

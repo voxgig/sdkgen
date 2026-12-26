@@ -80,6 +80,17 @@ internal fun dropHeaders(headers: MutableMap<String, Any?>, names: Collection<St
   headers.keys.removeAll { it.lowercase() in drop }
 }
 
+// The control of a direct call, with the headers it passes beside it over the control's own.
+internal fun directCtrl(fetchargs: Map<String, Any?>): MutableMap<String, Any?> {
+  val ctrl = LinkedHashMap(Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl")).orEmpty())
+  val own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers")) ?: return ctrl
+  val headers = LinkedHashMap(Helpers.toMapAny(ctrl["headers"]).orEmpty())
+  dropHeaders(headers, own.keys)
+  headers.putAll(own)
+  ctrl["headers"] = headers
+  return ctrl
+}
+
 // The lower-case names of the headers a call passes itself.
 internal fun ownHeaders(ctx: Context): List<String> {
   val call = ctx.ctrl.headers?.filterValues { it != null }?.keys ?: setOf()

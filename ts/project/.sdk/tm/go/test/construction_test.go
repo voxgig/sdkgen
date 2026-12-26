@@ -1722,6 +1722,7 @@ func TestConstructionACallersHeaderUnderARenamedCredential(t *testing.T) {
 	if "" == declared || keylessConfigured(atHome(core.ToMapAny(sdk.MakeConfig()["options"]))) {
 		t.Skip("the first set of this SDK places no one header a client could rename")
 	}
+	skipResolved(t)
 	const renamed = "X-App-Id"
 	without := []map[string]any{{"auth": map[string]any{"name": renamed, "active": false}}}
 	if 0 == len(firstPaths("credential", "credential")) {
@@ -1774,20 +1775,28 @@ func TestConstructionAClientsHeaderReplacesADefaultWhateverItsCase(t *testing.T)
 	}
 }
 
-// A direct call's headers replace the client's of the same name, so one goes out.
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
 func TestConstructionADirectCallsHeaderReplacesTheClientsWhateverItsCase(t *testing.T) {
-	names := []string{"x-probe-a"}
-	if first := core.SetSchemes(firstSet()); 0 < len(first) && "" != declaredHeader(first[0]) {
-		names = append(names, declaredHeader(first[0]))
+	type sending struct {
+		name    string
+		options map[string]any
 	}
-	for _, name := range names {
-		both := spellings(name)
+	off := map[string]any{"auth": map[string]any{"active": false}}
+	cases := []sending{{"x-probe-a", off}}
+	if first := core.SetSchemes(firstSet()); 0 < len(first) && "" != declaredHeader(first[0]) {
+		cases = append(cases, sending{declaredHeader(first[0]), off})
+		if 1 == len(first) {
+			cases = append(cases, sending{declaredHeader(first[0]), holding(firstPaths("option", "needs"), "KEYED01")})
+		}
+	}
+	for _, one := range cases {
+		both := spellings(one.name)
 		for i := range both {
-			_, given := headersOf(t, map[string]any{"auth": map[string]any{"active": false},
-				"headers": map[string]any{both[i]: "CLIENT01"}},
+			_, given := headersOf(t, merged(one.options, map[string]any{"headers": map[string]any{both[i]: "CLIENT01"}}),
 				map[string]any{"headers": map[string]any{both[1-i]: "CALL01"}})
-			if values := valuesOf(given, name); 1 != len(values) || "CALL01" != values[0] {
-				t.Errorf("%s over %s: %v", both[1-i], both[i], given)
+			if values := valuesOf(given, one.name); 1 != len(values) || "CALL01" != values[0] {
+				t.Errorf("%s over %s with %v: %v", both[1-i], both[i], one.options, given)
 			}
 		}
 	}
@@ -1822,6 +1831,7 @@ func TestConstructionACallersHeaderBesideASet(t *testing.T) {
 	if 0 == len(several)+len(others) {
 		t.Skip("no set of this SDK leaves a header for the caller to set")
 	}
+	skipResolved(t)
 	send := func(set map[string]any, own string, keys map[string]any) (string, map[string]any) {
 		t.Helper()
 		return answer401(t, naming(merged(keys, map[string]any{"headers": map[string]any{own: "CALLER01"}}), set["name"]))

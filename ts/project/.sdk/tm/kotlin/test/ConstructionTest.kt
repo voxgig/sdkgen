@@ -925,6 +925,7 @@ class ConstructionTest {
     val declared = schemesOf(first).singleOrNull()?.let { declaredHeader(it) }
     assumeTrue(null != declared && !keyed(configured(config)),
       "the first set of this SDK places no one header a client could rename")
+    skipResolved()
     val renamed = "X-App-Id"
     val without = mutableListOf(mapOf("auth" to mapOf("name" to renamed, "active" to false)))
     if (firstRequired(config).isEmpty()) {
@@ -966,15 +967,22 @@ class ConstructionTest {
     }
   }
 
-  // A direct call's headers replace the client's of the same name, so one goes out.
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
   @Test
   fun aDirectCallsHeaderReplacesTheClientsWhateverItsCase() {
-    val names = listOfNotNull("x-probe-a", schemesOf(first).firstOrNull()?.let { declaredHeader(it) })
-    for (name in names) {
+    val switchedOff = mapOf<String, Any?>("auth" to off)
+    val declared = schemesOf(first).firstOrNull()?.let { declaredHeader(it) }
+    val cases = mutableListOf("x-probe-a" to switchedOff)
+    if (null != declared) cases.add(declared to switchedOff)
+    if (null != declared && 1 == schemesOf(first).size) {
+      cases.add(declared to holding(firstNeeds(Config.makeConfig()), "KEYED01"))
+    }
+    for ((name, options) in cases) {
       val (lower, capitalised) = spellings(name)
       for ((client, call) in listOf(lower to capitalised, capitalised to lower)) {
         val given = headersOf(
-          mapOf("auth" to off, "headers" to linkedMapOf<String, Any?>(client to "CLIENT01")),
+          over(options, "headers" to linkedMapOf<String, Any?>(client to "CLIENT01")),
           mapOf("headers" to linkedMapOf<String, Any?>(call to "CALL01"))).second
         assertEquals(listOf("CALL01"), valuesOf(given, name), "$call over $client: $given")
       }
@@ -1001,6 +1009,7 @@ class ConstructionTest {
       }
     }
     assumeTrue(several.isNotEmpty() || others.isNotEmpty(), "no set of this SDK leaves a header for the caller to set")
+    skipResolved()
 
     var beside = 0
     for (set in several) {

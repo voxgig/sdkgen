@@ -1116,6 +1116,20 @@
               :when (contains? names (fold-name k))]
         (.remove ^java.util.Map headers k)))))
 
+(defn direct-ctrl
+  "The control of a direct call, with the headers it passes beside it over the
+  control's own. fetchargs: a java.util.Map, or nil."
+  [fetchargs]
+  (let [copied (fn [given] (java.util.LinkedHashMap. ^java.util.Map (or (to-map given) {})))
+        ctrl (copied (vs/getprop fetchargs "ctrl"))
+        own (to-map (vs/getprop fetchargs "headers"))]
+    (when own
+      (let [headers (copied (vs/getprop ctrl "headers"))]
+        (drop-headers! headers (map fold-name (.keySet ^java.util.Map own)))
+        (.putAll ^java.util.Map headers own)
+        (.put ^java.util.Map ctrl "headers" headers)))
+    ctrl))
+
 (defn own-headers
   "The lower-case names of the headers a call passes itself, a set. ctx: the
   context atom."

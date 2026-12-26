@@ -1956,6 +1956,7 @@ static void a_callers_header_under_a_renamed_credential(void) {
     printf("renamed: skipped, the first set of this SDK places no one header a client could rename\n");
     return;
   }
+  if (resolved_config()) return;
   const char* names[2] = { declared, "X-App-Id" };
   const char* ids[CT_SET_IDS + 1];
   bool open = 0 == first_named("credential", ids);
@@ -2007,17 +2008,23 @@ static void a_clients_header_replaces_a_default_whatever_its_case(void) {
   }
 }
 
-// A direct call's headers replace the client's of the same name, so one goes out.
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
 static void a_direct_calls_header_replaces_the_clients_whatever_its_case(void) {
   voxgig_list* held = first_schemes();
-  const char* names[2] = { "x-probe-a", NULL };
+  const char* names[3] = { "x-probe-a", NULL, NULL };
   for (size_t i = 0; NULL != held && i < held->len && NULL == names[1]; i++) names[1] = declared_header(held->items[i]);
-  for (int i = 0; i < 4; i++) {
+  if (NULL != held && 1 == held->len) names[2] = names[1];
+  const char* ids[CT_SET_IDS + 1];
+  size_t nneeds = first_named("needs", ids);
+  for (int i = 0; i < 6; i++) {
     if (NULL == names[i / 2]) continue;
     char* client = spelled(names[i / 2], 1 == i % 2);
     char* call = spelled(names[i / 2], 0 == i % 2);
-    char* wire = sent_with(cmap(2, "auth", off(), "headers", cmap(1, client, v_str("CLIENT01"))),
-      cmap(1, call, v_str("CALL01")), call);
+    voxgig_value* opts = cmap(1, "headers", cmap(1, client, v_str("CLIENT01")));
+    if (i < 4) setp(opts, "auth", off());
+    for (size_t k = 0; 4 <= i && k < nneeds; k++) place(opts, home_of(ids[k]), v_str("KEYED01"), false);
+    char* wire = sent_with(opts, cmap(1, call, v_str("CALL01")), call);
     CHECK(sent_once(BOUND_HEADERS, call, "CALL01"), NULL == wire ? call : wire);
     free(wire);
     free(call);
@@ -2075,6 +2082,7 @@ static void a_callers_header_beside_a_set(void) {
   const char* bare = "request: 401: Unauthorized";
   voxgig_list* all = ct_sets();
   voxgig_list* first = first_schemes();
+  if (NULL != first && resolved_config()) return;
   int beside = 0, dropped = 0, kept = 0;
   bool leaves = false;
   for (size_t i = 0; NULL != all && i < all->len; i++) {

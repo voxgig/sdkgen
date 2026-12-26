@@ -106,6 +106,26 @@ public static partial class SdkUtility
         }
     }
 
+    // The control of a direct call, with the headers it passes beside it over the control's own.
+    internal static Dictionary<string, object?> DirectCtrl(Dictionary<string, object?>? fetchargs)
+    {
+        var ctrl = Copied(StructUtils.GetProp(fetchargs, "ctrl"));
+        if (Helpers.ToMapAny(StructUtils.GetProp(fetchargs, "headers")) is { } own)
+        {
+            var headers = Copied(StructUtils.GetProp(ctrl, "headers"));
+            DropHeaders(headers, own.Keys);
+            foreach (var kv in own)
+            {
+                headers[kv.Key] = kv.Value;
+            }
+            ctrl["headers"] = headers;
+        }
+        return ctrl;
+    }
+
+    private static Dictionary<string, object?> Copied(object? val)
+        => new(Helpers.ToMapAny(val) ?? new Dictionary<string, object?>());
+
     // The lower-case names of the headers a call passes itself.
     internal static List<string> OwnHeaders(Context ctx)
     {

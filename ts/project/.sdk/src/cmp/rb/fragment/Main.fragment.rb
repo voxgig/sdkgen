@@ -142,11 +142,9 @@ class ProjectNameSDK
     utility = @_utility
     fetchargs ||= {}
 
-    ctrl = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}
-
     ctx = utility.make_context.call({
       "opname" => "prepare",
-      "ctrl" => ctrl,
+      "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
 
     path = ProjectNameStruct.getprop(fetchargs, "path") || ""
@@ -179,15 +177,6 @@ class ProjectNameSDK
       "body" => ProjectNameStruct.getprop(fetchargs, "body"),
       "step" => "start",
     })
-
-    # These replace the client's of the same name, whatever its case.
-    uh = ProjectNameStruct.getprop(fetchargs, "headers")
-    if uh.is_a?(Hash)
-      uh.each do |k, v|
-        ProjectNameUtilities.drop_headers(ctx.spec.headers, [k.to_s.downcase])
-        ctx.spec.headers[k] = v
-      end
-    end
 
     # A raw request has no point to declare its response type, so it asks
     # for the JSON it reads: an API that negotiates on Accept otherwise
@@ -251,12 +240,9 @@ class ProjectNameSDK
       return { "ok" => false, "err" => err }
     end
 
-    fetchargs ||= {}
-    ctrl = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}
-
     ctx = utility.make_context.call({
       "opname" => "direct",
-      "ctrl" => ctrl,
+      "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
 
     url = fetchdef["url"] || ""

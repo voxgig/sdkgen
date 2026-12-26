@@ -407,6 +407,12 @@ object SdkConstructionTestMain {
       println("SKIP renamed: the first set of this SDK places no one header a client could rename")
       return
     }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
+    }
     val fails = rep.failures.size()
     val renamed = "X-App-Id"
     val without = om("auth" -> om("name" -> renamed, "active" -> java.lang.Boolean.FALSE)) ::
@@ -448,11 +454,16 @@ object SdkConstructionTestMain {
     }
   }
 
-  // A direct call's headers replace the client's of the same name, so one goes out.
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
   private def directHeaders(rep: SdkTestReport): Unit = rep.scope("directheaders") {
-    for (name <- "x-probe-a" :: schemesOf(FIRST).headOption.flatMap(s => Option(declaredHeader(s))).toList;
+    val switchedOff = om("auth" -> authOff())
+    val declared = schemesOf(FIRST).headOption.flatMap(s => Option(declaredHeader(s))).toList
+    val keyed = declared.filter(_ => 1 == schemesOf(FIRST).size)
+      .map(name => (name, holding(firstNeeds(Config.makeConfig()), "KEYED01")))
+    for ((name, options) <- ("x-probe-a" :: declared).map(name => (name, switchedOff)) ++ keyed;
          (own, call) <- spellings(name).zip(spellings(name).reverse)) {
-      val wire = headersOf(rep, om("auth" -> authOff(), "headers" -> om(own -> "CLIENT01")),
+      val wire = headersOf(rep, over(options, "headers" -> om(own -> "CLIENT01")),
         "headers" -> om(call -> "CALL01"))._2
       rep.check("directheaders.once", List("CALL01") == valuesOf(wire, name), call + " over " + own + ": " + wire)
     }
@@ -1216,6 +1227,12 @@ object SdkConstructionTestMain {
     if (several.isEmpty && others.isEmpty) {
       println("SKIP sets: no set of this SDK leaves a header for the caller to set")
       return
+    }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
     }
     val fails = rep.failures.size()
     var beside = 0

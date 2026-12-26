@@ -1531,8 +1531,8 @@ scheme's, of that set or of the API's first set. The header of a scheme that
 it holds no credential for stays, and goes out beside the credentials of the
 others. A client that sends no credential sends the `headers` option as
 written. A header that a call passes itself, as an argument its operation
-declares or in the `headers` of its control argument, goes out as passed
-whatever the client holds.
+declares, in the `headers` of its control argument, or in the `headers` of
+`direct()` and `prepare()`, goes out as passed whatever the client holds.
 
 Generation warns where the API's first set needs a feature the model leaves
 off: `hmac` for a scheme that signs, and `secrets` for one that buys its

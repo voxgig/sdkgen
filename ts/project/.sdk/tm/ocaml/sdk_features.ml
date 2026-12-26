@@ -2743,7 +2743,7 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
 let prepare (client : sdk_client) (fetchargs : value) : value =
   let u = client.cl_utility in
   let fetchargs = if is_noval fetchargs then empty_map () else fetchargs in
-  let ctrl = match to_map (getp fetchargs "ctrl") with Map _ as m -> m | _ -> empty_map () in
+  let ctrl = direct_ctrl fetchargs in
   let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "prepare"; cs_ctrl = Some ctrl } client.cl_rootctx in
   let text id = match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "" in
   let path = match getp fetchargs "path" with Str s -> s | _ -> "" in
@@ -2764,12 +2764,6 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
                          ("query", query); ("headers", headers); ("body", getp fetchargs "body");
                          ("step", Str "start")]) in
   ctx.c_spec <- Some sp;
-  (match getp fetchargs "headers" with
-   | Map _ as uh ->
-     List.iter (fun k ->
-         drop_headers sp.sp_headers [String.lowercase_ascii k];
-         setp sp.sp_headers k (getp uh k)) (keysof uh)
-   | _ -> ());
   (* A raw request has no point to declare its response type, so it asks for
    * the JSON it reads: an API that negotiates on Accept otherwise answers in
    * its own default format. A caller's own accept wins. *)
@@ -2805,7 +2799,7 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
   match (try `Ok (prepare client fetchargs) with Sdk_error_exc e -> `Err e) with
   | `Err e -> jo [("ok", Bool false); ("err", err_to_value e)]
   | `Ok fetchdef ->
-    let ctrl = match to_map (getp fetchargs "ctrl") with Map _ as m -> m | _ -> empty_map () in
+    let ctrl = direct_ctrl fetchargs in
     let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "direct"; cs_ctrl = Some ctrl } client.cl_rootctx in
     let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
     let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in

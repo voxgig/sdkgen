@@ -1782,10 +1782,11 @@ object SecretsTestMain {
       w.apistatus = List(401)
       val client = secretsClient(w, chained(state)*)
       client.direct(jmap("path" -> "/thing", "ctrl" -> jmap("headers" -> jmap(name -> "OWN01"))))
+      client.direct(jmap("path" -> "/thing", "headers" -> jmap(name -> "OWN01")))
       callByArgument(client, name)
 
       eqi(label + ".bought", 0, w.token().length)
-      eqi(label + ".requests", 2, w.api().length)
+      eqi(label + ".requests", 3, w.api().length)
       own += w.api().length
       for (call <- w.api()) {
         val held = List("OWN01") == valuesOf(call, name)
