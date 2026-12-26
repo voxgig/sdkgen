@@ -500,13 +500,13 @@ pub fn register_location(ctx: &Rc<Context>, requested: &str, headers: &Value) {
     }
 }
 
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if b'%' == bytes[i] && i + 3 <= bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+        if b'%' == bytes[i] {
+            if let Some(b) = text.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
                 out.push(b);
                 i += 3;
                 continue;

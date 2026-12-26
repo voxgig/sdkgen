@@ -22,7 +22,7 @@ use crate::utility::option::{
     slot_id,
 };
 use crate::utility::prepare_headers::{
-    cookie_keep, drop_caller_headers, drop_headers, own_headers, scheme_headers,
+    drop_caller, drop_headers, own_names, scheme_names, sent_cookies, set_cookies,
 };
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
@@ -760,7 +760,7 @@ fn transport(
     fetchdef: &Value,
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
-    let own = own_headers(ctx);
+    let own = own_names(ctx);
     let (owned, alone, exchanging) = {
         let s = state.borrow();
         let owned = s.target.map_or(false, |i| owns(&s, &own, &s.schemes[i]));
@@ -786,7 +786,8 @@ fn transport(
 
 // prepare_auth runs before the chain is asked here, at the transport, so each
 // scheme of the set whose credential the chain resolved, or the exchange holds,
-// is placed again where prepare_auth places it. A signing scheme is the hmac
+// is placed again where prepare_auth places it, over what the caller set under
+// a scheme's name and beside what the call passes. A signing scheme is the hmac
 // feature's, which reads the resolved key itself.
 fn place(state: &Rc<RefCell<SecretsState>>, own: &[String], url: &str, fetchdef: &Value) -> String {
     let (schemes, target, exchanging, cred, held, rootctx, on) = {
@@ -832,20 +833,22 @@ fn place(state: &Rc<RefCell<SecretsState>>, own: &[String], url: &str, fetchdef:
         }
     }
 
-    if let (false, Some(ctx)) = (tokens.is_empty(), rootctx.upgrade()) {
-        drop_caller_headers(&ctx, &getp(fetchdef, "headers"), own, &lacking);
-    }
     let mut sent = url.to_string();
+    if let (false, Some(ctx)) = (tokens.is_empty(), rootctx.upgrade()) {
+        for name in drop_caller(&ctx, &getp(fetchdef, "headers"), own, &lacking) {
+            sent = requery(&sent, &name, None);
+        }
+    }
     for (scheme, token) in &tokens {
         sent = replace(state, &sent, fetchdef, scheme, token);
     }
     sent
 }
 
-// Whether a call's own headers hold the one a scheme's credential goes in.
+// Whether a call passes a scheme's credential itself.
 fn owns(s: &SecretsState, own: &[String], scheme: &Value) -> bool {
     s.rootctx.upgrade().map_or(false, |ctx| {
-        scheme_headers(&ctx, std::slice::from_ref(scheme), s.lone).iter().any(|name| own.contains(name))
+        scheme_names(&ctx, std::slice::from_ref(scheme), s.lone).iter().any(|name| own.contains(name))
     })
 }
 
@@ -951,9 +954,9 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token:
 // A scheme's credential where prepare_auth places it: a set of one scheme
 // takes the client's auth.name and auth.prefix options. Answers the URL to send.
 fn replace(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, scheme: &Value, token: &str) -> String {
-    let (lone, rootctx, cleancfg, on) = {
+    let (lone, rootctx, cleancfg) = {
         let s = state.borrow();
-        (s.lone, s.rootctx.clone(), s.cleancfg.clone(), authon(&s))
+        (s.lone, s.rootctx.clone(), s.cleancfg.clone())
     };
 
     let auth = getp(scheme, "auth");
@@ -970,11 +973,8 @@ fn replace(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, schem
         _ => declared,
     };
 
-    // Suppressed auth removes it, as prepare_auth places none.
-    let token = if on { Some(token) } else { None };
-
     if "query" == credin {
-        return requery(url, &name, token);
+        return requery(url, &name, Some(token));
     }
 
     let headers = getp(fetchdef, "headers");
@@ -983,13 +983,12 @@ fn replace(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, schem
     }
 
     if "cookie" == credin {
-        recookie(&headers, &name, token);
+        let mut cookies = sent_cookies(&headers, &[name.clone()]);
+        cookies.push(format!("{}={}", name, token));
+        set_cookies(&headers, &cookies);
         return url.to_string();
     }
 
-    let Some(token) = token else {
-        return url.to_string();
-    };
     let name = name.to_ascii_lowercase();
     drop_headers(&headers, &[name.clone()]);
 
@@ -1032,25 +1031,6 @@ fn requery(url: &str, name: &str, token: Option<&str>) -> String {
     }
     kept.extend(fresh);
     format!("{}{}{}{}", base, if kept.is_empty() { "" } else { "?" }, kept.join("&"), fragment)
-}
-
-// The cookie header with the credential's cookie holding the token, every
-// other cookie kept. No token leaves no cookie of that name, and no header
-// when no cookie is left.
-fn recookie(headers: &Value, name: &str, token: Option<&str>) {
-    let existing = match getp(headers, "cookie") {
-        Value::Str(s) => s,
-        _ => String::new(),
-    };
-    let mut kept = cookie_keep(&existing, &[name.to_string()]);
-    if let Some(token) = token {
-        kept.push(format!("{}={}", name, token));
-    }
-    if kept.is_empty() {
-        vs::del_prop(headers.clone(), &Value::str("cookie"));
-    } else {
-        setp(headers, "cookie", Value::str(kept.join("; ")));
-    }
 }
 
 // Under Basic the token is the user half: prepare_auth's pair.

@@ -8,10 +8,10 @@ use crate::core::context::{Context, CtxSpec};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, get_str, getp, getpath, jo, setp, to_int, to_map};
 use crate::core::spec::Spec;
-use crate::core::types::{FeatureRef, FetcherFn};
+use crate::core::types::{FeatureRef, FetcherFn, OutVal};
 use crate::core::utility_type::Utility;
 use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
-use crate::utility::prepare_headers::direct_ctrl;
+use crate::utility::prepare_headers::{copied, direct_ctrl};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -168,6 +168,7 @@ impl ProjectNameSDK {
             },
             Some(&self.get_root_ctx()),
         );
+        ctx.out_set("direct", OutVal::Val(fetchargs.clone()));
 
         let urlpath = get_str(&fetchargs, "path").unwrap_or_default();
         let method = get_str(&fetchargs, "method")
@@ -188,10 +189,7 @@ impl ProjectNameSDK {
         }
 
         let params = crate::utility::param::direct_params(&ctx, &urlpath, &to_map(&getp(&fetchargs, "params")));
-        let query = match to_map(&getp(&fetchargs, "query")) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
+        let query = copied(&getp(&fetchargs, "query"));
 
         let headers = utility.prepare_headers(&ctx);
 
@@ -281,6 +279,7 @@ impl ProjectNameSDK {
             },
             Some(&self.get_root_ctx()),
         );
+        ctx.out_set("direct", OutVal::Val(fetchargs.clone()));
 
         let url = get_str(&fetchdef, "url").unwrap_or_default();
         let fetched = utility.fetch(&ctx, &url, &fetchdef);

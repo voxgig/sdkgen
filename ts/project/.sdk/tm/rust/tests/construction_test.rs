@@ -518,6 +518,58 @@ fn values_of(wire: &Wire, name: &str) -> Vec<String> {
     wire.1.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone()).collect()
 }
 
+// Where a scheme sends its credential, and under what name, a header's in lower case.
+fn sent_at(scheme: &Value) -> (String, String) {
+    let auth = getp(scheme, "auth");
+    let place = get_str(&auth, "in").filter(|place| !place.is_empty()).unwrap_or_else(|| "header".to_string());
+    let name = get_str(&auth, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| "Authorization".to_string());
+    if "header" == place {
+        return (place, name.to_lowercase());
+    }
+    (place, name)
+}
+
+// The option that sets a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+fn ways(scheme: &Value, value: &str) -> Vec<(&'static str, Value)> {
+    let (place, name) = sent_at(scheme);
+    let (key, text) = match place.as_str() {
+        "query" => return vec![("params", header(&name, value))],
+        "cookie" => ("cookie".to_string(), format!("theme=dark; {}={}", name, value)),
+        _ => (name, value.to_string()),
+    };
+    spellings(&key).iter().map(|own| ("headers", header(own, &text))).collect()
+}
+
+fn scheme_at(place: &str, name: &str) -> Value {
+    jo(vec![("auth", jo(vec![("in", Value::str(place)), ("name", Value::str(name))]))])
+}
+
+// The schemes of the first set that place a credential, where a signer signs.
+fn first_placers() -> Vec<Value> {
+    let first = sets().first().map(|set| items(set, "scheme")).unwrap_or_default();
+    first.into_iter().filter(|scheme| !kind_is(scheme, "hmac")).collect()
+}
+
+// A key for the first set, which may need no option.
+fn first_keys(value: &str) -> Value {
+    let needs = first_named("needs");
+    if needs.is_empty() {
+        return at_path(&credential(Value::str(value), Value::Noval, None));
+    }
+    let opts = Value::empty_map();
+    for path in needs {
+        place(&opts, &path, Value::str(value), false);
+    }
+    opts
+}
+
+// A value that went out as a credential is one the cleaned copies mask.
+fn registered(client: &Rc<ProjectNameSDK>, value: &str) -> bool {
+    let cleaned = client.get_utility().clean(&client.get_root_ctx(), &header("probe", value));
+    !format!("{:?}", cleaned).contains(value)
+}
+
 // What the last request carried: its URL and every header.
 fn wire_text(sent: &Sent) -> String {
     sent.borrow().last().map_or_else(String::new, |(url, headers)| format!("{} {:?}", url, headers))
@@ -717,39 +769,7 @@ fn construction_keyless_401() {
         return;
     }
 
-    let (fetch, given) = answering(401.0, "Unauthorized");
-    let point = || jo(vec![
-        ("parts", ja(vec![])),
-        ("args", jo(vec![("params", ja(vec![]))])),
-        ("params", ja(vec![])),
-        ("alias", jo(vec![])),
-        ("transform", jo(vec![])),
-    ]);
-
-    // The extra options sit at the paths this SDK sets them.
-    let answer = |extra: Value| -> String {
-        let opts = at_path(&jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch.clone())]))]));
-        if let Value::Map(extra) = extra {
-            for (key, val) in extra.borrow().iter() {
-                place(&opts, key, val.clone(), false);
-            }
-        }
-        let client = ProjectNameSDK::new(opts).unwrap_or_else(|err| panic!("no client: {}", err.msg));
-        let utility = client.get_utility();
-        let ctx = utility.make_context(
-            CtxSpec { opname: Some("list".to_string()), point: Some(point()), ..Default::default() },
-            Some(&client.get_root_ctx()),
-        );
-        utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
-        utility.make_request(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
-        utility.make_response(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
-        let result = ctx.result.borrow().clone().expect("a result");
-        let result = result.borrow();
-        let err = result.err.clone().expect("an error");
-        assert_eq!(err.code, "request_status", "{}", err.msg);
-        assert_eq!(result.status, 401);
-        err.msg
-    };
+    let answer = |options: Value| answer_401(options, None, Value::Noval).said;
     // Options holding a value at each of these paths.
     let paths_holding = |paths: &[String], value: &str| {
         let opts = Value::empty_map();
@@ -779,60 +799,46 @@ fn construction_keyless_401() {
             format!("{}: auth is switched off for this client", bare));
         println!("keyless: 401 with auth off says so");
     }
-    let keys = || if needs.is_empty() {
-        at_path(&credential(Value::str("k1"), Value::Noval, None))
-    } else {
-        paths_holding(&needs, "k1")
-    };
-    let keyed = answer(keys());
+    let keyed = answer(first_keys("k1"));
     assert_eq!(keyed, bare);
     println!("keyless: 401 with a credential reads {}", keyed);
     if !required.is_empty() {
         return;
     }
 
-    // The caller's own header under the scheme's name, in lower case and with its
-    // first letter upper case: it goes out where the client places no credential
-    // and gives way to the one it places, one header either way, and the refusal
-    // names no option. A set of several schemes has no one name.
-    let first = sets().first().cloned();
-    let lone = first.as_ref().map_or(true, |set| 1 == items(set, "scheme").len());
-    let auth = match first.as_ref().map(|set| getp(&items(set, "scheme")[0], "auth")) {
-        Some(auth @ Value::Map(_)) => auth,
-        _ => getp(&options, "auth"),
-    };
-    // The config omits the name where it is the default.
-    let lower = get_str(&auth, "name")
-        .unwrap_or_else(|| if needs.is_empty() { String::new() } else { "authorization".to_string() })
-        .to_lowercase();
-    let place_at = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
-    if !lone || "header" != place_at || lower.is_empty() {
-        println!("keyless: 401 with the caller's own header: none, the scheme places no header");
+    // What the caller sets under the scheme's name goes out where the client
+    // places no credential and gives way to the one it places, once either way,
+    // and the refusal names no option. A set of several schemes has no one name.
+    let first = sets().first().map(|set| items(set, "scheme")).unwrap_or_default();
+    let scheme = first.first().cloned().unwrap_or_else(|| jo(vec![("auth", getp(&options, "auth"))]));
+    if 1 < first.len() || (needs.is_empty() && get_str(&getp(&scheme, "auth"), "name").is_none()) {
+        println!("keyless: 401 with the caller's own credential: none, the first set has no one name");
         return;
     }
     let (mut sent, mut replaced, mut read) = (0, 0, 0);
-    for own in spellings(&lower) {
-        for way in ["no key", "auth off", "a key"] {
-            let extra = if "a key" == way { keys() } else { Value::empty_map() };
-            if "auth off" == way {
-                place_all(&extra, vec![("auth", off())]);
+    for way in ways(&scheme, "OWN01") {
+        for set in ["no key", "auth off", "a key"] {
+            let given = if "a key" == set { first_keys("k1") } else { Value::empty_map() };
+            if "auth off" == set {
+                place_all(&given, vec![("auth", off())]);
             }
-            place_all(&extra, vec![("headers", header(&own, "OWN01"))]);
-            let said = answer(extra);
-            let wire = given.borrow().last().cloned().unwrap_or_default();
-            let values = values_of(&wire, &lower);
-            assert_eq!(values.len(), 1, "{} with {}: {:?}", own, way, wire);
-            assert_eq!("OWN01" != values[0], "a key" == way, "{} with {}: {:?}", own, way, wire);
-            assert_eq!(said, bare, "{} with {}", own, way);
-            if "a key" == way {
+            place_all(&given, vec![way.clone()]);
+            let got = answer_401(given, Some(&scheme), Value::Noval);
+            let value = carried(&got.wire, &scheme).unwrap_or_default();
+            if "a key" == set {
+                assert!(!value.is_empty() && !value.contains("OWN01") && !value.contains(", "),
+                    "{:?} with {}: {:?}", way, set, got.wire);
                 replaced += 1;
             } else {
+                assert_eq!(value, "OWN01", "{:?} with {}: {:?}", way, set, got.wire);
                 sent += 1;
             }
+            assert_eq!(got.said, bare, "{:?} with {}", way, set);
             read += 1;
         }
     }
-    println!("keyless: 401 with the caller's own header: sent {}, replaced {}, bare {}", sent, replaced, read);
+    println!("keyless: 401 with the caller's own {}: sent {}, replaced {}, bare {}",
+        sent_at(&scheme).0, sent, replaced, read);
 }
 
 // A value of the kind an option's earlier form took, beneath a path no option has.
@@ -1198,9 +1204,16 @@ fn buildable(set: &Value) -> bool {
     !signing(set) || fh_has_feature("hmac") || required_of(set).is_empty()
 }
 
-// The message of a request the server refused as unauthorized, and what it
-// carried, for a client of these options.
-fn answer_401(options: Value) -> (String, Wire) {
+struct Refused {
+    client: Rc<ProjectNameSDK>,
+    wire: Wire,
+    said: String,
+}
+
+// A request the server refuses as unauthorized, for a client of these options:
+// what it sent, and the message. Its operation declares the scheme's name as an
+// argument, which the match gives or not.
+fn answer_401(options: Value, scheme: Option<&Value>, reqmatch: Value) -> Refused {
     let (fetch, sent) = answering(401.0, "Unauthorized");
     let given = jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch)]))]);
     if let Value::Map(map) = &options {
@@ -1210,15 +1223,25 @@ fn answer_401(options: Value) -> (String, Wire) {
     }
     let client = ProjectNameSDK::new(at_path(&given)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
     let utility = client.get_utility();
+    let args = jo(vec![("params", ja(vec![]))]);
+    if let Some((place, name)) = scheme.map(sent_at) {
+        let arg = jo(vec![("name", Value::str(&name)), ("orig", Value::str(&name)), ("kind", Value::str(&place))]);
+        setp(&args, &place, ja(vec![arg]));
+    }
     let point = jo(vec![
         ("parts", ja(vec![])),
-        ("args", jo(vec![("params", ja(vec![]))])),
+        ("args", args),
         ("params", ja(vec![])),
         ("alias", jo(vec![])),
         ("transform", jo(vec![])),
     ]);
     let ctx = utility.make_context(
-        CtxSpec { opname: Some("list".to_string()), point: Some(point), ..Default::default() },
+        CtxSpec {
+            opname: Some("list".to_string()),
+            point: Some(point),
+            reqmatch: Some(reqmatch),
+            ..Default::default()
+        },
         Some(&client.get_root_ctx()),
     );
     utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
@@ -1227,9 +1250,10 @@ fn answer_401(options: Value) -> (String, Wire) {
     let result = ctx.result.borrow().clone().expect("a result");
     let result = result.borrow();
     let err = result.err.clone().expect("an error");
+    assert_eq!(err.code, "request_status", "{}", err.msg);
     assert_eq!(result.status, 401, "{}", err.msg);
     let wire = sent.borrow().last().cloned().unwrap_or_default();
-    (err.msg, wire)
+    Refused { client, wire, said: err.msg }
 }
 
 // A set is named by its schemes' declared names joined by +, in any order; a
@@ -1393,14 +1417,14 @@ fn construction_a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix() {
 }
 
 // A client of these options, and what one direct call of it carried.
-fn sent_with(options: Value, headers: Value) -> (Rc<ProjectNameSDK>, Wire) {
+fn sent_with(options: Value, call: Vec<(&str, Value)>) -> (Rc<ProjectNameSDK>, Wire) {
     let (fetch, sent) = recording();
     let opts = vs::clone(&options);
     place_all(&opts, vec![("base", Value::str(KEYLESS_BASE)), ("system.fetch", fetch)]);
     let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
-    let res = client
-        .direct(jo(vec![("path", Value::str("/probe")), ("method", Value::str("GET")), ("headers", headers)]))
-        .unwrap_or_else(|err| panic!("{}", err.msg));
+    let mut args = vec![("path", Value::str("/probe")), ("method", Value::str("GET"))];
+    args.extend(call);
+    let res = client.direct(jo(args)).unwrap_or_else(|err| panic!("{}", err.msg));
     assert!(matches!(getp(&res, "ok"), Value::Bool(true)), "the request failed: {:?}", get_str(&res, "err"));
     assert_eq!(sent.borrow().len(), 1, "one request");
     let wire = sent.borrow()[0].clone();
@@ -1428,11 +1452,10 @@ fn pct_decode(text: &str) -> String {
 
 // What one request carries under a scheme, where that scheme places it.
 fn carried(wire: &Wire, scheme: &Value) -> Option<String> {
-    let auth = getp(scheme, "auth");
-    let name = get_str(&auth, "name").unwrap_or_else(|| "Authorization".to_string());
+    let (place, name) = sent_at(scheme);
     let url = &wire.0;
     let mut found: Vec<String> = Vec::new();
-    match get_str(&auth, "in").as_deref().unwrap_or("header") {
+    match place.as_str() {
         "query" => {
             if let Some((_, query)) = url.split_once('?') {
                 for pair in query.split('&') {
@@ -1444,7 +1467,7 @@ fn carried(wire: &Wire, scheme: &Value) -> Option<String> {
             }
         }
         "cookie" => {
-            for piece in values_of(wire, "cookie").join("; ").split(';') {
+            for piece in values_of(wire, "cookie").join(", ").split(';') {
                 let (key, val) = piece.trim().split_once('=').unwrap_or((piece.trim(), ""));
                 if name == key {
                     found.push(val.to_string());
@@ -1505,7 +1528,7 @@ fn construction_a_set_of_several_schemes_places_each_credential_where_its_scheme
             ways.push(keys);
         }
         for options in ways {
-            let (_, wire) = sent_with(quietly(options), Value::Noval);
+            let (_, wire) = sent_with(quietly(options), vec![]);
             for (scheme, (value, second)) in held.iter().zip(&own) {
                 let value = if kind_is(scheme, "basic") {
                     base64_encode(format!("{}:{}", value, second).as_bytes())
@@ -1522,67 +1545,51 @@ fn construction_a_set_of_several_schemes_places_each_credential_where_its_scheme
         count, several.len());
 }
 
-// The header a scheme's credential goes in, where it goes in one.
-fn declared_header(scheme: &Value) -> Option<String> {
-    let auth = getp(scheme, "auth");
-    let place_in = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
-    if kind_is(scheme, "hmac") || "header" != place_in {
-        return None;
-    }
-    Some(get_str(&auth, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| "Authorization".to_string()))
-}
-
-fn first_headers() -> Vec<String> {
-    let first = sets().first().map(|set| items(set, "scheme")).unwrap_or_default();
-    first.iter().filter_map(declared_header).collect()
-}
-
-// auth.name moves the credential of a set of one scheme. The caller's header
+// auth.name moves the credential of a set of one scheme. What the caller sets
 // under either name goes out where the client places none, and is a value to
 // clean; both names give way to a credential the client places.
 #[test]
-fn construction_a_callers_header_under_a_renamed_credential() {
+fn construction_what_a_caller_sets_under_a_renamed_credential() {
     let lone = sets().first().is_some_and(|set| 1 == items(set, "scheme").len());
-    let declared = first_headers().first().cloned().filter(|_| lone);
+    let declared = first_placers().first().cloned().filter(|_| lone);
     let (Some(declared), false) = (declared, keyed_config(&at_home(&getp(&make_config(), "options")))) else {
-        println!("renamed: skipped, the first set of this SDK places no one header a client could rename");
+        println!("renamed: skipped, the first set of this SDK places no one credential a client could rename");
         return;
     };
     if resolved_config() {
         return;
     }
     let renamed = "X-App-Id";
+    let place = sent_at(&declared).0;
+    let moved = scheme_at(&place, renamed);
     let mut without = vec![vec![("auth.active", Value::Bool(false))]];
     if first_named("credential").is_empty() {
         without.push(vec![]);
     }
     let (mut sent, mut replaced) = (0, 0);
-    for own in spellings(&declared).into_iter().chain(spellings(renamed)) {
-        let options = |more: Vec<(&str, Value)>| {
-            let opts = Value::empty_map();
-            place_all(&opts, vec![("auth.name", Value::str(renamed)), ("headers", header(&own, "RENAMED01"))]);
-            place_all(&opts, more);
-            opts
-        };
-        for more in &without {
-            let (client, wire) = sent_with(options(more.clone()), Value::Noval);
-            let held: Vec<&str> =
-                wire.1.iter().filter(|(_, value)| value.contains("RENAMED01")).map(|(name, _)| name.as_str()).collect();
-            assert_eq!(held, [own.as_str()], "{} with {:?}: {:?}", own, more, wire);
-            let cleaned = client.get_utility().clean(&client.get_root_ctx(), &header("probe", "RENAMED01"));
-            assert!(!format!("{:?}", cleaned).contains("RENAMED01"), "{} went out unregistered", own);
-            sent += 1;
+    for scheme in [&declared, &moved] {
+        for way in ways(scheme, "RENAMED01") {
+            let answer = |opts: Value| {
+                place_all(&opts, vec![("auth.name", Value::str(renamed)), way.clone()]);
+                answer_401(opts, Some(scheme), Value::Noval)
+            };
+            for more in &without {
+                let opts = Value::empty_map();
+                place_all(&opts, more.clone());
+                let got = answer(opts);
+                assert_eq!(carried(&got.wire, scheme).as_deref(), Some("RENAMED01"),
+                    "{:?} with {:?}: {:?}", way, more, got.wire);
+                assert!(registered(&got.client, "RENAMED01"), "{:?} went out unregistered", way);
+                sent += 1;
+            }
+            let wire = answer(first_keys("KEYED01")).wire;
+            let value = carried(&wire, &moved).unwrap_or_default();
+            assert!(!value.is_empty() && !value.contains(", ") && !format!("{:?}", wire).contains("RENAMED01"),
+                "{:?} went out beside the credential: {:?}", way, wire);
+            replaced += 1;
         }
-        let opts = options(vec![]);
-        for path in first_named("needs") {
-            place(&opts, &path, Value::str("KEYED01"), false);
-        }
-        let (_, wire) = sent_with(opts, Value::Noval);
-        assert!(!format!("{:?}", wire).contains("RENAMED01"), "{} went out beside the credential: {:?}", own, wire);
-        assert_eq!(values_of(&wire, renamed).len(), 1, "{}: {:?}", own, wire);
-        replaced += 1;
     }
-    println!("renamed: the caller's header went out {} time(s) and gave way {} time(s)", sent, replaced);
+    println!("renamed: the caller's {} went out {} time(s) and gave way {} time(s)", place, sent, replaced);
 }
 
 // A client's header replaces the default of the same name, so one goes out.
@@ -1597,105 +1604,117 @@ fn construction_a_clients_header_replaces_a_default_whatever_its_case() {
         for own in spellings(&name) {
             let options = Value::empty_map();
             place_all(&options, vec![("auth", off()), ("headers", header(&own, "CLIENT01"))]);
-            let (_, wire) = sent_with(options, Value::Noval);
+            let (_, wire) = sent_with(options, vec![]);
             assert_eq!(values_of(&wire, &name), ["CLIENT01"], "{}: {:?}", own, wire);
         }
     }
 }
 
-// A direct call's headers replace the client's of the same name, and the credential
-// it would send there, so one goes out.
+// What a call passes under a name, itself or as its operation's argument, goes
+// out in place of the client's and of the credential, and the call is not changed.
 #[test]
-fn construction_a_direct_calls_header_replaces_the_clients_whatever_its_case() {
+fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
     let lone = sets().first().is_some_and(|set| 1 == items(set, "scheme").len());
-    let mut cases = vec![("x-probe-a".to_string(), false)];
-    for declared in first_headers().into_iter().take(1) {
+    let mut cases = vec![(scheme_at("header", "x-probe-a"), false)];
+    for declared in first_placers().into_iter().take(1) {
         cases.push((declared.clone(), false));
         if lone {
             cases.push((declared, true));
         }
     }
-    for (name, keyed) in cases {
-        let [lower, upper] = spellings(&name);
-        for (client, call) in [(&lower, &upper), (&upper, &lower)] {
-            let options = Value::empty_map();
-            if keyed {
-                for path in first_named("needs") {
-                    place(&options, &path, Value::str("KEYED01"), false);
+    let mut sent = 0;
+    for (i, (scheme, keyed)) in cases.iter().enumerate() {
+        let (place, name) = sent_at(scheme);
+        let calls = if "query" == place {
+            vec![("query", header(&name, "CALL01")), ("path", Value::Str(format!("/probe?{}=CALL01", name)))]
+        } else {
+            ways(scheme, "CALL01").into_iter().rev().collect()
+        };
+        let clients = ways(scheme, "CLIENT01");
+        for (j, call) in calls.iter().enumerate() {
+            let options = || {
+                let opts = if *keyed { first_keys("KEYED01") } else { Value::empty_map() };
+                if !keyed {
+                    place_all(&opts, vec![("auth", off())]);
                 }
-            } else {
-                place_all(&options, vec![("auth", off())]);
-            }
-            place_all(&options, vec![("headers", header(client, "CLIENT01"))]);
-            let (_, wire) = sent_with(options, header(call, "CALL01"));
-            assert_eq!(values_of(&wire, &name), ["CALL01"], "{} over {}: {:?}", call, client, wire);
+                place_all(&opts, vec![clients[j % clients.len()].clone()]);
+                opts
+            };
+            let passed = format!("{:?}", call);
+            let (client, wire) = sent_with(options(), vec![call.clone()]);
+            assert_eq!(carried(&wire, scheme).as_deref(), Some("CALL01"), "{}: {:?}", passed, wire);
+            assert_eq!(format!("{:?}", call), passed, "the call was changed");
+            assert!(0 == i || registered(&client, "CALL01"), "{} went out unregistered", passed);
+            let argued = answer_401(options(), Some(scheme), header(&name, "CALL01")).wire;
+            assert_eq!(carried(&argued, scheme).as_deref(), Some("CALL01"), "an argument: {:?}", argued);
+            sent += 2;
         }
     }
+    println!("call: what a call passed went out {} time(s)", sent);
 }
 
-// In a set of several, the caller's header stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
 #[test]
-fn construction_a_callers_header_beside_a_set() {
-    let first = first_headers();
-    let shares = |set: &Value| {
-        let held: Vec<String> = items(set, "scheme").iter().filter_map(declared_header).collect();
-        first.iter().any(|name| held.iter().any(|other| other.eq_ignore_ascii_case(name)))
-    };
+fn construction_what_a_caller_sets_beside_a_set() {
+    let first = first_placers();
+    let shares =
+        |set: &Value| items(set, "scheme").iter().any(|scheme| first.iter().any(|one| sent_at(one) == sent_at(scheme)));
     let raw: Vec<Value> =
         sets().into_iter().filter(|set| required_of(set).is_empty() && placing(set)).collect();
     let several: Vec<&Value> = raw.iter().filter(|set| 1 < items(set, "scheme").len()).collect();
     let others: Vec<&Value> = raw.iter().filter(|set| !first.is_empty() && !shares(set)).collect();
     if several.is_empty() && others.is_empty() {
-        println!("sets: skipped, no set of this SDK leaves a header for the caller to set");
+        println!("sets: skipped, no set of this SDK leaves a name for the caller to set");
         return;
     }
     if resolved_config() {
         return;
     }
-    let send = |set: &Value, own: &str, keys: Value| {
-        place_all(&keys, vec![("headers", header(own, "CALLER01"))]);
-        answer_401(naming(keys, &named_of(set)))
+    let send = |set: &Value, scheme: &Value, way: &(&'static str, Value), keys: Value| {
+        place_all(&keys, vec![way.clone()]);
+        answer_401(naming(keys, &named_of(set)), Some(scheme), Value::Noval)
     };
 
     let (mut beside, mut dropped, mut kept) = (0, 0, 0);
     for set in several {
         let held = items(set, "scheme");
         for (i, scheme) in held.iter().enumerate() {
-            let Some(name) = declared_header(scheme) else {
-                continue;
-            };
             let rest = || held.iter().enumerate().filter(|(j, _)| i != *j).map(|(_, other)| other);
-            for own in spellings(&name) {
+            for way in ways(scheme, "CALLER01") {
                 let keys = Value::empty_map();
                 for other in rest() {
                     for id in slot_ids(other) {
                         place(&keys, &path_of(&id), Value::str("SETKEY01"), false);
                     }
                 }
-                let (said, wire) = send(set, &own, keys);
-                assert_eq!(values_of(&wire, &own), ["CALLER01"], "{}: {:?}", named_of(set), wire);
-                for name in rest().filter_map(declared_header) {
-                    assert_eq!(values_of(&wire, &name).len(), 1, "{}: {} beside {}: {:?}", named_of(set), name, own, wire);
+                let got = send(set, scheme, &way, keys);
+                assert_eq!(carried(&got.wire, scheme).as_deref(), Some("CALLER01"), "{}: {:?}", named_of(set), got.wire);
+                for other in rest() {
+                    let value = carried(&got.wire, other).unwrap_or_default();
+                    assert!(!value.is_empty() && !value.contains(", "),
+                        "{}: {} beside {:?}: {:?}", named_of(set), named_of(other), way, got.wire);
                 }
-                assert_eq!(said, "request: 401: Unauthorized", "{}: {}", named_of(set), own);
+                assert_eq!(got.said, "request: 401: Unauthorized", "{}: {:?}", named_of(set), way);
                 beside += 1;
             }
         }
     }
     for set in others {
-        for own in first.iter().flat_map(|name| spellings(name)) {
-            let (_, wire) = send(set, &own, keys_of(set));
-            assert!(values_of(&wire, &own).is_empty(), "{}: {} beside the set: {:?}", named_of(set), own, wire);
-            dropped += 1;
-            let (_, wire) = send(set, &own, Value::empty_map());
-            assert_eq!(values_of(&wire, &own), ["CALLER01"], "{}: {:?}", named_of(set), wire);
-            kept += 1;
+        for scheme in &first {
+            for way in ways(scheme, "CALLER01") {
+                let gave = send(set, scheme, &way, keys_of(set)).wire;
+                assert_eq!(carried(&gave, scheme), None, "{}: beside the set: {:?}", named_of(set), gave);
+                dropped += 1;
+                let wire = send(set, scheme, &way, Value::empty_map()).wire;
+                assert_eq!(carried(&wire, scheme).as_deref(), Some("CALLER01"), "{}: {:?}", named_of(set), wire);
+                kept += 1;
+            }
         }
     }
     println!(
-        "sets: the caller's header went out beside {} credential(s), gave way to {} other set(s), and went out for {} that sent none",
+        "sets: the caller's credential went out beside {} credential(s), gave way to {} other set(s), and went out for {} that sent none",
         beside, dropped, kept
     );
 }
@@ -1703,7 +1722,7 @@ fn construction_a_callers_header_beside_a_set() {
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
-// The caller's own header under the scheme's name goes out in its place.
+// What the caller sets under the scheme's name goes out in its place.
 #[test]
 fn construction_a_401_names_the_feature_a_set_needs_that_is_off() {
     let needing: Vec<Value> = sets()
@@ -1730,24 +1749,31 @@ fn construction_a_401_names_the_feature_a_set_needs_that_is_off() {
             refused += 1;
             continue;
         }
-        let (said, _) = answer_401(vs::clone(&options));
+        let said = answer_401(vs::clone(&options), None, Value::Noval).said;
         for feature in &needed {
             assert!(said.contains(&format!("the {} feature is not active", feature)), "{}", said);
         }
         named += 1;
         let held = items(set, "scheme");
-        let name = if signs { get_str(&getp(&held[0], "hmac"), "header") } else { declared_header(&held[0]) };
-        for own in name.filter(|_| 1 == held.len()).iter().flat_map(|name| spellings(name)) {
+        let scheme = if signs {
+            get_str(&getp(&held[0], "hmac"), "header").map(|name| scheme_at("header", &name))
+        } else {
+            Some(held[0].clone())
+        };
+        let Some(scheme) = scheme.filter(|_| 1 == held.len()) else {
+            continue;
+        };
+        for way in ways(&scheme, "CALLER01") {
             let opts = vs::clone(&options);
-            place_all(&opts, vec![("headers", header(&own, "CALLER01"))]);
-            let (said, wire) = answer_401(opts);
-            assert_eq!(said, "request: 401: Unauthorized", "{}: {}", named_of(set), own);
-            assert_eq!(values_of(&wire, &own), ["CALLER01"], "{}: {:?}", named_of(set), wire);
+            place_all(&opts, vec![way.clone()]);
+            let got = answer_401(opts, Some(&scheme), Value::Noval);
+            assert_eq!(got.said, "request: 401: Unauthorized", "{}: {:?}", named_of(set), way);
+            assert_eq!(carried(&got.wire, &scheme).as_deref(), Some("CALLER01"), "{}: {:?}", named_of(set), got.wire);
             stood += 1;
         }
     }
     println!(
-        "features: {} set(s) constructed with a feature off and a 401 named it, {} refused, the caller's header sent for one on {} request(s)",
+        "features: {} set(s) constructed with a feature off and a 401 named it, {} refused, the caller's credential sent for one on {} request(s)",
         named, refused, stood
     );
 }
