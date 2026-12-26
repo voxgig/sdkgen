@@ -8,7 +8,7 @@ import Path from 'node:path'
 import { transform } from 'sucrase'
 import { operationFacts } from '@voxgig/apidef'
 
-import { applyFacts, definitionPlan } from '../dist/sdkgen.js'
+import { applyFacts, definitionPlan, pointCredentials } from '../dist/sdkgen.js'
 
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
@@ -1106,6 +1106,44 @@ const BYTES_DEF: any = { ...MEDIA_DEF, paths: {
 const mediaPlan = (def: any, model: any = MEDIA_MODEL) => definitionPlan({ model, meta: { apidef: {
   operation: (m: string, o: string) => operationFacts(def, { m, o }),
 } } })
+
+
+// A live scenario looks for the client's credential in these places.
+describe('pointCredentials', () => {
+
+  const KEY = { type: 'apiKey', in: 'header', name: 'X-Api-Key' }
+  const SESSION = { type: 'apiKey', in: 'cookie', name: 'sid' }
+
+  // The places for one point of an API whose client sends its key by `auth`.
+  const places = (security: any, auth: any): any => {
+    const model = { main: { kit: { config: { auth }, info: {} } } }
+    const point = { m: 'GET', o: '/addresses' }
+    const def = { openapi: '3.0.3', info: { title: 'places', version: '1' },
+      components: { securitySchemes: { key: KEY, session: SESSION } },
+      paths: { '/addresses': { get: { security, responses: { '200': { description: 'ok' } } } } } }
+    return pointCredentials({ model, meta: { apidef: {
+      operation: (m: string, o: string) => operationFacts(def, { m, o }),
+    } } }, point)
+  }
+
+  test('the places the operation names, and then where the client puts its key', () => {
+    const cookie = { in: 'cookie', name: 'sid' }
+    deepStrictEqual(places([{ session: [] }], { active: true, ...cookie }), [[cookie], [cookie]])
+    deepStrictEqual(places([{ key: [] }], { active: true, in: 'query', name: 'api_key' }),
+      [[{ in: 'header', name: 'x-api-key' }], [{ in: 'query', name: 'api_key' }]])
+  })
+
+  test('keys sent together stand together', () => {
+    deepStrictEqual(places([{ key: [], session: [] }], { active: true, in: 'header', name: 'X-Api-Key' }), [
+      [{ in: 'header', name: 'x-api-key' }, { in: 'cookie', name: 'sid' }], [{ in: 'header', name: 'X-Api-Key' }]])
+  })
+
+  test('an operation that names none leaves the place of the client', () => {
+    const own = { in: 'header', name: 'Authorization' }
+    deepStrictEqual(places([], { active: true }), [[own]])
+    deepStrictEqual(places(undefined, { active: true }), [[own]])
+  })
+})
 
 
 describe('definitionPlan: media types', () => {

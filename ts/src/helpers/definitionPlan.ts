@@ -449,6 +449,16 @@ function credentialSets(facts: any, described: Record<string, any>, own?: string
 }
 
 
+// Where a call of the point may carry the client's credential: the sets its own
+// security names, and the place the client puts its key in whatever that says.
+function pointCredentials(ctx$: any, point: any): Credential[][] {
+  const model = ctx$?.model
+  const sets = credentialSets(
+    pointFacts(ctx$, point) ?? {}, describedSchemes(model), resolveAuthScheme(model)) ?? []
+  return [...sets, [{ in: resolveAuthIn(model), name: resolveAuthName(model) }]]
+}
+
+
 // A scheme only the guide declares is in the model, not the definition.
 function describedSchemes(model: any): Record<string, any> {
   const security = model?.main?.[KIT]?.info?.security
@@ -478,9 +488,11 @@ function credentialOf(scheme: any): Credential | undefined {
 
 
 export type {
+  Credential,
   DefinitionPoint,
 }
 
 export {
   definitionPlan,
+  pointCredentials,
 }

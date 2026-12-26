@@ -5019,6 +5019,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       'no entity test carries definition facts, so the fixture tests nothing of them')
     ok(plans.ts.live.some((point: any) => null != point.facts.live) && 0 < plans.ts.definition.length,
       'the fixture plans no live or definition point')
+    ok(plans.ts.live.every((point: any) => 'Authorization' === point.credentials.at(-1)[0].name),
+      'a live point does not say where the client puts its key')
     deepStrictEqual([passed.js, plans.js], [passed.ts, plans.ts], 'ts and js pass their tests different values')
     deepStrictEqual(JSON.stringify([passed, plans]).match(/"(index|key|val)\$"/g), null,
       'a test carries the marks generation leaves on the model')

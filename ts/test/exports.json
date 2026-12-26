@@ -304,6 +304,7 @@
     "pkgDescription",
     "pluginExcludes",
     "pluginExcludesFor",
+    "pointCredentials",
     "pointFacts",
     "pointIsGraphql",
     "pointParts",
