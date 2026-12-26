@@ -114,8 +114,8 @@ class FeatureCorpusTest extends TestCase
      * the parsed body behind a `json` closure and `body` as the raw string. A
      * script that only set `body` would look like an empty result, which reads
      * as a feature defect rather than a mis-shaped script. Each URL it is sent
-     * is kept in `$sent`, the time it was sent in `$at`, and its headers and
-     * body in `$got`; a `cut` response is one whose body stops before its end.
+     * is kept in `$sent`, the time it was sent in `$at`, and its method, headers
+     * and body in `$got`; a `cut` response is one whose body stops before its end.
      */
     private static function scriptedFetcher($res, ?array &$sent = null, ?array &$at = null,
         ?array &$got = null): callable
@@ -127,7 +127,8 @@ class FeatureCorpusTest extends TestCase
         return function ($ctx, $fullurl, $fetchdef) use ($res, &$n, &$sent, &$at, &$got) {
             $n++;
             $sent[] = $fullurl;
-            $got[] = ['headers' => is_array($fetchdef['headers'] ?? null) ? $fetchdef['headers'] : [],
+            $got[] = ['method' => $fetchdef['method'] ?? null,
+                'headers' => is_array($fetchdef['headers'] ?? null) ? $fetchdef['headers'] : [],
                 'body' => $fetchdef['body'] ?? null];
             $at[] = hrtime(true) / 1e6;
             $spec = [];
@@ -285,10 +286,6 @@ class FeatureCorpusTest extends TestCase
             }
         }
 
-        // SAFE OPS FIRST — see the ts harness for the reasoning: the cache
-        // stores only successful GETs, so an SDK whose first usable op is a
-        // `create` (POST) can never satisfy "a hit served from cache costs
-        // nothing".
         $safe = ['list' => 0, 'load' => 1];
         usort($out, function ($a, $b) use ($safe) {
             $ra = $safe[$a['op']] ?? 2;
@@ -306,6 +303,21 @@ class FeatureCorpusTest extends TestCase
         return $ent->$fn($args, $ctrl);
     }
 
+    /**
+     * The method of the request an operation sends against a plain 200 with no
+     * feature active; null where the call does not complete.
+     */
+    private static function methodSent(array $cand, array $args = []): ?string
+    {
+        $sent = $at = $got = [];
+        try {
+            self::invoke(self::buildClient([], $sent, $at, $got), $cand, [], $args);
+        } catch (\Throwable $e) {
+            return null;
+        }
+        return $got[0]['method'] ?? null;
+    }
+
     private const ITEM_ARGS = ['id' => 'corpus-item'];
 
     /** A write of one entity (#ITEM) that completes when driven with ITEM_ARGS. */
@@ -315,32 +327,28 @@ class FeatureCorpusTest extends TestCase
             if ($cand['accessor'] !== $accessor || !in_array($cand['op'], ['update', 'patch', 'remove'], true)) {
                 continue;
             }
-            try {
-                self::invoke(self::buildClient([]), $cand, [], self::ITEM_ARGS);
-            } catch (\Throwable $e) {
-                continue;
+            if (!in_array(self::methodSent($cand, self::ITEM_ARGS), [null, 'GET'], true)) {
+                return $cand;
             }
-            return $cand;
         }
         return null;
     }
 
     /**
-     * Pick operations by DRIVING them: an op is usable when it completes
-     * against a plain 200 with no feature active. Declared operations are not
-     * all callable with no arguments, and a case failing for that reason would
-     * read as a feature defect.
+     * Pick operations by DRIVING them. Declared operations are not all callable
+     * with no arguments, and a case failing for that reason would read as a
+     * feature defect. So would one driving an op that a feature of the case
+     * does not act on.
      */
-    private static function usableOps(int $want, ?array $acts = null): array
+    private static function usableOps(int $want, array $acts): array
     {
         $picked = [];
         foreach (self::candidates(self::buildClient([])) as $cand) {
-            if (null !== $acts && !in_array($cand['op'], $acts, true)) {
+            if (!self::inEach($cand['op'], $acts['ops'])) {
                 continue;
             }
-            try {
-                self::invoke(self::buildClient([]), $cand, []);
-            } catch (\Throwable $e) {
+            $method = self::methodSent($cand);
+            if (null === $method || !self::inEach($method, $acts['methods'])) {
                 continue;
             }
             $picked[] = $cand;
@@ -351,10 +359,23 @@ class FeatureCorpusTest extends TestCase
         return $picked;
     }
 
+    private static function inEach(string $val, array $lists): bool
+    {
+        foreach ($lists as $list) {
+            if (!in_array($val, $list, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private const READ_OPS = ['list', 'load'];
     private const WRITE_OPS = ['create', 'update', 'patch', 'remove'];
 
-    /** A read and a write of one entity (#READ, #WRITE), each driven as usableOps drives an op. */
+    /**
+     * A read and a write of one entity (#READ, #WRITE), a read being sent as a
+     * GET and a write as anything else.
+     */
     private static function usablePair(): ?array
     {
         $found = [];
@@ -364,9 +385,8 @@ class FeatureCorpusTest extends TestCase
             if (null === $role || isset($found[$cand['accessor']][$role])) {
                 continue;
             }
-            try {
-                self::invoke(self::buildClient([]), $cand, []);
-            } catch (\Throwable $e) {
+            $method = self::methodSent($cand);
+            if (null === $method || ('read' === $role) !== ('GET' === $method)) {
                 continue;
             }
             $found[$cand['accessor']][$role] = $cand;
@@ -988,11 +1008,32 @@ class FeatureCorpusTest extends TestCase
         return is_array($feature) && isset($feature[$name]);
     }
 
-    /** The operations a feature acts on, where its `ops` option names them. */
-    private static function actsOn(string $name): ?array
+    /**
+     * What some features act on: a list for each `ops` option, which names
+     * operations, and for each `methods` option, which names request methods.
+     */
+    private static function actsOn(array $features): array
     {
-        $acts = ProjectNameConfig::shared_config()['feature'][$name]['options']['ops'] ?? null;
-        return is_array($acts) ? $acts : null;
+        $config = ProjectNameConfig::shared_config()['feature'] ?? [];
+        $acts = ['ops' => [], 'methods' => []];
+        foreach ($features as $name) {
+            foreach (array_keys($acts) as $key) {
+                $list = $config[$name]['options'][$key] ?? null;
+                if (is_array($list)) {
+                    $acts[$key][] = $list;
+                }
+            }
+        }
+        return $acts;
+    }
+
+    private static array $acting = [];
+
+    /** What a case may drive as `#OP1` and `#OP2`: each of its features acts on them. */
+    private static function actingOps(array $features = []): array
+    {
+        $acts = self::actsOn($features);
+        return self::$acting[json_encode($acts)] ??= self::usableOps(2, $acts);
     }
 
     private static function record($client, string $name)
@@ -1001,14 +1042,8 @@ class FeatureCorpusTest extends TestCase
         return $client->$prop ?? null;
     }
 
-    // The first feature a case composes that this SDK neither generates nor is
-    // extended with by the case. Such a case is skipped rather than failed.
-    private static function missingFeature(array $kase, array &$have): ?string
+    private static function featuresOf(array $kase): array
     {
-        $carried = [];
-        foreach (is_array($kase['options']['extend'] ?? null) ? $kase['options']['extend'] : [] as $f) {
-            $carried[] = is_array($f) ? ($f['name'] ?? null) : null;
-        }
         $spec = $kase['feature'] ?? null;
         $names = [];
         if (is_array($spec) && array_is_list($spec)) {
@@ -1021,7 +1056,18 @@ class FeatureCorpusTest extends TestCase
             $names = array_keys($spec);
             sort($names);
         }
-        foreach ($names as $name) {
+        return $names;
+    }
+
+    // The first feature a case composes that this SDK neither generates nor is
+    // extended with by the case. Such a case is skipped rather than failed.
+    private static function missingFeature(array $kase, array &$have): ?string
+    {
+        $carried = [];
+        foreach (is_array($kase['options']['extend'] ?? null) ? $kase['options']['extend'] : [] as $f) {
+            $carried[] = is_array($f) ? ($f['name'] ?? null) : null;
+        }
+        foreach (self::featuresOf($kase) as $name) {
             if (!is_string($name) || in_array($name, $carried, true)) {
                 continue;
             }
@@ -1454,10 +1500,10 @@ class FeatureCorpusTest extends TestCase
     // skip and say so, as the clean test does, rather than fail.
     public function testSdkHasAnOperationTheCorpusCanDrive(): void
     {
-        if (empty(self::usableOps(2))) {
+        if (empty(self::actingOps())) {
             $this->markTestSkipped('no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive');
         }
-        $this->assertNotEmpty(self::usableOps(2));
+        $this->assertNotEmpty(self::actingOps());
     }
 
     public function testFeatureCorpus(): void
@@ -1498,11 +1544,7 @@ class FeatureCorpusTest extends TestCase
                 continue;
             }
 
-            $ops = self::usableOps(2);
             $byKey = [];
-            foreach ($ops as $o) {
-                $byKey[$o['key']] = $o;
-            }
             $pair = self::usablePair();
             foreach ($pair ?? [] as $o) {
                 $byKey[$o['key']] = $o;
@@ -1510,13 +1552,6 @@ class FeatureCorpusTest extends TestCase
             $item = null === $pair ? null : self::usableItem($pair['read']['accessor']);
             if (null !== $item) {
                 $byKey[$item['key']] = $item;
-            }
-            $other = null;
-            foreach (null === $pair ? [] : $ops as $o) {
-                if ($o['accessor'] !== $pair['read']['accessor']) {
-                    $other = $o;
-                    break;
-                }
             }
             $action = self::usableAction();
             $alt = self::usableAlt();
@@ -1526,18 +1561,14 @@ class FeatureCorpusTest extends TestCase
                 }
             }
 
-            $acts = self::actsOn($name);
-            if (null !== $acts) {
-                $ops = self::usableOps(2, $acts);
-                foreach ($ops as $o) {
-                    $byKey[$o['key']] = $o;
-                }
-                if ([] === $ops) {
-                    fwrite(STDERR, sprintf(
-                        "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)\n",
-                        $name, implode(', ', $acts)));
-                    continue;
-                }
+            $acts = self::actsOn([$name]);
+            $actedOn = array_merge(...$acts['ops'], ...$acts['methods']);
+            $usable = self::actingOps([$name]);
+            if ([] === $usable && [] !== $actedOn) {
+                fwrite(STDERR, sprintf(
+                    "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)\n",
+                    $name, implode(', ', $actedOn)));
+                continue;
             }
 
             $probe = self::buildClient([]);
@@ -1550,10 +1581,19 @@ class FeatureCorpusTest extends TestCase
                     continue;
                 }
                 $need = self::tokensUsed($raw);
+                $ops = self::actingOps([$name, ...self::featuresOf($raw)]);
                 if ($need > count($ops)) {
-                    fwrite(STDERR, sprintf("skip \"%s\": needs %d operations, this SDK offers %d\n",
+                    fwrite(STDERR, sprintf(
+                        "skip \"%s\": needs %d operation(s) its features act on, this SDK offers %d\n",
                         $raw['name'] ?? '', $need, count($ops)));
                     continue;
+                }
+                $other = null;
+                foreach ($ops as $o) {
+                    $byKey[$o['key']] = $o;
+                    if (null === $other && null !== $pair && $o['accessor'] !== $pair['read']['accessor']) {
+                        $other = $o;
+                    }
                 }
 
                 $paired = 1 === preg_match('/#(READ|WRITE|ITEM|OTHER)\b/', json_encode($raw));
@@ -1664,7 +1704,7 @@ class FeatureCorpusTest extends TestCase
             // rather than inferred from a green tick.
             fwrite(STDERR, sprintf(
                 "feature.%s: ran %d of %d case(s) against %d operation(s)\n",
-                $name, $ran, count($cases), count($ops)));
+                $name, $ran, count($cases), count($usable)));
         }
 
         $this->assertSame([], $failed, count($failed) . ' feature corpus case(s) failed');
@@ -1691,11 +1731,6 @@ class FeatureCorpusTest extends TestCase
         $failed = [];
         $have = [];
         $options = self::optionTokens();
-        $ops = self::usableOps(2);
-        $byKey = [];
-        foreach ($ops as $o) {
-            $byKey[$o['key']] = $o;
-        }
         $probe = self::buildClient([]);
         $names = array_keys(self::corpus()['option']);
         sort($names);
@@ -1743,8 +1778,10 @@ class FeatureCorpusTest extends TestCase
                     continue;
                 }
                 $raw['options'] = array_merge(is_array($raw['options'] ?? null) ? $raw['options'] : [], $credential);
+                $ops = self::actingOps(self::featuresOf($raw));
                 if ($need > count($ops)) {
-                    fwrite(STDERR, sprintf("skip \"%s\": needs %d operations, this SDK offers %d\n",
+                    fwrite(STDERR, sprintf(
+                        "skip \"%s\": needs %d operation(s) its features act on, this SDK offers %d\n",
                         $raw['name'] ?? '', $need, count($ops)));
                     continue;
                 }
@@ -1770,7 +1807,7 @@ class FeatureCorpusTest extends TestCase
                 $label = (string)($kase['name'] ?? '');
                 $ran++;
                 try {
-                    $this->runCase($kase, $byKey);
+                    $this->runCase($kase, array_column($ops, null, 'key'));
                 } catch (\Throwable $e) {
                     $msg = $e->getMessage();
                     $failed[] = str_starts_with($msg, $label) ? $msg : "$label: $msg";

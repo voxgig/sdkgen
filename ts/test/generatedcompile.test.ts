@@ -6577,29 +6577,38 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// An SDK whose every operation is a load, of the whole route or of one record.
-const loadOnlyModel = (byId: boolean) => ['gauge', 'meter'].map((name) => {
+// An entity whose operations are each sent as given: { load: 'GET /gauge/{id}' }.
+function routedEntity(name: string, routes: Record<string, string>): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
-  const args = !byId ? '{}' :
-    '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
-  const route = '{ lit: "' + name + '" }' + (byId ? ', { var: "id" }' : '')
+  const op = Object.entries(routes).map(([opname, sent]) => {
+    const [method, path] = sent.split(' ')
+    const parts = path.split('/').slice(1)
+    const args = !parts.includes('{id}') ? '{}' :
+      '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+    const route = parts.map((part) => '{id}' === part ? '{ var: "id" }' : `{ lit: "${part}" }`)
+    return `
+  op: ${opname}: { name: "${opname}", points: [ {
+    g: ${args}, m: "${method}", o: "${path}", s: [${route.join(', ')}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }`
+  }).join('')
   return `
 main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
   id: { field: "id", name: "id" }
   field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
-  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
-  op: load: { name: "load", points: [ {
-    g: ${args}, m: "GET", o: "/${name}${byId ? '/{id}' : ''}", s: [${route}]
-    t: { req: "\`reqdata\`", res: "\`body\`" }
-    rs: { kind: "json", media: "application/json" }
-  } ] }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }${op}
 }
 
 main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
 `
-}).join('')
+}
+
+// An SDK whose every operation is a load, of the whole route or of one record.
+const loadOnlyModel = (byId: boolean) => ['gauge', 'meter']
+  .map((name) => routedEntity(name, { load: 'GET /' + name + (byId ? '/{id}' : '') })).join('')
 
 // A feature that acts on a list alone has nothing to act on there. The project
 // switched these options off, so each case that sets one is skipped, by name, under
@@ -6679,6 +6688,74 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
               lane.target + ': the runner did not skip "' + kase.name + '", which sets an option ' +
               'that is off:\n' + tail(out))
           }
+        }
+      })
+  }
+})
+
+
+// A cache keeps the answer to a GET alone. All a call without an argument
+// reaches may be writes, or a list sent as a POST may come before one a cache
+// keeps: no case drives an operation that one of its features does not act on.
+const WRITES_MODEL = ['gauge', 'meter'].map((name) =>
+  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('')
+const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search' }) +
+  routedEntity('beacon', { create: 'POST /beacon' }) +
+  routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
+  routedEntity('dune', { list: 'GET /dune' })
+
+describe('the feature corpus drives operations the features of a case act on', () => {
+
+  let tmp = ''
+  const composes = (kase: any, name: string) => kase.feature.some((f: any) => name === f.name)
+  const undriven = (kase: any) => /#(ACTION|ALT)\b/.test(JSON.stringify(kase))
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
+    const feature = Object.fromEntries(['cache', 'cost'].map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    for (const model of ['writes', 'mixed']) {
+      const testdir = Path.join(tmp, model, '.sdk', 'test')
+      Fs.mkdirSync(testdir, { recursive: true })
+      Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const ranOf = (t: any, target: string, out: string, name: string, cases: any[]) => {
+    const counted: RegExpMatchArray | null = out.match(ranLine(name))
+    t.diagnostic(target + ': ' + (counted?.[0] ?? 'feature.' + name + ': not run'))
+    strictEqual(Number(counted?.[1]), cases.length,
+      target + ': the runner did not run every feature.' + name + ' case it can drive:\n' + tail(out))
+  }
+
+  for (const lane of CORPUS_LANES) {
+    test(lane.target + ': where a call without an argument is a write, no case drives one through the cache',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'writes', lane.target), WRITES_MODEL)
+        if (null == out) return
+
+        ok(noOpLine('cache', 'GET').test(out) && !ranLine('cache').test(out),
+          lane.target + ': the runner did not say that feature.cache is inert:\n' + tail(out))
+        const cases = CORPUS_FIXTURE.feature.cost.basic.set.filter((c: any) => !undriven(c))
+        ranOf(t, lane.target, out, 'cost', cases.filter((c: any) => !composes(c, 'cache')))
+        for (const kase of cases.filter((c: any) => composes(c, 'cache'))) {
+          ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name +
+            '": needs 1 operation(s) its features act on, this SDK offers 0'),
+            lane.target + ': the runner did not skip "' + kase.name + '":\n' + tail(out))
+        }
+      })
+
+    test(lane.target + ': where a list is sent as a POST, a cache case drives one sent as a GET',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'mixed', lane.target), MIXED_MODEL)
+        if (null == out) return
+
+        for (const name of ['cache', 'cost']) {
+          ranOf(t, lane.target, out, name,
+            CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
       })
   }

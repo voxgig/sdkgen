@@ -89,8 +89,8 @@ public class FeatureCorpusTest {
    * `json` supplier and `body` as the raw string. A script that only set
    * `body` would look like an empty result, which reads as a feature defect
    * rather than a mis-shaped script. Each URL it is sent is kept in `sent`;
-   * its headers and body in `got`; a `cut` response is one whose body stops
-   * before its end.
+   * its method, headers and body in `got`; a `cut` response is one whose body
+   * stops before its end.
    */
   private static Utility.FetcherFn scriptedFetcher(Object resRaw, List<String> sent,
       List<Long> sentAt, List<Map<String, Object>> got) {
@@ -103,6 +103,7 @@ public class FeatureCorpusTest {
         sent.add(fullurl);
         sentAt.add(System.nanoTime() / 1_000_000);
         Map<String, Object> seen = new LinkedHashMap<>();
+        seen.put("method", fetchdef.get("method"));
         seen.put("headers", fetchdef.get("headers") instanceof Map ? fetchdef.get("headers") : Map.of());
         seen.put("body", fetchdef.get("body"));
         got.add(seen);
@@ -346,7 +347,7 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * Every operation this SDK declares, in a stable order.
+   * Every operation this SDK declares, in a stable order, reads first.
    *
    * <p>The corpus cannot name an entity - it is shared by SDKs with none in
    * common - so the runner finds them here. An entity accessor is a client
@@ -393,9 +394,6 @@ public class FeatureCorpusTest {
       }
     }
 
-    // SAFE OPS FIRST — see the ts harness for the reasoning: the cache stores
-    // only successful GETs, so an SDK whose first usable op is a `create`
-    // (POST) can never satisfy "a hit served from cache costs nothing".
     java.util.Map<String, Integer> safe = java.util.Map.of("list", 0, "load", 1);
     out.sort(java.util.Comparator
         .<Op>comparingInt(o -> safe.getOrDefault(o.key.substring(o.key.indexOf('.') + 1), 2))
@@ -426,25 +424,37 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * Pick operations by DRIVING them: an op is usable when it completes against
-   * a plain 200 with no feature active. Declared operations are not all
-   * callable with no arguments (a required path parameter, a body), and a case
-   * failing for that reason would read as a feature defect.
+   * The method of the request an operation sends against a plain 200 with no
+   * feature active; null where the call does not complete.
    */
-  private static List<Op> usableOps(int want) {
-    return usableOps(want, null);
+  private static String methodSent(Op cand, Map<String, Object> args) {
+    List<Map<String, Object>> got = new ArrayList<>();
+    try {
+      invoke(buildClient(Map.of(), new ArrayList<>(), new ArrayList<>(), got), cand,
+          new LinkedHashMap<>(), args);
+    }
+    catch (Exception e) {
+      return null;
+    }
+    return got.isEmpty() ? null : (String) got.get(0).get("method");
   }
 
-  private static List<Op> usableOps(int want, List<Object> acts) {
+  /**
+   * Pick operations by DRIVING them. Declared operations are not all callable
+   * with no arguments (a required path parameter, a body), and a case failing
+   * for that reason would read as a feature defect. So would one driving an op
+   * that a feature of the case does not act on.
+   */
+  private static List<Op> usableOps(int want, Map<String, List<List<Object>>> acts) {
     List<Op> picked = new ArrayList<>();
     for (Op cand : candidates(buildClient(Map.of()))) {
-      if (null != acts && !acts.contains(cand.key.substring(cand.key.indexOf('.') + 1))) {
+      String opname = cand.key.substring(cand.key.indexOf('.') + 1);
+      if (!acts.get("ops").stream().allMatch((ops) -> ops.contains(opname))) {
         continue;
       }
-      try {
-        invoke(buildClient(Map.of()), cand, new LinkedHashMap<>());
-      }
-      catch (Exception e) {
+      String method = methodSent(cand, Map.of());
+      if (null == method
+          || !acts.get("methods").stream().allMatch((methods) -> methods.contains(method))) {
         continue;
       }
       picked.add(cand);
@@ -455,19 +465,42 @@ public class FeatureCorpusTest {
     return picked;
   }
 
-  /** The operations a feature acts on, where its `ops` option names them. */
-  private static List<Object> actsOn(String feature) {
-    Object node = Config.sharedConfig();
-    for (String key : List.of("feature", feature, "options", "ops")) {
-      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
+  /**
+   * What some features act on: a list for each `ops` option, which names
+   * operations, and for each `methods` option, which names request methods.
+   */
+  private static Map<String, List<List<Object>>> actsOn(List<String> features) {
+    Map<String, List<List<Object>>> acts = new LinkedHashMap<>();
+    for (String key : List.of("ops", "methods")) {
+      List<List<Object>> named = new ArrayList<>();
+      for (String feature : features) {
+        Object node = Config.sharedConfig();
+        for (String at : List.of("feature", feature, "options", key)) {
+          node = node instanceof Map ? ((Map<String, Object>) node).get(at) : null;
+        }
+        if (node instanceof List) {
+          named.add((List<Object>) node);
+        }
+      }
+      acts.put(key, named);
     }
-    return node instanceof List ? (List<Object>) node : null;
+    return acts;
+  }
+
+  private static final Map<Map<String, List<List<Object>>>, List<Op>> ACTING = new LinkedHashMap<>();
+
+  /** What a case may drive as `#OP1` and `#OP2`: each of its features acts on them. */
+  private static List<Op> actingOps(List<String> features) {
+    return ACTING.computeIfAbsent(actsOn(features), (acts) -> usableOps(2, acts));
   }
 
   private static final List<String> READ_OPS = List.of("list", "load");
   private static final List<String> WRITE_OPS = List.of("create", "update", "patch", "remove");
 
-  /** A read and a write of one entity (#READ, #WRITE), each driven as usableOps drives an op. */
+  /**
+   * A read and a write of one entity (#READ, #WRITE), a read being sent as a
+   * GET and a write as anything else.
+   */
   private static Map<String, Op> usablePair() {
     Map<String, Map<String, Op>> found = new LinkedHashMap<>();
     for (Op cand : candidates(buildClient(Map.of()))) {
@@ -479,10 +512,8 @@ public class FeatureCorpusTest {
       if (null == role || seen.containsKey(role)) {
         continue;
       }
-      try {
-        invoke(buildClient(Map.of()), cand, new LinkedHashMap<>());
-      }
-      catch (Exception e) {
+      String method = methodSent(cand, Map.of());
+      if (null == method || "read".equals(role) != "GET".equals(method)) {
         continue;
       }
       seen.put(role, cand);
@@ -506,13 +537,10 @@ public class FeatureCorpusTest {
       if (!entity.equals(entityOf(cand)) || !List.of("update", "patch", "remove").contains(opname)) {
         continue;
       }
-      try {
-        invoke(buildClient(Map.of()), cand, new LinkedHashMap<>(), ITEM_ARGS);
+      String method = methodSent(cand, ITEM_ARGS);
+      if (null != method && !"GET".equals(method)) {
+        return cand;
       }
-      catch (Exception e) {
-        continue;
-      }
-      return cand;
     }
     return null;
   }
@@ -1216,21 +1244,8 @@ public class FeatureCorpusTest {
     return null;
   }
 
-  /**
-   * The first feature a case composes that this SDK neither generates nor is
-   * extended with by the case. Such a case is skipped rather than failed.
-   */
-  private static String missingFeature(Object kaseRaw, Map<String, Boolean> have) {
+  private static List<String> featuresOf(Object kaseRaw) {
     Object spec = kaseRaw instanceof Map ? ((Map<String, Object>) kaseRaw).get("feature") : null;
-    Map<String, Object> options = kaseRaw instanceof Map
-        ? mapOrNull(((Map<String, Object>) kaseRaw).get("options")) : null;
-    List<Object> carried = new ArrayList<>();
-    Object extend = null == options ? null : options.get("extend");
-    for (Object item : extend instanceof List ? (List<Object>) extend : List.of()) {
-      if (item instanceof Map) {
-        carried.add(((Map<String, Object>) item).get("name"));
-      }
-    }
     List<String> names = new ArrayList<>();
     if (spec instanceof List) {
       for (Object f : (List<Object>) spec) {
@@ -1242,7 +1257,24 @@ public class FeatureCorpusTest {
     else if (spec instanceof Map) {
       names.addAll(new TreeMap<>((Map<String, Object>) spec).keySet());
     }
-    for (String name : names) {
+    return names;
+  }
+
+  /**
+   * The first feature a case composes that this SDK neither generates nor is
+   * extended with by the case. Such a case is skipped rather than failed.
+   */
+  private static String missingFeature(Object kaseRaw, Map<String, Boolean> have) {
+    Map<String, Object> options = kaseRaw instanceof Map
+        ? mapOrNull(((Map<String, Object>) kaseRaw).get("options")) : null;
+    List<Object> carried = new ArrayList<>();
+    Object extend = null == options ? null : options.get("extend");
+    for (Object item : extend instanceof List ? (List<Object>) extend : List.of()) {
+      if (item instanceof Map) {
+        carried.add(((Map<String, Object>) item).get("name"));
+      }
+    }
+    for (String name : featuresOf(kaseRaw)) {
       Boolean known = have.get(name);
       if (null == known) {
         known = FeatureHarness.fhHasFeature(name);
@@ -1713,7 +1745,7 @@ public class FeatureCorpusTest {
   // skip and say so, as the clean test does, rather than fail.
   @Test
   public void sdkHasAnOperationTheCorpusCanDrive() {
-    org.junit.jupiter.api.Assumptions.assumeTrue(0 < usableOps(2).size(),
+    org.junit.jupiter.api.Assumptions.assumeTrue(0 < actingOps(List.of()).size(),
         "no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive");
   }
 
@@ -1758,11 +1790,7 @@ public class FeatureCorpusTest {
         continue;
       }
 
-      List<Op> ops = usableOps(2);
       Map<String, Op> byKey = new LinkedHashMap<>();
-      for (Op o : ops) {
-        byKey.put(o.key, o);
-      }
       Map<String, Op> pair = usablePair();
       if (null != pair) {
         for (Op o : pair.values()) {
@@ -1773,13 +1801,6 @@ public class FeatureCorpusTest {
       if (null != item) {
         byKey.put(item.key, item);
       }
-      Op other = null;
-      for (Op o : null == pair ? List.<Op>of() : ops) {
-        if (!entityOf(o).equals(entityOf(pair.get("read")))) {
-          other = o;
-          break;
-        }
-      }
       Object[] action = usableAction();
       Object[] alt = usableAlt();
       for (Object[] found : java.util.Arrays.asList(action, alt)) {
@@ -1788,18 +1809,16 @@ public class FeatureCorpusTest {
         }
       }
 
-      List<Object> acts = actsOn(name);
-      if (null != acts) {
-        ops = usableOps(2, acts);
-        for (Op o : ops) {
-          byKey.put(o.key, o);
-        }
-        if (ops.isEmpty()) {
-          System.err.println(String.format(
-              "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
-              name, acts.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(", "))));
-          continue;
-        }
+      List<Op> usable = actingOps(List.of(name));
+      List<String> actedOn = new ArrayList<>();
+      for (List<List<Object>> lists : actsOn(List.of(name)).values()) {
+        lists.forEach((list) -> list.forEach((act) -> actedOn.add(String.valueOf(act))));
+      }
+      if (usable.isEmpty() && !actedOn.isEmpty()) {
+        System.err.println(String.format(
+            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
+            name, String.join(", ", actedOn)));
+        continue;
       }
 
       ProjectNameSDK probe = buildClient(Map.of());
@@ -1814,10 +1833,21 @@ public class FeatureCorpusTest {
           continue;
         }
         int need = tokensUsed(rawCase);
+        List<String> acting = new ArrayList<>(List.of(name));
+        acting.addAll(featuresOf(rawCase));
+        List<Op> ops = actingOps(acting);
         if (need > ops.size()) {
           System.err.println(String.format(
-              "skip \"%s\": needs %d operations, this SDK offers %d", rawName, need, ops.size()));
+              "skip \"%s\": needs %d operation(s) its features act on, this SDK offers %d",
+              rawName, need, ops.size()));
           continue;
+        }
+        Op other = null;
+        for (Op o : ops) {
+          byKey.put(o.key, o);
+          if (null == other && null != pair && !entityOf(o).equals(entityOf(pair.get("read")))) {
+            other = o;
+          }
         }
 
         boolean paired = java.util.regex.Pattern.compile("#(READ|WRITE|ITEM|OTHER)\\b")
@@ -1939,7 +1969,7 @@ public class FeatureCorpusTest {
       // rather than inferred from a green tick.
       System.err.println(String.format(
           "feature.%s: ran %d of %d case(s) against %d operation(s)",
-          name, ran, cases.size(), ops.size()));
+          name, ran, cases.size(), usable.size()));
     }
 
     if (!failed.isEmpty()) {
@@ -2004,11 +2034,6 @@ public class FeatureCorpusTest {
         "this project's test.json has no `option` section - re-scaffold the "
             + "project with the current create-sdkgen to add it");
 
-    List<Op> ops = usableOps(2);
-    Map<String, Op> byKey = new LinkedHashMap<>();
-    for (Op o : ops) {
-      byKey.put(o.key, o);
-    }
     Map<String, String> options = optionTokens();
     ProjectNameSDK probe = buildClient(Map.of());
     Map<String, Boolean> have = new LinkedHashMap<>();
@@ -2065,9 +2090,11 @@ public class FeatureCorpusTest {
         }
         Map<String, Object> given = credentialed(raw, (Map<String, Object>) credential[0]);
         int need = tokensUsed(raw);
+        List<Op> ops = actingOps(featuresOf(raw));
         if (need > ops.size()) {
           System.err.println(String.format(
-              "skip \"%s\": needs %d operations, this SDK offers %d", rawName, need, ops.size()));
+              "skip \"%s\": needs %d operation(s) its features act on, this SDK offers %d",
+              rawName, need, ops.size()));
           continue;
         }
         String missing = missingFeature(given, have);
@@ -2083,8 +2110,10 @@ public class FeatureCorpusTest {
 
         Map<String, String> tokens = new LinkedHashMap<>(options);
         tokens.putAll(schemes);
+        Map<String, Op> byKey = new LinkedHashMap<>();
         for (int i = 0; i < need; i++) {
           tokens.put("#OP" + (i + 1), ops.get(i).key);
+          byKey.put(ops.get(i).key, ops.get(i));
         }
         Map<String, Object> kase = (Map<String, Object>) resolve(translated(given), tokens);
         String label = String.valueOf(kase.get("name"));

@@ -74,8 +74,8 @@ ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 # parsed body behind a `json` coderef and `body` as the raw string. A script
 # that only set `body` would look like an empty result, which reads as a
 # feature defect rather than a mis-shaped script. Each URL it is sent is kept
-# in `$sent`, the time it was sent in `$at`, and its headers and body in
-# `$got`; a `cut` response is one whose body stops before its end.
+# in `$sent`, the time it was sent in `$at`, and its method, headers and body
+# in `$got`; a `cut` response is one whose body stops before its end.
 sub scripted_fetcher {
   my ($res, $sent, $at, $got) = @_;
   $sent ||= [];
@@ -86,8 +86,9 @@ sub scripted_fetcher {
     my ($ctx, $fullurl, $fetchdef) = @_;
     $n++;
     push @$sent, $fullurl;
-    push @$got, { 'headers' => { %{ (ref $fetchdef eq 'HASH' && $fetchdef->{headers}) || {} } },
-      'body' => (ref $fetchdef eq 'HASH' ? $fetchdef->{body} : undef) };
+    my $def = ref $fetchdef eq 'HASH' ? $fetchdef : {};
+    push @$got, { 'method' => $def->{method}, 'headers' => { %{ $def->{headers} || {} } },
+      'body' => $def->{body} };
     push @$at, Time::HiRes::time() * 1000;
     my $spec = {};
     if (ref $res eq 'ARRAY' && @$res) {
@@ -247,9 +248,6 @@ sub candidates {
     }
   }
 
-  # SAFE OPS FIRST - see the ts harness for the reasoning: the cache stores
-  # only successful GETs, so an SDK whose first usable op is a `create`
-  # (POST) can never satisfy "a hit served from cache costs nothing".
   my %safe = (list => 0, load => 1);
   return sort {
     ($safe{ $a->{op} } // 2) <=> ($safe{ $b->{op} } // 2)
@@ -267,6 +265,16 @@ sub invoke {
 }
 
 
+# The method of the request an operation sends against a plain 200 with no
+# feature active; undef where the call does not complete.
+sub method_sent {
+  my ($cand, $args) = @_;
+  my @got;
+  return undef unless eval { invoke(build_client({}, undef, undef, \@got), $cand, {}, $args); 1 };
+  return @got ? $got[0]{method} : undef;
+}
+
+
 my %ITEM_ARGS = (id => 'corpus-item');
 
 # A write of one entity (#ITEM) that completes when driven with %ITEM_ARGS.
@@ -274,24 +282,32 @@ sub usable_item {
   my ($accessor) = @_;
   for my $cand (candidates(build_client({}))) {
     next unless $cand->{accessor} eq $accessor && grep { $_ eq $cand->{op} } qw(update patch remove);
-    next unless eval { invoke(build_client({}), $cand, {}, \%ITEM_ARGS); 1 };
-    return $cand;
+    return $cand if 'GET' ne (method_sent($cand, \%ITEM_ARGS) // 'GET');
   }
   return undef;
 }
 
 
-# Pick operations by DRIVING them: an op is usable when it completes against a
-# plain 200 with no feature active. Declared operations are not all callable
+sub in_each {
+  my ($val, $lists) = @_;
+  for my $list (@$lists) {
+    return 0 unless grep { $_ eq $val } @$list;
+  }
+  return 1;
+}
+
+
+# Pick operations by DRIVING them. Declared operations are not all callable
 # with no arguments, and a case failing for that reason would read as a
-# feature defect.
+# feature defect. So would one driving an op that a feature of the case does
+# not act on.
 sub usable_ops {
   my ($want, $acts) = @_;
   my @picked;
   for my $cand (candidates(build_client({}))) {
-    next if $acts && !grep { $_ eq $cand->{op} } @$acts;
-    my $ok = eval { invoke(build_client({}), $cand, {}); 1 };
-    next unless $ok;
+    next unless in_each($cand->{op}, $acts->{ops});
+    my $method = method_sent($cand);
+    next unless defined $method && in_each($method, $acts->{methods});
     push @picked, $cand;
     last if scalar(@picked) >= $want;
   }
@@ -324,8 +340,8 @@ sub resolve {
 }
 
 
-# A read and a write of one entity (#READ, #WRITE), each driven as usable_ops
-# drives an op.
+# A read and a write of one entity (#READ, #WRITE), a read being sent as a GET
+# and a write as anything else.
 sub usable_pair {
   my %found;
   for my $cand (candidates(build_client({}))) {
@@ -334,7 +350,8 @@ sub usable_pair {
     next unless defined $role;
     my $seen = $found{ $cand->{accessor} } ||= {};
     next if $seen->{$role};
-    next unless eval { invoke(build_client({}), $cand, {}); 1 };
+    my $method = method_sent($cand);
+    next unless defined $method && ('read' eq $role) == ('GET' eq $method);
     $seen->{$role} = $cand;
     return $seen if $seen->{read} && $seen->{write};
   }
@@ -945,11 +962,25 @@ sub generated {
   return (ref $f eq 'HASH' && defined $f->{$name}) ? 1 : 0;
 }
 
-# The operations a feature acts on, where its `ops` option names them.
+# What some features act on: a list for each `ops` option, which names
+# operations, and for each `methods` option, which names request methods.
 sub acts_on {
-  my ($name) = @_;
-  my $acts = (ProjectNameConfig::make_config()->{feature}{$name}{options} || {})->{ops};
-  return ref $acts eq 'ARRAY' ? $acts : undef;
+  my (@features) = @_;
+  my $config = ProjectNameConfig::make_config()->{feature} || {};
+  my %acts;
+  for my $key ('ops', 'methods') {
+    $acts{$key} = [ grep { ref $_ eq 'ARRAY' } map { (($config->{$_} || {})->{options} || {})->{$key} } @features ];
+  }
+  return \%acts;
+}
+
+my %ACTING;
+
+# What a case may drive as `#OP1` and `#OP2`: each of its features acts on them.
+sub acting_ops {
+  my (@features) = @_;
+  my $acts = acts_on(@features);
+  return @{ $ACTING{ Voxgig::Struct::stringify($acts) } ||= [ usable_ops(2, $acts) ] };
 }
 
 sub record {
@@ -957,19 +988,23 @@ sub record {
   return $client->{"_$name"};
 }
 
-# The first feature a case composes that this SDK neither generates nor is
-# extended with by the case. Such a case is skipped rather than failed.
-sub missing_feature {
-  my ($kase, $have) = @_;
+sub features_of {
+  my ($kase) = @_;
   my $spec = $kase->{feature};
   my @names = ref $spec eq 'ARRAY' ? map { ref $_ eq 'HASH' ? $_->{name} : undef } @$spec
     : ref $spec eq 'HASH' ? sort keys %$spec
     : ();
+  return grep { defined $_ && !ref $_ } @names;
+}
+
+# The first feature a case composes that this SDK neither generates nor is
+# extended with by the case. Such a case is skipped rather than failed.
+sub missing_feature {
+  my ($kase, $have) = @_;
   my $extend = Voxgig::Struct::ismap($kase->{options}) ? $kase->{options}{extend} : undef;
   my %carried = map { 'HASH' eq ref $_ && defined $_->{name} && !ref $_->{name} ? ($_->{name} => 1) : () }
     @{ 'ARRAY' eq ref $extend ? $extend : [] };
-  for my $name (@names) {
-    next unless defined $name && !ref $name;
+  for my $name (features_of($kase)) {
     next if $carried{$name};
     $have->{$name} //= generated($name);
     return $name unless $have->{$name};
@@ -1218,10 +1253,8 @@ sub run_binary_section {
 }
 
 
-my @ops = usable_ops(2);
 my $pair = usable_pair();
 my $item = $pair ? usable_item($pair->{read}{accessor}) : undef;
-my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @ops : ();
 my $action = usable_action();
 my $alt = usable_alt();
 
@@ -1229,7 +1262,7 @@ my $alt = usable_alt();
 # say so, as the clean test does, rather than fail.
 SKIP: {
   skip('no declared operation completes against a plain 200 with no arguments (each needs a path '
-    . 'parameter or a body); nothing for the corpus to drive', 1) unless @ops;
+    . 'parameter or a body); nothing for the corpus to drive', 1) unless acting_ops();
   pass('this SDK has an operation the corpus can drive');
 }
 
@@ -1256,14 +1289,15 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   }
 
   my $acts = acts_on($name);
-  my @acting = $acts ? usable_ops(2, $acts) : @ops;
-  if ($acts && !@acting) {
+  my @acted_on = map { @$_ } @{ $acts->{ops} }, @{ $acts->{methods} };
+  my @usable = acting_ops($name);
+  if (@acted_on && !@usable) {
     diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s)',
-      $name, join(', ', @$acts)));
+      $name, join(', ', @acted_on)));
     next;
   }
 
-  my %by_key = map { $_->{key} => $_ } @ops, @acting, ($pair ? values %$pair : ()), ($item ? $item : ()),
+  my %by_key = map { $_->{key} => $_ } ($pair ? values %$pair : ()), ($item ? $item : ()),
     map { $_ ? $_->[0] : () } $action, $alt;
 
   my $probe = build_client({});
@@ -1275,8 +1309,10 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       next;
     }
     my $need = tokens_used($raw);
+    my @acting = acting_ops($name, features_of($raw));
+    $by_key{ $_->{key} } = $_ for @acting;
     if ($need > scalar(@acting)) {
-      diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
+      diag(sprintf('skip "%s": needs %d operation(s) its features act on, this SDK offers %d',
         $raw->{name} // '', $need, scalar(@acting)));
       next;
     }
@@ -1287,6 +1323,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
         $raw->{name} // ''));
       next;
     }
+    my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @acting : ();
     my $schemes = scheme_tokens($probe, $raw->{format});
     my ($lacking) = grep {
       my ($tok, $found) = @$_;
@@ -1356,7 +1393,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   # skips the cases needing two) but it should be visible rather than
   # inferred from a green tick.
   diag(sprintf('feature.%s: ran %d of %d case(s) against %d operation(s)',
-    $name, $ran, scalar(@$cases), scalar(@acting)));
+    $name, $ran, scalar(@$cases), scalar(@usable)));
 }
 
 
@@ -1373,7 +1410,6 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
   ok(scalar(@$cases) > 0, "corpus section option.$name has cases") or next;
 
   my $options = option_tokens();
-  my %by_key = map { $_->{key} => $_ } @ops;
   my $probe = build_client({});
   my $ran = 0;
   my @lacking;
@@ -1401,9 +1437,10 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
       next;
     }
     my $given = { %$raw, 'options' => { %{ $raw->{options} || {} }, %$credential } };
-    if ($need > scalar(@ops)) {
-      diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
-        $raw->{name} // '', $need, scalar(@ops)));
+    my @acting = acting_ops(features_of($raw));
+    if ($need > scalar(@acting)) {
+      diag(sprintf('skip "%s": needs %d operation(s) its features act on, this SDK offers %d',
+        $raw->{name} // '', $need, scalar(@acting)));
       next;
     }
     my $missing = missing_feature($given, \%have);
@@ -1419,11 +1456,11 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
     }
 
     my %tokens = (%$options, %$schemes);
-    $tokens{ '#OP' . ($_ + 1) } = $ops[$_]{key} for 0 .. $need - 1;
+    $tokens{ '#OP' . ($_ + 1) } = $acting[$_]{key} for 0 .. $need - 1;
     my $kase = resolve(translated($given), \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
-    my $done = eval { run_case($kase, \%by_key, $label); 1 };
+    my $done = eval { run_case($kase, { map { $_->{key} => $_ } @acting }, $label); 1 };
     fail("$label: $@") unless $done;
   }
 

@@ -39,15 +39,15 @@ const DIRECT: OpRef = { key: 'direct', accessor: '', entity: '', op: 'direct' }
 // A scripted transport built from a case's `res` list. Responses are consumed
 // in order and the last one repeats, so a case that does not care how many
 // attempts happen need only declare one. Each URL it is sent is kept in `sent`,
-// the time it was sent in `at`, and its headers and body in `got`; a `cut`
-// response is one whose body stops before its end.
+// the time it was sent in `at`, and its method, headers and body in `got`; a
+// `cut` response is one whose body stops before its end.
 function scriptedFetcher(res: any[], sent: string[] = [], at: number[] = [], got: any[] = []) {
   let n = -1
   return async function (_ctx: any, url: string, fetchdef: any) {
     n++
     sent.push(url)
     at.push(Date.now())
-    got.push({ headers: fetchdef?.headers || {}, body: fetchdef?.body })
+    got.push({ method: fetchdef?.method, headers: fetchdef?.headers || {}, body: fetchdef?.body })
     const spec = res[n < res.length ? n : res.length - 1] || {}
 
     // A delay ends early when the signal aborts, as the platform's fetch does.
@@ -151,6 +151,7 @@ function serverVariables(opts: any): void {
 }
 
 
+// Every operation this SDK declares, in a stable order, reads first.
 function candidates(client: any): OpRef[] {
   const entities: Record<string, any> = client._rootctx.config.entity || {}
 
@@ -179,19 +180,28 @@ function candidates(client: any): OpRef[] {
 }
 
 
-// Pick operations the corpus can drive, by DRIVING them: an op is usable when
-// it completes against a plain 200 with no feature active. Declared ops are
+// The method of the request an operation sends against a plain 200 with no
+// feature active; undefined where the call does not complete.
+async function methodSent(cand: OpRef, args: any = {}): Promise<string | undefined> {
+  const got: any[] = []
+  try {
+    await makeClient({}, [], [], got)[cand.accessor]()[cand.op](args, {})
+  }
+  catch (e) { return undefined }
+  return got[0]?.method
+}
+
+
+// Pick operations the corpus can drive, by DRIVING them. Declared ops are
 // not all callable with no arguments (a required path parameter, a body), and
-// a case that failed for that reason would look like a feature defect.
-async function usableOps(want: number, acts?: string[]): Promise<OpRef[]> {
+// a case that failed for that reason would look like a feature defect. So
+// would one driving an op that a feature of the case does not act on.
+async function usableOps(want: number, acts: Acts): Promise<OpRef[]> {
   const picked: OpRef[] = []
   for (const cand of candidates(makeClient({}))) {
-    if (null != acts && !acts.includes(cand.op)) { continue }
-    const client = makeClient({})
-    try {
-      await client[cand.accessor]()[cand.op]({}, {})
-    }
-    catch (e) { continue }
+    if (!acts.ops.every((ops) => ops.includes(cand.op))) { continue }
+    const method = await methodSent(cand)
+    if (null == method || !acts.methods.every((methods) => methods.includes(method))) { continue }
     picked.push(cand)
     if (want <= picked.length) { break }
   }
@@ -199,10 +209,14 @@ async function usableOps(want: number, acts?: string[]): Promise<OpRef[]> {
 }
 
 
-// The operations a feature acts on, where its `ops` option names them.
-function actsOn(client: any, feature: string): string[] | undefined {
-  const acts = client._rootctx.config.feature?.[feature]?.options?.ops
-  return Array.isArray(acts) ? acts : undefined
+type Acts = { ops: string[][], methods: string[][] }
+
+// What some features act on: a list for each `ops` option, which names
+// operations, and for each `methods` option, which names request methods.
+function actsOn(client: any, features: string[]): Acts {
+  const named = (key: string): string[][] => features
+    .map((name) => client._rootctx.config.feature?.[name]?.options?.[key]).filter(Array.isArray)
+  return { ops: named('ops'), methods: named('methods') }
 }
 
 
@@ -210,18 +224,17 @@ const READ_OPS = ['list', 'load']
 const WRITE_OPS = ['create', 'update', 'patch', 'remove']
 
 
-// A read and a write of one entity (#READ, #WRITE), each driven as usableOps
-// drives an op; #ITEM is a write of the same entity driven with ITEM_ARGS.
+// A read and a write of one entity (#READ, #WRITE), a read being sent as a
+// GET and a write as anything else; #ITEM is a write of the same entity
+// driven with ITEM_ARGS.
 async function usablePair(): Promise<{ read: OpRef, write: OpRef, item?: OpRef } | undefined> {
   const found: Record<string, { read?: OpRef, write?: OpRef }> = {}
   for (const cand of candidates(makeClient({}))) {
     const role: 'read' | 'write' | '' = READ_OPS.includes(cand.op) ? 'read' : WRITE_OPS.includes(cand.op) ? 'write' : ''
     const seen = found[cand.entity] = found[cand.entity] || {}
     if ('' === role || null != seen[role]) { continue }
-    try {
-      await makeClient({})[cand.accessor]()[cand.op]({}, {})
-    }
-    catch (e) { continue }
+    const method = await methodSent(cand)
+    if (null == method || ('read' === role) !== ('GET' === method)) { continue }
     seen[role] = cand
     if (null != seen.read && null != seen.write) {
       return { read: seen.read, write: seen.write, item: await usableItem(cand.entity) }
@@ -236,11 +249,7 @@ const ITEM_ARGS = { id: 'corpus-item' }
 async function usableItem(entity: string): Promise<OpRef | undefined> {
   for (const cand of candidates(makeClient({}))) {
     if (entity !== cand.entity || !['update', 'patch', 'remove'].includes(cand.op)) { continue }
-    try {
-      await makeClient({})[cand.accessor]()[cand.op]({ ...ITEM_ARGS }, {})
-      return cand
-    }
-    catch (e) { continue }
+    if (!['GET', undefined].includes(await methodSent(cand, { ...ITEM_ARGS }))) { return cand }
   }
   return undefined
 }
@@ -616,16 +625,20 @@ function tokensUsed(kase: any): number {
 }
 
 
+function featuresOf(kase: any): string[] {
+  return Array.isArray(kase.feature) ? kase.feature.map((f: any) => f?.name) :
+    Object.keys(kase.feature || {})
+}
+
+
 // The first feature a case composes that this SDK neither generates nor is
 // extended with by the case. Such a case is skipped rather than failed, as a
 // section naming one is.
 function missingFeature(probe: any, kase: any): string | undefined {
-  const named = Array.isArray(kase.feature) ? kase.feature.map((f: any) => f?.name) :
-    Object.keys(kase.feature || {})
   const extend = kase.options?.extend
   const carried = Array.isArray(extend) ? extend.map((f: any) => f?.name) : []
-  return named.find((n: any) => 'string' === typeof n && !probe._rootctx.config.hasFeature(n) &&
-    !carried.includes(n))
+  return featuresOf(kase).find((n: any) => 'string' === typeof n &&
+    !probe._rootctx.config.hasFeature(n) && !carried.includes(n))
 }
 
 
@@ -924,13 +937,24 @@ describe('FeatureCorpus', () => {
   let pair: { read: OpRef, write: OpRef, item?: OpRef } | undefined
   let action: { op: OpRef, name: string } | undefined
   let alt: { op: OpRef, accept: string } | undefined
+  let found: Record<string, OpRef[]> = {}
+
+
+  // What a case may drive as `#OP1` and `#OP2`: each of its features acts on them.
+  async function actingOps(features: string[]): Promise<OpRef[]> {
+    const acts = actsOn(makeClient({}), features)
+    const key = JSON.stringify(acts)
+    found[key] = found[key] ?? await usableOps(2, acts)
+    for (const o of found[key]) { byKey[o.key] = o }
+    return found[key]
+  }
 
 
   before(async () => {
     corpus = JSON.parse(readFileSync(join(__dirname, '..', TEST_JSON_FILE), 'utf8'))
-    ops = await usableOps(2)
     byKey = {}
-    for (const o of ops) { byKey[o.key] = o }
+    found = {}
+    ops = await actingOps([])
     pair = await usablePair()
     action = usableAction()
     alt = await usableAlt()
@@ -1010,14 +1034,14 @@ describe('FeatureCorpus', () => {
         return
       }
 
-      const acts = actsOn(probe, name)
-      const acting = null == acts ? ops : await usableOps(2, acts)
-      if (null != acts && 0 === acting.length) {
+      const acts = actsOn(probe, [name])
+      const actedOn = [...acts.ops, ...acts.methods].flat()
+      const usable = await actingOps([name])
+      if (0 < actedOn.length && 0 === usable.length) {
         t.diagnostic(`feature.${name}: inert (this SDK has no usable operation ` +
-          `the feature acts on: ${acts.join(', ')})`)
+          `the feature acts on: ${actedOn.join(', ')})`)
         return t.skip(`this SDK has no usable operation the ${name} feature acts on`)
       }
-      for (const o of acting) { byKey[o.key] = o }
 
       for (const raw of cases) {
         const unmet = requiredLacking(probe, raw)
@@ -1026,8 +1050,10 @@ describe('FeatureCorpus', () => {
           continue
         }
         const need = tokensUsed(raw)
+        const acting = await actingOps([name, ...featuresOf(raw)])
         if (acting.length < need) {
-          t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${acting.length}`)
+          t.diagnostic(`skip "${raw.name}": needs ${need} operation(s) its features act on, ` +
+            `this SDK offers ${acting.length}`)
           continue
         }
 
@@ -1037,7 +1063,7 @@ describe('FeatureCorpus', () => {
           continue
         }
         const other = null == pair ? undefined :
-          ops.find((o) => o.entity !== pair!.read.entity)
+          acting.find((o) => o.entity !== pair!.read.entity)
         const schemes = schemeTokens(probe, raw.format)
         const needed: [string, any][] = [['#ITEM', pair?.item], ['#OTHER', other],
           ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op],
@@ -1114,7 +1140,7 @@ describe('FeatureCorpus', () => {
       // sdkgen's end-to-end lane reads, in the same wording, from every
       // language's runner.
       t.diagnostic(`feature.${name}: ran ${ran} of ${cases.length} ` +
-        `case(s) against ${acting.length} operation(s)`)
+        `case(s) against ${usable.length} operation(s)`)
       deepStrictEqual(failed, [], `feature.${name}: ${failed.length} case(s) failed`)
     })
   }
@@ -1166,8 +1192,10 @@ describe('FeatureCorpus', () => {
           continue
         }
         const given = { ...raw, options: { ...(raw.options || {}), ...credential.options } }
-        if (ops.length < need) {
-          t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${ops.length}`)
+        const acting = await actingOps(featuresOf(raw))
+        if (acting.length < need) {
+          t.diagnostic(`skip "${raw.name}": needs ${need} operation(s) its features act on, ` +
+            `this SDK offers ${acting.length}`)
           continue
         }
         const missing = missingFeature(probe, given)
@@ -1182,7 +1210,7 @@ describe('FeatureCorpus', () => {
         }
 
         const tokens: Record<string, string> = { ...options, ...schemes }
-        for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = ops[i].key }
+        for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = acting[i].key }
         const kase = resolve(translated(given), tokens)
         ran++
         try {
