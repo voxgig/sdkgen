@@ -2331,7 +2331,7 @@
     (or (:path (core/OPTION id)) id)))
 
 (defn- hmac-header-value [headers name]
-  (or (some (fn [[k v]] (when (= name (str/lower-case (str k))) (if (nil? v) "" (str v))))
+  (or (some (fn [[k v]] (when (= name (core/fold-name k)) (if (nil? v) "" (str v))))
             (when (instance? java.util.Map headers) (seq headers)))
       ""))
 
@@ -2402,7 +2402,7 @@
   (let [out (vs/jm)]
     (when (instance? java.util.Map headers)
       (doseq [[k v] headers]
-        (when (not= name (str/lower-case (str k))) (.put ^java.util.Map out (str k) v))))
+        (when (not= name (core/fold-name k)) (.put ^java.util.Map out (str k) v))))
     (.put ^java.util.Map out name value)
     out))
 

@@ -164,6 +164,7 @@
     (let [uh (vs/getprop fetchargs "headers")]
       (when (vs/ismap uh)
         (doseq [item (or (vs/items uh) [])]
+          (core/drop-headers! (core/oget spec :headers) [(core/fold-name (vs/getprop item 0))])
           (.put ^java.util.Map (core/oget spec :headers) (vs/getprop item 0) (vs/getprop item 1)))))
     ;; A raw request has no point to declare its response type, so it asks
     ;; for the JSON it reads: an API that negotiates on Accept otherwise
