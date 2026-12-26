@@ -998,10 +998,15 @@ public final class RunnerSupport {
     return false;
   }
 
+  // The options of a client that sets none, read once.
+  private static final class Started {
+    static final Map<String, Object> OPTIONS = ProjectNameSDK.testSDK().options();
+  }
+
   private static boolean turnedOn(Map<String, Object> opts, String name) {
     String path = pathOf("feature." + name + ".active");
     Object given = walk(opts, path);
-    return Boolean.TRUE.equals(null == given ? walk(ProjectNameSDK.testSDK().options(), path) : given);
+    return Boolean.TRUE.equals(null == given ? walk(Started.OPTIONS, path) : given);
   }
 
   // A copy of options, changed while a feature list is the map it names.

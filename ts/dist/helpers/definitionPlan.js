@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionPlan = definitionPlan;
+exports.pointCredentials = pointCredentials;
 const apidef_1 = require("@voxgig/apidef");
 const media_1 = require("./media");
 const opShape_1 = require("./opShape");
@@ -379,6 +380,13 @@ function credentialSets(facts, described, own) {
             sets.push(set);
     }
     return 0 === sets.length ? null : sets;
+}
+// Where a call of the point may carry the client's credential: the sets its own
+// security names, and the place the client puts its key in whatever that says.
+function pointCredentials(ctx$, point) {
+    const model = ctx$?.model;
+    const sets = credentialSets((0, resolved_1.pointFacts)(ctx$, point) ?? {}, describedSchemes(model), (0, utility_1.resolveAuthScheme)(model)) ?? [];
+    return [...sets, [{ in: (0, utility_1.resolveAuthIn)(model), name: (0, utility_1.resolveAuthName)(model) }]];
 }
 // A scheme only the guide declares is in the model, not the definition.
 function describedSchemes(model) {

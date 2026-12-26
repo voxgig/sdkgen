@@ -33,6 +33,16 @@ export function recipeNeeds(value: any): string[] {
   return [...new Set([...(typeof value.from === 'string' ? [value.from] : []), ...Object.values(value).flatMap(recipeNeeds)])]
 }
 
+// Whether the request holds a value where a credential travels.
+function holdsCredential(place: { in: string, name: string }, url: any, headers: Headers): boolean {
+  if ('query' === place.in) return !!new URL(String(url)).searchParams.get(place.name)
+  if ('cookie' === place.in) {
+    return (headers.get('cookie') || '').split(';')
+      .some(piece => piece.trim().startsWith(place.name + '=') && piece.trim().length > place.name.length + 1)
+  }
+  return !!headers.get(place.name)
+}
+
 export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string, liveDefaults: any = {}, settle: LiveSettle = {},
   place: (opts: any) => any = (opts) => opts) {
   const transport = createLiveTransport()
@@ -79,8 +89,10 @@ export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string,
             secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
           system: { ...options.system, fetch: async (url: any, init: any) => {
             const headers = new Headers(init?.headers)
-            if (role === 'public') assert(!headers.has('authorization'), 'Public request carries authentication')
-            else if (!headers.get('authorization')) throw new LiveBlocked('Credential unavailable for ' + role + ' request')
+            const sets: any[][] = point.credentials || []
+            const held = (at: any) => holdsCredential(at, url, headers)
+            if (role === 'public') assert(!sets.flat().some(held), 'Public request carries authentication')
+            else if (!sets.some(set => set.every(held))) throw new LiveBlocked('Credential unavailable for ' + role + ' request')
             const response = await transport.fetch(url, { ...init, redirect: 'error' })
             const expectedPath = point.path.replace(/\{([^}]+)\}/g, (_: string, name: string) => encodeURIComponent(input[point.rename?.param?.[name] || name] ?? input[name]))
             if (point.kind === 'graphql') {

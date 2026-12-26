@@ -22,6 +22,7 @@ import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
+import KOTLINPACKAGE.utility.Json
 import KOTLINPACKAGE.utility.struct.Struct
 
 @Suppress("UNCHECKED_CAST")
@@ -63,6 +64,15 @@ object FeatureHarness {
     out["body"] = "not-used"
     out["json"] = Supplier<Any?> { data }
     out["headers"] = h
+    return out
+  }
+
+  // fhTexted is fhResponse as the SDK's own transport answers: the text it
+  // read, and the values it parsed from it.
+  fun fhTexted(text: String, headers: Map<String, Any?>? = null): MutableMap<String, Any?> {
+    val out = fhResponse(200, Json.parse(text), headers)
+    out["body"] = text
+    out["unreadable"] = false
     return out
   }
 
@@ -115,6 +125,7 @@ object FeatureHarness {
     var opVal = ""
     var methodVal = ""
     var pathVal = ""
+    var pointVal: MutableMap<String, Any?>? = null
     var queryVal: MutableMap<String, Any?>? = null
     var headersVal: MutableMap<String, Any?>? = null
     var bodyVal: Any? = null
@@ -126,6 +137,7 @@ object FeatureHarness {
     fun entity(v: String): FhOpSpec = apply { entityVal = v }
     fun method(v: String): FhOpSpec = apply { methodVal = v }
     fun path(v: String): FhOpSpec = apply { pathVal = v }
+    fun point(v: MutableMap<String, Any?>): FhOpSpec = apply { pointVal = v }
     fun query(v: MutableMap<String, Any?>): FhOpSpec = apply { queryVal = v }
     fun headers(v: MutableMap<String, Any?>): FhOpSpec = apply { headersVal = v }
     fun body(v: Any?): FhOpSpec = apply { bodyVal = v }
@@ -206,6 +218,7 @@ object FeatureHarness {
       opdef["name"] = opname
       opdef["input"] = fhOpInput(opname)
       ctx.op = Operation(opdef)
+      ctx.point = o.pointVal
 
       utility.featureHook(ctx, "PostConstructEntity")
 

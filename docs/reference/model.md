@@ -43,6 +43,17 @@ is not `none`: the definition did not say. Every target's generated config
 carries it, and no generated runtime reads it. The README quick starts read
 it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
+Optional `sv` lists the servers the operation declares for itself, or those
+its path item declares where it declares none, in declared order. Each has
+`url`, with every variable at its default, and may have `description` and
+`variables`. apidef writes `sv` from 10.2.0. `configDefinition` gives such a
+point `servers`, each with its `url` and, where it declares any, `variables`
+mapping each name to its default. Every target's generated config carries
+it, and only the `ts` and `js` clients read it. An operation is still sent
+to the client's base. In `ts` and `js` each server is one of the API's
+origins for that operation's requests, so a redirect between it and the
+base's origin keeps the credential.
+
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
 an operation before anything reads the model, so no target's code, document or
@@ -195,9 +206,9 @@ reaches the tier when it carries both.
 ### An operation that declares no body
 
 A point whose `nb` is `true` has no `rb`, and `configDefinition` gives it a
-`body` of the kind `none`. A create, update or patch sends such a point a body
+`body` of the kind `none`. A create, update, or patch sends such a point a body
 only where the call passes a name that is none of the operation's arguments,
-whatever its value, and sends it as JSON. A list, load or remove sends it none.
+whatever its value, and sends it as JSON. A list, load, or remove sends it none.
 With no body, the request keeps no `Content-Type` but one that the call passes
 itself, in its `headers` or as a header argument. On a point without `nb`, a
 create, update or patch that passes the arguments alone sends those whose names
@@ -1628,7 +1639,7 @@ set holds several schemes refuses `auth.name` and `auth.prefix` with
 `set_placement`, naming the set, since one name cannot place them all.
 
 A request carries the client's own credential where the client holds one,
-and otherwise what the caller wrote, in the header, the cookie or the query
+and otherwise what the caller wrote, in the header, the cookie, or the query
 parameter that a scheme names. Header names are compared without case, and
 the names of cookies and parameters with it. Where the client sends a
 credential for any scheme of its set, be it an option's, one the
@@ -1685,8 +1696,8 @@ main: kit: config: auth: required: true
 
 `config.headers` is the project's to set too: a map of header names to the
 values that every generated client sends with each request. The scaffold's
-`config.aontu` sets `content-type`, which a `DELETE` without a body leaves out,
-and a project adds its own:
+`config.aontu` sets `content-type`, which a request without a body leaves out,
+unless it is a `GET` or a `HEAD`, and a project adds its own:
 
 ```aontu
 # .sdk/model/project.aontu

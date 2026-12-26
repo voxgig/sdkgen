@@ -852,8 +852,14 @@ const OriginFetch = struct {
 fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows: bool) !ents.CodecEntity {
     const f = A().create(OriginFetch) catch unreachable;
     f.* = .{ .self_follows = self_follows };
+    // Where this SDK carries it, retry is on: it repeats no refusal.
+    const feature = h.omap();
+    if (fh.fh_has_feature("retry")) {
+        h.setp(feature, "retry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) } }));
+    }
     const opts = fh.bound(h.jo(&.{
         .{ "base", h.vstr(API) },
+        .{ "feature", feature },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(f), OriginFetch.call) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr(ORIGIN_SECRET)}) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },

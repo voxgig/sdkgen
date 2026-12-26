@@ -66,10 +66,14 @@ public class TestFeature : BaseFeature
             if (path.Count == 2 && val is Dictionary<string, object?> m && key != null)
             {
                 m["id"] = StructUtils.StrKey(key);
-                var idField = DeclaredIdField(ctx.Config, StructUtils.StrKey(path[0]));
-                if (idField != null)
+                var declared = DeclaredIdField(ctx.Config, StructUtils.StrKey(path[0]));
+                foreach (var idField in OwnIdFields(ctx.Config, StructUtils.StrKey(path[0])))
                 {
-                    m[idField] = StructUtils.StrKey(key);
+                    // A seed that says what its route's parameter holds keeps it.
+                    if (idField == declared || StructUtils.GetProp(m, idField) == null)
+                    {
+                        m[idField] = StructUtils.StrKey(key);
+                    }
                 }
             }
             return val;
@@ -239,10 +243,12 @@ public class TestFeature : BaseFeature
                 if (ent is Dictionary<string, object?> entm)
                 {
                     entm["id"] = id;
-                    var idField = DeclaredIdField(ctx2.Config, op.Entity);
-                    if (idField != null && StructUtils.GetProp(entm, idField) == null)
+                    foreach (var idField in OwnIdFields(ctx2.Config, op.Entity))
                     {
-                        entm[idField] = id;
+                        if (StructUtils.GetProp(entm, idField) == null)
+                        {
+                            entm[idField] = id;
+                        }
                     }
                     if (id is string idStr)
                     {
@@ -849,6 +855,50 @@ public class TestFeature : BaseFeature
     {
         var field = StructUtils.GetPath(config, StructUtils.Jt("entity", entityName ?? "", "id", "field"));
         return field is string f && f != "" && f != "id" ? f : null;
+    }
+
+    // The keys besides `id` a record is found by: declared field, then route
+    // parameter.
+    private static List<string> OwnIdFields(Dictionary<string, object?>? config, string? entityName)
+    {
+        return new[] { DeclaredIdField(config, entityName), RouteIdField(config, entityName) }
+            .OfType<string>().Where(field => field != "id").Distinct().ToList();
+    }
+
+    // The parameter the entity's own route ends in, else the one query parameter
+    // it requires. A route that ends in a literal gives its last parameter, where
+    // no operation has a better answer.
+    private static string RouteIdField(Dictionary<string, object?>? config, string? entityName)
+    {
+        static List<object?> Items(object? value) => value as List<object?> ?? new List<object?>();
+        static bool Terminal(object? point) =>
+            Items(StructUtils.GetProp(point, "parts")).LastOrDefault() is string last && last.StartsWith('{');
+
+        string? fallback = null;
+        foreach (var opname in new[] { "load", "remove", "update", "patch" })
+        {
+            var points = Items(StructUtils.GetPath(config,
+                StructUtils.Jt("entity", entityName ?? "", "op", opname, "points")));
+            var canonical = points
+                .Where(pt => StructUtils.GetPath(pt, StructUtils.Jt("select", "$action")) == null).ToList();
+            var best = (canonical.Count == 0 ? points : canonical)
+                .OrderBy(pt => Terminal(pt) ? 0 : 1)
+                .ThenBy(pt => Items(StructUtils.GetProp(pt, "parts")).Count)
+                .FirstOrDefault();
+            var names = PathParams(best as Dictionary<string, object?>);
+            if (Terminal(best) && names.Count > 0)
+            {
+                return names[^1];
+            }
+            var reqd = Items(StructUtils.GetPath(best, StructUtils.Jt("args", "query")))
+                .Where(arg => true.Equals(StructUtils.GetProp(arg, "reqd"))).ToList();
+            if (reqd.Count == 1 && StructUtils.GetProp(reqd[0], "name") is string name)
+            {
+                return name;
+            }
+            fallback ??= names.LastOrDefault();
+        }
+        return fallback ?? "id";
     }
 
     // The record the mock keeps: the request data without `$body`, which only the

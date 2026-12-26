@@ -385,7 +385,7 @@
       "concurrent requests on one client share its secret registry": 30,
       "every test of the hmac suite runs and passes, with the signer on by default": 11,
       "make test passes": 439,
-      "make test passes against a client whose options moved": 415,
+      "make test passes against a client whose options moved": 345,
       "no credential leaves the SDK (basic auth, server variable with no declaration)": 81,
       "no credential leaves the SDK (bound auth, keys bound to records set elsewhere)": 74,
       "no credential leaves the SDK (header auth, no server variable)": 58,

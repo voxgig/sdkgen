@@ -1247,9 +1247,8 @@ test "clean: a feature's name is read as a name" {
         .{ "feature", h.jo(&.{
             .{ "secrets", h.jo(&.{
                 .{ "active", h.vbool(false) },
-                .{ "name", h.vstr("ZZNAME-feat123") },
                 .{ "providers", h.ja(&.{h.jo(&.{
-                    .{ "name", h.vstr("static") },
+                    .{ "name", h.vstr("ZZNAME-feat123") },
                     .{ "token", h.vstr("ZZTOKEN-feat456") },
                 })}) },
             }) },

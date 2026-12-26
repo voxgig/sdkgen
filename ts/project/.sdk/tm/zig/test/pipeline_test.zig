@@ -302,6 +302,7 @@ fn undeclaredBodySpec(data: Value, call: Value) !*sdk.Spec {
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
     const spec = reqSpec();
+    spec.method = "PUT";
     spec.headers = ownHeaders(call);
     ctx.spec = spec;
     spec.params = sdk.utilmod.prepare_params_util(ctx);
@@ -331,8 +332,10 @@ fn sentHeaders(method: []const u8, body: Value, plan: ?*sdk.binary.BodyPlan, cal
     return h.jsonify_compact(h.getp(try sdk.utilmod.make_fetch_def_util(ctx), "headers"));
 }
 
-test "pipeline make_fetch_def: a DELETE without a body states no content type" {
-    try testing.expectEqualStrings("{}", try sentHeaders("DELETE", vnull(), null, vnull()));
+test "pipeline make_fetch_def: a write or a DELETE without a body states no content type" {
+    for ([_][]const u8{ "POST", "PUT", "PATCH", "DELETE" }) |method| {
+        try testing.expectEqualStrings("{}", try sentHeaders(method, vnull(), null, vnull()));
+    }
 }
 
 test "pipeline make_fetch_def: a DELETE without a body keeps the content type its call passes" {
@@ -340,7 +343,7 @@ test "pipeline make_fetch_def: a DELETE without a body keeps the content type it
     try testing.expectEqualStrings("{\"Content-Type\":\"text/plain\"}", try sentHeaders("DELETE", vnull(), null, own));
 }
 
-test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as a GET does without one" {
+test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as a GET or a HEAD does without one" {
     const kept = "{\"content-type\":\"application/json\"}";
     const given = h.jo(&.{.{ "x", h.vnum(1) }});
     try testing.expectEqualStrings(kept, try sentHeaders("DELETE", given, null, vnull()));
@@ -350,6 +353,7 @@ test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as
         try sentHeaders("DELETE", vnull(), plan, vnull()),
     );
     try testing.expectEqualStrings(kept, try sentHeaders("GET", vnull(), null, vnull()));
+    try testing.expectEqualStrings(kept, try sentHeaders("HEAD", vnull(), null, vnull()));
 }
 
 test "pipeline prepare_body: undeclared, the arguments go out without one" {

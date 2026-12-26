@@ -152,8 +152,12 @@ public final class NetsimFeature: BaseFeature {
   }
 
   private func track(_ ctx: Context, _ applied: VMap) {
+    let mx = max(0, foptInt(options, "max", 1000))
     lock.lock()
     self.applied.append(applied)
+    while self.applied.count > mx {
+      self.applied.removeFirst()
+    }
     let (calls, all) = (self.calls, self.applied)
     lock.unlock()
     if let explain = ctx.ctrl.explain {

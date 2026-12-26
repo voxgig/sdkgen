@@ -27,9 +27,10 @@ defmodule ProjectName.Fetcher do
 
         # A request that moves a file asks any fetch not to follow, and the
         # hop rule below decides each redirect, unless the caller set one.
+        # Asked in a copy: a retry sends the same definition again.
         governed = governed?(ctx, fetchdef)
         follows = S.getprop(fetchdef, "redirect") in [nil, "follow"]
-        if governed, do: S.setprop(fetchdef, "redirect", "manual")
+        fetchdef = if governed, do: unfollowed(fetchdef), else: fetchdef
 
         cond do
           sys_fetch == nil ->
@@ -56,6 +57,13 @@ defmodule ProjectName.Fetcher do
   # A request that moves a file: a transfer's, or one whose body carries one.
   defp governed?(ctx, fetchdef),
     do: ProjectName.Transfer.of(ctx, fetchdef) != nil or map_size(S.getprop(ctx, "sources") || %{}) > 0
+
+  defp unfollowed(fetchdef) do
+    asked = S.jm([])
+    Enum.each(H.entries(fetchdef), fn {key, value} -> S.setprop(asked, key, value) end)
+    S.setprop(asked, "redirect", "manual")
+    asked
+  end
 
   # The guard's refusal of a request the secrets feature's providers send, or nil.
   @spec getonly_error(Utility.vmap(), binary(), binary()) :: Utility.sdk_error() | nil

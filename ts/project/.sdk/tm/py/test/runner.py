@@ -1,6 +1,7 @@
 # ProjectName SDK test runner
 
 from __future__ import annotations
+import functools
 import os
 import json
 import re
@@ -480,12 +481,18 @@ def _vacant(node, path):
     return False
 
 
-def _turned_on(opts, name):
+@functools.cache
+def _started():
+    """The options of a client that sets none, read once."""
     from projectname_sdk import ProjectNameSDK
 
+    return ProjectNameSDK.test().options
+
+
+def _turned_on(opts, name):
     path = path_of("feature." + name + ".active")
     given = walk(opts, path)
-    return True is (walk(ProjectNameSDK.test().options, path) if given is None else given)
+    return True is (walk(_started(), path) if given is None else given)
 
 
 def _changed(opts, change):

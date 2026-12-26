@@ -794,9 +794,12 @@ object RunnerSupport {
     return false
   }
 
+  // The options of a client that sets none, read once.
+  private val STARTED: Map<String, Any?> by lazy { ProjectNameSDK.testSDK(null, null).options() }
+
   private fun turnedOn(opts: Map<String, Any?>, name: String): Boolean {
     val path = pathOf("feature.$name.active")
-    return true == (Option.walk(opts, path) ?: Option.walk(ProjectNameSDK.testSDK(null, null).options(), path))
+    return true == (Option.walk(opts, path) ?: Option.walk(STARTED, path))
   }
 
   // A copy of options, changed while a feature list is the map it names.

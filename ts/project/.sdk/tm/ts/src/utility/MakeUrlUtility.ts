@@ -9,7 +9,6 @@ function makeUrl(ctx: Context): Error | string {
 
   const struct = utility.struct
   const escurl = struct.escurl
-  const escre = struct.escre
   const join = struct.join
   const items = struct.items
 
@@ -56,7 +55,7 @@ function makeUrl(ctx: Context): Error | string {
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
-      url = url.replace(RegExp('{' + escre(key) + '}'), escurl(val))
+      url = url.replaceAll('{' + key + '}', escurl(val))
       tail = tail.replaceAll('{' + key + '}', escurl(val))
       resmatch[key] = val
     }

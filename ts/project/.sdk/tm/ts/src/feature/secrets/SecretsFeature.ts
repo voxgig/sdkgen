@@ -7,6 +7,7 @@ import { cancelBody } from '../../utility/TransferUtility'
 import {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
+import { isBare } from '../../utility/OriginUtility'
 import {
   dropHeaders, ownNames, schemeNames, sentCookies, setCookies,
 } from '../../utility/PrepareHeadersUtility'
@@ -547,7 +548,7 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const max = null == x ? 0 : x.retries
 
-    if (!this._authon() || this._owns(ctx)) {
+    if (isBare(fetchdef) || !this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 

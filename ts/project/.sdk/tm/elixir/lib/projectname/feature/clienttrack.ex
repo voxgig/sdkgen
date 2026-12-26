@@ -88,7 +88,9 @@ defmodule ProjectName.Feature.Clienttrack do
         spec_headers = S.getprop(spec, "headers")
         set_header(spec_headers, hdr_name(headers, "agent", "User-Agent"), name(f))
         set_header(spec_headers, hdr_name(headers, "client", "X-Client-Id"), session)
-        S.setprop(spec_headers, hdr_name(headers, "request", "X-Request-Id"), request_id)
+        request = hdr_name(headers, "request", "X-Request-Id")
+        S.setprop(spec_headers, request, request_id)
+        Feature.add_percall(ctx, [request])
       end
     end
 

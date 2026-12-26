@@ -203,6 +203,15 @@ const MEDIA_MODEL =
   entity('search', {
     list: point('GET', '/engine/{engine}/search', JSON_RS, '`reqdata`',
       'query: [{ k: "query", n: "q", or: "q", r: true, t: "`$STRING`" }]'),
+  }) +
+  // A record whose routes name their parameter after it, which the test mock finds it by,
+  // beside an action's shorter route, whose last parameter names no record.
+  entity('nova', {
+    load: point('GET', '/nova/{nova_id}/{kind}',
+      `q: { "$action": "bykind", exist: ["nova_id", "kind"] } ${JSON_RS}`) + ' ' +
+      point('GET', '/sky/chart/nova/{nova_id}', JSON_RS),
+    create: point('POST', '/nova', JSON_RS),
+    update: point('PUT', '/sky/chart/nova/{nova_id}', JSON_RS),
   })
 
 
@@ -479,6 +488,11 @@ const MEDIA_CASES: MediaCase[] = [
     name: 'a direct DELETE without a body states no content type',
     entity: 'cat', op: 'direct', input: { method: 'DELETE', path: '/cat/{id}', params: { id: 'c01' } },
     expect: { method: 'DELETE', path: '/cat/c01', accept: 'application/json', noBody: true },
+  },
+  {
+    name: 'a direct POST without a body states its length, and no content type',
+    entity: 'cat', op: 'direct', input: { method: 'POST', path: '/cat' },
+    expect: { method: 'POST', path: '/cat', accept: 'application/json', noBody: true },
   },
   {
     name: 'a direct DELETE without a body keeps the content type it gives itself',
@@ -1892,6 +1906,7 @@ export {
   mediaPrinted,
   mediaRaised,
   mediaRecord,
+  printedLines,
 }
 
 export type { MediaCase, MediaRecord }

@@ -200,7 +200,7 @@ describe('schema covers every core kind', () => {
         'or this guard passes vacuously for it')
 
       const src = [
-        `@'${Path.join(REPO, 'ts', 'model', 'sdkgen.aontu')}'`,
+        `@'${Path.join(REPO, 'ts', 'model', 'sdkgen.aontu').split(Path.sep).join('/')}'`,
         `main: kit: ${kind}: probe: {`,
         '  ' + probe,
         '}',

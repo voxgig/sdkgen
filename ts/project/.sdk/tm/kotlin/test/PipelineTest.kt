@@ -514,7 +514,7 @@ class PipelineTest {
     )
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    val spec = Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)))
+    val spec = Spec(fhMap("base", "http://h", "path", "a", "method", "PUT", "headers", ownHeaders(call)))
     ctx.spec = spec
     spec.params = utility.prepareParams(ctx)
     spec.body = utility.prepareBody(ctx)
@@ -540,8 +540,8 @@ class PipelineTest {
   }
 
   @Test
-  fun makeFetchDef_deleteWithoutABodyStatesNoContentType() {
-    assertEquals(fhMap(), sentHeaders("DELETE"))
+  fun makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType() {
+    for (method in listOf("POST", "PUT", "PATCH", "DELETE")) assertEquals(fhMap(), sentHeaders(method), method)
   }
 
   @Test
@@ -551,9 +551,10 @@ class PipelineTest {
   }
 
   @Test
-  fun makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  fun makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() {
     assertEquals(ownHeaders(), sentHeaders("DELETE", fhMap("x", 1)))
     assertEquals(ownHeaders(), sentHeaders("GET"))
+    assertEquals(ownHeaders(), sentHeaders("HEAD"))
   }
 
   @Test

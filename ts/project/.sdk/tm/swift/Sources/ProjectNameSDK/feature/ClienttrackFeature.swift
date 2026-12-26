@@ -69,7 +69,9 @@ public final class ClienttrackFeature: BaseFeature {
     let h = foptMap(options, "headers")
     fheaderSetDefault(spec.headers, foptStr(h, "agent", "User-Agent"), nameVersion())
     fheaderSetDefault(spec.headers, foptStr(h, "client", "X-Client-Id"), current)
-    spec.headers.entries[foptStr(h, "request", "X-Request-Id")] = .string(requestId)
+    let request = foptStr(h, "request", "X-Request-Id")
+    spec.headers.entries[request] = .string(requestId)
+    fpercall(ctx, request)
   }
 
   private func nameVersion() -> String {

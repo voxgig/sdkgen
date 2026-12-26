@@ -342,6 +342,10 @@ A live entry has an `id`, an `input` recipe, an authentication role
 A discovery recipe can select a row with `where` and require a matching row
 with `related: { from, local, foreign, where }`. An issued credential uses
 `credential: { from: 'key', path: 'key' }`; it is never included in reports.
+An `account` or `issued` step whose request carries no credential is blocked,
+and a `public` step whose request carries one fails. The suite looks for it in
+the header, the cookie, or the query parameter that the operation's security
+scheme names, and where the client puts its key.
 Literal nested input objects and arrays are retained. Response contracts,
 field equality, nonempty outputs, and vector count/dimension checks validate
 the result. Unknown required inputs and unsupported constraints block work.

@@ -182,7 +182,9 @@ let feature_run (name : string) : feature_run =
     { run with fr_options = [("count", Num 1.); ("delay", Sdk_helpers.jo [("min", Num 0.); ("max", Num 0.)])];
                fr_answer = "fail"; fr_count = "retry.attempts" }
   | "streaming" -> { run with fr_count = "streaming.opened" }
-  | "telemetry" -> { run with fr_count = "telemetry.spans" }
+  | "telemetry" ->
+    { run with fr_options = [("max", Num (float_of_int (counted_rounds * width)))];
+               fr_count = "telemetry.spans" }
   | "timeout" -> { run with fr_options = [("ms", Num 1.)]; fr_answer = "slow"; fr_count = "timeout.count" }
   | _ -> run
 
@@ -246,8 +248,10 @@ let feature_requests (name : string) (run : feature_run) : bool =
     false
   | cl ->
     (* A feature can refuse a request by its shape, as validate refuses a list
-     * missing a required parameter: list an entity it accepts. *)
-    let probe = feature_client (Some (name, Sdk_helpers.jo (("active", Bool true) :: run.fr_options))) "" in
+     * missing a required parameter: list an entity it accepts. The limit of a
+     * slow run is left out, as a busy machine passes it. *)
+    let probed = if run.fr_answer = "slow" then [] else run.fr_options in
+    let probe = feature_client (Some (name, Sdk_helpers.jo (("active", Bool true) :: probed))) "" in
     match first_lister_on probe with
     | None ->
       print_endline ("features: no entity lists with " ^ name ^ " active");

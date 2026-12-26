@@ -42,7 +42,6 @@ public:
     if (!active || !isList(ctx)) return;
     SpecPtr spec = ctx->spec;
     if (!spec) return;
-    if (!spec->query.is_map()) spec->query = vmap();
 
     std::string pageParam = fopt::foptStr(options, "pageParam", "page");
     std::string limitParam = fopt::foptStr(options, "limitParam", "limit");
@@ -63,23 +62,22 @@ public:
     Value cursor = getp(paging, "cursor");
     Value next = getp(paging, "next");
     if (!is_nullish(cursor)) {
-      map_put(spec->query, cursorParam, cursor);
+      map_put(place(ctx, cursorParam), cursorParam, cursor);
     } else if (next.is_string() && !foreign(next.as_string(), spec->base)) {
       follow(spec, next.as_string());
-    } else if (is_nullish(getp(spec->query, pageParam))) {
+    } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
       Value page = getp(paging, "nextPage");
       if (is_nullish(page)) page = getp(paging, "page");
-      if (!is_nullish(page)) {
-        map_put(spec->query, pageParam, page);
-      } else {
-        map_put(spec->query, pageParam, Value(fopt::foptInt(options, "startPage", 1)));
+      if (is_nullish(page) && !byCursor(ctx->point, cursorParam, pageParam)) {
+        page = Value(fopt::foptInt(options, "startPage", 1));
       }
+      fill(ctx, pageParam, page);
     }
 
-    if (!is_nullish(getp(options, "limit")) && is_nullish(getp(spec->query, limitParam))) {
-      map_put(spec->query, limitParam, Value(fopt::foptInt(options, "limit", 0)));
+    if (!is_nullish(getp(options, "limit"))) {
+      fill(ctx, limitParam, Value(fopt::foptInt(options, "limit", 0)));
     }
   }
 
@@ -129,9 +127,15 @@ public:
     Value headers = result->headers;
     Value body = result->body;
 
+    // The parts of a page the model finds in the answer. Each is read at its
+    // path alone, and the others under their usual names in the body.
+    Value parts = form(ctx->point);
+    const bool ownCursor = !is_nullish(getp(parts, "cursor"));
+
     Value paging = vmap();
     map_put(paging, "hasMore", Value(false));
     headerNum(headers, "x-page", paging, "page");
+    num(at(result, getp(parts, "total")), paging, "totalCount");
     headerNum(headers, "x-total-count", paging, "totalCount");
     headerNum(headers, "x-next-page", paging, "nextPage");
 
@@ -180,27 +184,35 @@ public:
       }
     }
 
+    const std::string mode = fopt::foptStr(options, "next", "auto");
+    Value next = mark(at(result, getp(parts, "next")));
+    if (!is_nullish(next)) {
+      map_put(paging, isLink(next, mode) ? "next" : "cursor", next);
+    }
+    if (ownCursor) {
+      map_put(paging, "cursor", mark(at(result, getp(parts, "cursor"))));
+    }
+    Value more = at(result, getp(parts, "more"));
+    if (more.is_bool()) {
+      map_put(paging, "hasMore", more);
+      explicitMore = true;
+    }
+
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body.is_map()) {
       Value bnext = getp(body, "next");
-      if (!is_nullish(bnext)) {
-        if (!isLink(bnext, fopt::foptStr(options, "next", "auto"))) {
-          map_put(paging, "cursor", bnext);
+      if (is_nullish(getp(parts, "next")) && !is_nullish(bnext)) {
+        if (!isLink(bnext, mode)) {
+          if (!ownCursor) map_put(paging, "cursor", bnext);
         } else if (is_nullish(getp(paging, "next"))) {
           map_put(paging, "next", bnext);
         }
       }
-      Value bsnakeCursor = getp(body, "next_cursor");
-      if (!is_nullish(bsnakeCursor)) {
-        map_put(paging, "cursor", bsnakeCursor);
-      }
-      Value bcursor = getp(body, "cursor");
-      if (!is_nullish(bcursor)) {
-        map_put(paging, "cursor", bcursor);
-      }
-      Value bnextCursor = getp(body, "nextCursor");
-      if (!is_nullish(bnextCursor)) {
-        map_put(paging, "cursor", bnextCursor);
+      if (!ownCursor) {
+        for (const char* name : {"next_cursor", "cursor", "nextCursor"}) {
+          Value bcursor = getp(body, name);
+          if (!is_nullish(bcursor)) map_put(paging, "cursor", bcursor);
+        }
       }
       if (is_nullish(getp(paging, "nextPage"))) {
         Value np = getp(body, "nextPage");
@@ -209,15 +221,13 @@ public:
           map_put(paging, "nextPage", np);
         }
       }
-      Value bsnakeMore = getp(body, "has_more");
-      if (bsnakeMore.is_bool()) {
-        map_put(paging, "hasMore", bsnakeMore);
-        explicitMore = true;
-      }
-      Value bhasMore = getp(body, "hasMore");
-      if (bhasMore.is_bool()) {
-        map_put(paging, "hasMore", bhasMore);
-        explicitMore = true;
+      if (is_nullish(getp(parts, "more"))) {
+        for (const char* name : {"has_more", "hasMore"}) {
+          Value bmore = getp(body, name);
+          if (!bmore.is_bool()) continue;
+          map_put(paging, "hasMore", bmore);
+          explicitMore = true;
+        }
       }
     }
 
@@ -287,6 +297,68 @@ private:
       start = dot + 1;
     }
     return out;
+  }
+
+  // Where the model says a list on this point puts the parts of a page.
+  static Value form(const Value& point) {
+    return Struct::getpath(point, {"transform", "page"});
+  }
+
+  // What the answer holds at a path the model writes between backticks.
+  static Value at(const ResultPtr& result, const Value& path) {
+    if (!path.is_string()) return Value::undef();
+    Value answer = vmap({{"headers", result->headers}, {"body", result->body}});
+    return Struct::getpath(answer, splitDots(replace_all(path.as_string(), "`", "")));
+  }
+
+  // A cursor or a link is text or a number. An empty text is none, as a last
+  // page's cursor often is.
+  static Value mark(const Value& val) {
+    return val.is_number() || !as_str(val).empty() ? val : Value::undef();
+  }
+
+  // Where a name travels: in the body where the route's body declares it, else
+  // in the query.
+  static Value place(const CtxPtr& ctx, const std::string& name) {
+    SpecPtr spec = ctx->spec;
+    if (inBody(ctx->point, name)) {
+      if (is_nullish(spec->body)) spec->body = vmap();
+      if (spec->body.is_map()) return spec->body;
+    }
+    if (!spec->query.is_map()) spec->query = vmap();
+    return spec->query;
+  }
+
+  static void fill(const CtxPtr& ctx, const std::string& name, const Value& val) {
+    Value to = place(ctx, name);
+    if (!is_nullish(val) && is_nullish(getp(to, name))) map_put(to, name, val);
+  }
+
+  static bool inBody(const Value& point, const std::string& name) {
+    Value fields = getp(point, "fields");
+    if (!fields.is_list()) return false;
+    for (const auto& field : *fields.as_list()) {
+      if (name == as_str(field)) return true;
+    }
+    return false;
+  }
+
+  static bool declares(const Value& point, const std::string& name) {
+    if (inBody(point, name)) return true;
+    Value query = Struct::getpath(point, {"args", "query"});
+    if (!query.is_list()) return false;
+    for (const auto& arg : *query.as_list()) {
+      if (name == as_str(getp(arg, "name")) || name == as_str(getp(arg, "orig"))) return true;
+    }
+    return false;
+  }
+
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  static bool byCursor(const Value& point, const std::string& cursorParam,
+                       const std::string& pageParam) {
+    return !declares(point, pageParam) &&
+           (!is_nullish(getp(form(point), "cursor")) || declares(point, cursorParam));
   }
 
   static const std::regex& originRe() {
@@ -440,7 +512,10 @@ private:
 
   void headerNum(const Value& headers, const std::string& name,
                  const Value& paging, const std::string& key) {
-    Value v = fopt::fheaderGet(headers, name);
+    num(fopt::fheaderGet(headers, name), paging, key);
+  }
+
+  void num(const Value& v, const Value& paging, const std::string& key) {
     if (is_nullish(v)) return;
     if (v.is_string()) {
       int n = fopt::fparseInt(v.as_string(), -1);

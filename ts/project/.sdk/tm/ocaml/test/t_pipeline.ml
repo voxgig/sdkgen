@@ -393,6 +393,7 @@ let () =
     ctx.c_reqdata <- data;
     ctx.c_ctrl.ctrl_headers <- call;
     let sp = full_spec () in
+    sp.sp_method <- "PUT";
     sp.sp_headers <- own_headers call;
     ctx.c_spec <- Some sp;
     sp.sp_params <- cl.cl_utility.u_prepare_params ctx;
@@ -432,18 +433,20 @@ let () =
      | (fetchdef, None) -> getp fetchdef "headers"
      | _ -> failwith "unexpected") in
 
-  test "make_fetch_def.a_delete_without_a_body_states_no_content_type" (fun () ->
-      check "none" (veq (sent_headers "DELETE") (empty_map ())));
+  test "make_fetch_def.a_write_or_a_delete_without_a_body_states_no_content_type" (fun () ->
+      List.iter (fun verb -> check verb (veq (sent_headers verb) (empty_map ())))
+        ["POST"; "PUT"; "PATCH"; "DELETE"]);
 
   test "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" (fun () ->
       let own = jo [("Content-Type", Str "text/plain")] in
       check "own" (veq (sent_headers ~call:own "DELETE") own));
 
-  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" (fun () ->
+  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does" (fun () ->
       let plan = { bp_parts = [PBytes "x"]; bp_type = None; bp_failure = None } in
       check "body" (veq (sent_headers ~body:(jo [("x", Num 1.)]) "DELETE") (own_headers Noval));
       check "stream" (veq (getp (sent_headers ~plan "DELETE") "content-type") (Str "application/json"));
-      check "get" (veq (sent_headers "GET") (own_headers Noval)));
+      check "get" (veq (sent_headers "GET") (own_headers Noval));
+      check "head" (veq (sent_headers "HEAD") (own_headers Noval)));
 
   (* With no origin in the base, a path that starts with // names a host. *)
   test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->

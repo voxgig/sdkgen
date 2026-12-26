@@ -75,10 +75,13 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
             spec.headers = {}
 
         headers = self.options.get("headers") or {}
-        spec.headers[headers.get("trace") or "X-Trace-Id"] = span["traceId"]
-        spec.headers[headers.get("span") or "X-Span-Id"] = span["spanId"]
-        spec.headers[headers.get("parent") or "traceparent"] = \
-            "00-" + span["traceId"] + "-" + span["spanId"] + "-01"
+        names = [headers.get("trace") or "X-Trace-Id",
+                 headers.get("span") or "X-Span-Id",
+                 headers.get("parent") or "traceparent"]
+        spec.headers[names[0]] = span["traceId"]
+        spec.headers[names[1]] = span["spanId"]
+        spec.headers[names[2]] = "00-" + span["traceId"] + "-" + span["spanId"] + "-01"
+        ctx.out.setdefault("percall", []).extend(names)
 
     def PreDone(self, ctx):
         if not self.active:
@@ -109,7 +112,11 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         telemetry = self.client._telemetry
         with self._lock:
             telemetry["active"] -= 1
-            telemetry["spans"].append(out)
+            spans = telemetry["spans"]
+            spans.append(out)
+            mx = 1000 if self.options.get("max") is None else self.options.get("max")
+            while spans and mx < len(spans):
+                spans.pop(0)
 
         exporter = self.options.get("exporter")
         if callable(exporter):

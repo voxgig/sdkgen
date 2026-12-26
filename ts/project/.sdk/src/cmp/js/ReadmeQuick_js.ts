@@ -101,7 +101,7 @@ for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
       const createLines = exampleFields('create')
       const createBody = createLines.length ? '\n' + createLines.join('\n') + '\n' : ''
       Content(`
-### Create a ${eName}
+### Create ${article} ${eName}
 
 \`\`\`js
 const created = await client.${eName}().create({${createBody}})
@@ -116,7 +116,7 @@ console.log(created.data())
         : []).concat(exampleFields('update'))
       const updateBody = updateLines.length ? '\n' + updateLines.join('\n') + '\n' : ''
       Content(`
-### Update a ${eName}
+### Update ${article} ${eName}
 
 \`\`\`js
 const updated = await client.${eName}().update({${updateBody}})
@@ -131,7 +131,7 @@ console.log(updated.data())
         : []).concat(exampleFields('patch'))
       const patchBody = patchLines.length ? '\n' + patchLines.join('\n') + '\n' : ''
       Content(`
-### Patch a ${eName}
+### Patch ${article} ${eName}
 
 Sends only the fields given.
 
@@ -144,7 +144,7 @@ console.log(patched.data())
 
     if (opnames.includes('remove')) {
       Content(`
-### Remove a ${eName}
+### Remove ${article} ${eName}
 
 \`\`\`js
 await client.${eName}().remove(${matchArg('remove')})

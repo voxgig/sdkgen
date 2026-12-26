@@ -283,11 +283,15 @@ fn vacant(opts: Value, path: []const u8) bool {
     return false;
 }
 
+// The options of a client that sets none, read once.
+var started_options: ?Value = null;
+
 fn turned_on(opts: Value, feature: []const u8) bool {
     const at = path_of(std.mem.concat(h.A(), u8, &.{ "feature.", feature, ".active" }) catch return false);
     const own = sdk.option.walk(opts, at);
-    const on = if (own == .null) sdk.option.walk(sdk.test_sdk(vnull(), vnull()).options(), at) else own;
-    return h.veq(on, h.vbool(true));
+    if (own != .null) return h.veq(own, h.vbool(true));
+    if (null == started_options) started_options = sdk.test_sdk(vnull(), vnull()).options();
+    return h.veq(sdk.option.walk(started_options.?, at), h.vbool(true));
 }
 
 // A copy of options, changed while a feature list is the map it names.
@@ -1086,6 +1090,17 @@ pub fn fh_response(status: i64, data: Value, headers: Value) Value {
     });
 }
 
+// fh_texted is fh_response as a transport that reads text answers: the text,
+// and the values it parsed from it.
+pub fn fh_texted(text: []const u8, headers: Value) Value {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, h.A(), text, .{}) catch unreachable;
+    const data = sdk.vs.fromStdJson(h.A(), parsed) catch unreachable;
+    const res = fh_response(200, data, headers);
+    h.setp(res, "body", h.vstr(text));
+    h.setp(res, "unreadable", h.vbool(false));
+    return res;
+}
+
 // ---- mock transports -----------------------------------------------------
 
 // Optional reply hook: (call-count, opctx, fetchdef) -> response|error.
@@ -1188,6 +1203,7 @@ pub const FhOpSpec = struct {
     op: []const u8 = "",
     method: []const u8 = "",
     path: []const u8 = "",
+    point: Value = .{ .null = {} },
     query: Value = .{ .null = {} },
     headers: Value = .{ .null = {} },
     body: Value = .{ .null = {} },
@@ -1306,6 +1322,7 @@ pub const FhHarness = struct {
             .{ "name", h.vstr(opname) },
             .{ "input", h.vstr(fhOpInput(opname)) },
         }));
+        if (o.point == .object) ctx.point = o.point;
         ctx.reqmatch = if (o.reqmatch == .object) o.reqmatch else h.omap();
         ctx.reqdata = if (o.reqdata == .object) o.reqdata else h.omap();
 

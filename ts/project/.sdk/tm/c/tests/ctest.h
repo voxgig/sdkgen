@@ -100,11 +100,19 @@ static inline void ct_option_table(void) {
   ct_deepest(CT_TO_HOME);
 }
 
+// strndup is POSIX, not C: mingw has none.
+static inline char* ct_part(const char* text, size_t len) {
+  char* out = (char*)malloc(len + 1);
+  memcpy(out, text, len);
+  out[len] = '\0';
+  return out;
+}
+
 static inline size_t ct_keys(const char* path, char** keys) {
   size_t n = 0;
   for (;;) {
     size_t len = strcspn(path, ".");
-    keys[n++] = strndup(path, len);
+    keys[n++] = ct_part(path, len);
     if ('\0' == path[len] || 16 == n) return n;
     path += len + 1;
   }
@@ -522,8 +530,11 @@ static inline bool ct_turned_on(voxgig_value* opts, const char* name) {
   char* path = path_of(id);
   voxgig_value* on = NULL;
   if (!option_lookup(opts, path, &on) || voxgig_is_null(on)) {
+    // The options of a client that sets none, read once.
+    static voxgig_value* started = NULL;
+    if (NULL == started) started = sdk_options(test_sdk(NULL, NULL));
     on = NULL;
-    option_lookup(sdk_options(test_sdk(NULL, NULL)), path, &on);
+    option_lookup(started, path, &on);
   }
   free(path);
   return NULL != on && voxgig_is_bool(on) && voxgig_as_bool(on);
@@ -631,7 +642,7 @@ static inline bool ct_former(const char* name, voxgig_value* value, CtInto into,
         while (s < e && ascii_space((unsigned char)*s)) s++;
         while (e > s && ascii_space((unsigned char)e[-1])) e--;
         if (e > s) {
-          char* part = strndup(s, (size_t)(e - s));
+          char* part = ct_part(s, (size_t)(e - s));
           voxgig_list_push(voxgig_as_list(parts), v_str(part));
           free(part);
         }

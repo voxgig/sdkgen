@@ -660,8 +660,8 @@ let () =
       let seeded = jo [("zztoken", jo [("ZZTOKEN01", jo [("note", Str "PLAINRECORD-t5r3e1w9")])])] in
       let client = construct (credential (jo [
           ("feature", jo [
-              ("secrets", jo [("active", Bool false); ("name", Str "ZZNAME-feat123");
-                              ("providers", ja [jo [("name", Str "static");
+              ("secrets", jo [("active", Bool false);
+                              ("providers", ja [jo [("name", Str "ZZNAME-feat123");
                                                     ("token", Str "ZZTOKEN-feat456")]])]);
               ("rbac", jo [("active", Bool false);
                            ("rules", jo [("zztoken.load", Str "PLAINRULE-k7j5h3g1")])]);

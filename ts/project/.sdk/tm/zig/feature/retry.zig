@@ -109,11 +109,11 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
                 return ctx.fail_err(spent(std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "", h.jo(&.{.{ "status", h.vnum(status) }})));
             }
             const wait = backoff(options, res, attempt, min_delay, max_delay, factor);
-            track_attempt_ok(track, attempt + 1, res, wait);
+            track_attempt_ok(track, options, attempt + 1, res, wait);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         } else |e| {
-            if (sup.fcancelled(fetchdef) or attempt >= max) return e;
+            if (sup.fcancelled(fetchdef) or refused(ctx.pending_err) or attempt >= max) return e;
             if (streamed and !transfer.idempotent(ctx, fetchdef)) return e;
             if (streamed and reopen != .function) {
                 const failed = ctx.pending_err;
@@ -121,7 +121,7 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
                 return ctx.fail_err(spent(if (failed) |f| f.msg else "", cause));
             }
             const wait = backoff(options, null, attempt, min_delay, max_delay, factor);
-            track_attempt_err(ctx, track, attempt + 1, ctx.pending_err, wait);
+            track_attempt_err(ctx, track, options, attempt + 1, ctx.pending_err, wait);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         }
@@ -136,6 +136,22 @@ fn spent(failed: []const u8, cause: Value) *err.ProjectNameError {
     const e = err.ProjectNameError.make("binary_source_spent", std.fmt.allocPrint(h.A(), "The request failed ({s}) and is not retried: its body is a stream, which cannot be sent again.", .{failed}) catch "");
     e.cause = cause;
     return e;
+}
+
+// The SDK's own refusals: another attempt would be refused the same way.
+const REFUSED = [_][]const u8{
+    "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+    "fetch_getonly_block",     "fetch_invalid",         "fetch_mode_block",
+    "fetch_no_client",         "fetch_test_block",      "hmac_body",
+    "hmac_credential",         "hmac_secret",           "request_aborted",
+};
+
+fn refused(failed: ?*err.ProjectNameError) bool {
+    const own = failed orelse return false;
+    for (REFUSED) |code| {
+        if (std.mem.eql(u8, code, own.code)) return true;
+    }
+    return false;
 }
 
 fn retryable_ok(options: Value, res: Value) bool {
@@ -214,20 +230,28 @@ pub fn retry_after_ms(value: []const u8, now: i64) ?i64 {
     return if (at > now) at - now else 0;
 }
 
-fn track_attempt_ok(track: *RetryTrack, attempt: i64, res: Value, wait: i64) void {
-    track.attempts += 1;
+fn track_attempt_ok(track: *RetryTrack, options: Value, attempt: i64, res: Value, wait: i64) void {
     const entry = h.omap();
     h.setp(entry, "attempt", h.vnum(attempt));
     h.setp(entry, "wait", h.vnum(wait));
     if (sup.fres_status(res)) |status| h.setp(entry, "status", h.vnum(status));
-    track.retries.array.append(entry) catch {};
+    track_retry(track, options, entry);
 }
 
-fn track_attempt_err(ctx: *Context, track: *RetryTrack, attempt: i64, e: ?*err.ProjectNameError, wait: i64) void {
-    track.attempts += 1;
+fn track_attempt_err(ctx: *Context, track: *RetryTrack, options: Value, attempt: i64, e: ?*err.ProjectNameError, wait: i64) void {
     const entry = h.omap();
     h.setp(entry, "attempt", h.vnum(attempt));
     h.setp(entry, "wait", h.vnum(wait));
     if (e) |pe| h.setp(entry, "error", h.vstr(ctx.util().clean_str(ctx, pe.msg)));
-    track.retries.array.append(entry) catch {};
+    track_retry(track, options, entry);
+}
+
+fn track_retry(track: *RetryTrack, options: Value, entry: Value) void {
+    track.attempts += 1;
+    const retries = track.retries.array;
+    retries.append(entry) catch {};
+    const max: usize = @intCast(@max(sup.fopt_int(options, "max", 1000), 0));
+    while (retries.data.items.len > max) {
+        _ = retries.orderedRemove(0);
+    }
 }

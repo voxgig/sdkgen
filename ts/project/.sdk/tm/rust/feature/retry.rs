@@ -103,7 +103,7 @@ fn with_retry(
         }
 
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
-        track_attempt(ctx, track, attempt + 1, &out, wait);
+        track_attempt(ctx, track, options, attempt + 1, &out, wait);
         if fwait(options, fetchdef, wait) {
             return Err(ctx.make_error("request_aborted", "request aborted"));
         }
@@ -111,9 +111,27 @@ fn with_retry(
     }
 }
 
+/// The SDK's own refusals: another attempt would be refused the same way.
+const REFUSED: [&str; 14] = [
+    "binary_redirect_refused",
+    "binary_source_refused",
+    "binary_source_spent",
+    "fetch_getonly_block",
+    "fetch_invalid",
+    "fetch_mode_block",
+    "fetch_no_client",
+    "fetch_test_block",
+    "fetch_tls",
+    "hmac_body",
+    "hmac_credential",
+    "hmac_digest",
+    "hmac_secret",
+    "request_aborted",
+];
+
 fn retryable(options: &Value, out: &Result<Value, ProjectNameError>) -> bool {
     let res = match out {
-        Err(_) => return true,
+        Err(e) => return !REFUSED.contains(&e.code.as_str()),
         Ok(r) => r,
     };
     if res.is_noval() || res.is_null() {
@@ -226,6 +244,7 @@ pub fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
 fn track_attempt(
     ctx: &Rc<Context>,
     track: &Rc<RefCell<RetryTrack>>,
+    options: &Value,
     attempt: i64,
     out: &Result<Value, ProjectNameError>,
     wait: i64,
@@ -247,6 +266,10 @@ fn track_attempt(
         }
     }
     t.retries.push(entry);
+    let max = fopt_int(options, "max", 1000).max(0) as usize;
+    while t.retries.len() > max {
+        t.retries.remove(0);
+    }
 }
 
 fn spent(ctx: &Rc<Context>, out: &Result<Value, ProjectNameError>) -> ProjectNameError {

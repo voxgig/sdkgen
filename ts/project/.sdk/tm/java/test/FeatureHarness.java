@@ -27,6 +27,7 @@ import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -76,6 +77,15 @@ public final class FeatureHarness {
     out.put("body", "not-used");
     out.put("json", (Supplier<Object>) () -> body);
     out.put("headers", h);
+    return out;
+  }
+
+  // fhTexted is fhResponse as the SDK's own transport answers: the text it
+  // read, and the values it parsed from it.
+  public static Map<String, Object> fhTexted(String text, Map<String, Object> headers) {
+    Map<String, Object> out = fhResponse(200, Json.parse(text), headers);
+    out.put("body", text);
+    out.put("unreadable", false);
     return out;
   }
 
@@ -142,6 +152,7 @@ public final class FeatureHarness {
     public String op = "";
     public String method = "";
     public String path = "";
+    public Map<String, Object> point;
     public Map<String, Object> query;
     public Map<String, Object> headers;
     public Object body;
@@ -166,6 +177,11 @@ public final class FeatureHarness {
 
     public FhOpSpec path(String path) {
       this.path = path;
+      return this;
+    }
+
+    public FhOpSpec point(Map<String, Object> point) {
+      this.point = point;
       return this;
     }
 
@@ -283,6 +299,7 @@ public final class FeatureHarness {
       opdef.put("name", opname);
       opdef.put("input", fhOpInput(opname));
       ctx.op = new Operation(opdef);
+      ctx.point = o.point;
 
       utility.featureHook.apply(ctx, "PostConstructEntity");
 

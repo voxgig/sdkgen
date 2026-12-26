@@ -442,13 +442,18 @@
     (.start server)
     server))
 
+;; Where this SDK carries it, retry is on: it repeats no refusal.
 (defn- origin-opts [api want hosts]
   (t/signed (doto (t/credential SECRET SECRET)
               (.putAll ^java.util.Map
                        (vs/jm "base" api "clean" (vs/jm "values" (vs/jt SECRET))
                               "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
                                           want (doto (.put "x-want" want)))
-                              "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))))))
+                              "feature" (cond-> (vs/jm)
+                                          (vs/getpath (config/shared-config) "feature.retry")
+                                          (doto (.put "retry" (vs/jm "active" true "delay" (vs/jm "min" 1))))
+                                          hosts
+                                          (doto (.put "binary" (vs/jm "hosts" (apply vs/jt hosts))))))))))
 
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))

@@ -1,4 +1,5 @@
 declare function applyFacts(model: any): any;
+declare function variableDefault(decl: any): string;
 declare const SET_JOIN = "+";
 declare function namedSet(name: string, sets: SetFact[]): string | null;
 type SchemeFact = {
@@ -36,4 +37,4 @@ declare function warnServerSets(model: any, log: any): string[];
 declare function warnDroppedSets(model: any, log: any): any[];
 declare function warnSetFeatures(model: any, log: any): string[];
 export type { SchemeFact, SetFact, };
-export { SET_JOIN, applyFacts, fact, namedSet, refuseRootPlan, unsignedDigests, warnCredentialNames, warnDroppedSets, warnSetFeatures, warnUnusedCredentials, warnServerSets, warnUnsignedDigests, };
+export { SET_JOIN, applyFacts, fact, namedSet, refuseRootPlan, unsignedDigests, variableDefault, warnCredentialNames, warnDroppedSets, warnSetFeatures, warnUnusedCredentials, warnServerSets, warnUnsignedDigests, };

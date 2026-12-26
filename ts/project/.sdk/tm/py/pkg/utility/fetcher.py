@@ -672,7 +672,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
 
     pin, ca, untrusted = _tls_trust(ctx)
     if untrusted is not None:
-        return None, untrusted
+        return None, ctx.make_error("fetch_tls", untrusted)
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     # An error answer to a file point is read to _ERROR_BODY_MAX.

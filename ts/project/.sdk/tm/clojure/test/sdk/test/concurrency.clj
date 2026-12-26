@@ -202,10 +202,12 @@
                    (println (str "features: the client refuses " name ": " (.getMessage e)))
                    nil))
         ;; A feature can refuse a request by its shape, as validate refuses a
-        ;; list missing a required parameter: list an entity it accepts.
+        ;; list missing a required parameter: list an entity it accepts. The
+        ;; limit of a slow run is left out, as a busy machine passes it.
         lister (when (some? sdk)
                  (let [probe (vs/jm "active" true)]
-                   (doseq [[k v] (partition 2 (:options run))] (.put ^java.util.Map probe k v))
+                   (doseq [[k v] (partition 2 (when (not= :slow (:answer run)) (:options run)))]
+                     (.put ^java.util.Map probe k v))
                    (first-lister-on (feature-client name probe nil))))]
     (when (and (some? sdk) (nil? lister))
       (println (str "features: no entity lists with " name " active")))

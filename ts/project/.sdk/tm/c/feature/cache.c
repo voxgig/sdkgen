@@ -17,10 +17,12 @@
 
 typedef struct {
   // string-keyed store (voxgig_map, insertion-ordered) mapping
-  // "METHOD url" -> { expiry: num, snap: <snapshot map> }.
+  // "METHOD url" -> { expiry: num, scope: str, size: num, snap: <snapshot map> }.
   voxgig_value* store;
   // FIFO insertion order of keys (may contain duplicates, mirrors rust Vec).
   voxgig_value* order;
+  // The sizes of the store's entries together.
+  int64_t size;
   uint8_t secret[16];
 
   // Activity tracking (mirrors the ts client._cache record).
@@ -161,13 +163,15 @@ static int pair_cmp(const void* a, const void* b) {
   return c != 0 ? c : strcmp(x->value, y->value);
 }
 
-static char* digest(const uint8_t secret[16], voxgig_value* headers) {
+// A header that a feature writes anew for each call is no part of the request.
+static char* digest(const uint8_t secret[16], Context* ctx, voxgig_value* headers) {
   size_t n = 0, total = 0;
   HeaderPair* pairs = NULL;
   if (voxgig_is_map(headers)) {
     voxgig_map* hm = voxgig_as_map(headers);
     pairs = (HeaderPair*)calloc(hm->len + 1, sizeof(HeaderPair));
     for (size_t i = 0; i < hm->len; i++) {
+      if (fis_percall(ctx, hm->entries[i].key)) continue;
       char* value = header_text(hm->entries[i].value);
       if (!value) continue;
       pairs[n].name = str_lower(hm->entries[i].key);
@@ -223,6 +227,9 @@ static bool scope_under(const char* scope, const char* prefix) {
 }
 
 static void drop_entry(CacheTrack* t, const char* key) {
+  voxgig_value* entry = voxgig_map_get(voxgig_as_map(t->store), key);
+  if (!entry) return;
+  t->size -= to_int(getp(entry, "size"));
   voxgig_list* order = voxgig_as_list(t->order);
   for (size_t i = order->len; i > 0; i--) {
     if (strcmp(voxgig_as_string(order->items[i - 1]), key) == 0) voxgig_list_erase(order, i - 1);
@@ -295,15 +302,6 @@ static int64_t lifetime(voxgig_value* headers, int64_t ttl) {
   return life;
 }
 
-// A body the transport could not read as JSON passes through, for the operation to report.
-static bool storable(voxgig_value* res) {
-  int64_t status;
-  bool unreadable = false;
-  get_bool(res, "unreadable", &unreadable);
-  return fres_status(res, &status) && status >= 200 && status < 300 && !unreadable;
-}
-
-// A body that declares another type than JSON passes by, unread.
 static bool json(voxgig_value* res) {
   voxgig_value* rh = getp(res, "headers");
   if (!voxgig_is_map(rh)) return true;
@@ -318,9 +316,58 @@ static bool json(voxgig_value* res) {
   return true;
 }
 
+// A body the transport could not read as JSON passes through, for the operation to report.
+// A body that declares another type than JSON, or is too long, passes by unread.
+static bool storable(voxgig_value* res, double size_max) {
+  int64_t status;
+  bool unreadable = false;
+  get_bool(res, "unreadable", &unreadable);
+  const char* text = get_str(res, "body");
+  return fres_status(res, &status) && status >= 200 && status < 300 && !unreadable &&
+         json(res) && (!text || (double)strlen(text) <= size_max);
+}
+
+// A body of one answer's own.
+static voxgig_value* body(voxgig_value* snap) {
+  voxgig_value* data = voxgig_map_get(voxgig_as_map(snap), "data");
+  return data ? v_clone(data) : json_parse(get_str(snap, "text"));
+}
+
+// Whether two bodies are the same in kind, in value and in order: v_eq takes
+// a whole double for an integer and reads no order. A function is the same as
+// nothing.
+static bool same(voxgig_value* a, voxgig_value* b) {
+  if (!a || !b || a->kind != b->kind) return false;
+  if (voxgig_is_double(a)) return 0 == memcmp(&a->as.d, &b->as.d, sizeof(double));
+  if (voxgig_is_list(a)) {
+    voxgig_list* x = voxgig_as_list(a);
+    voxgig_list* y = voxgig_as_list(b);
+    if (x->len != y->len) return false;
+    for (size_t i = 0; i < x->len; i++) {
+      if (!same(x->items[i], y->items[i])) return false;
+    }
+    return true;
+  }
+  if (voxgig_is_map(a)) {
+    voxgig_map* x = voxgig_as_map(a);
+    voxgig_map* y = voxgig_as_map(b);
+    if (x->len != y->len) return false;
+    for (size_t i = 0; i < x->len; i++) {
+      if (0 != strcmp(x->entries[i].key, y->entries[i].key) ||
+          !same(x->entries[i].value, y->entries[i].value)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return v_eq(a, b);
+}
+
 // snapshot captures the response as a re-readable map: { status: num,
-// statusText: str, data: <json>, headers: <lowercased map>, text?: str }.
-static voxgig_value* snapshot(voxgig_value* res) {
+// statusText: str, headers: <lowercased map>, text?: str, data?: <values> },
+// and the body of this answer in *own. It has the text where reading it gives
+// what the answer's json gave, else a copy of those values too.
+static voxgig_value* snapshot(voxgig_value* res, voxgig_value** own) {
   voxgig_value* headers = voxgig_new_map();
   voxgig_value* rh = getp(res, "headers");
   if (voxgig_is_map(rh)) {
@@ -336,20 +383,40 @@ static voxgig_value* snapshot(voxgig_value* res) {
   fres_status(res, &status); // unwrap_or(0)
   const char* stext = get_str(res, "statusText");
 
-  voxgig_value* snap = cmap(4,
+  voxgig_value* snap = cmap(3,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
-    "data", call_json(getp(res, "json")),
     "headers", headers);
-  voxgig_value* body = getp(res, "body");
-  if (voxgig_is_string(body)) setp(snap, "text", v_share(body));
+  voxgig_value* given = call_json(getp(res, "json"));
+  voxgig_value* text = getp(res, "body");
+  if (voxgig_is_string(text)) {
+    setp(snap, "text", v_share(text));
+    *own = body(snap);
+    if (same(*own, given)) return snap;
+    voxgig_release(*own);
+  }
+  // Past setp, which stores neither an absent value nor a null.
+  voxgig_map_set(voxgig_as_map(snap), "data", v_clone(given));
+  *own = body(snap);
   return snap;
 }
 
-// replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer. Its body is the text the transport read, or
-// chunks when it read none, so a replay offers no text the original did not.
-static voxgig_value* replay(voxgig_value* snap) {
+static int64_t size_of(voxgig_value* snap) {
+  const char* text = get_str(snap, "text");
+  size_t size = text ? strlen(text) : 0;
+  voxgig_value* data = voxgig_map_get(voxgig_as_map(snap), "data");
+  if (data) {
+    char* s = voxgig_jsonify(data, cmap(1, "indent", v_num(0)));
+    size += strlen(s);
+    free(s);
+  }
+  return (int64_t)size;
+}
+
+// replay builds a fresh transport-shaped response. Its body is the text the
+// transport read, or chunks when it read none, so a replay offers no text the
+// original did not.
+static voxgig_value* replay(voxgig_value* snap, voxgig_value* data) {
   voxgig_value* headers = voxgig_new_map();
   voxgig_value* sh = getp(snap, "headers");
   if (voxgig_is_map(sh)) {
@@ -367,21 +434,26 @@ static voxgig_value* replay(voxgig_value* snap) {
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
     "body", voxgig_is_string(text) ? v_share(text) : clist(1, v_str("not-used")),
-    "json", json_thunk(getp(snap, "data")),
+    "json", json_thunk(data),
     "headers", headers);
 }
 
-// evict drops oldest entries (FIFO) until the store is under `max`.
-static void evict(CacheTrack* t, voxgig_value* options) {
+// The oldest entries go first.
+static void put(CacheTrack* t, voxgig_value* options, const char* key, voxgig_value* entry,
+                int64_t size, double size_max) {
+  drop_entry(t, key);
   int64_t max = fopt_int(options, "max", 256);
   voxgig_map* store = voxgig_as_map(t->store);
   voxgig_list* order = voxgig_as_list(t->order);
-  while ((int64_t)store->len >= max && order->len > 0) {
+  while (order->len > 0 &&
+         ((int64_t)store->len >= max || size_max < (double)(t->size + size))) {
     char* oldest = strdup(voxgig_as_string(order->items[0]));
-    voxgig_list_erase(order, 0);
-    voxgig_map_erase(store, oldest);
+    drop_entry(t, oldest);
     free(oldest);
   }
+  voxgig_map_set(store, key, entry);
+  voxgig_list_push(order, v_str(key));
+  t->size += size;
 }
 
 static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
@@ -403,7 +475,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
     return passed;
   }
 
-  char* hdigest = digest(track->secret, getp(fetchdef, "headers"));
+  char* hdigest = digest(track->secret, ctx, getp(fetchdef, "headers"));
   size_t klen = strlen(method) + 1 + strlen(url) + 1 + strlen(hdigest) + 1;
   char* key = (char*)malloc(klen);
   snprintf(key, klen, "%s %s %s", method, url, hdigest);
@@ -413,43 +485,43 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
   int64_t now = fopt_now_call(options);
 
   voxgig_value* entry = voxgig_map_get(voxgig_as_map(track->store), key);
-  if (entry) {
-    int64_t expiry = to_int(getp(entry, "expiry"));
-    if (expiry > now) {
-      voxgig_value* snap = getp(entry, "snap");
-      track->hit += 1;
-      free(key);
-      *err = NULL;
-      return replay(snap);
-    }
+  if (entry && to_int(getp(entry, "expiry")) > now) {
+    voxgig_value* snap = getp(entry, "snap");
+    track->hit += 1;
+    free(key);
+    *err = NULL;
+    return replay(snap, body(snap));
   }
+  drop_entry(track, key);
 
   PNError* e = NULL;
   voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
 
-  if (!e && storable(out) && json(out)) {
-    voxgig_value* snap = snapshot(out);
-    int64_t ttl = lifetime(getp(snap, "headers"), fopt_int(options, "ttl", 5000));
-    if (ttl <= 0) {
+  double size_max = fopt_num(fopt_map(options, "size"), "max", 33554432);
+  int64_t ttl = 0;
+  if (!e && storable(out, size_max)) {
+    ttl = lifetime(getp(out, "headers"), fopt_int(options, "ttl", 5000));
+  }
+  if (ttl > 0) {
+    voxgig_value* own = NULL;
+    voxgig_value* snap = snapshot(out, &own);
+    int64_t size = size_of(snap);
+    if (size_max < (double)size) {
       track->bypass += 1;
-      free(key);
-      *err = NULL;
-      return replay(snap);
+    } else {
+      char* scope = url_scope(url);
+      voxgig_value* newentry = cmap(4,
+        "expiry", v_num((double)(now + ttl)),
+        "scope", v_str(scope),
+        "size", v_num((double)size),
+        "snap", snap);
+      free(scope);
+      put(track, options, key, newentry, size, size_max);
+      track->miss += 1;
     }
-    drop_entry(track, key);
-    evict(track, options);
-    char* scope = url_scope(url);
-    voxgig_value* newentry = cmap(3,
-      "expiry", v_num((double)(now + ttl)),
-      "scope", v_str(scope),
-      "snap", snap);
-    free(scope);
-    voxgig_map_set(voxgig_as_map(track->store), key, newentry);
-    voxgig_list_push(voxgig_as_list(track->order), v_str(key));
-    track->miss += 1;
     free(key);
     *err = NULL;
-    return replay(snap);
+    return replay(snap, own);
   }
 
   track->bypass += 1;
@@ -487,8 +559,8 @@ static void cache_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* cache_track(Feature* f) {
   CacheTrack* t = ((CacheFeature*)f)->track;
-  return cmap(3, "hit", v_num((double)t->hit), "miss", v_num((double)t->miss),
-              "bypass", v_num((double)t->bypass));
+  return cmap(4, "hit", v_num((double)t->hit), "miss", v_num((double)t->miss),
+              "bypass", v_num((double)t->bypass), "size", v_num((double)t->size));
 }
 
 static const FeatureVT CACHE_VT = {

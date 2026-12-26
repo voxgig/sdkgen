@@ -364,11 +364,13 @@ object SdkTestSupport {
     case _ => false
   }
 
+  // The options of a client that sets none, read once.
+  private lazy val STARTED: JMap[String, Object] = ProjectNameSDK.testSDK().options()
+
   private def turnedOn(opts: JMap[String, Object], name: String): Boolean = {
     val path = pathOf("feature." + name + ".active")
     val own = OptionUtility.walk(opts, path)
-    java.lang.Boolean.TRUE ==
-      (if (own != null) own else OptionUtility.walk(ProjectNameSDK.testSDK().options(), path))
+    java.lang.Boolean.TRUE == (if (own != null) own else OptionUtility.walk(STARTED, path))
   }
 
   // A copy of options, changed while a feature list is the map it names.

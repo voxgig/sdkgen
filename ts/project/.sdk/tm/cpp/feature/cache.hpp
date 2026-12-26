@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -35,6 +37,8 @@ public:
   int hit = 0;
   int miss = 0;
   int bypass = 0;
+  // The sizes of the store's entries together.
+  size_t size = 0;
 
   CacheFeature() : BaseFeature("cache", "0.0.1", true) {}
 
@@ -86,6 +90,7 @@ public:
 
     store.clear();
     order.clear();
+    size = 0;
     std::random_device rd;
     for (auto& b : secret) b = static_cast<uint8_t>(rd() & 0xff);
 
@@ -100,15 +105,18 @@ private:
   struct CacheSnapshot {
     int status = 0;
     std::string statusText = "";
-    Value data = Value::undef();
     Value headers = vmap();
     Value text = Value::undef();
+    // Whether the body is these values rather than the text.
+    bool valued = false;
+    Value data = Value::undef();
   };
 
   struct CacheEntry {
     long long expiry = 0;
     std::string scope;
-    CacheSnapshot snapshot;
+    size_t size = 0;
+    std::shared_ptr<const CacheSnapshot> snapshot;
   };
 
   std::mutex lock;
@@ -152,17 +160,21 @@ private:
       return inner(ctx, url, fetchdef);
     }
 
-    std::string key = method + " " + url + " " + digest(getp(fetchdef, "headers"));
+    std::string key = method + " " + url + " " + digest(ctx, getp(fetchdef, "headers"));
     long long now = fopt::foptNow(options)();
 
+    std::shared_ptr<const CacheSnapshot> found;
     {
       std::lock_guard<std::mutex> hold(lock);
       auto it = store.find(key);
       if (it != store.end() && it->second.expiry > now) {
         hit++;
-        return replay(it->second.snapshot);
+        found = it->second.snapshot;
+      } else {
+        drop(key);
       }
     }
+    if (found) return replay(*found, bodyOf(*found));
 
     Value res;
     try {
@@ -173,24 +185,29 @@ private:
       throw err;
     }
 
-    if (storable(res) && json(res)) {
-      CacheSnapshot snap = snapshot(res);
-      long long ttl = lifetime(snap.headers, fopt::foptInt(options, "ttl", 5000));
-      std::lock_guard<std::mutex> hold(lock);
-      if (ttl <= 0) {
-        bypass++;
-        return replay(snap);
-      }
-      drop(key);
-      evict();
+    double sizeMax = fopt::foptNum(getp(options, "size"), "max", 33554432);
+    long long ttl = 0;
+    if (storable(res, sizeMax)) {
+      ttl = lifetime(getp(res, "headers"), fopt::foptInt(options, "ttl", 5000));
+    }
+    if (ttl > 0) {
+      auto snap = std::make_shared<CacheSnapshot>(snapshot(res));
+      Value data = keep(*snap, res);
       CacheEntry entry;
       entry.expiry = now + ttl;
       entry.scope = urlScope(url);
+      entry.size = sizeOf(*snap);
       entry.snapshot = snap;
-      store[key] = entry;
-      order.push_back(key);
-      miss++;
-      return replay(snap);
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        if (sizeMax < static_cast<double>(entry.size)) {
+          bypass++;
+        } else {
+          put(key, entry, sizeMax);
+          miss++;
+        }
+      }
+      return replay(*snap, data);
     }
 
     std::lock_guard<std::mutex> hold(lock);
@@ -211,10 +228,17 @@ private:
     return false;
   }
 
-  std::string digest(const Value& headers) {
+  // A header that a feature writes anew for each call is no part of the request.
+  std::string digest(const CtxPtr& ctx, const Value& headers) {
+    std::vector<std::string> percall;
+    auto named = ctx->out.extra.find("percall");
+    if (named != ctx->out.extra.end() && named->second.is_list()) {
+      for (const auto& name : *named->second.as_list()) percall.push_back(name.as_string());
+    }
     std::vector<std::pair<std::string, std::string>> pairs;
     if (headers.is_map()) {
       for (const auto& kv : *headers.as_map()) {
+        if (std::find(percall.begin(), percall.end(), kv.first) != percall.end()) continue;
         std::string text;
         if (headerText(kv.second, text)) pairs.emplace_back(lower(kv.first), text);
       }
@@ -239,11 +263,25 @@ private:
     for (const auto& key : dropped) drop(key);
   }
 
-  // drop and evict run under the lock.
-  void drop(const std::string& key) {
-    if (store.erase(key) > 0) {
-      order.erase(std::remove(order.begin(), order.end(), key), order.end());
+  // put and drop run under the lock. The oldest entries go first.
+  void put(const std::string& key, const CacheEntry& entry, double sizeMax) {
+    drop(key);
+    int max = fopt::foptInt(options, "max", 256);
+    while (!order.empty() &&
+           ((int) store.size() >= max || sizeMax < static_cast<double>(size + entry.size))) {
+      drop(std::string(order.front()));
     }
+    store[key] = entry;
+    order.push_back(key);
+    size += entry.size;
+  }
+
+  void drop(const std::string& key) {
+    auto it = store.find(key);
+    if (it == store.end()) return;
+    size -= it->second.size;
+    store.erase(it);
+    order.erase(std::remove(order.begin(), order.end(), key), order.end());
   }
 
   static std::string trim(const std::string& s) {
@@ -309,14 +347,16 @@ private:
   }
 
   // A body the transport could not read as JSON passes through, for the operation to report.
-  bool storable(const Value& res) {
+  // A body that declares another type than JSON, or is too long, passes by unread.
+  static bool storable(const Value& res, double sizeMax) {
     int status = fopt::fresStatus(res);
     Value unreadable = getp(res, "unreadable");
-    return status >= 200 && status < 300 && !(unreadable.is_bool() && unreadable.as_bool());
+    Value text = getp(res, "body");
+    return status >= 200 && status < 300 && !(unreadable.is_bool() && unreadable.as_bool()) &&
+           json(res) && !(text.is_string() && sizeMax < static_cast<double>(text.as_string().size()));
   }
 
-  // A body that declares another type than JSON passes by, unread.
-  bool json(const Value& res) {
+  static bool json(const Value& res) {
     Value headers = getp(res, "headers");
     if (!headers.is_map()) return true;
     for (const auto& kv : *headers.as_map()) {
@@ -327,59 +367,88 @@ private:
     return true;
   }
 
-  CacheSnapshot snapshot(const Value& res) {
+  static CacheSnapshot snapshot(const Value& res) {
     CacheSnapshot snap;
+    snap.status = fopt::fresStatus(res);
 
-    int status = fopt::fresStatus(res);
-    if (status >= 0) snap.status = status;
+    Value st = getp(res, "statusText");
+    if (st.is_string()) snap.statusText = st.as_string();
 
-    if (res.is_map()) {
-      Value st = getp(res, "statusText");
-      if (st.is_string()) snap.statusText = st.as_string();
+    Value text = getp(res, "body");
+    if (text.is_string()) snap.text = text;
 
-      Value body = getp(res, "body");
-      if (body.is_string()) snap.text = body;
-
-      Value jf = mapget(res, "json");
-      if (jf.is_injector()) {
-        vs::Injection inj(Value::undef(), Value::undef());
-        snap.data = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
-      }
-
-      Value headers = getp(res, "headers");
-      if (headers.is_map()) {
-        for (const auto& kv : *headers.as_map()) {
-          std::string lk = kv.first;
-          for (auto& c : lk) c = ascii::lower(c);
-          map_put(snap.headers, lk, kv.second);
-        }
-      }
+    Value headers = getp(res, "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) map_put(snap.headers, lower(kv.first), kv.second);
     }
-
     return snap;
   }
 
-  // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer. Its body is the text the transport read, or
-  // chunks when it read none, so a replay offers no text the original did not.
-  Value replay(const CacheSnapshot& snap) {
+  // The body of this answer, once the snapshot has it too. It keeps the text
+  // where reading it gives what the answer's json gave, else a copy of those
+  // values.
+  static Value keep(CacheSnapshot& snap, const Value& res) {
+    Value given = Value::undef();
+    Value jf = mapget(res, "json");
+    if (jf.is_injector()) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      given = jf.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    }
+    if (snap.text.is_string()) {
+      Value data = bodyOf(snap);
+      if (same(data, given)) return data;
+    }
+    snap.valued = true;
+    snap.data = Struct::clone(given);
+    return bodyOf(snap);
+  }
+
+  // A body of one answer's own.
+  static Value bodyOf(const CacheSnapshot& snap) {
+    return snap.valued ? Struct::clone(snap.data) : vs::parse_json(snap.text.as_string());
+  }
+
+  // Whether two bodies are the same in kind, in value and in order: a Value's
+  // own equality takes a whole double for an integer. A function is the same
+  // as nothing.
+  static bool same(const Value& a, const Value& b) {
+    if (a.storage.index() != b.storage.index() || a.is_func()) return false;
+    if (a.is_double()) {
+      double x = a.as_double(), y = b.as_double();
+      return 0 == std::memcmp(&x, &y, sizeof(x));
+    }
+    if (a.is_list()) {
+      const List& x = *a.as_list();
+      const List& y = *b.as_list();
+      return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), same);
+    }
+    if (a.is_map()) {
+      const Map& x = *a.as_map();
+      const Map& y = *b.as_map();
+      return x.size() == y.size() &&
+             std::equal(x.begin(), x.end(), y.begin(), [](const auto& v, const auto& w) {
+               return v.first == w.first && same(v.second, w.second);
+             });
+    }
+    return a == b;
+  }
+
+  static size_t sizeOf(const CacheSnapshot& snap) {
+    size_t n = snap.text.is_string() ? snap.text.as_string().size() : 0;
+    return snap.valued ? n + vs::jsonify(snap.data, 0).size() : n;
+  }
+
+  // replay builds a fresh transport-shaped response. Its body is the text the
+  // transport read, or chunks when it read none, so a replay offers no text
+  // the original did not.
+  static Value replay(const CacheSnapshot& snap, const Value& data) {
     Value out = vmap();
     map_put(out, "status", Value(snap.status));
     map_put(out, "statusText", Value(snap.statusText));
     map_put(out, "body", snap.text.is_string() ? snap.text : vlist({ Value("not-used") }));
-    map_put(out, "json", json_thunk(snap.data));
+    map_put(out, "json", json_thunk(data));
     map_put(out, "headers", Struct::clone(snap.headers));
     return out;
-  }
-
-  // evict drops oldest entries (FIFO) until the store is under `max`.
-  void evict() {
-    int max = fopt::foptInt(options, "max", 256);
-    while ((int) store.size() >= max && !order.empty()) {
-      std::string oldest = order.front();
-      order.erase(order.begin());
-      store.erase(oldest);
-    }
   }
 };
 

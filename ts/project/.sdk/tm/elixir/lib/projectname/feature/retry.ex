@@ -12,6 +12,11 @@ defmodule ProjectName.Feature.Retry do
 
   @statuses [408, 425, 429, 500, 502, 503, 504]
 
+  # The SDK's own refusals: another attempt would be refused the same way.
+  @refused ~w(binary_redirect_refused binary_source_refused binary_source_spent
+    fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
+    hmac_body hmac_credential hmac_secret request_aborted)
+
   def new do
     f = F.base("retry")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -100,7 +105,7 @@ defmodule ProjectName.Feature.Retry do
 
   defp retryable(opts, res, err, raised) do
     cond do
-      raised != nil or err != nil -> true
+      raised != nil or err != nil -> not refused?(raised || err)
       res == nil -> true
       true ->
         status = if S.ismap(res), do: S.getprop(res, "status"), else: nil
@@ -118,6 +123,9 @@ defmodule ProjectName.Feature.Retry do
         end
     end
   end
+
+  defp refused?(%ProjectName.Error{code: code}), do: code in @refused
+  defp refused?(_failure), do: false
 
   defp struct_list(v) do
     if S.islist(v) do
@@ -198,7 +206,7 @@ defmodule ProjectName.Feature.Retry do
     F.locked(f, fn ->
       track = F.track_node(client, "_retry", S.jm(["attempts", 0, "retries", S.jt([])]))
       S.setprop(track, "attempts", S.getprop(track, "attempts") + 1)
-      F.list_push(S.getprop(track, "retries"), entry)
+      F.push_record(f, S.getprop(track, "retries"), entry)
     end)
   end
 

@@ -110,6 +110,9 @@
         (when (< (aget pos 0) n) (fail))
         v))))
 
+;; The values of a body's text; a blank one has none.
+(defn read-json [^String text] (when-not (str/blank? text) (json-parse text)))
+
 ;; The option spec, parsed ONCE. sdk.schema holds the raw JSON and nothing
 ;; else — it cannot parse its own data without requiring this namespace,
 ;; which would close a cycle — so the parse lives here, behind a delay so it
@@ -2286,11 +2289,10 @@
 
 (declare plan-body)
 
-;; A server may refuse a content type without a body. A GET, where none does,
-;; keeps the client's, and a call that passes a type itself keeps its own.
+;; A server may refuse a content type without a body. None does for a GET or a
+;; HEAD, which keep the client's, and a call that passes a type itself keeps it.
 (defn- drop-unused-type! [ctx spec]
-  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
-        bare (and (nil? (oget spec :body)) (or (= "DELETE" (oget spec :method)) (= "none" kind)))]
+  (let [bare (and (nil? (oget spec :body)) (not (contains? #{"GET" "HEAD"} (oget spec :method))))]
     (when (and bare (not (contains? (own-names ctx) (placed "header" "content-type"))))
       (drop-headers! (oget spec :headers) ["content-type"]))))
 
@@ -3361,9 +3363,7 @@
 (defn- whole-answer [resp body-bytes]
   (let [raw (decode-body body-bytes (.orElse (.firstValue (.headers ^java.net.http.HttpResponse resp) "content-encoding") ""))
         body (String. ^bytes raw "UTF-8")
-        [json-body unreadable] (if (str/blank? body)
-                                 [nil false]
-                                 (try [(json-parse body) false] (catch Exception _ [nil true])))]
+        [json-body unreadable] (try [(read-json body) false] (catch Exception _ [nil true]))]
     [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
             "json" (fn [] json-body) "body" body "bytes" (fn [] raw) "unreadable" unreadable) nil]))
 
@@ -3552,10 +3552,10 @@
                         (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
         (let [sys-fetch (option ctx (OPTION "system.fetch"))
               ;; A request that moves a file asks any fetch not to follow,
-              ;; and the hop rule decides each redirect, unless the caller set one.
+              ;; and the hop rule decides each redirect, unless the caller set
+              ;; one. Asked in a copy: a retry sends the same definition again.
               governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
               follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
-          (when (and governed (instance? java.util.Map fetchdef)) (.put ^java.util.Map fetchdef "redirect" "manual"))
           (cond
             (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
                                    trust (tls-trust (option ctx (OPTION "tls.fingerprint"))

@@ -560,9 +560,14 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
         jo [("status", vint_of (if meth = "GET" then 302 else 307)); ("statusText", Str "Found");
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
+  (* Where this SDK carries it, retry is on: it repeats no refusal. *)
+  let retrying = not (is_nullish (getp (getp (Sdk_config.make_config ()) "feature") "retry")) in
+  let feature () =
+    if retrying then jo [("retry", jo [("active", Bool true); ("delay", jo [("min", Num 1.)])])] else empty_map () in
   let client ?(self = false) want =
     make_client (Testutil.signed (Testutil.bound ~key:secret ~pass:secret
-                                    (jo [("base", Str api); ("system", jo [("fetch", fetch ~self)]);
+                                    (jo [("base", Str api); ("feature", feature ());
+                                         ("system", jo [("fetch", fetch ~self)]);
                                          ("clean", jo [("values", lst [Str secret])]);
                                          ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]))) in
   (* The credential where a listener may see it: where this API's own auth

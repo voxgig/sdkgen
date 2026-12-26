@@ -55,11 +55,14 @@ FEATURE_TEST_SRCS :=
 # so. The default, auto, is openssl wherever its headers and POSIX sockets
 # are found. OPENSSL_CFLAGS and OPENSSL_LIBS reach an OpenSSL installed off
 # the compiler's own paths, as `pkg-config --cflags --libs openssl` prints.
+# HASH: inside $(shell ...) GNU make 4.3 and later pass on an escaped number
+# sign with its backslash, and the compiler then reads no #include at all.
+HASH := \#
 TLS ?= auto
 OPENSSL_CFLAGS ?=
 OPENSSL_LIBS ?= -lssl -lcrypto
 ifeq ($(TLS),auto)
-TLS_BACKEND := $(shell printf '\#include <openssl/ssl.h>\n\#include <sys/socket.h>\n' | \
+TLS_BACKEND := $(shell printf '$(HASH)include <openssl/ssl.h>\n$(HASH)include <sys/socket.h>\n' | \
   $(CC) $(OPENSSL_CFLAGS) -x c -E - >/dev/null 2>&1 && echo openssl || echo none)
 else
 TLS_BACKEND := $(TLS)

@@ -388,10 +388,13 @@
       more (recur (.get ^java.util.Map node k) more)
       :else false)))
 
+;; The options of a client that sets none, read once.
+(def ^:private STARTED (delay (core/client-options (client/test-sdk nil nil))))
+
 (defn- turned-on? [opts name]
   (let [path (path-of (str "feature." name ".active"))
         own (walk opts path)]
-    (true? (if (some? own) own (walk (core/client-options (client/test-sdk nil nil)) path)))))
+    (true? (if (some? own) own (walk @STARTED path)))))
 
 ;; Options at their paths, with the example of each required one a live client
 ;; lacks but those at `left`: a feature's only where they, or the model, turn

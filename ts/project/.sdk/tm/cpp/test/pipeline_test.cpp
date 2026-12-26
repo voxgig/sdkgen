@@ -297,6 +297,7 @@ static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& 
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
   ctx->spec = reqSpec();
+  ctx->spec->method = "PUT";
   ctx->spec->headers = ownHeaders(call);
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->body = utility->prepareBody(ctx);
@@ -339,8 +340,10 @@ static Value sentHeaders(const std::string& method, const Value& body = Value::u
   return getp(utility->makeFetchDef(ctx), "headers");
 }
 
-static void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
-  ASSERT_EQ_VAL(sentHeaders("DELETE"), vmap(), "a DELETE without a body states no content type");
+static void makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType() {
+  for (const std::string method : {"POST", "PUT", "PATCH", "DELETE"}) {
+    ASSERT_EQ_VAL(sentHeaders(method), vmap(), "a " + method + " without a body states no content type");
+  }
 }
 
 static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
@@ -349,13 +352,14 @@ static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
                 "a DELETE without a body keeps the content type its call passes");
 }
 
-static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() {
   auto plan = std::make_shared<BodyPlan>();
   plan->addBytes("x");
   ASSERT_EQ_VAL(sentHeaders("DELETE", vmap({{"x", Value(1)}})), ownHeaders(), "a DELETE with a body keeps it");
   ASSERT_EQ_VAL(getp(sentHeaders("DELETE", Value::undef(), Value::undef(), plan), "content-type"),
                 Value("application/json"), "a DELETE with a streamed body keeps it");
   ASSERT_EQ_VAL(sentHeaders("GET"), ownHeaders(), "a GET without a body keeps it");
+  ASSERT_EQ_VAL(sentHeaders("HEAD"), ownHeaders(), "a HEAD without a body keeps it");
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -820,9 +824,9 @@ int main() {
   T_RUN(prepareBody_undeclaredSendsTheArgumentsWithoutOne);
   T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
   T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
-  T_RUN(makeFetchDef_deleteWithoutABodyStatesNoContentType);
+  T_RUN(makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType);
   T_RUN(makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses);
-  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne);
+  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);

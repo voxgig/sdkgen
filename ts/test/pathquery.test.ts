@@ -513,6 +513,11 @@ describe('makeUrl', () => {
         'https://api.test/pets/p1')
     })
 
+    test(lang + ': a parameter the route names twice goes in both places', () => {
+      const c = uctx('/teams/{id}/leads/{id}', { path: 'teams/{id}/leads/{id}', params: { id: 't 1' } })
+      deepStrictEqual(makeUrl(c), 'https://api.test/teams/t%201/leads/t%201')
+    })
+
     test(lang + ': a suffix wins over the slash', () => {
       deepStrictEqual(makeUrl(uctx('/pets/', { path: 'pets', suffix: '.json' })),
         'https://api.test/pets/.json')

@@ -121,6 +121,62 @@ local function path_params(point)
   return out
 end
 
+-- The parameter the entity's own route ends in, else the one query parameter
+-- it requires. A route that ends in a literal gives its last parameter, where
+-- no operation has a better answer.
+local function route_id_field(config, entity_name)
+  local function route(point)
+    local parts = vs.getprop(point, "parts") or {}
+    return #parts, string.sub(tostring(parts[#parts] or ""), 1, 1) == "{"
+  end
+  local fallback = nil
+  for _, opname in ipairs({ "load", "remove", "update", "patch" }) do
+    local points = vs.getpath(config, { "entity", entity_name, "op", opname, "points" }) or {}
+    local canonical = {}
+    for _, pt in ipairs(points) do
+      if vs.getpath(pt, { "select", "$action" }) == nil then
+        canonical[#canonical + 1] = pt
+      end
+    end
+    local best, depth, terminal = nil, 0, false
+    for _, pt in ipairs(#canonical > 0 and canonical or points) do
+      local ptdepth, ptterm = route(pt)
+      if best == nil or (ptterm and not terminal) or (ptterm == terminal and ptdepth < depth) then
+        best, depth, terminal = pt, ptdepth, ptterm
+      end
+    end
+    local names = path_params(best)
+    if terminal and #names > 0 then
+      return names[#names]
+    end
+    local reqd = {}
+    for _, arg in ipairs(vs.getpath(best, { "args", "query" }) or {}) do
+      if truthy(vs.getprop(arg, "reqd")) then
+        reqd[#reqd + 1] = vs.getprop(arg, "name")
+      end
+    end
+    if #reqd == 1 then
+      return reqd[1]
+    end
+    fallback = fallback or names[#names]
+  end
+  return fallback or "id"
+end
+
+-- The keys besides `id` a record is found by: declared field, then route
+-- parameter.
+local function own_id_fields(config, entity_name)
+  local out = {}
+  local declared, own = declared_id_field(config, entity_name), route_id_field(config, entity_name)
+  if declared ~= nil then
+    out[#out + 1] = declared
+  end
+  if own ~= "id" and own ~= declared then
+    out[#out + 1] = own
+  end
+  return out
+end
+
 local function seed_bytes(value)
   if type(value) == "table" then
     local out = {}
@@ -338,9 +394,12 @@ function TestFeature:init(ctx, options)
   vs.walk(entity, function(key, val, parent, path)
     if #path == 2 and type(val) == "table" and key ~= nil then
       val["id"] = key
-      local id_field = declared_id_field(ctx.config, path[1])
-      if id_field ~= nil then
-        val[id_field] = key
+      local declared = declared_id_field(ctx.config, path[1])
+      for _, id_field in ipairs(own_id_fields(ctx.config, path[1])) do
+        -- A seed that says what its route's parameter holds keeps it.
+        if id_field == declared or val[id_field] == nil then
+          val[id_field] = key
+        end
       end
     end
     return val
@@ -490,9 +549,10 @@ function TestFeature:init(ctx, options)
       local ent = vs.clone(record(fctx.reqdata))
       if type(ent) == "table" then
         ent["id"] = id
-        local id_field = declared_id_field(fctx.config, op.entity)
-        if id_field ~= nil and ent[id_field] == nil then
-          ent[id_field] = id
+        for _, id_field in ipairs(own_id_fields(fctx.config, op.entity)) do
+          if ent[id_field] == nil then
+            ent[id_field] = id
+          end
         end
         if type(id) == "string" then
           entmap[id] = ent

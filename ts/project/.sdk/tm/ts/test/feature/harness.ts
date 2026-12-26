@@ -45,6 +45,13 @@ function makeResponse(status: number, data?: any, headers?: Record<string, any>)
 }
 
 
+// An answer as the SDK's own transport gives one: the text, and the values it
+// parses to.
+function makeTexted(text: string): any {
+  return { ...makeResponse(200), text: async () => text, json: async () => JSON.parse(text) }
+}
+
+
 type ServerFn = (ctx: any, url: string, fetchdef: any) => any
 
 
@@ -136,6 +143,7 @@ function makeClient(spec: {
       ctrl: over.ctrl || {},
       meta: {},
       op: over.op,
+      point: over.point,
       entity: over.entity,
       reqdata: over.reqdata || {},
       reqmatch: over.reqmatch || {},
@@ -219,6 +227,7 @@ function makeClient(spec: {
     op?: string
     method?: string
     path?: string
+    point?: any
     query?: any
     headers?: any
     body?: any
@@ -232,6 +241,7 @@ function makeClient(spec: {
 
     const ctx = makeCtx({
       op: { name: opname, entity, input: opInput(opname) },
+      point: o.point,
       entity: { name: entity },
       ctrl: o.ctrl || {},
       reqdata: o.reqdata,
@@ -314,5 +324,6 @@ export {
   makeClient,
   makeClock,
   makeResponse,
+  makeTexted,
   defaultServer,
 }

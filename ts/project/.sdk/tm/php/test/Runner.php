@@ -532,10 +532,14 @@ class ProjectNameTestRunner
         return false;
     }
 
+    // The options of a client that sets none, read once.
+    private static ?array $started = null;
+
     private static function turnedOn(array $opts, string $name): bool
     {
         $path = self::pathOf('feature.' . $name . '.active');
-        return true === (self::walk($opts, $path) ?? self::walk(ProjectNameSDK::test()->options, $path));
+        return true === (self::walk($opts, $path)
+            ?? self::walk(self::$started ??= ProjectNameSDK::test()->options, $path));
     }
 
     // A copy of options, changed while a feature list is the map it names.

@@ -1043,8 +1043,8 @@ describe("binary: origins", function()
   end
   -- A signer that hashes the body cannot read a stream, so a stream goes out
   -- on the scheme keyed pins; nil where the API declares none.
-  local function stream_with()
-    local opts = runner.keyed(client_opts())
+  local function stream_with(extra)
+    local opts = runner.keyed(client_opts(extra))
     return opts ~= nil and sdk.new(runner.at_path(opts)) or nil
   end
   local function fetch(client, path, def)
@@ -1142,11 +1142,15 @@ describe("binary: origins", function()
         local i = 0
         return function() i = i + 1 return parts[i] end
       end
-      local streamer = stream_with()
+      -- Where this SDK carries it, retry is on: it repeats no refusal.
+      local carried = require("config_shared")().feature or {}
+      local feature = carried.retry and { retry = { active = true, delay = { min = 1 } } } or {}
+      local uploader = client_with({ feature = feature })
+      local streamer = stream_with({ feature = feature })
       for _, up in ipairs({ { { body = "UP", transfer = { direction = "write" } }, "bytes" },
         { { body = streamed("U", "P"), transfer = { direction = "write" } }, "stream" },
         { { body = "UP", transfer = { direction = "read" } }, "read direction" } }) do
-        local via = client
+        local via = uploader
         if up[2] == "stream" then via = streamer end
         if via == nil then
           say("binary: origins O3 " .. up[2] .. " skipped: " .. runner.UNKEYED)

@@ -969,7 +969,10 @@ sub drain {
   }
 
   subtest 'origins at the fetcher (O1 to O8)' => sub {
-    my $client = $client_with->();
+    # Where this SDK carries it, retry is on: it repeats no refusal.
+    my $carried = ProjectNameConfig::make_config()->{feature} || {};
+    my $feature = $carried->{retry} ? { retry => { active => 1, delay => { min => 1 } } } : {};
+    my $client = $client_with->(feature => $feature);
     my $read = { transfer => { direction => 'read', slot => 'file' } };
 
     $clear->();
@@ -991,7 +994,7 @@ sub drain {
     ($res, $err) = $fetch->($plain, '/up-out', { method => 'PUT', body => 'UP' });
     same($res->{status}, 307, 'O2: a PUT with a body answers the 307');
 
-    my $streamer = $stream_with->();
+    my $streamer = $stream_with->(feature => $feature);
     for my $up ([{ body => 'UP', transfer => { direction => 'write' } }, 'bytes'],
       [{ body => do { my @c = ('U', 'P'); sub { shift @c } }, transfer => { direction => 'write' } }, 'stream'],
       [{ body => 'UP', transfer => { direction => 'read' } }, 'read direction']) {

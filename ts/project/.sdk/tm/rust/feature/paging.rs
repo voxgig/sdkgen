@@ -105,6 +105,76 @@ impl PagingFeature {
     }
 }
 
+// Where the model says a list on this point puts the parts of a page.
+fn form(point: &Value) -> Value {
+    getpath(&["transform", "page"], point)
+}
+
+// What the answer holds at a path the model writes between backticks.
+fn at(answer: &Value, path: Value) -> Value {
+    path.as_str().map_or(Value::Noval, |p| getpath_dotted(&p.replace('`', ""), answer))
+}
+
+// A cursor or a link is text or a number. An empty text is none, as a last
+// page's cursor often is.
+fn mark(val: Value) -> Value {
+    match &val {
+        Value::Num(_) => val,
+        Value::Str(s) if !s.is_empty() => val,
+        _ => Value::Noval,
+    }
+}
+
+// Where a name travels: in the body where the route's body declares it, else
+// in the query.
+fn place(spec: &Rc<RefCell<Spec>>, point: &Value, name: &str) -> Value {
+    let mut sp = spec.borrow_mut();
+    if in_body(point, name) {
+        if sp.body.is_nullish() {
+            sp.body = Value::empty_map();
+        }
+        if matches!(sp.body, Value::Map(_)) {
+            return sp.body.clone();
+        }
+    }
+    if !matches!(sp.query, Value::Map(_)) {
+        sp.query = Value::empty_map();
+    }
+    sp.query.clone()
+}
+
+fn fill(spec: &Rc<RefCell<Spec>>, point: &Value, name: &str, val: Value) {
+    let to = place(spec, point, name);
+    if !val.is_nullish() && getp(&to, name).is_nullish() {
+        setp(&to, name, val);
+    }
+}
+
+fn in_body(point: &Value, name: &str) -> bool {
+    match getp(point, "fields") {
+        Value::List(fields) => fields.borrow().iter().any(|f| f.as_str() == Some(name)),
+        _ => false,
+    }
+}
+
+fn declares(point: &Value, name: &str) -> bool {
+    let said = |arg: &Value, key: &str| getp(arg, key).as_str() == Some(name);
+    in_body(point, name)
+        || match getpath(&["args", "query"], point) {
+            Value::List(query) => {
+                query.borrow().iter().any(|arg| said(arg, "name") || said(arg, "orig"))
+            }
+            _ => false,
+        }
+}
+
+// A route that takes or answers a cursor and declares no page number starts
+// without one, since its server may refuse a parameter it does not declare.
+fn by_cursor(point: &Value, cursor_param: &str, page_param: &str) -> bool {
+    !declares(point, page_param)
+        && (!getp(&form(point), "cursor").is_nullish() || declares(point, cursor_param))
+}
+
 // The length of a URL's scheme and authority, when it has them.
 fn origin_len(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -278,10 +348,10 @@ fn link_next(link: &str) -> Option<String> {
 }
 
 fn header_num(headers: &Value, name: &str, paging: &Value, key: &str) {
-    let v = match fheader_get(headers, name) {
-        Some(v) => v,
-        None => return,
-    };
+    num(fheader_get(headers, name).unwrap_or(Value::Noval), paging, key);
+}
+
+fn num(v: Value, paging: &Value, key: &str) {
     match v {
         Value::Str(s) => {
             let n = fparse_int(&s, -1);
@@ -320,16 +390,6 @@ impl Feature for PagingFeature {
             Some(s) => s,
             None => return,
         };
-        let mut query = {
-            let q = spec.borrow().query.clone();
-            if matches!(q, Value::Map(_)) {
-                q
-            } else {
-                let nq = Value::empty_map();
-                spec.borrow_mut().query = nq.clone();
-                nq
-            }
-        };
 
         let page_param = fopt_str(&self.options, "pageParam", "page");
         let limit_param = fopt_str(&self.options, "limitParam", "limit");
@@ -350,37 +410,26 @@ impl Feature for PagingFeature {
 
         let cursor = getp(&paging, "cursor");
         let next = getp(&paging, "next");
-        if !cursor.is_noval() && !cursor.is_null() {
-            setp(&query, &cursor_param, cursor);
+        if !cursor.is_nullish() {
+            setp(&place(&spec, &point, &cursor_param), &cursor_param, cursor);
         } else if next.as_str().map_or(false, |l| !foreign(l, &spec.borrow().base)) {
             follow(&spec, next.as_str().unwrap_or(""));
-            query = spec.borrow().query.clone();
-        } else if getp(&query, &page_param).is_noval() {
+        } else {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
             let mut page = getp(&paging, "nextPage");
-            if page.is_noval() || page.is_null() {
+            if page.is_nullish() {
                 page = getp(&paging, "page");
             }
-            if !page.is_noval() && !page.is_null() {
-                setp(&query, &page_param, page);
-            } else {
-                setp(
-                    &query,
-                    &page_param,
-                    Value::Num(fopt_int(&self.options, "startPage", 1) as f64),
-                );
+            if page.is_nullish() && !by_cursor(&point, &cursor_param, &page_param) {
+                page = Value::Num(fopt_int(&self.options, "startPage", 1) as f64);
             }
+            fill(&spec, &point, &page_param, page);
         }
 
-        if !getp(&self.options, "limit").is_noval()
-            && getp(&query, &limit_param).is_noval()
-        {
-            setp(
-                &query,
-                &limit_param,
-                Value::Num(fopt_int(&self.options, "limit", 0) as f64),
-            );
+        if !getp(&self.options, "limit").is_noval() {
+            let limit = Value::Num(fopt_int(&self.options, "limit", 0) as f64);
+            fill(&spec, &point, &limit_param, limit);
         }
     }
 
@@ -398,9 +447,18 @@ impl Feature for PagingFeature {
             (r.headers.clone(), r.body.clone())
         };
 
+        // The parts of a page the model finds in the answer. Each is read at
+        // its path alone, and the others under their usual names in the body.
+        let point = ctx.point.borrow().clone();
+        let form = form(&point);
+        let answer = Value::empty_map();
+        setp(&answer, "headers", headers.clone());
+        setp(&answer, "body", body.clone());
+
         let paging = Value::empty_map();
         setp(&paging, "hasMore", Value::Bool(false));
         header_num(&headers, "x-page", &paging, "page");
+        num(at(&answer, getp(&form, "total")), &paging, "totalCount");
         header_num(&headers, "x-total-count", &paging, "totalCount");
         header_num(&headers, "x-next-page", &paging, "nextPage");
 
@@ -417,7 +475,6 @@ impl Feature for PagingFeature {
 
         // Relay connections carry the cursor in pageInfo, at the path the
         // model recorded for this op.
-        let point = ctx.point.borrow().clone();
         let page = getpath(&["graphql", "page"], &point);
         if matches!(page, Value::Map(_)) && matches!(body, Value::Map(_)) {
             // `connpath` locates the connection object inside the response
@@ -449,27 +506,38 @@ impl Feature for PagingFeature {
             }
         }
 
+        let mode = fopt_str(&self.options, "next", "auto");
+        let next = mark(at(&answer, getp(&form, "next")));
+        if !next.is_noval() {
+            setp(&paging, if is_link(&next, &mode) { "next" } else { "cursor" }, next);
+        }
+        if !getp(&form, "cursor").is_nullish() {
+            setp(&paging, "cursor", mark(at(&answer, getp(&form, "cursor"))));
+        }
+        if let Value::Bool(more) = at(&answer, getp(&form, "more")) {
+            setp(&paging, "hasMore", Value::Bool(more));
+            explicit_more = true;
+        }
+
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if let Value::Map(_) = body {
             let next = getp(&body, "next");
-            if !next.is_noval() && !next.is_null() {
-                if !is_link(&next, &fopt_str(&self.options, "next", "auto")) {
-                    setp(&paging, "cursor", next);
+            if getp(&form, "next").is_nullish() && !next.is_nullish() {
+                if !is_link(&next, &mode) {
+                    if getp(&form, "cursor").is_nullish() {
+                        setp(&paging, "cursor", next);
+                    }
                 } else if getp(&paging, "next").is_noval() {
                     setp(&paging, "next", next);
                 }
             }
-            let snake_cursor = getp(&body, "next_cursor");
-            if !snake_cursor.is_noval() && !snake_cursor.is_null() {
-                setp(&paging, "cursor", snake_cursor);
-            }
-            let cursor = getp(&body, "cursor");
-            if !cursor.is_noval() && !cursor.is_null() {
-                setp(&paging, "cursor", cursor);
-            }
-            let next_cursor = getp(&body, "nextCursor");
-            if !next_cursor.is_noval() && !next_cursor.is_null() {
-                setp(&paging, "cursor", next_cursor);
+            if getp(&form, "cursor").is_nullish() {
+                for name in ["next_cursor", "cursor", "nextCursor"] {
+                    let cursor = getp(&body, name);
+                    if !cursor.is_nullish() {
+                        setp(&paging, "cursor", cursor);
+                    }
+                }
             }
             if getp(&paging, "nextPage").is_noval() {
                 let mut np = getp(&body, "nextPage");
@@ -480,13 +548,13 @@ impl Feature for PagingFeature {
                     setp(&paging, "nextPage", np);
                 }
             }
-            if let Some(has_more) = get_bool(&body, "has_more") {
-                setp(&paging, "hasMore", Value::Bool(has_more));
-                explicit_more = true;
-            }
-            if let Some(has_more) = get_bool(&body, "hasMore") {
-                setp(&paging, "hasMore", Value::Bool(has_more));
-                explicit_more = true;
+            if getp(&form, "more").is_nullish() {
+                for name in ["has_more", "hasMore"] {
+                    if let Some(more) = get_bool(&body, name) {
+                        setp(&paging, "hasMore", Value::Bool(more));
+                        explicit_more = true;
+                    }
+                }
             }
         }
 

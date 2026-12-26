@@ -1099,6 +1099,8 @@ final class CodecTest: XCTestCase {
       other.stop()
     }
 
+    // Where this SDK carries it, retry is on: it repeats no refusal.
+    let retrying = gp(SdkConfig.sharedConfig(), "feature").asMap?.entries["retry"] != nil
     var last: ProjectNameSDK? = nil
     func entity(_ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ point: VMap, _ want: String,
       _ hosts: [String]? = nil) -> ProjectNameEntityBase
@@ -1108,9 +1110,14 @@ final class CodecTest: XCTestCase {
       options.entries["clean"] = .map(vm(("values", .list([.string(CodecTest.originSecret)]))))
       options.entries["headers"] = .map(vm(("authorization", .string("Bearer " + CodecTest.originSecret)),
         ("x-want", .string(want))))
-      if let hosts = hosts {
-        options.entries["feature"] = .map(vm(("binary", .map(vm(("hosts", .list(hosts.map { Value.string($0) })))))))
+      let feature = VMap()
+      if retrying {
+        feature.entries["retry"] = .map(vm(("active", .bool(true)), ("delay", .map(vm(("min", .int(1)))))))
       }
+      if let hosts = hosts {
+        feature.entries["binary"] = .map(vm(("hosts", .list(hosts.map { Value.string($0) }))))
+      }
+      options.entries["feature"] = .map(feature)
       let client = try! ProjectNameSDK(SdkRunner.atPath(SdkRunner.signed(options)))
       last = client
       let ent = make(client)
@@ -1179,6 +1186,7 @@ final class CodecTest: XCTestCase {
           }
           try CodecTest.check(err?.code == "binary_redirect_refused", err?.code ?? "none")
           try CodecTest.check(err?.message.contains("an upload never follows") == true, err?.message ?? "")
+          try CodecTest.check(api.arrivals().count == 1, "the API was reached again")
           try CodecTest.check(other.arrivals().isEmpty, "the upload reached the other origin")
           try CodecTest.check(explain.entries["fetchdef"] != nil && explain.entries["err"] != nil, "the explain record is empty")
           try CodecTest.check(!jsonify(.map(explain), indent: 0).contains(CodecTest.capability) &&

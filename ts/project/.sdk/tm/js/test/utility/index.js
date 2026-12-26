@@ -124,9 +124,12 @@ function vacant(node, path) {
 }
 
 
+let defaults
+
+
 function turnedOn(opts, name) {
   const path = pathOf('feature.' + name + '.active')
-  return true === (walk(opts, path) ?? walk(SDK.test().options(), path))
+  return true === (walk(opts, path) ?? walk(defaults ??= SDK.test().options(), path))
 }
 
 

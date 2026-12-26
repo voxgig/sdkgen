@@ -94,7 +94,7 @@ defmodule ${Name}.HeapTest do
   # Rows a call leaves per record-keeping feature. A bounded buffer evicts an
   # entry from the buffer, not from the heap: the caller may still hold it.
   @keeps %{"audit" => 1, "cost" => 1, "debug" => 2, "telemetry" => 1}
-  @bounded ["audit", "debug"]
+  @bounded ["audit", "debug", "telemetry"]
 
   defp ent(client), do: ${Name}.${elixirAccessor(e, all)}(client)
 
@@ -176,7 +176,7 @@ defmodule ${Name}.HeapTest do
 
   # Whatever the held values and a call's result reach after each call. A row
   # reached once and gone later was dropped by a node that outlives the call
-  # (an entity's old match, a replaced cache entry): kept, never freed.
+  # (an entity's old match, an evicted record): kept, never freed.
   defp watch(held), do: Process.put(:heap_seen, {held, MapSet.new()})
 
   defp seen(result) do

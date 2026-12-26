@@ -41,6 +41,16 @@ function recipeNeeds(value) {
         return [];
     return [...new Set([...(typeof value.from === 'string' ? [value.from] : []), ...Object.values(value).flatMap(recipeNeeds)])];
 }
+// Whether the request holds a value where a credential travels.
+function holdsCredential(place, url, headers) {
+    if ('query' === place.in)
+        return !!new URL(String(url)).searchParams.get(place.name);
+    if ('cookie' === place.in) {
+        return (headers.get('cookie') || '').split(';')
+            .some(piece => piece.trim().startsWith(place.name + '=') && piece.trim().length > place.name.length + 1);
+    }
+    return !!headers.get(place.name);
+}
 async function runLiveScenarios(SDK, plan, envPrefix, liveDefaults = {}, settle = {}, place = (opts) => opts) {
     const transport = (0, live_runner_1.createLiveTransport)();
     const steps = plan.map(point => {
@@ -92,9 +102,11 @@ async function runLiveScenarios(SDK, plan, envPrefix, liveDefaults = {}, settle 
                         secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
                     system: { ...options.system, fetch: async (url, init) => {
                             const headers = new Headers(init?.headers);
+                            const sets = point.credentials || [];
+                            const held = (at) => holdsCredential(at, url, headers);
                             if (role === 'public')
-                                (0, strict_1.default)(!headers.has('authorization'), 'Public request carries authentication');
-                            else if (!headers.get('authorization'))
+                                (0, strict_1.default)(!sets.flat().some(held), 'Public request carries authentication');
+                            else if (!sets.some(set => set.every(held)))
                                 throw new live_runner_1.LiveBlocked('Credential unavailable for ' + role + ' request');
                             const response = await transport.fetch(url, { ...init, redirect: 'error' });
                             const expectedPath = point.path.replace(/\{([^}]+)\}/g, (_, name) => encodeURIComponent(input[point.rename?.param?.[name] || name] ?? input[name]));

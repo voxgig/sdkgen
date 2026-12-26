@@ -306,6 +306,57 @@ fn declared_id_field(config: &Value, entname: &str) -> Option<String> {
     }
 }
 
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+fn own_id_fields(config: &Value, entname: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for field in declared_id_field(config, entname).into_iter().chain([route_id_field(config, entname)]) {
+        if field != "id" && !out.contains(&field) {
+            out.push(field);
+        }
+    }
+    out
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+fn route_id_field(config: &Value, entname: &str) -> String {
+    let mut fallback: Option<String> = None;
+    for opname in ["load", "remove", "update", "patch"] {
+        let points = match crate::core::helpers::getpath(&["entity", entname, "op", opname, "points"], config) {
+            Value::List(l) => l.borrow().clone(),
+            _ => continue,
+        };
+        let canonical: Vec<Value> = points
+            .iter()
+            .filter(|pt| {
+                let action = getp(&getp(pt, "select"), "$action");
+                action.is_noval() || action.is_null()
+            })
+            .cloned()
+            .collect();
+        let best = pick_point(&Value::list(if canonical.is_empty() { points } else { canonical }));
+        let last = store::path_params(&best).pop();
+        if let (true, Some(name)) = (point_terminal(&best), &last) {
+            return name.clone();
+        }
+        let mut reqd: Vec<String> = vec![];
+        if let Value::List(l) = crate::core::helpers::getpath(&["args", "query"], &best) {
+            for arg in l.borrow().iter() {
+                if let (Value::Bool(true), Value::Str(name)) = (getp(arg, "reqd"), getp(arg, "name")) {
+                    reqd.push(name.to_string());
+                }
+            }
+        }
+        if reqd.len() == 1 {
+            return reqd.remove(0);
+        }
+        fallback = fallback.or(last);
+    }
+    fallback.unwrap_or_else(|| "id".to_string())
+}
+
 fn test_fetch(
     entity: &Value,
     store: &ByteStore,
@@ -419,7 +470,7 @@ fn test_fetch(
             if let Value::Map(_) = &ent {
                 vs::del_prop(ent.clone(), &Value::str("$body"));
                 setp(&ent, "id", id.clone());
-                if let Some(id_field) = declared_id_field(&ctx.config.borrow(), &op.entity) {
+                for id_field in own_id_fields(&ctx.config.borrow(), &op.entity) {
                     if getp(&ent, &id_field).is_noval() || getp(&ent, &id_field).is_null() {
                         setp(&ent, &id_field, id.clone());
                     }
@@ -543,8 +594,13 @@ impl Feature for TestFeature {
                 if let Value::Map(_) = val {
                     if let Value::Str(k) = key {
                         setp(val, "id", Value::str(k.clone()));
-                        if let Some(id_field) = declared_id_field(&config, &path[0]) {
-                            setp(val, &id_field, Value::str(k.clone()));
+                        let declared = declared_id_field(&config, &path[0]);
+                        for id_field in own_id_fields(&config, &path[0]) {
+                            // A seed that says what its route's parameter holds keeps it.
+                            let had = getp(val, &id_field);
+                            if had.is_noval() || had.is_null() || declared.as_ref() == Some(&id_field) {
+                                setp(val, &id_field, Value::str(k.clone()));
+                            }
                         }
                     }
                 }

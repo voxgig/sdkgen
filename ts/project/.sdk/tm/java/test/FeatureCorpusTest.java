@@ -445,16 +445,20 @@ public class FeatureCorpusTest {
    * for that reason would read as a feature defect. So would one driving an op
    * that a feature of the case does not act on.
    */
-  private static List<Op> usableOps(int want, Map<String, List<List<Object>>> acts) {
+  private static List<Op> usableOps(int want, Acts acts) {
     List<Op> picked = new ArrayList<>();
-    for (Op cand : candidates(buildClient(Map.of()))) {
+    ProjectNameSDK probe = buildClient(Map.of());
+    for (Op cand : candidates(probe)) {
       String opname = cand.key.substring(cand.key.indexOf('.') + 1);
-      if (!acts.get("ops").stream().allMatch((ops) -> ops.contains(opname))) {
+      if (!acts.ops().stream().allMatch((ops) -> ops.contains(opname))) {
+        continue;
+      }
+      if (acts.numbered() && !pagesByNumber(probe, cand)) {
         continue;
       }
       String method = methodSent(cand, Map.of());
       if (null == method
-          || !acts.get("methods").stream().allMatch((methods) -> methods.contains(method))) {
+          || !acts.methods().stream().allMatch((methods) -> methods.contains(method))) {
         continue;
       }
       picked.add(cand);
@@ -468,26 +472,66 @@ public class FeatureCorpusTest {
   /**
    * What some features act on: a list for each `ops` option, which names
    * operations, and for each `methods` option, which names request methods.
+   * The cases of `paging` script a list that is asked for by page number.
    */
-  private static Map<String, List<List<Object>>> actsOn(List<String> features) {
-    Map<String, List<List<Object>>> acts = new LinkedHashMap<>();
+  private record Acts(List<List<Object>> ops, List<List<Object>> methods, boolean numbered) {}
+
+  private static Acts actsOn(List<String> features) {
+    List<List<List<Object>>> acts = new ArrayList<>();
     for (String key : List.of("ops", "methods")) {
       List<List<Object>> named = new ArrayList<>();
       for (String feature : features) {
-        Object node = Config.sharedConfig();
-        for (String at : List.of("feature", feature, "options", key)) {
-          node = node instanceof Map ? ((Map<String, Object>) node).get(at) : null;
-        }
-        if (node instanceof List) {
-          named.add((List<Object>) node);
+        Object list = nodeAt(Config.sharedConfig(), "feature", feature, "options", key);
+        if (list instanceof List) {
+          named.add((List<Object>) list);
         }
       }
-      acts.put(key, named);
+      acts.add(named);
     }
-    return acts;
+    return new Acts(acts.get(0), acts.get(1), features.contains("paging")
+        && null != nodeAt(Config.sharedConfig(), "feature", "paging"));
   }
 
-  private static final Map<Map<String, List<List<Object>>>, List<Op>> ACTING = new LinkedHashMap<>();
+  private static Object nodeAt(Object node, String... path) {
+    for (String key : path) {
+      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
+    }
+    return node;
+  }
+
+  /**
+   * Whether every endpoint of an operation is asked for by page number and
+   * keeps the parts of a page where the cases of `paging` script them.
+   */
+  private static boolean pagesByNumber(ProjectNameSDK client, Op op) {
+    Object param = nodeAt(Config.sharedConfig(), "feature", "paging", "options", "param");
+    Object page = java.util.Objects.requireNonNullElse(nodeAt(param, "page"), "page");
+    Object cursor = java.util.Objects.requireNonNullElse(nodeAt(param, "cursor"), "cursor");
+    for (Object point : pointsOf(client, op)) {
+      Object form = nodeAt(point, "transform", "page");
+      java.util.function.Function<String, String> at = (part) ->
+          nodeAt(form, part) instanceof String ? ((String) nodeAt(form, part)).replace("`", "") : "";
+      List<Object> query = new ArrayList<>();
+      if (nodeAt(point, "args", "query") instanceof List) {
+        for (Object arg : (List<Object>) nodeAt(point, "args", "query")) {
+          query.add(nodeAt(arg, "name"));
+          query.add(nodeAt(arg, "orig"));
+        }
+      }
+      Object fields = nodeAt(point, "fields");
+      List<Object> body = fields instanceof List ? (List<Object>) fields : List.of();
+      if ("graphql".equals(nodeAt(point, "kind")) || !at.apply("cursor").isEmpty()
+          || !List.of("", "body.next").contains(at.apply("next"))
+          || !List.of("", "body.has_more").contains(at.apply("more"))
+          || body.contains(page) || body.contains(cursor)
+          || (query.contains(cursor) && !query.contains(page))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static final Map<Acts, List<Op>> ACTING = new LinkedHashMap<>();
 
   /** What a case may drive as `#OP1` and `#OP2`: each of its features acts on them. */
   private static List<Op> actingOps(List<String> features) {
@@ -548,12 +592,9 @@ public class FeatureCorpusTest {
   /** An operation's endpoints, read from the client's config. */
   private static List<Object> pointsOf(ProjectNameSDK client, Op op) {
     int dot = op.key.indexOf('.');
-    Object node = client.getRootCtx().config;
-    for (String key : List.of("entity", op.key.substring(0, dot), "op", op.key.substring(dot + 1),
-        "points")) {
-      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
-    }
-    return node instanceof List ? (List<Object>) node : List.of();
+    Object points = nodeAt(client.getRootCtx().config, "entity", op.key.substring(0, dot), "op",
+        op.key.substring(dot + 1), "points");
+    return points instanceof List ? (List<Object>) points : List.of();
   }
 
   private static Object[] actionOf(Object point) {
@@ -1810,14 +1851,15 @@ public class FeatureCorpusTest {
       }
 
       List<Op> usable = actingOps(List.of(name));
+      Acts acts = actsOn(List.of(name));
       List<String> actedOn = new ArrayList<>();
-      for (List<List<Object>> lists : actsOn(List.of(name)).values()) {
+      for (List<List<Object>> lists : List.of(acts.ops(), acts.methods())) {
         lists.forEach((list) -> list.forEach((act) -> actedOn.add(String.valueOf(act))));
       }
       if (usable.isEmpty() && !actedOn.isEmpty()) {
         System.err.println(String.format(
-            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
-            name, String.join(", ", actedOn)));
+            "feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)",
+            name, String.join(", ", actedOn), acts.numbered() ? ", by page number" : ""));
         continue;
       }
 

@@ -101,9 +101,16 @@ public final class RetryFeature: BaseFeature {
     return out
   }
 
+  // The SDK's own refusals: another attempt would be refused the same way.
+  private static let refused: Set<String> = [
+    "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+    "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client", "fetch_test_block",
+    "fetch_tls", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret", "request_aborted",
+  ]
+
   private func retryable(_ res: Value, _ err: Error?) -> Bool {
-    if err != nil {
-      return true
+    if let err = err {
+      return !RetryFeature.refused.contains((err as? ProjectNameError)?.code ?? "")
     }
     if isNil(res) {
       return true
@@ -207,9 +214,13 @@ public final class RetryFeature: BaseFeature {
       entry.entries["error"] = .string(fcleanStr(ctx, errMessage(err)))
     }
 
+    let mx = max(0, foptInt(options, "max", 1000))
     lock.lock()
     attempts += 1
     retries.append(entry)
+    while retries.count > mx {
+      retries.removeFirst()
+    }
     lock.unlock()
   }
 }

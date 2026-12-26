@@ -248,7 +248,7 @@ function asSource(entity: any, source: any): any {
 }
 
 
-function apiOrigin(ctx: any): string | undefined {
+function baseOrigin(ctx: any): string | undefined {
   try {
     return new URL(option(ctx, OPTION.base)).origin
   }
@@ -381,7 +381,7 @@ class BinarySessions {
       if ('' !== url.username || '' !== url.password) {
         throw invalid('holds a session URL with credentials in it')
       }
-      if (!reachable(ctx, apiOrigin(ctx), url)) {
+      if (!reachable(ctx, baseOrigin(ctx), url)) {
         throw invalid('holds a session URL on an origin this client does not reach')
       }
     }
@@ -395,7 +395,7 @@ class BinarySessions {
     state.size = token.size
     state.sha256 = token.sha256
     state.location = url?.href
-    state.origin = apiOrigin(ctx)
+    state.origin = baseOrigin(ctx)
     state.resumed = true
     return next
   }

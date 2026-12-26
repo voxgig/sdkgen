@@ -346,15 +346,17 @@ is not: the redirect response is the answer. In the other targets a `POST`
 answered by a `301`, `302` or `303` becomes a `GET` without the body. Where
 the SDK follows, a request rewritten to `GET` loses its `content-*` headers.
 
-A credential stays on its origin. A hop to another origin goes without the
-`authorization`, `cookie` and `proxy-authorization` headers, and without any
-header the SDK holds as a secret: one whose name `clean.keys` covers, such
-as `x-api-key`, or one whose value holds a registered secret. This does not
-depend on `clean.active`. A request body is not sent on to another origin
-either: a `307` or `308` that points a `PUT` elsewhere is the answer, and
-the body goes nowhere. A hop on the same origin keeps every header. In `go`
-the `Referer` header its client adds, which names the URL the request came
-from, is dropped on a hop to another origin too.
+A credential stays on the API's origins. A hop that changes origin goes
+without the `authorization`, `cookie` and `proxy-authorization` headers, and
+without any header the SDK holds as a secret: one whose name `clean.keys`
+covers, such as `x-api-key`, or one whose value holds a registered secret.
+This does not depend on `clean.active`. In `ts` and `js` a hop between two
+of the API's origins, the client's base and the servers the operation
+declares for itself, keeps those headers. A request body is not sent on to
+another origin either: a `307` or `308` that points a `PUT` elsewhere is the
+answer, and the body goes nowhere. A hop on the same origin keeps every
+header. In `go` the `Referer` header its client adds, which names the URL
+the request came from, is dropped on a hop to another origin too.
 
 In `ts` and `js` this holds outside a browser, where the SDK follows a
 redirect itself. A browser does not show a script where a redirect points,
@@ -531,6 +533,12 @@ of the way of your API's own surface.
 `telemetry` takes `exporter`, so records can be forwarded as they happen
 instead of polled.
 
+Each list in the table is bounded by its feature's `max` option: 1000
+records for `retry`, `telemetry`, `netsim` and `audit`, and 100 entries for
+`debug`. Past that the oldest record goes first, and a `max` of zero keeps
+none. The counts beside the lists, `attempts` and `calls`, count every
+record, kept or not, and `sink` and `exporter` are given every one.
+
 A record belongs to the client rather than to one call, so every request the
 client makes updates the same record. Where requests run at once, each one
 is still counted once, and a field that holds a last value (`last`,
@@ -588,6 +596,24 @@ Anything else, including a `404` or a `422`, is returned to the caller
 immediately: retrying a request the server understood and rejected only
 wastes time.
 
+An error with which the SDK itself refuses the request is final too, because
+the next attempt would meet the same refusal. The call fails with it at once,
+and `client._retry` records nothing. `retry` knows such an error by its code:
+
+| Code | Why the SDK refuses |
+| --- | --- |
+| `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
+| `fetch_tls` | The `tls` options cannot be honoured. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing to send the request with. |
+| `binary_redirect_refused` | The file may not go where the server redirects it. |
+| `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
+| `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
+| `request_aborted` | The caller cancelled the call. |
+
+An error with any other code, or with none, is retried. So is one that a
+transport or a feature of your own raises, unless it carries a code of this
+table.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that
@@ -609,6 +635,7 @@ backoff applies.
 | `factor` | `2` | Backoff multiplier. |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
+| `max` | `1000` | Records kept in `client._retry.retries`, oldest dropped first. It is no limit on retries, which is `count`. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts
@@ -730,15 +757,30 @@ for a token and fails as `request_aborted`: see
 
 Serves a cached snapshot instead of hitting the network when the same
 request was answered within `ttl` milliseconds. Only successful (2xx)
-responses to cacheable methods are stored. The store is bounded: at `max`
-entries the oldest is evicted. A body that is not JSON is never stored: it
-passes through, so the operation raises the same `response_content_type`
-or `response_json_invalid` error it raises without the cache.
+responses to cacheable methods are stored. A body that is not JSON is never
+stored: it passes through, so the operation raises the same
+`response_content_type` or `response_json_invalid` error it raises without
+the cache.
+
+The store is bounded twice, by its number of entries (`max`) and by the
+text of the bodies it holds (`size.max`). An answer that would pass either
+bound evicts the oldest entries until it fits.
 
 Response bodies are one-shot streams, so a hit cannot simply replay the
-original object. The feature normalises the body on capture, which means
-both the caller who caused the fetch and every later hit can read the JSON
-repeatedly.
+original object. An entry keeps the text of the body, and each answer served
+from it is parsed from that text afresh. So a hit gives what the miss gave,
+and changing the value one call returned changes no other call's. In `c` and
+`zig`, where an SDK never frees the values of a call, each hit adds a parsed
+body to the memory the program holds.
+
+A transport can also hand over values that its text does not give: the mock
+of the [`test`](#test) feature, a `system.fetch` whose answer has only a
+`json` reader, or a wrapper of your own that changes what `json` gives. The
+entry then keeps a copy of the values, and each answer gets a copy of that
+one, with every number and string as the transport gave it. Only maps and
+lists are copied: any other object, such as an instance of a class, is
+handed on as it is. In `ts` and `js`, an answer that has a `text` reader is
+always kept as its text.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -747,12 +789,20 @@ repeatedly.
 | `active` | `false` | Enable the feature. |
 | `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
 | `max` | `256` | Maximum entries in this client's store before eviction. |
+| `size.max` | `33554432` | Maximum length of the stored bodies together, before eviction. A body longer than that by itself is not stored. |
 | `methods` | `['GET']` | Methods eligible for caching. An empty list caches nothing. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
 feature: { cache: { active: true, ttl: 30000, max: 1000 } }
 ```
+
+`size.max` counts a body by the length the language gives its text: UTF-16
+code units in `ts`, `js`, `java`, `kotlin`, `scala`, `clojure` and `csharp`,
+characters in `py`, and bytes in every other target. The three are equal for
+text in ASCII. A copy of values counts as the length of its JSON text, so it
+takes more memory than it counts. The headers an entry keeps are not
+counted.
 
 ### The store and the key
 
@@ -765,6 +815,14 @@ its value. It is a keyed hash under a secret drawn at random when the
 client is built, so no header value appears in the key in plain form, and
 two clients digest the same headers differently. Two requests that differ
 only in a header, such as a tenant or a credential, never share an entry.
+
+A header that a feature writes anew for each call is left out, since no two
+calls would share an entry with it in the key: the request id of
+[`clienttrack`](#clienttrack) and the three headers of
+[`telemetry`](#telemetry), under the names your options give them. An answer
+from the cache sends no request, so the ids of that call never reach the
+server. The key that [`idempotency`](#idempotency) writes stays in the digest:
+where `methods` names a write, two writes are two requests.
 
 The keyed hash is HMAC-SHA256 wherever the standard library has it: `ts`,
 `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `scala`,
@@ -894,6 +952,7 @@ call.
 | `ratelimit.times` | `0` | First N calls return HTTP 429 with `Retry-After`. |
 | `ratelimit.after` | `0` | Seconds advertised in that header. |
 | `offline` | `false` | Hard outage: every call fails (`netsim_offline`). |
+| `max` | `1000` | Records kept in `client._netsim.applied`, oldest dropped first. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 | `body` | none | Faults inside a body: `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at, times } }`. |
 
@@ -944,7 +1003,9 @@ as a bare entity. A list whose response transform is
 out of an item of its own, so the mock answers it with each record wrapped
 as `{ customer: {...} }`. It also seeds each record under the entity's real
 identifier as the API names it, not a hardcoded `id`, so an API keyed on
-`record_id` behaves like itself.
+`record_id` behaves like itself. Where the entity's own endpoint names its
+parameter otherwise, as `/nova/{nova_id}` does, a record that is seeded or
+created without `nova_id` holds its key there as well.
 
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
@@ -1243,6 +1304,10 @@ the way back, reads whatever pagination signal the server actually sent
 and normalises it onto `result.paging`, so calling code does not have to
 know which convention this API picked.
 
+Each name goes into the request body where the operation's endpoint declares
+a body field of that name, as a search sent as a `POST` can, and into the
+query otherwise.
+
 Signals understood:
 
 - `Link: <...>; rel="next"`
@@ -1253,6 +1318,28 @@ Signals understood:
 - GraphQL Relay connections, read from the `pageInfo` beside the nodes the
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
+- the places the model records for the list
+
+The model holds those places as `page` in the `transform` of the list's
+endpoint. apidef writes there each part of a page that it recognizes in the
+definition's response, and the project's guide can set one that has another
+name or another place:
+
+```
+guide: entity: trace: path: "/traces/query": op: list: transform: page: {
+  cursor: "`body.next_request.arguments.cursor`"
+}
+```
+
+| Part | Holds |
+| --- | --- |
+| `cursor` | The cursor of the next page. |
+| `more` | `true` or `false`, whether another page follows. |
+| `next` | The next page, a link or a cursor by the `next` option. |
+| `total` | The number of records. An `X-Total-Count` header comes first. |
+
+A part that the model records is read at its place and nowhere else in the
+body. Each other part is read under the usual names.
 
 Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
 
@@ -1283,20 +1370,25 @@ carries it once the call returns. Passing the same control object to the
 next call continues from where the last one stopped, by the first of these
 the record holds:
 
-1. A `cursor` is sent as the cursor parameter.
+1. A `cursor` is sent under the cursor's name.
 2. A `next` link, relative or on the origin of the SDK's `base`, becomes
    the next request: its path and its query replace the operation's own,
    and a credential sent in the query is kept.
-3. A `nextPage` is sent as the page parameter.
+3. A `nextPage` is sent as the page number.
+
+A call with no such record asks for the `start` page, unless its endpoint
+pages by a cursor. That is an endpoint that declares no page number, and
+either declares the cursor's name in its query or its body, or has its cursor
+recorded by the model. Such a call sends no page number.
 
 **Seam:** `PreRequest`, `PreResult`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `param.page` | `'page'` | Query parameter for the page number. |
-| `param.limit` | `'limit'` | Query parameter for the page size. |
-| `param.cursor` | `'cursor'` | Query parameter for a cursor. |
+| `param.page` | `'page'` | Query parameter or body field for the page number. |
+| `param.limit` | `'limit'` | Query parameter or body field for the page size. |
+| `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
 | `start` | `1` | First page number. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
@@ -1469,6 +1561,7 @@ span per operation, whatever the transport did underneath.
 | `exporter(span)` | none | Called with each finished span. |
 | `headers` | `{ trace: 'X-Trace-Id', span: 'X-Span-Id', parent: 'traceparent' }` | Header names. |
 | `idgen(kind)` | random | Injectable trace/span id generation; `kind` is `trace` or `span`. |
+| `max` | `1000` | Finished spans kept in `client._telemetry.spans`, oldest dropped first. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -2702,8 +2795,10 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin. A hop to another origin goes unsigned and without credentials, and
-so does every later hop, even one that comes back to the first origin. Where
+origin. A hop to another origin goes unsigned, and so does every later hop,
+even one that comes back to the first origin. It goes without credentials,
+except in `ts` and `js` between two of the API's origins, where it keeps them
+and the signature of the request that drew it. Where
 the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing

@@ -6232,8 +6232,8 @@ own tests and documents. The diff of `.sdk/model/entity` after `generate` lists
 the names that changed, each on an `n:` line. The `or:` line that follows it
 holds the declared name.
 
-**No client refuses an earlier name.** A list, load or remove sends it as a
-query parameter that the API does not declare, and a create, update or patch
+**No client refuses an earlier name.** A list, load, or remove sends it as a
+query parameter that the API does not declare, and a create, update, or patch
 sends it in the body. The types of `ts` report one that a call writes out in
 its argument.
 
@@ -6266,7 +6266,7 @@ passed nothing beyond the arguments of such an operation, a create, update or
 patch sent `{}` as JSON, or the arguments that share a name with a field of the
 record. It now sends no body and no `Content-Type`, because some servers refuse
 a request that declares JSON and holds none. A `Content-Type` that the call
-passes in its own `headers` still goes out. A list, load or remove that the API
+passes in its own `headers` still goes out. A list, load, or remove that the API
 routes to such an operation sent no body before, and now sends no
 `Content-Type` either.
 
@@ -6369,7 +6369,7 @@ one has to change.
 ### Install a `lua` or `perl` SDK as a package
 
 An SDK installed as a rock, or with `perl Makefile.PL` and `make install`, did
-not load. LuaRocks refused the rockspec, for its filename and for two of its
+not load. LuaRocks refused the rockspec because of its filename and two of its
 fields, and the rockspec listed few of the modules that the SDK holds. On the
 Perl side, `make install` installed the files of `lib/` and no others. Now each
 package installs every module, and the SDK loads from where the package put it.
@@ -6522,7 +6522,7 @@ set of several schemes.
 
 An API definition can name its key twice: as the security scheme, and as a
 parameter that each operation requires. The client sends its own key by itself,
-in a header, a cookie or the query. It does the same with a header that the
+in a header, a cookie, or the query. It does the same with a header that the
 project sets for every request in `main.kit.config.headers`, such as
 `X-Version`. Yet a call that left such a parameter out could reach another
 route, because the parameter was among the names that choose one. Here each
@@ -6686,7 +6686,56 @@ program in another language, for example with `-Duser.language=en` for
 
 ## Upgrade to 5.7.0
 
-Most projects need do nothing beyond [the safe path](#the-safe-path).
+5.7.0 changes how a `ts` or `js` client follows a redirect to a server that
+an operation declares for itself, and one `rust` call. Most projects need do
+nothing beyond [the safe path](#the-safe-path). Read the part that names
+your project:
+
+| Your project | Read |
+| --- | --- |
+| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| sends a raw body from a `rust` SDK | [Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused) |
+
+### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
+
+A `ts` or `js` client follows a redirect itself. A hop that changes origin
+goes without the `authorization`, `cookie` and `proxy-authorization` headers
+and without any header the SDK holds as a secret, such as the header an
+`hmac` scheme signs into, so a redirect from the client's base to another
+server of the same API arrived there without the credential.
+
+An operation's definition can declare servers of its own, and apidef records
+them from 11.0.0. The generated config of every SDK target now carries them
+on the operation's point, as `servers`, each with its `url` and the defaults
+of its variables. In `ts` and `js` those servers are origins of the API for
+that operation's requests: a hop from the client's base to one of them, from
+one of them to the base, or between two of them keeps those headers. The
+hop is not signed again, so it carries the signature of the request that
+drew it. A hop to any other origin goes without them as before, and a
+`direct()` call, which has no operation, counts the client's base alone.
+
+The operation is still sent to the client's base. A model that an apidef
+older than 11.0.0 built declares no such servers, and the client generated
+from it behaves as before.
+
+### Expect a `rust` raw body that is not bytes to be refused
+
+A `rust` SDK carries bytes as a list of byte values, the whole numbers from
+0 to 255 that `bytes_value` makes, since its `Value` has no type of its own
+for bytes. Before 5.7.0, a raw body given as a list that held any other
+value, such as `256`, `-1` or `1.5`, went out as a request with no body,
+and the call answered as if the body had gone. From 5.7.0 the call fails
+before anything is sent, with the code `binary_source_refused` and a
+message that names the first such item and its index: `The raw body is a
+list, which is sent as bytes, but it holds 256 at index 1, which is not a
+byte (a whole number from 0 to 255).`
+
+The `hmac` feature hashes a body as the transport reads it. Before 5.7.0 a
+`rust` client hashed such a list, or a number or boolean its transport sends
+as nothing, as JSON text. From 5.7.0 it hashes the body the transport sends.
+
+A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
+raw body in every other target, which sends a list as its JSON text.
 
 ### Expect the config of a Rust or C# SDK as JSON text
 
@@ -6734,6 +6783,18 @@ The accessors, their types and what they return are the same, and `esbuild`,
 `node:fs`, or a process that gives up its access to the SDK's folder, must call
 each accessor it needs once beforehand.
 
+### Expect a write without a body to state no `Content-Type`
+
+A `POST`, `PUT` or `PATCH` that carries no body no longer states the client's
+`Content-Type`, and neither does any other request without one but a `GET` and a
+`HEAD`. Release 5.6.0 did the same for a `DELETE`. Fastify 5 answers `400` to an
+empty body that is declared as JSON. Such a write comes from `direct()` without
+a body, and from a list or a load that the API routes to one of these methods
+when the call passes nothing to put in it.
+
+Where a server wants the type all the same, pass it in the call's own `headers`,
+which still go out, or pass an empty body.
+
 ### Expect `py-data` to pass on what the API requires
 
 An accessor of `py-data` that returns one record took the record's id alone, so
@@ -6750,6 +6811,109 @@ for their accessors, and Python kept the record's alone. The table's is now
 
 The README and the notebook start with an entity whose list needs no argument,
 where there is one, and otherwise show the arguments the API requires.
+
+### Expect test mode to find a record by the name its endpoint uses
+
+An endpoint can name the record's own id otherwise than `id`, as
+`/nova/{nova_id}` does. In test mode, a record that you seed without a
+`nova_id`, or that a call creates without one, now holds its key there in every
+target, as it already did in `ts` and `js`. In the other targets a call such as
+`load({ nova_id: 'n1' })` ended in a `404` before, and the entity's own
+generated test failed.
+
+If a test of yours compares a whole mock record of such an entity, add the name
+to what it expects.
+
+### Expect `paging` to follow what the definition says of a list
+
+apidef records where the response of a list keeps its cursor, its "more" flag,
+its next link, and its total. The `paging` feature now reads each of them there,
+and only the others under the usual names. In an API that answers with
+`meta.total`, the paging record of a call now holds a `totalCount`.
+
+A cursor, a page size or a page number goes into the request body where the
+list declares a body field of that name. Each went into the query before, where
+such a list does not look for it.
+
+The first call of a list that takes a cursor and declares no page number no
+longer sends `page=1`. A test of yours that expects that parameter there needs
+the expectation removed. Every other list still sends it.
+
+Where a property has another name or another place than those apidef
+recognizes, name it in the project's guide, as
+[the `paging` reference](../reference/features.md#paging) shows.
+
+The paging cases of the shared test corpus now run on a list that is asked for
+by page number. An SDK that has none skips them, and its test output says
+`feature.paging: inert`.
+
+### Expect a feature to keep its last 1000 records
+
+`retry`, `telemetry` and `netsim` each list what they did on the client, as
+`client._retry.retries`, `client._telemetry.spans` and
+`client._netsim.applied`. Each list grew for as long as the client lived. It now
+keeps the last 1000 records, and the feature's new `max` option sets another
+number, as it does for `audit` and `debug`. The counts beside the lists still
+count every record, and the `exporter` of `telemetry` is still given every span.
+
+A program that reads more than 1000 records from one of these lists sets `max`
+higher, or takes its spans from `exporter`.
+
+### Expect the cache to hold at most 32 MiB of text
+
+The `cache` feature bounded its store by the number of entries alone, so 256
+large answers could take any amount of memory. A new option, `size.max`, also
+bounds the length of the stored bodies together, at 33554432 unless you set
+it. The oldest entry goes first. A body longer than that by itself is not
+stored, and counts as a `bypass`. A program that caches larger answers sets
+`size.max` higher.
+
+An entry now keeps the text of a body and no parsed value beside it, and each
+answer from the cache is parsed from that text. So each call gets a value of its
+own, at the cost of one parse. Until now every answer from one entry was the
+same value, and a program that changed it changed what the next call got.
+TypeScript and JavaScript parsed the text for each call already. Where a
+transport hands over values that its text does not give, as the mock of the
+`test` feature does, the entry keeps a copy of them, as
+[the `cache` reference](../reference/features.md#cache) describes.
+
+A C or Zig SDK never frees the values of a call. There, each answer from the
+cache now adds its parsed body to the memory the program holds.
+
+### Expect `retry` to give up at once on what the SDK refuses
+
+`retry` took every error for a passing failure. A write that the GET-only guard
+blocks, an upload that is redirected to another origin, or a request under a
+`tls.fingerprint` that is no fingerprint was refused three times, with two waits
+between and two records in `client._retry`. The first refusal is now final: the
+call fails at once, with the same error, and leaves no record. The
+[`retry` reference](../reference/features.md#retry) lists the codes it goes by.
+A connection that fails, a timeout and a failure that `netsim` simulates are
+retried as before.
+
+A `tls.fingerprint` that is no fingerprint now fails with the code `fetch_tls`
+in every language whose SDK opens its own connections. In C the code was
+`fetch_transport`, and in Go, Python, Ruby, PHP, Perl and Lua the error had none:
+`direct()` gave a plain string for it in the last five. Its text is the same. A
+`tls.ca` that holds no certificate has the code `fetch_tls` in Go, Java, Kotlin
+and Scala too.
+
+### Expect the cache to answer beside `clienttrack` and `telemetry`
+
+Each of these two features writes headers whose values are new for each call,
+and the key of the `cache` feature covered them. So a client with `cache` on
+beside either of them never got an answer from its cache. The key now leaves
+those headers out, and two equal calls send one request, as they do without the
+two features.
+
+An answer from the cache sends no request, so the request id or the trace of
+that call is in no log of the server. A program that needs each call to reach
+the server leaves `cache` off.
+
+A feature of your own that writes such a header adds the header's name to the
+list in `ctx.out.percall`, as
+[the hooks reference](../reference/hooks.md#operation-pipeline-in-order)
+describes.
 
 ### Expect a file handle to send what the match holds
 

@@ -170,6 +170,9 @@ function placeExamples(model: any): void {
 function requiredOptions(model: any, target: any, on: string[] = []): [string, any][] {
   const name = 'string' === typeof target ? target : target.name
   const asked = fact(model.main[KIT], 'required') as string[]
+  if (0 === asked.length) {
+    return []
+  }
   const active = (feature: string) => on.includes(feature) ||
     true === model.main[KIT].feature?.[feature]?.fact?.on
   return optionTable(model, name)

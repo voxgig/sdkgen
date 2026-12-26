@@ -84,9 +84,7 @@ static char* link_next(const char* link) {
   return NULL;
 }
 
-static void header_num(voxgig_value* headers, const char* name, voxgig_value* paging,
-                       const char* key) {
-  voxgig_value* v = fheader_get(headers, name);
+static void paging_num(voxgig_value* v, voxgig_value* paging, const char* key) {
   if (v_is_noval(v)) return; // None
   if (voxgig_is_string(v)) {
     int64_t n = fparse_int(voxgig_as_string(v), -1);
@@ -95,6 +93,11 @@ static void header_num(voxgig_value* headers, const char* name, voxgig_value* pa
     double d = voxgig_is_int(v) ? (double)voxgig_as_int(v) : voxgig_as_double(v);
     setp(paging, key, v_num(d));
   }
+}
+
+static void header_num(voxgig_value* headers, const char* name, voxgig_value* paging,
+                       const char* key) {
+  paging_num(fheader_get(headers, name), paging, key);
 }
 
 static const char* paging_name(Feature* f) { return ((PagingFeature*)f)->name; }
@@ -149,6 +152,77 @@ static voxgig_value* getpath_dotted(voxgig_value* store, const char* path) {
   free(keys);
 
   return out;
+}
+
+static bool paging_given(voxgig_value* val) { return !v_is_noval(val) && !v_is_null(val); }
+
+// Where the model says a list on this point puts the parts of a page.
+static voxgig_value* paging_form(voxgig_value* point) {
+  return getpath2(point, "transform", "page");
+}
+
+// What the answer holds at a path the model writes between backticks.
+static voxgig_value* paging_at(SdkResult* result, voxgig_value* path) {
+  if (!voxgig_is_string(path)) return v_undef();
+  char* bare = voxgig_replace_str(voxgig_as_string(path), "`", "");
+  voxgig_value* answer = cmap(2, "headers", result->headers, "body", result->body);
+  voxgig_value* out = getpath_dotted(answer, bare);
+  free(bare);
+  return out;
+}
+
+// A cursor or a link is text or a number. An empty text is none, as a last
+// page's cursor often is.
+static voxgig_value* paging_mark(voxgig_value* val) {
+  bool text = voxgig_is_string(val) && voxgig_as_string(val)[0] != '\0';
+  return text || voxgig_is_number(val) ? val : v_undef();
+}
+
+static bool paging_in_body(voxgig_value* point, const char* name) {
+  voxgig_value* fields = getp(point, "fields");
+  if (!voxgig_is_list(fields)) return false;
+  voxgig_list* l = voxgig_as_list(fields);
+  for (size_t i = 0; i < l->len; i++) {
+    if (v_str_eq(l->items[i], name)) return true;
+  }
+  return false;
+}
+
+static bool paging_declares(voxgig_value* point, const char* name) {
+  if (paging_in_body(point, name)) return true;
+  voxgig_value* query = getpath2(point, "args", "query");
+  if (!voxgig_is_list(query)) return false;
+  voxgig_list* l = voxgig_as_list(query);
+  for (size_t i = 0; i < l->len; i++) {
+    if (v_str_eq(getp(l->items[i], "name"), name)) return true;
+    if (v_str_eq(getp(l->items[i], "orig"), name)) return true;
+  }
+  return false;
+}
+
+// A route that takes or answers a cursor and declares no page number starts
+// without one, since its server may refuse a parameter it does not declare.
+static bool paging_by_cursor(voxgig_value* point, const char* cursor_param,
+                             const char* page_param) {
+  return !paging_declares(point, page_param) &&
+         (paging_given(getp(paging_form(point), "cursor")) || paging_declares(point, cursor_param));
+}
+
+// Where a name travels: in the body where the route's body declares it, else
+// in the query.
+static voxgig_value* paging_place(Context* ctx, const char* name) {
+  Spec* spec = ctx->spec;
+  if (paging_in_body(ctx->point, name)) {
+    if (!paging_given(spec->body)) spec->body = voxgig_new_map();
+    if (voxgig_is_map(spec->body)) return spec->body;
+  }
+  if (!voxgig_is_map(spec->query)) spec->query = voxgig_new_map();
+  return spec->query;
+}
+
+static void paging_fill(Context* ctx, const char* name, voxgig_value* val) {
+  voxgig_value* to = paging_place(ctx, name);
+  if (paging_given(val) && !paging_given(getp(to, name))) setp(to, name, val);
 }
 
 // Relay pagination: the cursor is the `after` variable (or whatever the
@@ -403,12 +477,6 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   if (!pf->active || !is_list_op(options, ctx->op->name)) return;
   if (!ctx->spec) return;
 
-  voxgig_value* query = ctx->spec->query;
-  if (!voxgig_is_map(query)) {
-    query = voxgig_new_map();
-    ctx->spec->query = query;
-  }
-
   const char* page_param = fopt_str(options, "pageParam", "page");
   const char* limit_param = fopt_str(options, "limitParam", "limit");
   const char* cursor_param = fopt_str(options, "cursorParam", "cursor");
@@ -427,25 +495,23 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
 
   voxgig_value* cursor = getp(paging, "cursor");
   voxgig_value* next = getp(paging, "next");
-  if (!v_is_noval(cursor) && !v_is_null(cursor)) {
-    setp(query, cursor_param, cursor);
+  if (paging_given(cursor)) {
+    setp(paging_place(ctx, cursor_param), cursor_param, cursor);
   } else if (voxgig_is_string(next) && !paging_foreign(voxgig_as_string(next), ctx->spec->base)) {
     paging_follow(ctx->spec, voxgig_as_string(next));
-    query = ctx->spec->query;
-  } else if (v_is_noval(getp(query, page_param))) {
+  } else {
     // A record written back by pre_result holds the page just fetched as
     // "page" and the one to fetch as "nextPage", so nextPage wins.
     voxgig_value* page = getp(paging, "nextPage");
-    if (v_is_noval(page) || v_is_null(page)) page = getp(paging, "page");
-    if (!v_is_noval(page) && !v_is_null(page)) {
-      setp(query, page_param, page);
-    } else {
-      setp(query, page_param, v_num((double)fopt_int(options, "startPage", 1)));
+    if (!paging_given(page)) page = getp(paging, "page");
+    if (!paging_given(page) && !paging_by_cursor(ctx->point, cursor_param, page_param)) {
+      page = v_num((double)fopt_int(options, "startPage", 1));
     }
+    paging_fill(ctx, page_param, page);
   }
 
-  if (!v_is_noval(getp(options, "limit")) && v_is_noval(getp(query, limit_param))) {
-    setp(query, limit_param, v_num((double)fopt_int(options, "limit", 0)));
+  if (!v_is_noval(getp(options, "limit"))) {
+    paging_fill(ctx, limit_param, v_num((double)fopt_int(options, "limit", 0)));
   }
 }
 
@@ -457,9 +523,15 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
   voxgig_value* headers = ctx->result->headers;
   voxgig_value* body = ctx->result->body;
 
+  // The parts of a page the model finds in the answer. Each is read at its
+  // path alone, and the others under their usual names in the body.
+  voxgig_value* form = paging_form(ctx->point);
+  bool own_cursor = paging_given(getp(form, "cursor"));
+
   voxgig_value* paging = voxgig_new_map();
   setp(paging, "hasMore", v_bool(false));
   header_num(headers, "x-page", paging, "page");
+  paging_num(paging_at(ctx->result, getp(form, "total")), paging, "totalCount");
   header_num(headers, "x-total-count", paging, "totalCount");
   header_num(headers, "x-next-page", paging, "nextPage");
 
@@ -508,27 +580,34 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
     }
   }
 
+  const char* mode = fopt_str(options, "next", "auto");
+  voxgig_value* onward = paging_mark(paging_at(ctx->result, getp(form, "next")));
+  if (paging_given(onward)) {
+    setp(paging, paging_is_link(onward, mode) ? "next" : "cursor", onward);
+  }
+  if (own_cursor) {
+    setp(paging, "cursor", paging_mark(paging_at(ctx->result, getp(form, "cursor"))));
+  }
+  voxgig_value* flag = paging_at(ctx->result, getp(form, "more"));
+  if (voxgig_is_bool(flag)) {
+    setp(paging, "hasMore", flag);
+    explicit_more = true;
+  }
+
   // Body-level signals; snake_case forms are read first so camelCase wins.
   if (voxgig_is_map(body)) {
     voxgig_value* next = getp(body, "next");
-    if (!v_is_noval(next) && !v_is_null(next)) {
-      if (!paging_is_link(next, fopt_str(options, "next", "auto"))) {
-        setp(paging, "cursor", next);
+    if (!paging_given(getp(form, "next")) && paging_given(next)) {
+      if (!paging_is_link(next, mode)) {
+        if (!own_cursor) setp(paging, "cursor", next);
       } else if (v_is_noval(getp(paging, "next"))) {
         setp(paging, "next", next);
       }
     }
-    voxgig_value* snake_cursor = getp(body, "next_cursor");
-    if (!v_is_noval(snake_cursor) && !v_is_null(snake_cursor)) {
-      setp(paging, "cursor", snake_cursor);
-    }
-    voxgig_value* cursor = getp(body, "cursor");
-    if (!v_is_noval(cursor) && !v_is_null(cursor)) {
-      setp(paging, "cursor", cursor);
-    }
-    voxgig_value* next_cursor = getp(body, "nextCursor");
-    if (!v_is_noval(next_cursor) && !v_is_null(next_cursor)) {
-      setp(paging, "cursor", next_cursor);
+    const char* cursors[] = { "next_cursor", "cursor", "nextCursor" };
+    for (size_t i = 0; !own_cursor && i < 3; i++) {
+      voxgig_value* cursor = getp(body, cursors[i]);
+      if (paging_given(cursor)) setp(paging, "cursor", cursor);
     }
     if (v_is_noval(getp(paging, "nextPage"))) {
       voxgig_value* np = getp(body, "nextPage");
@@ -537,14 +616,13 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
         setp(paging, "nextPage", np);
       }
     }
-    bool has_more;
-    if (get_bool(body, "has_more", &has_more)) {
-      setp(paging, "hasMore", v_bool(has_more));
-      explicit_more = true;
-    }
-    if (get_bool(body, "hasMore", &has_more)) {
-      setp(paging, "hasMore", v_bool(has_more));
-      explicit_more = true;
+    const char* flags[] = { "has_more", "hasMore" };
+    for (size_t i = 0; !paging_given(getp(form, "more")) && i < 2; i++) {
+      bool has_more;
+      if (get_bool(body, flags[i], &has_more)) {
+        setp(paging, "hasMore", v_bool(has_more));
+        explicit_more = true;
+      }
     }
   }
 

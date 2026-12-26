@@ -1348,10 +1348,16 @@ func codecOrigins(t *testing.T) {
 
 // A live client, and a context to call its fetcher with directly.
 func codecLive(t *testing.T, base string, binary map[string]any) (*sdk.ProjectNameSDK, func() *core.Context) {
-	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "clean": map[string]any{"values": []any{originSecret}}}
+	feature := map[string]any{}
 	if nil != binary {
-		options["feature"] = map[string]any{"binary": binary}
+		feature["binary"] = binary
 	}
+	return codecLiveWith(t, base, feature)
+}
+
+func codecLiveWith(t *testing.T, base string, feature map[string]any) (*sdk.ProjectNameSDK, func() *core.Context) {
+	options := map[string]any{"base": base, "auth": map[string]any{"active": false},
+		"clean": map[string]any{"values": []any{originSecret}}, "feature": feature}
 	client, err := sdk.NewProjectNameSDK(atPath(options))
 	if err != nil {
 		t.Fatal(err)
@@ -1514,8 +1520,13 @@ func codecFetcherOrigins(t *testing.T, refused, followed, leaked *int) {
 		}
 	})
 
+	// With retry on, where this SDK carries it: it repeats no refusal.
 	t.Run("O3 an upload never follows to another origin", func(t *testing.T) {
-		_, at := codecLive(t, api.URL, nil)
+		feature := map[string]any{}
+		if carried, _ := sdk.MakeConfig()["feature"].(map[string]any); nil != carried["retry"] {
+			feature["retry"] = map[string]any{"active": true, "delay": map[string]any{"min": 1}}
+		}
+		_, at := codecLiveWith(t, api.URL, feature)
 		for _, body := range []func() (any, *core.Transfer){
 			func() (any, *core.Transfer) { return []byte("UP"), write() },
 			func() (any, *core.Transfer) { return strings.NewReader("UP"), write() },

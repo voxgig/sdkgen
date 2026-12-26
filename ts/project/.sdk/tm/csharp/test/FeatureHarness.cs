@@ -16,6 +16,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -82,6 +83,7 @@ internal class FhOpSpec
     public string Op = "";
     public string Method = "";
     public string Path = "";
+    public Dictionary<string, object?>? Point;
     public Dictionary<string, object?>? Query;
     public Dictionary<string, object?>? Headers;
     public object? Body;
@@ -160,6 +162,7 @@ internal class FhHarness
             ["name"] = opname,
             ["input"] = FhOpInput(opname),
         });
+        ctx.Point = o.Point;
         ctx.Reqmatch = o.Reqmatch ?? new Dictionary<string, object?>();
         ctx.Reqdata = o.Reqdata ?? new Dictionary<string, object?>();
 
@@ -362,6 +365,16 @@ internal static class Fh
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = h,
         };
+    }
+
+    // Texted is Response as the SDK's own transport answers: the text it read,
+    // and the values it parsed from it.
+    public static Dictionary<string, object?> Texted(string text, Dictionary<string, object?>? headers = null)
+    {
+        var res = Response(200, SdkUtility.ReadJson(text), headers);
+        res["body"] = text;
+        res["unreadable"] = false;
+        return res;
     }
 
     // Make constructs the harness: a real (test-mode) client, an isolated

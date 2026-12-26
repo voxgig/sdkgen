@@ -50,10 +50,14 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       entity,
       Struct.WalkApply { key, value, _, path ->
         if (path.size == 2 && value is MutableMap<*, *> && key != null) {
-          (value as MutableMap<String, Any?>)["id"] = key
-          val idField = declaredIdField(ctx.config, path[0])
-          if (idField != null) {
-            (value as MutableMap<String, Any?>)[idField] = key
+          val rec = value as MutableMap<String, Any?>
+          rec["id"] = key
+          val declared = declaredIdField(ctx.config, path[0])
+          for (idField in ownIdFields(ctx.config, path[0])) {
+            // A seed that says what its route's parameter holds keeps it.
+            if (idField == declared || rec[idField] == null) {
+              rec[idField] = key
+            }
           }
         }
         value
@@ -85,6 +89,51 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   private fun declaredIdField(config: Any?, entityName: String): String? {
     val field = Struct.getpath(config, listOf("entity", entityName, "id", "field"))
     return if (field is String && field != "" && field != "id") field else null
+  }
+
+  // The keys besides `id` a record is found by: declared field, then route
+  // parameter.
+  private fun ownIdFields(config: Any?, entityName: String): List<String> =
+    listOf(declaredIdField(config, entityName), routeIdField(config, entityName))
+      .filterNotNull().filter { "id" != it }.distinct()
+
+  private fun pointParts(point: Any?): List<Any?> =
+    Struct.getprop(point, "parts", null) as? List<Any?> ?: listOf()
+
+  private fun terminalParam(point: Any?): Boolean =
+    (pointParts(point).lastOrNull() as? String)?.startsWith("{") ?: false
+
+  // The names of a route's path parameters, in order.
+  private fun pathParams(point: Any?): List<String> =
+    pointParts(point).mapNotNull {
+      Regex("^\\{([^{}/]+)\\}$").matchEntire(it.toString())?.groupValues?.get(1)
+    }
+
+  // The parameter the entity's own route ends in, else the one query parameter
+  // it requires. A route that ends in a literal gives its last parameter, where
+  // no operation has a better answer.
+  private fun routeIdField(config: Any?, entityName: String): String {
+    var fallback: String? = null
+    for (opname in listOf("load", "remove", "update", "patch")) {
+      val points = Struct.getpath(config, listOf("entity", entityName, "op", opname, "points"))
+        as? List<Any?> ?: continue
+      val canonical = points.filter {
+        null == Struct.getprop(Struct.getprop(it, "select", null), "\$action", null)
+      }
+      val best = canonical.ifEmpty { points }
+        .minWithOrNull(compareBy({ !terminalParam(it) }, { pointParts(it).size })) ?: continue
+      val names = pathParams(best)
+      if (terminalParam(best) && names.isNotEmpty()) {
+        return names.last()
+      }
+      val query = Struct.getprop(Struct.getprop(best, "args", null), "query", null) as? List<Any?>
+      val reqd = (query ?: listOf()).filter { true == Struct.getprop(it, "reqd", null) }
+      if (1 == reqd.size) {
+        return Struct.getprop(reqd[0], "name", null).toString()
+      }
+      fallback = fallback ?: names.lastOrNull()
+    }
+    return fallback ?: "id"
   }
 
   // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
@@ -236,9 +285,10 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         if (ent is MutableMap<*, *>) {
           val entm = ent as MutableMap<String, Any?>
           entm["id"] = id
-          val idField = declaredIdField(ctx.config, op.entity)
-          if (idField != null && entm[idField] == null) {
-            entm[idField] = id
+          for (idField in ownIdFields(ctx.config, op.entity)) {
+            if (entm[idField] == null) {
+              entm[idField] = id
+            }
           }
           if (id is String) {
             entmap[id] = entm
@@ -438,12 +488,8 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   // names the entity's one record: the first by key, where more are held.
   private fun slotRecord(ctx: Context, op: Operation, entmap: MutableMap<String, Any?>): Any? {
     val args = linkedMapOf<String, Any?>()
-    val parts = Struct.getprop(ctx.point, "parts", null) as? List<*> ?: listOf<Any?>()
-    for (part in parts) {
-      val m = Regex("^\\{([^{}/]+)\\}$").matchEntire(part.toString())
-      if (m != null) {
-        args[m.groupValues[1]] = paramValue(ctx, ctx.point, m.groupValues[1])
-      }
+    for (name in pathParams(ctx.point)) {
+      args[name] = paramValue(ctx, ctx.point, name)
     }
     val ent = if (args.isEmpty()) {
       Struct.keysof(entmap).firstOrNull()?.let { entmap[it] }

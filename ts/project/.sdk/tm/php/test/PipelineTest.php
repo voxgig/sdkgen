@@ -943,7 +943,8 @@ class PipelineTest extends TestCase
             ],
             'reqdata' => $data,
             'spec' => new ProjectNameSpec([
-                'base' => 'http://h', 'path' => 'a', 'headers' => $call ?? ['content-type' => 'application/json'],
+                'base' => 'http://h', 'path' => 'a', 'method' => 'PUT',
+                'headers' => $call ?? ['content-type' => 'application/json'],
             ]),
         ]);
         $ctx->ctrl->headers = $call;
@@ -999,9 +1000,11 @@ class PipelineTest extends TestCase
         return $fetchdef['headers'];
     }
 
-    public function test_a_delete_without_a_body_states_no_content_type(): void
+    public function test_a_write_or_a_delete_without_a_body_states_no_content_type(): void
     {
-        $this->assertSame([], self::sentHeaders('DELETE'));
+        foreach (['POST', 'PUT', 'PATCH', 'DELETE'] as $method) {
+            $this->assertSame([], self::sentHeaders($method), $method);
+        }
     }
 
     public function test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(): void
@@ -1010,11 +1013,12 @@ class PipelineTest extends TestCase
         $this->assertSame($own, self::sentHeaders('DELETE', null, $own));
     }
 
-    public function test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(): void
+    public function test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does_without_one(): void
     {
         $client = ['content-type' => 'application/json'];
         $this->assertSame($client, self::sentHeaders('DELETE', ['x' => 1]));
         $this->assertSame($client, self::sentHeaders('GET'));
+        $this->assertSame($client, self::sentHeaders('HEAD'));
     }
 
     public function test_make_fetch_def_serialises_body_and_inits_missing_result(): void
