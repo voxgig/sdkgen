@@ -167,8 +167,8 @@ write example. A per-language `ReadmeEntity` calls
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
 examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
-first lists the header and cookie arguments of the entity's operations, other
-than a read of bytes.
+first lists the header and cookie arguments of the entity's operations, and
+says which of them a handle takes from the entity's match.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
@@ -822,7 +822,8 @@ The typed-model subsystem (full picture:
   holds: each active field of its record, then each path parameter of its
   active points, then each query, header and cookie argument of the points
   that a slot's handle or an upload session calls, with every type the name is
-  given.
+  given. A header or cookie the client sends its own credential in is left
+  out.
   **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —
   the name of the type for it, by entity: `<Name>Match`, numbered from 2
   (`<Name>Match2`) where a generated type or class already has the name. A

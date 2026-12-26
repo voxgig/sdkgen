@@ -53,6 +53,12 @@ applies as it does to a record: `rbac` can refuse, `metrics` can count,
 `audit` can record. `put()` resolves to the entity, as the operation beneath
 it does, and `bytes()` resolves to the bytes, which is what it names.
 
+A handle takes no record, so a call through one has no place of its own for
+the arguments its endpoint declares in the query, a header or a cookie. It
+takes them from the entity's match, which gives every operation its path
+parameters. The match keeps them for the next call, so a second read, or the
+rest of a download that broke, asks for the same file.
+
 That leaves one weakness to close. If policy keys stopped at
 `<entity>.<op>`, a caller allowed to read an episode's record could read
 its audio too. So the [operation keys](../reference/features.md#operation-keys)

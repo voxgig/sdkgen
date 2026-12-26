@@ -5276,9 +5276,11 @@ refuses the call of an action that lacks an argument its route requires, and it
 does not look for the header elsewhere.
 
 A file is read and written through a handle, such as
-`entity.binary().bytes()`, and a handle takes none of these arguments. Give
-the header in the control object, which each method of a handle takes as its
-last argument, or in the client's `headers` option, as before.
+`entity.binary().bytes()`, and in this release a handle takes none of these
+arguments. Give the header in the control object, which each method of a
+handle takes as its last argument, or in the client's `headers` option, as
+before. From 5.7.0 [the entity's match gives
+it](#expect-a-file-handle-to-send-what-the-match-holds).
 
 With `strict: true`, the `validate` feature admits these arguments, which it
 refused before.
@@ -6748,6 +6750,62 @@ for their accessors, and Python kept the record's alone. The table's is now
 
 The README and the notebook start with an entity whose list needs no argument,
 where there is one, and otherwise show the arguments the API requires.
+
+### Expect a file handle to send what the match holds
+
+A file is read and written through a handle, such as
+`episode.binary('audio')`, whose calls take no record. Where the file's
+endpoint declares an argument in the query, a header or a cookie, a value the
+entity's match held for it was dropped, and a slot that requires one could not
+be reached beside the operation's other endpoints. In every target, a call
+through a handle now sends each argument its endpoint declares from the match:
+
+```ts
+const episode = client.Episode()
+episode.match({ id: 'e01', rendition: 'low', x_region: 'eu' })
+const audio = await episode.binary('audio').bytes()
+```
+
+This holds for each method of a handle, whether it reads or writes, and for each
+request of an upload session's `send()`. [The
+handle](../reference/features.md#the-handle) lists where else a value may come
+from. A plain operation such as `load()` takes its arguments as before. In `ts`,
+`go` and `py`, the type `<Name>Match` has a member for each argument a handle
+takes.
+
+The targets that wrap an SDK do the same. The map of a file word in `go-cli`,
+and the `query` of a file tool in `go-mcp`, send each argument they name. The
+save method of `py-data` takes them as keywords:
+`ad.save_episode_slot("e01", "downloads", rendition="low")`.
+
+Where your code uses a handle, check these:
+
+- **A value that went nowhere now goes out.** That includes a query parameter
+  that an earlier `load` of the same entity left in its match, where the file's
+  endpoint declares it too.
+- **The match comes before the client's options.** A call that took a query
+  argument from the client's `params` option, or a header from its `headers`
+  option, takes the match's value where the match has one. A header or cookie
+  that the match holds under the name of the client's own credential stands in
+  for that credential, as the same argument of a `load` does.
+- **The match stays as it was.** It used to keep only the path parameters after
+  a call. The next call, a plain one included, now finds everything you set.
+- **A resume token names the whole match.** To resume a `save()`, set the match
+  that the first one had, or the token is refused with `binary_resume_invalid`.
+- **An upload session's token leaves out a list or a map** that the match holds,
+  which `resume()` does not accept.
+- **`match_set([])` empties the match in `php`**, as it does in every other
+  target. It used to leave the match as it was.
+
+The generated examples of a write now name the record in the match. They used to
+set the entity's data, which still gives a write its path parameters, and only
+those.
+
+The binary suite of a generated SDK has a block for these arguments, whose last
+line reads `binary: arguments ran N case(s), F failed`. The flow test of an
+entity's files gives each argument the endpoints require. Offline it makes one
+up. In a live run it reads one from `<PROJ>_TEST_<ENTITY>_ENTID`, under the
+argument's name or a key such as `rendition01`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

@@ -157,7 +157,9 @@ has an unnamed slot as well. A target at the `encoded` tier gives such an
 entity a `binary(slot)` method, whose handle has two calls: `bytes()` runs
 the slot's `load` and resolves to the body, and `put(source)` runs its
 `update`, else its `patch`, else its `create`, and resolves to the
-entity. A slot's other methods fail with `binary_feature_inactive`. A plain
+entity. Neither takes a record: the arguments the point declares, in the
+path, the query, a header or a cookie, come from
+[the entity's match](./features.md#the-handle). A slot's other methods fail with `binary_feature_inactive`. A plain
 operation on a route that answers bytes is refused with
 `binary_sink_required`, whose message names the handle.
 

@@ -2253,6 +2253,30 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `info()` | what the server said of the last transfer of this slot | |
 | `token()` | the resume token of this slot's last kept partial, if any | |
 
+No method takes a record: a call through a handle takes the arguments its
+endpoint declares from the entity's match. Each is found under the name the
+model gives it, or else under the name it is sent by, and is sent once, under
+the latter. For each place an argument travels in, the first of these that
+has a value gives it:
+
+| Argument | Given by |
+| --- | --- |
+| path | the entity's match, its data, the client's `params` option |
+| query | the entity's match, the client's `params` option |
+| header, cookie | the headers in the call's control, the entity's match, the client's `headers` option |
+
+An argument no source gives is left out. Where a named slot shares its
+operation with other endpoints, a call that lacks a required argument fails
+with `point_no_match` before any request. A header or cookie argument stands in
+for a credential the client sends under the same name, and a query argument
+gives way to it, as an argument that a `load` passes does.
+
+A call leaves the match as it was, so the next one sends the same arguments
+until `match()` replaces them. A `save()` that asks again for the rest of a
+file, and each request of a `send()`, sends them too. The entity's data gives
+no query, header or cookie argument, and an operation called without a
+handle takes those from its own record alone.
+
 A `range` is `{ start, length }` or `{ last }`, one per call. A range the
 server answers with the whole file fails with `binary_range_ignored` unless
 `acceptWhole` is set. The control (`ctrl`) takes the caller's `signal`, and a
@@ -2302,7 +2326,9 @@ await client.Upload().resume(token).send(client.binary.path('./big.wav'))
 in chunks, and after a failed append reads the offset again and carries on,
 until the session holds the whole source; it resolves to the entity. Each
 offset read and each append is one run of the entity's own operation, so
-every hook and feature applies. The dialect's own headers are the plugin's
+every hook and feature applies, and each sends the query, header and cookie
+arguments its endpoint declares from the entity's match, as
+[a handle](#the-handle) does. The dialect's own headers are the plugin's
 to send: a caller never supplies them. A `409` answer is a failed append:
 the next append starts from the offset an offset read then states, never
 from the `409`'s own header. Every offset the server states is checked: a
@@ -2333,7 +2359,8 @@ limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
 source go on every exit, success included: a stream is returned or
 cancelled, and a file's handle closed.
 
-`token()` returns plain data: the entity, its match, the offset, the size,
+`token()` returns plain data: the entity, its match less any list or map in
+it, the offset, the size,
 the session URL where the server gave one, and `sha256`, the base64 SHA-256
 of the bytes the server has acknowledged, where the runtime has SHA-256 and
 the source could be hashed from its start. It is a capability, registered as
@@ -2481,9 +2508,11 @@ destination and `sha256` the SHA-256 of the bytes it holds, kept as they
 were written. It holds no bytes and no path. `handle.token()` returns the
 slot's last one only as a convenience, and a later transfer of the slot
 does not clear it unless it resumed that partial. Pass it back as
-`save(path, { resume: token })`: a token for another slot, entity or
-record, or one without a strong `ETag`, fails with `binary_resume_invalid`
-before any request. The SDK
+`save(path, { resume: token })`: a token for another slot or entity, for
+another match than the entity now holds, or without a strong `ETag`, fails
+with `binary_resume_invalid` before any request. The copy on the error masks
+a match value held under a sensitive name, such as a key, and both forms are
+accepted. The SDK
 writes no state file of its own.
 
 A resume from a token opens the partial before any request, never through
