@@ -6774,8 +6774,9 @@ An entry now keeps the text of a body and no parsed value beside it, and each
 answer from the cache is parsed from that text. So each call gets a value of its
 own, at the cost of one parse. Until now every answer from one entry was the
 same value, and a program that changed it changed what the next call got.
-Where a transport hands over values that its text does not give, as the mock of
-the `test` feature does, the entry keeps a copy of them, as
+TypeScript and JavaScript parsed the text for each call already. Where a
+transport hands over values that its text does not give, as the mock of the
+`test` feature does, the entry keeps a copy of them, as
 [the `cache` reference](../reference/features.md#cache) describes.
 
 A C or Zig SDK never frees the values of a call. There, each answer from the
