@@ -607,7 +607,8 @@ class TestDirect:
 
     @staticmethod
     def _direct(fetch):
-        client = ProjectNameSDK(at_path({"auth": None, "base": "http://direct.test/api",
+        client = ProjectNameSDK(at_path({"auth": {"active": False},
+                                         "base": "http://direct.test/api",
                                          "system": {"fetch": fetch}}))
         return client.direct({"path": "/thing"})
 
