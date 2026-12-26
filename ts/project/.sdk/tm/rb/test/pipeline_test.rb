@@ -640,7 +640,7 @@ class PipelineTest < Minitest::Test
   # === direct ===
 
   def direct(fetch)
-    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => nil,
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false },
       "base" => "http://direct.test/api", "system" => { "fetch" => fetch } }))
     client.direct({ "path" => "/thing" })
   end
