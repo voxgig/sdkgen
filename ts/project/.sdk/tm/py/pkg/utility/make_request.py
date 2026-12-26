@@ -6,7 +6,7 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.binary_source import BodyPlan
-from projectname_sdk.utility.transfer import register_location
+from projectname_sdk.utility.transfer import cancel_body, register_location
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -58,8 +58,10 @@ def make_request_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | No
     # The transport runs to its end: a request whose signal was set meanwhile
     # is cancelled, whatever the transport returned for it.
     if signal_set(signal):
+        cancel_body(fetched)
         response.err = ctx.make_error("request_aborted", "request aborted")
     elif fetch_err is not None:
+        cancel_body(fetched)
         response.err = fetch_err
     elif fetched is None:
         response = ProjectNameResponse({

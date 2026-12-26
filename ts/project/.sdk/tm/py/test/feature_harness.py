@@ -82,6 +82,25 @@ def make_response(status, data=None, headers=None):
     }
 
 
+# A body that counts the times it is let go.
+class LetGo:
+    def __init__(self):
+        self.released = 0
+
+    def read(self, _size=-1):
+        return b""
+
+    def close(self):
+        self.released += 1
+
+
+# make_response with a body that counts the times it is let go.
+def held(status, body):
+    res = make_response(status, {"ok": isinstance(status, int) and status < 400})
+    res["body"] = body
+    return res
+
+
 def default_server():
     def server(_ctx, _url, fetchdef):
         method = str(fetchdef.get("method") or "GET").upper()

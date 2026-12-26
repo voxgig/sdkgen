@@ -258,17 +258,6 @@ module ProjectNameUtilities
     !transfer_of(ctx, fetchdef).nil? || carries_file?(ctx)
   end
 
-  # A body that is not read is let go.
-  # @param res [Hash, nil]
-  # @return [void]
-  def self.release_body(res)
-    return unless res.is_a?(Hash)
-    body = res["stream"].nil? ? res["body"] : res["stream"]
-    body.close if !body.is_a?(String) && body.respond_to?(:close)
-  rescue StandardError
-    nil
-  end
-
   # @param url [String]
   # @return [Array]
   def self.origin_of(url)
@@ -304,14 +293,14 @@ module ProjectNameUtilities
 
       if governed && (res["redirected"] == true ||
           (res["url"].is_a?(String) && !res["url"].empty? && origin_of(res["url"]) != origin_of(url)))
-        release_body(res)
+        cancel_body(res)
         return nil, redirect_refused(ctx, status, "the transport followed a redirect itself")
       end
 
       # A request that carries a file never resolves on a redirect it leaves.
       filed = transfer_of(ctx, fdef).nil? && carries_file?(ctx) && FILE_REDIRECT.include?(status)
       unfollowed = lambda do |why|
-        release_body(res)
+        cancel_body(res)
         [nil, redirect_refused(ctx, status, why)]
       end
 
@@ -373,12 +362,12 @@ module ProjectNameUtilities
       unless left || signer.nil?
         nextdef, refused = signer.call(ctx, nxt, nextdef)
         if refused
-          release_body(res)
+          cancel_body(res)
           return nil, refused
         end
       end
 
-      release_body(res)
+      cancel_body(res)
       url = nxt
       fdef = nextdef
       hops += 1

@@ -291,6 +291,19 @@ class StubFetch:
         return [c for c in self.calls if c["url"].endswith(self.path)]
 
 
+class HeldBody:
+    """An answer's body that counts the times it is let go."""
+
+    def __init__(self):
+        self.released = 0
+
+    def read(self, _size=-1):
+        return b""
+
+    def close(self):
+        self.released += 1
+
+
 @keying
 @placing
 class TestSecrets(unittest.TestCase):
@@ -936,6 +949,68 @@ class TestSecretsReviewPins(unittest.TestCase):
         self.assertIn(
             "token exchange failed: 307 from http://exchange.test/api/auth/token",
             str(err))
+
+    # An answer the exchange or its retry does not hand on is let go once: a
+    # refusal retried, a purchase refused, a hop followed, an answer beside an
+    # error. One handed on, or read for its token, is not.
+    def test_an_answer_the_exchange_or_its_retry_does_not_hand_on_is_let_go_once(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            def held(fetch, exchange):
+                seen = []
+
+                def counting(url, fetchdef):
+                    res, err = fetch(url, fetchdef)
+                    if res is not None:
+                        body = HeldBody()
+                        res["body"] = body
+                        path = url.replace("http://exchange.test/api", "").split("?")[0]
+                        seen.append((str(res["status"]) + " " + path, body))
+                    return res, err
+
+                secrets_sdk({
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": counting},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": exchange,
+                    }},
+                }).direct({"path": "/thing"})
+                return [name + ": " + str(body.released) for name, body in seen]
+
+            moved = StubFetch()
+
+            def movedfetch(url, fetchdef):
+                if url.endswith("/auth/token"):
+                    return {"status": 307, "statusText": "Temporary Redirect",
+                            "headers": {"location": "/api/moved/token"}}, None
+                return moved(url.replace("/moved/token", "/auth/token"), fetchdef)
+
+            beside = StubFetch()
+
+            def besidefetch(url, fetchdef):
+                res, err = beside(url, fetchdef)
+                if url.endswith("/auth/token"):
+                    return res, "read: connection reset by peer"
+                return res, err
+
+            got = {
+                "retried": held(StubFetch([401, 200]), {"active": True}),
+                "refused": held(StubFetch([401], tokenok=1), {"active": True}),
+                "moved": held(movedfetch, {"active": True, "redirect": "same-origin"}),
+                "beside": held(besidefetch, {"active": True}),
+            }
+            self.assertEqual({
+                "retried": ["200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0",
+                            "200 /thing: 0"],
+                "refused": ["200 /auth/token: 0", "401 /thing: 0", "500 /auth/token: 1"],
+                "moved": ["307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 0"],
+                "beside": ["200 /auth/token: 1"],
+            }, got, "the answers were let go %s time(s)" % got)
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     def test_uncached_miss_retracts_the_credential(self):
         # `cache: False` re-asks the chain per operation; when a provider

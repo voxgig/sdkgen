@@ -281,7 +281,7 @@ describe('feature:hmac', () => {
     })
 
 
-  test('a redirect chain that has left its first origin is never signed again', { skip: NO_SCHEME },
+  test("a redirect chain that has left the API's origins is never signed again", { skip: NO_SCHEME },
     async () => {
       const seen = []
       const listener = (name) => createServer((req, res) => {

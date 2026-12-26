@@ -64,6 +64,25 @@ class PipelineTest < Minitest::Test
     })
   end
 
+  # A body that counts the times it is let go.
+  class LetGo
+    attr_reader :released
+
+    def initialize
+      @released = 0
+    end
+
+    def close
+      @released += 1
+    end
+  end
+
+  # A transport's answer whose body counts the times it is let go.
+  def counted(status, body)
+    { "status" => status, "statusText" => status < 400 ? "OK" : "ERR", "headers" => {},
+      "json" => -> { { "ok" => status < 400 } }, "body" => body }
+  end
+
   def spec_of(map = {})
     ProjectNameSpec.new({ "step" => "s", "method" => "GET", "headers" => {} }.merge(map))
   end
@@ -329,6 +348,29 @@ class PipelineTest < Minitest::Test
   end
 
 
+  # A failed call's answer that offers no json(): no step reads its body.
+  def test_make_response_an_unread_answer_to_a_failed_call_is_let_go_once
+    shapes = {}
+    [["its own error", 200, false], ["a failed status", 503, false], ["read by its json", 503, true]]
+      .each do |shape, status, reads|
+      body = LetGo.new
+      answer = counted(status, body)
+      answer.delete("json") unless reads
+      answer["err"] = ProjectNameError.new("own", code: "own") if status == 200
+      ctx = make_ctx
+      ctx.spec = spec_of
+      ctx.response = ProjectNameResponse.new(answer)
+      ctx.result = ProjectNameResult.new({})
+      _, err = @utility.make_response.call(ctx)
+      assert_nil err, shape
+      refute_nil ctx.result.err, shape
+      shapes[shape] = body.released
+    end
+    assert_equal({ "its own error" => 1, "a failed status" => 1, "read by its json" => 0 }, shapes,
+      "the answers were let go #{shapes} time(s)")
+  end
+
+
   # === make_result ===
 
   def test_make_result_guards_missing_spec_and_result
@@ -562,6 +604,68 @@ class PipelineTest < Minitest::Test
     out, err = @utility.make_request.call(ctx)
     assert_nil err
     assert_equal preset, out
+  end
+
+  def test_make_request_an_answer_beside_an_error_held_as_stream_and_body_is_let_go_once
+    body = LetGo.new
+    boom = ProjectNameError.new("boom", code: "boom")
+    answer = counted(200, body).merge("stream" => body)
+    u = util_with(->(_c, _u, _f) { [answer, boom] })
+    ctx = make_ctx(utility: u)
+    ctx.spec = request_spec
+    response, err = u.make_request.call(ctx)
+    assert_nil err
+    assert_equal boom, response.err
+    assert_equal 1, body.released, "the answer was let go #{body.released} time(s)"
+  end
+
+  def test_make_request_an_answer_that_comes_as_the_signal_is_set_is_let_go_once
+    body = LetGo.new
+    stopped = false
+    answer = counted(200, body)
+    u = util_with(->(_c, _u, _f) {
+      stopped = true
+      [answer, nil]
+    })
+    ctx = make_ctx(utility: u)
+    ctx.spec = request_spec
+    ctx.ctrl.signal = -> { stopped }
+    response, err = u.make_request.call(ctx)
+    assert_nil err
+    assert_equal "request_aborted", response.err.code
+    assert_equal 1, body.released, "the answer was let go #{body.released} time(s)"
+  end
+
+
+  # === direct ===
+
+  def direct(fetch)
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false },
+      "base" => "http://direct.test/api", "system" => { "fetch" => fetch } }))
+    client.direct({ "path" => "/thing" })
+  end
+
+  def test_direct_an_answer_returned_beside_an_error_is_let_go_once
+    body = LetGo.new
+    answer = counted(200, body)
+    res = direct(->(_u, _d) { [answer, "read: connection reset by peer"] })
+    assert_equal false, res["ok"]
+    refute_nil res["err"]
+    assert_equal 1, body.released, "the answer returned beside the error was let go #{body.released} time(s)"
+  end
+
+  def test_direct_an_answer_whose_body_direct_does_not_read_is_let_go_once
+    shapes = {}
+    [["no content", 204, true], ["no reader", 200, false], ["read", 200, true]].each do |shape, status, reads|
+      body = LetGo.new
+      answer = counted(status, body)
+      answer.delete("json") unless reads
+      res = direct(->(_u, _d) { [answer, nil] })
+      assert_equal true, res["ok"], shape
+      shapes[shape] = body.released
+    end
+    assert_equal({ "no content" => 1, "no reader" => 1, "read" => 0 }, shapes,
+      "the answers were let go #{shapes} time(s)")
   end
 
 

@@ -22,7 +22,8 @@ from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.transfer import (
-    transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer, watch_signal)
+    cancel_body, transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer,
+    watch_signal)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -751,17 +752,6 @@ def _carries_file(ctx: ProjectNameContext) -> bool:
     return 0 < len(getattr(ctx, "sources", None) or {})
 
 
-# A body that is not read is let go.
-def _cancel_body(res: dict[str, Any]) -> None:
-    for body in (res.get("stream"), res.get("body")):
-        close = getattr(body, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:
-                pass
-
-
 # The body for another attempt: a stream only from its reopen, never a
 # stream read twice and never one buffered to make it re-sendable.
 def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
@@ -791,7 +781,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
         status = res.get("status")
 
         def refuse(why: str) -> tuple[None, Any]:
-            _cancel_body(res)
+            cancel_body(res)
             return None, redirect_refused(ctx, status, why)
 
         final = res.get("url")
@@ -856,7 +846,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
 
         refused = _getonly_refusal(nxt, nextdef["method"])
         if refused is not None:
-            _cancel_body(res)
+            cancel_body(res)
             return None, refused
 
         # As the platform loop: a hop is signed afresh while the chain is on its first origin.
@@ -865,11 +855,11 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
         if not left and signer is not None:
             signed, refused = signer(ctx, nxt, nextdef)
             if refused is not None:
-                _cancel_body(res)
+                cancel_body(res)
                 return None, refused
             nextdef = signed
 
-        _cancel_body(res)
+        cancel_body(res)
         url = nxt
         fdef = nextdef
         hops += 1

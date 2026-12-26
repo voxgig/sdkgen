@@ -366,6 +366,12 @@ fn given_bytes() -> Vec<(&'static str, Value, Vec<&'static str>)> {
     ]
 }
 
+// A raw body's list holding an item that is not a byte, with that item's
+// index and how the refusal names it.
+fn not_bytes() -> Vec<(Vec<f64>, usize, &'static str)> {
+    vec![(vec![1.0, 256.0, 2.0], 1, "256"), (vec![0.0, -1.0], 1, "-1"), (vec![1.5, 300.0], 0, "1.5")]
+}
+
 fn code(res: Result<impl Sized, RUSTCRATE::ProjectNameError>) -> String {
     match res {
         Ok(_) => "ok".to_string(),
@@ -482,6 +488,28 @@ fn cases() -> Vec<Case> {
                 // A session's append is sent through its operation here, as
                 // the reference does; the session's own rules are its driver's.
                 if "raw" == rbkind && writes {
+                    for (items, at, shown) in not_bytes() {
+                        let (ename, opname, point) = (ename.clone(), opname.clone(), point.clone());
+                        out.push(Case {
+                            name: format!("{} refuses a raw list holding {}", label, shown),
+                            run: Box::new(move |base, net| {
+                                let e = ent(base, &ename);
+                                net.answer("application/json", b"{\"id\":\"p1\"}");
+                                (e.set)(params(&point));
+                                let a = args(&point);
+                                setp(&a, "$body", Value::list(items.iter().map(|n| Value::Num(*n)).collect()));
+                                let err = match (e.op)(&opname, a, Value::Noval, OpWith::default()) {
+                                    Ok(_) => panic!("a raw list holding {} answered ok", shown),
+                                    Err(err) => err,
+                                };
+                                assert_eq!(err.code, "binary_source_refused", "{}", err.msg);
+                                let named = format!("{} at index {}", shown, at);
+                                assert!(err.msg.contains(&named), "{}", err.msg);
+                                assert!(net.arrivals.lock().unwrap().is_empty(), "the refused body was sent");
+                            }),
+                        });
+                    }
+
                     let (ename, opname, point, rb, label2) =
                         (ename.clone(), opname.clone(), point.clone(), rb.clone(), label.clone());
                     let way = if slotted { "binary" } else if binary { "plain binary" } else { "text" };

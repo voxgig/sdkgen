@@ -252,7 +252,10 @@ class ProjectNameSDK
     url = fetchdef["url"] || ""
     fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
 
-    return { "ok" => false, "err" => utility.clean.call(ctx, fetch_err) } if fetch_err
+    if fetch_err
+      ProjectNameUtilities.cancel_body(fetched)
+      return { "ok" => false, "err" => utility.clean.call(ctx, fetch_err) }
+    end
 
     if fetched.nil?
       return {
@@ -272,8 +275,8 @@ class ProjectNameSDK
 
       json_data = nil
       body_err = nil
+      jf = ProjectNameStruct.getprop(fetched, "json")
       unless no_body
-        jf = ProjectNameStruct.getprop(fetched, "json")
         if jf.is_a?(Proc)
           begin
             json_data = jf.call
@@ -289,6 +292,8 @@ class ProjectNameSDK
             ProjectNameStruct.getprop(fetched, "body"), fetchdef["headers"], failed)
         end
       end
+      # An answer whose body direct() does not read is let go.
+      ProjectNameUtilities.cancel_body(fetched) if no_body || !jf.is_a?(Proc)
 
       out = {
         "ok" => body_err.nil? && status >= 200 && status < 300,

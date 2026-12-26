@@ -327,11 +327,10 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 
 		var jsonData any
 		var bodyErr error
+		jsonFunc, reads := vs.GetProp(fm, "json").(func() any)
 		if !noBody {
-			if jf := vs.GetProp(fm, "json"); jf != nil {
-				if f, ok := jf.(func() any); ok {
-					jsonData = f()
-				}
+			if reads {
+				jsonData = jsonFunc()
 			}
 			if unreadable, _ := vs.GetProp(fm, "unreadable").(bool); unreadable {
 				var failed error
@@ -342,6 +341,10 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 				bodyErr = UnreadableBody(ctx, status, headers, vs.GetProp(fm, "body"),
 					fetchdef["headers"], failed)
 			}
+		}
+		// An answer whose body Direct does not read is let go.
+		if noBody || !reads {
+			LetGo(fm["stream"], fm["body"])
 		}
 
 		out := map[string]any{

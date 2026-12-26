@@ -12,7 +12,8 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.utility.option import feature_path
 from projectname_sdk.utility.transfer import (
-    MAX_SAFE_INTEGER, answered_file, body_failure, content_coding, content_range, numeric_option)
+    MAX_SAFE_INTEGER, answered_file, body_failure, cancel_body, content_coding, content_range,
+    numeric_option)
 
 
 ATTEMPTS = 5
@@ -242,6 +243,7 @@ class _Receive:
         except Exception as thrown:
             return thrown
         if err is not None:
+            cancel_body(fetched)
             return err
         if not isinstance(fetched, dict):
             return None

@@ -288,7 +288,10 @@ sub receive {
     my ($got, $gerr);
     my $ok = eval { ($got, $gerr) = $ctx->{utility}{fetcher}->($ctx, $def->{url}, $def); 1 };
     return $@ // 'request failed' unless $ok;
-    return $gerr if defined $gerr;
+    if (defined $gerr) {
+      ProjectNameUtilities::cancel_body($got);
+      return $gerr;
+    }
     return ref $got eq 'HASH' ? ProjectNameResponse->new($got) : Scalar::Util::blessed($got) ? $got
       : 'no response';
   };

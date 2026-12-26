@@ -2560,6 +2560,40 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         "short: at ask #{short_seen}, released #{s1.released}, #{s2.released}")
       t.assert_empty problems, problems.join("; ")
     end
+
+    # A transport of the caller's may return an answer and an error at once.
+    [["H46: an answer returned beside an error is let go", false],
+      ["H46: an answer returned beside an error to a save's first request is let go", true]].each do |name, first|
+      add(name) do |t|
+        beside_error = lambda do |body|
+          asked = 0
+          fetch = lambda do |_u, _d|
+            asked += 1
+            next [cut(5000), nil] if !first && asked == 1
+            answer = if body.nil?
+                       nil
+                     else
+                       first ? entire(body) : rest(5000, {}, body)
+                     end
+            [answer, IOError.new("read: connection reset by peer")]
+          end
+          begin
+            handle(via(fetch, { "attempts" => 2 }), READ).save(File.join(T.tmpdir, "e.bin"))
+          rescue StandardError => e
+            next [asked, e]
+          end
+          raise "expected a refusal"
+        end
+        failure = ->(err) { [err.class, err.is_a?(ProjectNameError) ? err.code : "", err.message] }
+        _, alone = beside_error.call(nil)
+        beside = Let.new(first ? FULL : FULL.byteslice(5000..))
+        asked, err = beside_error.call(beside)
+        t.assert_equal first ? 1 : 2, asked, "#{asked} request(s)"
+        t.assert_equal failure.call(alone), failure.call(err), "the save failed otherwise than with the error alone"
+        t.assert_equal 1, beside.released,
+          "the answer returned beside the error was let go #{beside.released} time(s)"
+      end
+    end
   end
 
   def test_this_sdk_has_a_slot_to_harden

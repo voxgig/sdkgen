@@ -2448,6 +2448,39 @@ local function hardening_cases(listener)
           "short: at ask " .. asked(short_seen) .. ", released " .. nine.cancelled .. ", " .. ten.cancelled)
         assert.are.same({}, problems, table.concat(problems, "; "))
       end)
+
+      -- A transport of the caller's may return an answer and an error at once.
+      for _, first in ipairs({ false, true }) do
+        add(first and "H46: an answer returned beside an error to a save's first request is let go"
+          or "H46: an answer returned beside an error is let go", function()
+          local function beside_error(seen)
+            local asked = 0
+            local fetch = function()
+              asked = asked + 1
+              if not first and asked == 1 then return cut(5000), nil end
+              local answer = nil
+              if seen ~= nil and first then
+                answer = reply(200, typed({ etag = '"k1"', ["content-length"] = RSIZE }), FULL, seen)
+              elseif seen ~= nil then
+                answer = rest(5000)
+                answer.cancel = function() seen.cancelled = seen.cancelled + 1 end
+              end
+              return answer, "read: connection reset by peer"
+            end
+            local _, h = handle(via(fetch, { attempts = 2 }), read)
+            local err = refused(function() return h:save(tmpdir() .. "/e.bin") end)
+            return asked, err
+          end
+          local function failure(err) return code_of(err) .. ": " .. msg_of(err) end
+          local _, alone = beside_error(nil)
+          local seen = { cancelled = 0 }
+          local asked, err = beside_error(seen)
+          assert.are.equal(first and 1 or 2, asked, asked .. " request(s)")
+          assert.are.equal(failure(alone), failure(err), "the save failed otherwise than with the error alone")
+          assert.are.equal(1, seen.cancelled,
+            "the answer returned beside the error was let go " .. seen.cancelled .. " time(s)")
+        end)
+      end
     end
   end
 

@@ -97,6 +97,7 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
         return res, err
       end
       if type(fetchdef["reopen"]) ~= "function" then
+        transfer.cancel_body(res)
         return nil, self:_spent(ctx, res, err)
       end
       local copy = {}
@@ -109,6 +110,7 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
 
     local wait = self:_backoff(res, attempt, min_delay, max_delay, factor)
     self:_track(ctx, attempt + 1, res, err, wait)
+    transfer.cancel_body(res)
     if self:_sleep(wait, fetchdef) then
       return nil, self:_aborted(ctx)
     end

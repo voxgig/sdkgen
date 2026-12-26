@@ -85,6 +85,17 @@ sub resp {
   });
 }
 
+# A transport's answer whose body counts the times it is let go, and that
+# count; `reads` gives it a json().
+sub counted {
+  my ($status, $reads) = @_;
+  my $let = { 'released' => 0 };
+  my $answer = { 'status' => $status, 'statusText' => ($status < 400 ? 'OK' : 'ERR'),
+    'headers' => {}, 'body' => 'body', 'cancel' => sub { $let->{released}++ } };
+  $answer->{json} = sub { { 'ok' => ($status < 400 ? 1 : 0) } } if $reads;
+  return ($answer, $let);
+}
+
 sub spec_of {
   my (%map) = @_;
   return ProjectNameSpec->new({
@@ -344,6 +355,26 @@ sub sent_headers {
   is($out, $preset, 'make_response short-circuits a feature-supplied response');
 }
 
+# A failed call's answer that offers no json(): no step reads its body.
+{
+  my %shapes;
+  for my $shape (['its own error', 200, 0], ['a failed status', 503, 0], ['read by its json', 503, 1]) {
+    my ($name, $status, $reads) = @$shape;
+    my ($answer, $let) = counted($status, $reads);
+    $answer->{err} = ProjectNameError->new('own', 'own') if 200 == $status;
+    my $ctx = make_ctx();
+    $ctx->{spec} = spec_of();
+    $ctx->{response} = ProjectNameResponse->new($answer);
+    $ctx->{result} = ProjectNameResult->new({});
+    my (undef, $err) = $utility->{make_response}->($ctx);
+    ok(!defined $err && defined $ctx->{result}{err}, "make_response: $name fails the call");
+    $shapes{$name} = $let->{released};
+  }
+  is_deeply(\%shapes, { 'its own error' => 1, 'a failed status' => 1, 'read by its json' => 0 },
+    'make_response: an unread answer to a failed call is let go once: the answers were let go '
+      . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes) . ' time(s)');
+}
+
 
 # === make_result ===
 
@@ -566,6 +597,66 @@ sub request_spec {
   my ($out, $err) = $utility->{make_request}->($ctx);
   ok(!defined $err, 'make_request preset: no error');
   is($out, $preset, 'make_request short-circuits a feature-supplied request');
+}
+
+{
+  my ($answer, $let) = counted(200, 1);
+  my $boom = ProjectNameError->new('boom', 'boom');
+  my $u = util_with(sub { return ($answer, $boom) });
+  my $ctx = make_ctx(utility => $u);
+  $ctx->{spec} = request_spec();
+  my ($response, $err) = $u->{make_request}->($ctx);
+  ok(!defined $err, 'make_request answer beside an error: no tuple error');
+  is($response->{err}, $boom, 'make_request answer beside an error: the error lands on the response');
+  is($let->{released}, 1, 'make_request: an answer beside an error is let go once: '
+    . "the answer was let go $let->{released} time(s)");
+}
+
+{
+  my ($answer, $let) = counted(200, 1);
+  my $stopped = 0;
+  my $u = util_with(sub { $stopped = 1; return ($answer, undef) });
+  my $ctx = make_ctx(utility => $u);
+  $ctx->{spec} = request_spec();
+  $ctx->{ctrl}{signal} = sub { $stopped };
+  my ($response, $err) = $u->{make_request}->($ctx);
+  ok(!defined $err, 'make_request answer as the signal is set: no tuple error');
+  is($response->{err} && $response->{err}->code, 'request_aborted',
+    'make_request answer as the signal is set: the request is aborted');
+  is($let->{released}, 1, 'make_request: an answer that comes as the signal is set is let go once: '
+    . "the answer was let go $let->{released} time(s)");
+}
+
+
+# === direct ===
+
+sub direct_via {
+  my ($fetch) = @_;
+  my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 },
+    'base' => 'http://direct.test/api', 'system' => { 'fetch' => $fetch } }));
+  return $sdk->direct({ 'path' => '/thing' });
+}
+
+{
+  my ($answer, $let) = counted(200, 1);
+  my $res = direct_via(sub { return ($answer, 'read: connection reset by peer') });
+  ok(!$res->{ok} && defined $res->{err}, 'direct: an answer beside an error fails the call');
+  is($let->{released}, 1, 'direct: an answer returned beside an error is let go once: '
+    . "the answer returned beside the error was let go $let->{released} time(s)");
+}
+
+{
+  my %shapes;
+  for my $shape (['no content', 204, 1], ['no reader', 200, 0], ['read', 200, 1]) {
+    my ($name, $status, $reads) = @$shape;
+    my ($answer, $let) = counted($status, $reads);
+    my $res = direct_via(sub { return ($answer, undef) });
+    ok($res->{ok}, "direct: $name, the call succeeds");
+    $shapes{$name} = $let->{released};
+  }
+  is_deeply(\%shapes, { 'no content' => 1, 'no reader' => 1, 'read' => 0 },
+    'direct: an answer whose body direct() does not read is let go once: the answers were let go '
+      . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes) . ' time(s)');
 }
 
 

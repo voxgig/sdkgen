@@ -6,6 +6,7 @@ const { cancelBody } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } = require('../../utility/OptionUtility')
+const { bareOf } = require('../../utility/OriginUtility')
 const {
   dropHeaders, ownNames, schemeNames, sentCookies, setCookies,
 } = require('../../utility/PrepareHeadersUtility')
@@ -699,7 +700,7 @@ class SecretsFeature extends BaseFeature {
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
-    if (!this._authon() || this._owns(ctx)) {
+    if (null != bareOf(ctx, url, fetchdef) || !this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 

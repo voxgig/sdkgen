@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_bytes, to_bytes
+from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.media import RAW_BODY
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.option import OPTION, option
@@ -114,8 +115,7 @@ def read_raw(ctx: ProjectNameContext) -> None:
         elif isinstance(transfer, dict) and "read" == transfer.get("direction"):
             # A file is a 200's body; any other answer is its status's error.
             if 200 != response.status:
-                _cancel(response.stream)
-                _cancel(response.body)
+                let_go(response.stream, response.body)
                 err = ctx.make_error("request_status", "request: " + str(response.status) + ": " +
                                      str(getattr(response, "status_text", "") or ""))
                 err.status = response.status
@@ -123,8 +123,7 @@ def read_raw(ctx: ProjectNameContext) -> None:
             try:
                 answered_file(ctx, response.headers, True)
             except Exception:
-                _cancel(response.stream)
-                _cancel(response.body)
+                let_go(response.stream, response.body)
                 raise
             transfer["bytes"] = read_bounded(ctx, response, limit, "binary_too_large", True)
         else:

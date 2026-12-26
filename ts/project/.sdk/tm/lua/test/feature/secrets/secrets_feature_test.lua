@@ -1156,6 +1156,62 @@ describe("secrets", function()
       assert.are.equal(2, #w.token())
     end)
 
+    -- An answer the exchange or its retry does not hand on is let go once: a
+    -- refusal retried, a purchase refused, a hop followed, an answer beside an
+    -- error. One handed on, or read for its token, is not.
+    it("an answer the exchange or its retry does not hand on is let go once", function()
+      local function held(fetch, exchange)
+        local seen = {}
+        local function counting(url, fetchdef)
+          local res, err = fetch(url, fetchdef)
+          if type(res) == "table" then
+            local path = url:gsub("^http://secrets%.test/api", ""):gsub("%?.*$", "")
+            local entry = { what = res.status .. " " .. path, released = 0 }
+            res.cancel = function() entry.released = entry.released + 1 end
+            seen[#seen + 1] = entry
+          end
+          return res, err
+        end
+        local xopts = { active = true, path = "auth/token" }
+        for k, v in pairs(exchange or {}) do xopts[k] = v end
+        exchange_client({ fetch = counting }, { exchange = xopts }):direct({ path = "/thing" })
+        local out = {}
+        for i, entry in ipairs(seen) do out[i] = entry.what .. ": " .. entry.released end
+        return out
+      end
+
+      local moved = make_wire()
+      local beside = make_wire()
+      local got = {
+        retried = held(make_wire({ apistatus = { 401, 200 } }).fetch),
+        refused = held(make_wire({ apistatus = { 401 }, tokenfail = 2 }).fetch),
+        moved = held(function(url, fetchdef)
+          if url:sub(-#"/auth/token") == "/auth/token" then
+            return { status = 307, statusText = "Temporary Redirect",
+              headers = { location = "/api/moved/token" } }, nil
+          end
+          return moved.fetch((url:gsub("/moved/token$", "/auth/token")), fetchdef)
+        end, { redirect = "same-origin" }),
+        beside = held(function(url, fetchdef)
+          local res, err = beside.fetch(url, fetchdef)
+          if url:sub(-#"/auth/token") == "/auth/token" then
+            return res, "read: connection reset by peer"
+          end
+          return res, err
+        end),
+      }
+      local shown = {}
+      for _, key in ipairs({ "retried", "refused", "moved", "beside" }) do
+        shown[#shown + 1] = key .. " = [" .. table.concat(got[key], ", ") .. "]"
+      end
+      assert.are.same({
+        retried = { "200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0", "200 /thing: 0" },
+        refused = { "200 /auth/token: 0", "401 /thing: 0", "500 /auth/token: 1" },
+        moved = { "307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 0" },
+        beside = { "200 /auth/token: 1" },
+      }, got, "the answers were let go { " .. table.concat(shown, "; ") .. " } time(s)")
+    end)
+
     it("a token bought on a refusal is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire({ apistatus = { 401, 200 } })
       local client = exchange_client(w, nil, cred(nil, "PASS01"))
