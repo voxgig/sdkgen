@@ -837,7 +837,7 @@ model/sdk.aontu deb90c7d4659
 model/target/go-cli.aontu 6beed750d203
 model/target/target-index.aontu fbd86a3a35fb
 src/cmp/go-cli/Language_go-cli.ts c36d6619678f
-src/cmp/go-cli/Main_go-cli.ts 720f0d6157cf
+src/cmp/go-cli/Main_go-cli.ts 4062faee0f88
 src/cmp/go-cli/fragment/files.fragment.go e0a64690ee77
 src/cmp/go-cli/fragment/main.fragment.go 2190297e8877
 src/cmp/go-cli/fragment/words.fragment.go 4210ae7b606d
@@ -852,7 +852,7 @@ model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu 2b02a1df47ca
 model/target/target-index.aontu d043228b9b1a
 src/cmp/go-mcp/Language_go-mcp.ts 5b6825b960ee
-src/cmp/go-mcp/Main_go-mcp.ts 907ace6e98d8
+src/cmp/go-mcp/Main_go-mcp.ts 2c30bfd650ed
 src/cmp/go-mcp/fragment/files.fragment.go 8e6ad110f93e
 src/cmp/go-mcp/fragment/main.fragment.go dee878b1b21f
 src/cmp/go-mcp/fragment/tools.fragment.go 4832381d64c4
@@ -1894,7 +1894,7 @@ model/sdk.aontu deb90c7d4659
 model/target/py-data.aontu f249708a4a49
 model/target/target-index.aontu fab6a58fafb8
 src/cmp/py-data/Language_py-data.ts f33e49b67d0b
-src/cmp/py-data/Main_py-data.ts 9c76be8484d4
+src/cmp/py-data/Main_py-data.ts 70de23008084
 tm/py-data/Makefile 6902226e3011
 tm/py-data/pkg/auth.py c3d9f24cd480
 tm/py-data/pkg/fetch.py b9ed3f847cda

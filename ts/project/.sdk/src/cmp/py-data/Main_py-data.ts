@@ -6,6 +6,7 @@ import {
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
   packageVersion, clientPairs, credentialIds, optionPath, requiredOptions, litFor, mockExample, requiredItems,
+  slotMatchItems,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
@@ -516,6 +517,7 @@ const PY_RESERVED = new Set([...PY_KEYWORDS, 'sdk', 'frame', 'entities', 'data']
 // The arguments an accessor keeps for itself.
 const SERIES_ARGS = ['self', 'flatten', 'dtype', 'parse_dates', 'params']
 const FRAME_ARGS = [...SERIES_ARGS, 'limit', 'max_pages', 'quiet']
+const SAVE_ARGS = ['self', 'ids', 'directory', 'slot', 'overwrite', 'errors', 'params']
 
 function pySafe(n: string): string {
   const clean = n.replace(/[^A-Za-z0-9_]/g, '_')
@@ -530,19 +532,35 @@ function idArg(ent: any, op: string): string | null {
 }
 
 
-// The arguments of an accessor's call, for the API's own by name. One that the
-// accessor keeps the name of, or Python takes no keyword of, goes in `params`.
+// The arguments of an accessor's call, for the API's own by name.
 function callArgs(ent: any, op: string, pairs: OptionPairs): string[] {
   const idF = idArg(ent, op)
-  const kept = [...PY_KEYWORDS, ...(null == idF ? FRAME_ARGS : [...SERIES_ARGS, pySafe(idF)])]
-  const byName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !kept.includes(name)
-  const rest = pairs.filter(([name]) => name !== idF && !byName(name))
   return [
     ...pairs.filter(([name]) => name === idF).map(([, value]) => String(value)),
-    ...pairs.filter(([name]) => name !== idF && byName(name)).map(([name, value]) => name + '=' + value),
+    ...namedArgs(null == idF ? FRAME_ARGS : [...SERIES_ARGS, pySafe(idF)], pairs.filter(([name]) => name !== idF)),
+  ]
+}
+
+
+// The API's own arguments of a call, by name. One that the method keeps the
+// name of, or Python takes no keyword of, goes in `params`.
+function namedArgs(kept: string[], pairs: OptionPairs): string[] {
+  const byName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
+    ![...PY_KEYWORDS, ...kept].includes(name)
+  const rest = pairs.filter(([name]) => !byName(name))
+  return [
+    ...pairs.filter(([name]) => byName(name)).map(([name, value]) => name + '=' + value),
     ...(0 === rest.length ? [] :
       ['params={' + rest.map(([name, value]) => JSON.stringify(name) + ': ' + value).join(', ') + '}']),
   ]
+}
+
+
+// What a slot's read requires beside the id, with a value for an example.
+function slotNeeds(ent: any, slot: any): OptionPairs {
+  const idF = entityIdField(ent)
+  return slotMatchItems(ent, slot, 'read').filter((it: any) => idF !== it.name)
+    .map((it: any): [string, string] => [it.name, litFor(LANG, it.type)])
 }
 
 
@@ -749,6 +767,10 @@ function saveSlotMethod(ent: any, slots: any[]): string {
   const names = slots.map((slot: any) => slot.name)
   const own = names.every((name: string) => '' === name)
   const shown = names.map((name: string) => '' === name ? 'its own ("")' : `"${name}"`).join(', ')
+  const needs = slots.map((slot: any) => [slot.name, slotNeeds(ent, slot).map(([name]) => name)])
+    .filter(([, needed]) => 0 < needed.length)
+    .map(([name, needed]) => `        The API requires ${needed.join(', ')}` +
+      (slots.length < 2 ? '' : ` for slot "${name}"`) + '.\n').join('')
   return `
     def ${saveMethod(ent)}(
         self,
@@ -758,6 +780,8 @@ function saveSlotMethod(ent: any, slots: any[]): string {
         slot: str | None = None,
         overwrite: bool = False,
         errors: str = "record",
+        params: dict | None = None,
+        **match,
     ) -> pd.DataFrame:
         """Save one slot of each ${ent.name} named into \`directory\`, one file per ${idField}.
 
@@ -769,10 +793,16 @@ function saveSlotMethod(ent: any, slots: any[]): string {
         the ${idField}. Returns one row per ${idField}: its path, size, type,
         etag and verified digest, or with \`errors="record"\` the SDK's error
         code; \`errors="raise"\` raises the first failure instead.
-        """
+
+        Keyword arguments not named above are passed to the API. An API argument
+        with the name of one above, or with a name Python takes no keyword of,
+        goes in params: params={"slot": ...}.
+${'' === needs ? '' : '\n' + needs}        """
+        asked = {**(params or {}), **match}
+
         def handle(client, value, slot):
             ent = client.${ent.Name}({"${idField}": value})
-            ent.match_set({"${idField}": value})
+            ent.match_set({**asked, "${idField}": value})
             return ent.binary(${own ? '' : 'slot'})
 
         return save_slots(self, "${ent.name}", handle, safe_name, "${idField}", ${JSON.stringify(names)},
@@ -965,6 +995,7 @@ const FilesTest = cmp(function FilesTest(props: any) {
   const slot = item.slots[0].name
   const method = saveMethod(ent)
   const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
+  const more = namedArgs(SAVE_ARGS, slotNeeds(ent, item.slots[0])).map((arg) => ', ' + arg).join('')
   const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base',
     ...asked].join(', ')
 
@@ -1018,7 +1049,7 @@ def test_a_slot_is_saved_under_a_safe_name_and_described(base, tmp_path):
     ad = data(${given})
     into = tmp_path / "into"
     into.mkdir()
-    df = ad.${method}(["r01"], str(into), slot=SLOT)
+    df = ad.${method}(["r01"], str(into), slot=SLOT${more})
     assert df["error"].isna().all(), df.to_dict("records")
     path = df.loc[0, "path"]
     assert path == os.path.join(str(into), "escape.bin")
@@ -1032,7 +1063,7 @@ def test_a_slot_is_saved_under_a_safe_name_and_described(base, tmp_path):
 def test_a_name_the_server_gives_never_replaces_a_file(base, tmp_path):
     ad = data(${given})
     (tmp_path / "escape.bin").write_bytes(b"MINE")
-    df = ad.${method}(["r01"], str(tmp_path), slot=SLOT, overwrite=True)
+    df = ad.${method}(["r01"], str(tmp_path), slot=SLOT, overwrite=True${more})
     assert df.loc[0, "error"] == "binary_exists"
     assert (tmp_path / "escape.bin").read_bytes() == b"MINE"
 
@@ -1048,14 +1079,14 @@ def test_errors_raise_raises_the_first_failure(base, tmp_path):
     ad = data(${given})
     (tmp_path / "escape.bin").write_bytes(b"MINE")
     with pytest.raises(Exception) as caught:
-        ad.${method}(["r01"], str(tmp_path), slot=SLOT, errors="raise")
+        ad.${method}(["r01"], str(tmp_path), slot=SLOT, errors="raise"${more})
     assert "binary_exists" == getattr(caught.value, "code", None)
 
 
 def test_ids_come_from_a_frame_column(base, tmp_path):
     ad = data(${given})
     frame = pd.DataFrame({"${idField}": ["r01"]})
-    df = ad.${method}(frame, str(tmp_path), slot=SLOT)
+    df = ad.${method}(frame, str(tmp_path), slot=SLOT${more})
     assert list(df["id"]) == ["r01"]
 
 
@@ -1289,7 +1320,8 @@ plugin off, so this package saves none. Turn it on with
   }
   const first = files.slotted[0]
   const idField = entityIdField(first.ent)
-  const slot = first.slots.length < 2 ? '' : `, slot=${JSON.stringify(first.slots[0].name)}`
+  const slot = [...(first.slots.length < 2 ? [] : ['slot=' + JSON.stringify(first.slots[0].name)]),
+    ...namedArgs(SAVE_ARGS, slotNeeds(first.ent, first.slots[0]))].map((arg) => ', ' + arg).join('')
   const rows = files.slotted.flatMap((item: any) => item.slots.map((one: any) =>
     `| \`${saveMethod(item.ent)}\` | \`${item.ent.name}\` | ${'' === one.name ? 'its own' : '`' + one.name + '`'} |`))
   return `## Files
@@ -1317,6 +1349,9 @@ ${rows.join('\n')}
 - **Failures are rows.** With \`errors="record"\` (the default) a failed
   record keeps its SDK error code in \`error\`; \`errors="raise"\` raises
   the first failure.
+- **Other arguments.** Give what else the file's endpoint takes as keywords, or
+  in \`params\` where the method keeps the name for itself or Python takes no
+  keyword of it: \`params={"slot": 2}\`.
 - **No uploads.** Send a file with the SDK: \`ad.sdk\`.
 
 `

@@ -22541,7 +22541,7 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   let tmp = ''
   const FILES_PLUGINS = 'digest,fs,stream'.split(',')
     .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
-  const FILES_MODEL = CODEC_MODEL + '\n' + FILES_PLUGINS
+  const FILES_MODEL = [CODEC_MODEL, LEDGER_MODEL, FILES_PLUGINS].join('\n')
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
   after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
@@ -22574,8 +22574,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
   // A file API: a read answers the bytes of its URL under a name that leads
   // out of any directory, and every request is kept.
   type FileApi = {
-    base: string, seen: { method: string, url: string, body: string, authorization?: string }[],
-    close: () => void,
+    base: string, close: () => void,
+    seen: { method: string, url: string, body: string, headers: Http.IncomingHttpHeaders, authorization?: string }[],
   }
 
   function fileApi(): Promise<FileApi> {
@@ -22585,11 +22585,13 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       req.on('data', (c) => chunks.push(c))
       req.on('end', () => {
         seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8'),
-          authorization: req.headers.authorization })
+          headers: req.headers, authorization: req.headers.authorization })
         if ('GET' === req.method) {
           const data = 'FILE ' + req.url
+          const [, type] = [['/audio', 'audio/wav'], ['/content', 'application/zip'], ['', 'image/png']]
+            .find(([part]) => String(req.url).includes(part))!
           res.writeHead(200, {
-            'content-type': String(req.url).includes('/audio') ? 'audio/wav' : 'image/png',
+            'content-type': type,
             'content-length': Buffer.byteLength(data),
             'content-disposition': 'attachment; filename="../../escape.bin"',
             etag: '"v1"',
@@ -22692,6 +22694,16 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           strictEqual(res.code, 0, res.out)
           const last = api.seen[api.seen.length - 1]
           deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['the map gives each other argument the slot takes', async () => {
+          const shared = 'id:"l01",path:"docs",x_region:"eu","$action":"content"'
+          const read = await cliRun('save', `{${shared},"$to":"ledger.zip"}`, 'ledger')
+          strictEqual(read.code, 0, read.out)
+          const sent = await cliRun('put', `{${shared},"X-Trace":"t1","$from":"ledger.zip"}`, 'ledger')
+          strictEqual(sent.code, 0, sent.out)
+          deepStrictEqual(api.seen.slice(-2).map((req) => [req.method, req.url, req.headers['x-region'],
+            req.headers['x-trace']]), [['GET', '/ledger/l01/content?path=docs', 'eu', undefined],
+            ['PUT', '/ledger/l01/content?path=docs', 'eu', 't1']])
         }],
         ['a slot the entity does not have is refused before any request', async () => {
           const before = requests()
@@ -22827,6 +22839,19 @@ describe('the consumer targets move files through the SDK they wrap', () => {
           const last = api.seen[api.seen.length - 1]
           deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
         }],
+        ['the query gives each other argument the slot takes, and its schema names those it needs', async () => {
+          const query = { id: 'l01', path: 'docs', x_region: 'eu' }
+          const res = await files.call('demo_save_file', { entity: 'ledger', slot: 'content', query, path: 'ledger.zip' })
+          ok(!res.error, res.text)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.url, last.headers['x-region']], ['/ledger/l01/content?path=docs', 'eu'])
+          const help = Object.fromEntries((await files.tools())
+            .map((tool: any) => [tool.name, tool.inputSchema.properties.query?.description]))
+          deepStrictEqual([help.demo_save_file, help.demo_put_file], [
+            'match map naming the record; ledger content also needs path and x_region',
+            'match map naming the record; ledger content also needs path, X-Trace and x_region',
+          ])
+        }],
         ['.. is refused before any request', async () => {
           await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
           await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' },
@@ -22875,7 +22900,8 @@ if "methods" == sys.argv[1]:
     print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
     sys.exit(0)
 try:
-    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None)
+    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None,
+                                  **json.loads("".join(sys.argv[5:]) or "{}"))
 except ValueError as err:
     print("REFUSED " + str(err))
     sys.exit(3)
@@ -22918,6 +22944,16 @@ print(df.to_json(orient="records"))
           deepStrictEqual([row.id, row.slot, row.path, row.size, row.type, row.error],
             ['e01', 'audio', Path.join(work, 'dl', 'escape.bin'), 23, 'audio/wav', null])
           ok(!res.out.includes('FILE /episode'), 'the bytes reached the frame: ' + res.out)
+        }],
+        ['a save passes on each other argument the slot takes, by keyword or in params', async () => {
+          Fs.mkdirSync(Path.join(work, 'dl2'))
+          const res = await drive('save_ledger_slot', 'l01', Path.join(work, 'dl2'), '',
+            JSON.stringify({ path: 'docs', params: { x_region: 'eu' } }))
+          strictEqual(res.code, 0, res.out)
+          deepStrictEqual([res.rows[0].id, res.rows[0].slot, res.rows[0].error], ['l01', 'content', null])
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.url, last.headers['x-region']], ['/ledger/l01/content?path=docs', 'eu'])
+          ok(/The API requires path, x_region\.$/m.test(files['py-data/demo_data/entity_frames.py']))
         }],
         ['a file the server names is never replaced', async () => {
           const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')

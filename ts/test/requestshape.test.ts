@@ -212,16 +212,16 @@ describe('a request is typed by its own definition, not by the record it answers
     strictEqual(/^ +test01: .*$/m.exec(readme)?.[0].trim(), "test01: { id: 'test01', name: 'example_name' },")
   })
 
-  test('go-cli: the map of a file word holds no header', async () => {
+  test('go-cli: the map of a file word gives the header its route requires', async () => {
     const out = await generateFiles(makeModel(['go', 'go-cli'], undefined,
       `main: kit: feature: binary: plugin: 'fs': active: true`, ['test', 'binary'], undefined,
       await requestSource()), makeRoot())
     const words = out['go-cli/README.md'].match(/^\.\/\S+ (?:save|saveinto|put) .*$/gm)
       ?.map((line) => line.replace(/^\S+ /, ''))
     deepStrictEqual(words, [
-      `save '{id:"example_id","$to":"./photo.bin"}' photo`,
-      `saveinto '{id:"example_id","$dir":"./downloads"}' photo`,
-      `put '{id:"example_id","$from":"./photo.bin"}' photo`,
+      `save '{id:"example_id","X-Tenant":"example","$to":"./photo.bin"}' photo`,
+      `saveinto '{id:"example_id","X-Tenant":"example","$dir":"./downloads"}' photo`,
+      `put '{id:"example_id","X-Tenant":"example","$from":"./photo.bin"}' photo`,
     ])
   })
 
