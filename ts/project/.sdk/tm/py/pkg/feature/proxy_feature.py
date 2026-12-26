@@ -3,6 +3,7 @@
 from __future__ import annotations
 import os
 import re
+import threading
 from urllib.parse import unquote, urlsplit
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -26,6 +27,7 @@ class ProjectNameProxyFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
         self.url = None
         self.no_proxy = []
         self._ctx = None
@@ -79,7 +81,7 @@ class ProjectNameProxyFeature(ProjectNameBaseFeature):
         utility.fetcher = proxy_fetcher
 
     def _route(self, url, fetchdef):
-        if self.url is None or self._bypass(url):
+        if not self.url or self._bypass(url):
             return fetchdef
 
         out = dict(fetchdef) if isinstance(fetchdef, dict) else {}
@@ -112,10 +114,11 @@ class ProjectNameProxyFeature(ProjectNameBaseFeature):
 
     def _track(self, url):
         client = self.client
-        track = getattr(client, "_proxy", None)
-        if track is None:
-            ctx = self._ctx
-            url = self.url if ctx is None else ctx.utility.clean(ctx, self.url)
-            track = {"routed": 0, "url": url}
-            client._proxy = track
-        track["routed"] += 1
+        with self._lock:
+            track = getattr(client, "_proxy", None)
+            if track is None:
+                ctx = self._ctx
+                url = self.url if ctx is None else ctx.utility.clean(ctx, self.url)
+                track = {"routed": 0, "url": url}
+                client._proxy = track
+            track["routed"] += 1

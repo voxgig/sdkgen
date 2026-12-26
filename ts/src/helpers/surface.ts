@@ -3,57 +3,23 @@ import { fact } from './facts'
 import { languageFor } from './targetLanguage'
 
 
-// What the `surface` slot may hold, with the release that first reads each
-// word. A document names a target with any other word by its title alone.
-const SURFACE_SINCE: Record<string, string> = {
-  sdk: '4.47.0',
-  cli: '4.47.0',
-  mcp: '4.47.0',
-  data: '4.47.0',
-  'seneca-provider': '4.47.0',
-}
-
-const SURFACES = Object.keys(SURFACE_SINCE)
-
-
-const SURFACE_WORD: Record<string, string> = {
-  sdk: 'SDK',
-  cli: 'CLI',
-  mcp: 'MCP',
-  data: 'data',
-  'seneca-provider': 'Seneca provider',
-}
-
-
-const SURFACE_NOUN: Record<string, string> = {
-  sdk: 'SDK',
-  cli: 'CLI',
-  mcp: 'MCP server',
-  data: 'data package',
-  'seneca-provider': 'Seneca provider',
-}
-
-
-function knownSurface(surface: any): string {
-  return SURFACES.includes(surface) ? surface : ''
-}
-
-
+// A surface the generator branches on or the target words itself; '' for any
+// other, which a document names by the target's title alone.
 function surfaceOf(target: any): string {
-  return knownSurface(fact(target, 'surface'))
+  return '' === fact(target, 'term').word ? '' : fact(target, 'surface')
 }
 
 
 function surfaceName(target: any): string {
-  return titledSurface(String(fact(target, 'title')), surfaceOf(target))
+  return titledSurface(String(fact(target, 'title')), fact(target, 'term').noun)
 }
 
 
 // The title and the noun for what the target is, with the noun's words the
 // title already ends with said once: "<title> CLI", not "<title> CLI CLI".
-function titledSurface(titleText: string, surface: string): string {
+function titledSurface(titleText: string, nounText: string): string {
   const title = titleText.split(' ')
-  const noun = (SURFACE_NOUN[knownSurface(surface)] ?? 'package').split(' ')
+  const noun = ('' === nounText ? 'package' : nounText).split(' ')
   for (let k = Math.min(title.length, noun.length); 0 < k; k--) {
     if (title.slice(-k).join(' ').toLowerCase() === noun.slice(0, k).join(' ').toLowerCase()) {
       return [...title, ...noun.slice(k)].join(' ')
@@ -65,8 +31,8 @@ function titledSurface(titleText: string, surface: string): string {
 
 // A target the `external` fact lists, as this repository's documents name it:
 // linked to its own repository when the model names one.
-function externalName(target: { title: string, surface: string, url: string }): string {
-  const name = titledSurface(target.title, target.surface)
+function externalName(target: { title: string, term: { noun: string }, url: string }): string {
+  const name = titledSurface(target.title, target.term.noun)
   return '' === target.url ? name : `[${name}](${target.url})`
 }
 
@@ -94,9 +60,6 @@ function documentOrder(model: any, targets: any[]): any[] {
 
 
 export {
-  SURFACES,
-  SURFACE_SINCE,
-  SURFACE_WORD,
   documentOrder,
   externalName,
   surfaceName,

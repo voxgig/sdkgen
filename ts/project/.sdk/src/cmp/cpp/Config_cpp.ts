@@ -19,6 +19,7 @@ import {
 
 import {
   cppConfigLiterals,
+  ownNames,
 } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
@@ -56,7 +57,7 @@ function pluginDefinitions(model: Model, target: any):
 
 // A feature whose plugins are its own headers: one translation unit
 // includes the plugin folders that shipped, and the table names their objects.
-function FeatureTable(fname: string, symnames: string[], headers: string[]) {
+function FeatureTable(model: Model, fname: string, symnames: string[], headers: string[]) {
   File({ name: 'kinds.mk' }, () => {
     Content(`# Generated beside kinds.cpp: what the \`${fname}\` feature needs from the
 # build, read by the Makefile through \`-include $(wildcard feature/*/kinds.mk)\`.
@@ -68,7 +69,7 @@ FEATURE_TEST_SRCS += $(wildcard test/feature/${fname}/*.cpp)
   })
 
   File({ name: 'kinds.cpp' }, () => {
-    Content(`// Generated: the plugin objects the model selected for the \`${fname}\`
+    Content({ replace: ownNames(model) }, `// Generated: the plugin objects the model selected for the \`${fname}\`
 // feature, read back by core/config.hpp's featurePlugins("${fname}").
 // Do not hand-edit - change the model's plugins and regenerate.
 
@@ -100,6 +101,7 @@ const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
 
   const defs = pluginDefinitions(model, target)
   if (0 === Object.keys(defs).length) return
+  const own = { replace: ownNames(model) }
 
   Folder({ name: 'feature' }, () => {
     for (const fname of Object.keys(defs).sort()) {
@@ -113,7 +115,7 @@ const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
 
       Folder({ name: fname }, () => {
         if ('secrets' !== fname) {
-          FeatureTable(fname, symnames, headers)
+          FeatureTable(model, fname, symnames, headers)
           return
         }
 
@@ -155,7 +157,7 @@ FEATURE_LIBS += -lssl -lcrypto
         })
 
         File({ name: 'kinds.cpp' }, () => {
-          Content(`// Generated: the plugin definitions the model selected for the \`${fname}\`
+          Content(own, `// Generated: the plugin definitions the model selected for the \`${fname}\`
 // feature's provider chain (the cpp peer of go's core.FeaturePlugins),
 // read back by core/config.hpp's featurePlugins("${fname}") and by the
 // feature itself through ${fname}_plugins().
@@ -195,14 +197,14 @@ ${symnames.map((sym) => `    std::static_pointer_cast<void>(sekreto::${sym}()),
 `}`)
 
           if ('secrets' !== fname) {
-            Content(`
+            Content(own, `
 } // namespace sdk
 `)
             return
           }
 
           if (0 === groups) {
-            Content(`
+            Content(own, `
 // THE EXCHANGE TRANSPORT OF LAST RESORT, when no plugin group is active:
 // there is none. The cpp core ships no HTTP client, and the vendored HTTPS
 // client (plugins/Httpjson.cpp, OpenSSL) is compiled with the plugin
@@ -229,7 +231,7 @@ SecretsRawResponse secrets_rawfetch(
             return
           }
 
-          Content(`
+          Content(own, `
 // THE EXCHANGE TRANSPORT OF LAST RESORT (go's rawExchangeFetch): the
 // vendored sekreto HTTPS client, answering the status and raw body the
 // feature turns into the transport-shaped map the system.fetch seam
@@ -301,23 +303,27 @@ const Config = cmp(async function Config(props: any) {
 
   const { def: configDef } = configDefinition(model, target.name)
 
+  const own = { replace: ownNames(model) }
+
   File({ name: 'config.cpp' }, () => {
-    Content(`// Generated API configuration JSON, declared in core/config.hpp.
+    Content(own, `// Generated API configuration JSON, declared in core/config.hpp.
 
 namespace sdk {
-
+`)
+    Content(`
 const char* config_json() {
   return
 ${templateSafe(LANG, cppConfigLiterals(configDef))};
 }
-
+`)
+    Content(own, `
 } // namespace sdk
 `)
   })
 
   File({ name: 'config.' + target.ext }, () => {
 
-    Content(`// Generated API configuration (mirrors Config_java / core/config.go).
+    Content(own, `// Generated API configuration (mirrors Config_java / core/config.go).
 
 #ifndef SDK_CORE_CONFIG_HPP
 #define SDK_CORE_CONFIG_HPP
@@ -338,7 +344,7 @@ ${templateSafe(LANG, cppConfigLiterals(configDef))};
       }
     })
 
-    Content(`
+    Content(own, `
 namespace sdk {
 
 const char* config_json();
@@ -397,7 +403,7 @@ inline std::vector<std::shared_ptr<void>> featurePlugins(const std::string& name
       Content(`  if (name == "${fname}") return ${fname}_plugins();
 `)
     }
-    Content(`  (void)name;
+    Content(own, `  (void)name;
   return {};
 }
 

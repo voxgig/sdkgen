@@ -18,11 +18,12 @@ def _strip_action(reqdata: Any) -> Any:
 
 
 # A header, cookie or query argument travels where prepare_headers_util or
-# prepare_query_util sends it, so the body is built from the request data
-# without it, unless the point marks it as a field the body keeps.
+# prepare_query_util sends it, and a `path` one in the URL, so the body is
+# built from the request data without it, unless the point marks it as a field
+# the body keeps.
 def _routed_arg_names(ctx: ProjectNameContext) -> list[str]:
-    return [name for name, _orig, _val in
-            call_args(ctx, "header") + call_args(ctx, "cookie") + call_args(ctx, "query")
+    return [name for kind in ("header", "cookie", "query", "path")
+            for name, _orig, _val in call_args(ctx, kind)
             if not _field_arg(ctx, name)]
 
 

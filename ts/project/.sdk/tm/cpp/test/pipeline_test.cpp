@@ -22,12 +22,14 @@ static std::shared_ptr<ProjectNameSDK> plClient(const Value& sdkopts) {
   return ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(sdkopts));
 }
 
-static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, const Value& ctrl) {
+static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, const Value& ctrl,
+                    const Value& options = Value::undef()) {
   CtxSpec cs;
   cs.setOpname("load");
   cs.client = client.get();
   cs.utility = utility;
   if (ctrl.is_map()) cs.ctrlMap = ctrl;
+  if (options.is_map()) cs.options = options;
   return utility->makeContext(cs, client->getRootCtx());
 }
 
@@ -270,6 +272,136 @@ static void makeRequest_recordsFetchdefToCtrlExplain() {
   ASSERT_NOVAL(getp(ctx->ctrl->explain, "fetchdef"), "expected explain.fetchdef recorded");
 }
 
+// The call's own headers, or else the client's.
+static Value ownHeaders(const Value& call = Value::undef()) {
+  return call.is_map() ? Struct::clone(call) : vmap({{"content-type", Value("application/json")}});
+}
+
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& call = Value::undef()) {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  auto arg = [](const char* kind, const char* name, const char* orig) {
+    return vlist({vmap({{"name", Value(name)}, {"orig", Value(orig)}, {"kind", Value(kind)}})});
+  };
+  ctx->op = std::make_shared<Operation>(vmap({{"name", Value("update")}, {"input", Value("data")}}));
+  ctx->point = vmap({
+    {"method", Value("PUT")}, {"parts", vlist({Value("thing"), Value("{id}"), Value("seen")})},
+    {"params", vlist({Value("id")})},
+    {"args", vmap({{"params", arg("param", "id", "id")}, {"header", arg("header", "trace", "X-Trace")},
+                   {"query", arg("query", "full", "full")}, {"path", vlist({vmap({{"name", Value("id")}})})}})},
+    {"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body`")}})},
+    {"body", vmap({{"kind", Value("none")}})}});
+  ctx->reqdata = data;
+  ctx->ctrl->headers = call;
+  ctx->spec = reqSpec();
+  ctx->spec->headers = ownHeaders(call);
+  ctx->spec->params = utility->prepareParams(ctx);
+  ctx->spec->body = utility->prepareBody(ctx);
+  utility->makeFetchDef(ctx);
+  return ctx->spec;
+}
+
+static void prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+  auto spec = undeclaredBodySpec(vmap({{"id", Value("t1")}, {"trace", Value("a1")}, {"full", Value(true)}}));
+  ASSERT_TRUE(spec->body.is_undef(), "no body for the arguments alone");
+  ASSERT_EQ_VAL(spec->headers, vmap(), "no content type without a body");
+  ASSERT_EQ_VAL(spec->params, vmap({{"id", Value("t1")}}), "the path is filled all the same");
+}
+
+static void prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+  Value own = vmap({{"Content-Type", Value("text/plain")}});
+  auto spec = undeclaredBodySpec(vmap({{"id", Value("t1")}}), own);
+  ASSERT_TRUE(spec->body.is_undef(), "no body for a content type alone");
+  ASSERT_EQ_VAL(spec->headers, own, "the call's own content type stays");
+}
+
+static void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+  auto spec = undeclaredBodySpec(vmap({{"id", Value("t1")}, {"trace", Value("a1")}, {"note", Value("n")}}));
+  ASSERT_EQ_VAL(spec->body, vmap({{"note", Value("n")}}), "a name beyond the arguments is sent");
+  ASSERT_EQ_VAL(spec->headers, vmap({{"content-type", Value("application/json")}}),
+                "a body keeps its content type");
+}
+
+static Value sentHeaders(const std::string& method, const Value& body = Value::undef(),
+                         const Value& call = Value::undef(), const BodyPlanPtr& plan = nullptr) {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->ctrl->headers = call;
+  ctx->spec = reqSpec();
+  ctx->spec->method = method;
+  ctx->spec->body = body;
+  ctx->spec->plan = plan;
+  ctx->spec->headers = ownHeaders(call);
+  return getp(utility->makeFetchDef(ctx), "headers");
+}
+
+static void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+  ASSERT_EQ_VAL(sentHeaders("DELETE"), vmap(), "a DELETE without a body states no content type");
+}
+
+static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+  Value own = vmap({{"Content-Type", Value("text/plain")}});
+  ASSERT_EQ_VAL(sentHeaders("DELETE", Value::undef(), own), own,
+                "a DELETE without a body keeps the content type its call passes");
+}
+
+static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  auto plan = std::make_shared<BodyPlan>();
+  plan->addBytes("x");
+  ASSERT_EQ_VAL(sentHeaders("DELETE", vmap({{"x", Value(1)}})), ownHeaders(), "a DELETE with a body keeps it");
+  ASSERT_EQ_VAL(getp(sentHeaders("DELETE", Value::undef(), Value::undef(), plan), "content-type"),
+                Value("application/json"), "a DELETE with a streamed body keeps it");
+  ASSERT_EQ_VAL(sentHeaders("GET"), ownHeaders(), "a GET without a body keeps it");
+}
+
+// With no origin in the base, a path that starts with // names a host.
+static void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  const std::vector<std::vector<std::string>> cases = {
+    {"http://h", "/v1//a", "http://h/v1//a"},
+    {"http://h", "//other.test/a", "http://h//other.test/a"},
+    {"", "//other.test/a", "/other.test/a"},
+  };
+  for (const auto& c : cases) {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value(c[0])}, {"path", Value(c[1])}}));
+    ctx->spec->followed = true;
+    ctx->result = std::make_shared<Result>(vmap());
+    ASSERT_EQ(utility->makeUrl(ctx), c[2], "a followed link is sent as written, and names no host");
+  }
+}
+
+static void makeUrl_theParametersFollowTheQueryAPathHolds() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const std::string& path, const Value& query) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value(path)},
+      {"params", fhMap({{"id", Value("u1")}})}, {"query", query}}));
+    ctx->spec->authquery.push_back("api_key");
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    ASSERT_TRUE(getp(ctx->result->resmatch, "api_key").is_undef(), "no credential in the match of " + path);
+    return code.empty() ? url : code;
+  };
+  Value size = fhMap({{"size", Value(static_cast<int64_t>(5))}});
+  ASSERT_EQ(asked("/x?page=2", vmap()), "http://h/x?page=2", "the path's own query");
+  ASSERT_EQ(asked("/x?page=2", size), "http://h/x?page=2&size=5", "a parameter follows it");
+  ASSERT_EQ(asked("/x?page=2", fhMap({{"api_key", Value("KEY01")}})), "http://h/x?page=2&api_key=KEY01",
+    "a credential follows it");
+  ASSERT_EQ(asked("/x?page=2#top", size), "http://h/x?page=2&size=5#top", "the fragment ends the URL");
+  ASSERT_EQ(asked("/x?", size), "http://h/x?size=5", "an empty query");
+  ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
+  ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
+  ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+}
+
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
   const std::string field = "CANARY-PW-j4k8m2n6p0";
   auto client = plClient(Value::undef());
@@ -411,14 +543,63 @@ static SpecPtr authSpec(const Value& headers) {
       {"step", Value("s")}}));
 }
 
-// A client that signs leaves the credential to the hmac feature, so these
-// cases run on the scheme fhKeyed pins; the probe asks under that scheme.
-static Value authScheme(const Value& sdkopts) {
-  return Struct::getpath(sdkopts, {"auth", "scheme"});
+// The scheme the cases run on: the client's own, the first where its options
+// name none, or where it signs, the one keyed pins in its place; undef where
+// none.
+static Value plScheme() {
+  Value given = sdktest::keyed(vmap(), sdktest::PLACING);
+  if (given.is_undef()) return Value::undef();
+  Value scheme = sdktest::schemeOf(given);
+  return scheme.is_map() ? scheme : sdktest::primary();
+}
+
+// The name of the scheme keyed pins where a client of the primary signs.
+static Value plPinned() {
+  Value given = sdktest::keyed(vmap(), sdktest::PLACING);
+  return given.is_undef() ? Value::undef() : util::optionWalk(given, sdktest::pathOf("auth.scheme"));
+}
+
+// The probe's credential, on the scheme the cases run on.
+static AuthCredential plCredential() { return authCredential(plPinned()); }
+
+// The scheme the cases run on decides what goes out: a key or a token as it
+// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+static bool plBasic() { return "basic" == as_str(getp(plScheme(), "kind")); }
+
+// What a credential of key and pass is sent as.
+static std::string plSent(const std::string& key, const std::string& pass) {
+  return plBasic() ? util::cleanBase64(key + ":" + pass) : key;
+}
+
+// Options giving the first scheme's slots key and pass, beside these auth
+// options, moved to the scheme keyed pins where a client of the first signs.
+static Value plOpts(const char* key, const char* pass, const Value& auth) {
+  Value opts = sdktest::credential(key, pass);
+  if (auth.is_map()) map_put(opts, "auth", auth);
+  Value pinned = sdktest::keyed(opts, sdktest::PLACING);
+  return pinned.is_undef() ? opts : pinned;
+}
+
+static Value plAuth(const std::string& prefix) { return fhMap({{"prefix", Value(prefix)}}); }
+
+// prepareAuth over a fresh spec, seeded with a stale credential where asked.
+static Value plPlaced(const Value& sdkopts, const AuthCredential& cred, bool seed) {
+  auto client = plClient(sdkopts);
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->spec = seed ? authSeed(cred) : authSpec(Value::undef());
+  utility->prepareAuth(ctx);
+  return authActual(ctx->spec, cred);
+}
+
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+static void plLeft(const Value& sdkopts, const AuthCredential& cred, const std::string& what) {
+  Value left = cred.name.empty() ? Value::undef() : Value(cred.pair + "stale");
+  ASSERT_EQ_VAL(plPlaced(sdkopts, cred, true), left, what);
 }
 
 static void prepareAuth_guardsMissingSpec() {
-  auto client = plClient(fhMap({{"apikey", Value("K")}}));
+  auto client = plClient(sdktest::credential("K"));
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = nullptr;
@@ -426,98 +607,123 @@ static void prepareAuth_guardsMissingSpec() {
             "expected auth_no_spec");
 }
 
-static void prepareAuth_apikeyWithPrefixSpaceJoined() {
-  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}, {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
-  auto cred = authCredential(authScheme(sdkopts));
-  auto client = plClient(sdkopts);
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSpec(Value::undef());
-  utility->prepareAuth(ctx);
-  ASSERT_EQ_VAL(authActual(ctx->spec, cred), authExpected(cred, "Bearer", "K"), "credential with prefix");
+static void prepareAuth_credentialWithPrefixSpaceJoined() {
+  auto cred = plCredential();
+  ASSERT_EQ_VAL(plPlaced(plOpts("K", nullptr, plAuth("Bearer")), cred, false),
+                authExpected(cred, "Bearer", plSent("K", "")), "credential with prefix");
 }
 
-static void prepareAuth_rawApikeyEmptyPrefixAsIs() {
-  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}, {"auth", fhMap({{"prefix", Value("")}, {"basic", Value(false)}})}}));
-  auto cred = authCredential(authScheme(sdkopts));
-  auto client = plClient(sdkopts);
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSpec(Value::undef());
-  utility->prepareAuth(ctx);
-  ASSERT_EQ_VAL(authActual(ctx->spec, cred), authExpected(cred, "", "K"), "raw credential");
+static void prepareAuth_rawCredentialEmptyPrefixAsIs() {
+  auto cred = plCredential();
+  ASSERT_EQ_VAL(plPlaced(plOpts("K", nullptr, plAuth("")), cred, false),
+                authExpected(cred, "", plSent("K", "")), "raw credential");
 }
 
-static void prepareAuth_emptyApikeyDropsHeader() {
-  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("")}, {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
-  auto cred = authCredential(authScheme(sdkopts));
-  auto client = plClient(sdkopts);
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "expected credential dropped");
+static void prepareAuth_emptyCredentialPlacesNone() {
+  plLeft(plOpts("", nullptr, plAuth("Bearer")), plCredential(), "an empty credential places none");
 }
 
-static void prepareAuth_missingApikeyDropsHeader() {
-  Value sdkopts = fhKeyed(fhMap({{"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
-  auto cred = authCredential(authScheme(sdkopts));
+static void prepareAuth_switchedOffPlacesNoCredential() {
+  plLeft(plOpts("K", nullptr, fhMap({{"active", Value(false)}})), plCredential(),
+         "auth switched off places no credential");
+}
+
+static void prepareAuth_missingCredentialPlacesNone() {
+  auto cred = plCredential();
+  Value sdkopts = plOpts(nullptr, nullptr, plAuth("Bearer"));
   auto client = plClient(sdkopts);
-  Value options = sdktest::atHome(client->optionsMap());
-  Value apikey = getp(options, "apikey");
-  if (apikey.is_string() && !apikey.as_string().empty()) {
-    // SDK options carry a configured apikey; case not reproducible here.
+  Value options = client->options();
+  for (const std::string& id : sdktest::slotIds(plScheme())) {
+    Value held = util::optionWalk(options, sdktest::pathOf(id));
+    if (held.is_string() && !held.as_string().empty()) {
+      std::cout << "  skip: this SDK's config sets a credential\n";
+      return;
+    }
+  }
+  plLeft(sdkopts, cred, "a missing credential places none");
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one. A query argument gives way.
+static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
+  const AuthCredential cred = plCredential();
+  if (cred.name.empty()) return;
+  const bool query = "query" == cred.bag, cookie = !cred.pair.empty();
+  const std::string name = cookie ? cred.pair.substr(0, cred.pair.size() - 1) : cred.name;
+  std::string other = name;
+  for (auto& c : other) c = ascii::upper(c);
+  if (other == name) other = sdktest::spellings(name)[0];
+  auto bag = [&](const std::string& key, const std::string& own) {
+    if (query) return vmap({{"other", Value("1")}, {other, Value("2")}, {name, Value(own)}});
+    if (cookie) return vmap({{key, Value("other=1; " + other + "=2; " + name + "=" + own)}});
+    return vmap({{"x-other", Value("1")}, {key, Value(own)}});
+  };
+  const Value seeded = bag(cookie ? "Cookie" : other, "stale");
+  const Value wanted = bag(cookie ? "cookie" : name, plSent("K", ""));
+  const Value arg = vmap({{"name", Value("own")}, {"orig", Value(name)}});
+  for (const bool passes : {false, true}) {
+    auto client = plClient(plOpts("K", nullptr, plAuth("")));
+    UtilityPtr utility = client->getUtility();
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = authSpec(Value::undef());
+    (query ? ctx->spec->query : ctx->spec->headers) = Struct::clone(seeded);
+    ctx->point = vmap({{"args", vmap({{query ? "query" : cookie ? "cookie" : "header", vlist({arg})}})}});
+    ctx->reqmatch = passes ? vmap({{"own", Value("stale")}}) : vmap();
+    utility->prepareAuth(ctx);
+    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes && !query ? seeded : wanted,
+                  passes ? "what the call passes stays" : "the credential replaces the caller's");
+  }
+}
+
+// HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+static void prepareAuth_basicSendsTheUserWithABlankPassword() {
+  auto cred = plCredential();
+  if (plBasic() && cred.name.empty()) {
+    ASSERT_TRUE(false, "HTTP Basic: the scheme the cases run on is HTTP Basic, and the probe found no credential");
     return;
   }
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "expected credential dropped");
-}
-
-static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
-  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}}));
-  auto cred = authCredential(authScheme(sdkopts));
-  auto client = plClient(sdkopts);
-  Value options = sdktest::atHome(client->optionsMap());
-  if (!is_nullish(getp(options, "auth"))) {
-    // Option validation supplies an auth shape for this SDK, so a truly
-    // auth-less client cannot be constructed here.
+  if (!plBasic() || "query" == cred.bag || !cred.pair.empty()) {
+    std::cout << "  SKIP HTTP Basic: the scheme the cases run on is not HTTP Basic in a header\n";
     return;
   }
-  UtilityPtr utility = client->getUtility();
-  CtxPtr ctx = plCtx(client, utility, Value::undef());
-  ctx->spec = authSeed(cred);
-  utility->prepareAuth(ctx);
-  ASSERT_TRUE(is_nullish(authActual(ctx->spec, cred)), "expected credential dropped");
+  const char* pairs[][3] = {{"K", "S", "K:S"}, {"K", nullptr, "K:"}, {"K", "", "K:"}};
+  for (const auto& pair : pairs) {
+    ASSERT_EQ_VAL(plPlaced(plOpts(pair[0], pair[1], plAuth("Basic")), cred, false),
+                  Value("Basic " + util::cleanBase64(pair[2])), "HTTP Basic joins the user and the password");
+  }
+  plLeft(plOpts("", "S", plAuth("Basic")), cred, "HTTP Basic with no user places none");
 }
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: makeOptions refuses any other.
-static CtxPtr featureOrderCtx(const Value& feature) {
+// The config declares each feature named here, and the server the options
+// name: makeOptions refuses any other.
+static CtxPtr featureOrderCtx(const Value& feature, Value* validated = nullptr) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(fhMap({{"feature", feature}}));
-  cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
-    {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
+  cs.options = sdktest::atPath(vmap({{"feature", feature}}));
+  Value server = fhMap({{"name", util::optionWalk(cs.options, sdktest::pathOf("server.name"))},
+    {"url", Value("https://order.example.test")}});
+  cs.config = fhMap({{"options", vmap()}, {"servers", vlist({server})},
+    {"feature", fhMap({{"cache", vmap()}, {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
-  ctx->options = utility->makeOptions(ctx);
+  Value options = utility->makeOptions(ctx);
+  if (nullptr != validated) *validated = options;
   return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 static std::string orderJoin(const CtxPtr& ctx) {
   Value order = util::option(ctx, util::DERIVED().featureorder);
   std::string out;
   if (order.is_list()) {
-    bool first = true;
     for (const auto& v : *order.as_list()) {
-      if (!first) out += ",";
-      if (v.is_string()) out += v.as_string();
-      first = false;
+      if (!v.is_string() || !is_true(util::featureOption(ctx, v.as_string(), "active"))) continue;
+      if (!out.empty()) out += ",";
+      out += v.as_string();
     }
   }
   return out;
@@ -531,11 +737,12 @@ static void featureOrder_mapIsTestFirst() {
 }
 
 static void featureOrder_arrayIsExplicit() {
+  Value validated;
   CtxPtr ctx = featureOrderCtx(vlist({
       fhMap({{"name", Value("metrics")}, {"active", Value(true)}}),
-      fhMap({{"name", Value("test")}, {"active", Value(true)}})}));
+      fhMap({{"name", Value("test")}, {"active", Value(true)}})}), &validated);
   ASSERT_EQ(orderJoin(ctx), std::string("metrics,test"), "array is explicit");
-  Value opts = sdktest::atHome(ctx->options);
+  Value opts = sdktest::atHome(validated);
   // the list is normalized to a map for merge/init, opts preserved.
   ASSERT_TRUE(is_true(Struct::getpath(opts, {"feature", "metrics", "active"})),
               "metrics.active preserved");
@@ -561,12 +768,12 @@ static void makePoint_allowEntryMayNameAnAction() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   auto run = [&](const std::string& allow, const Value& reqmatch) {
-    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    // A context built by hand reads its own options, not its client's table.
+    CtxPtr ctx = plCtx(client, utility, Value::undef(),
+                       sdktest::atPath(vmap({{"allow", vmap({{"op", vlist({Value(allow)})}})}})));
+    ctx->optable = Value::undef();
     ctx->op = std::make_shared<Operation>(vmap({{"entity", Value("episode")}, {"name", Value("load")},
         {"input", Value("match")}, {"points", vlist({plain, audio})}}));
-    // A context built by hand reads its own options, not its client's table.
-    ctx->options = sdktest::atPath(vmap({{"allow", vmap({{"op", Value(allow)}})}}));
-    ctx->optable = Value::undef();
     ctx->reqmatch = reqmatch;
     ctx->match = vmap();
     return utility->makePoint(ctx);
@@ -610,6 +817,14 @@ int main() {
   T_RUN(makeRequest_nilTransportResultBecomesResponseError);
   T_RUN(makeRequest_normalTransportResponseWrapped);
   T_RUN(makeRequest_recordsFetchdefToCtrlExplain);
+  T_RUN(prepareBody_undeclaredSendsTheArgumentsWithoutOne);
+  T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
+  T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
+  T_RUN(makeFetchDef_deleteWithoutABodyStatesNoContentType);
+  T_RUN(makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses);
+  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne);
+  T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
+  T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
@@ -620,15 +835,27 @@ int main() {
   T_RUN(featureOrder_mapIsTestFirst);
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  std::vector<Value> sets = sdktest::sets();
+  if (!sets.empty() && 1 < sdktest::setSchemes(sets[0]).size()) {
+    std::cout << "  SKIP [prepareAuth]: the first set of this SDK sends several schemes, each placed where the API "
+                 "declares it\n";
+    return sdktest::summary("pipeline_test");
+  }
   T_RUN(prepareAuth_guardsMissingSpec);
-  if (fhKeyed(Value::undef()).is_undef()) {
-    std::cout << "  SKIP [prepareAuth]: " << fhUnkeyed << "\n";
+  // A client that signs leaves the credential to the hmac feature, so the
+  // cases below run on the scheme keyed pins.
+  if (sdktest::keyed(vmap(), sdktest::PLACING).is_undef()) {
+    std::cout << "  SKIP [prepareAuth]: " << sdktest::UNKEYED << "\n";
   } else {
-    T_RUN(prepareAuth_apikeyWithPrefixSpaceJoined);
-    T_RUN(prepareAuth_rawApikeyEmptyPrefixAsIs);
-    T_RUN(prepareAuth_emptyApikeyDropsHeader);
-    T_RUN(prepareAuth_missingApikeyDropsHeader);
-    T_RUN(prepareAuth_publicApiNoAuthBlockDropsHeader);
+    T_RUN(prepareAuth_credentialWithPrefixSpaceJoined);
+    T_RUN(prepareAuth_rawCredentialEmptyPrefixAsIs);
+    T_RUN(prepareAuth_emptyCredentialPlacesNone);
+    T_RUN(prepareAuth_switchedOffPlacesNoCredential);
+    T_RUN(prepareAuth_missingCredentialPlacesNone);
+    T_RUN(prepareAuth_replacesTheCallersAndWhatACallPassesStays);
+    T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
   }
   return sdktest::summary("pipeline_test");
 }

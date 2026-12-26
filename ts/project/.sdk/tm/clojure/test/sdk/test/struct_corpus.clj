@@ -244,13 +244,22 @@
                            ["directive" {"null" false}] ["all" {"null" false}]
                            ["len" {"null" false}] ["range" {"null" false}]
                            ["rest" {"null" false}]
-                           ["like" {"null" false}] ["unknown" {"null" false}]]
+                           ["like" {"null" false}] ["keys" {"null" false}]
+                           ["match" {"null" false}] ["contains" {"null" false}]
+                           ["unique" {"null" false}] ["if" {"null" false}]
+                           ["defs" {"null" false}] ["unknown" {"null" false}]]
+          ;; A project corpus older than these groups lacks them, so each is
+          ;; skipped by name there rather than failed.
+          newer #{"keys" "match" "contains" "unique" "if" "defs"}
           named (set (map first validate-groups))
           groups (filter #(instance? Map (gp validateS %)) (keys validateS))
           unrun (remove named groups)]
       (doseq [[g flags] validate-groups]
-        (run-set (str "validate." g) (gp validateS g) flags
-                 (fn [vin] (s/validate (vget vin "data") (vget vin "spec") (vget vin "inj")))))
+        (if (and (newer g) (s/ismap validateS) (not (s/ismap (gp validateS g))))
+          (println (str "SKIP validate." g ": corpus predates struct.validate." g
+                        " - refresh .sdk/test/struct from create-sdkgen"))
+          (run-set (str "validate." g) (gp validateS g) flags
+                   (fn [vin] (s/validate (vget vin "data") (vget vin "spec") (vget vin "inj"))))))
       (cond
         (empty? groups)
         (record! "validate" "groups" false "the corpus holds no validate group")

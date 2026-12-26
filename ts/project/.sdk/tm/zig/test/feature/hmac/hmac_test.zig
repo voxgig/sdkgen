@@ -106,6 +106,20 @@ fn hashes() bool {
     return false;
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+fn required() bool {
+    const sets = h.getp(sdk.make_config(), "sets");
+    if (sets != .array) return false;
+    for (sets.array.data.items) |set| {
+        const members = h.getp(set, "scheme");
+        if (members != .array or 1 != members.array.data.items.len) continue;
+        if (!h.veq(h.getp(members.array.data.items[0], "name"), h.getp(scheme(), "name"))) continue;
+        const credential = h.getp(set, "credential");
+        return credential == .array and 0 < credential.array.data.items.len;
+    }
+    return false;
+}
+
 fn need(name: []const u8) bool {
     if (h.getp(h.getp(sdk.make_config(), "feature"), name) == .object) return true;
     std.debug.print("\n  SKIP hmac: this SDK was generated without the {s} feature\n", .{name});
@@ -168,7 +182,7 @@ const Over = struct {
     statuses: []const i64 = &.{200},
     nonce: bool = true,
     testmode: bool = true,
-    apikey: []const u8 = APIKEY,
+    id: []const u8 = APIKEY,
     secret: []const u8 = SECRET,
 };
 
@@ -179,6 +193,26 @@ const Client = struct {
 
 fn hmac_on() Value {
     return h.jo(&.{.{ "hmac", h.jo(&.{.{ "active", h.vbool(true) }}) }});
+}
+
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+fn unmocked(feature: Value) Value {
+    if (h.getp(h.getp(sdk.make_config(), "feature"), "test") != .object) return feature;
+    switch (feature) {
+        .array => {
+            const out = h.clone(feature);
+            out.array.append(h.jo(&.{ .{ "name", h.vstr("test") }, .{ "active", h.vbool(false) } })) catch {};
+            return out;
+        },
+        .object => {
+            if (h.getp(feature, "test") != .null) return feature;
+            const out = h.clone(feature);
+            h.setp(out, "test", h.jo(&.{.{ "active", h.vbool(false) }}));
+            return out;
+        },
+        else => return feature,
+    }
 }
 
 fn feature_list(entries: []const Value) Value {
@@ -205,17 +239,14 @@ fn build(over: Over) sdk.NewResult {
     const auth = h.omap();
     const name = h.getp(scheme(), "name");
     if (name == .string) h.setp(auth, "scheme", name);
-    return sdk.SDK.new(fh.at_path(h.jo(&.{
+    return sdk.SDK.new(fh.at_path(fh.bound(h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(over.testmode) }}) },
-        .{ "apikey", h.vstr(over.apikey) },
-        .{ "secret", h.vstr(over.secret) },
         .{ "base", h.vstr(BASE) },
-        .{ "prefix", h.vstr("") },
-        .{ "suffix", h.vstr("") },
+        .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
         .{ "auth", auth },
         .{ "system", system },
-        .{ "feature", over.feature orelse hmac_on() },
-    })));
+        .{ "feature", unmocked(over.feature orelse hmac_on()) },
+    }), over.id, over.secret)));
 }
 
 var last_wire: ?*Wire = null;
@@ -305,9 +336,18 @@ fn strs(items: []const []const u8) Value {
     return h.ja(vals.items);
 }
 
+// The format the client's set signs with, which the signer reads.
+fn held_format(c: Client) Value {
+    const members = h.getp(sdk.option.auth_set(c.sdk.get_root_ctx()), "scheme");
+    if (members == .array) for (members.array.data.items) |s| {
+        if (str_is(h.getp(s, "kind"), "hmac")) return h.getp(s, "hmac");
+    };
+    return vnull();
+}
+
 // The client signing with the vendor's format, its sign and decode given.
 fn signing_as(c: Client, sign: []const []const u8, decode: []const u8) void {
-    const held = h.getp(sdk.option.held(c.sdk.get_root_ctx(), &sdk.option.DERIVED.scheme), "hmac");
+    const held = held_format(c);
     h.setp(held, "header", h.vstr("authorization"));
     h.setp(held, "value", strs(&VENDOR_VALUE));
     h.setp(held, "sign", strs(sign));
@@ -408,24 +448,26 @@ fn call(c: Client, t: Target) ?*sdk.ProjectNameError {
     return sdk.ProjectNameError.make("no_op", "no such op");
 }
 
+fn is_named(only: ?[]const []const u8, op: []const u8) bool {
+    for (only orelse return true) |n| {
+        if (std.mem.eql(u8, n, op)) return true;
+    }
+    return false;
+}
+
 // The first operation, of those named, that completes against a plain 200:
-// with no arguments, else with every path parameter its points declare.
+// with no arguments, else with every path parameter its points declare. Where
+// none does, nothing tried of what the config declares fails the search.
 fn usable_op(only: ?[]const []const u8) !?Target {
     const entities = h.getp(sdk.make_config(), "entity");
+    var tried = false;
     for (accessors()) |accessor| {
         const probe = try client(.{ .feature = h.omap() });
         const opdefs = h.getp(h.getp(entities, entity_name(probe, accessor)), "op");
         if (opdefs != .object) continue;
         for (OPS) |op| {
-            if (only) |names| {
-                var named = false;
-                for (names) |n| {
-                    if (std.mem.eql(u8, n, op)) named = true;
-                }
-                if (!named) continue;
-            }
             const opdef = h.getp(opdefs, op);
-            if (opdef != .object) continue;
+            if (!is_named(only, op) or opdef != .object) continue;
             const filled = h.omap();
             const points = h.getp(opdef, "points");
             if (points == .array) {
@@ -439,7 +481,19 @@ fn usable_op(only: ?[]const []const u8) !?Target {
             }
             for ([_]Value{ h.omap(), filled }) |match| {
                 const target = Target{ .accessor = accessor, .op = op, .match = match };
-                if (null == call(try client(.{ .feature = h.omap() }), target)) return target;
+                const err = call(try client(.{ .feature = h.omap() }), target) orelse return target;
+                tried = tried or !std.mem.eql(u8, "no_op", err.code);
+            }
+        }
+    }
+    if (!tried and entities == .object) {
+        var it = entities.object.iterator();
+        while (it.next()) |kv| {
+            for (OPS) |op| {
+                if (is_named(only, op) and h.getp(h.getp(kv.value_ptr.*, "op"), op) == .object) {
+                    std.debug.print("\nthe search tried none of the operations this SDK declares\n", .{});
+                    return error.NothingTried;
+                }
             }
         }
     }
@@ -516,7 +570,7 @@ test "the signing primitive meets RFC 4231 test case 2" {
 
 test "a retry is signed afresh, wherever hmac is activated" {
     if (!has_scheme() or !need("retry")) return error.SkipZigTest;
-    const retry = [_]h.Pair{ .{ "minDelay", h.vnum(1) }, .{ "jitter", h.vbool(false) } };
+    const retry = [_]h.Pair{ .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) }, .{ "jitter", h.vbool(false) } };
     const orders = [_]Value{
         feature_list(&.{ entry("hmac", &.{}), entry("retry", &retry) }),
         feature_list(&.{ entry("retry", &retry), entry("hmac", &.{}) }),
@@ -566,18 +620,15 @@ test "a redirect chain that has left its first origin is never signed again" {
     const auth = h.omap();
     const name = h.getp(scheme(), "name");
     if (name == .string) h.setp(auth, "scheme", name);
-    const c: Client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+    const c: Client = switch (sdk.SDK.new(fh.at_path(fh.bound(h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(false) }}) },
-        .{ "apikey", h.vstr(APIKEY) },
-        .{ "secret", h.vstr(SECRET) },
         .{ "base", h.vstr(HOME) },
-        .{ "prefix", h.vstr("") },
-        .{ "suffix", h.vstr("") },
-        .{ "allow", h.jo(&.{.{ "op", h.vstr("direct,graphql") }}) },
+        .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
+        .{ "allow", h.jo(&.{.{ "op", h.ja(&.{ h.vstr("direct"), h.vstr("graphql") }) }}) },
         .{ "auth", auth },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(chain), Chain.call) }}) },
         .{ "feature", hmac_on() },
-    })))) {
+    }), APIKEY, SECRET)))) {
         .ok => |s| .{ .sdk = s, .wire = &chain.wire },
         .err => |e| {
             std.debug.print("the client could not be constructed: {s}: {s}\n", .{ e.code, e.msg });
@@ -612,7 +663,7 @@ test "a retried write keeps its idempotency key and is signed afresh" {
     };
     const c = try client(.{ .statuses = &.{ 503, 200 }, .nonce = false, .feature = feature_list(&.{
         entry("idempotency", &.{}),
-        entry("retry", &.{ .{ "minDelay", h.vnum(1) }, .{ "jitter", h.vbool(false) } }),
+        entry("retry", &.{ .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) }, .{ "jitter", h.vbool(false) } }),
         entry("hmac", &.{}),
     }) });
     _ = call(c, write);
@@ -695,24 +746,52 @@ test "the time and nonce options are read in test mode only" {
 
 test "a test client without its credentials is sent unsigned" {
     if (!has_scheme()) return error.SkipZigTest;
-    const c = try client(.{ .apikey = "", .secret = "" });
+    const c = try client(.{ .id = "", .secret = "" });
     try expect_ok(direct(c, "GET", null, null));
     try testing.expect(c.wire.sent.items[0].header(sign_header()) == null);
     try expect_counts(c, 0, 0);
 }
 
 // Switched off by name: an empty map keeps a model default that turns it on.
-test "a live client of the scheme without the feature is refused" {
+// Where the project requires the credential the client is refused; else it
+// sends the request unsigned, and the refusal names the feature.
+test "a live client of the scheme without the feature is refused only where its credential is required" {
     if (!has_scheme()) return error.SkipZigTest;
     const off = h.jo(&.{.{ "hmac", h.jo(&.{.{ "active", h.vbool(false) }}) }});
-    switch (build(.{ .testmode = false, .feature = off })) {
-        .ok => return error.TestUnexpectedResult,
-        .err => |e| {
-            const text = std.fmt.allocPrint(h.A(), "{s} {s}", .{ e.code, e.msg }) catch "";
-            try testing.expect(std.mem.indexOf(u8, text, "hmac_inactive") != null or
-                std.mem.indexOf(u8, text, "signs every request") != null);
-        },
+    if (required()) {
+        switch (build(.{ .testmode = false, .feature = off })) {
+            .ok => return error.TestUnexpectedResult,
+            .err => |e| {
+                const text = std.fmt.allocPrint(h.A(), "{s} {s}", .{ e.code, e.msg }) catch "";
+                try testing.expect(std.mem.indexOf(u8, text, "hmac_inactive") != null or
+                    std.mem.indexOf(u8, text, "signs every request") != null);
+            },
+        }
+        return;
     }
+    const c = try client(.{ .testmode = false, .feature = off, .statuses = &.{401} });
+    const utility = c.sdk.get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .opname = "list",
+        .point = h.jo(&.{
+            .{ "parts", h.olist() },
+            .{ "args", h.jo(&.{.{ "params", h.olist() }}) },
+            .{ "params", h.olist() },
+            .{ "alias", h.omap() },
+            .{ "transform", h.omap() },
+        }),
+    }, c.sdk.get_root_ctx());
+    _ = try utility.make_spec(ctx);
+    _ = try utility.make_request(ctx);
+    _ = try utility.make_response(ctx);
+    try testing.expectEqual(@as(usize, 1), c.wire.sent.items.len);
+    try testing.expect(c.wire.sent.items[0].header(sign_header()) == null);
+    const res = ctx.result orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(i64, 401), res.status);
+    const e = res.err orelse return error.TestUnexpectedResult;
+    if (!std.mem.endsWith(u8, e.msg, ": the hmac feature is not active")) std.debug.print("{s}\n", .{e.msg});
+    try testing.expect(std.mem.endsWith(u8, e.msg, ": the hmac feature is not active"));
+    std.debug.print("hmac: a client without the feature constructed and its 401 named the feature\n", .{});
 }
 
 test "neither a credential nor a signature reaches a diagnostic" {
@@ -734,7 +813,7 @@ test "neither a credential nor a signature reaches a diagnostic" {
         h.setp(feature, "log", h.jo(&.{.{ "active", h.vbool(true) }}));
     }
     if (h.getp(h.getp(sdk.make_config(), "feature"), "debug") == .object) {
-        h.setp(feature, "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "trace", h.vbool(true) }, .{ "onEntry", sink } }));
+        h.setp(feature, "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "trace", h.vbool(true) }, .{ "sink", sink } }));
         diagnostics += 1;
     }
     if (h.getp(h.getp(sdk.make_config(), "feature"), "audit") == .object) {
@@ -748,7 +827,7 @@ test "neither a credential nor a signature reaches a diagnostic" {
 
     // Each call is answered once with success and once with a failure.
     const op = try usable_op(null);
-    const c = try client(.{ .apikey = canary[0], .secret = canary[1], .feature = feature, .statuses = &.{ 200, 401, 200, 401 } });
+    const c = try client(.{ .id = canary[0], .secret = canary[1], .feature = feature, .statuses = &.{ 200, 401, 200, 401 } });
     var swept: std.ArrayList(u8) = .empty;
     if (op) |target| {
         for (0..2) |_| {
@@ -762,6 +841,7 @@ test "neither a credential nor a signature reaches a diagnostic" {
         const res = direct(c, if (null == body) "GET" else "POST", body, null);
         swept.appendSlice(h.A(), h.jsonify_compact(res)) catch {};
     }
+    std.debug.print("\nhmac: swept {d} operation call(s), 2 direct call(s)\n", .{@as(usize, if (null == op) 0 else 2)});
 
     const sent = c.wire.sent.items;
     try testing.expect(0 < sent.len);

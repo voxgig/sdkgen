@@ -11,6 +11,7 @@
 -- session id and request counter are exposed on `client._clienttrack`.
 
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local ClienttrackFeature = {}
 ClienttrackFeature.__index = ClienttrackFeature
@@ -96,9 +97,9 @@ end
 
 -- Do not clobber a caller-provided value (e.g. a custom User-Agent).
 function ClienttrackFeature:_set(headers, name, value)
-  local lower = string.lower(name)
+  local lower = ascii.lower(name)
   for k, _ in pairs(headers) do
-    if type(k) == "string" and string.lower(k) == lower then
+    if type(k) == "string" and ascii.lower(k) == lower then
       return
     end
   end

@@ -4,38 +4,54 @@ use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_bool, get_str, getp, setp};
 use crate::utility::binary::{bytes_body, lift_sources, BodyPlan, Lifted, PlanPart};
-use crate::utility::media::{is_raw_request, RAW_BODY};
+use crate::utility::media::{first_non_byte, is_raw_request, RAW_BODY};
+use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let op = ctx.op.borrow().clone();
+    let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
 
-    if op.input == "data" {
+    let body = if op.input == "data" {
         lift_sources(ctx)?;
 
         if is_raw_request(&ctx.point.borrow()) {
-            return Ok(raw_body(ctx));
+            return raw_body(ctx);
         }
 
         let body = crate::utility::transform_request::transform_request_util(ctx);
 
-        let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
         if "form" == kind || "multipart" == kind {
             return encode_body(ctx, &kind, &body);
         }
-        return Ok(body);
-    }
+        body
+    } else if !point_fields(&ctx.point.borrow()).is_empty() {
+        match_body(ctx)
+    } else {
+        Value::Noval
+    };
 
-    if !point_fields(&ctx.point.borrow()).is_empty() {
-        return Ok(match_body(ctx));
-    }
+    Ok(if "none" == kind {
+        undeclared_body(body)
+    } else {
+        body
+    })
+}
 
-    Ok(Value::Noval)
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments.
+fn undeclared_body(body: Value) -> Value {
+    if vs::is_empty(&body) {
+        Value::Noval
+    } else {
+        body
+    }
 }
 
 // A source is sent as its bytes, or streamed when a plugin's; the data's own
-// `$body` as it was.
-fn raw_body(ctx: &Rc<Context>) -> Value {
+// `$body` as it was. ts sends an array there as JSON. Here a list is bytes, and
+// one holding anything else would go out as no body, so it is refused.
+fn raw_body(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let sources = ctx.sources.borrow().clone();
     let lifted = sources.iter().flatten().filter(|(name, _)| RAW_BODY == name);
     let mut out = Value::Noval;
@@ -45,13 +61,38 @@ fn raw_body(ctx: &Rc<Context>) -> Value {
                 let plan = BodyPlan::new(vec![PlanPart::Source(src.clone())], src.ty.clone());
                 let desc = plan.to_value();
                 *ctx.plan.borrow_mut() = Some(Rc::new(plan));
-                return desc;
+                return Ok(desc);
             }
-            Lifted::Source(src) => return bytes_body(&src.data),
+            Lifted::Source(src) => return Ok(bytes_body(&src.data)),
             Lifted::Data(v) => out = v.clone(),
         }
     }
-    out
+    if let Some((at, item)) = first_non_byte(&out) {
+        return Err(ctx.make_error(
+            "binary_source_refused",
+            &format!(
+                "The raw body is a list, which is sent as bytes, but it holds {} at index {}, \
+                 which is not a byte (a whole number from 0 to 255).",
+                item_shown(&item),
+                at
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+// A number as written; any other value by its kind alone, as body content
+// never enters a message.
+fn item_shown(item: &Value) -> String {
+    match item {
+        Value::Num(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => "null".to_string(),
+        Value::Str(_) => "a string".to_string(),
+        Value::List(_) => "a list".to_string(),
+        Value::Map(_) => "a map".to_string(),
+        _ => "a value".to_string(),
+    }
 }
 
 // The encoded body, with its content type replacing any the headers carry:

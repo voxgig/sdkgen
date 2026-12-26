@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -29,11 +29,12 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
   const ctorIncludes = showKey
     ? `#include <cstdlib>
 #include "core/sdk.hpp"`
@@ -52,6 +53,7 @@ ${ctor}
     const acc = cppVarName(exampleEntity.name)
     const eVar = acc
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field.
     const idF = entityIdField(exampleEntity)
 
@@ -78,6 +80,14 @@ for (const auto& ${eVar} : ${entityListVar(eVar, LANG)}) {
 // Load a specific ${acc} (returns the entity, throws on error)
 SdkEntityPtr ${eVar} = client->${acc}()->load(${loadArg}, Value::undef());
 std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`// ${entityOpPhrase(primary, acc)} (returns the entity, throws on error)
+SdkEntityPtr ${v} = ${factory}->${primary}(${arg}, Value::undef());
+std::cout << Struct::jsonify(${v}->data()) << std::endl;
 `)
     }
   }

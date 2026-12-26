@@ -64,8 +64,6 @@ defmodule ProjectName.Helpers do
   def str_or(v, d) when is_binary(v), do: if(v == "", do: d, else: v)
   def str_or(_, d), do: d
 
-  defdelegate opts_map(client), to: ProjectName, as: :options_map
-
   def strv(v), do: if(is_binary(v), do: v, else: "")
 
   def without(node, key) do
@@ -77,15 +75,6 @@ defmodule ProjectName.Helpers do
       node
     end
   end
-
-  # Whether a comma-separated allow option names the item: whole names, any case.
-  @spec allowed?(term(), term()) :: boolean()
-  def allowed?(names, item) when is_binary(names) and is_binary(item) and item != "" do
-    want = String.upcase(item)
-    names |> String.split(",") |> Enum.any?(fn name -> String.upcase(String.trim(name)) == want end)
-  end
-
-  def allowed?(_names, _item), do: false
 
   defdelegate op_action(ctx), to: ProjectName.OpKey
   defdelegate op_keys(ctx), to: ProjectName.OpKey

@@ -520,12 +520,29 @@ defmodule ProjectName.StructCorpusTest do
       {"range", false},
       {"rest", false},
       {"like", false},
+      {"keys", false},
+      {"match", false},
+      {"contains", false},
+      {"unique", false},
+      {"if", false},
+      {"defs", false},
       {"unknown", false}
     ]
 
+    # A project corpus older than these groups lacks them, so each is
+    # skipped by name there rather than failed.
+    newer = ["keys", "match", "contains", "unique", "if", "defs"]
+
     Enum.each(validate_groups, fn {sub, nulls} ->
-      run = if nulls, do: withnull, else: nonull
-      run.("validate", sub, arg1(fn vin -> S.validate(vget(vin, "data"), vget(vin, "spec"), vget(vin, "inj")) end))
+      if sub in newer and not is_map(Map.get(Map.get(spec, "validate", %{}), sub)) do
+        IO.puts(
+          "SKIP validate.#{sub}: corpus predates struct.validate.#{sub} - " <>
+            "refresh .sdk/test/struct from create-sdkgen"
+        )
+      else
+        run = if nulls, do: withnull, else: nonull
+        run.("validate", sub, arg1(fn vin -> S.validate(vget(vin, "data"), vget(vin, "spec"), vget(vin, "inj")) end))
+      end
     end)
 
     groups = for {sub, node} <- Map.get(spec, "validate"), is_map(node), do: sub

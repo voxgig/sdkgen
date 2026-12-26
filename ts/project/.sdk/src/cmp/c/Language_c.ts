@@ -1,5 +1,6 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
+import { typeNames } from '@voxgig/sdkgen'
 
 
 // Octal for a control character, since a hex escape runs on through every
@@ -18,6 +19,39 @@ const RESERVED = new Set([
   'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void',
   'volatile', 'while', 'bool', 'true', 'false',
 ])
+
+
+// Every type name the SDK's public headers declare: core/sdk.h with what it
+// includes, and the feature headers. entity/types.h includes them, so an
+// entity type spelled as one declares it twice.
+const C_SDK_TYPES = new Set<string>([
+  'BinaryApi', 'BinaryCall', 'BinaryExpect', 'BinaryField', 'BinaryHandle',
+  'BinaryHasher', 'BinaryHeader', 'BinaryHeaders', 'BinaryInfo', 'BinaryKept',
+  'BinaryPlugin', 'BinaryReadFn', 'BinaryReadStream', 'BinaryReader',
+  'BinaryResumeEnv', 'BinaryResumeToken', 'BinarySessionDef',
+  'BinarySessionHost', 'BinarySessionState', 'BinarySessionToken', 'BinarySink',
+  'BinarySinkFn', 'BinarySlotDef', 'BinarySource', 'BinaryTransfer', 'BodyItem',
+  'BodyPlan', 'BodyPlanPart', 'BoundaryFn', 'CodecEncodeFn', 'CodecReadFn',
+  'CodecTable', 'Context', 'Control', 'CtxSpec', 'Entity', 'EntityVT',
+  'Feature', 'FeatureVT', 'FetchFn', 'Fetcher', 'Named', 'OpKeys',
+  'Operation', 'OptionDerived', 'OptionDerivedEntries', 'OptionEarlier',
+  'OptionEntry', 'OptionRefusal', 'PNError', 'ParamDef', 'Placement', 'Point',
+  'Response', 'SdkResult', 'Sha2', 'Spec', 'StreamFn', 'TransferFaults',
+  'TransferInt', 'TransferRange', 'TransferSend', 'TransferView', 'Utility',
+  'ValidateReportFn',
+])
+
+
+function isCSdkType(Name: string): boolean {
+  return C_SDK_TYPES.has(Name)
+}
+
+
+// The data type entity/types.h declares for an entity.
+function cTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'c', isCSdkType)[ent?.Name] ??
+    (isCSdkType(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
+}
 
 
 function snake(name: string): string {
@@ -43,10 +77,14 @@ const factory: LanguageCall['factory'] = (x) => String(x.model.name).toLowerCase
   cVarName(x.ent.name) + '(client, NULL)'
 
 
+const cmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'v_map()' :
+  `cmap(${pairs.length}, ${pairs.map(([k, v]) => `${literal(k)}, ${v}`).join(', ')})`
+
+
 const grammar: Grammar = {
   str: (s) => `v_str(${literal(s)})`, int: 'v_num(1)', float: 'v_num(1)',
   bool: 'v_bool(true)', nul: 'v_null()', arr: 'v_list()', obj: 'v_map()',
-  map: (pairs) => `cmap(${pairs.length}, ${pairs.map(([k, v]) => `${literal(k)}, ${v}`).join(', ')})`,
+  map: cmap,
   none: () => 'NULL',
 }
 
@@ -64,6 +102,7 @@ const LANG: Language = {
       ARRAY: 'voxgig_value*',
       OBJECT: 'voxgig_value*',
       ANY: 'voxgig_value*',
+      BINARY: 'BinarySource',
     },
     any: 'voxgig_value*',
   },
@@ -71,6 +110,15 @@ const LANG: Language = {
   string: {
     dollar: '\\044',
     literal,
+  },
+
+  value: {
+    str: grammar.str,
+    num: (n) => `v_num(${n})`,
+    truth: (b) => `v_bool(${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr : `clist(${items.length}, ${items.join(', ')})`,
+    map: cmap,
   },
 
   words: 'snake',
@@ -91,4 +139,6 @@ const LANG: Language = {
 
 export {
   LANG,
+  cTypeName,
+  isCSdkType,
 }

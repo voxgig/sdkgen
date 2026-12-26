@@ -9,6 +9,8 @@ public static partial class SdkUtility
     internal static object? PrepareBodyUtil(Context ctx)
     {
         var op = ctx.Op!;
+        var kind = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "body"), "kind") as string;
+        object? body = null;
 
         if (op.Input == "data")
         {
@@ -18,23 +20,24 @@ public static partial class SdkUtility
             {
                 return RawBodyOf(ctx, ctx.Sources);
             }
-            var body = ctx.Utility!.TransformRequest(ctx);
+            body = ctx.Utility!.TransformRequest(ctx);
 
-            var kind = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "body"), "kind") as string;
             if ("form" == kind || "multipart" == kind)
             {
                 return EncodeBody(ctx, kind, body);
             }
-            return body;
         }
-
-        if (StructUtils.GetProp(ctx.Point, "fields") is List<object?> fields && 0 < fields.Count)
+        else if (StructUtils.GetProp(ctx.Point, "fields") is List<object?> fields && 0 < fields.Count)
         {
-            return MatchBody(ctx, fields);
+            body = MatchBody(ctx, fields);
         }
 
-        return null;
+        return "none" == kind ? UndeclaredBody(body) : body;
     }
+
+    // The definition declares no body, so one goes out only where the call gives
+    // more than the operation's arguments.
+    private static object? UndeclaredBody(object? body) => StructUtils.IsEmpty(body) ? null : body;
 
     // The encoded body, with its content type replacing any the headers carry:
     // a multipart boundary is the encoder's alone to choose.

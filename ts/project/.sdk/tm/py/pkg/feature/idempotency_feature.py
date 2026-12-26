@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import random
+import threading
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -21,6 +22,7 @@ class ProjectNameIdempotencyFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -54,22 +56,27 @@ class ProjectNameIdempotencyFeature(ProjectNameBaseFeature):
         spec.headers[header] = key
 
         client = self.client
-        track = getattr(client, "_idempotency", None)
-        if track is None:
-            track = {"issued": 0, "last": None}
-            client._idempotency = track
-        track["issued"] += 1
-        track["last"] = key
+        with self._lock:
+            track = getattr(client, "_idempotency", None)
+            if track is None:
+                track = {"issued": 0, "last": None}
+                client._idempotency = track
+            track["issued"] += 1
+            track["last"] = key
 
     def _mutating(self, ctx):
-        methods = self.options.get("methods") or ["POST", "PUT", "PATCH", "DELETE"]
+        methods = self.options.get("methods")
+        if methods is None:
+            methods = ["POST", "PUT", "PATCH", "DELETE"]
         method = ""
         if ctx.spec is not None and ctx.spec.method is not None:
             method = str(ctx.spec.method).upper()
         if method != "" and method in methods:
             return True
         opname = ctx.op.name if ctx.op is not None else None
-        ops = self.options.get("ops") or ["create", "update", "remove"]
+        ops = self.options.get("ops")
+        if ops is None:
+            ops = ["create", "update", "remove"]
         return opname in ops
 
     def _existing(self, headers, header):

@@ -34,7 +34,7 @@ function point() {
 }
 
 
-function makeMock(entity: any, restf?: any, config: any = CONFIG) {
+function makeMock(entity: any, restf?: any, config: any = CONFIG, lang = 'ts') {
   const client: any = { _mode: 'live' }
   const utility: any = {
     struct,
@@ -44,7 +44,7 @@ function makeMock(entity: any, restf?: any, config: any = CONFIG) {
   }
   const rootctx: any = { client, utility, config }
 
-  const TestFeature = loadFeature('test')
+  const TestFeature = loadFeature('test', lang)
   const f = new TestFeature()
   f.init(rootctx, { active: true, entity })
 
@@ -193,6 +193,74 @@ describe('feature:test mock semantics', () => {
 })
 
 
+for (const lang of ['ts', 'js']) describe(lang + ': feature:test what a call is matched by', () => {
+  const widget = (op: any) => ({ entity: { widget: { name: 'widget', op } } })
+  const route = (...names: string[]) => ({ points: [{
+    parts: names.flatMap((name) => [name, '{' + name + '}']),
+    args: { params: names.map((name) => ({ name, reqd: true })), query: [] },
+  }] })
+
+  // A seed's keys are text, whatever type the route gives the id.
+  test('a number finds the record its text names', async () => {
+    const call = makeMock({ widget: { 7: { name: 'seven' }, 8: { name: 'eight' } } }, undefined, CONFIG, lang)
+
+    for (const id of [8, '8']) {
+      const load = await call('load', { reqmatch: { id } })
+      strictEqual(load.status, 200)
+      strictEqual(load.data.name, 'eight')
+      strictEqual(load.data.id, '8')
+    }
+    strictEqual((await call('load', { reqmatch: { id: 9 } })).status, 404)
+
+    const changed = await call('update', { reqdata: { id: 7, name: 'sept' } })
+    strictEqual(changed.status, 200)
+    strictEqual((await call('load', { reqmatch: { id: 7 } })).data.name, 'sept')
+
+    strictEqual((await call('remove', { reqmatch: { id: 7 } })).status, 200)
+    strictEqual((await call('load', { reqmatch: { id: 7 } })).status, 404)
+  })
+
+
+  test('a number finds a record that holds the number, or its text, and text only text', async () => {
+    const list = { points: [{ parts: ['widget'], args: { params: [], query: [{ name: 'size', reqd: true }] } }] }
+    const call = makeMock({ widget: { a: { size: 2 }, b: { size: '2' }, c: { size: 3 } } }, undefined,
+      widget({ ...CONFIG.entity.widget.op, list }), lang)
+
+    const ids = async (size: any) => (await call('list', { reqmatch: { size } })).data.map((r: any) => r.id).sort()
+    deepStrictEqual(await ids(2), ['a', 'b'])
+    deepStrictEqual(await ids('2'), ['b'])
+    deepStrictEqual(await ids(4), [])
+  })
+
+
+  // A key stands for one parameter. Where the route takes `{id}` and another
+  // after it, the seed says what the other holds.
+  test('a parameter beside {id} keeps the value its seed gives', async () => {
+    const config = widget({ load: route('id', 'secret', 'filename') })
+    const call = makeMock({ widget: {
+      w1: { secret: 's1', filename: 'one.txt', name: 'one' }, w2: { secret: 's2', name: 'two' },
+    } }, undefined, config, lang)
+
+    const given = await call('load', { reqmatch: { id: 'w1', secret: 's1', filename: 'one.txt' } })
+    strictEqual(given.status, 200)
+    strictEqual(given.data.name, 'one')
+    strictEqual((await call('load', { reqmatch: { id: 'w1', secret: 's1', filename: 'w1' } })).status, 404)
+
+    const filled = await call('load', { reqmatch: { id: 'w2', secret: 's2', filename: 'w2' } })
+    strictEqual(filled.status, 200, 'a seed that leaves the parameter out no longer takes its key')
+  })
+
+
+  test('without {id} in its route, the last parameter is the record\'s key', async () => {
+    const call = makeMock({ widget: { w1: { box: 'b1', page: 'other', name: 'one' } } }, undefined,
+      widget({ load: route('box', 'page') }), lang)
+
+    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'w1' } })).data.name, 'one')
+    strictEqual((await call('load', { reqmatch: { box: 'b1', page: 'other' } })).status, 404)
+  })
+})
+
+
 // An entity that is its bytes, answered and taken at a route with no path
 // parameter: every slot call names the entity's one record.
 const SINGLE = {
@@ -304,6 +372,7 @@ describe('feature:test parity', () => {
   const SINGLE_MARK = "names the entity's one record: the first by key"
   const QUERY = /args\.query|["']query["']/
   const DECLARED = /\bid["']?(?:\s*,\s*|\s+|\.)["']?field\b/
+  const TEXT = /so a number is (?:also tried as its|compared as) text/
 
   test('the site table covers every SDK target', () => {
     const NON_SDK = ['go-cli', 'go-mcp', 'py-data']
@@ -331,6 +400,11 @@ describe('feature:test parity', () => {
       const src = Fs.readFileSync(Path.join(TM, target, rel), 'utf8')
       ok(src.includes('declared identity field') && DECLARED.test(src),
         target + ': the mock no longer reads entity.id.field (' + rel + ')')
+    })
+
+    test(target + ': a number is matched by its text as well', () => {
+      ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
+        target + ': the mock no longer finds a record by a numeric id (' + rel + ')')
     })
   }
 })

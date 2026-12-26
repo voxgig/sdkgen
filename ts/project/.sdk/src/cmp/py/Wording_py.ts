@@ -10,6 +10,7 @@ const quoted = (v: string) => JSON.stringify(v)
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: ({ call, op }) => `Entity operations raise on failure, so wrap them in \`try\` / \`except\`:
 
 \`\`\`python

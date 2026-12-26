@@ -9,6 +9,7 @@
 -- (`keygen`) for deterministic tests.
 
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local IdempotencyFeature = {}
 IdempotencyFeature.__index = IdempotencyFeature
@@ -52,7 +53,10 @@ function IdempotencyFeature:PreRequest(ctx)
     return
   end
 
-  local header = self.options["header"] or "Idempotency-Key"
+  local header = self.options["header"]
+  if type(header) ~= "string" or header == "" then
+    header = "Idempotency-Key"
+  end
   if spec.headers == nil then
     spec.headers = {}
   end
@@ -78,7 +82,7 @@ function IdempotencyFeature:_mutating(ctx)
   local methods = self.options["methods"] or { "POST", "PUT", "PATCH", "DELETE" }
   local method = ""
   if ctx.spec ~= nil and type(ctx.spec.method) == "string" then
-    method = string.upper(ctx.spec.method)
+    method = ascii.upper(ctx.spec.method)
   end
   if method ~= "" then
     for _, m in ipairs(methods) do
@@ -99,9 +103,9 @@ end
 
 
 function IdempotencyFeature:_existing(headers, header)
-  local lower = string.lower(header)
+  local lower = ascii.lower(header)
   for k, v in pairs(headers) do
-    if type(k) == "string" and string.lower(k) == lower then
+    if type(k) == "string" and ascii.lower(k) == lower then
       return v
     end
   end

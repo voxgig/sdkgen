@@ -10,9 +10,11 @@ use Scalar::Util ();
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
+require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/result.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/prepare_headers.pm"));
 
 package ProjectNameUtilities;
 
@@ -34,6 +36,19 @@ sub _plan_body {
   return;
 }
 
+# A server may refuse a content type without a body. A GET, where none does,
+# keeps the client's, and a call that passes a type itself keeps its own.
+sub _drop_unused_type {
+  my ($ctx, $spec) = @_;
+  my $body = $spec->{body};
+  return if defined $body && !Voxgig::Struct::is_none($body) && !Voxgig::Struct::is_jnull($body);
+  return unless 'DELETE' eq ($spec->{method} // '')
+    || 'none' eq (ProjectNameHelpers::gpath($ctx->{point}, 'body.kind') // '');
+  drop_headers($spec->{headers}, 'content-type')
+    unless grep { placed('header', 'content-type') eq $_ } own_names($ctx);
+  return;
+}
+
 $REGISTRY{make_fetch_def} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};
@@ -47,6 +62,7 @@ $REGISTRY{make_fetch_def} = sub {
   return (undef, $err) if $err;
 
   $spec->{url} = $url;
+  _drop_unused_type($ctx, $spec);
 
   my $fetchdef = {
     'url' => $url,

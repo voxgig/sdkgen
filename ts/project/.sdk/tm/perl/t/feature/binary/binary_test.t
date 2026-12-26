@@ -53,11 +53,11 @@ my $JTRUE = Voxgig::Struct::JTRUE();
 my $JFALSE = Voxgig::Struct::JFALSE();
 
 my $PROBE = ProjectNameSDK->new(
-  ProjectNameTestRunner::at_path({ 'base' => 'http://127.0.0.1:1', 'auth' => undef }));
+  ProjectNameTestRunner::at_path({ 'base' => 'http://127.0.0.1:1', 'auth' => { 'active' => 0 } }));
 my $CONFIG = $PROBE->get_root_ctx->{config};
 # The plugins this SDK was generated with, as the active feature holds them.
 my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new(ProjectNameTestRunner::at_path({
-  'base' => 'http://127.0.0.1:1', 'auth' => undef,
+  'base' => 'http://127.0.0.1:1', 'auth' => { 'active' => 0 },
   feature => { binary => { active => $JTRUE } } }))->{_binary}->plugins };
 sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
 
@@ -175,7 +175,7 @@ my $READ = @{ $FOUND->{read} } ? undef : 'this SDK declares no binary slot to re
 
 sub client {
   my ($base, $opts, $sdkopts) = @_;
-  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => $base, auth => undef,
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => $base, auth => { active => 0 },
     %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } } } }));
 }
 
@@ -549,16 +549,16 @@ sub read_cases {
     is(code_of(refused(sub { $h->bytes })), 'binary_truncated', 'refused');
   });
 
-  $add->('past maxBuffer is refused in memory', sub {
+  $add->('past limit.buffer is refused in memory', sub {
     my ($base) = @_;
-    my (undef, $h) = handle(client($base, {}, { maxBuffer => 100 }), $slot);
+    my (undef, $h) = handle(client($base, {}, { limit => { buffer => 100 } }), $slot);
     is(code_of(refused(sub { $h->bytes })), 'binary_too_large', 'refused');
   });
 
-  $add->('past maxBuffer with no declared length is refused as it arrives', sub {
+  $add->('past limit.buffer with no declared length is refused as it arrives', sub {
     my ($base) = @_;
     set_fault('chunked');
-    my (undef, $h) = handle(client($base, {}, { maxBuffer => 100 }), $slot);
+    my (undef, $h) = handle(client($base, {}, { limit => { buffer => 100 } }), $slot);
     is(code_of(refused(sub { $h->bytes })), 'binary_too_large', 'refused');
   });
 
@@ -585,10 +585,10 @@ sub read_cases {
     is($d->{verified} ? 1 : 0, has('digest'), 'verified');
   });
 
-  $add->('requireDigest refuses a file with no digest', sub {
+  $add->('digest.required refuses a file with no digest', sub {
     my ($base) = @_;
     set_fault('nodigest');
-    my (undef, $h) = handle(client($base, { requireDigest => $JTRUE }), $slot);
+    my (undef, $h) = handle(client($base, { digest => { required => $JTRUE } }), $slot);
     is(code_of(refused(sub { $h->bytes })), 'binary_digest_required', 'refused');
   });
 
@@ -707,11 +707,11 @@ sub read_cases {
       is_deeply(listing($dir), [], 'empty');
     });
 
-    $add->('an undeclared length past maxBytes fails, and leaves no partial file', sub {
+    $add->('an undeclared length past size.max fails, and leaves no partial file', sub {
       my ($base) = @_;
       set_fault('chunked');
       my $dir = tmpdir();
-      my (undef, $h) = handle(client($base, { maxBytes => 100 }), $slot);
+      my (undef, $h) = handle(client($base, { size => { max => 100 } }), $slot);
       is(code_of(refused(sub { $h->save("$dir/x.bin") })), 'binary_too_large', 'refused');
       is_deeply(listing($dir), [], 'empty');
     });
@@ -918,9 +918,9 @@ sub write_cases {
       for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
     });
 
-    $add->('a stream source moves past maxBuffer', sub {
+    $add->('a stream source moves past limit.buffer', sub {
       my ($base) = @_;
-      my $sdk = client($base, {}, { maxBuffer => 1024 });
+      my $sdk = client($base, {}, { limit => { buffer => 1024 } });
       my (undef, $h) = handle($sdk, $slot);
       my $n = 0;
       $h->put($sdk->binary->stream(sub { $n++ < 64 ? 'y' x 512 : undef }));
@@ -1333,15 +1333,15 @@ sub hardening_cases {
         for my $bad (-1, 'NaN', 9**9**9, 1.5) {
           my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
           # The options' own validation may refuse a value before any call.
-          my $sdk = eval { via($fetch, { maxBytes => $bad }) };
+          my $sdk = eval { via($fetch, { size => { max => $bad } }) };
           unless ($sdk) {
-            note("H5: maxBytes $bad is refused by the options validation");
+            note("H5: size.max $bad is refused by the options validation");
             next;
           }
           my $reader = (handle($sdk, $read))[1]->stream;
           my $n = 0;
           while (defined(my $c = $reader->read)) { $n += length $c }
-          is($n, length $FILE, "maxBytes $bad");
+          is($n, length $FILE, "size.max $bad");
         }
       }
       my ($calls, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
@@ -1484,7 +1484,7 @@ sub hardening_cases {
       my (undef, $required) = scripted(sub { reply(200, $typed->('content-encoding' => 'gzip',
         %digests), $FILE) });
       is(code_of(refused(sub { (handle(via($required, { identity => $JFALSE,
-        requireDigest => $JTRUE }), $read))[1]->bytes })), 'binary_digest_required', 'required');
+        digest => { required => $JTRUE } }), $read))[1]->bytes })), 'binary_digest_required', 'required');
       for my $listed ('identity, identity', ' IDENTITY ,identity') {
         my (undef, $t) = scripted(sub { reply(200, $typed->('content-encoding' => $listed,
           'repr-digest' => sha('sha-256', $FILE)), $FILE) });
@@ -1838,7 +1838,7 @@ sub hardening_cases {
         is(code_of($r->{err}), 'binary_digest_mismatch', 'a wrong digest of the part');
         ok(!-e $r->{k}{file}, 'no destination');
 
-        $r = $resumed->({ 'content-digest' => $part->('sha-256') }, { requireDigest => $JTRUE });
+        $r = $resumed->({ 'content-digest' => $part->('sha-256') }, { digest => { required => $JTRUE } });
         is(code_of($r->{err}), 'binary_digest_required', 'a digest of the part stood for the file');
         ok(!-e $r->{k}{file}, 'no destination');
         ok($r->{k}{bytes}->() eq $r->{before}, 'the partial as it was');
@@ -1848,7 +1848,7 @@ sub hardening_cases {
         ok(!(($r->{h}->info // {})->{digest} // {})->{verified}, 'a digest of the part verified the file');
 
         for my $alg ('sha-256', 'sha-512') {
-          $r = $resumed->({ 'repr-digest' => sha($alg, $FULL) }, { requireDigest => $JTRUE });
+          $r = $resumed->({ 'repr-digest' => sha($alg, $FULL) }, { digest => { required => $JTRUE } });
           ok(!defined $r->{err}, "$alg: saved");
           ok(slurp($r->{k}{file}) eq $FULL, "$alg: whole");
           is_deeply($r->{h}->info->{digest}, { algorithm => $alg, verified => $JTRUE }, "$alg: verified");
@@ -2384,7 +2384,7 @@ sub hardening_cases {
     $add->('A6: a stream() is recorded as handed over, with no byte count', sub {
       my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-length' => length $FILE), $FILE) });
       my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => 'http://api.test',
-        auth => undef, system => { fetch => $fetch },
+        auth => { active => 0 }, system => { fetch => $fetch },
         feature => { binary => { active => $JTRUE }, metrics => { active => $JTRUE },
           audit => { active => $JTRUE } } }));
       my (undef, $h) = handle($sdk, $read);
@@ -2495,7 +2495,7 @@ sub transport_cases {
           ? +{ %{ json_reply($json) }, json => sub { JSON::PP->new->decode($json) } }
           : reply(200, $typed->(), $FILE) });
         my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => 'http://api.test',
-          auth => undef, system => { fetch => $fetch },
+          auth => { active => 0 }, system => { fetch => $fetch },
           feature => { binary => { active => $JTRUE }, netsim => { active => $JTRUE,
             body => { cut => { after => 10 }, corrupt => { at => 2 } } } } }));
         my $plain = $sdk->direct({ path => '/plain' });

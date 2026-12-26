@@ -169,6 +169,8 @@ impl ServerCertVerifier for PinnedVerifier {
 
 fn tls_config(trust: &TlsTrust) -> Result<Arc<rustls::ClientConfig>, ProjectNameError> {
     let fail = |e: String| ProjectNameError::new("fetch_tls", &format!("tls: {}", e));
+    // ring is the provider ureq uses; the one rustls prefers to it needs a C compiler.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut anchors = Vec::new();
     let authority = if trust.ca.is_empty() {
@@ -382,6 +384,10 @@ fn default_http_fetch(
         let sent = match (&body, plan.take()) {
             (_, Some(plan)) => req.send(plan.open(ctx)),
             (Some(bytes), None) => req.send_bytes(bytes),
+            // A server may refuse a write that does not state its body's length.
+            (None, None) if matches!(method.as_str(), "POST" | "PUT" | "PATCH") => {
+                req.send_bytes(&[])
+            }
             (None, None) => req.call(),
         };
 
@@ -548,7 +554,7 @@ fn default_http_fetch(
     ]))
 }
 
-// A raw body as its bytes, read no further than one byte past maxBuffer, and
+// A raw body as its bytes, read no further than one byte past limit.buffer, and
 // not at all when its declared length is already past it: the raw reader
 // refuses either. Text stays a string; other bytes are a list of byte values.
 fn raw_response(
@@ -692,7 +698,7 @@ pub fn fetcher_util(
         // Caller-supplied transport: called with [url, fetchdef]; returns a
         // transport-shaped response map (an "__err__" entry signals failure).
         // It is a function of values, which hold no reader: a body that
-        // streams reaches it read whole, within maxBuffer, as a Phase 1 body.
+        // streams reaches it read whole, within limit.buffer, as a Phase 1 body.
         let plan = ctx.plan.borrow().clone();
         if let Some(plan) = plan {
             use std::io::Read;

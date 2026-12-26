@@ -20,6 +20,11 @@ public class Spec
     // The query parameters PrepareAuth placed: the credential, which the
     // request sends and the entity's match leaves out.
     public List<string> AuthQuery = new();
+    // Whether the path is a followed link's, not the route's.
+    public bool Followed = false;
+
+    // Field for field: what a field holds is shared.
+    internal Spec Copy() => (Spec)MemberwiseClone();
 
     public Spec(Dictionary<string, object?>? specmap)
     {

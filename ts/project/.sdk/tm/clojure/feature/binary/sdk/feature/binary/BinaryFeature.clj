@@ -46,7 +46,7 @@
     (loop [text (if (neg? at) "" (subs h at)) acc {}]
       (if-let [[whole nm quoted plain] (re-find #"^\s*;\s*([^=;\s]+)\s*=\s*(?:\"((?:[^\"\\]|\\.)*)\"|([^;]*))" text)]
         (recur (subs text (count whole))
-               (let [k (str/lower-case nm)]
+               (let [k (core/lower nm)]
                  (if (contains? acc k) acc
                      (assoc acc k (if (some? quoted) (str/replace quoted #"\\(.)" "$1") (str/trim plain))))))
         (let [i (.indexOf ^String text ";" 1)]
@@ -78,7 +78,7 @@
 (defn offered-digest [header]
   (let [found (into {} (keep (fn [item]
                                (let [[alg value] (str/split item #"=" 2)]
-                                 (when (some? value) [(str/lower-case (str/trim alg)) (str/trim value)])))
+                                 (when (some? value) [(core/lower (str/trim alg)) (str/trim value)])))
                              (str/split (str header) #",")))]
     (when-let [alg (some #(when (contains? found %) %) DIGESTS)]
       (let [v (get found alg)]
@@ -185,10 +185,10 @@
     (cond
       (and encoded require (not resuming))
       (fail ctx "binary_digest_required" (str "The server answered a coded file, whose digest cannot be verified, "
-                                              "and this SDK requires one (option requireDigest)."))
+                                              "and this SDK requires one (option " (core/feature-path "binary" "requireDigest") ")."))
       (and (nil? digest) require (not resuming))
       (fail ctx "binary_digest_required" (str "The server offered no SHA-256 or SHA-512 digest, and this SDK "
-                                              "requires one (option requireDigest)."))
+                                              "requires one (option " (core/feature-path "binary" "requireDigest") ")."))
       (and (some? digest) (nil? (get plugins "digest")) require)
       (fail ctx "binary_feature_inactive" (str "A digest cannot be verified without the binary feature's digest "
                                                "plugin, which this SDK does not have active.")))
@@ -199,7 +199,7 @@
                             :else (assoc info "digest" {"algorithm" (get digest "algorithm") "verified" false})))
     {:length length
      :cap (cond memory mx (nil? length) (core/numeric-option (vs/getprop opts "maxBytes") 1073741824) :else nil)
-     :cap-name (if memory (:path (core/OPTION "limit.buffer")) "maxBytes")
+     :cap-name (if memory (:path (core/OPTION "limit.buffer")) (core/feature-path "binary" "maxBytes"))
      :coded encoded
      :digest (when (and (some? (get plugins "digest")) (not encoded) (not (get digest "invalid"))) digest)}))
 

@@ -30,6 +30,10 @@ class StructCorpusTest {
   companion object {
     const val TEST_JSON_FILE = "SDKREL/.sdk/test/test.json"
 
+    // A project corpus older than these validate groups lacks them, so each
+    // is skipped by name there rather than failed.
+    val NEWER_GROUPS = listOf("keys", "match", "contains", "unique", "if", "defs")
+
     private var RUN: OmniResolver.Run? = null
 
     @Synchronized
@@ -287,6 +291,9 @@ class StructCorpusTest {
     add(tests, "validate", "range", false) { Struct.validate(getp(it, "data"), getp(it, "spec")) }
     add(tests, "validate", "rest", false) { Struct.validate(getp(it, "data"), getp(it, "spec")) }
     add(tests, "validate", "like", false) { Struct.validate(getp(it, "data"), getp(it, "spec")) }
+    for (name in NEWER_GROUPS) {
+      add(tests, "validate", name, false) { Struct.validate(getp(it, "data"), getp(it, "spec")) }
+    }
     add(tests, "validate", "unknown", false) { Struct.validate(getp(it, "data"), getp(it, "spec")) }
 
     // ===== select =====
@@ -377,6 +384,11 @@ class StructCorpusTest {
         val cat = Helpers.toMapAny(run.spec[category])
         assertNotNull(cat, "struct corpus category missing: $category - check .sdk/test/struct/")
         val spec = Helpers.toMapAny(cat!![name])
+        if (null == spec && "validate" == category && name in NEWER_GROUPS) {
+          Assumptions.abort<Any>(
+            "corpus predates struct.validate.$name - refresh .sdk/test/struct from create-sdkgen",
+          )
+        }
         assertNotNull(spec, "struct corpus section missing: $category.$name - check .sdk/test/struct/")
         val set = spec!!["set"]
         assertTrue(

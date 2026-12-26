@@ -1,6 +1,5 @@
 #include "graphql.hpp"
 
-#include <cctype>
 
 #include "../core/sdk.hpp"
 
@@ -16,7 +15,7 @@ std::string graphqlErrorCode(const Value& gqlerr) {
 
   std::string raw = as_str(getp(ext, "code"));
   if (raw.empty()) raw = as_str(getp(ext, "type"));
-  for (auto& ch : raw) ch = (char)std::toupper((unsigned char)ch);
+  for (auto& ch : raw) ch = ascii::upper(ch);
 
   if (raw.find("AUTH") != std::string::npos ||
       raw.find("FORBIDDEN") != std::string::npos ||

@@ -112,7 +112,7 @@ defmodule ${Name}.CleanTest do
           name: ${elixirString(auth.name)}, basic: ${auth.basic}}
 
   @canary %{
-    apikey: "CANARY-APIKEY-k9x2m7q4p1",
+    credential: "CANARY-APIKEY-k9x2m7q4p1",
     secret: "CANARY-SECRET-w3e8r5t2y6",
     header: "CANARY-HEADER-z1x4c7v0b3",
     value: "CANARY-VALUE-n5m8b2v9c4"
@@ -122,8 +122,37 @@ defmodule ${Name}.CleanTest do
 
   # Every form a canary can travel in.
   defp forms_of do
-    Enum.flat_map(Map.values(@canary), fn v -> [v, Base.encode64(v), S.escurl(v)] end) ++
-      [Base.encode64(@canary.apikey <> ":" <> @canary.secret)]
+    canaries = Map.values(@canary) ++ Enum.map(records(), &elem(&1, 1))
+
+    Enum.flat_map(canaries, fn v -> [v, Base.encode64(v), S.escurl(v)] end) ++
+      [Base.encode64(@canary.credential <> ":" <> @canary.secret)]
+  end
+
+  # Every other credential record holds a canary of its own, which the client
+  # registers by the record's secret flag, wherever the model moves it.
+  defp records do
+    case :persistent_term.get({__MODULE__, :records}, nil) do
+      nil ->
+        filled = credential(S.jm([]), true)
+
+        found =
+          ${Name}.Schema.option()
+          |> Enum.sort_by(fn {_id, entry} -> entry["slot"] end)
+          |> Enum.filter(fn {id, entry} ->
+            entry["active"] == true and entry["secret"] == true and
+              not ${Name}.Option.present?(filled, ${Name}.Omni.id_home(id))
+          end)
+          |> Enum.with_index()
+          |> Enum.map(fn {{id, _entry}, i} ->
+            {id, "CANARY-RECORD#{i}-" <> String.replace(id, ~r/[^A-Za-z0-9]/, "") <> "-q7w3e1"}
+          end)
+
+        :persistent_term.put({__MODULE__, :records}, found)
+        found
+
+      found ->
+        found
+    end
   end
 
   defp leaks(text), do: Enum.filter(forms_of(), &String.contains?(text, &1))
@@ -271,9 +300,14 @@ defmodule ${Name}.CleanTest do
        end},
       {"notfound", fn _url, _fd -> {response(404, S.jm(["error", "no such record"]), []), nil} end},
       {"server", fn _url, _fd -> {response(500, S.jm(["error", "boom"]), []), nil} end},
+      # The URL of a client whose key goes in the query.
       {"transport",
        fn url, _fd ->
-         {nil, ${Name}.Error.new("transport", "socket hang up (URL was: \\"" <> url <> "\\")")}
+         {nil,
+          ${Name}.Error.new(
+            "transport",
+            "socket hang up (URL was: \\"" <> url <> "?key=" <> @canary.credential <> "\\")"
+          )}
        end},
       {"notjson",
        fn _url, _fd ->
@@ -285,9 +319,33 @@ defmodule ${Name}.CleanTest do
     ]
   end
 
-  # Offline, as every generated suite is: the test OPTION resolves a required
-  # server variable to test-<name>, and installs no transport.
-  defp offline(opts), do: S.setprop(opts, "test", S.jm(["active", true]))
+  # Offline, as every generated suite is: test mode resolves a required server
+  # variable to test-<name>, and with the test feature off the scenario's own
+  # transport answers.
+  defp offline(opts) do
+    if FH.has_feature("test") do
+      feature = S.getprop(opts, "feature") || S.jm([])
+      test = S.getprop(feature, "test") || S.jm([])
+      if nil == S.getprop(test, "active"), do: S.setprop(test, "active", false)
+      S.setprop(feature, "test", test)
+      S.setprop(opts, "feature", feature)
+    end
+
+    S.setprop(opts, "test", S.jm(["active", true]))
+  end
+
+  # These options with the canary credential at the option the client's scheme
+  # binds it to, and, where \`secret\` is set, the canary secret at its second.
+  defp credential(opts, secret \\\\ false) do
+    ${Name}.Omni.bound(opts, key: @canary.credential, pass: if(secret, do: @canary.secret))
+  end
+
+  # The options the client's set binds, its credential's first.
+  defp keys, do: ${Name}.Omni.set_ids(${Name}.Omni.set_of())
+
+  # The values a sweep's client registers. Where the client takes no
+  # credential, nothing else registers the credential canary the scenarios quote.
+  defp sweep_values, do: S.jt([@canary.value | if(keys() == [], do: [@canary.credential], else: [])])
 
   # A client the sweep cannot build leaves nothing swept: a harness error, not
   # a leak.
@@ -303,45 +361,47 @@ defmodule ${Name}.CleanTest do
   # A signing scheme places no credential in the request: its signature is
   # written on the transport's own copy, which no diagnostic reads.
   defp signs? do
-    sdk = construct(S.jm(["apikey", @canary.apikey, "secret", @canary.secret]))
-    name = S.getpath(${Name}.Omni.at_home(${Name}.options_map(sdk)), "auth.scheme")
-    schemes = S.getprop(S.getprop(${Name}.get_root_ctx(sdk), "config"), "schemes")
+    sdk = construct(credential(S.jm([]), true))
+    name = S.getpath(${Name}.Omni.at_home(${Name}.options(sdk)), "auth.scheme")
 
-    name != nil and S.islist(schemes) and
-      Enum.any?(0..(max(S.size(schemes), 1) - 1), fn i ->
-        sc = S.getelem(schemes, i)
-        S.ismap(sc) and S.getprop(sc, "name") == name and S.getprop(sc, "kind") == "hmac"
-      end)
+    case Enum.find(${Name}.Omni.sets(), &(name != nil and S.getprop(&1, "name") == name)) do
+      nil ->
+        false
+
+      set ->
+        members = ${Name}.Omni.schemes_of(set)
+        members != [] and Enum.all?(members, &(S.getprop(&1, "kind") == "hmac"))
+    end
   end
 
   # Every diagnostic feature this SDK ships, switched on with a capturing sink.
   defp diagnostics(sinks) do
-    capture = fn name -> fn rec -> add(sinks, data_forms(name, rec)) end end
     feature = S.jm([])
 
     on = fn name, kvs ->
       if FH.has_feature(name), do: S.setprop(feature, name, S.jm(["active", true] ++ kvs))
     end
 
-    on.("log", ["logger", capture.("log")])
-    on.("debug", ["onEntry", capture.("debug"), "trace", true])
-    on.("audit", ["sink", capture.("audit")])
-    on.("telemetry", ["exporter", capture.("telemetry")])
-    on.("cost", ["sink", capture.("cost")])
+    on.("log", ["logger", capture(sinks, "log")])
+    on.("debug", ["sink", capture(sinks, "debug"), "trace", true])
+    on.("audit", ["sink", capture(sinks, "audit")])
+    on.("telemetry", ["exporter", capture(sinks, "telemetry")])
+    on.("cost", ["sink", capture(sinks, "cost")])
     on.("metrics", [])
     on.("clienttrack", [])
+    on.("retry", ["count", 1, "delay", S.jm(["min", 0])])
     feature
   end
 
+  defp capture(sinks, name), do: fn rec -> add(sinks, data_forms(name, rec)) end
+
   defp make_sdk(respond, sinks, cleanopts, extra \\\\ [], auth \\\\ nil) do
     feature = diagnostics(sinks)
-    clean = S.jm(["values", @canary.value])
+    clean = S.jm(["values", sweep_values()])
     Enum.each(cleanopts, fn {k, v} -> S.setprop(clean, k, v) end)
 
     opts =
       S.jm([
-        "apikey", @canary.apikey,
-        "secret", @canary.secret,
         "headers", S.jm(["X-Custom-Token", @canary.header]),
         "clean", clean,
         "feature", feature,
@@ -350,7 +410,9 @@ defmodule ${Name}.CleanTest do
       ])
 
     if auth != nil, do: S.setprop(opts, "auth", auth)
-    construct(opts)
+    withcred = credential(opts, true)
+    Enum.each(records(), fn {id, value} -> S.setpath(withcred, ${Name}.Omni.id_home(id), value) end)
+    construct(withcred)
   end
 
   # A fresh struct node of the match, since an operation may keep what it is
@@ -369,10 +431,9 @@ ${candidates(Name, entity, model)}
   defp usable_op do
     plain =
       construct(
-        S.jm([
-          "apikey", @canary.apikey,
-          "utility", S.jm(["fetcher", fn _c, _u, _f -> {response(200, S.jm(["id", "i1"]), []), nil} end])
-        ])
+        credential(
+          S.jm(["utility", S.jm(["fetcher", fn _c, _u, _f -> {response(200, S.jm(["id", "i1"]), []), nil} end])])
+        )
       )
 
     Enum.find_value(candidates(), fn {name, acc, op, params} ->
@@ -394,7 +455,7 @@ ${candidates(Name, entity, model)}
   # The first operation with a point that sends a raw body the model marks
   # binary, with every path parameter of that point filled in.
   defp binary_op do
-    config = S.getprop(${Name}.get_root_ctx(construct(S.jm(["apikey", @canary.apikey]))), "config")
+    config = S.getprop(${Name}.get_root_ctx(construct(credential(S.jm([])))), "config")
 
     Enum.find_value(candidates(), fn {name, acc, op, _params} ->
       opname = List.last(String.split(name, "."))
@@ -439,7 +500,7 @@ ${candidates(Name, entity, model)}
       "init", fn _ctx, _opts -> nil end,
       "PreDone", fn ctx ->
         S.setprop(S.getprop(ctx, "result"), "stream",
-          fn -> Stream.map([1], fn _ -> raise "stream saw " <> @canary.apikey end) end)
+          fn -> Stream.map([1], fn _ -> raise "stream saw " <> @canary.credential end) end)
       end
     ])
   end
@@ -546,6 +607,7 @@ ${candidates(Name, entity, model)}
           ctrl = mkctrl.()
           err = drive(sdk, target, ctrl, sinks)
           add(sinks, forms("sdk", sdk))
+          add(sinks, data_forms("retry", S.getprop(sdk, "_retry")))
           key = sname <> "/" <> vname
           errors = if err != nil, do: Map.put(errors, key, err), else: errors
           ex = S.getprop(ctrl, "explain")
@@ -555,23 +617,31 @@ ${candidates(Name, entity, model)}
       end)
 
     # A name given at run time replaces the declared one: the match leaves
-    # out whichever name prepare_auth placed.
+    # out whichever name prepare_auth placed. A set of several schemes takes
+    # no name.
     [{_ok, ok_respond} | _] = scenarios()
-    drive(make_sdk(ok_respond, sinks, [], [], S.jm(["name", "zzcred"])), target, S.jm([]), sinks)
+
+    if length(${Name}.Omni.schemes_of(${Name}.Omni.set_of())) < 2 do
+      drive(make_sdk(ok_respond, sinks, [], [], S.jm(["name", "zzcred"])), target, S.jm([]), sinks)
+    end
 
     # A credential mistyped as a map is rejected by validation, whose message
     # quotes the value it rejected.
-    rejected =
-      try do
-        ${Name}.new(${Name}.Omni.at_path(
-          offline(S.jm(["apikey", S.jm(["value", @canary.apikey]), "clean", S.jm(["values", @canary.value])]))))
-        nil
-      rescue
-        e -> e
-      end
+    with [id | _] <- keys() do
+      mistyped = S.jm(["clean", S.jm(["values", S.jt([@canary.value])])])
+      S.setpath(mistyped, ${Name}.Omni.id_home(id), S.jm(["value", @canary.credential]))
 
-    assert rejected != nil, "a credential mistyped as a map should be rejected"
-    add(sinks, forms("rejected", rejected))
+      rejected =
+        try do
+          ${Name}.new(${Name}.Omni.at_path(offline(mistyped)))
+          nil
+        rescue
+          e -> e
+        end
+
+      assert rejected != nil, "a credential mistyped as a map should be rejected"
+      add(sinks, forms("rejected", rejected))
+    end
 
     # An error a feature hook raises, quoting the request, skips make_error.
     [{_name, ok} | _] = scenarios()
@@ -620,12 +690,13 @@ ${candidates(Name, entity, model)}
 
     bare =
       construct(
-        S.jm([
-          "apikey", @canary.apikey,
-          "secret", @canary.secret,
-          "headers", S.jm(["X-Custom-Token", @canary.header]),
-          "utility", S.jm(["fetcher", fn _ctx, url, fd -> notfound_respond.(url, fd) end])
-        ])
+        credential(
+          S.jm([
+            "headers", S.jm(["X-Custom-Token", @canary.header]),
+            "utility", S.jm(["fetcher", fn _ctx, url, fd -> notfound_respond.(url, fd) end])
+          ]),
+          true
+        )
       )
 
     barerr = drive(bare, target, S.jm([]), sinks)
@@ -638,16 +709,25 @@ ${candidates(Name, entity, model)}
     add(sinks, forms("direct", S.getprop(direct, "err")))
 
     # The clean registry holds every credential in plain form, and is no option.
-    held = ${Name}.Omni.at_home(${Name}.options_map(construct(S.jm(["apikey", @canary.apikey]))))
+    held = ${Name}.Omni.at_home(${Name}.options(construct(credential(S.jm([])))))
     heldjson = S.jsonify(held)
-    assert S.getprop(held, "apikey") == @canary.apikey
-    assert leaks(String.replace(heldjson, @canary.apikey, "", global: false)) == [],
-           "options_map carries a credential beyond the option the caller set: " <> heldjson
+
+    with [id | _] <- keys() do
+      assert ${Name}.Option.walk(held, ${Name}.Omni.id_home(id)) == @canary.credential
+    end
+    assert leaks(String.replace(heldjson, @canary.credential, "", global: false)) == [],
+           "options/1 carries a credential beyond the option the caller set: " <> heldjson
 
     all = sink_list(sinks)
     leaked = Enum.filter(all, fn s -> leaks(s.text) != [] end)
 
     IO.puts("clean: swept #{length(all)} surface(s), #{length(leaked)} leak(s)")
+    paths = Enum.map(records(), fn {id, _value} -> ${Name}.Omni.path_of(id) end)
+
+    IO.puts(
+      "clean: #{length(paths)} other credential record(s) carried a canary" <>
+        if(paths == [], do: "", else: ": " <> Enum.join(paths, ", "))
+    )
 
     assert leaked == [],
            "credential leaked through: " <>
@@ -680,6 +760,13 @@ ${candidates(Name, entity, model)}
     assert S.getpath(nested, "err.code") == "nested:" <> @mask
     assert header(S.getprop(barerr.spec, "headers"), "x-custom-token") == @mask
 
+    if FH.has_feature("retry") do
+      retried = make_sdk(transport_respond, S.jt([]), [])
+      drive(retried, target, S.jm([]), S.jt([]))
+      kept = S.getprop(S.getelem(S.getprop(S.getprop(retried, "_retry"), "retries"), 0), "error")
+      assert String.contains?(kept, "?key=" <> @mask), "the retry record reads: " <> kept
+    end
+
     explained = explains["ok/explain"]
     result = if explained != nil, do: S.getprop(explained, "result"), else: nil
     assert S.ismap(result), "the explain record should carry the result"
@@ -706,14 +793,15 @@ ${candidates(Name, entity, model)}
     unless @auth.suppressed or signs?() do
       text = S.jsonify(err.spec)
 
-      assert String.contains?(text, @canary.apikey) or
-               String.contains?(text, Base.encode64(@canary.apikey <> ":" <> @canary.secret)),
+      assert String.contains?(text, @canary.credential) or
+               Enum.any?(records(), fn {_id, value} -> String.contains?(text, value) end) or
+               String.contains?(text, Base.encode64(@canary.credential <> ":" <> @canary.secret)),
              "the raw spec should carry the credential when clean is off"
     end
   end
 
   test "a registered value used as a property name is masked, collisions kept" do
-    cfg = ${Name}.Utility.make_clean_config(S.jm(["keys", "key,secret,token"]))
+    cfg = ${Name}.Utility.make_clean_config(S.jm(["keys", S.jt(["key", "secret", "token"])]))
     ctx = S.jm(["cleancfg", cfg])
     ${Name}.Utility.clean_add_impl(ctx, "ZZVAL-abc123")
     ${Name}.Utility.clean_add_impl(ctx, "ZZVAL-xyz789")
@@ -725,40 +813,42 @@ ${candidates(Name, entity, model)}
   end
 
   # A feature's name is not a field name: a feature called secrets does not
-  # make its settings secret, though a sensitive field inside it still is. An
-  # entity block, of entity settings or seeded records, is not read at all, and
-  # nor are rbac's rules, keyed by entity and operation names.
+  # make its settings secret, though a sensitive field inside it still is.
+  # Seeded records keyed by entity name and id are not read at all, and nor
+  # are rbac's rules, keyed by entity and operation names.
   test "a feature's name is read as a name" do
     record = S.jm(["zztoken", S.jm(["ZZTOKEN01", S.jm(["note", "PLAINRECORD-t5r3e1w9"])])])
 
     client =
       construct(
-        S.jm([
-          "apikey", @canary.apikey,
-          "feature",
+        credential(
           S.jm([
-            "secrets", S.jm(["active", false, "name", "ZZNAME-feat123",
-                             "providers", S.jt([S.jm(["name", "static", "token", "ZZTOKEN-feat456"])])]),
-            "rbac", S.jm(["active", false, "rules", S.jm(["zztoken.load", "PLAINRULE-k7j5h3g1"])]),
-            "test", S.jm(["active", false, "entity", record])
-          ]),
-          "entity", S.jm(["zztoken", S.jm(["alias", S.jm(["zzkey", "PLAINALIAS-m2n4b6v8"])])])
-        ])
+            "feature",
+            S.jm([
+              "secrets", S.jm(["active", false, "providers",
+                               S.jt([S.jm(["name", "ZZNAME-feat123", "token", "ZZTOKEN-feat456"])])]),
+              "rbac", S.jm(["active", false, "rules", S.jm(["zztoken.load", "PLAINRULE-k7j5h3g1"])]),
+              "test", S.jm(["active", false, "entity", record])
+            ])
+          ])
+        )
       )
 
     ctx = ${Name}.get_root_ctx(client)
     assert ${Name}.Utility.clean_impl(ctx, "ZZNAME-feat123 ZZTOKEN-feat456") == "ZZNAME-feat123 " <> @mask
     assert ${Name}.Utility.clean_impl(ctx, "record PLAINRECORD-t5r3e1w9") == "record PLAINRECORD-t5r3e1w9"
-    assert ${Name}.Utility.clean_impl(ctx, "alias PLAINALIAS-m2n4b6v8") == "alias PLAINALIAS-m2n4b6v8"
     assert ${Name}.Utility.clean_impl(ctx, "rule PLAINRULE-k7j5h3g1") == "rule PLAINRULE-k7j5h3g1"
   end
 
+  # In test mode, where a required option is not asked for.
   test "the generated config's own clean block is honoured" do
     config =
-      S.jm(["options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", "zzsens", "values", "CONFIG-SEEDED-1"])]))])
+      S.jm(["options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", S.jt(["zzsens"]), "values", S.jt(["CONFIG-SEEDED-1"])])]))])
 
-    ctx =
-      S.jm(["config", config, "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", "CALLER-SEEDED-2"])]))])
+    options =
+      ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", S.jt(["CALLER-SEEDED-2"])]), "test", S.jm(["active", true])]))
+
+    ctx = S.jm(["config", config, "options", options])
 
     S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
     cctx = ctx
@@ -769,8 +859,9 @@ ${candidates(Name, entity, model)}
     out = ${Name}.Utility.clean_impl(cctx, S.jm(["my_zzsens", "x", "other", "y"]))
     assert S.getprop(out, "my_zzsens") == @mask
     assert S.getprop(out, "other") == "y"
-    assert S.getpath(config, "options." <> ${Name}.Omni.path_of("clean.keys")) == "zzsens"
-    assert S.getpath(config, "options." <> ${Name}.Omni.path_of("clean.values")) == "CONFIG-SEEDED-1"
+    listed = fn path -> Enum.map(H.entries(S.getpath(config, "options." <> ${Name}.Omni.path_of(path))), &elem(&1, 1)) end
+    assert listed.("clean.keys") == ["zzsens"]
+    assert listed.("clean.values") == ["CONFIG-SEEDED-1"]
   end
 
   # A clean setting is configuration, not a credential, wherever the model
@@ -778,7 +869,7 @@ ${candidates(Name, entity, model)}
   test "a clean setting registers nothing where the model places it" do
     ctx =
       S.jm(["config", S.jm(["options", S.jm([])]),
-            "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", "key,pass"])]))])
+            "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", S.jt(["key", "pass"])])]))])
 
     S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
     assert ${Name}.Utility.clean_impl(ctx, "a key,pass b") == "a key,pass b"
@@ -786,7 +877,7 @@ ${candidates(Name, entity, model)}
   end
 
   test "clean_add_sensitive registers every scalar under a sensitive name, at any depth" do
-    cfg = ${Name}.Utility.make_clean_config(S.jm(["keys", "key,secret,token"]))
+    cfg = ${Name}.Utility.make_clean_config(S.jm(["keys", S.jt(["key", "secret", "token"])]))
     ctx = S.jm(["cleancfg", cfg])
 
     ${Name}.Utility.clean_add_sensitive(ctx, S.jm([
@@ -972,7 +1063,7 @@ ${candidates(Name, entity, model)}
   # The handle is reached through the entity's module, since an SDK with no
   # slot has none.
   defp binary_slots do
-    config = S.getprop(${Name}.get_root_ctx(construct(S.jm(["apikey", @canary.apikey]))), "config")
+    config = S.getprop(${Name}.get_root_ctx(construct(credential(S.jm([])))), "config")
 
     accessors =
       Enum.reduce(candidates(), %{}, fn {name, acc, _op, _params}, found ->
@@ -980,7 +1071,7 @@ ${candidates(Name, entity, model)}
         Map.put_new(found, entname, acc)
       end)
 
-    plain = construct(S.jm(["apikey", @canary.apikey]))
+    plain = construct(credential(S.jm([])))
 
     for {entname, acc} <- Enum.sort(accessors), mod = S.getprop(acc.(plain), "_module"), slot_module?(mod),
         {name, slot} <- Enum.sort(mod.binary_slots()),
@@ -1084,19 +1175,20 @@ ${candidates(Name, entity, model)}
     S.setprop(feature, "binary", S.jm(["active", false, "hosts", S.jt(if(listed, do: [@cap_host], else: []))]))
     # Live, a signing scheme is refused without its feature.
     if signs?(), do: S.setprop(feature, "hmac", S.jm(["active", true]))
-    clean = S.jm(["values", @canary.value])
+    clean = S.jm(["values", sweep_values()])
     Enum.each(cleanopts, fn {k, v} -> S.setprop(clean, k, v) end)
 
     ${Name}.Omni.extended_client(
-      S.jm([
-        "base", "https://api.example.test",
-        "apikey", @canary.apikey,
-        "secret", @canary.secret,
-        "feature", feature,
-        "extend", S.jt([capture_feature(sinks)]),
-        "clean", clean,
-        "system", S.jm(["fetch", fetch])
-      ])
+      credential(
+        S.jm([
+          "base", "https://api.example.test",
+          "feature", feature,
+          "extend", S.jt([capture_feature(sinks)]),
+          "clean", clean,
+          "system", S.jm(["fetch", fetch])
+        ]),
+        true
+      )
     )
   end
 
@@ -1141,7 +1233,7 @@ ${candidates(Name, entity, model)}
 
   test "the sweep can see a capability URL: clean switched off shows it" do
     case binary_slots() do
-      [] -> :ok
+      [] -> IO.puts("clean: capability skipped, this SDK declares no binary slot")
       [slot | _] -> sweep_capability_blind(slot)
     end
   end

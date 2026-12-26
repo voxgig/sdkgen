@@ -12,20 +12,23 @@ main: kit: feature: paging: {
   config: {
     options: {
       active: *false | boolean
-      pageParam: 'page'
-      limitParam: 'limit'
-      cursorParam: 'cursor'
-      startPage: 1
+      pageParam: *'page' | string
+      limitParam: *'limit' | string
+      cursorParam: *'cursor' | string
+      startPage: *1 | number
+
+      # which operations paginate
+      ops: *['list'] | [&: string]
 
       # how a body `next` is read: 'auto', 'cursor' or 'url'
-      next: 'auto'
+      next: *'auto' | string
 
       # GraphQL (relay) list ops paginate through operation variables
       # rather than query parameters. These name the variables to bind;
       # the cursor/hasMore response paths come from the model's per-op
       # page descriptor.
-      afterVar: 'after'
-      firstVar: 'first'
+      afterVar: *'after' | string
+      firstVar: *'first' | string
     }
   }
 
@@ -39,7 +42,6 @@ main: kit: feature: paging: {
 main: kit: feature: paging: config: optspec: {
   # page size to request
   limit: '`$NUMBER`'
-  # which operations paginate
   ops: '`$LIST`'
 }
 

@@ -49,7 +49,7 @@ defmodule ${Name}.${EName}DirectTest do
       {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> canned end, "body", body]), nil}
     end
 
-    ${Name}.new(${Name}.Omni.at_path(S.jm(["auth", nil, "base", "http://localhost:8080", "system", S.jm(["fetch", fetch])])))
+    ${Name}.new(${Name}.Omni.at_path(S.jm(["auth", ${Name}.Omni.auth_off(), "base", "http://localhost:8080", "system", S.jm(["fetch", fetch])])))
   end
 `)
 

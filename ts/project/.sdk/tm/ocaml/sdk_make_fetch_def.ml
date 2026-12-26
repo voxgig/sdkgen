@@ -25,6 +25,16 @@ let plan_body (ctx : ctx) (plan : body_plan) (fetchdef : value) : unit =
   if Sdk_binary.plan_replayable plan then
     setp fetchdef "reopen" (Func (fun _ _ _ _ -> reader ()))
 
+(* A server may refuse a content type without a body. A GET, where none does,
+ * keeps the client's, and a call that passes a type itself keeps its own. *)
+let drop_unused_type (ctx : ctx) (sp : spec) : unit =
+  let undeclared = getp (getp ctx.c_point "body") "kind" = Str "none" in
+  let bare = Option.is_none sp.sp_plan && is_nullish sp.sp_body
+             && (sp.sp_method = "DELETE" || undeclared) in
+  if bare && not (List.mem (Sdk_prepare_headers.placed "header" "content-type")
+                    (Sdk_prepare_headers.own_names ctx)) then
+    Sdk_prepare_headers.drop_headers sp.sp_headers ["content-type"]
+
 let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
   match ctx.c_spec with
   | None -> (Noval, Some (ctx_make_error ctx "fetchdef_no_spec" "Expected context spec property to be defined."))
@@ -35,6 +45,7 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
      | (_, Some err) -> (Noval, Some err)
      | (url, None) ->
        spec.sp_url <- url;
+       drop_unused_type ctx spec;
        let fetchdef = jo [("url", Str url); ("method", Str spec.sp_method); ("headers", spec.sp_headers)] in
        (match ctx.c_ctrl.ctrl_transfer with
         | Map _ as t ->

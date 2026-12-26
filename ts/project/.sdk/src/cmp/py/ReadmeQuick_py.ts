@@ -32,7 +32,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   const apikeyImport = showKey ? `import os\n` : ''
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

@@ -1,6 +1,8 @@
 import { snakify } from 'jostraca'
 import { KIT, depluralize } from '@voxgig/apidef'
 
+import { pointSelect } from './sentArg'
+
 
 function pointIsGraphql(point: any): boolean {
   return 'graphql' === point?.k
@@ -39,7 +41,7 @@ function ownField(point: any, entityName: string, opname: string): boolean {
 
 
 function pointExist(point: any): string[] {
-  const exist = point?.q?.exist
+  const exist = pointSelect(point)?.exist
   return Array.isArray(exist) ? exist.map(String) : []
 }
 

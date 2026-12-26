@@ -6,8 +6,8 @@
 // overwritten (case-insensitive). The key generator is injectable (`keygen`).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +29,7 @@ typedef struct {
 static char* str_upper(const char* s) {
   size_t n = strlen(s);
   char* r = (char*)malloc(n + 1);
-  for (size_t i = 0; i < n; i++) r[i] = (char)toupper((unsigned char)s[i]);
+  for (size_t i = 0; i < n; i++) r[i] = (char)ascii_upper((unsigned char)s[i]);
   r[n] = '\0';
   return r;
 }
@@ -48,13 +48,13 @@ static bool option_list_match(voxgig_value* options, const char* key,
       voxgig_value* item = l->items[i];
       if (voxgig_is_string(item)) {
         const char* s = voxgig_as_string(item);
-        if (ci ? (strcasecmp(s, needle) == 0) : (strcmp(s, needle) == 0)) return true;
+        if (ci ? (ascii_casecmp(s, needle) == 0) : (strcmp(s, needle) == 0)) return true;
       }
     }
     return false;
   }
   for (size_t i = 0; i < ndefaults; i++) {
-    if (ci ? (strcasecmp(defaults[i], needle) == 0) : (strcmp(defaults[i], needle) == 0))
+    if (ci ? (ascii_casecmp(defaults[i], needle) == 0) : (strcmp(defaults[i], needle) == 0))
       return true;
   }
   return false;

@@ -45,11 +45,15 @@ defmodule ProjectName.Feature.Ratelimit do
 
     # Refill, then reserve this call's token before any wait: a negative
     # count is the calls already queued, so overlapping calls pace in turn.
-    now = F.now(f)
-    elapsed = now - S.getprop(f, "last")
-    S.setprop(f, "last", now)
-    tokens = min(burst, S.getprop(f, "tokens") + elapsed / 1000 * rate) - 1
-    S.setprop(f, "tokens", tokens)
+    tokens =
+      F.locked(f, fn ->
+        now = F.now(f)
+        elapsed = now - S.getprop(f, "last")
+        S.setprop(f, "last", now)
+        tokens = min(burst, S.getprop(f, "tokens") + elapsed / 1000 * rate) - 1
+        S.setprop(f, "tokens", tokens)
+        tokens
+      end)
 
     if tokens < 0 do
       wait_ms = ceil(-tokens / rate * 1000)
@@ -62,9 +66,12 @@ defmodule ProjectName.Feature.Ratelimit do
 
   defp track(f, wait_ms) do
     client = S.getprop(f, "client")
-    track = F.track_node(client, "_ratelimit", S.jm(["throttled", 0, "waitMs", 0]))
-    S.setprop(track, "throttled", S.getprop(track, "throttled") + 1)
-    S.setprop(track, "waitMs", S.getprop(track, "waitMs") + wait_ms)
+
+    F.locked(f, fn ->
+      track = F.track_node(client, "_ratelimit", S.jm(["throttled", 0, "waitMs", 0]))
+      S.setprop(track, "throttled", S.getprop(track, "throttled") + 1)
+      S.setprop(track, "waitMs", S.getprop(track, "waitMs") + wait_ms)
+    end)
   end
 
   # Python `v or default`: falsy = nil, false, 0, 0.0, "".

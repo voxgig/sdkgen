@@ -36,8 +36,14 @@ enum SdkRunner {
     }.map { $0.element }
   }
 
-  // Options a test writes at the generator's paths, at this SDK's model paths.
+  // Options a test writes at the generator's paths, at this SDK's model paths,
+  // with each one this SDK requires that the test leaves out.
   static func atPath(_ opts: VMap?) -> VMap {
+    filled(asGiven(opts))
+  }
+
+  // The same with nothing added: for a test whose subject is an option left out.
+  static func asGiven(_ opts: VMap?) -> VMap {
     moved(opts, TO_PATH)
   }
 
@@ -46,9 +52,92 @@ enum SdkRunner {
     moved(opts, TO_HOME)
   }
 
-  // Where this SDK's model sets what the generator sets at a path, and back.
-  static func pathOf(_ home: String) -> String {
-    renamed(home, TO_PATH)
+  private static func schemes() -> [Value] {
+    gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
+  }
+
+  // The sets of schemes a client chooses between.
+  static func sets() -> [Value] {
+    gp(SdkConfig.sharedConfig(), "sets").asList?.items ?? []
+  }
+
+  // The option ids the first set binds, a key or user slot before a secret.
+  private static let SLOTS = ["key", "token", "user", "id", "pass", "secret"]
+  private static let BOUND: [String] = sets().first.map { setIds($0) } ?? slotIds(schemes().first)
+
+  // A scheme's options by slot, the credential's slot first.
+  static func slotIds(_ scheme: Value?) -> [String] {
+    guard let slots = scheme.flatMap({ gp($0, "slot").asMap }) else { return [] }
+    var pairs: [(slot: String, id: String)] = []
+    for (slot, id) in slots.entries {
+      if let id = id.asString { pairs.append((slot: slot, id: id)) }
+    }
+    let rank = { (slot: String) -> Int in SLOTS.firstIndex(of: slot) ?? -1 }
+    return pairs.enumerated().sorted {
+      rank($0.element.slot) != rank($1.element.slot)
+        ? rank($0.element.slot) < rank($1.element.slot) : $0.offset < $1.offset
+    }.map { $0.element.id }
+  }
+
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  static func setIds(_ set: Value?) -> [String] {
+    var ids: [String] = []
+    for scheme in setSchemes(set?.asMap) {
+      let kind = gp(scheme, "kind").asString ?? ""
+      let bound: [String] = "client" == kind || "refresh" == kind
+        ? [gpath(scheme, "slot", "token").asString ?? ""]
+        : slotIds(.map(scheme))
+      for id in bound where "" != id && !ids.contains(id) {
+        ids.append(id)
+      }
+    }
+    return ids
+  }
+
+  // Each option by its id and by each path it was set at. An earlier path
+  // several options list names the one the first scheme binds, else the first.
+  private static let BYNAME: [String: OptionEntry] = {
+    var out = OPTION
+    let claims = { (entry: OptionEntry) -> Int in BOUND.contains(entry.id) ? 0 : 1 }
+    let ordered = OPTION_ENTRIES.enumerated().sorted {
+      claims($0.element) != claims($1.element)
+        ? claims($0.element) < claims($1.element) : $0.offset < $1.offset
+    }.map { $0.element }
+    for entry in ordered {
+      for was in entry.was where true != out[was]?.active {
+        out[was] = entry
+      }
+    }
+    return out
+  }()
+
+  // The earlier names a message can quote: camel-cased or dotted, never a word.
+  private static let QUOTED: [String] = BYNAME.keys
+    .filter { $0 != BYNAME[$0]?.id && nil != $0.range(of: "[A-Z.]", options: .regularExpression) }
+    .sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+
+  // A feature's option by the key its source reads, where no id or earlier
+  // path names it.
+  private static let BYKEY: [String: String] = {
+    var out: [String: String] = [:]
+    for entry in OPTION_ENTRIES where entry.active {
+      guard let feature = entry.feature, let key = entry.key else { continue }
+      let name = "feature." + feature + "." + key
+      if nil == BYNAME[name] { out[name] = entry.id }
+    }
+    return out
+  }()
+
+  // Where this SDK sets an option a test names by its id or by a path it was
+  // set at, and back. A name no option has, beneath one that has, follows it.
+  static func pathOf(_ name: String) -> String {
+    var head: String? = nil
+    for known in BYNAME.keys where name == known || name.hasPrefix(known + ".") {
+      if let had = head, had.count >= known.count { continue }
+      head = known
+    }
+    guard let found = head, let entry = BYNAME[found] else { return renamed(name, TO_PATH) }
+    return entry.path + String(name.dropFirst(found.count))
   }
 
   static func homeOf(_ path: String) -> String {
@@ -66,10 +155,68 @@ enum SdkRunner {
   }
 
   // Deepest first, each value leaves the maps it emptied and merges into a map
-  // already at its new path. A feature list is moved as the map it names.
+  // already at its new path.
   private static func moved(_ opts: VMap?, _ moves: [(from: String, to: String)]) -> VMap {
-    let out = clone(.map(opts ?? VMap())).asMap ?? VMap()
-    if moves.isEmpty { return out }
+    let given = opts ?? VMap()
+    if moves.isEmpty { return clone(.map(given)).asMap ?? VMap() }
+    return changed(given) { out in
+      for move in moves {
+        if let val = take(out, keys(move.from)) {
+          put(out, keys(move.to), val)
+        }
+      }
+    }
+  }
+
+  // The options the model requires, each with the value a test that leaves it out gives.
+  private static let ASKED = OPTION_ENTRIES.filter { !$0.example.isNoval }
+
+  // Options at their paths, with the example of each required one a live client
+  // lacks: a feature's only where they, or the model, turn the feature on, and
+  // for the scheme the set their own credential chooses.
+  static func filled(_ opts: VMap) -> VMap {
+    if ASKED.isEmpty { return opts }
+    return changed(opts) { out in
+      let mocked = ["test.active", "feature.test.active"].contains {
+        Value.bool(true) == optionWalk(.map(out), pathOf($0))
+      }
+      if mocked { return }
+      for asked in ASKED where vacant(out, asked.path) {
+        if let feature = asked.feature, !turnedOn(out, feature) { continue }
+        var name = ""
+        if "auth.scheme" == asked.id, let set = setOf(out) {
+          name = gp(set, "name").asString ?? ""
+        }
+        put(out, keys(asked.path), name.isEmpty ? clone(asked.example) : .string(name))
+      }
+    }
+  }
+
+  // Whether a value put at a path would replace none.
+  private static func vacant(_ opts: VMap, _ path: String) -> Bool {
+    var node = Value.map(opts)
+    for key in keys(path) {
+      guard let map = node.asMap else { return false }
+      guard let next = map.entries[key] else { return true }
+      node = next
+    }
+    return node.isNoval
+  }
+
+  // The options of a client that sets none, read once.
+  private static let STARTED: VMap? = (try? ProjectNameSDK.testSDK(nil, nil))?.options()
+
+  private static func turnedOn(_ opts: VMap, _ name: String) -> Bool {
+    let path = pathOf("feature." + name + ".active")
+    let given = optionWalk(.map(opts), path)
+    if !isNil(given) { return Value.bool(true) == given }
+    guard let started = STARTED else { return false }
+    return Value.bool(true) == optionWalk(.map(started), path)
+  }
+
+  // A copy of options, changed while a feature list is the map it names.
+  private static func changed(_ opts: VMap, _ change: (VMap) -> Void) -> VMap {
+    let out = clone(.map(opts)).asMap ?? VMap()
     let named = { (item: Value) -> String? in item.asMap?.entries["name"]?.asString }
     let list = out.entries["feature"]?.asList?.items
     if let list = list {
@@ -81,11 +228,7 @@ enum SdkRunner {
       }
       out.entries["feature"] = .map(fmap)
     }
-    for move in moves {
-      if let val = take(out, keys(move.from)) {
-        put(out, keys(move.to), val)
-      }
-    }
+    change(out)
     if let list = list {
       let fmap = out.entries["feature"]?.asMap ?? VMap()
       var listed: [String] = []
@@ -161,14 +304,14 @@ enum SdkRunner {
   // retires that option, each active one joins the client after construction,
   // at the end of its features, as the constructor would have added it.
   static func extendedClient(
-    _ opts: VMap?, _ build: (VMap) -> ProjectNameSDK = { ProjectNameSDK($0) }
-  ) -> ProjectNameSDK {
+    _ opts: VMap?, _ build: (VMap) throws -> ProjectNameSDK = { try ProjectNameSDK($0) }
+  ) throws -> ProjectNameSDK {
     let placed = atPath(opts)
     guard nil != OPTION["extend"]?.retired, let extend = placed.entries["extend"]?.asList else {
-      return build(placed)
+      return try build(placed)
     }
     placed.entries.removeValue(forKey: "extend")
-    let client = build(placed)
+    let client = try build(placed)
     let root = client.getRootCtx()
     let utility = client.getUtility()
     for feature in extend.items.compactMap({ $0.asNative as? BaseFeature }) {
@@ -182,37 +325,238 @@ enum SdkRunner {
     return client
   }
 
-  // Whether a client of these options would sign: its scheme is one the hmac
-  // feature signs with.
-  static func signs(_ opts: VMap?) -> Bool {
-    let scope = VMap()
-    for key in ["auth", "server", "base"] {
-      if let v = opts?.entries[key] { scope.entries[key] = v }
+  // The options giving a scheme (the first by default) `value` and `second` by slot.
+  static func credential(_ value: Value, _ second: Value = .noval, _ scheme: Value? = nil) -> VMap {
+    let opts = VMap()
+    let ids = nil == scheme ? BOUND : slotIds(scheme)
+    for (i, id) in ids.enumerated() {
+      let val: Value = 0 == i ? value : 1 == i ? second : .noval
+      if !val.isNoval { place(opts, settingPath(id), val) }
     }
-    let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
-    let name = gpath(atHome(ProjectNameSDK.testSDK(nil, atPath(scope)).optionsMap()), "auth", "scheme")
-    return schemes.contains(where: { name == gp($0, "name") && "hmac" == gp($0, "kind").asString })
+    return opts
   }
 
+  static func settingPath(_ id: String) -> String {
+    guard let entry = OPTION[id] else { return id }
+    return entry.home ?? entry.path
+  }
+
+  // A value at a dotted path, merged with a map already there unless it
+  // replaces it. A map on the way is copied, never written into.
+  static func place(_ node: VMap, _ path: String, _ value: Value, _ replace: Bool = false) {
+    let names = keys(path)
+    var at = node
+    for key in names.dropLast() {
+      let next = VMap(at.entries[key]?.asMap?.entries ?? [:])
+      at.entries[key] = .map(next)
+      at = next
+    }
+    guard let last = names.last else { return }
+    if !replace, let here = at.entries[last]?.asMap, let given = value.asMap {
+      let merged = VMap(here.entries)
+      for (key, val) in given.entries { merged.entries[key] = val }
+      at.entries[last] = .map(merged)
+    } else {
+      at.entries[last] = value
+    }
+  }
+
+  // A corpus value in an earlier form, given to `into` in today's; true where it
+  // was one. A map holding keys no option has replaced a scalar: a number sets
+  // each leaf; a string sets a list of its comma-separated parts, or a number;
+  // null switches it off.
+  private static func former(_ name: String, _ value: Value, _ into: (String, Value) -> Void) -> Bool {
+    let kind = kindOf(value)
+    let map = "map" != kind || (value.asMap?.entries.keys ?? []).contains { key in
+      !BYNAME.keys.contains { $0 == name + "." + key || $0.hasPrefix(name + "." + key + ".") }
+    }
+    let at = pathOf(name)
+    guard map, let entry = OPTION_ENTRIES.first(where: {
+      guard let earlier = $0.earlier else { return false }
+      return (name == earlier.at || at == earlier.at) && kind == earlier.from
+    }), let earlier = entry.earlier else {
+      return false
+    }
+    if "option_moved" == earlier.code {
+      into(entry.id, value)
+    } else if "null" == kind {
+      into(name + ".active", .bool(false))
+    } else if entry.id != name {
+      for each in OPTION_ENTRIES where each.active && each.id.hasPrefix(name + ".") {
+        into(each.id, value)
+      }
+    } else if nil != entry.dflt.asList {
+      let parts = (value.asString ?? "").split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+      into(entry.id, .list(parts.map { Value.string($0) }))
+    } else {
+      into(entry.id, number(value))
+    }
+    return true
+  }
+
+  private static func number(_ value: Value) -> Value {
+    if case .int = value { return value }
+    if case .double = value { return value }
+    let text = (value.asString ?? "").trimmingCharacters(in: .whitespaces)
+    if let n = Int64(text) { return .int(n) }
+    if let d = Double(text) { return .double(d) }
+    return .double(.nan)
+  }
+
+  // The options a corpus case writes, where this SDK sets them: by id or earlier
+  // path, in today's form, less any it does not take, a retired one among them.
+  // A feature's options in the array form of `feature` stay in its entry.
+  static func translated(_ opts: VMap?) -> VMap {
+    let out = VMap()
+    func visit(_ node: VMap, _ prefix: String, _ into: (String, Value) -> Void) {
+      for (key, value) in node.entries {
+        let name = prefix.isEmpty ? key : prefix + "." + key
+        if value.isNoval || former(name, value, into) { continue }
+        if let sub = value.asMap, !sub.entries.isEmpty,
+          BYNAME.keys.contains(where: { $0.hasPrefix(name + ".") })
+        {
+          visit(sub, name, into)
+        } else if false != BYNAME[name]?.active {
+          into(name, value)
+        }
+      }
+    }
+    let at = { (name: String) -> String in pathOf(BYKEY[name] ?? name) }
+    let feature = opts?.entries["feature"]?.asList
+    let top = VMap(opts?.entries ?? [:])
+    if nil != feature { top.entries.removeValue(forKey: "feature") }
+    visit(top, "") { name, value in place(out, at(name), value) }
+    if let feature = feature {
+      let block = pathOf("feature") + "."
+      var items: [Value] = []
+      for item in feature.items {
+        guard let fields = item.asMap, let itemName = fields.entries["name"]?.asString else {
+          items.append(item)
+          continue
+        }
+        let entry = vm(("name", .string(itemName)))
+        let own = block + itemName + "."
+        let rest = VMap(fields.entries)
+        rest.entries.removeValue(forKey: "name")
+        visit(rest, "feature." + itemName) { key, value in
+          let path = at(key)
+          if path.hasPrefix(own) {
+            place(entry, String(path.dropFirst(own.count)), value)
+          } else {
+            place(out, path, value)
+          }
+        }
+        items.append(.map(entry))
+      }
+      place(out, pathOf("feature"), .list(items), true)
+    }
+    return out
+  }
+
+  // A message naming an option by an earlier name, naming it as this SDK sets it.
+  static func renamedText(_ text: String) -> String {
+    var out = text
+    for name in QUOTED {
+      guard let entry = BYNAME[name] else { continue }
+      out = regexReplace(out, "(?<![\\w.$])" + NSRegularExpression.escapedPattern(for: name)
+        + "(?![\\w$])", entry.path)
+    }
+    return out
+  }
+
+  // The set a client of these options (at their paths) uses, and the scheme of
+  // a set of one. A set is chosen by the values its schemes' slots hold too.
+  static func setOf(_ opts: VMap? = nil) -> Value? {
+    var ids = ["auth.active", "auth.scheme", "server.name", "base"]
+    for set in sets() {
+      for scheme in setSchemes(set.asMap) {
+        for slot in gp(scheme, "slot").asMap?.entries.values ?? [] {
+          if let id = slot.asString, !ids.contains(id) { ids.append(id) }
+        }
+      }
+    }
+    let scope = VMap()
+    for id in ids {
+      let val = optionWalk(.map(opts ?? VMap()), pathOf(id))
+      if !val.isNoval { place(scope, pathOf(id), val) }
+    }
+    // Options no client takes use no set; building the client says why.
+    guard let probe = try? ProjectNameSDK.testSDK(VMap(), scope) else { return nil }
+    let name = optionWalk(.map(probe.options()), pathOf("auth.scheme"))
+    guard !name.isNoval else { return nil }
+    return sets().first(where: { name == gp($0, "name") })
+  }
+
+  static func schemeOf(_ opts: VMap? = nil) -> Value? {
+    let schemes = setSchemes(setOf(opts)?.asMap)
+    return 1 == schemes.count ? schemeNamed(gp(schemes[0], "name")) : nil
+  }
+
+  // The scheme this SDK declares by that name.
+  static func schemeNamed(_ name: Value?) -> Value? {
+    guard let name = name, !name.isNoval else { return nil }
+    return schemes().first(where: { name == gp($0, "name") })
+  }
+
+  // Whether a client of these options would sign.
+  static func signs(_ opts: VMap?) -> Bool {
+    setSchemes(setOf(opts)?.asMap).contains(where: { "hmac" == gp($0, "kind").asString })
+  }
+
+  // The kinds of scheme that place a credential, and those that send it as given.
+  static let PLACING = ["apikey", "bearer", "basic"]
+  static let RAW = ["apikey", "bearer"]
+
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
   static let UNKEYED = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
+  static let UNRAW = "this SDK declares no scheme sending a key as given where its primary" +
+    " places one"
 
-  // A test of where the credential goes needs a scheme that places one. Where
-  // a client of these options would sign, they are pinned to the first
-  // declared scheme placing a key where the primary does; nil where there is
-  // none.
-  static func keyed(_ opts: VMap?) -> VMap? {
-    let out = VMap(opts?.entries ?? [:])
-    guard signs(out) else { return out }
-    let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
-    let placement = { (auth: Value) -> String in gp(auth, "in").asString ?? "header" }
-    let primary = placement(gp(atHome(gp(SdkConfig.sharedConfig(), "options").asMap), "auth"))
-    guard let scheme = schemes.first(where: {
-      "hmac" != gp($0, "kind").asString && primary == placement(gp($0, "auth"))
-    }) else { return nil }
-    let auth = VMap(out.entries["auth"]?.asMap?.entries ?? [:])
-    auth.entries["scheme"] = gp(scheme, "name")
-    out.entries["auth"] = .map(auth)
+  // A test of where the credential goes needs a scheme of one of `kinds`, sent
+  // alone. Options whose client would use another set, or that hold a
+  // credential only for a scheme of those kinds the client does not choose, are
+  // pinned to the first such scheme placing it where the primary does, each
+  // credential at the option of its slot; nil where there is none.
+  static func keyed(_ opts: VMap?, _ kinds: [String] = PLACING) -> VMap? {
+    let out = clone(.map(opts ?? VMap())).asMap ?? VMap()
+    guard let set = setOf(out) else {
+      return out
+    }
+    let chosen = schemeOf(out)
+    let holds = { (id: String) -> Bool in !optionWalk(.map(out), optionPath(id)).isNoval }
+    let own = nil == chosen ? setIds(set) : slotIds(chosen)
+    let held: Value? = own.contains(where: holds) ? nil : sets()
+      .flatMap { setSchemes($0.asMap) }
+      .first(where: { kinds.contains(gp($0, "kind").asString ?? "") && slotIds(.map($0)).contains(where: holds) })
+      .map { Value.map($0) }
+    if kinds.contains(chosen.flatMap { gp($0, "kind").asString } ?? "") && nil == held {
+      return out
+    }
+    let alone: [Value] = sets().map { setSchemes($0.asMap) }.filter { 1 == $0.count }.map { gp($0[0], "name") }
+    let all = schemes()
+    let placement = { (scheme: Value?) -> String in
+      let at = scheme.flatMap { gp(gp($0, "auth"), "in").asString } ?? ""
+      return at.isEmpty ? "header" : at
+    }
+    guard let scheme = all.first(where: {
+      alone.contains(gp($0, "name")) && kinds.contains(gp($0, "kind").asString ?? "")
+        && placement($0) == placement(all.first)
+    }) else {
+      return nil
+    }
+    let values = (held.map { slotIds($0) } ?? own).map { (id: String) -> Value? in
+      take(out, keys(optionPath(id)))
+    }
+    place(out, pathOf("auth.scheme"), gp(scheme, "name"))
+    let to = slotIds(scheme)
+    for (i, value) in values.enumerated() {
+      if let value = value, i < to.count {
+        place(out, optionPath(to[i]), value)
+      }
+    }
     return out
   }
 
@@ -312,7 +656,7 @@ enum SdkRunner {
     if let given = ctxmap.entries["options"]?.asMap {
       ctx.options = atPath(given)
     } else if let client = client {
-      ctx.options = client.optionsMap()
+      ctx.options = client.options()
     }
 
     if let specMap = ctxmap.entries["spec"]?.asMap {
@@ -352,7 +696,7 @@ enum SdkRunner {
 
   static func fixCtx(_ ctx: Context, _ client: ProjectNameSDK) {
     if ctx.client != nil && ctx.options == nil {
-      ctx.options = ctx.client!.optionsMap()
+      ctx.options = ctx.client!.options()
     }
   }
 

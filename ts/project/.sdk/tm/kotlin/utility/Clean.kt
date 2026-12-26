@@ -56,36 +56,30 @@ private fun normkey(key: Any?): String {
   return key.toString().lowercase().replace("-", "").replace("_", "")
 }
 
-private val SPLIT_RE = Regex("\\s*,\\s*")
+// The names a list of keys gives, each as a key is compared.
+private fun cleanKeys(keys: Any?): MutableList<String> =
+  cleanValues(keys).map { normkey(it) }.filter { "" != it }.toMutableList()
 
-private fun splitkeys(keys: Any?): MutableList<String> {
-  return (keys?.toString() ?: "").split(SPLIT_RE).map { normkey(it) }.filter { "" != it }.toMutableList()
-}
-
-fun splitvalues(values: Any?): List<String> {
-  if (values is List<*>) {
-    return values.filterIsInstance<String>()
-  }
-  return (values?.toString() ?: "").split(SPLIT_RE).filter { "" != it }
-}
+fun cleanValues(values: Any?): List<String> =
+  if (values is List<*>) values.filterIsInstance<String>() else listOf()
 
 private fun count(v: Any?, dflt: Int): Int {
-  val n: Double = when (v) {
-    is Number -> v.toDouble()
-    is String -> v.trim().toDoubleOrNull() ?: return dflt
-    else -> return dflt
-  }
-  if (n.isNaN() || n.isInfinite() || n < 0) {
-    return dflt
-  }
-  return Math.floor(n).toInt()
+  val n = (v as? Number)?.toDouble() ?: return dflt
+  return if (n == Math.floor(n) && 0 <= n && n <= Int.MAX_VALUE) n.toInt() else dflt
 }
+
+/** Each clean setting's default: the table's where the spec holds a type, else the spec's. */
+fun cleanDefaults(): Map<String, Any?> =
+  listOf("active", "keys", "values", "mask", "hint", "min").associateWithTo(linkedMapOf()) { key ->
+    val entry = Option.OPTION["clean.$key"]
+    entry?.default ?: Option.walk(Schema.optspec, entry?.path ?: "clean.$key")
+  }
 
 fun makeCleanConfig(cleanopts: Any?): CleanConfig {
   val opts = Helpers.toMapAny(cleanopts) ?: linkedMapOf()
   return CleanConfig(
     active = false != opts["active"],
-    keys = splitkeys(opts["keys"]),
+    keys = cleanKeys(opts["keys"]),
     values = mutableListOf(),
     mask = (opts["mask"] as? String) ?: "[redacted]",
     hint = count(opts["hint"], 0),
@@ -94,14 +88,13 @@ fun makeCleanConfig(cleanopts: Any?): CleanConfig {
 }
 
 // A context without a registry (makeError accepts a bare one) still masks by
-// the schema defaults, read where the option records put them.
+// the defaults.
 internal fun cleanConfig(ctx: Context?): CleanConfig {
   val cfg = ctx?.cleancfg
   if (cfg is CleanConfig) {
     return cfg
   }
-  return makeCleanConfig(listOf("active", "keys", "mask", "hint", "min")
-    .associateWithTo(linkedMapOf<String, Any?>()) { Option.walk(Schema.optspec, Option.path("clean.$it")) })
+  return makeCleanConfig(cleanDefaults())
 }
 
 // encodeURIComponent, byte for byte: URLEncoder differs on space and `~!'()*`.
@@ -171,14 +164,11 @@ fun cleanAdd(ctx: Context, value: Any?) {
 // shape: a credential mistyped as a map or a number is still one, and a
 // message can quote it. A key under `feature` names a feature, not a field,
 // so a feature called secrets does not make its settings secret.
-// Entity blocks (entity settings, seeded records) hold no credential, and nor
-// do rbac's rules, keyed by entity and operation names.
+// The test feature's entity data holds no credential, and nor do rbac's
+// rules, keyed by entity and operation names.
 internal fun registerSensitive(cfg: CleanConfig, opts: Map<String, Any?>) {
   val seen = mutableListOf<Any>()
   for ((k, v) in opts) {
-    if ("entity" == k) {
-      continue
-    }
     val under = sensitiveKey(cfg, k)
     when {
       "feature" == k && v is Map<*, *> -> for ((name, fopts) in v) {
@@ -187,7 +177,7 @@ internal fun registerSensitive(cfg: CleanConfig, opts: Map<String, Any?>) {
       "feature" == k && v is List<*> -> for (fopts in v) {
         addSensitive(cfg, plainSettings(fopts, (fopts as? Map<*, *>)?.get("name") as? String), under, 2, seen)
       }
-      else -> addSensitive(cfg, if ("test" == k) plainSettings(v, null) else v, under, 1, seen)
+      else -> addSensitive(cfg, v, under, 1, seen)
     }
   }
 }

@@ -35,6 +35,7 @@ public class ProxyFeature extends BaseFeature {
 
   // Activity tracking (mirrors the ts client._proxy record). `url` is the
   // cleaned form of the target, since the record is what a caller prints.
+  private final Object lock = new Object();
   public int routed = 0;
   public String url = "";
 
@@ -62,7 +63,7 @@ public class ProxyFeature extends BaseFeature {
       if ("".equals(this.target)) {
         this.target = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy");
       }
-      if (noProxyRaw == null) {
+      if (noProxyRaw == null || noProxyRaw.isEmpty()) {
         String np = firstEnv("NO_PROXY", "no_proxy");
         if (!"".equals(np)) {
           noProxyRaw = new ArrayList<>(List.of(np.split(",")));
@@ -120,7 +121,9 @@ public class ProxyFeature extends BaseFeature {
     Map<String, Object> out = new LinkedHashMap<>(fetchdef);
     out.put("proxy", this.target);
 
-    this.routed++;
+    synchronized (this.lock) {
+      this.routed++;
+    }
     return out;
   }
 

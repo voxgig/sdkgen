@@ -205,7 +205,8 @@ class ProjectNameBinaryResumePlugin
                         $letGo($res);
                         ($out['keep'])();
                         throw $ctx->make_error('binary_digest_required', 'The server offered no digest of the ' .
-                            'whole file with the rest of it, and this SDK requires one (option requireDigest).');
+                            'whole file with the rest of it, and this SDK requires one (option ' .
+                            ProjectNameOption::featurePath('binary', 'requireDigest') . ').');
                     }
                     $partOf($res);
                     $transfer['restarted'] = false;

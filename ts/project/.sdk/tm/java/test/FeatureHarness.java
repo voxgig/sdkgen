@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Supplier;
@@ -65,7 +66,7 @@ public final class FeatureHarness {
     Map<String, Object> h = new LinkedHashMap<>();
     if (headers != null) {
       for (Map.Entry<String, Object> e : headers.entrySet()) {
-        h.put(e.getKey().toLowerCase(), e.getValue());
+        h.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
       }
     }
     final Object body = data;

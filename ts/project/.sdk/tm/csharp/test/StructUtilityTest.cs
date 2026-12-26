@@ -1008,13 +1008,33 @@ public class StructUtilityTest
         { "range", false },
         { "rest", false },
         { "like", false },
+        { "keys", false },
+        { "match", false },
+        { "contains", false },
+        { "unique", false },
+        { "if", false },
+        { "defs", false },
         { "unknown", false },
     };
+
+    // A project corpus older than these groups lacks them, so each is
+    // skipped by name there rather than failed.
+    private static readonly HashSet<string> NewerGroups =
+        new() { "keys", "match", "contains", "unique", "if", "defs" };
 
     [Theory]
     [MemberData(nameof(ValidateGroups))]
     public void ValidateGroup(string name, bool nullFlag)
     {
+        if (NewerGroups.Contains(name) &&
+            StructRun().Spec.TryGetValue("validate", out var vc) &&
+            vc is Dictionary<string, object?> validate && !validate.ContainsKey(name))
+        {
+            // xunit 2 has no runtime skip, so the reason is the test's own output.
+            Console.WriteLine("skip: corpus predates struct.validate." + name +
+                " - refresh .sdk/test/struct from create-sdkgen");
+            return;
+        }
         RunStruct("validate", name, nullFlag, input =>
         {
             var injdef = new InjectState();

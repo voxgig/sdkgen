@@ -3,8 +3,8 @@
 // (utility/http.c).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +19,7 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
   if (NULL != raw && '\0' != raw[0]) {
     size_t n = 0;
     for (; '\0' != raw[n] && n < sizeof(method) - 1; n++) {
-      method[n] = (char)toupper((unsigned char)raw[n]);
+      method[n] = (char)ascii_upper((unsigned char)raw[n]);
     }
     method[n] = '\0';
   }
@@ -38,8 +38,8 @@ PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* 
 #define REDIRECT_MAX 5
 
 static int same_text(const char* a, const char* b) {
-  for (; '\0' != *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) {}
-  return tolower((unsigned char)*a) == tolower((unsigned char)*b);
+  for (; '\0' != *a && ascii_lower((unsigned char)*a) == ascii_lower((unsigned char)*b); a++, b++) {}
+  return ascii_lower((unsigned char)*a) == ascii_lower((unsigned char)*b);
 }
 
 // The Location resolved against the URL that answered with it (RFC 3986
@@ -48,14 +48,14 @@ static char* resolve_location(const char* base, const char* raw) {
   size_t n = 0, rlen = strlen(raw);
   char* loc = (char*)malloc(rlen + 1);
   for (size_t i = 0; i < rlen && '#' != raw[i]; i++) {
-    if (!isspace((unsigned char)raw[i])) loc[n++] = raw[i];
+    if (!ascii_space((unsigned char)raw[i])) loc[n++] = raw[i];
   }
   loc[n] = '\0';
   size_t s = 0;
-  while (isalnum((unsigned char)loc[s]) || (0 < s && '\0' != loc[s] && NULL != strchr("+-.", loc[s]))) {
+  while (ascii_alnum((unsigned char)loc[s]) || (0 < s && '\0' != loc[s] && NULL != strchr("+-.", loc[s]))) {
     s++;
   }
-  if (0 < s && isalpha((unsigned char)loc[0]) && ':' == loc[s]) return loc;
+  if (0 < s && ascii_alpha((unsigned char)loc[0]) && ':' == loc[s]) return loc;
 
   const char* sep = strstr(base, "://");
   if (NULL == sep) {
@@ -135,7 +135,7 @@ static int same_origin(const char* a, const char* b) {
   size_t blen = (size_t)(bs - b) + 3 + strcspn(bs + 3, "/?#");
   if (alen != blen) return 0;
   for (size_t i = 0; i < alen; i++) {
-    if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
+    if (ascii_lower((unsigned char)a[i]) != ascii_lower((unsigned char)b[i])) return 0;
   }
   return 1;
 }
@@ -151,7 +151,7 @@ static int is_credential(Context* ctx, const char* name, voxgig_value* value) {
 static bool content_header(const char* name) {
   const char* want = "content-";
   for (; '\0' != *want; want++, name++) {
-    if (tolower((unsigned char)*name) != *want) return false;
+    if (ascii_lower((unsigned char)*name) != *want) return false;
   }
   return true;
 }

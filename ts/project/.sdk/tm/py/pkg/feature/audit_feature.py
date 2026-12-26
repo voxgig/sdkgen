@@ -1,6 +1,7 @@
 # ProjectName SDK audit feature
 
 from __future__ import annotations
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -23,6 +24,7 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
         self.seq = 0
 
     def init(self, ctx, options):
@@ -61,8 +63,6 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
             return
         ctx._audit_seen = True
 
-        self.seq += 1
-
         actor = getattr(ctx.ctrl, "actor", None) if ctx.ctrl is not None else None
         if actor is None:
             actor = self.options.get("actor")
@@ -70,7 +70,7 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
             actor = "anonymous"
 
         entry = {
-            "seq": self.seq,
+            "seq": None,
             "ts": self._now(),
             "actor": actor,
             "entity": (ctx.op.entity if ctx.op is not None else None) or "_",
@@ -89,13 +89,18 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
                 entry["streamed"] = True
             else:
                 entry["bytes"] = moved["bytes"]
-        record = ctx.utility.clean(ctx, entry)
 
-        records = self.client._audit["records"]
-        records.append(record)
+        # The sequence number is taken with the append, so the records stay in
+        # its order when requests run at once.
         mx = 1000 if self.options.get("max") is None else self.options.get("max")
-        while len(records) > mx:
-            records.pop(0)
+        with self._lock:
+            self.seq += 1
+            entry["seq"] = self.seq
+            record = ctx.utility.clean(ctx, entry)
+            records = self.client._audit["records"]
+            records.append(record)
+            while len(records) > mx:
+                records.pop(0)
 
         sink = self.options.get("sink")
         if callable(sink):

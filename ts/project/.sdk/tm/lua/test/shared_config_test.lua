@@ -7,12 +7,13 @@
 local sdk = require("project-name-_sdk")
 local make_config = require("config")
 local shared_config = require("config_shared")
+local ascii = require("utility.ascii")
 
 
 local function sorted_keys(t)
   local keys = {}
   for k in pairs(type(t) == "table" and t or {}) do keys[#keys + 1] = k end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   return keys
 end
 

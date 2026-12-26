@@ -4,6 +4,7 @@ import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
 import { quickCredential } from '../utility'
+import { fact } from '../helpers/facts'
 import { optionalComponent } from '../helpers/optional'
 import { entityOps } from '../helpers/opShape'
 import { seriesList } from '../helpers/text'
@@ -11,7 +12,8 @@ import { seriesList } from '../helpers/text'
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$ } = props
-  const said = quickCredential(ctx$.model, 'readme')
+  const said = [quickCredential(ctx$.model, 'readme'), fact(ctx$.model.main[KIT], 'quick').readme.before.text]
+    .filter((text) => '' !== text).join(' ')
 
   // The entity each language's quick start takes: the first active one.
   const entity = Object.values(getModelPath(ctx$.model, `main.${KIT}.entity`, { required: false }) || {})

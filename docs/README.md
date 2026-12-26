@@ -52,6 +52,7 @@ that matches what you are trying to do right now:
 - [Typed models (entity data typing)](./reference/typed-models.md)
 - [Programmatic API](./reference/api.md)
 - [Model schema (`.aontu`)](./reference/model.md)
+- [Option keys that 5.0.0 moves, retypes and retires](./reference/option-migration.md)
 - [Station error codes](./reference/station-errors.md)
 - [Project layout](./reference/project-layout.md)
 - [Operation pipeline and feature hooks](./reference/hooks.md)

@@ -291,6 +291,12 @@ function variations(): Variation[] {
   with_('targets-empty', 'empty', { targets: [] })
   with_('targets-lone', 'lone', { targets: [lead] })
   with_('features-empty', 'empty', { features: required })
+  // Every feature on by default whose model leaves that to the project.
+  const open = FEATURES.filter((f: string) => /active: \*false \| boolean/.test(
+    Fs.readFileSync(Path.join(MODEL_DIR, 'feature', f + '.aontu'), 'utf8')))
+  with_('features-on', 'default', {
+    extra: base.extra + open.map((f: string) => `\nmain: kit: feature: ${f}: config: options: active: true`).join(''),
+  })
   with_('features-lone', 'lone', { features: [optional[0], ...required] })
   const added = ADDED_ENTITIES.map((e: string) => `\nmain: kit: entity: ${e}: active: false`).join('')
   with_('entities-empty', 'empty', {
@@ -616,7 +622,7 @@ function parity(run: Run): Finding[] {
 // or `rest`, every feature but those the paragraph names as on; else those its
 // heading names; else every feature the document's target carries. It counts
 // only where it, or its heading, is about features.
-const STARTS_OFF = /inactive until|inactive by default|off by default|opt-in/i
+const STARTS_OFF = /inactive until|inactive by default|off by default|opt-in|to enable|to true in the client options/i
 const OTHERS = /\b(other|others|rest)\b/i
 const FEATURE_WORD = /\bfeatures?\b/i
 

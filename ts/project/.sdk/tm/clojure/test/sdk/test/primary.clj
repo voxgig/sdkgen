@@ -25,7 +25,7 @@
   ;; copies them verbatim, so the driver normalises, as the lua reference does.
   (when (vs/ismap m)
     (let [out (vs/jm)]
-      (doseq [k (vs/keysof m)] (vs/setprop out (str/lower-case k) (vs/getprop m k)))
+      (doseq [k (vs/keysof m)] (vs/setprop out (core/lower k) (vs/getprop m k)))
       out)))
 
 (defn- neutral
@@ -77,7 +77,7 @@
         ctx (core/make-context
               (vs/jm "opname" (or opname "") "client" sdk "utility" utility) nil)]
     (when (nil? (core/oget ctx :options))
-      (core/oset! ctx :options (core/client-options-map sdk)))
+      (core/oset! ctx :options (core/client-options sdk)))
     (when-let [sp (vs/getprop ctxmap "spec")]
       (when (vs/ismap sp) (core/oset! ctx :spec (core/make-spec sp))))
     (when-let [rs (vs/getprop ctxmap "result")]
@@ -131,7 +131,7 @@
 
     (t/run-check rec "primary-make-fetch-def"
       (fn [] (let [ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" utility) nil)]
-               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :options (core/client-options sdk))
                (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" "/api"
                                                            "path" "items/{id}" "suffix" ""
                                                            "params" (vs/jm "id" "item01") "query" (vs/jm)
@@ -153,7 +153,7 @@
                            (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
                              (t/is-nil err "no err")
                              (vs/getprop fetchdef "body")))]
-               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :options (core/client-options sdk))
                (core/oset! ctx :result (core/make-result (vs/jm)))
                (t/is-eq (fetch (vs/jm "thing" (vs/jm "items" (vs/jt 1 true (vs/jm "box" "a  b")))))
                         "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}" "no indentation")
@@ -163,7 +163,7 @@
 
     (t/run-check rec "primary-make-fetch-def-number-digits"
       (fn [] (let [ctx (core/make-context (vs/jm "opname" "create" "client" sdk "utility" utility) nil)]
-               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :options (core/client-options sdk))
                (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" ""
                                                            "path" "items" "suffix" "" "params" (vs/jm)
                                                            "query" (vs/jm) "headers" (vs/jm)
@@ -177,6 +177,62 @@
                           "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}" "every digit")))))
     nil))
 
+;; The options a case gives, by id or by a former path, where this SDK sets
+;; them, with what make-options returns; an error naming an option by a former
+;; name names it by today's.
+(defn- translated-corpus [^Map spec]
+  (doseq [[name section] (vec (seq spec)) :when (instance? Map section)]
+    (let [setup (t/walk section "DEF.setup")]
+      (when (instance? Map setup)
+        (doseq [k (vec (keys setup))]
+          (.put ^Map setup k (t/translated (.get ^Map setup k))))))
+    (doseq [group (vec (vals section))
+            :let [entries (when (instance? Map group) (.get ^Map group "set"))]
+            :when (instance? java.util.List entries)
+            kase (vec entries) :when (instance? Map kase)]
+      (doseq [holder [(.get ^Map kase "ctx") (.get ^Map kase "in") (t/walk kase "in.config")]
+              :when (and (instance? Map holder) (instance? Map (.get ^Map holder "options")))]
+        (.put ^Map holder "options" (t/translated (.get ^Map holder "options"))))
+      (let [match (.get ^Map kase "match")]
+        (when (and (= "makeOptions" name) (instance? Map match) (some? (.get ^Map match "out")))
+          (.put ^Map match "out" (t/translated (.get ^Map match "out")))))
+      (when (string? (.get ^Map kase "err"))
+        (.put ^Map kase "err" (t/renamed-text (.get ^Map kase "err"))))))
+  spec)
+
+;; Where a client's credential goes, as prepare-auth places it on a blank spec.
+;; A context with no options of its own reads the client's option table.
+(defn- credential [sdk]
+  (let [utility (core/get-utility sdk)
+        spec (core/make-spec (vs/jm "headers" (vs/jm) "query" (vs/jm) "step" "s"))
+        ctx (doto (core/make-context (vs/jm "client" sdk "utility" utility "opname" "load") nil)
+              (core/oset! :spec spec))
+        placed (try (nil? (second ((get (deref utility) :prepare-auth) ctx)))
+                    (catch Throwable _ false))]
+    (when placed
+      (some (fn [[where kw]]
+              (when-let [name (first (vs/keysof (core/oget spec kw)))]
+                {:where where :name name}))
+            [["headers" :headers] ["query" :query]]))))
+
+;; Rename the corpus's `headers` bag to the real container, and the
+;; `authorization` key inside it to the real credential name. Applied only to
+;; the prepareAuth section, so real header assertions elsewhere are untouched.
+(defn- retarget [node cred]
+  (cond
+    (map? node) (reduce (fn [out k]
+                          (if (= "headers" k)
+                            (let [bag (get node k)]
+                              (assoc out (:where cred)
+                                     (reduce (fn [b bk]
+                                               (assoc b (if (= "authorization" bk) (:name cred) bk)
+                                                      (retarget (get bag bk) cred)))
+                                             (array-map) (if (map? bag) (keys bag) []))))
+                            (assoc out k (retarget (get node k) cred))))
+                        (array-map) (keys node))
+    (sequential? node) (mapv #(retarget % cred) node)
+    :else node))
+
 (defn run-corpus
   "Drive every primary section of the shared corpus through this SDK.
 
@@ -188,7 +244,9 @@
    sdk.test.omni's execution counter, and failed when it disagrees with the
    set handed over, so the number cannot survive a stopped engine."
   [rec]
-  (let [alltests (omni/load-spec CORPUS)
+  (let [alltests (omni/->omni (let [spec (core/json-parse (slurp CORPUS))]
+                                (translated-corpus (.get ^Map spec "primary"))
+                                spec))
         primary (get alltests "primary")
         sdk (client/test-sdk nil nil)
         mkrunner (omni/make-runner alltests sdk)
@@ -196,20 +254,21 @@
         u (fn [k] (get (deref utility) k))
         setup-of (fn [nm] (omni/->struct (get-in primary [nm "DEF" "setup" "a"])))
         client-for (fn [nm] (let [su (setup-of nm)]
-                              (if (vs/ismap su) (client/test-sdk nil (t/at-path su)) sdk)))
+                              (if (vs/ismap su) (client/test-sdk nil su) sdk)))
         ;; make-spec and prepare-auth read defaults off the CLIENT, as the ts
         ;; reference does via client.options(), so a section's DEF.setup cannot
         ;; reach them through ctx options.
         spec-sdk (client-for "makeSpec")
-        ;; Where the API's scheme signs, the section's client is pinned to one
-        ;; placing a key; nil where the SDK declares none.
-        auth-sdk (when-let [opts (t/keyed (setup-of "prepareAuth"))] (client/test-sdk nil (t/at-path opts)))
+        ;; The case sends its key as given: a scheme that encodes or signs it cannot.
+        auth-setup (t/at-home (setup-of "prepareAuth"))
+        auth-sdk (when-let [opts (t/keyed auth-setup t/RAW)]
+                   (client/test-sdk nil (t/at-path opts)))
         ran (atom 0)
         npass (atom 0)
         fails (atom [])
         ;; One section, driven with a ctx built from the corpus entry.
-        runset (fn [nm cl f]
-                 (let [node (get-in primary [nm "basic"])]
+        runset (fn [nm cl f & [basic]]
+                 (let [node (or basic (get-in primary [nm "basic"]))]
                    (when (nil? node)
                      (throw (ex-info (str "corpus section missing: " nm) {})))
                    (swap! ran inc)
@@ -266,7 +325,7 @@
         (runset "makePoint" sdk
                 (fn [c m _2]
                   (doseq [[k kw] [["match" :match] ["options" :options] ["config" :config]]]
-                    (when-let [v (vs/getprop m k)] (core/oset! c kw (if (= :options kw) (t/at-path v) v))))
+                    (when-let [v (vs/getprop m k)] (core/oset! c kw v)))
                   (let [entname (or (vs/getprop (vs/getprop m "entity") "name") "")
                         opname (or (vs/getprop m "opname") "")
                         input (if (#{"update" "create" "patch"} opname) "data" "match")
@@ -283,8 +342,19 @@
         ;; credential is the regression this section exists to catch.
         (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/shared-config) "options")) "auth"))
           (if (some? auth-sdk)
-            (runset "prepareAuth" auth-sdk  (fn [c _ _2] (first ((u :prepare-auth) c))))
-            (println (str "PRIMARY-SKIP prepareAuth - " t/UNKEYED)))
+            ;; The corpus writes the credential as `headers.authorization`, a
+            ;; placeholder pointed at the container and name this API uses.
+            (if-let [cred (credential auth-sdk)]
+              ;; The client's own option table, scheme and all, not the options
+              ;; corpus-ctx copied from it.
+              (runset "prepareAuth" auth-sdk (fn [c _ _2]
+                                                (core/oset! c :options nil)
+                                                (first ((u :prepare-auth) c)))
+                      (when-not (and (= "headers" (:where cred)) (= "authorization" (:name cred)))
+                        (retarget (get-in primary ["prepareAuth" "basic"]) cred)))
+              (swap! fails conj ["prepareAuth" "prepare-auth placed no credential in headers or query"]))
+            (println (str "PRIMARY-SKIP prepareAuth - "
+                          (if (some? (t/keyed auth-setup)) t/UNRAW t/UNKEYED))))
           (println "PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential"))
         (runset "prepareBody" sdk       (fn [c _ _2] ((u :prepare-body) c)))
         (runset "prepareHeaders" sdk    (fn [c _ _2] ((u :prepare-headers) c)))
@@ -298,15 +368,11 @@
         (runset "transformRequest" sdk  (fn [c _ _2] ((u :transform-request) c)))
         (runset "transformResponse" sdk (fn [c _ _2] ((u :transform-response) c)))
         (runset "makeOptions" sdk       (fn [c m _2]
-                                         (let [cfg (argof m "config")
-                                               copts (when (vs/ismap cfg) (vs/getprop cfg "options"))]
-                                           (core/oset! c :config
-                                                       (if (some? copts)
-                                                         (doto (java.util.LinkedHashMap. ^java.util.Map cfg)
-                                                           (.put "options" (t/at-path copts)))
-                                                         cfg))
-                                           (core/oset! c :options (t/at-path (argof m "options")))
-                                           (t/at-home ((u :make-options) c)))))
+                                         (core/oset! c :config (argof m "config"))
+                                         ;; Test mode, so a case may leave out an option this SDK requires.
+                                         (core/oset! c :options (t/place (vs/clone (or (argof m "options") (vs/jm)))
+                                                                         (t/path-of "test.active") true))
+                                         ((u :make-options) c)))
         (runset "makeContext" sdk       (fn [c _ _2]
                                          (let [op (core/oget c :op)]
                                            (vs/jm "op" (neutral op)))))

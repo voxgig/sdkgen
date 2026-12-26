@@ -49,6 +49,19 @@ function suffixed(name: string, reserved: Set<string>): string {
 }
 
 
+// javac refuses a record component named after a method of Object that takes
+// no parameter, as its accessor would.
+const OBJECT_METHODS = new Set<string>([
+  'clone', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+])
+
+
+// Java has no escaped form for a reserved word.
+function javaComponent(name: string): string {
+  return RESERVED.has(name) || OBJECT_METHODS.has(name) ? name + '_' : name
+}
+
+
 const jsonString = (s: string) => JSON.stringify(s)
 
 
@@ -63,9 +76,13 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
 
 
+const mapOf = (pairs: [string, string][]): string =>
+  javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`))
+
+
 const grammar: Grammar = {
   str: jsonString, int: '1L', float: '1.0', bool: 'true', nul: 'null', arr: 'List.of()', obj: 'Map.of()',
-  map: (pairs) => javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`)),
+  map: mapOf,
   none: () => 'null',
   dropNull: true,
 }
@@ -84,6 +101,7 @@ const LANG: Language = {
       ARRAY: 'List<Object>',
       OBJECT: 'Map<String, Object>',
       ANY: 'Object',
+      BINARY: 'byte[]',
     },
     any: 'Object',
   },
@@ -91,6 +109,13 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal: JSON.stringify,
+  },
+
+  value: {
+    num: (n) => Number.isInteger(n) ? n + 'L' : String(n),
+    // In full, since a page that shows a client need not import it.
+    list: (items) => `java.util.List.of(${items.join(', ')})`,
+    map: mapOf,
   },
 
   call: { varName, factory, grammar },
@@ -139,6 +164,7 @@ function jvmStringChunks(text: string, maxBytes: number = JVM_CHUNK_BYTES): stri
 export {
   JVM_CHUNK_BYTES,
   LANG,
+  javaComponent,
   jvmStringChunks,
   javaMap,
   javaMapOf,

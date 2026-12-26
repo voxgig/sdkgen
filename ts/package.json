@@ -1,6 +1,6 @@
 {
   "name": "@voxgig/sdkgen",
-  "version": "4.79.0",
+  "version": "5.6.0",
   "main": "dist/sdkgen.js",
   "type": "commonjs",
   "engines": {
@@ -48,6 +48,7 @@
     "test-some": "node --enable-source-maps --test-concurrency=${SDKGEN_TEST_JOBS:-1} --test-name-pattern=\"$npm_config_pattern\" --test dist-test/**/*.test.js",
     "lanes": "node build/lanes.js run",
     "targetneutral-update": "SDKGEN_TARGETNEUTRAL_UPDATE=1 node --test dist-test/targetneutral.test.js",
+    "migration-update": "SDKGEN_MIGRATION_UPDATE=1 node --test dist-test/migration.test.js",
     "golden": "npm run build && SDKGEN_GOLDEN_UPDATE=1 node --test dist-test/characterize.test.js",
     "textguard": "SDKGEN_TEXTGUARD_FULL=1 node --test dist-test/textguard.test.js",
     "textguard-update": "SDKGEN_TEXTGUARD_UPDATE=1 node --test dist-test/textguard.test.js",
@@ -95,11 +96,11 @@
   "peerDependencies": {
     "@tabnas/jsonic": ">=0.6.0",
     "@tabnas/parser": ">=0.8.0 <0.11.0 || >=0.11.1",
-    "@voxgig/apidef": ">=8.25.0 <11.0.0",
+    "@voxgig/apidef": ">=9.0.0 <12.0.0",
     "@voxgig/docgen": ">=0.27.0",
     "@voxgig/struct": ">=0.2",
     "@voxgig/util": ">=0.5",
-    "aontu": ">=0.76.3",
+    "aontu": ">=0.76.3 <0.77.0",
     "jostraca": ">=0.43.0",
     "shape": ">=12"
   },

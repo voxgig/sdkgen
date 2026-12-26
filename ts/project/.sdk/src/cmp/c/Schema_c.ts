@@ -33,9 +33,14 @@ const Schema = cmp(async function Schema(props: any) {
   const option = optionTable(model, target.name)
   const text = (s: string) => stringLiteral(LANG, s)
 
-  // A list of paths shares one NULL-terminated array, named once for each.
+  // A list of paths shares one NULL-terminated array, named once for each, as
+  // does a former form.
   const was = option.filter((entry: any) => 0 < entry.was.length)
     .map((entry: any) => `static const char* const WAS_${entry.slot}[] = { ${entry.was.map(text).join(', ')}, NULL };
+`).join('') + option.filter((entry: any) => null != entry.earlier)
+    .map((entry: any) => `static const OptionEarlier EARLIER_${entry.slot} = { ${[
+      entry.earlier.at, entry.earlier.from, entry.earlier.code, entry.earlier.text,
+    ].map(text).join(', ')} };
 `).join('')
 
   const entries = option.map((entry: any) => {
@@ -49,7 +54,10 @@ const Schema = cmp(async function Schema(props: any) {
       ...(entry.required ? ['.required = true'] : []),
       ...(entry.secret ? ['.secret = true'] : []),
       ...(null == entry.retired ? [] : [`.retired = ${text(entry.retired)}`]),
+      ...(null == entry.unused ? [] : [`.unused = ${text(entry.unused)}`]),
+      ...(null == entry.earlier ? [] : [`.earlier = &EARLIER_${entry.slot}`]),
       ...(undefined === entry.default ? [] : [`.dflt = ${text(JSON.stringify(entry.default))}`]),
+      ...(undefined === entry.example ? [] : [`.example = ${text(JSON.stringify(entry.example))}`]),
       ...(null == entry.feature ? [] : [`.feature = ${text(entry.feature)}`, `.key = ${text(entry.key)}`]),
     ]
     return '  { ' + fields.join(', ') + ' },\n'
@@ -77,8 +85,8 @@ ${cStringLiteral(JSON.stringify(entityspec))};
 
 ${templateSafe(LANG, was)}
 // Each option, in slot order: its slot in the table make_options builds, the
-// path a caller sets it at, the earlier paths a caller is refused at, its
-// flags, and the default, as JSON, of an option that is off.
+// path a caller sets it at, the earlier paths and form a caller is refused at,
+// its flags, and its default, as JSON.
 const OptionEntry OPTION_ENTRIES[] = {
 ${templateSafe(LANG, entries)}};
 

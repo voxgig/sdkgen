@@ -17,6 +17,7 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
   private var options: MutableMap<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._debug record).
+  private val lock = Any()
   var entries: MutableList<MutableMap<String, Any?>> = mutableListOf()
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -167,10 +168,12 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
     // above never saw.
     entry = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, entry)) ?: entry
 
-    this.entries.add(entry)
-    val max = FeatureOptions.foptInt(this.options, "max", 100)
-    while (this.entries.size > max) {
-      this.entries.removeAt(0)
+    synchronized(this.lock) {
+      this.entries.add(entry)
+      val max = FeatureOptions.foptInt(this.options, "max", 100)
+      while (this.entries.size > max) {
+        this.entries.removeAt(0)
+      }
     }
 
     val onEntry = this.options?.get("onEntry")

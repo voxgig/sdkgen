@@ -123,12 +123,12 @@ let () =
         check_int "stream (streaming active) count"
           (List.length (List.of_seq (sent.e_stream "list" (empty_map ()) Noval))) 3;
 
-        (* chunkSize groups items into batches: 3 items / 2 -> 2 batches. *)
+        (* chunk.size groups items into batches: 3 items / 2 -> 2 batches. *)
         let cfeat = jo [("feature", jo [("streaming",
-                          jo [("active", Bool true); ("chunkSize", Num 2.)])])] in
+                          jo [("active", Bool true); ("chunk", jo [("size", Num 2.)])])])] in
         let cclient = Sdk_client.test_with (jo [("entity", mk_seed ())]) (at_path cfeat) in
         let cent = Sdk_client.${fn} cclient Noval in
-        check_int "stream chunkSize batch count"
+        check_int "stream chunk.size batch count"
           (List.length (List.of_seq (cent.e_stream "list" (empty_map ()) Noval))) 2
       end)
 `)

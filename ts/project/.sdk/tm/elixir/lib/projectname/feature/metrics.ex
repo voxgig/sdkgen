@@ -84,28 +84,32 @@ defmodule ProjectName.Feature.Metrics do
 
       metrics = S.getprop(S.getprop(f, "client"), "_metrics")
       key = H.op_file_key(ctx)
-
-      ops = S.getprop(metrics, "ops")
-      op_bucket = S.getprop(ops, key)
-
-      op_bucket =
-        if op_bucket == nil do
-          b = S.jm(["count", 0, "ok", 0, "err", 0, "totalMs", 0, "maxMs", 0])
-          S.setprop(ops, key, b)
-          b
-        else
-          op_bucket
-        end
-
       moved = ProjectName.Transfer.moved(ctx)
-      bump(S.getprop(metrics, "total"), ok, dur, moved)
-      bump(op_bucket, ok, dur, moved)
-
       sink = S.getprop(F.opts(f), "sink")
+
+      # The sink is handed counters copied under the lock and cleaned outside it.
+      copied =
+        F.locked(f, fn ->
+          ops = S.getprop(metrics, "ops")
+          op_bucket = S.getprop(ops, key)
+
+          op_bucket =
+            if op_bucket == nil do
+              b = S.jm(["count", 0, "ok", 0, "err", 0, "totalMs", 0, "maxMs", 0])
+              S.setprop(ops, key, b)
+              b
+            else
+              op_bucket
+            end
+
+          bump(S.getprop(metrics, "total"), ok, dur, moved)
+          bump(op_bucket, ok, dur, moved)
+          if S.isfunc(sink), do: S.clone(metrics)
+        end)
 
       if S.isfunc(sink) do
         try do
-          sink.(counters(ctx, metrics))
+          sink.(counters(ctx, copied))
         rescue
           _ -> nil
         catch

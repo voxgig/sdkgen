@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: the GET-only guard
 
 local ProjectNameError = require("core.error")
+local ascii = require("utility.ascii")
 
 local GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
 
@@ -10,7 +11,7 @@ local GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
 ---@param method string
 ---@return ProjectNameError?
 local function getonly_refusal(fullurl, method)
-  method = string.upper(tostring(method or ""))
+  method = ascii.upper(tostring(method or ""))
   if method == "" then
     method = "GET"
   end

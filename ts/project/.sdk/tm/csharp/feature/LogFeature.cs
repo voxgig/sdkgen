@@ -2,7 +2,7 @@
 // the configured logger: an injected `logger` delegate
 // (Action<string level, string msg, Dictionary<string, object?> attrs>) or,
 // by default, a simple stderr text logger honouring `level`
-// (debug|info|warn|error; default info).
+// (trace|debug|info|warn|error|fatal|silent; default info, as is any other name).
 
 using static ProjectNameSdk.Feature.FeatureOptions;
 
@@ -13,6 +13,7 @@ public class LogFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
     private Action<string, string, Dictionary<string, object?>>? _logger;
+    private int _floor;
 
     public LogFeature()
     {
@@ -23,11 +24,17 @@ public class LogFeature : BaseFeature
 
     private static readonly Dictionary<string, int> Levels = new()
     {
-        ["debug"] = 0,
-        ["info"] = 1,
-        ["warn"] = 2,
-        ["error"] = 3,
+        ["trace"] = 10,
+        ["debug"] = 20,
+        ["info"] = 30,
+        ["warn"] = 40,
+        ["error"] = 50,
+        ["fatal"] = 60,
+        ["silent"] = 70,
     };
+
+    private static int LevelNum(string level) =>
+        Levels.TryGetValue(level, out var num) ? num : Levels["info"];
 
     public override void Init(Context ctx, Dictionary<string, object?> options)
     {
@@ -47,15 +54,9 @@ public class LogFeature : BaseFeature
             }
             else
             {
-                var minLevel = Levels.TryGetValue(FoptStr(options, "level", "info"), out var ml)
-                    ? ml : 1;
+                _floor = LevelNum(FoptStr(options, "level", "info"));
                 _logger = (level, msg, attrs) =>
                 {
-                    var n = Levels.TryGetValue(level, out var lv) ? lv : 1;
-                    if (n < minLevel)
-                    {
-                        return;
-                    }
                     var parts = attrs.Select(kv => kv.Key + "=" + kv.Value);
                     Console.Error.WriteLine(
                         $"level={level.ToUpperInvariant()} name=log msg={msg} " +
@@ -79,14 +80,14 @@ public class LogFeature : BaseFeature
 
     private void Loghook(string hook, Context ctx, string level)
     {
-        if (_logger == null)
-        {
-            return;
-        }
-
         if (level == "")
         {
             level = "info";
+        }
+
+        if (_logger == null || LevelNum(level) < _floor)
+        {
+            return;
         }
 
         var attrs = new Dictionary<string, object?>

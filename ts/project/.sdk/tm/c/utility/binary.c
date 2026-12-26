@@ -2,8 +2,8 @@
 // Nothing here opens a file: a string is content.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -417,21 +417,6 @@ size_t binary_max_buffer(Context* ctx) {
   return max;
 }
 
-// A number as JavaScript writes it: no fraction on an integer, else the
-// shortest digits that read back the same.
-static char* number_text(double d) {
-  char buf[40];
-  if (d == floor(d) && fabs(d) < 1e21) {
-    snprintf(buf, sizeof(buf), "%.0f", d);
-  } else {
-    for (int p = 1; p <= 17; p++) {
-      snprintf(buf, sizeof(buf), "%.*g", p, d);
-      if (strtod(buf, NULL) == d) break;
-    }
-  }
-  return strdup(buf);
-}
-
 char* binary_item_text(voxgig_value* val, size_t* len) {
   char* out;
   if (voxgig_is_string(val)) {
@@ -448,7 +433,7 @@ char* binary_item_text(voxgig_value* val, size_t* len) {
     snprintf(buf, sizeof(buf), "%lld", (long long)voxgig_as_int(val));
     out = strdup(buf);
   } else if (voxgig_is_double(val)) {
-    out = number_text(voxgig_as_double(val));
+    out = voxgig_stringify(val, -1);
   } else {
     voxgig_value* flags = cmap(1, "indent", v_int(0));
     out = voxgig_jsonify(val, flags);

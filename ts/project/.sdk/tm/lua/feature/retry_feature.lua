@@ -10,6 +10,7 @@
 
 local BaseFeature = require("feature.base_feature")
 local Control = require("core.control")
+local ascii = require("utility.ascii")
 
 local RetryFeature = {}
 RetryFeature.__index = RetryFeature
@@ -24,9 +25,9 @@ local function header_get(headers, name)
   if type(headers) ~= "table" then
     return nil
   end
-  local lower = string.lower(name)
+  local lower = ascii.lower(name)
   for k, v in pairs(headers) do
-    if type(k) == "string" and string.lower(k) == lower then
+    if type(k) == "string" and ascii.lower(k) == lower then
       return v
     end
   end
@@ -174,7 +175,7 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  return RetryFeature.retry_after_ms(tostring(v), os.time() * 1000)
+  return RetryFeature.retry_after_ms(ascii.text(v), os.time() * 1000)
 end
 
 
@@ -235,6 +236,7 @@ function RetryFeature:_track(ctx, attempt, res, err, wait)
     else
       errmsg = tostring(err)
     end
+    errmsg = ctx.utility.clean(ctx, errmsg)
   end
   table.insert(client._retry.retries, {
     attempt = attempt,

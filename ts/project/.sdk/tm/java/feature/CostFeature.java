@@ -3,6 +3,7 @@ package JAVAPACKAGE.feature;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -39,9 +40,10 @@ public class CostFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
-  private int seq = 0;
 
-  // Aggregates (mirrors the ts client._cost record).
+  // Aggregates (mirrors the ts client._cost record), changed under the lock.
+  private final Object lock = new Object();
+  private int seq = 0;
   public String currency = "USD";
   public CostTotal total = new CostTotal();
   public Map<String, CostBucket> ops = new LinkedHashMap<>();
@@ -77,10 +79,30 @@ public class CostFeature extends BaseFeature {
     double reported = 0.0;
     double estimated = 0.0;
     String source = "none";
-    // Set by prePoint. Its absence means the call never entered the pipeline
-    // (direct/graphql), so charge commits the spend itself.
-    boolean piped = false;
+    // Attempts sent and not yet charged, whether the operation has ended and
+    // whether its call is counted. The record changes under the lock alone:
+    // an attempt that `timeout` sent has a thread of its own.
+    int open = 0;
+    boolean closed = false;
+    boolean called = false;
   }
+
+  // What a spend is filed under; `action` is null for a call that names none.
+  private static class CostCall {
+    final String key;
+    final String entity;
+    final String op;
+    final String action;
+
+    CostCall(String key, String entity, String op, String action) {
+      this.key = key;
+      this.entity = entity;
+      this.op = op;
+      this.action = action;
+    }
+  }
+
+  private static final CostCall DIRECT = new CostCall("_.direct", "_", "direct", null);
 
   private static final String COST_PENDING_KEY = "cost_pending";
 
@@ -125,17 +147,24 @@ public class CostFeature extends BaseFeature {
 
     // Mark the context as running through the pipeline, so charge knows a
     // preDone is coming and does not commit the spend itself.
-    Object raw = ctx.out.get(COST_PENDING_KEY);
-    CostPending pending = (raw instanceof CostPending) ? (CostPending) raw : new CostPending();
-    pending.piped = true;
-    ctx.out.put(COST_PENDING_KEY, pending);
-
-    double limit = this.budget.limit;
-    if (limit <= 0.0 || this.total.amount < limit) {
-      return;
+    if (pendingOf(ctx) == null) {
+      ctx.out.put(COST_PENDING_KEY, new CostPending());
     }
 
-    this.budget.exceeded = true;
+    double limit = this.budget.limit;
+    if (limit <= 0.0) {
+      return;
+    }
+    double spent;
+    synchronized (this.lock) {
+      spent = this.total.amount;
+      if (spent >= limit) {
+        this.budget.exceeded = true;
+      }
+    }
+    if (spent < limit) {
+      return;
+    }
 
     if (!"deny".equals(FeatureOptions.foptStr(this.options, "onBudget", "warn"))) {
       return;
@@ -143,15 +172,31 @@ public class CostFeature extends BaseFeature {
 
     RuntimeException err = ctx.makeError("cost_budget",
         "Cost budget of " + numstr(limit) + " " + this.currency + " is spent ("
-            + numstr(this.total.amount) + " " + this.currency + " used)");
+            + numstr(spent) + " " + this.currency + " used)");
 
     // Short-circuit endpoint resolution; makePoint surfaces this error
     // before any network activity.
     ctx.out.put("point", err);
   }
 
+  private static CostPending pendingOf(Context ctx) {
+    Object raw = ctx.out.get(COST_PENDING_KEY);
+    return raw instanceof CostPending ? (CostPending) raw : null;
+  }
+
   private Object charge(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
+
+    // prePoint's record. direct() and graphql() reach the transport without
+    // dispatching any pipeline hook, so none will file theirs, and an
+    // operation that has ended is filed already: such an attempt is committed
+    // below, or it would never be counted.
+    CostPending op = pendingOf(ctx);
+    CostPending pending;
+    synchronized (this.lock) {
+      pending = op == null || op.closed ? new CostPending() : op;
+      pending.open++;
+    }
 
     // A throwing transport still costs an attempt. Without this, a run of
     // connection-level failures under `retry` (which catches and tries
@@ -165,12 +210,30 @@ public class CostFeature extends BaseFeature {
       threw = ex;
     }
 
+    // An attempt still open when its operation ended was charged then.
+    synchronized (this.lock) {
+      if (!pending.closed) {
+        pending.open--;
+        tally(ctx, pending, res);
+      }
+    }
+
+    if (pending != op) {
+      commit(ctx, pending, op == null ? DIRECT : call(ctx), op);
+    }
+
+    if (threw != null) {
+      throw threw;
+    }
+
+    return res;
+  }
+
+  // Adds one attempt, priced by its answer where one was read; runs under the
+  // lock.
+  private void tally(Context ctx, CostPending pending, Object res) {
     double[] priced = new double[1];
     String source = price(ctx, res, priced);
-
-    Object raw = ctx.out.get(COST_PENDING_KEY);
-    CostPending pending = (raw instanceof CostPending) ? (CostPending) raw : new CostPending();
-    ctx.out.put(COST_PENDING_KEY, pending);
 
     pending.attempts++;
 
@@ -191,20 +254,6 @@ public class CostFeature extends BaseFeature {
     pending.source = source;
 
     this.total.attempts++;
-
-    // direct() and graphql() reach the transport without dispatching any
-    // pipeline hooks, so there is no prePoint to gate on and no preDone to
-    // commit. Their spend is committed here, or it would never be counted.
-    if (!pending.piped) {
-      commit(ctx, pending, "_.direct", "_", "direct", null);
-      ctx.out.remove(COST_PENDING_KEY);
-    }
-
-    if (threw != null) {
-      throw threw;
-    }
-
-    return res;
   }
 
   // Attribute the operation's spend once the call is finished.
@@ -216,7 +265,7 @@ public class CostFeature extends BaseFeature {
   // A failed operation still spent the money. When the pipeline errors,
   // preDone never runs, so without this the attempts are counted and the
   // spend is not, and a budget could never see the cost of a failed call.
-  // Whichever hook fires first consumes the pending entry, so it commits
+  // Whichever hook fires first closes the pending entry, so it commits
   // exactly once.
   @Override
   public void preUnexpected(Context ctx) {
@@ -227,12 +276,28 @@ public class CostFeature extends BaseFeature {
     if (!this.active) {
       return;
     }
-    Object raw = ctx.out.get(COST_PENDING_KEY);
-    if (!(raw instanceof CostPending)) {
+    CostPending pending = pendingOf(ctx);
+    if (pending == null) {
       return;
     }
-    ctx.out.remove(COST_PENDING_KEY);
-    CostPending pending = (CostPending) raw;
+
+    synchronized (this.lock) {
+      if (pending.closed) {
+        return;
+      }
+      pending.closed = true;
+
+      // An attempt the deadline gave up on was sent all the same: charged
+      // here, as one that got no answer. It names the source only where no
+      // other did.
+      String source = pending.source;
+      for (; 0 < pending.open; pending.open--) {
+        tally(ctx, pending, null);
+      }
+      if (!"none".equals(source)) {
+        pending.source = source;
+      }
+    }
 
     // A FAILED operation that made no attempt never reached the network:
     // prePoint creates the pending entry to mark the context as piped, and
@@ -247,21 +312,25 @@ public class CostFeature extends BaseFeature {
       return;
     }
 
+    commit(ctx, pending, call(ctx), null);
+  }
+
+  // What the operation's spend is filed under.
+  private static CostCall call(Context ctx) {
     String entity = (ctx.op != null && ctx.op.entity != null && !"".equals(ctx.op.entity))
         ? ctx.op.entity : "_";
     String opname = (ctx.op != null && ctx.op.name != null && !"".equals(ctx.op.name))
         ? ctx.op.name : "_";
-
-    commit(ctx, pending, OpKey.opFileKey(ctx), entity, opname, OpKey.opAction(ctx));
+    return new CostCall(OpKey.opFileKey(ctx), entity, opname, OpKey.opAction(ctx));
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
-  // attribution, and the record. Shared by finish and the raw-request path in
-  // charge, which has no preDone to reach. `key` is what the spend is filed
-  // under; `action` is null for a call that names none.
+  // attribution, and the record. Shared by finish and by the attempts charge
+  // commits, which have no preDone to reach. `ended` is the operation's own
+  // record, for an attempt sent after its end: it adds its spend, and a call
+  // only where the operation counted none.
   @SuppressWarnings("unchecked")
-  private void commit(Context ctx, CostPending pending, String key, String entity,
-      String opname, String action) {
+  private void commit(Context ctx, CostPending pending, CostCall call, CostPending ended) {
     double amount = pending.amount;
     double reported = pending.reported;
     double estimated = pending.estimated;
@@ -270,15 +339,13 @@ public class CostFeature extends BaseFeature {
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it, and being server-stated the whole
     // amount counts as reported.
-    Double body = bodyAmount(ctx);
+    Double body = ended == null ? bodyAmount(ctx) : null;
     if (body != null) {
       amount = body;
       reported = body;
       estimated = 0.0;
       source = "body";
     }
-
-    spend(amount, reported, estimated);
 
     String actor = "anonymous";
     String optActor = FeatureOptions.foptStr(this.options, "actor", "");
@@ -289,28 +356,38 @@ public class CostFeature extends BaseFeature {
       actor = ctx.ctrl.actor;
     }
 
-    this.total.calls++;
-    bump(this.ops, key, amount);
-    bump(this.actors, actor, amount);
-
-    this.seq++;
     Map<String, Object> record = new LinkedHashMap<>();
-    record.put("seq", this.seq);
-    record.put("entity", entity);
-    record.put("op", opname);
+    record.put("entity", call.entity);
+    record.put("op", call.op);
     record.put("actor", actor);
     record.put("amount", amount);
     record.put("currency", this.currency);
     record.put("source", source);
     record.put("attempts", pending.attempts);
-    if (action != null) {
-      record.put("action", action);
+    if (call.action != null) {
+      record.put("action", call.action);
     }
-    if (ctx.utility != null && ctx.utility.clean != null) {
-      Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, record));
-      record = cleaned == null ? record : cleaned;
+
+    // The spend, its sequence number and the last record change together.
+    CostPending filed = ended == null ? pending : ended;
+    synchronized (this.lock) {
+      int calls = filed.called ? 0 : 1;
+      filed.called = true;
+      spend(amount, reported, estimated);
+      this.total.calls += calls;
+      bump(this.ops, call.key, amount, calls);
+      bump(this.actors, actor, amount, calls);
+      this.seq++;
+      Map<String, Object> numbered = new LinkedHashMap<>();
+      numbered.put("seq", this.seq);
+      numbered.putAll(record);
+      record = numbered;
+      if (ctx.utility != null && ctx.utility.clean != null) {
+        Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, record));
+        record = cleaned == null ? record : cleaned;
+      }
+      this.last = record;
     }
-    this.last = record;
 
     if (this.options.get("sink") instanceof Consumer) {
       // A failing sink never changes the operation's outcome.
@@ -383,6 +460,7 @@ public class CostFeature extends BaseFeature {
     return n * perUnit();
   }
 
+  // spend and bump run under the lock.
   private void spend(double amount, double reported, double estimated) {
     this.total.amount += amount;
     this.total.reported += reported;
@@ -400,13 +478,13 @@ public class CostFeature extends BaseFeature {
     }
   }
 
-  private void bump(Map<String, CostBucket> bucket, String key, double amount) {
+  private void bump(Map<String, CostBucket> bucket, String key, double amount, int calls) {
     CostBucket entry = bucket.get(key);
     if (entry == null) {
       entry = new CostBucket();
       bucket.put(key, entry);
     }
-    entry.calls++;
+    entry.calls += calls;
     entry.amount += amount;
   }
 
@@ -430,7 +508,7 @@ public class CostFeature extends BaseFeature {
 
   // Render a money amount without an exponent or trailing zeros.
   private String numstr(double n) {
-    String s = String.format("%.10f", n);
+    String s = String.format(Locale.ROOT, "%.10f", n);
     s = s.replaceAll("0+$", "").replaceAll("\\.$", "");
     return "".equals(s) ? "0" : s;
   }

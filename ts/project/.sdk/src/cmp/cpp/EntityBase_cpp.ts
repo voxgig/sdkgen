@@ -14,7 +14,7 @@ import {
 } from '@voxgig/apidef'
 
 
-import { cppVarName } from './utility_cpp'
+import { cppVarName, ownNames } from './utility_cpp'
 
 
 // entity/entities.hpp — the entity umbrella header: includes every generated
@@ -24,10 +24,11 @@ const EntityBase = cmp(async function EntityBase(props: any) {
   const { model } = props.ctx$
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
+  const own = { replace: ownNames(model) }
 
   Folder({ name: 'entity' }, () => {
     File({ name: 'entities.' + target.ext }, () => {
-      Content(`// ${model.const.Name} SDK entities (generated).
+      Content(own, `// ${model.const.Name} SDK entities (generated).
 
 #ifndef SDK_ENTITY_ENTITIES_HPP
 #define SDK_ENTITY_ENTITIES_HPP
@@ -38,7 +39,7 @@ const EntityBase = cmp(async function EntityBase(props: any) {
 `)
       })
 
-      Content(`
+      Content(own, `
 #endif // SDK_ENTITY_ENTITIES_HPP
 `)
     })

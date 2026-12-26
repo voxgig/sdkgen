@@ -40,8 +40,9 @@ final class ResultBasic {
   }
 
   // A 401 or 403 to a request the auth step marked as sent without a
-  // credential names the options the scheme takes that the client has not set,
-  // or says auth is switched off. No mark, no hint.
+  // credential names the options the set takes that the client has not set,
+  // and the feature it needed that is off, or says auth is switched off. No
+  // mark, no hint.
   static String credentialHint(Context ctx, int status) {
     Object marked = null == ctx.out ? null : ctx.out.get("credential");
     Map<?, ?> mark = marked instanceof Map ? (Map<?, ?>) marked : Map.of();
@@ -53,13 +54,21 @@ final class ResultBasic {
     if (Boolean.TRUE.equals(mark.get("off"))) {
       return ": auth is switched off for this client";
     }
-    if (unset.isEmpty()) {
-      return "";
-    }
     List<String> names = new ArrayList<>();
     for (Object name : unset) {
       names.add(String.valueOf(name));
     }
-    return ": the " + String.join(" and ", names) + (1 < names.size() ? " options are" : " option is") + " not set";
+    int last = names.size() - 1;
+    String named = 1 < last
+        ? String.join(", ", names.subList(0, last)) + " and " + names.get(last)
+        : String.join(" and ", names);
+    List<String> missing = new ArrayList<>();
+    if (!names.isEmpty()) {
+      missing.add("the " + named + (1 < names.size() ? " options are" : " option is") + " not set");
+    }
+    if (mark.get("feature") instanceof String feature) {
+      missing.add("the " + feature + " feature is not active");
+    }
+    return missing.isEmpty() ? "" : ": " + String.join(1 < names.size() ? ", and " : " and ", missing);
   }
 }

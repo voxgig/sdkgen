@@ -4,13 +4,16 @@ import * as Path from 'node:path'
 
 import {
   camelify,
+  credentialIds,
   exampleValue,
   requiredItems,
   fact,
   envName,
-  optionPairs,
+  clientPairs,
   serverVariableOption,
   stringLiteral,
+  canonScalarKey,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -143,14 +146,17 @@ function javaOptionMap(pairs: OptionPairs): string {
 
 
 // The options a quick start's client is given: its credential read from the
-// environment where the start shows one, and each server variable the URL has
-// no default for.
-function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+// environment where the start shows one, each server variable the URL has no
+// default for, and each option the model requires.
+function quickOptions(model: any, target: any, showKey: boolean,
+  showSecret: boolean): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  return optionPairs(model, [
-    ...(showKey ? [['apikey', `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ?
-      [['password', `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  return clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ?
+      [[credId, `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
@@ -166,6 +172,22 @@ function quickClient(model: any, options: OptionPairs): string {
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) =>
+    'NULL' === canonScalarKey(it.type) ? null : javaLit(it.type, it.text))
+  const seed = null == record ? 'null' :
+    `Map.of(\n    "entity", ${javaOptionMap([[ent.name, [[key, record]]]])})`
+  return {
+    client: `${model.const.Name}SDK.testSDK(${seed}, null)`,
+    arg: null == call ? 'null' : javaOptionMap(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   javaLit,
   javaListMatch,
@@ -178,4 +200,5 @@ export {
   javaVarName,
   jsonAppendLines,
   projectPath,
+  testExample,
 }

@@ -339,7 +339,7 @@ pub fn idempotent(ctx: *Context, fetchdef: Value) bool {
         if (std.ascii.eqlIgnoreCase(m, method)) return true;
     }
     const name = switch (option.feature_option(ctx, "idempotency", "header")) {
-        .string => |s| s,
+        .string => |s| if (0 < s.len) s else "idempotency-key",
         else => "idempotency-key",
     };
     const headers = h.getp(fetchdef, "headers");

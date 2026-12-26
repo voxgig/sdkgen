@@ -89,9 +89,9 @@ const TestEntity = cmp(function TestEntity(props: any) {
                (let [ssdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true)))))]
                  (t/is-eq (count (vec (e-${e.name}/stream (api/${e.name} ssdk nil) "list" (vs/jm) nil))) 3
                           "stream (streaming active) yields all items"))
-               (let [csdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true "chunkSize" 2)))))
+               (let [csdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true "chunk" (vs/jm "size" 2))))))
                      batches (vec (e-${e.name}/stream (api/${e.name} csdk nil) "list" (vs/jm) nil))]
-                 (t/is-eq (count batches) 2 "stream chunkSize groups items into 2 batches"))))))
+                 (t/is-eq (count batches) 2 "stream chunk.size groups items into 2 batches"))))))
 `)
 
     // Failure paths: the stream, the caller's ctrl, and a throwing hook.

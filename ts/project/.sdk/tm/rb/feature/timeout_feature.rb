@@ -23,6 +23,7 @@ class ProjectNameTimeoutFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -77,11 +78,13 @@ class ProjectNameTimeoutFeature < ProjectNameBaseFeature
   end
 
   def _track(ctx, ms)
-    track = @client.instance_variable_get(:@_timeout)
-    if track.nil?
-      track = { "count" => 0, "ms" => ms }
-      @client.instance_variable_set(:@_timeout, track)
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_timeout)
+      if track.nil?
+        track = { "count" => 0, "ms" => ms }
+        @client.instance_variable_set(:@_timeout, track)
+      end
+      track["count"] += 1
     end
-    track["count"] += 1
   end
 end

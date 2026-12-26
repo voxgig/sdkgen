@@ -181,7 +181,7 @@ class TransferTest {
   }
 
   private fun client(binary: Map<String, Any?>?): ProjectNameSDK {
-    val opts = map("base", apibase, "auth", null, "clean", map("values", secret))
+    val opts = map("base", apibase, "auth", mapOf("active" to false), "clean", map("values", listOf(secret)))
     if (binary != null) {
       opts["feature"] = map("binary", binary)
     }
@@ -517,6 +517,16 @@ class TransferTest {
     assertNotNull(hop(null, "https://a.example/f", "https://b.example/f", true))
   }
 
+  // An empty idempotency header names the default, as the idempotency feature reads it.
+  @Test
+  fun aKeyedWriteIsKnownByTheDefaultHeaderWhereTheOptionIsEmpty() {
+    val client = ProjectNameSDK(RunnerSupport.atPath(map("base", apibase,
+      "auth", mapOf("active" to false), "feature", map("idempotency", map("header", "")))))
+    assertTrue(Transfer.idempotent(client.getRootCtx(),
+      map("method", "POST", "headers", map("Idempotency-Key", "k1"))))
+    assertFalse(Transfer.idempotent(client.getRootCtx(), map("method", "POST", "headers", map())))
+  }
+
   // --- connect and idle limits -----------------------------------------------
 
   private fun timesOut(kind: String, ms: Long, run: () -> Unit) {
@@ -604,7 +614,7 @@ class TransferTest {
     val generated = Config.sharedConfig()["feature"] as? Map<*, *>
     Assumptions.assumeTrue(generated?.containsKey("timeout") == true,
       "the timeout feature is not in this SDK")
-    val client = ProjectNameSDK(RunnerSupport.atPath(map("base", apibase, "auth", null, "feature", map(
+    val client = ProjectNameSDK(RunnerSupport.atPath(map("base", apibase, "auth", mapOf("active" to false), "feature", map(
       "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500)))))
     val res = fetch(ctx(client, true), "$limitbase/trickle", fetchdef("GET", null, "read"))
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))

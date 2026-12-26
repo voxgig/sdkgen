@@ -6,6 +6,9 @@ import sys
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
+LEVELS = ["trace", "debug", "info", "warn", "error", "fatal", "silent"]
+
+
 class ProjectNameLogFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -29,15 +32,14 @@ class ProjectNameLogFeature(ProjectNameBaseFeature):
             if isinstance(options.get("logger"), dict):
                 self.logger = options["logger"]
             else:
-                self.logger = {
-                    "info": lambda msg, *a: sys.stderr.write("[INFO] " + msg + "\n"),
-                    "debug": lambda msg, *a: sys.stderr.write("[DEBUG] " + msg + "\n"),
-                    "warn": lambda msg, *a: sys.stderr.write("[WARN] " + msg + "\n"),
-                    "error": lambda msg, *a: sys.stderr.write("[ERROR] " + msg + "\n"),
-                }
+                self.logger = stderr_logger(options.get("level"))
 
     def _loghook(self, hook, ctx, level="info"):
         if self.logger is None:
+            return
+
+        log_fn = self.logger.get(level)
+        if not callable(log_fn):
             return
 
         opname = ""
@@ -45,11 +47,7 @@ class ProjectNameLogFeature(ProjectNameBaseFeature):
             opname = ctx.op.name
 
         # A log line leaves the pipeline, so it is cleaned like any record.
-        msg = ctx.utility.clean(ctx, "hook=" + hook + " op=" + opname)
-
-        log_fn = self.logger.get(level)
-        if callable(log_fn):
-            log_fn(msg)
+        log_fn(ctx.utility.clean(ctx, "hook=" + hook + " op=" + opname))
 
     def PostConstruct(self, ctx):
         self._loghook("PostConstruct", ctx)
@@ -83,3 +81,13 @@ class ProjectNameLogFeature(ProjectNameBaseFeature):
 
     def PreResult(self, ctx):
         self._loghook("PreResult", ctx)
+
+
+# A function for each level the built-in logger writes, and none for one below
+# the level configured. An unknown name is read as info.
+def stderr_logger(level):
+    floor = LEVELS.index(level if level in LEVELS else "info")
+    return {
+        name: lambda msg, *a, tag=name.upper(): sys.stderr.write("[" + tag + "] " + msg + "\n")
+        for name in LEVELS[floor:-1]
+    }

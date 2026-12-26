@@ -10,12 +10,14 @@
 #ifndef SDK_CORE_STRUCT_HPP
 #define SDK_CORE_STRUCT_HPP
 
+#include <cmath>
 #include <functional>
 #include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "ascii.hpp"
 #include "../utility/voxgigstruct/voxgig_struct.hpp"
 #include "../utility/voxgigstruct/value_io.hpp"
 
@@ -26,6 +28,14 @@ namespace vs = voxgig::structlib;
 using Value = vs::Value;
 using List = vs::List;
 using Map = vs::Map;
+
+// The number at the start of a text, written with a point in every locale.
+// False where there is none.
+inline bool readNumber(const std::string& text, double& out) {
+  const char* end = nullptr;
+  out = vs::_strtod_c(text.c_str(), &end);
+  return text.c_str() != end && std::isfinite(out);
+}
 
 // ---- constructors -----------------------------------------------------
 

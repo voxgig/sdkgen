@@ -83,6 +83,9 @@ A source is built in your own code:
 `name` is sent as the multipart filename, base name only. A path source
 checks its file when it is built and sends exactly the size it found then.
 
+[File content](../reference/typed-models.md#file-content) lists the type that
+the request types of each language give a file.
+
 ## Read and write a slot
 
 With no feature at all, a slot answers `bytes()` and `put()` of content held
@@ -96,7 +99,7 @@ const content = await audio.bytes()
 await audio.put(client.binary.bytes(content, { type: 'audio/wav' }))
 ```
 
-`bytes()` resolves to a `Uint8Array`, read within the client's `maxBuffer`
+`bytes()` resolves to a `Uint8Array`, read within the client's `limit.buffer`
 option (16 MiB by default); past it the call fails with
 `binary_too_large`. `put()` resolves to the entity, as every operation
 does. A plain `load` of the audio route, without the handle, is refused
@@ -300,14 +303,14 @@ A download is refused when its media type is not one the operation declares
 match (`binary_digest_mismatch`, with the `digest` plugin). An MD5 or an
 `ETag` is never treated as a digest. `info().digest` says which algorithm
 was offered and whether it was verified. To refuse a download that offers
-no digest at all, set `requireDigest`:
+no digest at all, set `digest.required`:
 
 ```ts
-const client = new MyapiSDK({ feature: { binary: { active: true, requireDigest: true } } })
+const client = new MyapiSDK({ feature: { binary: { active: true, digest: { required: true } } } })
 ```
 
 With `identity: false`, a compressed answer is not digest-verified:
-`info().digest.reason` is `'coded'`, and `requireDigest` refuses it.
+`info().digest.reason` is `'coded'`, and `digest.required` refuses it.
 
 ## Resume a download that broke
 
@@ -392,15 +395,15 @@ server's answers must be.
 
 | Limit | Option | Default | Fails with |
 | --- | --- | --- | --- |
-| A read into memory | client `maxBuffer` | 16 MiB | `binary_too_large` |
-| A download whose length the server does not declare | `binary` `maxBytes` | 1 GiB | `binary_too_large` |
+| A read into memory | client `limit.buffer` | 16 MiB | `binary_too_large` |
+| A download whose length the server does not declare | `binary` `size.max` | 1 GiB | `binary_too_large` |
 | From the start of a transfer to its first byte | `binary` `connect` | 10 s | `timeout`, `err.timeout.kind` `connect` |
 | Between two bytes of a transfer | `binary` `idle` | 30 s | `timeout`, `err.timeout.kind` `idle` |
 
 ```ts
 const client = new MyapiSDK({
-  maxBuffer: 64 * 1024 * 1024,
-  feature: { binary: { active: true, maxBytes: 4 * 1024 ** 3, connect: 5000, idle: 60000 } },
+  limit: { buffer: 64 * 1024 * 1024 },
+  feature: { binary: { active: true, size: { max: 4 * 1024 ** 3 }, connect: 5000, idle: 60000 } },
 })
 ```
 
@@ -503,8 +506,8 @@ Branch on `err.code`, never on the message:
 | `binary_truncated` | Fewer or more bytes than declared, or a partial answer for another range. |
 | `binary_type_unexpected` | A media type the operation does not declare, or a compressed answer. |
 | `binary_digest_mismatch` | The file does not match its SHA-256 or SHA-512 digest. |
-| `binary_digest_required` | `requireDigest` is set and the server offered no digest. |
-| `binary_too_large` | Past `maxBuffer` in memory, or past `maxBytes` with no declared length. |
+| `binary_digest_required` | `digest.required` is set and the server offered no digest. |
+| `binary_too_large` | Past `limit.buffer` in memory, or past `size.max` with no declared length. |
 | `binary_exists` | `save()` onto an existing file without `overwrite`, or `saveInto()` under a name the server gave. |
 | `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or a partial file or source that is not the file it names. |
 | `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
@@ -513,7 +516,7 @@ Branch on `err.code`, never on the message:
 | `binary_redirect_refused` | A redirect the transfer may not follow. |
 | `timeout` | The `connect` or `idle` limit passed; `err.timeout.kind` says which. |
 | `request_aborted` | The caller's signal cancelled the transfer. |
-| `response_too_large` | A text body past `maxBuffer`. |
+| `response_too_large` | A text body past `limit.buffer`. |
 
 An HTTP error, such as a `412` from a condition or a `404` from a missing
 record, is the ordinary status error, with `err.status` set.

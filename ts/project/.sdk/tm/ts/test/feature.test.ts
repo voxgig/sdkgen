@@ -8,7 +8,7 @@ import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 import { getEventListeners } from 'node:events'
 
-import { ProjectNameSDK } from '..'
+import { ProjectNameSDK, config } from '..'
 import { hasFeature, makeClient, makeClock, makeResponse } from './feature/harness'
 
 
@@ -295,6 +295,56 @@ describe('feature', () => {
       reply()
       await new Promise((r) => setTimeout(r, 10))
       deepStrictEqual(releases(answers), [1], 'the late answer was let go ' + releases(answers) + ' time(s)')
+    })
+
+    // Every other attempt comes to cost only after its deadline.
+    test('cost: an attempt the deadline gave up on is charged to its operation', { skip: skipWithout('cost') }, async () => {
+      const filed = { own: 0, direct: 0 }
+      for (let round = 0; round < 10; round++) {
+        const early = 1 === round % 2
+        let release: () => void = () => undefined
+        const released = new Promise<void>((resolve) => { release = resolve })
+        const h = makeClient({
+          features: [{ name: 'cost', options: { unit: 1 } }],
+          server: () => released.then(() => makeResponse(200, { ok: true })),
+        })
+        const charge = h.utility.fetcher
+        if (early) h.utility.fetcher = (...args: any[]) => released.then(() => charge(...args))
+        ;(config as any).makeFeature('timeout').init(h.rootctx, { active: true, ms: 5 })
+
+        strictEqual((await h.op({ op: 'list' })).error.code, 'timeout')
+        const { ops, total } = h.client._cost
+        strictEqual(total.attempts, early ? 0 : 1, 'charged at the deadline')
+        release()
+        await new Promise((resolve) => setImmediate(resolve))
+
+        strictEqual(total.calls, 1, 'calls for one request')
+        for (const key of Object.keys(ops)) {
+          filed['_.direct' === key ? 'direct' : 'own'] += ops[key].amount
+        }
+      }
+      console.log('cost: 10 timed out request(s) charged ' + filed.own +
+        ' attempt(s) to their operation, ' + filed.direct + ' to _.direct')
+      deepStrictEqual(filed, { own: 10, direct: 0 })
+    })
+
+    test('cost: an answered attempt names the source, not one the deadline gave up on', {
+      skip: skipWithout('cost') || skipWithout('retry'),
+    }, async () => {
+      let sent = 0
+      const h = makeClient({
+        features: [
+          { name: 'cost', options: { header: 'x-cost', perUnit: 1, unit: 5 } },
+          { name: 'timeout', options: { ms: 250 } },
+          { name: 'retry', options: { retries: 1, minDelay: 0 } },
+        ],
+        server: () => 1 === ++sent ?
+          new Promise(() => undefined) : makeResponse(200, { ok: true }, { 'x-cost': 2 }),
+      })
+      strictEqual((await h.op({ op: 'list' })).ok, true)
+      const { last, total } = h.client._cost
+      deepStrictEqual([last.source, last.amount, last.attempts], ['header', 7, 2])
+      deepStrictEqual([total.reported, total.estimated], [2, 5])
     })
   })
 
@@ -735,7 +785,7 @@ describe('feature', () => {
     test('an action under a sensitive key name is filed and recorded under the mask', {
       skip: skipWithout('metrics') || skipWithout('cost') || skipWithout('rbac'),
     }, async () => {
-      const h = makeClient({ options: { clean: { keys: 'action' } }, features: [
+      const h = makeClient({ options: { clean: { keys: ['action'] } }, features: [
         { name: 'metrics' },
         { name: 'cost', options: { rates: { 'episode.load:audio': 5, 'episode.load': 1 } } },
         { name: 'rbac', options: { rules: { 'episode.load:audio': 'audio' }, permissions: ['audio'] } },
@@ -996,6 +1046,12 @@ describe('feature', () => {
       await h.op({ op: 'load' })
       strictEqual(rec.calls[0].fetchdef.proxy, undefined)
     })
+    test('an empty url is no url', async () => {
+      const rec = recordingServer()
+      const h = makeClient({ features: [{ name: 'proxy', options: { url: '', noProxy: [] } }], server: rec.server })
+      await h.op({ op: 'load' })
+      strictEqual('proxy' in rec.calls[0].fetchdef, false)
+    })
     test('fromEnv reads HTTPS_PROXY', async () => {
       const prev = process.env.HTTPS_PROXY
       process.env.HTTPS_PROXY = 'http://env-proxy:8080'
@@ -1007,6 +1063,25 @@ describe('feature', () => {
       }
       finally {
         if (prev == null) { delete process.env.HTTPS_PROXY } else { process.env.HTTPS_PROXY = prev }
+      }
+    })
+    test('fromEnv fills an empty option', async () => {
+      const prev = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY }
+      Object.assign(process.env, { HTTPS_PROXY: 'http://env-proxy:8080', NO_PROXY: 'api.test' })
+      try {
+        for (const [noProxy, expected] of [[[], undefined], [['other.test'], 'http://env-proxy:8080']] as any[]) {
+          const rec = recordingServer()
+          const h = makeClient({
+            features: [{ name: 'proxy', options: { fromEnv: true, url: '', noProxy } }], server: rec.server
+          })
+          await h.op({ op: 'load' })
+          strictEqual(rec.calls[0].fetchdef.proxy, expected)
+        }
+      }
+      finally {
+        for (const [k, v] of Object.entries(prev)) {
+          if (null == v) { delete process.env[k] } else { process.env[k] = v }
+        }
       }
     })
   })
@@ -1246,7 +1321,7 @@ describe('feature', () => {
     })
 
     test('the test transport aborts a request in flight', async () => {
-      const sdk = ProjectNameSDK.test({ net: { latency: 2000 } })
+      const sdk = ProjectNameSDK.test({ net: { latency: { min: 2000, max: 2000 } } })
       const ac = new AbortController()
       const reason = new Error('stop')
       setTimeout(() => ac.abort(reason), 20)

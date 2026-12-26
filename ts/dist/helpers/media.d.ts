@@ -1,6 +1,8 @@
 declare const RAW_BODY = "$body";
+declare function declaresNoBody(pt: any): boolean;
 declare function opRequestBody(op: any): any;
 declare function opRawBody(op: any): any;
+declare function fieldsComment(op: any, opname: string, open: string, close?: string): string;
 declare function bodyNote(op: any, target: {
     values: string;
     once?: string;
@@ -9,4 +11,4 @@ declare function bodyNote(op: any, target: {
     source?: string;
     feature?: boolean;
 }): string;
-export { RAW_BODY, bodyNote, opRawBody, opRequestBody, };
+export { RAW_BODY, bodyNote, declaresNoBody, fieldsComment, opRawBody, opRequestBody, };

@@ -6,7 +6,7 @@ import {
   BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
 } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
-import { OPTION, option } from '../../utility/OptionUtility'
+import { OPTION, featurePath, option } from '../../utility/OptionUtility'
 import {
   answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
   numericOption, rangeAnswered,
@@ -771,9 +771,10 @@ class BinaryFeature extends BaseFeature {
     const resuming = 206 === status && null != transfer.resumeFrom
     if (null == digest && true === this._options.requireDigest && !resuming) {
       throw ctx.error('binary_digest_required', encoded ? 'The server answered a coded file, ' +
-        'whose digest cannot be verified, and this SDK requires one (option requireDigest).' :
+        'whose digest cannot be verified, and this SDK requires one (option ' +
+        featurePath('binary', 'requireDigest') + ').' :
         'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one ' +
-        '(option requireDigest).')
+        '(option ' + featurePath('binary', 'requireDigest') + ').')
     }
     if (encoded && null != named && true !== named.invalid) {
       info.digest = { algorithm: named.algorithm, verified: false, reason: 'coded' }
@@ -789,7 +790,7 @@ class BinaryFeature extends BaseFeature {
     return {
       length,
       cap: memory ? max : null == length ? numericOption(this._options.maxBytes, MAX_BYTES) : undefined,
-      capName: memory ? OPTION['limit.buffer'].path : 'maxBytes',
+      capName: memory ? OPTION['limit.buffer'].path : featurePath('binary', 'maxBytes'),
       digest: null == this._plugins.digest ? undefined : digest,
       coded: encoded,
     }

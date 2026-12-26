@@ -301,17 +301,25 @@ fn build_args(ctx: *Context, args: Value) Value {
             const v = utilmod.param_value(ctx, ctx.point, key);
             const ka = h.getp(op.alias, key);
 
-            const qor = h.ja(&.{h.jo(&.{.{ key, v }})});
-            if (ka == .string) qor.array.append(h.jo(&.{.{ ka.string, v }})) catch {};
-
-            // An alternative, never a replacement: a seed keeping the
-            // parameter flat is still found.
             const kf = h.getp(idfrom, key);
-            if (kf == .string and !std.mem.eql(u8, kf.string, key)) {
-                var nest = v;
-                var segs = std.mem.splitBackwardsScalar(u8, kf.string, '.');
-                while (segs.next()) |seg| nest = h.jo(&.{.{ seg, nest }});
-                qor.array.append(nest) catch {};
+
+            // A record's id is its map key, so a number is also tried as its text.
+            const both = [_]Value{ v, h.vstr(h.scalar_str(v)) };
+            const forms = both[0..if (v == .integer or v == .float) 2 else 1];
+
+            const qor = h.olist();
+            for (forms) |form| {
+                qor.array.append(h.jo(&.{.{ key, form }})) catch {};
+                if (ka == .string) qor.array.append(h.jo(&.{.{ ka.string, form }})) catch {};
+
+                // An alternative, never a replacement: a seed keeping the
+                // parameter flat is still found.
+                if (kf == .string and !std.mem.eql(u8, kf.string, key)) {
+                    var nest = form;
+                    var segs = std.mem.splitBackwardsScalar(u8, kf.string, '.');
+                    while (segs.next()) |seg| nest = h.jo(&.{.{ seg, nest }});
+                    qor.array.append(nest) catch {};
+                }
             }
 
             qand.array.append(h.jo(&.{.{ "`$OR`", qor }})) catch {};

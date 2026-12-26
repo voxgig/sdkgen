@@ -7,6 +7,7 @@ import { LANG } from './Language_elixir'
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -72,6 +73,8 @@ const station: StationWording = {
   tagged: false,
   envSecret: true,
   checkout: 'elixir',
+  options: 'options/1',
+  prepare: 'prepare/2',
 }
 
 

@@ -1,7 +1,6 @@
 #include "fetcher.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <functional>
 
@@ -17,7 +16,7 @@ namespace util {
 SdkErrorPtr getOnlyRefusal(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef) {
   Value raw = getp(fetchdef, "method");
   std::string method = raw.is_string() && !raw.as_string().empty() ? raw.as_string() : "GET";
-  for (auto& c : method) c = (char)std::toupper((unsigned char)c);
+  for (auto& c : method) c = ascii::upper(c);
   const char* flag = std::getenv("VOXGIG_GETONLY_GUARD");
   if (nullptr == flag || std::string(flag) != "TRUE" || "GET" == method) return nullptr;
   std::string rest = fullurl;

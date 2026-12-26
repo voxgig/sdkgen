@@ -7,6 +7,7 @@ import { LANG } from './Language_c'
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const vs = entityListVar(v, LANG)
@@ -70,6 +71,8 @@ const station: StationWording = {
   envSecret: true,
   file: false,
   vendored: true,
+  options: 'sdk_options()',
+  prepare: 'sdk_prepare()',
 }
 
 

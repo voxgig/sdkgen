@@ -13,7 +13,8 @@ type QuickCounts = {
     unrecorded: number;
 };
 type QuickScope = 'top' | 'readme' | 'surface' | 'data';
+declare function quickEntity(model: any): string;
 declare function quickCalls(model: any): Record<QuickScope, QuickCall[]>;
 declare function quickCounts(calls: QuickCall[]): QuickCounts;
 export type { QuickCall, QuickScope, };
-export { pointCredential, quickCalls, quickCounts, };
+export { pointCredential, quickCalls, quickCounts, quickEntity, };

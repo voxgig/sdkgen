@@ -33,8 +33,9 @@ func resultBasicUtil(ctx *core.Context) *core.Result {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options the set takes that the client has not set,
+// and the feature it needed that is off, or says auth is switched off. No
+// mark, no hint.
 func credentialHint(ctx *core.Context, status int) string {
 	mark, _ := ctx.Out["credential"].(map[string]any)
 	needs, _ := mark["needs"].([]any)
@@ -49,11 +50,27 @@ func credentialHint(ctx *core.Context, status int) string {
 	for _, name := range unset {
 		names = append(names, fmt.Sprint(name))
 	}
+	named := strings.Join(names, " and ")
+	if last := len(names) - 1; 1 < last {
+		named = strings.Join(names[:last], ", ") + " and " + names[last]
+	}
+	missing := []string{}
 	switch len(names) {
 	case 0:
-		return ""
 	case 1:
-		return ": the " + names[0] + " option is not set"
+		missing = append(missing, "the "+named+" option is not set")
+	default:
+		missing = append(missing, "the "+named+" options are not set")
 	}
-	return ": the " + strings.Join(names, " and ") + " options are not set"
+	if feature, ok := mark["feature"].(string); ok {
+		missing = append(missing, "the "+feature+" feature is not active")
+	}
+	if 0 == len(missing) {
+		return ""
+	}
+	joint := " and "
+	if 1 < len(names) {
+		joint = ", and "
+	}
+	return ": " + strings.Join(missing, joint)
 }

@@ -183,12 +183,12 @@ func (t *transferTimer) arm(kind string) {
 	if "connect" == kind {
 		ms = t.connect
 	}
-	if nil != t.expired || ms <= 0 {
+	if nil != t.expired || nil == t.ctx || ms <= 0 {
 		return
 	}
 	t.timer = time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
 		t.mu.Lock()
-		if nil == t.expired {
+		if nil == t.expired && nil != t.ctx {
 			t.expired = timeoutError(t.ctx, kind, ms)
 			close(t.lapse)
 		}
@@ -216,11 +216,14 @@ func (t *transferTimer) pause() {
 	t.mu.Unlock()
 }
 
+// A stopped timer can stay in the runtime's heap until it was due, so the
+// timer lets go of the call.
 func (t *transferTimer) settle() {
 	t.mu.Lock()
 	if nil != t.timer {
 		t.timer.Stop()
 	}
+	t.ctx = nil
 	t.mu.Unlock()
 }
 

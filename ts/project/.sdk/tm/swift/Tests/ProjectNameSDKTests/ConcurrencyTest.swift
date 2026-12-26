@@ -1,6 +1,7 @@
 // Requests in flight at once on one client. Each registers and cleans
-// secrets through the one registry the client holds. A context keeps its own
-// copy of the operation cache, so requests share no cache to race on.
+// secrets through the one registry the client holds, and updates what each
+// active feature keeps for the client. A context keeps its own copy of the
+// operation cache, so requests share no cache to race on.
 
 import Foundation
 import XCTest
@@ -49,7 +50,7 @@ final class ConcurrencyTest: XCTestCase {
   }
 
   // A live client whose transport answers at once.
-  private static func liveClient() -> ProjectNameSDK {
+  private static func liveClient() throws -> ProjectNameSDK {
     let fetcher: FetcherFunc = { _, _, _ in
       let res = VMap()
       res.entries["status"] = .int(200)
@@ -58,10 +59,10 @@ final class ConcurrencyTest: XCTestCase {
       res.entries["json"] = .nat({ () -> Value in .map(vm(("ok", .bool(true)))) } as NativeCall0)
       return .map(res)
     }
-    return ProjectNameSDK(SdkRunner.atPath(vm(
-      ("auth", .null),
+    return try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
-      ("allow", .map(vm(("op", .string("direct"))))),
+      ("allow", .map(vm(("op", .list(VList([.string("direct")])))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
   }
 
@@ -121,10 +122,10 @@ final class ConcurrencyTest: XCTestCase {
     return nil
   }
 
-  func testConcurrentFirstRequestsSucceed() {
+  func testConcurrentFirstRequestsSucceed() throws {
     for round in 0..<ConcurrencyTest.rounds {
       // A fresh client each round, so every request in it is a first request.
-      let client = ConcurrencyTest.liveClient()
+      let client = try ConcurrencyTest.liveClient()
       let outcome = Outcome(registering: 0)
       ConcurrencyTest.atOnce(outcome) { n in
         let res = client.direct(vm(("path", .string("p\(n)"))))
@@ -142,11 +143,11 @@ final class ConcurrencyTest: XCTestCase {
   // Secrets registered on some threads while others clean: every clean masks
   // what was registered before it, the longer secret whole, and no
   // registration is lost.
-  func testConcurrentRegistrationKeepsEverySecretMasked() {
+  func testConcurrentRegistrationKeepsEverySecretMasked() throws {
     let half = ConcurrencyTest.width / 2
     let masked = ConcurrencyTest.masked
     for round in 0..<(ConcurrencyTest.rounds / 4) {
-      let client = ConcurrencyTest.liveClient()
+      let client = try ConcurrencyTest.liveClient()
       let utility = client.getUtility()
       let root = client.getRootCtx()
       let inner = "INNER-SECRET-\(round)"
@@ -182,10 +183,10 @@ final class ConcurrencyTest: XCTestCase {
 
   // Requests on one client while secrets register on it: each request copies
   // the client's options, the registry among them.
-  func testConcurrentRequestsSurviveRegistration() {
+  func testConcurrentRequestsSurviveRegistration() throws {
     let half = ConcurrencyTest.width / 2
     for round in 0..<(ConcurrencyTest.rounds / 4) {
-      let client = ConcurrencyTest.liveClient()
+      let client = try ConcurrencyTest.liveClient()
       let utility = client.getUtility()
       let root = client.getRootCtx()
       let outcome = Outcome(registering: half)
@@ -211,5 +212,394 @@ final class ConcurrencyTest: XCTestCase {
         return
       }
     }
+  }
+
+  // A feature's requests and what it keeps for the client: options set
+  // beside active, the transport's answer ("fail" with a 503, "slow" after
+  // the deadline), the property that counts each request once, and the one
+  // holding the records, or the last record's number, that number each once.
+  private struct FeatureRun {
+    var options: [(String, Value)] = []
+    var answer = ""
+    var count = ""
+    var seq = ""
+  }
+
+  private static let featureRuns: [String: FeatureRun] = [
+    "audit": FeatureRun(count: "records", seq: "records"),
+    "clienttrack": FeatureRun(count: "requests"),
+    "cost": FeatureRun(count: "total.calls", seq: "last.seq"),
+    "idempotency": FeatureRun(options: [("methods", .list(VList([.string("GET")])))], count: "issued"),
+    "log": FeatureRun(options: [("level", .string("warn"))]),
+    "metrics": FeatureRun(count: "total.count"),
+    "netsim": FeatureRun(count: "calls"),
+    "proxy": FeatureRun(options: [("url", .string("http://proxy.concurrency.test:3128"))], count: "routed"),
+    "ratelimit": FeatureRun(options: [("rate", .int(1000000))]),
+    "rbac": FeatureRun(
+      options: [("rules", .map(vm(("*", .string("read"))))), ("permissions", .list(VList([.string("read")])))],
+      count: "allowed"),
+    "retry": FeatureRun(
+      options: [("count", .int(1)), ("delay", .map(vm(("min", .int(0)), ("max", .int(0)))))],
+      answer: "fail", count: "attempts"),
+    "streaming": FeatureRun(count: "opened"),
+    "telemetry": FeatureRun(count: "spans"),
+    "timeout": FeatureRun(options: [("ms", .int(1))], answer: "slow", count: "count"),
+  ]
+
+  // Answers each request with a list of one record, or as answer says.
+  private static func featureFetch(_ answer: String) -> SystemFetch {
+    return { _, _ in
+      if answer == "slow" {
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+      let failed = answer == "fail"
+      return .map(vm(
+        ("status", .int(failed ? 503 : 200)),
+        ("statusText", .string(failed ? "Service Unavailable" : "OK")),
+        ("headers", .map(vm(("content-type", .string("application/json"))))),
+        ("json", .nat({ () -> Value in .list(VList([.map(vm(("id", .string("c1"))))])) } as NativeCall0))))
+    }
+  }
+
+  // A live client with the named feature active, or with none where name is "".
+  private static func featureClient(_ name: String, _ run: FeatureRun) throws -> ProjectNameSDK {
+    let options = vm(
+      ("auth", .map(vm(("active", .bool(false))))),
+      ("base", .string("http://concurrency.test/api")),
+      ("system", .map(vm(("fetch", .nat(featureFetch(run.answer)))))))
+    if name != "" {
+      let feature = vm(("active", .bool(true)))
+      for (key, value) in run.options {
+        feature.entries[key] = value
+      }
+      options.entries["feature"] = .map(vm((name, .map(feature))))
+    }
+    return try ProjectNameSDK(SdkRunner.atPath(options))
+  }
+
+  // The first of the SDK's entities, by name, whose list succeeds on client.
+  private static func lister(_ client: ProjectNameSDK) -> ((ProjectNameSDK) -> ProjectNameEntityBase)? {
+    for name in CodecEntities.entities.keys.sorted() {
+      let make = CodecEntities.entities[name]!
+      if nil != (try? make(client).list(nil, nil)) {
+        return make
+      }
+    }
+    return nil
+  }
+
+  // The property of the client's named feature that path names, read through
+  // stored properties and optionals.
+  private static func property(_ client: ProjectNameSDK, _ name: String, _ path: String) -> Any? {
+    var at: Any? = client.features.first { $0.getName() == name }
+    for key in path.split(separator: ".") {
+      guard let here = at else {
+        return nil
+      }
+      var mirror = Mirror(reflecting: here)
+      if mirror.displayStyle == .optional {
+        guard let wrapped = mirror.children.first?.value else {
+          return nil
+        }
+        mirror = Mirror(reflecting: wrapped)
+      }
+      at = mirror.children.first { $0.label == String(key) }?.value
+    }
+    return at
+  }
+
+  // Requests at once on one client with each of the SDK's features active:
+  // what a feature keeps for the client is shared by every request, and
+  // counts each request once.
+  func testConcurrentFeaturesCountEachRequestOnce() throws {
+    guard try nil != ConcurrencyTest.lister(ConcurrencyTest.featureClient("", FeatureRun())) else {
+      throw XCTSkip("no entity of this SDK lists")
+    }
+
+    let names = (gp(SdkConfig.sharedConfig(), "feature").asMap.map { Array($0.entries.keys) } ?? [])
+      // The test feature answers in place of the transport.
+      .filter { $0 != "test" }
+      .sorted()
+
+    let rounds = ConcurrencyTest.rounds / 10
+    let total = rounds * ConcurrencyTest.width
+    var ran = 0
+    for name in names {
+      let run = ConcurrencyTest.featureRuns[name] ?? FeatureRun()
+      let client = try ConcurrencyTest.featureClient(name, run)
+      // A feature can refuse a request by its shape, as validate refuses a
+      // list missing a required parameter: list an entity it accepts. The limit
+      // of a slow run is left out, as a busy machine passes it.
+      let probed = "slow" == run.answer ? FeatureRun() : FeatureRun(options: run.options)
+      guard let make = try ConcurrencyTest.lister(
+        ConcurrencyTest.featureClient(name, probed)) else {
+        print("features: no entity lists with \(name) active")
+        continue
+      }
+      let outcome = Outcome(registering: 0)
+      for _ in 0..<rounds {
+        ConcurrencyTest.atOnce(outcome) { _ in
+          do {
+            _ = try make(client).list(nil, nil)
+            if run.answer != "" {
+              outcome.note("a request succeeded against a \(run.answer) transport")
+            }
+          } catch {
+            if run.answer == "" {
+              outcome.note("a request failed: \(error)")
+            }
+          }
+        }
+      }
+      if let first = outcome.first {
+        XCTFail("\(name): \(first)")
+        continue
+      }
+
+      if run.count != "" {
+        let counted = ConcurrencyTest.property(client, name, run.count)
+        let got = (counted as? Int) ?? (counted as? [VMap])?.count ?? -1
+        if got != total {
+          XCTFail("\(name): \(run.count) is \(got) after \(total) requests")
+          continue
+        }
+      }
+
+      if run.seq != "" {
+        let numbered = ConcurrencyTest.property(client, name, run.seq)
+        if let records = numbered as? [VMap] {
+          let seqs = records.compactMap { $0.entries["seq"]?.asInt }
+          if Set(seqs).count != records.count {
+            XCTFail("\(name): \(records.count) records carry \(Set(seqs).count) distinct sequence numbers")
+            continue
+          }
+        } else if (numbered as? Int) != total {
+          XCTFail("\(name): \(run.seq) is \(String(describing: numbered)) after \(total) requests")
+          continue
+        }
+      }
+      ran += 1
+    }
+    print("features: ran \(ran) of \(names.count)")
+  }
+
+  // Requests at once on one test-mode client: the mock serves each from the
+  // records it holds, which a list marks as it reads them.
+  func testConcurrentTestModeRequestsSucceed() throws {
+    let seeded = { (name: String) throws -> ProjectNameSDK in
+      try ProjectNameSDK.testSDK(vm(("entity", .map(vm((name, .map(vm(("c1", .map(VMap()))))))))), nil)
+    }
+    var found: (make: (ProjectNameSDK) -> ProjectNameEntityBase, name: String)? = nil
+    for name in CodecEntities.entities.keys.sorted() {
+      let make = CodecEntities.entities[name]!
+      if 1 == (try? make(seeded(name)).list(nil, nil))?.asList?.items.count {
+        found = (make, name)
+        break
+      }
+    }
+    guard let entity = found else {
+      throw XCTSkip("no entity of this SDK lists in test mode")
+    }
+
+    let client = try seeded(entity.name)
+    let outcome = Outcome(registering: 0)
+    ConcurrencyTest.atOnce(outcome) { _ in
+      for i in 0..<ConcurrencyTest.rounds {
+        let listed = try entity.make(client).list(nil, nil)
+        if 1 != listed.asList?.items.count {
+          outcome.note("list \(i) answered \(stringify(listed))")
+          return
+        }
+      }
+    }
+    if let first = outcome.first {
+      XCTFail(first)
+    }
+  }
+
+  private static let abandonedRounds = 10
+
+  // Opened once, and waited for by any number of threads.
+  private final class Latch: @unchecked Sendable {
+    private let gate = NSCondition()
+    private var opened = false
+
+    func open() {
+      gate.lock()
+      opened = true
+      gate.broadcast()
+      gate.unlock()
+    }
+
+    func wait() {
+      gate.lock()
+      while !opened {
+        gate.wait()
+      }
+      gate.unlock()
+    }
+  }
+
+  // Sits between timeout and cost, and holds an attempt until the test lets it
+  // go: before it is sent where early, else, by the transport, once it is. The
+  // attempt then writes on its call, as a wrapper does.
+  private final class HeldFeature: BaseFeature {
+    private static let mark = "x-held"
+
+    let early: Bool
+    let sent = Latch()
+    let released = Latch()
+    private let ended = Latch()
+    private var call: Context?
+
+    init(early: Bool) {
+      self.early = early
+      super.init()
+      name = "held"
+    }
+
+    override func initFeature(_ ctx: Context, _ options: VMap) {
+      let inner = ctx.utility!.fetcher!
+      ctx.utility!.fetcher = { [early, released, ended] own, url, fetchdef in
+        if early {
+          released.wait()
+        }
+        defer {
+          own.out[HeldFeature.mark] = "1"
+          own.ctrl.explain?.entries[HeldFeature.mark] = .string("1")
+          fetchdef.entries["headers"]?.asMap?.entries[HeldFeature.mark] = .string("1")
+          ended.open()
+        }
+        return try inner(own, url, fetchdef)
+      }
+    }
+
+    // The caller comes here with its own call once it has an answer or has
+    // given up, and goes on once the attempt is sent, unless that is held.
+    override func preResponse(_ ctx: Context) {
+      call = ctx
+      if !early {
+        sent.wait()
+      }
+    }
+
+    // How much of what the attempt wrote the caller's call holds.
+    func marks() -> Int {
+      let mark = HeldFeature.mark
+      return (true == call?.out.keys.contains(mark) ? 1 : 0)
+        + (nil == call?.ctrl.explain?.entries[mark] ? 0 : 1)
+        + (nil == call?.spec?.headers.entries[mark] ? 0 : 1)
+    }
+
+    // Lets an attempt the deadline gave up on finish.
+    func land() {
+      released.open()
+      // Read as the attempt writes, for a race detector to judge.
+      _ = marks()
+      ended.wait()
+      XCTAssertEqual((call?.ctrl.err as? ProjectNameError)?.code, "timeout")
+    }
+  }
+
+  // An entity that lists, on an SDK that takes a feature of the test's own and
+  // these options.
+  private static func heldLister(_ options: String...) throws -> (ProjectNameSDK) -> ProjectNameEntityBase {
+    for id in ["extend"] + options {
+      guard let entry = OPTION[id], nil == entry.retired else {
+        throw XCTSkip("this SDK takes no \(id) option")
+      }
+    }
+    guard let make = try lister(featureClient("", FeatureRun())) else {
+      throw XCTSkip("no entity of this SDK lists")
+    }
+    return make
+  }
+
+  // Lists once on a new client whose attempt held holds, and returns the client.
+  private static func heldList(
+    _ held: HeldFeature, _ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ ms: Int, _ cost: VMap? = nil
+  ) throws -> ProjectNameSDK {
+    let fetch: SystemFetch = { [sent = held.sent, released = held.released] url, fetchdef in
+      sent.open()
+      released.wait()
+      return featureFetch("")(url, fetchdef)
+    }
+    let features: [VMap] = (cost.map { [$0] } ?? []) + [
+      vm(("name", .string("held")), ("active", .bool(true))),
+      vm(("name", .string("timeout")), ("active", .bool(true)), ("ms", .int(Int64(ms)))),
+    ]
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("auth", .map(vm(("active", .bool(false))))),
+      ("base", .string("http://concurrency.test/api")),
+      ("system", .map(vm(("fetch", .nat(fetch))))),
+      ("feature", .list(VList(features.map { .map($0) }))),
+      ("extend", .list(VList([.nat(held)]))))))
+    _ = try make(client).list(nil, vm(("explain", .map(VMap())), ("throw", .bool(false))))
+    return client
+  }
+
+  // An attempt the deadline gave up on runs on, on a queue of its own, and
+  // nothing it writes then reaches the caller. What an attempt taken in time
+  // wrote does.
+  func testConcurrentAbandonedAttemptLeavesItsCallAlone() throws {
+    let make = try ConcurrencyTest.heldLister("feature.timeout.ms")
+    let rounds = ConcurrencyTest.abandonedRounds
+    var seen = 0
+    for round in 0..<rounds {
+      let held = HeldFeature(early: 1 == round % 2)
+      _ = try ConcurrencyTest.heldList(held, make, 5)
+      held.land()
+      seen += held.marks()
+    }
+    print("timeout: \(rounds) abandoned attempt(s), \(seen) write(s) seen by the caller")
+    XCTAssertEqual(seen, 0, "write(s) of an abandoned attempt on its caller's call")
+
+    let held = HeldFeature(early: false)
+    held.released.open()
+    _ = try ConcurrencyTest.heldList(held, make, 60000)
+    XCTAssertEqual(held.marks(), 3, "of the 3 writes of an attempt taken in time")
+  }
+
+  // The attempts the client's cost feature charged, at a price of 1 each:
+  // those filed under an operation, and those under _.direct.
+  private static func chargedAttempts(_ client: ProjectNameSDK) -> (own: Int, direct: Int) {
+    var charged = (own: 0, direct: 0)
+    guard let ops = property(client, "cost", "ops") else {
+      return charged
+    }
+    for op in Mirror(reflecting: ops).children {
+      let entry = Mirror(reflecting: op.value).children.map { $0.value }
+      let amount = Mirror(reflecting: entry[1]).children.first { $0.label == "amount" }?.value as? Double
+      if entry[0] as? String == "_.direct" {
+        charged.direct += Int(amount ?? -1)
+      } else {
+        charged.own += Int(amount ?? -1)
+      }
+    }
+    return charged
+  }
+
+  // cost files an attempt the deadline gave up on once, under the operation
+  // that sent it, whether it was sent before the deadline or after.
+  func testConcurrentAbandonedAttemptIsChargedToItsOperation() throws {
+    let make = try ConcurrencyTest.heldLister("feature.timeout.ms", "feature.cost.unit")
+    let rounds = ConcurrencyTest.abandonedRounds
+    var charged = (own: 0, direct: 0)
+    for round in 0..<rounds {
+      let held = HeldFeature(early: 1 == round % 2)
+      let client = try ConcurrencyTest.heldList(
+        held, make, 5, vm(("name", .string("cost")), ("active", .bool(true)), ("unit", .int(1))))
+      let early = ConcurrencyTest.chargedAttempts(client).own
+      held.land()
+      XCTAssertEqual(early, held.early ? 0 : 1, "attempt(s) charged as the caller gave up on one")
+      XCTAssertEqual(ConcurrencyTest.property(client, "cost", "total.calls") as? Int, 1,
+        "call(s) for one request")
+      let filed = ConcurrencyTest.chargedAttempts(client)
+      charged = (charged.own + filed.own, charged.direct + filed.direct)
+    }
+    print("cost: \(rounds) timed out request(s) charged \(charged.own) attempt(s) "
+      + "to their operation, \(charged.direct) to _.direct")
+    XCTAssertEqual(charged.own, rounds, "attempt(s) charged to their operation")
+    XCTAssertEqual(charged.direct, 0, "attempt(s) filed under _.direct")
   }
 }

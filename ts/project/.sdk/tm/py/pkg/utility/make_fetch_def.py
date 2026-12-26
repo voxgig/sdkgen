@@ -3,11 +3,14 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import BodyPlan
 from projectname_sdk.utility.media import request_body
+from projectname_sdk.utility.prepare_headers import drop_headers, own_names, placed
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
+    from projectname_sdk.core.spec import ProjectNameSpec
 
 
 def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Exception | None]:
@@ -27,6 +30,7 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
         return None, err
 
     spec.url = url
+    _drop_unused_type(ctx, spec)
 
     fetchdef: dict[str, Any] = {
         "url": url,
@@ -58,6 +62,15 @@ def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None,
         fetchdef["body"] = request_body(ctx.point, spec.body)
 
     return fetchdef, None
+
+
+# A server may refuse a content type without a body. A GET, where none does,
+# keeps the client's, and a call that passes a type itself keeps its own.
+def _drop_unused_type(ctx: ProjectNameContext, spec: ProjectNameSpec) -> None:
+    bare = spec.body is None and (
+        "DELETE" == spec.method or "none" == vs.getpath(ctx.point, "body.kind"))
+    if bare and placed("header", "content-type") not in own_names(ctx):
+        drop_headers(spec.headers, ["content-type"])
 
 
 # A body streamed from its sources: sized where every part is, and opened

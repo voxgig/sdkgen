@@ -48,7 +48,7 @@ public class StreamingFeature : BaseFeature
         result.Streaming = true;
         result.Stream = () => Iterate(result);
 
-        Opened++;
+        Interlocked.Increment(ref Opened);
     }
 
     private IEnumerable<object?> Iterate(Result result)

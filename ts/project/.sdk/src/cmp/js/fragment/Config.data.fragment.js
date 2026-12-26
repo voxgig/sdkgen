@@ -43,6 +43,13 @@ const CONFIG_DATA = 'CONFIGJSON'
 
 class Config {
 
+  // The data goes onto each instance, so `new Config()` builds the whole
+  // config, as the literal form's field initialisers do, and `makeFeature`
+  // stays on the prototype.
+  constructor() {
+    Object.assign(this, JSON.parse(CONFIG_DATA))
+  }
+
   makeFeature(fn) {
     const fc = FEATURE_CLASS[fn]
     const fi = new fc()
@@ -60,13 +67,9 @@ class Config {
 }
 
 
-// Parsed ONCE, at module load, exactly like the literal form was built once.
-//
-// The parsed data is assigned onto an instance rather than replacing it, so
-// `config.main` / `.feature` / `.options` / `.entity` read exactly as they did
-// when they were field initialisers, and `makeFeature` stays where it was on
-// the prototype. Callers cannot tell which representation they were given.
-const config = Object.assign(new Config(), JSON.parse(CONFIG_DATA))
+// Parsed once at module load, as the literal form is built once. Callers
+// cannot tell which representation they were given.
+const config = new Config()
 
 module.exports = {
   config,

@@ -1,7 +1,9 @@
 .PHONY: test build clean publish
 
+# Go caches test results and does not see the project's corpus or .env.local
+# change, so -count=1 runs the tests again.
 test:
-	go test ./... -v
+	go test -count=1 ./... -v
 
 build:
 	go build ./...

@@ -24,6 +24,7 @@ public class StreamingFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._streaming record).
+  private final Object lock = new Object();
   public int opened = 0;
 
   public StreamingFeature() {
@@ -51,7 +52,9 @@ public class StreamingFeature extends BaseFeature {
     result.streaming = true;
     result.stream = () -> iterate(result);
 
-    this.opened++;
+    synchronized (this.lock) {
+      this.opened++;
+    }
   }
 
   private Iterator<Object> iterate(Result result) {

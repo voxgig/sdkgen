@@ -53,10 +53,11 @@ type Unfolded = {
     names: string[];
 };
 declare function action_doctor(args: string[], actx: ActionContext): Promise<ActionResult>;
+declare function supersededPaths(model: any, target: any): string[];
 type DoctorScope = (kind: string, name: string) => boolean;
 declare function doctor(actx: ActionContext, scope?: DoctorScope, selected?: string[]): Promise<ActionResult>;
 declare function refreshCommand(item: string, pkg?: string): string;
 declare function copyCheck(actx: ActionContext): Promise<string[]>;
 declare function copyWarnings(report: DoctorReport): string[];
 export type { DoctorReport, DoctorScope, ItemDrift, Unfolded, Unreadable, };
-export { COPY_FLOOR, MODEL_FLOOR, action_doctor, doctor, copyCheck, copyWarnings, refreshCommand, };
+export { COPY_FLOOR, MODEL_FLOOR, action_doctor, doctor, copyCheck, copyWarnings, refreshCommand, supersededPaths, };

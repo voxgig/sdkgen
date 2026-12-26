@@ -19,6 +19,7 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
   private var options: MutableMap<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._telemetry record).
+  private val lock = Any()
   var spans: MutableList<MutableMap<String, Any?>> = mutableListOf()
   var activeSpans = 0
 
@@ -43,7 +44,9 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     span["name"] = "$entity.$opname"
     span["start"] = FeatureOptions.foptNow(this.options).getAsLong()
     ctx.out[TELEMETRY_SPAN_KEY] = span
-    this.activeSpans++
+    synchronized(this.lock) {
+      this.activeSpans++
+    }
   }
 
   override fun preRequest(ctx: Context) {
@@ -90,8 +93,10 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
 
     val out = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, span)) ?: span
 
-    this.activeSpans--
-    this.spans.add(out)
+    synchronized(this.lock) {
+      this.activeSpans--
+      this.spans.add(out)
+    }
 
     val exporter = this.options?.get("exporter")
     if (exporter is Consumer<*>) {

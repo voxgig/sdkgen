@@ -152,7 +152,8 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
           env.cancel.(res)
           s.out.keep.(s.st)
           raise Context.make_error(ctx, "binary_digest_required", "The server offered no digest of the whole " <>
-            "file with the rest of it, and this SDK requires one (option requireDigest).")
+            "file with the rest of it, and this SDK requires one (option " <>
+            ProjectName.Option.feature_path("binary", "requireDigest") <> ").")
         end
 
         S.setprop(s.transfer, "restarted", false)

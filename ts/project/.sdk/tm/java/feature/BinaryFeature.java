@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
@@ -26,6 +27,7 @@ import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
 
@@ -138,7 +140,13 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       java.util.function.Function<String, String[]> offeredDigest,
       java.util.function.Function<Response, InputStream> bodyOf,
       Consumer<Response> cancelBody, String entity, Map<String, Object> match,
-      TokenKeeper keepToken, Consumer<String> dropToken) {}
+      TokenKeeper keepToken, Consumer<String> dropToken) {
+
+    /** Where a caller sets the feature's option of that name. */
+    public String optionPath(String name) {
+      return Option.featurePath("binary", name);
+    }
+  }
 
   /**
    * An upload session dialect: what its offset reads and appends carry, and
@@ -191,7 +199,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
   // The progress counter of a transfer this feature made; its presence on a
   // transfer is how the feature knows the transfer is its own.
-  private final class Tick implements Consumer<Boolean> {
+  private final class Tick implements BodyPlan.Tick {
     private final Map<String, Object> transfer;
     private final Consumer<Map<String, Object>> progress;
     private long last = 0;
@@ -206,20 +214,22 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
 
     @Override
-    public void accept(Boolean last) {
+    public Runnable due(boolean last) {
       long now = System.currentTimeMillis();
-      if (this.progress != null
-          && (Boolean.TRUE.equals(last) || PROGRESS_INTERVAL <= now - this.last)) {
-        this.last = now;
-        Map<String, Object> p = new LinkedHashMap<>();
-        p.put("slot", this.transfer.get("slot"));
-        p.put("direction", this.transfer.get("direction"));
-        p.put("count", this.transfer.get("count"));
-        p.put("total", this.transfer.get("total"));
-        p.put("attempt", this.transfer.get("attempt"));
-        Object restarted = this.transfer.get("restarted");
-        p.put("restarted", restarted instanceof Boolean ? restarted
-            : 1 < ((Number) this.transfer.get("attempt")).intValue());
+      if (this.progress == null || !(last || PROGRESS_INTERVAL <= now - this.last)) {
+        return () -> { };
+      }
+      this.last = now;
+      Map<String, Object> p = new LinkedHashMap<>();
+      p.put("slot", this.transfer.get("slot"));
+      p.put("direction", this.transfer.get("direction"));
+      p.put("count", this.transfer.get("count"));
+      p.put("total", this.transfer.get("total"));
+      p.put("attempt", this.transfer.get("attempt"));
+      Object restarted = this.transfer.get("restarted");
+      p.put("restarted", restarted instanceof Boolean ? restarted
+          : 1 < ((Number) this.transfer.get("attempt")).intValue());
+      return () -> {
         // A report to the caller never changes the transfer it reports on.
         try {
           this.progress.accept(p);
@@ -227,7 +237,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         catch (RuntimeException err) {
           // Ignored.
         }
-      }
+      };
     }
   }
 
@@ -286,6 +296,10 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   /** The feature's options, for its session driver. */
+  private static String optionPath(String name) {
+    return Option.featurePath("binary", name);
+  }
+
   public Map<String, Object> options() {
     return this.options;
   }
@@ -872,8 +886,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded "
           + "file, whose digest cannot be verified, and this SDK requires one (option "
-          + "requireDigest)." : "The server offered no SHA-256 or SHA-512 digest, and this SDK "
-          + "requires one (option requireDigest).");
+          + optionPath("requireDigest") + ")." : "The server offered no SHA-256 or SHA-512 "
+          + "digest, and this SDK requires one (option " + optionPath("requireDigest") + ").");
     }
     if (encoded && named != null && named[1] != null) {
       Map<String, Object> coded = new LinkedHashMap<>();
@@ -895,7 +909,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
     Long cap = memory ? Long.valueOf(max) : length == null
         ? Long.valueOf(Transfer.numericOption(this.options.get("maxBytes"), 1073741824L)) : null;
-    return new Expect(length, cap, memory ? Option.path("limit.buffer") : "maxBytes",
+    return new Expect(length, cap, memory ? Option.path("limit.buffer") : optionPath("maxBytes"),
         this.plugins.get("digest") == null ? null : digest, encoded);
   }
 

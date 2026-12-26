@@ -33,8 +33,10 @@
               true))))
 
 ;; Run a single named check; record pass/fail via rec (fn [name ok? msg]).
+;; A check that returns :skipped has printed why it checked nothing, and is
+;; recorded neither way.
 (defn run-check [rec name thunk]
-  (try (thunk) (rec name true nil)
+  (try (when-not (= :skipped (thunk)) (rec name true nil))
        (catch Throwable e (rec name false (or (.getMessage e) (str e))))))
 
 
@@ -57,8 +59,42 @@
                   first)]
     (if (nil? move) path (str (second move) (subs path (count (first move)))))))
 
-;; Where this SDK's model sets what the generator sets at a path, and back.
-(defn path-of [home] (renamed home TO-PATH))
+(declare bound-ids)
+
+;; Each option by its id, and each active one by each path it was set at. A
+;; former path several options list names the one the first set binds, else
+;; the first.
+(def ^:private INDEX
+  (delay
+    (let [entries (vec (sort-by :slot (map (fn [[id e]] (assoc e :id id)) core/OPTION)))
+          bound (set (bound-ids))
+          claims (fn [e] (if (contains? bound (:id e)) 0 1))
+          byname (reduce (fn [m e]
+                           (reduce (fn [m was] (if (:active (get m was)) m (assoc m was e)))
+                                   m (when (:active e) (:was e))))
+                         (into {} (map (juxt :id identity) entries))
+                         (sort-by (juxt claims :slot) entries))
+          names (vec (sort (keys byname)))]
+      {:entries entries :byname byname :names names
+       ;; The earlier names a message can quote: camel-cased or dotted, never a word.
+       :quoted (vec (sort-by (comp - count)
+                             (filter #(and (not= % (:id (byname %))) (re-find #"[A-Z.]" %)) names)))
+       ;; A feature's option by the key its source reads, where no id or former path names it.
+       :bykey (reduce (fn [m e]
+                        (let [k (str "feature." (:feature e) "." (:key e))]
+                          (if (contains? byname k) m (assoc m k (:id e)))))
+                      {} (filter #(and (:active %) (some? (:feature %))) entries))})))
+
+;; Where this SDK sets an option a test names by its id or by a path it was
+;; set at, and back. A name no option has, beneath one that has, follows it.
+(defn path-of [name]
+  (let [{:keys [names byname]} @INDEX
+        head (->> names
+                  (filter #(or (= name %) (str/starts-with? name (str % "."))))
+                  (sort-by (comp - count))
+                  first)]
+    (if (nil? head) (renamed name TO-PATH) (str (:path (byname head)) (subs name (count head))))))
+
 (defn home-of [path] (renamed path TO-HOME))
 
 (defn- copy [v]
@@ -97,40 +133,52 @@
                    (doto (java.util.LinkedHashMap. ^java.util.Map val) (.putAll ^java.util.Map cur))
                    val))))
 
+;; A copy of options, changed while a feature list is the map it names.
+(defn- changed [opts change]
+  (let [^java.util.Map out (copy opts)
+        lst (let [f (.get out "feature")] (when (instance? java.util.List f) (vec f)))
+        named? (fn [item] (and (instance? java.util.Map item) (string? (.get ^java.util.Map item "name"))))]
+    (when lst
+      (let [fmap (java.util.LinkedHashMap.)]
+        (doseq [item lst :when (named? item)]
+          (.put fmap (.get ^java.util.Map item "name")
+                (copy (doto (java.util.LinkedHashMap. ^java.util.Map item) (.remove "name")))))
+        (.put out "feature" fmap)))
+    (change out)
+    (when lst
+      (let [fmap (let [f (.get out "feature")] (if (instance? java.util.Map f) f (vs/jm)))
+            names (set (keep #(when (named? %) (.get ^java.util.Map % "name")) lst))
+            out-list (java.util.ArrayList.)]
+        (doseq [item lst]
+          (.add out-list (if (named? item)
+                           (doto (java.util.LinkedHashMap.)
+                             (.put "name" (.get ^java.util.Map item "name"))
+                             (.putAll ^java.util.Map (or (.get ^java.util.Map fmap (.get ^java.util.Map item "name")) (vs/jm))))
+                           item)))
+        (doseq [[name val] fmap :when (not (contains? names name))]
+          (.add out-list (doto (java.util.LinkedHashMap.) (.put "name" name) (.putAll ^java.util.Map val))))
+        (.put out "feature" out-list)))
+    out))
+
 ;; Deepest first, each value leaves the maps it emptied and merges into a map
-;; already at its new path. A feature list is moved as the map it names.
+;; already at its new path.
 (defn- moved [opts moves]
   (if (or (empty? moves) (not (instance? java.util.Map opts)))
     opts
-    (let [^java.util.Map out (copy opts)
-          lst (let [f (.get out "feature")] (when (instance? java.util.List f) (vec f)))
-          named? (fn [item] (and (instance? java.util.Map item) (string? (.get ^java.util.Map item "name"))))]
-      (when lst
-        (let [fmap (java.util.LinkedHashMap.)]
-          (doseq [item lst :when (named? item)]
-            (.put fmap (.get ^java.util.Map item "name")
-                  (copy (doto (java.util.LinkedHashMap. ^java.util.Map item) (.remove "name")))))
-          (.put out "feature" fmap)))
-      (doseq [[from to] moves]
-        (let [[found val] (take! out (str/split from #"\."))]
-          (when found (put! out (str/split to #"\.") val))))
-      (when lst
-        (let [fmap (let [f (.get out "feature")] (if (instance? java.util.Map f) f (vs/jm)))
-              names (set (keep #(when (named? %) (.get ^java.util.Map % "name")) lst))
-              out-list (java.util.ArrayList.)]
-          (doseq [item lst]
-            (.add out-list (if (named? item)
-                             (doto (java.util.LinkedHashMap.)
-                               (.put "name" (.get ^java.util.Map item "name"))
-                               (.putAll ^java.util.Map (or (.get ^java.util.Map fmap (.get ^java.util.Map item "name")) (vs/jm))))
-                             item)))
-          (doseq [[name val] fmap :when (not (contains? names name))]
-            (.add out-list (doto (java.util.LinkedHashMap.) (.put "name" name) (.putAll ^java.util.Map val))))
-          (.put out "feature" out-list)))
-      out)))
+    (changed opts
+             (fn [out]
+               (doseq [[from to] moves]
+                 (let [[found val] (take! out (str/split from #"\."))]
+                   (when found (put! out (str/split to #"\.") val))))))))
 
-;; Options a test writes at the generator's paths, at this SDK's model paths.
-(defn at-path [opts] (moved opts TO-PATH))
+(declare as-given filled)
+
+;; Options a test writes at the generator's paths, at this SDK's model paths,
+;; with each one this SDK requires that the test leaves out.
+(defn at-path [opts] (filled (as-given opts)))
+
+;; The same with nothing added: for a test whose subject is an option left out.
+(defn as-given [opts] (moved opts TO-PATH))
 
 ;; Options this SDK hands back, where the generator sets them.
 (defn at-home [opts] (moved opts TO-HOME))
@@ -150,48 +198,343 @@
             ((core/uget rootctx :feature-add) rootctx f)))
         sdk))))
 
-;; Whether a client of these options would sign: its scheme is one the hmac
-;; feature signs with.
+;; The value at a dotted path, nil where a map on the way is missing.
+(defn walk [node path]
+  (reduce (fn [n k] (if (instance? java.util.Map n) (.get ^java.util.Map n k) (reduced nil)))
+          node (str/split path #"\.")))
+
+;; A value at a dotted path, merged with a map already there.
+(defn place [^java.util.Map node path value]
+  (put! node (str/split path #"\.") value)
+  node)
+
+;; Options holding a value at each of these paths.
+(defn holding [paths value]
+  (let [out (vs/jm)] (doseq [p paths] (place out p value)) out))
+
+;; A value's kind as the option table's former forms name it.
+(defn- kind-of [v]
+  (cond (nil? v) "null"
+        (vs/islist v) "list"
+        (vs/ismap v) "map"
+        (string? v) "string"
+        (number? v) "number"
+        (boolean? v) "boolean"
+        :else "object"))
+
+(defn- numeric [v]
+  (try (let [d (Double/parseDouble (str/trim (str v)))]
+         (if (and (not (Double/isInfinite d)) (== d (Math/floor d))) (long d) d))
+       (catch NumberFormatException _ Double/NaN)))
+
+;; A corpus value in a former form, given to `into` in today's; true where it was one.
+;; A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+;; sets a list of its comma-separated parts, or a number; nil switches it off.
+(defn- former [name value into]
+  (let [{:keys [entries names]} @INDEX
+        kind (kind-of value)
+        known? (fn [sub] (some #(or (= % sub) (str/starts-with? % (str sub "."))) names))
+        replaced (or (not= "map" kind)
+                     (some #(not (known? (str name "." %))) (map str (keys value))))
+        at (hash-set name (path-of name))
+        entry (first (filter #(let [r (:earlier %)]
+                                (and (contains? at (:at r)) (= kind (:from r)) replaced))
+                             entries))]
+    (if (nil? entry)
+      false
+      (do (cond
+            (= "option_moved" (:code (:earlier entry))) (into (:id entry) value)
+            (= "null" kind) (into (str name ".active") false)
+            (not= name (:id entry))
+            (doseq [e entries :when (and (:active e) (str/starts-with? (:id e) (str name ".")))]
+              (into (:id e) value))
+            (vs/islist (:default entry))
+            (into (:id entry) (java.util.ArrayList. ^java.util.Collection
+                                                    (remove empty? (map str/trim (str/split (str value) #",")))))
+            :else (into (:id entry) (numeric value)))
+          true))))
+
+;; The options a corpus case writes, where this SDK sets them: by id or former path,
+;; in today's form, less any it does not take, a retired one among them. A feature's
+;; options in the array form of `feature` stay in its entry.
+(defn translated [opts]
+  (let [{:keys [names byname bykey]} @INDEX
+        out (java.util.LinkedHashMap.)
+        beneath? (fn [name] (some #(str/starts-with? % (str name ".")) names))
+        visit (fn visit [^java.util.Map node prefix into]
+                (doseq [[k value] (vec (seq node))]
+                  (let [name (if (= "" prefix) (str k) (str prefix "." k))]
+                    (when-not (former name value into)
+                      (cond
+                        (and (vs/ismap value) (pos? (count value)) (beneath? name)) (visit value name into)
+                        (not (false? (:active (byname name)))) (into name value))))))
+        at (fn [name] (path-of (or (bykey name) name)))
+        opts (if (instance? java.util.Map opts) opts (java.util.LinkedHashMap.))
+        feature (let [f (.get ^java.util.Map opts "feature")] (when (vs/islist f) f))]
+    (visit (if (nil? feature) opts (doto (java.util.LinkedHashMap. ^java.util.Map opts) (.remove "feature")))
+           "" (fn [name value] (place out (at name) value)))
+    (when (some? feature)
+      (let [block (str (path-of "feature") ".")]
+        (place out (path-of "feature")
+               (java.util.ArrayList.
+                ^java.util.Collection
+                (mapv (fn [item]
+                        (if-not (and (instance? java.util.Map item) (string? (.get ^java.util.Map item "name")))
+                          item
+                          (let [fname (.get ^java.util.Map item "name")
+                                entry (doto (java.util.LinkedHashMap.) (.put "name" fname))
+                                own (str block fname ".")]
+                            (visit (doto (java.util.LinkedHashMap. ^java.util.Map item) (.remove "name"))
+                                   (str "feature." fname)
+                                   (fn [key value]
+                                     (let [path (at key)]
+                                       (if (str/starts-with? path own)
+                                         (place entry (subs path (count own)) value)
+                                         (place out path value)))))
+                            entry)))
+                      feature)))))
+    out))
+
+;; A message naming an option by a former name, renamed as this SDK sets it.
+(defn renamed-text [text]
+  (let [{:keys [quoted byname]} @INDEX]
+    (reduce (fn [out name]
+              (str/replace out (re-pattern (str "(?<![\\w.$])" (java.util.regex.Pattern/quote name) "(?![\\w$])"))
+                           (java.util.regex.Matcher/quoteReplacement (str (:path (byname name))))))
+            text quoted)))
+
+(defn- schemes []
+  (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
+
+;; The sets of schemes a client of this SDK may send, in declared order.
+(defn- sets []
+  (let [s (vs/getprop (config/shared-config) "sets")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
+
+(defn- schemes-of [s]
+  (let [l (when (vs/ismap s) (vs/getprop s "scheme"))] (if (vs/islist l) (filterv vs/ismap (vec l)) [])))
+
+(def ^:private SLOTS ["key" "token" "user" "id" "pass" "secret"])
+
+;; A scheme's options by slot, the credential's slot first.
+(defn slot-ids [scheme]
+  (let [slot (when (vs/ismap scheme) (vs/getprop scheme "slot"))
+        rank (fn [k] (let [i (.indexOf ^java.util.List SLOTS k)] (if (neg? i) (count SLOTS) i)))]
+    (if (vs/ismap slot)
+      (mapv #(vs/getprop slot %) (sort-by rank (map str (vs/keysof slot))))
+      [])))
+
+;; A set's options, scheme by scheme; of a scheme that buys its token, the token.
+(defn set-ids [s]
+  (vec (distinct (filter string? (mapcat (fn [scheme]
+                                           (if (#{"client" "refresh"} (vs/getprop scheme "kind"))
+                                             [(vs/getprop (vs/getprop scheme "slot") "token")]
+                                             (slot-ids scheme)))
+                                         (schemes-of s))))))
+
+;; The options the first set binds, at their ids, a key or user first.
+(defn bound-ids []
+  (if-let [first-set (first (sets))] (set-ids first-set) (slot-ids (first (schemes)))))
+
+;; Where this SDK sets the options the first set binds.
+(defn bound [] (mapv path-of (bound-ids)))
+
+;; Where a test sets the option of a record id.
+(defn setting-path [id]
+  (let [e (core/OPTION id)] (or (:home e) (:path e) id)))
+
+;; The options that give a scheme, the first set's by default, a credential:
+;; its first slot takes `value`, its second `second`.
+(defn credential
+  ([value] (credential value nil nil))
+  ([value second] (credential value second nil))
+  ([value second scheme]
+   (let [ids (if (some? scheme) (slot-ids scheme) (bound-ids))
+         out (vs/jm)]
+     (doseq [[i id] (map-indexed vector ids)]
+       (let [v (case i 0 value 1 second nil)]
+         (when (some? v) (place out (setting-path id) v))))
+     out)))
+
+;; The set a client of these options, at the generator's paths, uses. A set
+;; is chosen by the values its schemes' slots hold too.
+(defn set-of
+  ([] (set-of nil))
+  ([opts]
+   (let [ids (distinct (concat ["auth.active" "auth.scheme" "server.name" "base"]
+                               (for [s (sets) scheme (schemes-of s)
+                                     :let [slot (vs/getprop scheme "slot")]
+                                     :when (vs/ismap slot)
+                                     k (vs/keysof slot)
+                                     :let [id (vs/getprop slot k)]
+                                     :when (string? id)]
+                                 id)))
+         scope (vs/jm)
+         _ (doseq [id ids]
+             (let [v (walk opts id)]
+               (when (some? v) (place scope id v))))
+         held (at-home (core/client-options (client/test-sdk nil (as-given scope))))
+         name (walk held "auth.scheme")]
+     (first (filter #(and (some? name) (= name (vs/getprop % "name"))) (sets))))))
+
+;; The options the model requires, each with the value a test that leaves it out gives.
+(def ^:private ASKED (delay (filterv #(some? (:example %)) (:entries @INDEX))))
+
+;; Whether a value put at a path would replace none.
+(defn- vacant? [opts path]
+  (loop [node opts [k & more] (str/split path #"\.")]
+    (cond
+      (not (instance? java.util.Map node)) false
+      (not (.containsKey ^java.util.Map node k)) true
+      more (recur (.get ^java.util.Map node k) more)
+      :else false)))
+
+;; The options of a client that sets none, read once.
+(def ^:private STARTED (delay (core/client-options (client/test-sdk nil nil))))
+
+(defn- turned-on? [opts name]
+  (let [path (path-of (str "feature." name ".active"))
+        own (walk opts path)]
+    (true? (if (some? own) own (walk @STARTED path)))))
+
+;; Options at their paths, with the example of each required one a live client
+;; lacks but those at `left`: a feature's only where they, or the model, turn
+;; the feature on, and for the scheme the set their own credential chooses.
+(defn filled [opts & left]
+  (if (empty? @ASKED)
+    opts
+    (changed (or opts (vs/jm))
+             (fn [out]
+               (when-not (some #(true? (walk out (path-of %))) ["test.active" "feature.test.active"])
+                 (doseq [{:keys [id path feature example]} @ASKED]
+                   (when (and (not (some #{path} left))
+                              (vacant? out path)
+                              (or (nil? feature) (turned-on? out feature)))
+                     (let [name (when (= "auth.scheme" id) (vs/getprop (set-of (at-home out)) "name"))]
+                       (place out path (if (and (string? name) (seq name)) name (copy example)))))))))))
+
+;; The scheme a client of these options uses, where its set holds one.
+(defn scheme-of
+  ([] (scheme-of nil))
+  ([opts]
+   (let [listed (schemes-of (set-of opts))]
+     (when (= 1 (count listed))
+       (let [name (vs/getprop (first listed) "name")]
+         (first (filter #(= name (vs/getprop % "name")) (schemes))))))))
+
+;; Whether a client of these options would sign: its set holds a scheme the
+;; hmac feature signs with.
 (defn signs?
   ([] (signs? nil))
-  ([opts]
-   (let [scope (vs/jm)
-         _ (doseq [k ["auth" "server" "base"]]
-             (when (and (vs/ismap opts) (.containsKey ^java.util.Map opts k))
-               (.put ^java.util.Map scope k (.get ^java.util.Map opts k))))
-         schemes (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
-         held (at-home (core/client-options-map (client/test-sdk nil (at-path scope))))
-         name (vs/getpath held "auth.scheme")
-         chosen (first (filter #(and (some? name) (= name (vs/getprop % "name"))) schemes))]
-     (boolean (and (some? chosen) (= "hmac" (vs/getprop chosen "kind")))))))
+  ([opts] (boolean (some #(= "hmac" (vs/getprop % "kind")) (schemes-of (set-of opts))))))
 
-;; A test of where the credential goes needs a scheme that places one. Where a
-;; client of these options would sign, they are pinned to the first declared
-;; scheme placing a key where the primary does; nil where there is none.
+;; Why a test of where the credential goes skips: no scheme places one where
+;; the client signs, or each that does encodes the key a raw case sends as given.
 (def UNKEYED (str "a client of these options signs, and this SDK declares no scheme "
                   "placing a credential where its primary does"))
+(def UNRAW (str "this SDK declares no scheme sending a key as given where its primary "
+                "places one"))
 
-(defn- placement [auth]
-  (let [in (when (vs/ismap auth) (vs/getprop auth "in"))]
+;; The kinds of scheme that place a credential, and those that send it as given.
+(def PLACING ["apikey" "bearer" "basic"])
+(def RAW ["apikey" "bearer"])
+
+(defn where-of [scheme]
+  (let [in (vs/getpath scheme "auth.in")]
     (if (and (string? in) (seq in)) in "header")))
 
+;; The name a scheme sends under, which the config omits where it is the default.
+(defn sent-as [scheme]
+  (let [name (vs/getpath scheme "auth.name")]
+    (if (and (string? name) (seq name)) name "Authorization")))
+
+(defn- sent-at [scheme]
+  (let [where (where-of scheme)]
+    [where (if (= "header" where) (core/lower (sent-as scheme)) (sent-as scheme))]))
+
+(defn scheme-at [where name] (vs/jm "auth" (vs/jm "in" where "name" name)))
+
+;; The schemes of a set that place a credential, where a signer signs.
+(defn placers [s] (filterv #(not= "hmac" (vs/getprop % "kind")) (schemes-of s)))
+
+;; Whether a scheme of each of these lists sends its credential under one name.
+(defn shares-name? [ours theirs]
+  (boolean (some (set (map sent-at theirs)) (map sent-at ours))))
+
+;; A header name in lower case, and with its first letter upper case.
+(defn spellings [name]
+  (let [lower (core/lower name)]
+    [lower (str (.toUpperCase ^String (subs lower 0 1) java.util.Locale/ROOT) (subs lower 1))]))
+
+;; The options that set a value under a scheme's name for every call: a header
+;; or a cookie, in each spelling of the header, or a parameter's default.
+(defn ways [scheme value]
+  (let [name (sent-as scheme)
+        spelled (fn [header text] (mapv (fn [own] ["headers" (vs/jm own text)]) (spellings header)))]
+    (case (where-of scheme)
+      "query" [["params" (vs/jm name value)]]
+      "cookie" (spelled "cookie" (str "theme=dark; " name "=" value))
+      (spelled name value))))
+
+(defn shown-way [[at value]] (str at " " (vs/stringify value)))
+
+;; What a request carries under a scheme's name where the scheme sends it, every
+;; copy joined, so one still holding a refused credential fails; nil for none.
+(defn found-at [url headers scheme]
+  (let [[where name] (sent-at scheme)
+        parted (fn [text sep] (conj (str/split text sep 2) ""))
+        decoded (fn [s] (java.net.URLDecoder/decode ^String (str/replace s "+" "%2B") "UTF-8"))
+        held (fn [header] (for [[k v] headers :when (= header (core/lower k))] (str v)))
+        found (case where
+                "query" (for [pair (str/split (second (parted (str url) #"\?")) #"&")
+                              :let [[k v] (parted pair #"=")]
+                              :when (= name (decoded k))]
+                          (decoded v))
+                "cookie" (for [piece (str/split (str/join ";" (held "cookie")) #";")
+                               :let [[k v] (parted (str/trim piece) #"=")]
+                               :when (= name k)]
+                           v)
+                (held name))]
+    (when (seq found) (str/join ", " found))))
+
+;; A test of where the credential goes needs a scheme of one of `kinds`, sent
+;; alone. Options are kept where the client's scheme is of those kinds and no
+;; other scheme of them holds the values; else they are pinned to the first
+;; such scheme placing where the primary does, each value moved by position
+;; from the scheme holding it; nil where there is none. Options at the
+;; generator's paths.
 (defn keyed
   ([] (keyed nil))
-  ([opts]
-   (let [given (java.util.LinkedHashMap. ^java.util.Map (if (vs/ismap opts) opts (vs/jm)))]
-     (if-not (signs? given)
+  ([opts] (keyed opts PLACING))
+  ([opts kinds]
+   (let [given (copy (if (vs/ismap opts) opts (vs/jm)))
+         chosen-set (set-of given)]
+     (if (nil? chosen-set)
        given
-       (let [config (config/shared-config)
-             schemes (let [s (vs/getprop config "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
-             primary (placement (vs/getprop (at-home (or (vs/getprop config "options") (vs/jm))) "auth"))
-             placing (first (filter #(and (not= "hmac" (vs/getprop % "kind")) (= primary (placement (vs/getprop % "auth"))))
-                                    schemes))]
-         (when (some? placing)
-           (let [auth (java.util.LinkedHashMap. ^java.util.Map (let [a (.get given "auth")]
-                                                                 (if (vs/ismap a) a (vs/jm))))]
-             (.put auth "scheme" (vs/getprop placing "name"))
-             (.put given "auth" auth)
-             given)))))))
+       (let [kind? (fn [s] (contains? (set kinds) (vs/getprop s "kind")))
+             holds? (fn [ids] (some #(some? (walk given %)) ids))
+             chosen (scheme-of given)
+             own (if (some? chosen) (slot-ids chosen) (set-ids chosen-set))
+             holder (when-not (holds? own)
+                      (first (for [s (sets) x (schemes-of s)
+                                   :when (and (kind? x) (holds? (slot-ids x)))]
+                               x)))]
+         (if (and (some? chosen) (kind? chosen) (nil? holder))
+           given
+           (let [all (schemes)
+                 alone (set (keep #(let [l (schemes-of %)] (when (= 1 (count l)) (vs/getprop (first l) "name")))
+                                  (sets)))
+                 target (first (filter #(and (contains? alone (vs/getprop % "name")) (kind? %)
+                                             (= (where-of (first all)) (where-of %)))
+                                       all))]
+             (when (some? target)
+               (let [to (slot-ids target)
+                     values (mapv #(take! given (str/split % #"\."))
+                                  (if (some? holder) (slot-ids holder) own))]
+                 (place given "auth.scheme" (vs/getprop target "name"))
+                 (doseq [[i [found v]] (map-indexed vector values)]
+                   (when (and found (< i (count to)))
+                     (place given (nth to i) v)))
+                 given)))))))))
 
 ;; A client that would sign is refused while the signer is off, so where this
 ;; SDK carries the signer these options switch it on, as a caller would.

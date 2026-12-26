@@ -14,6 +14,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test.Hmac;
 
@@ -66,6 +67,12 @@ public class HmacFeatureTest
     private static readonly bool Hashes =
         ((Format.GetValueOrDefault("sign") as IList)?.Contains("bodyhash") ?? false) ||
         ((Format.GetValueOrDefault("value") as IList)?.Contains("bodyhash") ?? false);
+
+    // Whether the project requires the credential of the set the scheme is sent alone in.
+    private static readonly bool Required = TestRunner.Sets()
+        .FirstOrDefault(s => SdkOption.SetSchemes(s) is { Count: 1 } one && null != Scheme &&
+            Equals(Scheme.GetValueOrDefault("name"), one[0].GetValueOrDefault("name"))) is { } set &&
+        StructUtils.GetProp(set, "credential") is IList { Count: > 0 };
 
     // Numbers parse from the config as whichever type the JSON reader picks.
     private static string Canon(object? v) => StructUtils.Jsonify(v, 0);
@@ -133,17 +140,36 @@ public class HmacFeatureTest
         {
             system[kv.Key] = kv.Value;
         }
-        var sdk = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
-        {
-            ["test"] = new Dictionary<string, object?> { ["active"] = test },
-            ["apikey"] = apikey,
-            ["secret"] = secret,
-            ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
-            ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
-            ["system"] = system,
-            ["feature"] = feature ?? HmacOn(),
-        }));
+        var opts = TestRunner.Credential(apikey, secret, Scheme);
+        opts["test"] = new Dictionary<string, object?> { ["active"] = test };
+        opts["base"] = Base;
+        opts["path"] = new Dictionary<string, object?> { ["prefix"] = "", ["suffix"] = "" };
+        opts["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") };
+        opts["system"] = system;
+        opts["feature"] = Unmocked(feature ?? HmacOn());
+        var sdk = new ProjectNameSDK(TestRunner.AtPath(opts));
         return (sdk, sent);
+    }
+
+    // Test mode answers from the mock unless the test feature is switched off,
+    // as these clients' own transport must answer.
+    private static object? Unmocked(object? feature)
+    {
+        if (!HasFeature("test"))
+        {
+            return feature;
+        }
+        var off = new Dictionary<string, object?> { ["active"] = false };
+        if (feature is List<object?> list)
+        {
+            return new List<object?>(list) { new Dictionary<string, object?>(off) { ["name"] = "test" } };
+        }
+        var map = new Dictionary<string, object?> { ["test"] = off };
+        foreach (var kv in feature as Dictionary<string, object?> ?? new())
+        {
+            map[kv.Key] = kv.Value;
+        }
+        return map;
     }
 
     private static HmacFeature HmacOf(ProjectNameSDK sdk) => sdk.Features.OfType<HmacFeature>().First();
@@ -241,14 +267,16 @@ public class HmacFeatureTest
         }
 
         // A live client of this server, signing in the vendor's format.
-        public ProjectNameSDK Client() => SigningAs(new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        public ProjectNameSDK Client()
         {
-            ["test"] = new Dictionary<string, object?> { ["active"] = false },
-            ["apikey"] = Apikey, ["secret"] = Secret,
-            ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
-            ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
-            ["feature"] = HmacOn(),
-        })), VendorFormatMap());
+            var opts = TestRunner.Credential(Apikey, Secret, Scheme);
+            opts["test"] = new Dictionary<string, object?> { ["active"] = false };
+            opts["base"] = Base;
+            opts["path"] = new Dictionary<string, object?> { ["prefix"] = "", ["suffix"] = "" };
+            opts["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") };
+            opts["feature"] = HmacOn();
+            return SigningAs(new ProjectNameSDK(TestRunner.AtPath(opts)), VendorFormatMap());
+        }
 
         public static void Ok(HttpListenerContext ex)
         {
@@ -313,10 +341,15 @@ public class HmacFeatureTest
         };
     }
 
+    private static readonly List<string> Ops = new() { "create", "list", "load", "patch", "remove", "update" };
+
     // The first operation, of those named, that completes against a plain 200:
-    // with no arguments, else with every path parameter its points declare.
-    private static Target? UsableOp(List<string>? only = null)
+    // with no arguments, else with every path parameter its points declare. Where
+    // none does, an error not the SDK's own, or nothing tried, fails the search.
+    private static Target? UsableOp(List<string>? named = null)
     {
+        var only = named ?? Ops;
+        var failures = new List<Exception>();
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity");
         foreach (var m in Accessors())
         {
@@ -326,8 +359,7 @@ public class HmacFeatureTest
             {
                 continue;
             }
-            foreach (var op in opdefs.Keys.Where(k => null == only || only.Contains(k)).OrderBy(k => k,
-                StringComparer.Ordinal))
+            foreach (var op in only.Where(k => null != opdefs.GetValueOrDefault(k)))
             {
                 var filled = new Dictionary<string, object?>();
                 foreach (var point in StructUtils.GetProp(opdefs[op], "points") as IList ?? new List<object?>())
@@ -349,12 +381,22 @@ public class HmacFeatureTest
                         Call(Client(new Dictionary<string, object?>()).Item1, target);
                         return target;
                     }
-                    catch (Exception)
+                    catch (Exception e)
                     {
+                        failures.Add(e);
                     }
                 }
             }
         }
+        var broken = failures.FirstOrDefault(e => e is not ProjectNameError);
+        if (null != broken)
+        {
+            throw new InvalidOperationException("the search for an operation is broken", broken);
+        }
+        var declared = (entities as IDictionary)?.Values.Cast<object?>()
+            .Any(ent => only.Any(op => null != StructUtils.GetProp(StructUtils.GetProp(ent, "op"), op)));
+        Assert.True(0 < failures.Count || true != declared,
+            "the search tried none of the operations this SDK declares");
         return null;
     }
 
@@ -529,7 +571,10 @@ public class HmacFeatureTest
     public void ARetryIsSignedAfreshWhereverHmacIsActivated()
     {
         if (NoScheme() || Without("retry")) return;
-        var retry = Named("retry", new() { ["minDelay"] = 1, ["jitter"] = false });
+        var retry = Named("retry", new()
+        {
+            ["delay"] = new Dictionary<string, object?> { ["min"] = 1 }, ["jitter"] = false,
+        });
         var hmac = Named("hmac");
         foreach (var feature in new[] { new List<object?> { hmac, retry }, new List<object?> { retry, hmac } })
         {
@@ -556,7 +601,10 @@ public class HmacFeatureTest
         var (sdk, sent) = Client(new List<object?>
         {
             Named("idempotency"),
-            Named("retry", new() { ["minDelay"] = 1, ["jitter"] = false }),
+            Named("retry", new()
+            {
+                ["delay"] = new Dictionary<string, object?> { ["min"] = 1 }, ["jitter"] = false,
+            }),
             Named("hmac"),
         }, new List<int> { 503, 200 }, new Dictionary<string, object?> { ["now"] = Now });
         Call(sdk, write!);
@@ -618,16 +666,44 @@ public class HmacFeatureTest
     }
 
     // Switched off by name: an empty map keeps a model default that turns it on.
+    // Where the project requires the credential the client is refused; else it
+    // sends the request unsigned, and the refusal names the feature.
     [Fact]
-    public void ALiveClientOfTheSchemeWithoutTheFeatureIsRefused()
+    public void ALiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired()
     {
         if (NoScheme()) return;
         var off = new Dictionary<string, object?>
         {
             ["hmac"] = new Dictionary<string, object?> { ["active"] = false },
         };
-        var err = Assert.Throws<ProjectNameError>(() => Client(off, test: false));
-        Assert.Matches("hmac_inactive|signs every request", err.Code + " " + err.Message);
+        if (Required)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => Client(off, test: false));
+            Assert.Matches("hmac_inactive|signs every request", err.Code + " " + err.Message);
+            return;
+        }
+        var (sdk, sent) = Client(off, new List<int> { 401 }, test: false);
+        var utility = sdk.GetUtility();
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["opname"] = "list",
+            ["point"] = new Dictionary<string, object?>
+            {
+                ["parts"] = new List<object?>(),
+                ["args"] = new Dictionary<string, object?> { ["params"] = new List<object?>() },
+                ["params"] = new List<object?>(),
+                ["alias"] = new Dictionary<string, object?>(),
+                ["transform"] = new Dictionary<string, object?>(),
+            },
+        }, sdk.GetRootCtx());
+        utility.MakeSpec(ctx);
+        utility.MakeRequest(ctx);
+        utility.MakeResponse(ctx);
+        Assert.Single(sent);
+        Assert.Null(sent[0].Headers.GetValueOrDefault(SignHeader));
+        Assert.Equal(401, ctx.Result?.Status);
+        Assert.Matches(": the hmac feature is not active$", ctx.Result?.Err?.Message ?? "");
+        Console.WriteLine("hmac: a client without the feature constructed and its 401 named the feature");
     }
 
     [Fact]
@@ -655,7 +731,7 @@ public class HmacFeatureTest
         {
             feature["debug"] = new Dictionary<string, object?>
             {
-                ["active"] = true, ["trace"] = true, ["onEntry"] = sink,
+                ["active"] = true, ["trace"] = true, ["sink"] = sink,
             };
         }
         if (HasFeature("audit"))
@@ -689,6 +765,7 @@ public class HmacFeatureTest
             results.Add(res);
             results.Add(res.GetValueOrDefault("err"));
         }
+        Console.WriteLine("hmac: swept " + (null == op ? 0 : 2) + " operation call(s), 2 direct call(s)");
 
         Assert.True(sent.Count > 0 && sent.All(s => s.Headers.GetValueOrDefault(SignHeader) is string));
         if (null != op && 1 < feature.Count)

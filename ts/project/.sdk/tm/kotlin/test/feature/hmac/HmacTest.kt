@@ -31,6 +31,7 @@ import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.HmacFeature
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 
 // The kotlin port of tm/ts/test/feature/hmac/Hmac.test.ts.
@@ -42,6 +43,8 @@ class HmacTest {
   class Target(val accessor: Method, val op: String, val match: Map<String, Any?>)
 
   companion object {
+    val OPS = listOf("create", "list", "load", "patch", "remove", "update")
+
     // The vendor's published example request, and the same request as a POST.
     const val APIKEY = "api_0c169931aa624727a6d7202ab1e9d320"
     const val SECRET = "6bf6b48e1794489598bbef89aab69948"
@@ -100,6 +103,11 @@ class HmacTest {
     val HASHES: Boolean = ((FORMAT["sign"] as? List<*> ?: listOf<Any?>()) +
       (FORMAT["value"] as? List<*> ?: listOf<Any?>())).contains("bodyhash")
 
+    // Whether the project requires the credential of the set the scheme is sent alone in.
+    val REQUIRED: Boolean = null != SCHEME && RunnerSupport.sets()
+      .firstOrNull { set -> Option.setSchemes(set).singleOrNull()?.get("name") == SCHEME?.get("name") }
+      ?.let { (it["credential"] as? List<*>)?.isNotEmpty() } ?: false
+
     fun hasFeature(name: String): Boolean =
       null != Helpers.toMapAny(Config.sharedConfig()["feature"])?.get(name)
 
@@ -145,16 +153,30 @@ class HmacTest {
     }
     val system = linkedMapOf<String, Any?>("fetch" to fetch)
     system.putAll(seam)
-    val sdk = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf(
+    val opts = RunnerSupport.credential(apikey, secret, SCHEME)
+    opts.putAll(linkedMapOf(
       "test" to linkedMapOf<String, Any?>("active" to test),
-      "apikey" to apikey,
-      "secret" to secret,
-      "base" to BASE, "prefix" to "", "suffix" to "",
+      "base" to BASE, "path" to linkedMapOf<String, Any?>("prefix" to "", "suffix" to ""),
       "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
       "system" to system,
-      "feature" to feature,
-    )))
+      "feature" to unmocked(feature),
+    ))
+    val sdk = ProjectNameSDK(RunnerSupport.atPath(opts))
     return sdk to sent
+  }
+
+  // Test mode answers from the mock unless the test feature is switched off,
+  // as these clients' own transport must answer.
+  private fun unmocked(feature: Any?): Any? {
+    if (!hasFeature("test")) {
+      return feature
+    }
+    if (feature is List<*>) {
+      return feature + listOf(linkedMapOf<String, Any?>("name" to "test", "active" to false))
+    }
+    val out = linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to false))
+    (feature as? Map<String, Any?>)?.let { out.putAll(it) }
+    return out
   }
 
   private fun hmacOf(sdk: ProjectNameSDK): HmacFeature = sdk.features.first { it is HmacFeature } as HmacFeature
@@ -208,13 +230,15 @@ class HmacTest {
     }
   }
 
-  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(RunnerSupport.atPath(linkedMapOf(
-    "test" to linkedMapOf<String, Any?>("active" to false),
-    "apikey" to APIKEY, "secret" to SECRET,
-    "base" to base, "prefix" to "", "suffix" to "",
-    "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
-    "feature" to hmacOn(),
-  ))), VENDOR_FORMAT)
+  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(RunnerSupport.atPath(
+    RunnerSupport.credential(APIKEY, SECRET, SCHEME).apply {
+      putAll(linkedMapOf(
+        "test" to linkedMapOf<String, Any?>("active" to false),
+        "base" to base, "path" to linkedMapOf<String, Any?>("prefix" to "", "suffix" to ""),
+        "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
+        "feature" to hmacOn(),
+      ))
+    })), VENDOR_FORMAT)
 
   private fun answerOk(ex: HttpExchange) {
     val out = "{\"id\":\"i1\"}".toByteArray(Charsets.UTF_8)
@@ -267,13 +291,15 @@ class HmacTest {
   }
 
   // The first operation, of those named, that completes against a plain 200:
-  // with no arguments, else with every path parameter its points declare.
-  private fun usableOp(only: List<String>? = null): Target? {
+  // with no arguments, else with every path parameter its points declare. Where
+  // none does, an error not the SDK's own, or nothing tried, fails the search.
+  private fun usableOp(only: List<String> = OPS): Target? {
+    val failures = mutableListOf<Throwable>()
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
     for (m in accessors()) {
       val inst = entityOf(client(feature = linkedMapOf<String, Any?>()).first, m) ?: continue
       val opdefs = Helpers.toMapAny(Helpers.toMapAny(entities[inst.name])?.get("op")) ?: continue
-      for (op in opdefs.keys.filter { null == only || it in only }.sorted()) {
+      for (op in only.filter { null != opdefs[it] }) {
         val filled = linkedMapOf<String, Any?>()
         for (point in Struct.getprop(opdefs[op], "points", null) as? List<*> ?: listOf<Any?>()) {
           for (p in Struct.getpath(point, listOf("args", "params")) as? List<*> ?: listOf<Any?>()) {
@@ -289,11 +315,15 @@ class HmacTest {
             call(client(feature = linkedMapOf<String, Any?>()).first, target)
             return target
           } catch (e: Throwable) {
-            continue
+            failures.add(e)
           }
         }
       }
     }
+    failures.firstOrNull { it !is SdkError }?.let { throw it }
+    assertTrue(failures.isNotEmpty() || entities.values.none { ent ->
+      only.any { null != Struct.getprop(Struct.getprop(ent, "op", null), it, null) }
+    }, "the search tried none of the operations this SDK declares")
     return null
   }
 
@@ -428,7 +458,8 @@ class HmacTest {
   fun aRetryIsSignedAfreshWhereverHmacIsActivated() {
     scheme()
     need("retry")
-    val retry = linkedMapOf<String, Any?>("name" to "retry", "active" to true, "minDelay" to 1, "jitter" to false)
+    val retry = linkedMapOf<String, Any?>("name" to "retry", "active" to true,
+      "delay" to linkedMapOf<String, Any?>("min" to 1), "jitter" to false)
     val hmac = linkedMapOf<String, Any?>("name" to "hmac", "active" to true)
     for (feature in listOf(mutableListOf<Any?>(hmac, retry), mutableListOf<Any?>(retry, hmac))) {
       val (sdk, sent) = client(feature = feature, statuses = listOf(503, 200), seam = mapOf("now" to NOW))
@@ -452,7 +483,8 @@ class HmacTest {
     assumeTrue(null != write, "no write of this SDK completes against a plain 200")
     val (sdk, sent) = client(statuses = listOf(503, 200), seam = mapOf("now" to NOW), feature = mutableListOf<Any?>(
       linkedMapOf<String, Any?>("name" to "idempotency", "active" to true),
-      linkedMapOf<String, Any?>("name" to "retry", "active" to true, "minDelay" to 1, "jitter" to false),
+      linkedMapOf<String, Any?>("name" to "retry", "active" to true,
+        "delay" to linkedMapOf<String, Any?>("min" to 1), "jitter" to false),
       linkedMapOf<String, Any?>("name" to "hmac", "active" to true),
     ))
     call(sdk, write!!)
@@ -515,13 +547,33 @@ class HmacTest {
   }
 
   // Switched off by name: an empty map keeps a model default that turns it on.
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
   @Test
-  fun aLiveClientOfTheSchemeWithoutTheFeatureIsRefused() {
+  fun aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired() {
     scheme()
     val off = linkedMapOf<String, Any?>("hmac" to linkedMapOf<String, Any?>("active" to false))
-    val err = assertThrows(SdkError::class.java) { client(test = false, feature = off) }
-    assertTrue(Regex("hmac_inactive|signs every request").containsMatchIn(err.code + " " + err.message),
-      err.message)
+    if (REQUIRED) {
+      val err = assertThrows(SdkError::class.java) { client(test = false, feature = off) }
+      assertTrue(Regex("hmac_inactive|signs every request").containsMatchIn(err.code + " " + err.message),
+        err.message)
+      return
+    }
+    val (sdk, sent) = client(test = false, feature = off, statuses = listOf(401))
+    val utility = sdk.getUtility()
+    val point = linkedMapOf<String, Any?>("parts" to mutableListOf<Any?>(),
+      "args" to linkedMapOf<String, Any?>("params" to mutableListOf<Any?>()), "params" to mutableListOf<Any?>(),
+      "alias" to linkedMapOf<String, Any?>(), "transform" to linkedMapOf<String, Any?>())
+    val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point), sdk.getRootCtx())
+    utility.makeSpec(ctx)
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    assertEquals(1, sent.size)
+    assertNull(sent[0].headers[SIGNHEADER])
+    assertEquals(401, ctx.result?.status)
+    val said = (ctx.result?.err as? SdkError)?.msg ?: ctx.result?.err?.toString() ?: ""
+    assertTrue(Regex(": the hmac feature is not active$").containsMatchIn(said), said)
+    println("hmac: a client without the feature constructed and its 401 named the feature")
   }
 
   @Test
@@ -540,7 +592,7 @@ class HmacTest {
         listOf("trace", "debug", "info", "warn", "error", "fatal").associateWith { sink }.toMutableMap())
     }
     if (hasFeature("debug")) {
-      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "onEntry" to sink)
+      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "sink" to sink)
     }
     if (hasFeature("audit")) {
       feature["audit"] = linkedMapOf<String, Any?>("active" to true, "sink" to sink)
@@ -566,6 +618,7 @@ class HmacTest {
       results.add(res)
       results.add(res["err"])
     }
+    println("hmac: swept " + (if (null == op) 0 else 2) + " operation call(s), 2 direct call(s)")
 
     assertTrue(sent.isNotEmpty() && sent.all { it.headers[SIGNHEADER] is String })
     if (null != op && 1 < feature.size) {

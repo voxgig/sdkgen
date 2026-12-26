@@ -2,7 +2,7 @@ package KOTLINPACKAGE.core
 
 /** The resolved HTTP request specification for one operation. */
 @Suppress("UNCHECKED_CAST")
-class Spec(specmap: Map<String, Any?>? = null) {
+class Spec(specmap: Map<String, Any?>? = null) : Cloneable {
 
   var parts: MutableList<Any?>? = null
   var headers: MutableMap<String, Any?> = linkedMapOf()
@@ -20,6 +20,8 @@ class Spec(specmap: Map<String, Any?>? = null) {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   var authquery: MutableList<String> = mutableListOf()
+  // Whether the path is a followed link's, not the route's.
+  var followed: Boolean = false
 
   init {
     if (specmap != null) {
@@ -76,4 +78,7 @@ class Spec(specmap: Map<String, Any?>? = null) {
       }
     }
   }
+
+  // Field for field: what a field holds is shared.
+  public override fun clone(): Spec = super.clone() as Spec
 }

@@ -15,6 +15,7 @@ class RbacFeature extends BaseFeature("rbac", "0.0.1", true) {
   private var options: JMap[String, Object] = null
   private var granted: JMap[String, java.lang.Boolean] = new LinkedHashMap[String, java.lang.Boolean]()
 
+  private val lock = new Object()
   var allowed: Int = 0
   var denied: Int = 0
   var last: JMap[String, Object] = null
@@ -74,7 +75,6 @@ class RbacFeature extends BaseFeature("rbac", "0.0.1", true) {
   }
 
   private def track(ctx: Context, required: String, wasAllowed: Boolean): Unit = {
-    if (wasAllowed) this.allowed += 1 else this.denied += 1
     var opname = ""
     if (ctx.op != null) opname = ctx.op.name
     val rec = new LinkedHashMap[String, Object]()
@@ -83,11 +83,15 @@ class RbacFeature extends BaseFeature("rbac", "0.0.1", true) {
     rec.put("op", opname)
     val action = Helpers.opAction(ctx)
     if (action != null) rec.put("action", action)
-    this.last =
+    val record =
       if (ctx.utility == null || ctx.utility.clean == null) rec
       else {
         val out = Helpers.toMapAny(ctx.utility.clean(ctx, rec))
         if (out == null) rec else out
       }
+    lock.synchronized {
+      if (wasAllowed) this.allowed += 1 else this.denied += 1
+      this.last = record
+    }
   }
 }

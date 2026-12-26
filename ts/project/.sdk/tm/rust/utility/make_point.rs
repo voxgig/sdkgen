@@ -7,7 +7,7 @@ use crate::core::types::OutVal;
 use crate::utility::binary::{bytes_refused, lift_sources};
 use crate::utility::make_url::placeholders;
 use crate::utility::op_key::{op_action, op_keys};
-use crate::utility::option::{allows, entry, option, path, DERIVED};
+use crate::utility::option::{allow_text, allows, entry, option, path, DERIVED};
 use crate::utility::param::{param_alias, param_value};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -138,10 +138,7 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
             Some(action) => format!("{}:{}", op.name, action),
             None => op.name.clone(),
         };
-        let allow_op = match option(ctx, entry("allow.op")) {
-            Value::Str(s) => s,
-            _ => String::new(),
-        };
+        let allow_op = allow_text(&option(ctx, entry("allow.op")));
         return Err(ctx.make_error(
             "point_op_allow",
             &format!(

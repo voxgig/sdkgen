@@ -14,7 +14,8 @@ order — no decisions are required.
 - An OpenAPI 3 spec file (`.yaml` or `.json`). A top-level `servers` entry
   names the base URL of your API. A spec without one still builds (apidef
   8.20.0 or later): the SDK then takes the base URL as its `base` server
-  variable, passed at construction as `server: { base: 'https://api.example.com' }`,
+  variable, passed at construction as
+  `server: { variable: { base: 'https://api.example.com' } }`,
   or the project fixes one with the `server` build option in
   `.sdk/build/apidef.js`. A spec written by a framework such as FastAPI omits
   the entry unless the app declares it. To fix the URL in the spec instead,

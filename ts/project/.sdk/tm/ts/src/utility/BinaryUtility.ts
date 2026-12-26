@@ -187,6 +187,9 @@ class BodyPlan {
   // reports as its own failure.
   failure?: Error
   #open: Set<AsyncIterator<Uint8Array>> = new Set()
+  // The attempt whose reads count: one that lands after its request is over
+  // changes nothing.
+  #attempt = 0
 
   constructor(parts: (Uint8Array | BinarySourceBase)[], type?: string) {
     this.parts = parts
@@ -212,6 +215,7 @@ class BodyPlan {
   open(ctx: Context): ReadableStream<Uint8Array> {
     const plan = this
     const parts = this.parts
+    const attempt = ++this.#attempt
     const transfer = (ctx as any).transfer
     let at = 0
     let reader: AsyncIterator<Uint8Array> | undefined = undefined
@@ -220,7 +224,7 @@ class BodyPlan {
       transfer.count = 0
     }
     const count = (chunk: Uint8Array) => {
-      if (null != transfer) {
+      if (null != transfer && attempt === plan.#attempt) {
         transfer.count += chunk.byteLength
         // A report that fails is the caller's, never the body's.
         try {
@@ -265,7 +269,9 @@ class BodyPlan {
           }
         }
         catch (err: any) {
-          plan.failure = err
+          if (attempt === plan.#attempt) {
+            plan.failure = err
+          }
           throw err
         }
       },
@@ -278,6 +284,7 @@ class BodyPlan {
   // A request that ended before its body was read whole lets its sources go:
   // a caller's stream is cancelled, a file closed.
   async release(): Promise<void> {
+    this.#attempt++
     const open = [...this.#open]
     this.#open.clear()
     for (const reader of open) {

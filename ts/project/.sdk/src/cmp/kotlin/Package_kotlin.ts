@@ -28,6 +28,9 @@ const DAEMON_HEAP = '3g'
 const Package = cmp(async function Package(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
+  const sdkrel = ctx$.stdrep.SDKREL
+  const testReads = [...new Set([sdkrel + '/.env.local', 'test/sdk-test-control.json', 'README.md',
+    'REFERENCE.md', sdkrel + '/README.md'].map((path) => path.replace(/^\.\//, '')))]
 
   const model: Model = ctx$.model
 
@@ -115,6 +118,9 @@ tasks.test {
     testLogging {
         showStandardStreams = true
     }
+    // Files the tests read, so that a change to one runs them again.
+    inputs.files(fileTree(${kotlinString(sdkrel + '/.sdk/test')})).withPropertyName("sdkTestData")
+    inputs.files(${testReads.map(kotlinString).join(', ')}).withPropertyName("testReads")
 }
 
 // Keep the Java and Kotlin compile tasks on the same bytecode target (the

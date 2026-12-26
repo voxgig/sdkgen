@@ -12,6 +12,7 @@
 -- stands in for (1) and (4), and leaves (2) in force with the dates checked.
 
 local OPTION = require("utility.option").OPTION
+local ascii = require("utility.ascii")
 
 local M = {}
 
@@ -109,7 +110,7 @@ end
 
 
 local function unbracket(host)
-  return (string.gsub(string.lower(host), "^%[(.*)%]$", "%1"))
+  return (string.gsub(ascii.lower(host), "^%[(.*)%]$", "%1"))
 end
 
 local function is_address(host)
@@ -119,7 +120,7 @@ end
 -- A DNS name against one certificate name: a wildcard stands for the whole
 -- left-most label, and never for a label of a public suffix alone.
 local function name_matches(pattern, host)
-  pattern = string.lower(pattern)
+  pattern = ascii.lower(pattern)
   if pattern == host then
     return true
   end
@@ -142,7 +143,7 @@ local function certifies(cert, host)
   local san = ext[SAN] or {}
   if is_address(host) then
     for _, ip in ipairs(san.iPAddress or {}) do
-      if string.lower(ip) == host then
+      if ascii.lower(ip) == host then
         return true
       end
     end
@@ -176,7 +177,7 @@ function M.trust(fingerprintopt, caopt)
   if fingerprint == "" and ca == "" then
     return nil
   end
-  local pin = string.gsub(string.gsub(string.lower(fingerprint), "^sha256:", ""), ":", "")
+  local pin = string.gsub(string.gsub(ascii.lower(fingerprint), "^sha256:", ""), ":", "")
   if fingerprint ~= "" and string.find(pin, "^" .. string.rep("%x", 64) .. "$") == nil then
     return nil, OPTION["tls.fingerprint"].path .. " is not a SHA-256 fingerprint of 64 hex digits"
   end
@@ -244,7 +245,7 @@ end
 -- socket.http's `create` for an https URL: a connection verified before any
 -- byte of the request is written. Nil and the reason when it cannot verify.
 function M.create(fullurl, trust)
-  if string.find(string.lower(fullurl), "^https:") == nil then
+  if string.find(ascii.lower(fullurl), "^https:") == nil then
     return nil
   end
   local ok, ssl = pcall(require, "ssl")
@@ -279,7 +280,7 @@ function M.create(fullurl, trust)
         socket.try(nil, "certificate verify failed: the certificate does not name " .. host)
       end
       if trust ~= nil and trust.pin ~= nil then
-        if string.lower(string.gsub(cert:digest("sha256") or "", ":", "")) ~= trust.pin then
+        if ascii.lower(string.gsub(cert:digest("sha256") or "", ":", "")) ~= trust.pin then
           self.sock:close()
           socket.try(nil, "the server's certificate is not the one " ..
             OPTION["tls.fingerprint"].path .. " names")

@@ -59,49 +59,37 @@ public static partial class SdkUtility
         return key.ToLowerInvariant().Replace("-", "").Replace("_", "");
     }
 
-    private static List<string> CleanSplitKeys(object? keys)
+    // The names a list of keys gives, each as a key is compared.
+    private static List<string> CleanKeys(object? keys)
     {
-        return (Convert.ToString(keys) ?? "")
-            .Split(',')
-            .Select(k => CleanNormKey(k.Trim()))
-            .Where(k => k != "")
-            .ToList();
+        return CleanValues(keys).Select(CleanNormKey).Where(k => k != "").ToList();
     }
 
-    internal static List<string> CleanSplitValues(object? values)
+    internal static List<string> CleanValues(object? values)
     {
-        if (values is IList list && values is not string)
-        {
-            return list.OfType<string>().ToList();
-        }
-        return (Convert.ToString(values) ?? "")
-            .Split(',')
-            .Select(v => v.Trim())
-            .Where(v => v != "")
-            .ToList();
+        return values is IList list ? list.OfType<string>().ToList() : new List<string>();
     }
 
     private static int CleanCount(object? val, int dflt)
     {
-        double n;
-        if (val is string s)
-        {
-            if (!double.TryParse(s.Trim(), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out n))
-            {
-                return dflt;
-            }
-        }
-        else if (val is int or long or double or float or short or byte or decimal)
-        {
-            n = Convert.ToDouble(val);
-        }
-        else
+        if (val is not (int or long or double or float or short or byte or decimal))
         {
             return dflt;
         }
-        n = Math.Floor(n);
-        return double.IsFinite(n) && 0 <= n ? (int)n : dflt;
+        var n = Convert.ToDouble(val);
+        return n == Math.Floor(n) && 0 <= n && n <= int.MaxValue ? (int)n : dflt;
+    }
+
+    // Each clean setting's default: the table's where the spec holds a type, else the spec's.
+    internal static Dictionary<string, object?> CleanDefaults()
+    {
+        var out_ = new Dictionary<string, object?>();
+        foreach (var key in new[] { "active", "keys", "values", "mask", "hint", "min" })
+        {
+            var entry = SdkOption.OPTION["clean." + key];
+            out_[key] = entry?.Default ?? SdkOption.Walk(SdkSchema.Optspec, entry?.Path ?? "clean." + key);
+        }
+        return out_;
     }
 
     internal static CleanConfig MakeCleanConfig(object? cleanopts)
@@ -110,7 +98,7 @@ public static partial class SdkUtility
         return new CleanConfig
         {
             Active = !(opts.TryGetValue("active", out var a) && a is bool ab && !ab),
-            Keys = CleanSplitKeys(opts.TryGetValue("keys", out var k) ? k : null),
+            Keys = CleanKeys(opts.TryGetValue("keys", out var k) ? k : null),
             Values = new List<string>(),
             Mask = opts.TryGetValue("mask", out var m) && m is string ms ? ms : "[redacted]",
             Hint = CleanCount(opts.TryGetValue("hint", out var h) ? h : null, 0),
@@ -119,19 +107,14 @@ public static partial class SdkUtility
     }
 
     // A context without a registry (MakeError accepts a bare one) still masks
-    // by the schema defaults, read where the option records put them.
+    // by the defaults.
     internal static CleanConfig CleanConfigOf(Context? ctx)
     {
         if (ctx?.CleanCfg is CleanConfig cfg)
         {
             return cfg;
         }
-        var dflts = new Dictionary<string, object?>();
-        foreach (var key in new[] { "active", "keys", "mask", "hint", "min" })
-        {
-            dflts[key] = SdkOption.Walk(SdkSchema.Optspec, SdkOption.Path("clean." + key));
-        }
-        return MakeCleanConfig(dflts);
+        return MakeCleanConfig(CleanDefaults());
     }
 
     // The encoded forms a value travels in.
@@ -425,7 +408,7 @@ public static partial class SdkUtility
                 var out_ = new Dictionary<string, object?>();
                 foreach (DictionaryEntry kv in dict)
                 {
-                    var k = Convert.ToString(kv.Key) ?? "";
+                    var k = Convert.ToString(kv.Key, CultureInfo.InvariantCulture) ?? "";
                     var v = CleanSnapshot(cfg, bin, kv.Value, k, depth + 1, seen);
                     if (!ReferenceEquals(v, CleanDrop))
                     {
@@ -477,7 +460,7 @@ public static partial class SdkUtility
             var fields = val.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
             if (0 == fields.Length)
             {
-                return CleanString(cfg, Convert.ToString(val) ?? "");
+                return CleanString(cfg, Convert.ToString(val, CultureInfo.InvariantCulture) ?? "");
             }
             var rec = new Dictionary<string, object?>();
             foreach (var f in fields)
@@ -581,7 +564,7 @@ public static partial class SdkUtility
             foreach (DictionaryEntry kv in dict)
             {
                 CleanAddSensitiveIn(cfg, kv.Value,
-                    under || CleanSensitiveKey(cfg, Convert.ToString(kv.Key)), depth + 1, seen);
+                    under || CleanSensitiveKey(cfg, Convert.ToString(kv.Key, CultureInfo.InvariantCulture)), depth + 1, seen);
             }
         }
         else if (val is IList list)

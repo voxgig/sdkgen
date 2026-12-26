@@ -1,16 +1,20 @@
 (* Requests in flight at once on one client. Each resolves its operation
- * through the cache the client's root context shares with every request, and
- * registers and cleans secrets through the one registry the client holds.
+ * through the cache the client's root context shares with every request,
+ * registers and cleans secrets through the one registry the client holds, and
+ * updates the one record each of the client's features keeps.
  *
  * Threads take turns on one domain and switch when the runtime's tick lands,
- * so each test runs long enough to be switched inside a resolution or a
- * registration. *)
+ * so each test runs long enough to be switched inside a resolution, a
+ * registration or a feature's update of its record. *)
 
 open Voxgig_struct
 open Sdk_types
 open Testutil
 
 let rounds = 3
+let feature_rounds = 20
+(* A feature with a count runs more rounds, for the tick to land inside its updates. *)
+let counted_rounds = 200
 let width = 8
 let ops = 4000
 let seeded = 600
@@ -73,9 +77,9 @@ let live_client () : sdk_client =
         ("status", Num 200.); ("statusText", Str "OK"); ("headers", Sdk_helpers.jo []);
         ("json", Sdk_helpers.json_thunk (Sdk_helpers.jo [("ok", Bool true)]))]) in
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
-      ("auth", Null);
+      ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
-      ("allow", Sdk_helpers.jo [("op", Str "direct")]);
+      ("allow", Sdk_helpers.jo [("op", lst [Str "direct"])]);
       ("system", Sdk_helpers.jo [("fetch", fetch)])]))
 
 (* Registers thread n's secrets, then counts the thread out of registering. *)
@@ -142,6 +146,360 @@ let () = test "concurrent requests survive registration" (fun () ->
       check (Printf.sprintf "round %d raised: %s" round (String.concat "; " raised)) (raised = []);
       every_secret_masked cl round
     done)
+
+(* What a feature's requests need beside active: its options, the transport's
+ * answer ("fail" with a 503, "slow" after the deadline), the figure in the
+ * client's records that counts each request once, and the option a record
+ * is sunk to. *)
+type feature_run = {
+  fr_options : (string * value) list;
+  fr_answer : string;
+  fr_count : string;
+  fr_sink : string;
+}
+
+let feature_run (name : string) : feature_run =
+  let run = { fr_options = []; fr_answer = ""; fr_count = ""; fr_sink = "" } in
+  match name with
+  | "audit" ->
+    { run with fr_options = [("max", Num (float_of_int (counted_rounds * width)))];
+               fr_count = "audit.records"; fr_sink = "sink" }
+  | "clienttrack" -> { run with fr_count = "clienttrack.requests" }
+  | "cost" -> { run with fr_count = "cost.total.calls"; fr_sink = "sink" }
+  | "idempotency" ->
+    { run with fr_options = [("methods", Sdk_helpers.ja [Str "GET"])]; fr_count = "idempotency.issued" }
+  | "log" -> { run with fr_options = [("logger", Func (fun _ _ _ _ -> Noval))] }
+  | "metrics" -> { run with fr_count = "metrics.total.count" }
+  | "netsim" -> { run with fr_count = "netsim.calls" }
+  | "proxy" ->
+    { run with fr_options = [("url", Str "http://proxy.concurrency.test:3128")]; fr_count = "proxy.routed" }
+  | "ratelimit" -> { run with fr_options = [("rate", Num 1000000.)] }
+  | "rbac" ->
+    { run with fr_options = [("rules", Sdk_helpers.jo [("*", Str "read")]);
+                             ("permissions", Sdk_helpers.ja [Str "read"])];
+               fr_count = "rbac.allowed" }
+  | "retry" ->
+    { run with fr_options = [("count", Num 1.); ("delay", Sdk_helpers.jo [("min", Num 0.); ("max", Num 0.)])];
+               fr_answer = "fail"; fr_count = "retry.attempts" }
+  | "streaming" -> { run with fr_count = "streaming.opened" }
+  | "telemetry" -> { run with fr_count = "telemetry.spans" }
+  | "timeout" -> { run with fr_options = [("ms", Num 1.)]; fr_answer = "slow"; fr_count = "timeout.count" }
+  | _ -> run
+
+(* A list of one record, or as answer says. *)
+let feature_fetch (answer : string) : value =
+  Func (fun _ _ _ _ ->
+      if answer = "slow" then Thread.delay 0.01;
+      let (status, text) = if answer = "fail" then (503., "Service Unavailable") else (200., "OK") in
+      Sdk_helpers.jo [
+        ("status", Num status); ("statusText", Str text);
+        ("headers", Sdk_helpers.jo [("content-type", Str "application/json")]);
+        ("json", Sdk_helpers.json_thunk (Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]]))])
+
+(* A live client with the named feature active under options, or with none. *)
+let feature_client (feature : (string * value) option) (answer : string) : sdk_client =
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo ([
+      ("auth", Testutil.auth_off ());
+      ("base", Str "http://concurrency.test/api");
+      ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)])]
+      @ (match feature with
+          | Some (name, options) -> [("feature", Sdk_helpers.jo [(name, options)])]
+          | None -> []))))
+
+let entity_names () : string list =
+  keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "entity")
+
+(* Raises what failed. *)
+let list_on (cl : sdk_client) (entname : string) : entity_obj list =
+  match Sdk_client.entity cl entname Noval with
+  | Some ent -> ent.e_list Noval Noval
+  | None -> failwith ("no entity " ^ entname)
+
+(* The first of the SDK's entities whose list succeeds on probe, if any. *)
+let first_lister_on (probe : sdk_client) : string option =
+  List.find_opt (fun name -> try ignore (list_on probe name); true with _ -> false) (entity_names ())
+
+(* The first of the SDK's entities whose list succeeds, if any. *)
+let first_lister () : string option = first_lister_on (feature_client None "")
+
+(* The figure at path in the client's records: a count, or the length of a list. *)
+let recorded (cl : sdk_client) (path : string) : int =
+  match Sdk_helpers.getpath_s cl.cl_track path with
+  | Num n -> int_of_float n
+  | List r -> List.length !r
+  | _ -> -1
+
+(* Rounds of lists at once on one client with the feature active; false where
+ * the client refuses the feature's options. *)
+let feature_requests (name : string) (run : feature_run) : bool =
+  let sunk = ref [] and sunk_lock = Mutex.create () in
+  let options = Sdk_helpers.jo (("active", Bool true) :: run.fr_options) in
+  if run.fr_sink <> "" then
+    Sdk_helpers.setp options run.fr_sink (Func (fun _ record _ _ ->
+        Mutex.lock sunk_lock;
+        sunk := Sdk_helpers.getp record "seq" :: !sunk;
+        Mutex.unlock sunk_lock;
+        Noval));
+  match feature_client (Some (name, options)) run.fr_answer with
+  | exception e ->
+    print_endline ("features: the client refuses " ^ name ^ ": " ^ fail_msg e);
+    false
+  | cl ->
+    (* A feature can refuse a request by its shape, as validate refuses a list
+     * missing a required parameter: list an entity it accepts. The limit of a
+     * slow run is left out, as a busy machine passes it. *)
+    let probed = if run.fr_answer = "slow" then [] else run.fr_options in
+    let probe = feature_client (Some (name, Sdk_helpers.jo (("active", Bool true) :: probed))) "" in
+    match first_lister_on probe with
+    | None ->
+      print_endline ("features: no entity lists with " ^ name ^ " active");
+      false
+    | Some entname ->
+      let rounds = if run.fr_count = "" then feature_rounds else counted_rounds in
+      let total = rounds * width in
+      let raised = List.concat (List.init rounds (fun _ ->
+          at_once (fun _ -> ignore (list_on cl entname)))) in
+      (if run.fr_answer = "" then
+         check (Printf.sprintf "%d of %d requests failed: %s" (List.length raised) total
+                  (match raised with m :: _ -> m | [] -> "")) (raised = [])
+       else
+         check (Printf.sprintf "%d of %d requests succeeded against a %s transport"
+                  (total - List.length raised) total run.fr_answer) (List.length raised = total));
+      (if run.fr_count <> "" then
+         let got = recorded cl run.fr_count in
+         check (Printf.sprintf "%s is %d after %d requests" run.fr_count got total) (got = total));
+      (if run.fr_sink <> "" then
+         let distinct = List.length (List.sort_uniq compare !sunk) in
+         check (Printf.sprintf "%d records carry %d distinct sequence numbers" (List.length !sunk) distinct)
+           (distinct = total));
+      true
+
+(* Requests at once on one client with each of the SDK's features active: what
+ * a feature keeps for the client is shared by every request, and counts each
+ * request once. *)
+let () = test "concurrent requests count once in each feature's record" (fun () ->
+    match first_lister () with
+    | None -> print_endline "features: skipped, no entity of this SDK lists"
+    | Some _ ->
+      let names = List.filter (fun name -> name <> "test")
+          (keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "feature")) in
+      let ran = ref 0 and failed = ref [] in
+      List.iter (fun name ->
+          match feature_requests name (feature_run name) with
+          | true -> incr ran
+          | false -> ()
+          | exception Failure m -> failed := (name ^ ": " ^ m) :: !failed) names;
+      Printf.printf "features: ran %d of %d\n%!" !ran (List.length names);
+      check (String.concat "; " (List.rev !failed)) (!failed = []))
+
+let made = 25
+
+(* The first of the SDK's entities a test client creates and then lists, if any. *)
+let first_creator () : string option =
+  List.find_opt (fun name ->
+      try
+        let probe = Sdk_client.test () in
+        match Sdk_client.entity probe name Noval with
+        | Some ent ->
+          ignore (ent.e_create (Sdk_helpers.jo [("id", Str "probe")]) Noval);
+          List.length (ent.e_list Noval Noval) = 1
+        | None -> false
+      with _ -> false) (entity_names ())
+
+(* Records created at once on one test-mode client: its mock keeps every one. *)
+let () = test "concurrent requests on one test-mode client keep every record" (fun () ->
+    match first_creator () with
+    | None -> print_endline "test mode: no entity a test client creates and lists"
+    | Some name ->
+      let cl = Sdk_client.test () in
+      let raised = at_once (fun n ->
+          match Sdk_client.entity cl name Noval with
+          | Some ent ->
+            for i = 1 to made do
+              ignore (ent.e_create (Sdk_helpers.jo [("id", Str (Printf.sprintf "c%d-%d" n i))]) Noval)
+            done
+          | None -> ()) in
+      check ("raised: " ^ String.concat "; " raised) (raised = []);
+      let kept = List.length (list_on cl name) in
+      Printf.printf "test mode: kept %d of %d records\n%!" kept (width * made);
+      check_int "records kept" kept (width * made))
+
+let generates (name : string) : bool =
+  match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
+  | Map _ -> true
+  | _ -> false
+
+(* A cache that keeps nothing passes each request by, and its eviction ends
+ * at an empty store, which it does holding the cache's lock. *)
+let () = test "requests pass a cache that keeps nothing" (fun () ->
+    match first_lister () with
+    | _ when not (generates "cache") -> print_endline "cache: skipped, this SDK lacks the cache feature"
+    | None -> print_endline "cache: skipped, no entity of this SDK lists"
+    | Some entname ->
+      let cl = feature_client (Some ("cache", Sdk_helpers.jo [("active", Bool true); ("max", Num 0.)])) "" in
+      let answered = List.length (List.filter (fun _ ->
+          try ignore (list_on cl entname); true with _ -> false) [1; 2]) in
+      Printf.printf "cache: max 0 answered %d of 2 requests\n%!" answered;
+      check_int "requests answered" answered 2)
+
+let signing_clients = 20
+let signing_each = 10
+
+(* Has the runtime switch threads every half millisecond, where its tick
+ * switches every 50, so an update no lock guards is cut in two within a run. *)
+let preempting (body : unit -> 'a) : 'a =
+  match Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> Thread.yield ())) with
+  | exception Invalid_argument _ -> body ()
+  | previous ->
+    let every slice = Unix.setitimer Unix.ITIMER_REAL { Unix.it_interval = slice; it_value = slice } in
+    Fun.protect (fun () -> ignore (every 0.0005); body ())
+      ~finally:(fun () -> ignore (every 0.); Sys.set_signal Sys.sigalrm previous)
+
+(* The name of the SDK's hmac scheme, if it declares one. *)
+let hmac_scheme () : string option =
+  match Sdk_helpers.getp (Sdk_config.shared_config ()) "schemes" with
+  | List r ->
+    List.find_map (fun s -> match Sdk_helpers.getp s "kind", Sdk_helpers.getp s "name" with
+        | Str "hmac", Str name -> Some name
+        | _ -> None) !r
+  | _ -> None
+
+(* Answers a token request with a new access token, after the moment a token
+ * endpoint takes, and an API request with a list of one record. While failing
+ * is set, a token request takes longer and is answered 503. *)
+let signing_fetch ?(failing = Atomic.make false) (bought : int Atomic.t) : value =
+  Func (fun _ args _ _ ->
+      let url = match args with List l -> (match !l with Str u :: _ -> u | _ -> "") | _ -> "" in
+      let (status, body) =
+        if not (String.ends_with ~suffix:"/auth/token" url) then
+          (200., Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]])
+        else if Atomic.get failing then begin
+          Atomic.incr bought;
+          Thread.delay 0.3;
+          (503., Noval)
+        end
+        else begin
+          Thread.delay 0.001;
+          (200., Sdk_helpers.jo [("access_token", Str ("ACCESS" ^ string_of_int (Atomic.fetch_and_add bought 1)))])
+        end in
+      Sdk_helpers.jo [
+        ("status", Num status); ("statusText", Str (if status = 200. then "OK" else "Service Unavailable"));
+        ("headers", Sdk_helpers.jo [("content-type", Str "application/json")]);
+        ("json", Sdk_helpers.json_thunk body)])
+
+(* The name of the first set without a signing scheme, which the secrets
+ * feature can buy a token for, if the SDK declares one. *)
+let buying_set () : string option =
+  match Sdk_helpers.getp (Sdk_config.shared_config ()) "sets" with
+  | List r ->
+    List.find_map (fun set ->
+        match Sdk_helpers.getp set "scheme", Sdk_helpers.getp set "name" with
+        | List schemes, Str name
+          when !schemes <> [] && not (List.exists (fun s -> Sdk_helpers.getp s "kind" = Str "hmac") !schemes) ->
+          Some name
+        | _ -> None) !r
+  | _ -> None
+
+(* A live client that signs each request with the key and the secret its
+ * secrets feature resolves from its options. Its exchange is on, and its set
+ * has no scheme to place a bought token, so it buys none. *)
+let signing_client (scheme : string) (fetch : value) : sdk_client =
+  let exchange = Sdk_helpers.jo [("active", Bool true)] in
+  let given = Sdk_helpers.jo [
+      ("refresh", Str "CONCURRENCY-REFRESH");
+      ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
+      ("base", Str "http://concurrency.test/api");
+      ("system", Sdk_helpers.jo [("fetch", fetch)]);
+      ("feature", Sdk_helpers.jo [
+          ("hmac", Sdk_helpers.jo [("active", Bool true)]);
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])] in
+  Sdk_client.make (Testutil.at_path
+                     (Testutil.bound ~key:"concurrency-signing-id" ~pass:"concurrency-signing-key" given))
+
+(* A live client whose secrets feature buys the credential its set sends, with
+ * the refresh token it is given. The set of a lone scheme can have no name. *)
+let buying_client (set : string) (fetch : value) : sdk_client =
+  let exchange = Sdk_helpers.jo [("active", Bool true)] in
+  let named = if set = "" then [] else [("auth", Sdk_helpers.jo [("scheme", Str set)])] in
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo (named @ [
+      ("refresh", Str "CONCURRENCY-REFRESH");
+      ("base", Str "http://concurrency.test/api");
+      ("system", Sdk_helpers.jo [("fetch", fetch)]);
+      ("feature", Sdk_helpers.jo [
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])])))
+
+(* Rounds of first requests at once, each round on two new clients: the
+ * requests of one are each resolved and signed once and buy nothing, and those
+ * of the other buy one token between them. A bought token goes to a scheme
+ * that sends a credential and never to one that signs, so no one client does
+ * both. *)
+let () = test "concurrent first requests buy one token and are each signed once" (fun () ->
+    match first_lister (), hmac_scheme (), buying_set () with
+    | _ when not (generates "hmac" && generates "secrets") ->
+      print_endline "signing: skipped, this SDK lacks the hmac or the secrets feature"
+    | _, None, _ -> print_endline "signing: skipped, this SDK declares no hmac scheme"
+    | _, _, None -> print_endline "signing: skipped, this SDK declares no set a bought token goes to"
+    | None, _, _ -> print_endline "signing: skipped, no entity of this SDK lists"
+    | Some entname, Some scheme, Some set ->
+      let bought = Atomic.make 0 and unbought = Atomic.make 0 in
+      let total = signing_clients * width * signing_each in
+      let signed = ref 0 and resolved = ref 0 and buyer_resolved = ref 0 and buys = ref 0 in
+      let signer_buys = ref 0 in
+      let raised = ref [] in
+      let add sum cl path = sum := !sum + max 0 (recorded cl path) in
+      let lists cl = at_once (fun _ -> for _ = 1 to signing_each do ignore (list_on cl entname) done) in
+      preempting (fun () ->
+          for _ = 1 to signing_clients do
+            let signer = signing_client scheme (signing_fetch unbought) in
+            let buyer = buying_client set (signing_fetch bought) in
+            let signing = lists signer in
+            let buying = lists buyer in
+            raised := !raised @ signing @ buying;
+            add signed signer "hmac.signed";
+            add resolved signer "secrets.resolves";
+            add signer_buys signer "secrets.buys";
+            add buyer_resolved buyer "secrets.resolves";
+            add buys buyer "secrets.buys"
+          done);
+      Printf.printf "signing: %d signing clients signed %d and resolved %d of %d requests and bought %d token(s); %d buying clients bought %d token(s)\n%!"
+        signing_clients !signed !resolved total (Atomic.get unbought) signing_clients (Atomic.get bought);
+      check (Printf.sprintf "%d requests failed: %s" (List.length !raised)
+               (match !raised with m :: _ -> m | [] -> "")) (!raised = []);
+      check_int "hmac.signed" !signed total;
+      check_int "secrets.resolves" !resolved total;
+      check_int "secrets.buys of the signing clients" !signer_buys 0;
+      check_int "tokens the signing clients bought" (Atomic.get unbought) 0;
+      check_int "secrets.resolves of the buying clients" !buyer_resolved total;
+      check_int "secrets.buys" !buys signing_clients;
+      check_int "tokens bought" (Atomic.get bought) signing_clients)
+
+let contains (text : string) (part : string) : bool =
+  let n = String.length part in
+  let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+  at 0
+
+(* First requests at once on one client while its token endpoint fails: they
+ * make one purchase between them and each fails with its error, and the first
+ * request after it buys again. *)
+let () = test "concurrent first requests share one failed purchase" (fun () ->
+    match first_lister (), buying_set () with
+    | _ when not (generates "secrets") ->
+      print_endline "purchase: skipped, this SDK lacks the secrets feature"
+    | _, None -> print_endline "purchase: skipped, this SDK declares no set a bought token goes to"
+    | None, _ -> print_endline "purchase: skipped, no entity of this SDK lists"
+    | Some entname, Some set ->
+      let made = Atomic.make 0 and failing = Atomic.make true in
+      let cl = buying_client set (signing_fetch ~failing made) in
+      let raised = at_once (fun _ -> ignore (list_on cl entname)) in
+      let shared = List.length (List.filter (fun m -> contains m "token exchange failed: 503") raised) in
+      let first = Atomic.get made in
+      Atomic.set failing false;
+      let next = match list_on cl entname with _ -> "" | exception e -> fail_msg e in
+      Printf.printf "purchase: %d of %d first requests shared %d failed purchase(s)\n%!" shared width first;
+      check_int "purchases by the first requests" first 1;
+      check_int "first requests failed with the purchase's error" shared width;
+      check ("the request after the failure failed: " ^ next) (next = "");
+      check_int "purchases" (Atomic.get made) 2)
 
 let () =
   List.iter (fun m -> print_endline ("FAIL " ^ m)) (List.rev !failures);

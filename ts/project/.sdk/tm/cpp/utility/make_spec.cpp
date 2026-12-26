@@ -7,6 +7,7 @@
 #include "graphql.hpp"
 #include "media.hpp"
 #include "option.hpp"
+#include "prepare_headers.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -46,7 +47,7 @@ SpecPtr makeSpec(CtxPtr ctx) {
     throw ctx->makeError("spec_method_allow",
         "Method \"" + ctx->spec->method + "\" not allowed by SDK option " +
         optionPath("allow.method") + " value: \"" +
-        as_str(option(ctx, OPTION("allow.method"))) + "\"");
+        allowText(option(ctx, OPTION("allow.method"))) + "\"");
   }
 
   ctx->spec->params = utility->prepareParams(ctx);
@@ -93,8 +94,8 @@ SpecPtr makeSpec(CtxPtr ctx) {
     map_put(ctx->ctrl->explain, "spec", ctx->spec->toValue());
   }
 
-  // Whatever prepareAuth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepareAuth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   std::vector<std::pair<std::string, Value>> query;
   for (const auto& item : Struct::items(ctx->spec->query)) {
     query.emplace_back(as_str(pair_key(item)), pair_val(item));
@@ -103,11 +104,12 @@ SpecPtr makeSpec(CtxPtr ctx) {
   SpecPtr spec = utility->prepareAuth(ctx);
   if (spec) {
     spec->authquery.clear();
+    const std::vector<std::string> names = credentialNames(ctx, configSets(ctx));
     for (const auto& item : Struct::items(spec->query)) {
       std::string key = as_str(pair_key(item));
       auto was = std::find_if(query.begin(), query.end(),
         [&](const std::pair<std::string, Value>& kv) { return kv.first == key; });
-      if (query.end() == was || !(was->second == pair_val(item))) {
+      if (query.end() == was || !(was->second == pair_val(item)) || holds(names, placed("query", key))) {
         spec->authquery.push_back(key);
       }
     }

@@ -772,10 +772,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         // A resume's partial answer: the plugin asks for a digest of the whole file.
         $resuming = 206 === $status && isset($transfer['resumeFrom']);
         if (null === $digest && true === ($this->options['requireDigest'] ?? null) && !$resuming) {
+            $named_option = ProjectNameOption::featurePath('binary', 'requireDigest');
             throw $ctx->make_error('binary_digest_required', $encoded ? 'The server answered a coded file, ' .
-                'whose digest cannot be verified, and this SDK requires one (option requireDigest).' :
+                'whose digest cannot be verified, and this SDK requires one (option ' . $named_option . ').' :
                 'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one ' .
-                '(option requireDigest).');
+                '(option ' . $named_option . ').');
         }
         if ($encoded && null !== $named && true !== ($named['invalid'] ?? null)) {
             $info['digest'] = ['algorithm' => $named['algorithm'], 'verified' => false, 'reason' => 'coded'];
@@ -793,7 +794,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             'length' => $length,
             'cap' => $memory ? $max : (null === $length ?
                 ProjectNameTransfer::numericOption($this->options['maxBytes'] ?? null, self::MAX_BYTES) : null),
-            'capName' => $memory ? ProjectNameOption::path('limit.buffer') : 'maxBytes',
+            'capName' => $memory ? ProjectNameOption::path('limit.buffer')
+                : ProjectNameOption::featurePath('binary', 'maxBytes'),
             'digest' => isset($this->plugins['digest']) ? $digest : null,
             'coded' => $encoded,
         ];

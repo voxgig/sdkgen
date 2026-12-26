@@ -254,29 +254,34 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
             let v = param_value(ctx, &ctx.point.borrow().clone(), &key);
             let ka = getp(&op.alias, &key);
 
-            let qor = Value::list(vec![jo(vec![(key.as_str(), v.clone())])]);
-            if let Value::Str(kas) = &ka {
-                if let Value::List(l) = &qor {
-                    l.borrow_mut().push(jo(vec![(kas.as_str(), v.clone())]));
-                }
+            // A record's id is its map key, so a number is also tried as its text.
+            let mut forms = vec![v.clone()];
+            if let Value::Num(_) = v {
+                forms.push(Value::str(vs::stringify(&v, None, false)));
             }
 
-            // An alternative, never a replacement: a seed keeping the
-            // parameter flat is still found.
-            if let Value::Str(kf) = getp(&idfrom, &key) {
-                if kf.as_str() != key.as_str() {
-                    let mut nest = v.clone();
-                    for seg in kf.split('.').rev() {
-                        nest = jo(vec![(seg, nest)]);
-                    }
-                    if let Value::List(l) = &qor {
-                        l.borrow_mut().push(nest);
+            let mut qor: Vec<Value> = vec![];
+            for form in forms {
+                qor.push(jo(vec![(key.as_str(), form.clone())]));
+                if let Value::Str(kas) = &ka {
+                    qor.push(jo(vec![(kas.as_str(), form.clone())]));
+                }
+
+                // An alternative, never a replacement: a seed keeping the
+                // parameter flat is still found.
+                if let Value::Str(kf) = getp(&idfrom, &key) {
+                    if kf.as_str() != key.as_str() {
+                        let mut nest = form.clone();
+                        for seg in kf.split('.').rev() {
+                            nest = jo(vec![(seg, nest)]);
+                        }
+                        qor.push(nest);
                     }
                 }
             }
 
             if let Value::List(l) = &qand {
-                l.borrow_mut().push(jo(vec![("`$OR`", qor)]));
+                l.borrow_mut().push(jo(vec![("`$OR`", Value::list(qor))]));
             }
         }
     }

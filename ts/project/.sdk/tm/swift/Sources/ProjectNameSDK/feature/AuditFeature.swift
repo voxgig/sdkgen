@@ -13,9 +13,11 @@ import Foundation
 public final class AuditFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
-  private var seq = 0
 
-  // Activity tracking (mirrors the ts client._audit record).
+  // Activity tracking (mirrors the ts client._audit record), changed under
+  // the lock.
+  private let lock = NSLock()
+  private var seq = 0
   public var records: [VMap] = []
 
   private static let seenKey = "audit_seen"
@@ -60,8 +62,6 @@ public final class AuditFeature: BaseFeature {
     }
     ctx.out[AuditFeature.seenKey] = true
 
-    seq += 1
-
     var actor = "anonymous"
     let optActor = foptStr(options, "actor", "")
     if optActor != "" {
@@ -75,7 +75,7 @@ public final class AuditFeature: BaseFeature {
     let opname = ctx.op?.name ?? "_"
 
     let raw = VMap()
-    raw.entries["seq"] = .int(Int64(seq))
+    raw.entries["seq"] = .int(0)
     raw.entries["ts"] = .int(foptNow(options)())
     raw.entries["actor"] = .string(actor)
     raw.entries["entity"] = .string(entity)
@@ -97,13 +97,19 @@ public final class AuditFeature: BaseFeature {
         raw.entries["streamed"] = .bool(true)
       }
     }
-    let record = fclean(ctx, raw)
 
-    records.append(record)
+    // The sequence number is taken with the append, so the records stay in
+    // its order when requests run at once.
     let max = foptInt(options, "max", 1000)
+    lock.lock()
+    seq += 1
+    raw.entries["seq"] = .int(Int64(seq))
+    let record = fclean(ctx, raw)
+    records.append(record)
     while records.count > max {
       records.removeFirst()
     }
+    lock.unlock()
 
     // A sink may throw; its failure never changes the operation's outcome.
     if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {

@@ -9,7 +9,7 @@ import {
 
 import { quickClient, zigVarName, zigListMatch } from './utility_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -35,7 +35,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   // A type-correct zig expression constructing a voxgig struct Value.
   const zigLit = (type: any, placeholder: string = 'example'): string => {
@@ -67,7 +67,7 @@ ${showKey ? '// init is the std.process.Init that main receives.\n' : ''}const c
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
     const eVar = zigVarName(exampleEntity.name)
-    const method = zigVarName(exampleEntity.name)
+    const method = zigAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
@@ -95,7 +95,7 @@ switch (client.${method}(h.vnull()).list(${zigListMatch(exampleEntity)}, h.vnull
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const neVar = zigVarName(nestedEntity.name)
-      const neMethod = zigVarName(nestedEntity.name)
+      const neMethod = zigAccessor(nestedEntity.name)
 
       const neIdF = entityIdField(nestedEntity)
       const neRequired = requiredItems(nestedEntity, 'load')

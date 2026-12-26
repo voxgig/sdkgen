@@ -33,8 +33,9 @@ class ProjectNameResultBasic
     }
 
     // A 401 or 403 to a request the auth step marked as sent without a
-    // credential names the options the scheme takes that the client has not
-    // set, or says auth is switched off. No mark, no hint.
+    // credential names the options the set takes that the client has not set,
+    // and the feature it needed and lacked, or says auth is switched off. No
+    // mark, no hint.
     private static function credentialHint(ProjectNameContext $ctx, int $status): string
     {
         $mark = $ctx->out['credential'] ?? null;
@@ -47,7 +48,16 @@ class ProjectNameResultBasic
         if (true === ($mark['off'] ?? null)) {
             return ': auth is switched off for this client';
         }
-        return [] === $unset ? '' :
-            ': the ' . implode(' and ', $unset) . (1 < count($unset) ? ' options are' : ' option is') . ' not set';
+        $last = count($unset) - 1;
+        $named = 1 < $last ? implode(', ', array_slice($unset, 0, $last)) . ' and ' . $unset[$last]
+            : implode(' and ', $unset);
+        $missing = [];
+        if ([] !== $unset) {
+            $missing[] = 'the ' . $named . (1 < count($unset) ? ' options are' : ' option is') . ' not set';
+        }
+        if (is_string($mark['feature'] ?? null)) {
+            $missing[] = 'the ' . $mark['feature'] . ' feature is not active';
+        }
+        return [] === $missing ? '' : ': ' . implode(1 < count($unset) ? ', and ' : ' and ', $missing);
     }
 }

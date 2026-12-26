@@ -17,6 +17,7 @@ class ClienttrackFeature extends BaseFeature("clienttrack", "0.0.1", true) {
   private var options: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._clienttrack record).
+  private val lock = new Object()
   var session: String = ""
   var requests: Int = 0
   var lastRequestId: String = ""
@@ -33,8 +34,10 @@ class ClienttrackFeature extends BaseFeature("clienttrack", "0.0.1", true) {
     if (!this.active) {
       return
     }
-    this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"))
-    this.clientName = agentName()
+    lock.synchronized {
+      this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"))
+      this.clientName = agentName()
+    }
   }
 
   override def preRequest(ctx: Context): Unit = {
@@ -50,23 +53,25 @@ class ClienttrackFeature extends BaseFeature("clienttrack", "0.0.1", true) {
       spec.headers = new LinkedHashMap[String, Object]()
     }
 
-    // Lazily establish the session when PostConstruct never fired.
-    if ("".equals(this.session)) {
-      this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"))
+    // Requests at once share the session the first of them sets, and the
+    // last request id is the one generated last.
+    val (session, requestId) = lock.synchronized {
+      // Lazily establish the session when PostConstruct never fired.
+      if ("".equals(this.session)) {
+        this.session = FeatureOptions.foptStr(this.options, "sessionId", genid("session"))
+      }
+      this.requests += 1
+      this.lastRequestId = genid("request")
+      this.clientName = agentName()
+      (this.session, this.lastRequestId)
     }
 
     val h = FeatureOptions.foptMap(this.options, "headers")
-    this.requests += 1
-    val requestId = genid("request")
-
     FeatureOptions.fheaderSetDefault(spec.headers,
       FeatureOptions.foptStr(h, "agent", "User-Agent"), agentName())
     FeatureOptions.fheaderSetDefault(spec.headers,
-      FeatureOptions.foptStr(h, "client", "X-Client-Id"), this.session)
+      FeatureOptions.foptStr(h, "client", "X-Client-Id"), session)
     spec.headers.put(FeatureOptions.foptStr(h, "request", "X-Request-Id"), requestId)
-
-    this.lastRequestId = requestId
-    this.clientName = agentName()
   }
 
   private def agentName(): String = {

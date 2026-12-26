@@ -19,6 +19,7 @@ import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.binary.BinarySessions
 import KOTLINPACKAGE.feature.binary.sessionAnswer
+import KOTLINPACKAGE.utility.BodyPlan
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.Transfer
@@ -176,25 +177,27 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   private inner class Tick(
     val transfer: MutableMap<String, Any?>,
     val progress: ((Map<String, Any?>) -> Unit)?,
-  ) : (Boolean) -> Unit {
+  ) : BodyPlan.Tick {
     private var last = 0L
 
     val owner: BinaryFeature get() = this@BinaryFeature
 
-    override fun invoke(final: Boolean) {
+    override fun due(last: Boolean): () -> Unit {
       val now = System.currentTimeMillis()
-      val progress = this.progress ?: return
-      if (final || PROGRESS_INTERVAL <= now - this.last) {
-        this.last = now
+      val progress = this.progress
+      if (progress == null || !(last || PROGRESS_INTERVAL <= now - this.last)) return {}
+      this.last = now
+      val p = linkedMapOf(
+        "slot" to transfer["slot"], "direction" to transfer["direction"],
+        "count" to transfer["count"], "total" to transfer["total"],
+        "attempt" to transfer["attempt"],
+        "restarted" to ((transfer["restarted"] as? Boolean)
+          ?: (1 < (transfer["attempt"] as Number).toInt())),
+      )
+      return {
         // A report to the caller never changes the transfer it reports on.
         try {
-          progress(linkedMapOf(
-            "slot" to transfer["slot"], "direction" to transfer["direction"],
-            "count" to transfer["count"], "total" to transfer["total"],
-            "attempt" to transfer["attempt"],
-            "restarted" to ((transfer["restarted"] as? Boolean)
-              ?: (1 < (transfer["attempt"] as Number).toInt())),
-          ))
+          progress(p)
         } catch (err: RuntimeException) {
           // Ignored.
         }
@@ -695,8 +698,9 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded " +
         "file, whose digest cannot be verified, and this SDK requires one (option " +
-        "requireDigest)." else "The server offered no SHA-256 or SHA-512 digest, and this SDK " +
-        "requires one (option requireDigest).")
+        Option.featurePath("binary", "requireDigest") + ")." else "The server offered no SHA-256 " +
+        "or SHA-512 digest, and this SDK requires one (option " +
+        Option.featurePath("binary", "requireDigest") + ").")
     }
     if (encoded && named?.second != null) {
       info["digest"] = linkedMapOf<String, Any?>("algorithm" to named.first, "verified" to false,
@@ -712,7 +716,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
     val cap = if (memory) max else if (length == null)
       Transfer.numericOption(this.options["maxBytes"], 1073741824L) else null
-    return Expect(length, cap, if (memory) Option.path("limit.buffer") else "maxBytes",
+    return Expect(length, cap,
+      if (memory) Option.path("limit.buffer") else Option.featurePath("binary", "maxBytes"),
       if (this.plugins["digest"] == null) null else digest?.let { it.first to it.second!! }, encoded)
   }
 

@@ -63,7 +63,7 @@ pub const ProxyFeature = struct {
             if (url.len == 0) {
                 url = first_env(&.{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy" });
             }
-            if (no_proxy_opt == null) {
+            if (no_proxy_opt == null or no_proxy_opt.?.len == 0) {
                 const np = first_env(&.{ "NO_PROXY", "no_proxy" });
                 if (np.len != 0) {
                     var list: std.ArrayList([]const u8) = .empty;

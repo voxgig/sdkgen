@@ -100,6 +100,10 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
   // reports as its own failure.
   @volatile var failure: Throwable = null
 
+  // The attempt whose reads count: one that lands after its request is over
+  // changes nothing.
+  private var attempt = 0
+
   def size: Long = parts.foldLeft(0L) { (sum, part) =>
     if (sum < 0) sum
     else part match {
@@ -124,6 +128,7 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
   // Lets go of every reader an attempt opened and did not finish: a file
   // closed, the caller's stream closed.
   def release(): Unit = {
+    synchronized { attempt += 1 }
     var in = opened.poll()
     while (in != null) {
       try in.close() catch { case _: Exception => }
@@ -133,7 +138,9 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 
   // One attempt's body, at constant memory: counted into the transfer, and
   // stopped between chunks when the caller cancels.
-  def open(ctx: Context): InputStream = {
+  def open(ctx: Context): InputStream = synchronized {
+    attempt += 1
+    val mine = attempt
     val transfer = ctx.transfer
     if (transfer != null) {
       transfer.put("attempt", java.lang.Integer.valueOf(BodyPlan.num(transfer.get("attempt")).toInt + 1))
@@ -145,13 +152,19 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
       private var current: InputStream = null
 
       private def counted(n: Int): Int = {
-        if (transfer != null && 0 < n) {
-          transfer.put("count", java.lang.Long.valueOf(BodyPlan.num(transfer.get("count")) + n))
-          transfer.get("tick") match {
-            case tick: Function1[_, _] => tick.asInstanceOf[Boolean => Unit](false)
-            case _ =>
+        val report: () => Unit = plan.synchronized {
+          if (transfer != null && 0 < n && mine == plan.attempt) {
+            transfer.put("count", java.lang.Long.valueOf(BodyPlan.num(transfer.get("count")) + n))
+            transfer.get("tick") match {
+              case tick: BodyPlan.Tick => tick.due(false)
+              case _ => null
+            }
           }
+          else null
         }
+        // The caller's callback runs outside the lock: one that waits never
+        // holds up the call.
+        if (report != null) report()
         n
       }
 
@@ -186,7 +199,7 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
         }
         catch {
           case err: Throwable =>
-            plan.failure = err
+            plan.synchronized { if (mine == plan.attempt) plan.failure = err }
             throw err
         }
 
@@ -206,6 +219,13 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 }
 
 object BodyPlan {
+  // A transfer's progress counter. Its report is due in two steps: the numbers
+  // are taken at once, and running it calls the caller.
+  trait Tick extends Function1[Boolean, Unit] {
+    def due(last: Boolean): () => Unit
+    def apply(last: Boolean): Unit = due(last)()
+  }
+
   def num(v: Object): Long = v match {
     case n: java.lang.Number => n.longValue
     case _ => 0L

@@ -250,10 +250,12 @@ defmodule ProjectName.Feature.Debug do
 
       client = S.getprop(f, "client")
       buf = S.getprop(S.getprop(client, "_debug"), "entries")
-      F.list_push(buf, entry)
-
       mx = case S.getprop(F.opts(f), "max") do nil -> 100; v -> v end
-      trim_front(buf, mx)
+
+      F.locked(f, fn ->
+        F.list_push(buf, entry)
+        trim_front(buf, mx)
+      end)
 
       on_entry = S.getprop(F.opts(f), "onEntry")
 
@@ -326,11 +328,10 @@ defmodule ProjectName.Feature.Debug do
     if v == nil or v == false or v == "", do: d, else: v
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

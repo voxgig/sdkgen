@@ -13,10 +13,24 @@ import KOTLINPACKAGE.core.Context
  */
 class BodyPlan(val parts: List<Any>, val type: String?) {
 
+  /**
+   * A transfer's progress counter. Its report is due in two steps: the numbers
+   * are taken at once, and running it calls the caller.
+   */
+  interface Tick : (Boolean) -> Unit {
+    fun due(last: Boolean): () -> Unit
+
+    override fun invoke(last: Boolean) = due(last)()
+  }
+
   // What a source threw while the transport read it, which the transport
   // reports as its own failure.
   @Volatile
   var failure: RuntimeException? = null
+
+  // The attempt whose reads count: one that lands after its request is over
+  // changes nothing.
+  private var attempt = 0
 
   // Every reader an attempt opened, closed when the request ends.
   private val readers = java.util.concurrent.CopyOnWriteArrayList<InputStream>()
@@ -38,14 +52,15 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
   val spent: Boolean get() = this.parts.any { it is BinarySourceBase && it.spent }
 
   /** One attempt's body, at constant memory, counted into the transfer. */
-  @Suppress("UNCHECKED_CAST")
+  @Synchronized
   fun open(ctx: Context?): InputStream {
+    val attempt = ++this.attempt
     val transfer = ctx?.transfer
     if (transfer != null) {
       transfer["attempt"] = ((transfer["attempt"] as? Number)?.toInt() ?: 0) + 1
       transfer["count"] = 0L
     }
-    val tick = transfer?.get("tick") as? (Boolean) -> Unit
+    val tick = transfer?.get("tick") as? Tick
     val plan = this
 
     val body = object : InputStream() {
@@ -64,6 +79,24 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
         return this.reader
       }
 
+      private fun counted(n: Int) {
+        val report = synchronized(plan) {
+          if (transfer != null && 0 < n && attempt == plan.attempt) {
+            transfer["count"] = (transfer["count"] as Number).toLong() + n
+            tick?.due(false)
+          } else null
+        }
+        // The caller's callback runs outside the lock: one that waits never
+        // holds up the call.
+        report?.invoke()
+      }
+
+      private fun failed(err: RuntimeException) = synchronized(plan) {
+        if (attempt == plan.attempt) {
+          plan.failure = err
+        }
+      }
+
       override fun read(): Int {
         val one = ByteArray(1)
         val n = read(one, 0, 1)
@@ -76,10 +109,7 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
           while (input != null) {
             val n = input.read(buf, off, len)
             if (0 <= n) {
-              if (transfer != null && 0 < n) {
-                transfer["count"] = (transfer["count"] as Number).toLong() + n
-                tick?.invoke(false)
-              }
+              counted(n)
               return n
             }
             input.close()
@@ -88,10 +118,10 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
           }
           return -1
         } catch (err: RuntimeException) {
-          plan.failure = err
+          failed(err)
           throw IOException(err.message, err)
         } catch (err: IOException) {
-          plan.failure = err.cause as? RuntimeException ?: java.io.UncheckedIOException(err.message, err)
+          failed(err.cause as? RuntimeException ?: java.io.UncheckedIOException(err.message, err))
           throw err
         }
       }
@@ -107,6 +137,7 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
 
   /** The request has ended: every reader it opened is closed, every source released. */
   fun release() {
+    synchronized(this) { this.attempt++ }
     for (reader in this.readers) {
       try {
         reader.close()

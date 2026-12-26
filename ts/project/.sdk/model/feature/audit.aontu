@@ -12,9 +12,9 @@ main: kit: feature: audit: {
   config: {
     options: {
       active: *false | boolean
-      actor: 'anonymous'
+      actor: *'anonymous' | string
       # maximum retained records
-      max: 1000
+      max: *1000 | number
     }
   }
 

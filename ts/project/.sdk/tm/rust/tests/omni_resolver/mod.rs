@@ -396,6 +396,8 @@ pub struct Run {
     /// checks it against the groups the corpus actually carries, so a
     /// corpus group that nothing drives is a failure rather than a silence.
     pub driven: Vec<String>,
+    /// Groups newer than this SDK's corpus, named by `report` as skipped.
+    pub predated: Vec<String>,
 }
 
 impl Run {
@@ -420,11 +422,24 @@ impl Run {
             passed: 0,
             skipped: Vec::new(),
             driven: Vec::new(),
+            predated: Vec::new(),
         }
     }
 
     pub fn set(&self, keys: &[&str]) -> Json {
         jpath(&self.spec, keys)
+    }
+
+    /// True, with the group recorded as skipped by name, when a project
+    /// corpus predates a group it may lack: absent from a section the
+    /// corpus carries.
+    pub fn predates(&mut self, keys: &[&str], label: &str) -> bool {
+        let absent = self.set(keys).isabsent() && !self.set(&keys[..keys.len() - 1]).isabsent();
+        if absent {
+            self.driven.push(label.to_string());
+            self.predated.push(label.to_string());
+        }
+        absent
     }
 
     /// Run one group whose subject cannot fail.
@@ -603,6 +618,13 @@ impl Run {
             eprintln!(
                 "{}: skipped (declared absent from this corpus subset): {:?}",
                 what, self.skipped
+            );
+        }
+        if !self.predated.is_empty() {
+            eprintln!(
+                "{}: skipped, the corpus predates {:?} - refresh .sdk/test/struct from \
+                 create-sdkgen",
+                what, self.predated
             );
         }
         eprintln!("{}: {} checks passed", what, self.passed);

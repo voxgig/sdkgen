@@ -168,13 +168,16 @@ func stripAction(reqdata any) any {
 }
 
 // A header, cookie or query argument travels where prepareHeadersUtil or
-// prepareQueryUtil sends it, so the body is built from the request data
-// without it, unless the point marks it as a field the body keeps.
+// prepareQueryUtil sends it, and a `path` one in the URL, so the body is built
+// from the request data without it, unless the point marks it as a field the
+// body keeps.
 func routedArgNames(ctx *core.Context) []string {
 	names := []string{}
-	for _, arg := range append(append(callArgs(ctx, "header"), callArgs(ctx, "cookie")...), callArgs(ctx, "query")...) {
-		if !fieldArg(ctx, arg.name) {
-			names = append(names, arg.name)
+	for _, kind := range []string{"header", "cookie", "query", "path"} {
+		for _, arg := range callArgs(ctx, kind) {
+			if !fieldArg(ctx, arg.name) {
+				names = append(names, arg.name)
+			}
 		}
 	}
 	return names

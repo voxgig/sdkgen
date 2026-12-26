@@ -26,6 +26,7 @@ public class RbacFeature extends BaseFeature {
   private Map<String, Boolean> granted = new LinkedHashMap<>();
 
   // Activity tracking (mirrors the ts client._rbac record).
+  private final Object lock = new Object();
   public int allowed = 0;
   public int denied = 0;
   public Map<String, Object> last;
@@ -108,12 +109,6 @@ public class RbacFeature extends BaseFeature {
   }
 
   private void track(Context ctx, String required, boolean wasAllowed) {
-    if (wasAllowed) {
-      this.allowed++;
-    }
-    else {
-      this.denied++;
-    }
     String opname = "";
     if (ctx.op != null) {
       opname = ctx.op.name;
@@ -130,6 +125,15 @@ public class RbacFeature extends BaseFeature {
       Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, rec));
       rec = cleaned == null ? rec : cleaned;
     }
-    this.last = rec;
+
+    synchronized (this.lock) {
+      if (wasAllowed) {
+        this.allowed++;
+      }
+      else {
+        this.denied++;
+      }
+      this.last = rec;
+    }
   }
 }

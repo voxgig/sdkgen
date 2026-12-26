@@ -132,6 +132,12 @@ The run ends by listing every adapt marked `"backport"`. Those are API
 backports with no upstream counterpart — check each one's issue at every
 resync, and delete the rule once upstream carries the API.
 
+One route writes outside the scaffold. Its `root` is `generator`, and it
+vendors the struct port the generator itself validates an option's default
+with, at `ts/src/vendor/StructUtility.ts`. The build compiles that file into
+`ts/dist/` with the rest of the generator, so commit what the build changes
+there together with the resync.
+
 ## 4. Verify
 
 ```bash

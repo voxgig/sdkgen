@@ -6,18 +6,40 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { LANG, tsMatchTypeName, tsTypeName } from './Language_ts'
+import { LANG, jsQuote, tsActionTypeName, tsMatchTypeName, tsTypeName } from './Language_ts'
+
+
+const SOURCE = 'BinarySourceBase'
+
+// A raw body may be a stream as well, which a part of a multipart body may not.
+const RAW = canonToType('`$BINARY`', LANG) + ' | ReadableStream | AsyncIterable<Uint8Array>'
 
 
 function propKey(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name)
+}
+
+
+function member(it: any): string {
+  return `${propKey(it.name)}${it.optional ? '?' : ''}: ${'$body' === it.name ? RAW : canonToType(it.type, LANG)}
+`
+}
+
+
+// Whether a request type of the entity's names the SDK's own class of file content.
+function namesSource(ent: any): boolean {
+  return ['create', 'update', 'patch'].some((opname: string) => {
+    const { items, actions } = opTypeShape(ent, opname)
+    return actions.some((shape: any) => shape.raw) ||
+      items.some((it: any) => member(it).includes(SOURCE))
+  })
 }
 
 
@@ -45,7 +67,9 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 // canonical type sentinels via @voxgig/sdkgen canonToType (source of truth:
 // @voxgig/apidef VALID_CANON). Do not edit by hand.
 
-`)
+${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/BinaryUtility'
+
+` : ''}`)
 
     entityList.forEach((ent: any) => {
       const Name = ent.Name
@@ -81,28 +105,20 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
+        const { items, actions: own } = opTypeShape(ent, opname)
+        const ownName = tsActionTypeName(ent, opname, entityCollection(model))
 
         Content(`export interface ${typeName} {
 `)
-        items.forEach((it: any) => {
-          const opt = it.optional ? '?' : ''
-          Content(`  ${propKey(it.name)}${opt}: ${canonToType(it.type, LANG)}
-`)
-        })
-
-        if (('create' === opname || 'update' === opname || 'patch' === opname) &&
-          null != opRawBody(ops[opname])) {
-          Content(`  $body?: Uint8Array | ArrayBuffer | Blob | ReadableStream | AsyncIterable<Uint8Array> | string
-`)
-        }
+        items.forEach((it: any) => Content('  ' + member(it)))
 
         const actions = opActions(ops[opname])
         if (0 < actions.length) {
           Content(`
   // Selects a custom action instead of the plain ${opname}:
   //   ${actions.map((a: any) => `'` + a.action + `'`).join(' | ')}
-  // The remaining keys are that action's own payload.
+  // The remaining keys are that action's own payload.${0 === own.length ? '' : `
+  // A call may take ${ownName} in place of this.`}
   $action?: string
   [action: string]: any
 `)
@@ -111,6 +127,25 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         Content(`}
 
 `)
+
+        if (0 < own.length) {
+          const unnamed = items.filter((it: any) => null == it.wire || it.optional)
+          Content(`// What a call that selects an action of ${opname} takes: what that action's own
+// route requires, and not what the plain ${opname} does.
+export type ${ownName} =
+${own.map((shape: any) => `  | {
+    $action: ${jsQuote(shape.action)}
+${shape.items.map((it: any) => '    ' + member(it)).join('')}${shape.raw ? `    $body?: ${RAW}
+` : ''}    [key: string]: any
+  }
+`).join('')}${unnamed.length === items.length ? '' : `  | {
+    // Named by a variable: what the plain ${opname} takes, less the headers it requires.
+    $action: string
+${unnamed.map((it: any) => '    ' + member(it)).join('')}    [key: string]: any
+  }
+`}
+`)
+        }
       })
     })
   })

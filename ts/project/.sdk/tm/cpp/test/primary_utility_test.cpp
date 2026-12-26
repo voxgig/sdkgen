@@ -26,14 +26,45 @@ using namespace sdk;
 using namespace sdk::fh;
 namespace res = sdk::resolver;
 
-static const char* TEST_JSON_FILE = "SDKREL/.sdk/test/test.json";
+// The options a case gives, by id or by a former path, where this SDK sets
+// them, with what makeOptions returns; an error naming an option by a former
+// name names it by today's.
+static Value translatedCorpus() {
+  Value all = Struct::clone(rs::load_test_spec());
+  Value primary = getp(all, "primary");
+  if (!primary.is_map()) return all;
+  for (const auto& sk : *primary.as_map()) {
+    const std::string& name = sk.first;
+    Value section = sk.second;
+    Value setup = Struct::getpath(section, {"DEF", "setup"});
+    if (setup.is_map()) {
+      for (const auto& kv : *setup.as_map()) map_put(setup, kv.first, sdktest::translated(kv.second));
+    }
+    if (!section.is_map()) continue;
+    for (const auto& gk : *section.as_map()) {
+      Value set = getp(gk.second, "set");
+      if (!set.is_list()) continue;
+      for (const auto& kase : *set.as_list()) {
+        for (const Value& holder : {getp(kase, "ctx"), getp(kase, "in"), Struct::getpath(kase, {"in", "config"})}) {
+          Value opts = getp(holder, "options");
+          if (opts.is_map()) map_put(holder, "options", sdktest::translated(opts));
+        }
+        Value out = Struct::getpath(kase, {"match", "out"});
+        if ("makeOptions" == name && out.is_map()) map_put(getp(kase, "match"), "out", sdktest::translated(out));
+        Value err = getp(kase, "err");
+        if (err.is_string()) map_put(kase, "err", Value(sdktest::renamedText(err.as_string())));
+      }
+    }
+  }
+  return all;
+}
 
 // One corpus runner for the whole binary. Its client is the runner's own
 // (only a DEF.client entry would use it); each test still builds the client
 // it drives, because several of them mutate it.
 static res::Run& primaryRun() {
   static res::Run run =
-      res::makeRunner(TEST_JSON_FILE, ProjectNameSDK::testSDK())
+      res::makeRunnerSpec(translatedCorpus(), ProjectNameSDK::testSDK())
           .runner("primary", Value::undef());
   return run;
 }
@@ -92,10 +123,11 @@ static void runsection(const std::string& name, const res::Subject& subject,
       return;
     }
     if (!authopts.is_map()) {
-      std::cout << "  SKIP [prepareAuth]: " << fhUnkeyed << "\n";
+      std::cout << "  SKIP [prepareAuth]: " << as_str(authopts) << "\n";
       return;
     }
-    auto cred = authCredential(Struct::getpath(authopts, {"auth", "scheme"}));
+    // The probe asks prepareAuth under the scheme a client of these options chooses.
+    auto cred = authCredential(mapget(sdktest::schemeOf(authopts), "name"));
     if (cred.name.empty()) {
       sdktest::record_fail(name, "prepareAuth placed no credential in headers or query");
       return;
@@ -295,12 +327,22 @@ struct TestInitFeature : public BaseFeature {
   }
 };
 
+// A context with options of its own and no table, from which a feature's
+// options are read.
+static CtxPtr featureCtx(std::shared_ptr<ProjectNameSDK> client_, UtilityPtr utility,
+                         const std::string& name, bool active) {
+  CtxSpec cs;
+  cs.setOpname("load");
+  cs.client = client_.get();
+  cs.utility = utility;
+  cs.options = sdktest::atPath(fhMap({{"feature", fhMap({{name, fhMap({{"active", Value(active)}})}})}}));
+  return utility->makeContext(cs, nullptr);
+}
+
 static void featureInitBasic() {
   auto initClient = client();
   UtilityPtr initUtility = initClient->getUtility();
-  CtxPtr ctx = makeTestCtx(initClient, initUtility);
-  map_put(util::optionWalk(ctx->options, util::optionPath("feature")), "initfeat",
-          fhMap({{"active", Value(true)}}));
+  CtxPtr ctx = featureCtx(initClient, initUtility, "initfeat", true);
 
   bool initCalled = false;
   auto feature = std::make_shared<TestInitFeature>("initfeat", true, &initCalled);
@@ -311,9 +353,7 @@ static void featureInitBasic() {
 static void featureInitInactive() {
   auto initClient = client();
   UtilityPtr initUtility = initClient->getUtility();
-  CtxPtr ctx = makeTestCtx(initClient, initUtility);
-  map_put(util::optionWalk(ctx->options, util::optionPath("feature")), "nofeat",
-          fhMap({{"active", Value(false)}}));
+  CtxPtr ctx = featureCtx(initClient, initUtility, "nofeat", false);
 
   bool initCalled = false;
   auto feature = std::make_shared<TestInitFeature>("nofeat", false, &initCalled);
@@ -334,7 +374,7 @@ static void fetcherLive() {
   };
   // Concrete base: a live construction must satisfy any server variables a
   // templated base URL declares; a literal base sidesteps the requirement.
-  Value opts = fhMap({{"auth", Value(nullptr)}, {"base", Value("http://localhost:8080")},
+  Value opts = fhMap({{"auth", fhMap({{"active", Value(false)}})}, {"base", Value("http://localhost:8080")},
                       {"system", fhMap({{"fetch", Value(fetchFn)}})}});
   auto liveClient = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
   UtilityPtr liveUtility = liveClient->getUtility();
@@ -355,7 +395,7 @@ static void fetcherBlockedTestMode() {
   vs::Injector fetchFn = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
     return vmap();
   };
-  Value opts = fhMap({{"auth", Value(nullptr)}, {"base", Value("http://localhost:8080")},
+  Value opts = fhMap({{"auth", fhMap({{"active", Value(false)}})}, {"base", Value("http://localhost:8080")},
                       {"system", fhMap({{"fetch", Value(fetchFn)}})}});
   auto blockedClient = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
   blockedClient->mode = "test";
@@ -401,7 +441,7 @@ static void unsetEnv(const char* key) {
 // request the guard let through fails as fetch_no_transport.
 static void fetcherGetOnlyGuard() {
   auto liveClient = std::make_shared<ProjectNameSDK>(
-      sdktest::atPath(fhMap({{"base", Value("http://127.0.0.1:9")}, {"auth", Value(nullptr)}})));
+      sdktest::atPath(fhMap({{"base", Value("http://127.0.0.1:9")}, {"auth", fhMap({{"active", Value(false)}})}})));
   UtilityPtr liveUtility = liveClient->getUtility();
   CtxSpec cs;
   cs.setOpname("create");
@@ -598,19 +638,17 @@ static void makeOptionsBasic() {
     Value in = Helpers::toMapAny(arg0(args));
     CtxSpec cs;
     if (in.is_map()) {
+      // Test mode, so a case may leave out an option this SDK requires.
       Value opt = Helpers::toMapAny(getp(in, "options"));
-      if (opt.is_map()) cs.options = sdktest::atPath(opt);
+      cs.options = opt.is_map() ? sdktest::copyMaps(opt) : vmap();
+      sdktest::placeAt(cs.options, sdktest::pathOf("test.active"), Value(true));
       Value cfg = Helpers::toMapAny(getp(in, "config"));
-      if (cfg.is_map()) {
-        cs.config = sdktest::copyMaps(cfg);
-        Value copts = Helpers::toMapAny(getp(cfg, "options"));
-        if (copts.is_map()) map_put(cs.config, "options", sdktest::atPath(copts));
-      }
+      if (cfg.is_map()) cs.config = sdktest::copyMaps(cfg);
     }
     CtxPtr ctx = utility->makeContext(cs, nullptr);
     ctx->client = c.get();
     ctx->utility = utility;
-    return sdktest::atHome(utility->makeOptions(ctx));
+    return utility->makeOptions(ctx);
   });
 }
 
@@ -620,8 +658,7 @@ static void makeRequestBasic() {
   auto c = client();
   UtilityPtr utility = c->getUtility();
   runsection("makeRequest", [&](std::vector<Value>& args) -> Value {
-    CtxPtr ctx = res::omni_ctx(arg0(args), c, utility);
-    ctx->options = c->optionsMap();
+    CtxPtr ctx = res::omni_ctx(arg0(args), c, utility, c->options());
 
     utility->makeRequest(ctx);
 
@@ -712,12 +749,11 @@ static void makeSpecBasic() {
   // client cannot be read back out of the ctx map: this section's
   // specially-optioned client is constructed here (resolver decision 5).
   Value setupOpts = rs::get_spec(primaryRun().spec, {"makeSpec", "DEF", "setup", "a"});
-  auto specClient = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(setupOpts));
+  auto specClient = ProjectNameSDK::testSDK(Value::undef(), setupOpts);
   UtilityPtr specUtility = specClient->getUtility();
 
   runsection("makeSpec", [&](std::vector<Value>& args) -> Value {
-    CtxPtr ctx = res::omni_ctx(arg0(args), specClient, specUtility);
-    ctx->options = specClient->optionsMap();
+    CtxPtr ctx = res::omni_ctx(arg0(args), specClient, specUtility, specClient->options());
 
     specUtility->makeSpec(ctx);
 
@@ -804,9 +840,16 @@ static void paramBasic() {
 
 static void prepareAuthBasic() {
   // Constructed at the call site: see the note on makeSpec above.
-  Value setupOpts = fhKeyed(rs::get_spec(primaryRun().spec, {"prepareAuth", "DEF", "setup", "a"}));
-  auto authClient = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(setupOpts));
+  Value given = rs::get_spec(primaryRun().spec, {"prepareAuth", "DEF", "setup", "a"});
+  if (!given.is_map()) given = vmap();
+  // The case sends its key as given: a scheme that encodes or signs it cannot.
+  Value setupOpts = sdktest::keyed(given, sdktest::RAW);
+  auto authClient = ProjectNameSDK::testSDK(Value::undef(), setupOpts.is_map() ? setupOpts : given);
   UtilityPtr authUtility = authClient->getUtility();
+  if (!setupOpts.is_map()) {
+    setupOpts = Value(std::string(sdktest::keyed(given, sdktest::PLACING).is_undef() ? sdktest::UNKEYED
+                                                                                      : sdktest::UNRAW));
+  }
 
   runsection("prepareAuth", [&](std::vector<Value>& args) -> Value {
     CtxPtr ctx = res::omni_ctx(arg0(args), authClient, authUtility);

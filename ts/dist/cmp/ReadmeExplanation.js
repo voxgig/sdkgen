@@ -68,7 +68,7 @@ const ReadmeExplanation = (0, component_1.cmp)(function ReadmeExplanation(props)
     const { entity: ex, primaryOp } = (0, opShape_1.pickExampleEntity)(entity || {});
     const hasEntityExample = !!(ex && primaryOp && lang.entityState);
     let eName = 'Entity', eLower = 'entity', stateArg = '', matchIdF = null, idLit = '';
-    let idF = null;
+    let idF = null, matchHeld = null;
     if (hasEntityExample) {
         eName = (0, exampleCall_1.entityName)(ex);
         eLower = (0, naming_1.exampleVarName)(eName.toLowerCase(), language);
@@ -89,8 +89,9 @@ const ReadmeExplanation = (0, component_1.cmp)(function ReadmeExplanation(props)
         else {
             stateArg = (0, opExample_1.dataArg)(language, ex, primaryOp, idF);
         }
-        // Only a match op keys the `.match()` comment on `{ id: ... }`.
+        // Only a match op that names a record by its id says what `.match()` returns.
         matchIdF = isMatchOp ? idF : null;
+        matchHeld = null == matchIdF ? null : (0, opExample_1.heldMatch)(language, ex, primaryOp, idF, idLit);
     }
     (0, jostraca_1.Content)(`
 ## Advanced
@@ -150,7 +151,7 @@ were added in.
 `);
         (0, jostraca_1.Content)(lang.entityState({
             model, ent: ex, op: primaryOp, idF,
-            eName, eLower, arg: stateArg, matchIdF, idLit,
+            eName, eLower, arg: stateArg, matchIdF, idLit, matchHeld,
         }));
     }
     const direct = (0, ReadmeAgentSetup_1.hasDirect)(model, target.name);

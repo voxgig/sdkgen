@@ -4,30 +4,13 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, envName, fact, optionPairs, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { canonScalarKey, credentialIds, envName, fact, clientPairs, requiredItems, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-
-// Zig keywords that are illegal as a plain identifier.
-const ZIG_RESERVED = new Set<string>([
-  'addrspace', 'align', 'allowzero', 'and', 'anyframe', 'anytype', 'asm',
-  'async', 'await', 'break', 'callconv', 'catch', 'comptime', 'const',
-  'continue', 'defer', 'else', 'enum', 'errdefer', 'error', 'export',
-  'extern', 'fn', 'for', 'if', 'inline', 'noalias', 'nosuspend', 'noinline',
-  'opaque', 'or', 'orelse', 'packed', 'pub', 'resume', 'return',
-  'linksection', 'struct', 'suspend', 'switch', 'test', 'threadlocal', 'try',
-  'union', 'unreachable', 'usingnamespace', 'var', 'volatile', 'while',
-])
-
-
-// A collision-free snake_case zig identifier for a model name.
-function zigVarName(name: string): string {
-  const snake = name.replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase()
-  return ZIG_RESERVED.has(snake) ? snake + '_' : snake
-}
+import { LANG, zigVarName } from './Language_zig'
 
 
 // CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320) — the one zig's
@@ -185,17 +168,34 @@ function zigOptions(pairs: OptionPairs, indent?: string, fmt?: boolean): string 
 }
 
 
-// The constructor refuses a templated URL it has no value for.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// The constructor refuses a client without a server variable or an option it requires.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const env = (name: string) => `h.vstr(init.environ_map.get("${envName(model)}_${name}") orelse "")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+  const [credId, secretId] = credentialIds(model)
+  const pairs = clientPairs(model, target, LANG, [
+    ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `h.vstr(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
   ])
   return `sdk.${model.const.Name}SDK.new(` + (0 === pairs.length ? 'h.vnull()' : zigOptions(pairs, '')) + ')'
+}
+
+
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'h.vnull()' :
+    zigOptions([['entity', [[ent.name, [[key, record]]]]]], '', true)
+  return {
+    client: `sdk.test_sdk(${seed}, h.vnull())`,
+    arg: null == call ? 'h.vnull()' : 0 === call.length ? 'h.omap()' : zigOptions(call, undefined, true),
+    seeded: null != record,
+  }
 }
 
 
@@ -209,4 +209,5 @@ export {
   formatZigValue,
   zigPackageFingerprint,
   zigVarName,
+  testExample,
 }

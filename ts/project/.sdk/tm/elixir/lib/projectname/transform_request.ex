@@ -11,10 +11,12 @@ defmodule ProjectName.TransformRequest do
   defp strip_action(reqdata), do: omit_keys(reqdata, ["$action"])
 
   # A header, cookie or query argument travels where prepare_headers_impl or
-  # prepare_query_impl sends it, so the body is built from the request data
-  # without it, unless the point marks it as a field the body keeps.
+  # prepare_query_impl sends it, and a `path` one in the URL, so the body is
+  # built from the request data without it, unless the point marks it as a
+  # field the body keeps.
   defp routed_arg_names(ctx) do
-    (Param.call_args(ctx, "header") ++ Param.call_args(ctx, "cookie") ++ Param.call_args(ctx, "query"))
+    ["header", "cookie", "query", "path"]
+    |> Enum.flat_map(&Param.call_args(ctx, &1))
     |> Enum.map(&elem(&1, 0))
     |> Enum.reject(&field_arg?(ctx, &1))
   end

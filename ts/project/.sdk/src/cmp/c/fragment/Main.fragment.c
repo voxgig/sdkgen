@@ -1,8 +1,8 @@
 // ProjectNameSDK client (generated — mirrors the rust Main fragment).
 
 #include "api.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>   // snprintf
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +11,6 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
   if (err) *err = NULL;
   ProjectNameSDK* sdk = (ProjectNameSDK*)calloc(1, sizeof(ProjectNameSDK));
   sdk->mode = strdup("live");
-  sdk->options = voxgig_new_undef();
   sdk->utility = utility_new();
   sdk->features = NULL;
   sdk->features_len = 0;
@@ -38,7 +37,6 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
     return NULL;
   }
   sdk->_options = opts;
-  sdk->options = voxgig_clone(opts);
 
   voxgig_value* testactive = feature_option(rootctx, "test", "active");
   if (voxgig_is_bool(testactive) && voxgig_as_bool(testactive)) {
@@ -47,7 +45,8 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
   }
   voxgig_release(testactive);
 
-  rootctx->options = v_share(opts);
+  // A copy, so a write into the context's leaves the client's own as built.
+  rootctx->options = voxgig_clone(opts);
   sdk->rootctx = rootctx;
 
   // Add features in the resolved order (make_options puts an explicit list
@@ -108,14 +107,12 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
 
   fetchargs = voxgig_is_map(fetchargs) ? fetchargs : voxgig_new_map();
 
-  voxgig_value* ctrl = to_map(getp(fetchargs, "ctrl"));
-  if (!voxgig_is_map(ctrl)) ctrl = voxgig_new_map();
-
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.opname = "prepare";
-  cs.ctrl = ctrl;
+  cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  ctx_out_extra_set(ctx, "direct", v_share(fetchargs));
 
   const char* path = get_str(fetchargs, "path");
   path = path ? path : "";
@@ -123,25 +120,24 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   if (!given || given[0] == '\0') given = "GET";
   size_t mlen = strlen(given);
   char* upper = (char*)malloc(mlen + 1);
-  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)toupper((unsigned char)given[i]);
+  for (size_t i = 0; i <= mlen; i++) upper[i] = (char)ascii_upper((unsigned char)given[i]);
   voxgig_value* method_v = v_str(upper);
   free(upper);
   const char* method = voxgig_as_string(method_v);
 
   if (!allows(option_value(ctx, DERIVED.allowmethod), method)) {
-    voxgig_value* allow_method_v = option_value(ctx, option_entry("allow.method"));
+    char* allow_method = allow_text(option_value(ctx, option_entry("allow.method")));
     char buf[512];
     snprintf(buf, sizeof(buf),
       "Method \"%s\" not allowed by SDK option %s value: \"%s\"", method,
-      option_path("allow.method"),
-      voxgig_is_string(allow_method_v) ? voxgig_as_string(allow_method_v) : "");
+      option_path("allow.method"), allow_method);
+    free(allow_method);
     *err = context_make_error(ctx, "spec_method_allow", buf);
     return NULL;
   }
 
   voxgig_value* params = direct_params(ctx, path, to_map(getp(fetchargs, "params")));
-  voxgig_value* query = to_map(getp(fetchargs, "query"));
-  if (!voxgig_is_map(query)) query = voxgig_new_map();
+  voxgig_value* query = map_copied(getp(fetchargs, "query"));
 
   voxgig_value* headers = prepare_headers_util(ctx);
 
@@ -159,15 +155,6 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   Spec* spec = spec_new(specmap);
   ctx->spec = spec;
 
-  // Merge user-provided headers.
-  voxgig_value* uh = getp(fetchargs, "headers");
-  if (voxgig_is_map(uh)) {
-    voxgig_map* m = voxgig_as_map(uh);
-    for (size_t i = 0; i < m->len; i++) {
-      setp(spec->headers, m->entries[i].key, voxgig_retain(m->entries[i].value));
-    }
-  }
-
   // A raw request has no point to declare its response type, so it asks for
   // the JSON it reads: an API that negotiates on Accept otherwise answers in
   // its own default format. A caller's own accept wins.
@@ -177,7 +164,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
     for (size_t i = 0; i < hm->len && !has_accept; i++) {
       const char* k = hm->entries[i].key;
       const char* a = "accept";
-      while (*k && *a && tolower((unsigned char)*k) == *a) { k++; a++; }
+      while (*k && *a && ascii_lower((unsigned char)*k) == *a) { k++; a++; }
       has_accept = '\0' == *k && '\0' == *a;
     }
     if (!has_accept) setp(spec->headers, "accept", v_str("application/json"));
@@ -199,12 +186,12 @@ static bool sdk_op_allowed(ProjectNameSDK* sdk, const char* op) {
 }
 
 static voxgig_value* sdk_op_denied(ProjectNameSDK* sdk, const char* op) {
-  voxgig_value* allow_op = option_value(sdk->rootctx, option_entry("allow.op"));
-  const char* allow = voxgig_is_string(allow_op) ? voxgig_as_string(allow_op) : "";
+  char* allow = allow_text(option_value(sdk->rootctx, option_entry("allow.op")));
   char msg[512];
   snprintf(msg, sizeof(msg),
     "ProjectNameSDK: %s: operation not allowed by"
     " SDK option %s value: \"%s\"", op, option_path("allow.op"), allow);
+  free(allow);
   return err_map(msg);
 }
 
@@ -223,14 +210,12 @@ static voxgig_value* sdk_raw_request(
     return err_map(perr->msg);
   }
 
-  voxgig_value* ctrl = to_map(getp(fetchargs, "ctrl"));
-  if (!voxgig_is_map(ctrl)) ctrl = voxgig_new_map();
-
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.opname = "direct";
-  cs.ctrl = ctrl;
+  cs.ctrl = direct_ctrl(fetchargs);
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  ctx_out_extra_set(ctx, "direct", v_share(fetchargs));
 
   const char* url = get_str(fetchdef, "url");
   url = url ? url : "";

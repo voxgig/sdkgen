@@ -20,6 +20,7 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
   private var granted: MutableMap<String, Boolean> = linkedMapOf()
 
   // Activity tracking (mirrors the ts client._rbac record).
+  private val lock = Any()
   var allowed = 0
   var denied = 0
   var last: MutableMap<String, Any?>? = null
@@ -88,11 +89,6 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
   }
 
   private fun track(ctx: Context, required: String, wasAllowed: Boolean) {
-    if (wasAllowed) {
-      this.allowed++
-    } else {
-      this.denied++
-    }
     val opname = ctx.op.name
     val rec = linkedMapOf<String, Any?>()
     rec["required"] = required
@@ -102,6 +98,15 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
     if (action != null) {
       rec["action"] = action
     }
-    this.last = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, rec)) ?: rec
+    val record = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, rec)) ?: rec
+
+    synchronized(this.lock) {
+      if (wasAllowed) {
+        this.allowed++
+      } else {
+        this.denied++
+      }
+      this.last = record
+    }
   }
 }

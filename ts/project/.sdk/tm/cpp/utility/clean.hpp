@@ -15,7 +15,9 @@ void cleanAddSensitive(CtxPtr ctx, const Value& val, bool under = false);
 void cleanAddSensitive(const Value& cfg, const Value& val, bool under = false);
 bool cleanKey(CtxPtr ctx, const Value& key);
 Value makeCleanConfig(const Value& cleanopts);
-std::vector<std::string> splitvalues(const Value& raw);
+// The strings a list holds; anything else holds none.
+std::vector<std::string> cleanStrings(const Value& values);
+Value cleanDefaults();
 
 // The registry is shared by threads, the error is an object rather than a
 // value, and nothing else here encodes base64.

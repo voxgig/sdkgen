@@ -12,14 +12,17 @@ let text v key = match getp v key with Str s -> s | _ -> ""
 
 let option ctx id = Sdk_option.option ctx (Sdk_option.entry id)
 
-let option_text ctx id = match option ctx id with Str s -> s | _ -> ""
+(* The scheme of the client's set that signs; none where the client
+ * authenticates some other way. *)
+let signing_scheme (ctx : ctx) : value =
+  match List.find_opt (fun s -> getp s "kind" = Str "hmac")
+          (Sdk_option.schemes_of (Sdk_option.auth_set ctx)) with
+  | Some s -> s
+  | None -> Noval
 
-(* The chosen scheme's format; none where the client authenticates some other way. *)
+(* The signing scheme's format; none where the client authenticates some other way. *)
 let signing_format (ctx : ctx) : value =
-  let scheme = Sdk_option.option ctx Sdk_option.derived_scheme in
-  match option ctx "auth", getp scheme "kind" with
-  | Map _, Str "hmac" -> getp scheme "hmac"
-  | _ -> Noval
+  match getp (signing_scheme ctx) "hmac" with Map _ as format -> format | _ -> Noval
 
 let parts (format : value) (key : string) : string list =
   match getp format key with
@@ -162,27 +165,34 @@ let make () : feature =
   let f = { f_name = "hmac"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let record ctx = track_bucket (cc ctx) "hmac" (fun () -> jo [("signed", Num 0.); ("refused", Num 0.)]) in
+  let lock = Atomic.make false in
+  let count ctx key = let bucket = record ctx in locked lock (fun () -> bump_num bucket key 1.) in
   let refuse ctx code why =
-    bump_num (record ctx) "refused" 1.;
+    count ctx "refused";
     let why = match clean_util ctx (Str why) with Str s -> s | _ -> why in
     Error (ctx_make_error ctx code why) in
   let sign format ctx url fetchdef =
     let testmode = Sdk_option.option ctx Sdk_option.derived_testmode = Bool true in
-    let held = match call_vfn (getp ctx.c_shared "secrets") Noval with Str s -> s | _ -> "" in
-    let id = if held <> "" then held else option_text ctx "apikey" in
-    let secret = option_text ctx "password" in
-    let apikey_at = Sdk_option.path "apikey" and secret_at = Sdk_option.path "password" in
+    let bound = signing_scheme ctx in
+    (* The option a slot of the scheme binds; the slot's name where none does. *)
+    let slot_path slot = Sdk_option.path (Option.value (Sdk_option.slot_id ~name:slot bound) ~default:slot) in
+    (* Each read as the secrets feature resolved it, where it is on. *)
+    let slot_text slot = match Sdk_option.held_option ctx (Sdk_option.slot_id ~name:slot bound) with
+      | Str s -> s
+      | _ -> "" in
+    let id = slot_text "id" in
+    let secret = slot_text "secret" in
+    let id_at = slot_path "id" and secret_at = slot_path "secret" in
     if id = "" || secret = "" then
       (if testmode then Ok fetchdef
        else refuse ctx "hmac_credential"
-           ("the hmac scheme signs with the " ^ apikey_at ^ " and " ^ secret_at ^ " options, and "
-            ^ (if id = "" then apikey_at else secret_at) ^ " is not set"))
+           ("the hmac scheme signs with the " ^ id_at ^ " and " ^ secret_at ^ " options, and "
+            ^ (if id = "" then id_at else secret_at) ^ " is not set"))
     else
-      let scheme = Sdk_option.option ctx Sdk_option.derived_scheme in
-      match uncarried_digest scheme with
+      match uncarried_digest bound with
       | Some digest ->
         let sdkname = match getpath_s ctx.c_config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
-        refuse ctx "hmac_digest" (digest_refusal sdkname (text scheme "name") digest)
+        refuse ctx "hmac_digest" (digest_refusal sdkname (text bound "name") digest)
       | None ->
         let decode = text format "decode" in
         match key_bytes secret decode with
@@ -217,7 +227,7 @@ let make () : feature =
               ("id", id);
             ] in
             let signature = encode (hmac key (fill sign_parts values)) (text format "output") in
-            bump_num (record ctx) "signed" 1.;
+            count ctx "signed";
             Ok (with_header fetchdef (text format "header")
                   (fill value_parts (values @ [("signature", signature)]))) in
   f.f_init <- (fun ctx opts ->

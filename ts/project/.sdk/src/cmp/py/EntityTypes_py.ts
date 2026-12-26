@@ -30,8 +30,21 @@ function pyIdent(name: string): boolean {
 }
 
 
+const SOURCE = 'BinarySourceBase'
+
+const FILE = 'IO[bytes]'
+
+
+// A raw body may be a file object as well, which a part of a multipart body may not.
 function pyType(it: any): string {
-  return it.pytype ?? canonToType(it.type, LANG)
+  return it.pytype ?? ('$body' !== it.name ? canonToType(it.type, LANG) :
+    canonToType('`$BINARY`', LANG) + ' | ' + FILE)
+}
+
+
+function inRequestTypes(ent: any, type: string): boolean {
+  return ['create', 'update', 'patch'].some((opname: string) =>
+    opTypeShape(ent, opname).items.some((it: any) => pyType(it).includes(type)))
 }
 
 
@@ -138,8 +151,10 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
 from __future__ import annotations
 
-from typing import TypedDict, Any
-`)
+from typing import TypedDict, Any${entityList.some((ent: any) => inRequestTypes(ent, FILE)) ? ', IO' : ''}
+${entityList.some((ent: any) => inRequestTypes(ent, SOURCE)) ? `
+from ${model.const.Name.toLowerCase()}_sdk.core.binary_source import ${SOURCE}
+` : ''}`)
 
     entityList.forEach((ent: any) => {
       const Name = ent.Name

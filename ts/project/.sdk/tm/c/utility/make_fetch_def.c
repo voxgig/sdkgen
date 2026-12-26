@@ -1,11 +1,11 @@
 // make_fetch_def utility (mirrors utility/make_fetch_def.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 // A plan's body as the transport contract's function: each call answers
 // the next chunk, Noval at the end, or {error} when a source failed.
@@ -35,7 +35,7 @@ static void plan_body(Context* ctx, BodyPlan* plan, voxgig_value* fetchdef) {
   if (voxgig_is_map(given)) {
     voxgig_map* hm = voxgig_as_map(given);
     for (size_t i = 0; i < hm->len; i++) {
-      if (0 != strcasecmp(hm->entries[i].key, "content-length")) {
+      if (0 != ascii_casecmp(hm->entries[i].key, "content-length")) {
         setp(headers, hm->entries[i].key, voxgig_retain(hm->entries[i].value));
       }
     }
@@ -49,6 +49,17 @@ static void plan_body(Context* ctx, BodyPlan* plan, voxgig_value* fetchdef) {
   setp(fetchdef, "headers", headers);
   setp(fetchdef, "body", vfn(plan_next, plan));
   if (body_plan_replayable(plan)) setp(fetchdef, "reopen", vfn(plan_reopen, plan));
+}
+
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+static void drop_unused_type(Context* ctx, Spec* spec) {
+  bool bare = NULL == spec->plan && (v_is_noval(spec->body) || v_is_null(spec->body)) &&
+    (0 == strcmp("DELETE", spec->method) || v_str_eq(getp(getp(ctx->point, "body"), "kind"), "none"));
+  if (!bare) return;
+  voxgig_strvec own = own_names(ctx);
+  if (!names_hold(&own, "header", "content-type")) drop_header(spec->headers, "content-type");
+  voxgig_strvec_free(&own);
 }
 
 voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
@@ -69,6 +80,7 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
   if (*err) return NULL;
 
   spec_set_url(spec, url);
+  drop_unused_type(ctx, spec);
 
   voxgig_value* fetchdef = voxgig_new_map();
   setp(fetchdef, "url", v_str(url));
@@ -89,7 +101,7 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
     if (voxgig_is_map(given)) {
       voxgig_map* hm = voxgig_as_map(given);
       for (size_t i = 0; i < hm->len; i++) {
-        if (0 != strcasecmp(hm->entries[i].key, "accept-encoding")) {
+        if (0 != ascii_casecmp(hm->entries[i].key, "accept-encoding")) {
           setp(headers, hm->entries[i].key, voxgig_retain(hm->entries[i].value));
         }
       }

@@ -132,11 +132,11 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private static readonly string[] Digests = { "sha-512", "sha-256" };
 
     private static readonly Regex ReservedStem =
-        new("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", RegexOptions.IgnoreCase);
-    private static readonly Regex DigestItem = new("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$", RegexOptions.IgnoreCase);
+        new("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex DigestItem = new("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex DigestValue = new("^:(?:[A-Za-z0-9+/]{4})*" +
         "(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$");
-    private static readonly Regex ExtValue = new("^utf-8'[^']*'(.*)$", RegexOptions.IgnoreCase);
+    private static readonly Regex ExtValue = new("^utf-8'[^']*'(.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private const long MaxBuffer = 16777216L;
     private const long MaxBytes = 1073741824L;
@@ -579,31 +579,40 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
         long last = 0;
         var progress = ctrl?.GetValueOrDefault("progress") as Action<Dictionary<string, object?>>;
-        transfer["tick"] = (Action<bool>)(final =>
+        // The progress report due now: its numbers are taken at once, and
+        // running it calls the caller.
+        Action Due(bool final)
         {
             var now = Environment.TickCount64;
-            if (progress != null && (final || ProgressInterval <= now - last))
+            if (progress == null || !(final || ProgressInterval <= now - last))
             {
-                last = now;
+                return () => { };
+            }
+            last = now;
+            var state = new Dictionary<string, object?>
+            {
+                ["slot"] = transfer["slot"],
+                ["direction"] = transfer["direction"],
+                ["count"] = Long(transfer, "count"),
+                ["total"] = transfer.GetValueOrDefault("total"),
+                ["attempt"] = Long(transfer, "attempt"),
+                ["restarted"] = transfer.GetValueOrDefault("restarted") is bool restarted
+                    ? restarted : 1 < Long(transfer, "attempt"),
+            };
+            return () =>
+            {
                 // A report to the caller never changes the transfer it reports on.
                 try
                 {
-                    progress(new Dictionary<string, object?>
-                    {
-                        ["slot"] = transfer["slot"],
-                        ["direction"] = transfer["direction"],
-                        ["count"] = Long(transfer, "count"),
-                        ["total"] = transfer.GetValueOrDefault("total"),
-                        ["attempt"] = Long(transfer, "attempt"),
-                        ["restarted"] = transfer.GetValueOrDefault("restarted") is bool restarted
-                            ? restarted : 1 < Long(transfer, "attempt"),
-                    });
+                    progress(state);
                 }
                 catch (Exception)
                 {
                 }
-            }
-        });
+            };
+        }
+        transfer["due"] = (Func<bool, Action>)Due;
+        transfer["tick"] = (Action<bool>)(final => Due(final)());
         _mine.AddOrUpdate(transfer, true);
         return transfer;
     }
@@ -772,7 +781,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                         yield break;
                     }
                 }
-                catch (ProjectNameError err) when (!err.Message.StartsWith(prefix))
+                catch (ProjectNameError err) when (!err.Message.StartsWith(prefix, StringComparison.Ordinal))
                 {
                     err.SetMessage(prefix + err.Message);
                     throw;
@@ -904,9 +913,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         if (digest == null && requireDigest && !resuming)
         {
             throw ctx.MakeError("binary_digest_required", encoded ? "The server answered a coded file, " +
-                "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+                "whose digest cannot be verified, and this SDK requires one (option " +
+                Util.SdkOption.FeaturePath("binary", "requireDigest") + ")." :
                 "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " +
-                "(option requireDigest).");
+                "(option " + Util.SdkOption.FeaturePath("binary", "requireDigest") + ").");
         }
         if (encoded && named is { Invalid: false })
         {
@@ -933,7 +943,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
         return new BinaryExpect(length,
             memory ? max : length == null ? Util.SdkUtility.NumericOption(Opt(_options, "maxBytes"), MaxBytes) : null,
-            memory ? Util.SdkOption.Path("limit.buffer") : "maxBytes",
+            memory ? Util.SdkOption.Path("limit.buffer") : Util.SdkOption.FeaturePath("binary", "maxBytes"),
             _digest == null ? null : digest?.Algorithm,
             _digest == null ? null : digest?.Value,
             encoded);

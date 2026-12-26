@@ -47,7 +47,7 @@ public partial class BinaryTest
     private static List<SessionRef> Sessions()
     {
         var out_ = new List<SessionRef>();
-        var probe = new ProjectNameSDK(TestRunner.AtPath(Map(("base", "http://127.0.0.1:1"), ("auth", null))));
+        var probe = new ProjectNameSDK(TestRunner.AtPath(Map(("base", "http://127.0.0.1:1"), ("auth", Map(("active", false))))));
         var active = SessionClient("http://127.0.0.1:1");
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -89,7 +89,7 @@ public partial class BinaryTest
         {
             binary[kv.Key] = kv.Value;
         }
-        var options = Map(("base", base_), ("auth", null), ("feature", Map(("binary", binary))));
+        var options = Map(("base", base_), ("auth", Map(("active", false))), ("feature", Map(("binary", binary))));
         foreach (var kv in sdkopts ?? new Dictionary<string, object?>())
         {
             options[kv.Key] = kv.Value;
@@ -318,7 +318,7 @@ public partial class BinaryTest
             return got.ToArray();
         }
 
-        private string? DialectOf(string url) => _found.FirstOrDefault(f => url.StartsWith(f.Path))?.Dialect;
+        private string? DialectOf(string url) => _found.FirstOrDefault(f => url.StartsWith(f.Path, StringComparison.Ordinal))?.Dialect;
 
         private static void Answer(NetworkStream stream, int status, List<(string, string)> headers, object? body)
         {
@@ -777,7 +777,7 @@ public partial class BinaryTest
             var err = Refused(() => Sess(ent).Send(SessionContent(7)));
             Check("binary_redirect_refused" == err.Code, err.Code);
             var url = Sess(ent).Token()["url"] as string ?? "";
-            Check(url.StartsWith(net.Other), url);
+            Check(url.StartsWith(net.Other, StringComparison.Ordinal), url);
             Check(!Text(sdk.GetUtility().Clean(sdk.GetRootCtx(), Map(("url", url)))).Contains(url), "the URL was kept");
         });
 
@@ -1327,7 +1327,7 @@ public partial class BinaryTest
             {
                 foreach (var (name, run) in cases)
                 {
-                    var named = name.StartsWith("Send() names");
+                    var named = name.StartsWith("Send() names", StringComparison.Ordinal);
                     if (named == Has(SessionPlugin(ref_)))
                     {
                         continue;

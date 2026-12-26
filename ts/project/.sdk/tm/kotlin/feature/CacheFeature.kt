@@ -17,11 +17,13 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
-  private var store: MutableMap<String, CacheEntry> = linkedMapOf()
-  private var order: MutableList<String> = mutableListOf()
   private var secret: SecretKeySpec? = null
 
-  // Activity tracking (mirrors the ts client._cache record).
+  // The store and the activity tracking (mirrors the ts client._cache
+  // record) change under the lock.
+  private val lock = Any()
+  private var store: MutableMap<String, CacheEntry> = linkedMapOf()
+  private var order: MutableList<String> = mutableListOf()
   var hit = 0
   var miss = 0
   var bypass = 0
@@ -92,47 +94,57 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     val key = "$method $url " + digest(fetchdef["headers"])
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 
-    val hitEntry = this.store[key]
-    if (hitEntry != null && hitEntry.expiry > now) {
-      this.hit++
-      return replay(hitEntry.snapshot)
+    synchronized(this.lock) {
+      val hitEntry = this.store[key]
+      if (hitEntry != null && hitEntry.expiry > now) {
+        this.hit++
+        return replay(hitEntry.snapshot)
+      }
     }
 
     val res: Any?
     try {
       res = inner(ctx, url, fetchdef)
     } catch (err: RuntimeException) {
-      this.bypass++
+      bypassed()
       throw err
     }
 
     // A body that declares another type than JSON passes by, unread.
     if (storable(res) && !json(res)) {
-      this.bypass++
+      bypassed()
       return res
     }
 
     if (storable(res)) {
       val snapshot = snapshot(res)
       val ttl = lifetime(snapshot.headers, FeatureOptions.foptInt(this.options, "ttl", 5000).toLong())
-      if (ttl <= 0) {
-        this.bypass++
-        return replay(snapshot)
+      synchronized(this.lock) {
+        if (ttl <= 0) {
+          this.bypass++
+        } else {
+          drop(key)
+          evict()
+          val entry = CacheEntry()
+          entry.expiry = now + ttl
+          entry.scope = scope(url)
+          entry.snapshot = snapshot
+          this.store[key] = entry
+          this.order.add(key)
+          this.miss++
+        }
       }
-      drop(key)
-      evict()
-      val entry = CacheEntry()
-      entry.expiry = now + ttl
-      entry.scope = scope(url)
-      entry.snapshot = snapshot
-      this.store[key] = entry
-      this.order.add(key)
-      this.miss++
       return replay(snapshot)
     }
 
-    this.bypass++
+    bypassed()
     return res
+  }
+
+  private fun bypassed() {
+    synchronized(this.lock) {
+      this.bypass++
+    }
   }
 
   private fun digest(headers: Any?): String {
@@ -156,12 +168,15 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
   private fun invalidate(url: String) {
     val path = scope(url)
     val collection = parent(path)
-    val dropped = this.store.filterValues { under(it.scope, path) || it.scope == collection }.keys.toList()
-    for (key in dropped) {
-      drop(key)
+    synchronized(this.lock) {
+      val dropped = this.store.filterValues { under(it.scope, path) || it.scope == collection }.keys.toList()
+      for (key in dropped) {
+        drop(key)
+      }
     }
   }
 
+  // drop and evict run under the lock.
   private fun drop(key: String) {
     if (this.store.remove(key) != null) {
       this.order.remove(key)

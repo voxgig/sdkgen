@@ -29,6 +29,7 @@ local BaseFeature = require("feature.base_feature")
 local schema = require("schema")
 local vs = require("utility.struct.struct")
 local transform_request = require("utility.transform_request")
+local ascii = require("utility.ascii")
 
 -- Built rather than written, so the backticks cannot be lost in an edit.
 local OPEN = string.char(96) .. "$OPEN" .. string.char(96)
@@ -140,10 +141,8 @@ function ValidateFeature:PreSpec(ctx)
   end
 
   local payload = self:_payload(ctx, opname)
-  local checked, errs = ValidateFeature._lifted_content(ctx, opspec, payload)
-  for _, e in ipairs(self:_check(ctx, payload, checked, "request")) do
-    errs[#errs + 1] = e
-  end
+  local checked, contenterrs = ValidateFeature._lifted_content(ctx, opspec, payload)
+  local errs = self:_check(ctx, payload, checked, "request", contenterrs)
   if #errs == 0 or self.mode == "report" then
     return
   end
@@ -266,7 +265,7 @@ function ValidateFeature._lifted_content(ctx, opspec, payload)
       names[#names + 1] = name
     end
   end
-  table.sort(names)
+  table.sort(names, ascii.less)
   if #names == 0 then
     return opspec, {}
   end
@@ -366,7 +365,7 @@ end
 -- One validate call. Errors are COLLECTED, never raised: vs.validate raises
 -- on the first failure unless given an `errs` table, and a caller fixing a
 -- payload wants every problem with it, not the first one.
-function ValidateFeature:_check(ctx, data, spec, direction)
+function ValidateFeature:_check(ctx, data, spec, direction, prior)
   local errs = {}
 
   local ok, e = pcall(function()
@@ -381,6 +380,9 @@ function ValidateFeature:_check(ctx, data, spec, direction)
   end
 
   local messages = {}
+  for _, m in ipairs(prior or {}) do
+    table.insert(messages, m)
+  end
   for _, m in ipairs(errs) do
     table.insert(messages, tostring(m))
   end
@@ -389,13 +391,13 @@ function ValidateFeature:_check(ctx, data, spec, direction)
     -- A callback receiving every failure, whatever `mode` does with it, so a
     -- client can log or count invalid payloads without changing what the SDK
     -- returns.
-    pcall(self.options["onInvalid"], {
+    pcall(self.options["onInvalid"], ctx.utility.clean(ctx, {
       entity = self:_entname(ctx),
       op = self:_opname(ctx),
       direction = direction,
       errs = messages,
       data = data,
-    })
+    }))
   end
 
   return messages

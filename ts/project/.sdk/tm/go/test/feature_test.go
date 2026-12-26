@@ -123,7 +123,7 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 		}, client.GetRootCtx())
 		ctx.Options = atPath(map[string]any{
 			"feature": map[string]any{
-				"retry": map[string]any{"active": true, "retries": jsonNum["retries"]},
+				"retry": map[string]any{"active": true, "count": jsonNum["retries"]},
 			},
 		})
 		ctx.Config = map[string]any{"options": map[string]any{},
@@ -133,7 +133,7 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := vsGetPath(atHome(opts), "feature", "retry", "retries")
+		got := vsGetPath(atHome(opts), "feature", "retry", "count")
 		if n, ok := got.(int64); !ok || n != 4 {
 			t.Fatalf("MakeOptions did not canonicalise the option: %v (%T), want int64(4)", got, got)
 		}
@@ -363,6 +363,20 @@ func TestFeatureRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("the-record-masks-a-secret-its-error-quotes", func(t *testing.T) {
+		const secret = "sk-retry-secret-0123456789"
+		server := func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
+			return nil, fmt.Errorf("no answer from %s?key=%s", url, secret)
+		}
+		rf := feat.NewRetryFeature()
+		h := fhMake(server, fhF(rf, map[string]any{"retries": 1, "minDelay": 0}))
+		h.utility.CleanAdd(h.rootctx, secret)
+		h.op(fhOpSpec{op: "load"})
+		if 1 != len(rf.Retries) || !strings.HasSuffix(fmt.Sprint(rf.Retries[0]["error"]), "?key=[redacted]") {
+			t.Errorf("expected the secret masked in the record, got %v", rf.Retries)
+		}
+	})
+
 	t.Run("honours-server-retry-after", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")
 		clock := &fhClock{}
@@ -539,6 +553,33 @@ func TestFeatureTimeout(t *testing.T) {
 		}
 	})
 
+	// The attempt the deadline gave up on is priced with no answer to read.
+	t.Run("cost-an-answered-attempt-names-the-source", func(t *testing.T) {
+		fhSkipWithout(t, "cost", "retry")
+		release := make(chan struct{})
+		defer close(release)
+		var sent int32
+		server := func(_ *sdk.Context, _ string, _ map[string]any) (any, error) {
+			if 1 == atomic.AddInt32(&sent, 1) {
+				<-release
+			}
+			return fhResponse(200, map[string]any{"ok": true}, map[string]any{"x-cost": "2"}), nil
+		}
+		f := feat.NewCostFeature()
+		h := fhMake(server,
+			fhF(f, map[string]any{"header": "x-cost", "perUnit": 1, "unit": 5}),
+			fhF(feat.NewTimeoutFeature(), map[string]any{"ms": 250}),
+			fhF(feat.NewRetryFeature(), map[string]any{"retries": 1, "minDelay": 0, "jitter": false}),
+		)
+		if res := h.op(fhOpSpec{op: "load"}); !res.ok {
+			t.Fatalf("expected the second attempt to answer: %v", res.err)
+		}
+		got := fmt.Sprint(f.Last["source"], " ", f.Last["amount"], " ", f.Last["attempts"])
+		if "header 7 2" != got {
+			t.Errorf("expected header 7 2, got %s", got)
+		}
+	})
+
 	// An answer no one waits for any more is let go, now or when it lands:
 	// one late by the clock, one after the deadline, one after the caller's
 	// cancel, each from a transport that does not heed the cancel.
@@ -667,6 +708,17 @@ func TestFeatureCache(t *testing.T) {
 		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), nil))
 		h.op(fhOpSpec{op: "create", path: "/w"})
 		h.op(fhOpSpec{op: "create", path: "/w"})
+		if len(rec.calls) != 2 {
+			t.Errorf("expected 2 calls, got %d", len(rec.calls))
+		}
+	})
+
+	t.Run("an-empty-methods-list-caches-nothing", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(),
+			map[string]any{"methods": []any{}}))
+		h.op(fhOpSpec{op: "load", path: "/w"})
+		h.op(fhOpSpec{op: "load", path: "/w"})
 		if len(rec.calls) != 2 {
 			t.Errorf("expected 2 calls, got %d", len(rec.calls))
 		}
@@ -846,6 +898,24 @@ func TestFeatureIdempotency(t *testing.T) {
 		h.op(fhOpSpec{op: "load", path: "/w/1"})
 		if rec.headers(0)["Idempotency-Key"] != nil {
 			t.Error("expected no Idempotency-Key header on load")
+		}
+	})
+
+	t.Run("an-empty-methods-or-ops-list-names-none", func(t *testing.T) {
+		for _, c := range []struct {
+			options map[string]any
+			keyed   bool
+		}{
+			{map[string]any{"methods": []any{}, "ops": []any{}}, false},
+			{map[string]any{"methods": []any{}}, true},
+			{map[string]any{"ops": []any{}}, true},
+		} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewIdempotencyFeature(), c.options))
+			h.op(fhOpSpec{op: "create", path: "/w"})
+			if keyed := rec.headers(0)["Idempotency-Key"] != nil; keyed != c.keyed {
+				t.Errorf("%v: expected keyed %v, got %v", c.options, c.keyed, keyed)
+			}
 		}
 	})
 
@@ -1512,7 +1582,7 @@ func TestFeatureActionKeys(t *testing.T) {
 	}
 
 	// A sensitive key named `action` masks a plain action where it is read.
-	actionKey := map[string]any{"clean": map[string]any{"keys": "action"}}
+	actionKey := map[string]any{"clean": map[string]any{"keys": []any{"action"}}}
 
 	t.Run("rbac-an-action-under-a-sensitive-key-is-masked-in-the-record", func(t *testing.T) {
 		fhSkipWithout(t, "rbac")
@@ -1549,7 +1619,7 @@ func TestFeatureActionKeys(t *testing.T) {
 	})
 
 	// The sequence number is cleaned with the record it numbers.
-	seqKey := map[string]any{"clean": map[string]any{"keys": "seq"}}
+	seqKey := map[string]any{"clean": map[string]any{"keys": []any{"seq"}}}
 
 	t.Run("audit-a-sequence-number-under-a-sensitive-key-is-masked-in-the-record", func(t *testing.T) {
 		fhSkipWithout(t, "audit")
@@ -1831,6 +1901,16 @@ func TestFeaturePaging(t *testing.T) {
 		}
 	})
 
+	t.Run("an-empty-ops-list-pages-nothing", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(),
+			map[string]any{"ops": []any{}}))
+		h.op(fhOpSpec{op: "list", path: "/w"})
+		if strings.Contains(rec.url(0), "page=") {
+			t.Errorf("expected no page, got %s", rec.url(0))
+		}
+	})
+
 	t.Run("non-list-not-paged", func(t *testing.T) {
 		rec := &fhRecorder{}
 		h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(), nil))
@@ -1892,6 +1972,15 @@ func TestFeatureStreaming(t *testing.T) {
 		want := [][]any{{1, 2}, {3, 4}, {5}}
 		if !reflect.DeepEqual(batches, want) {
 			t.Errorf("expected %v, got %v", want, batches)
+		}
+	})
+
+	t.Run("an-empty-ops-list-streams-nothing", func(t *testing.T) {
+		h := fhMake(nil, fhF(feat.NewStreamingFeature(),
+			map[string]any{"ops": []any{}}))
+		res := h.op(fhOpSpec{op: "list", path: "/w"})
+		if res.result.Streaming || res.result.Stream != nil {
+			t.Error("expected no stream")
 		}
 	})
 
@@ -1961,6 +2050,33 @@ func TestFeatureProxy(t *testing.T) {
 		h.op(fhOpSpec{op: "load"})
 		if rec.fetchdef(0)["proxy"] != "http://env-proxy:8080" {
 			t.Errorf("expected env proxy, got %v", rec.fetchdef(0)["proxy"])
+		}
+	})
+
+	t.Run("fromenv-fills-an-empty-option", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://env-proxy:8080")
+		t.Setenv("NO_PROXY", "api.test")
+		for _, c := range []struct {
+			noProxy []any
+			want    any
+		}{{[]any{}, nil}, {[]any{"other.test"}, "http://env-proxy:8080"}} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewProxyFeature(), map[string]any{
+				"fromEnv": true, "url": "", "noProxy": c.noProxy,
+			}))
+			h.op(fhOpSpec{op: "load"})
+			if got := rec.fetchdef(0)["proxy"]; got != c.want {
+				t.Errorf("noProxy %v: expected proxy %v, got %v", c.noProxy, c.want, got)
+			}
+		}
+	})
+
+	t.Run("an-empty-url-is-no-url", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewProxyFeature(), map[string]any{"url": "", "noProxy": []any{}}))
+		h.op(fhOpSpec{op: "load"})
+		if rec.fetchdef(0)["proxy"] != nil {
+			t.Errorf("expected no proxy annotation, got %v", rec.fetchdef(0)["proxy"])
 		}
 	})
 
@@ -2453,6 +2569,31 @@ func TestFeatureValidateContent(t *testing.T) {
 			t.Fatalf("onInvalid received the content: %v", seen)
 		}
 	})
+
+	t.Run("F6-onInvalid-hears-of-a-wrong-file-once-and-masked", func(t *testing.T) {
+		for _, mode := range []string{"throw", "report"} {
+			for title, count := range map[any]int{"t": 1, 5: 2} {
+				seen := []map[string]any{}
+				f := feat.NewValidateFeature()
+				h := fhMake(nil, fhF(f, map[string]any{"mode": mode, "onInvalid": func(report map[string]any) {
+					seen = append(seen, report)
+				}}))
+				h.op(fhOpSpec{entity: "episode", op: "create",
+					reqdata: map[string]any{"title": title, "password": "hunter22"},
+					sources: map[string]any{"audio": 7}})
+				if 1 != len(seen) {
+					t.Fatalf("%s: %d reports", mode, len(seen))
+				}
+				errs, _ := seen[0]["errs"].([]string)
+				if count != len(errs) || !strings.Contains(errs[0], "audio to be file content") {
+					t.Fatalf("%s: errs %v", mode, seen[0]["errs"])
+				}
+				if data, _ := seen[0]["data"].(map[string]any); "[redacted]" != data["password"] {
+					t.Fatalf("%s: password %v", mode, data["password"])
+				}
+			}
+		}
+	})
 }
 
 func TestFeatureTimeoutTransfer(t *testing.T) {
@@ -2494,7 +2635,7 @@ func TestFeatureTimeoutTransfer(t *testing.T) {
 		server.Close()
 	}()
 
-	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": nil, "feature": map[string]any{
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": map[string]any{"active": false}, "feature": map[string]any{
 		"timeout": map[string]any{"active": true, "ms": 50},
 		// An idle limit well above the trickle's pace, so a loaded machine
 		// cannot read a slow tick as a stall.

@@ -16,6 +16,8 @@ class ProjectNamePrepareBody
      */
     public static function call(ProjectNameContext $ctx): mixed
     {
+        $kind = \Voxgig\Struct\Struct::getpath($ctx->point, 'body.kind');
+        $body = null;
         if ($ctx->op->input === 'data') {
             $refused = ProjectNameBinaryUtility::liftSources($ctx);
             if (null !== $refused) {
@@ -25,7 +27,6 @@ class ProjectNamePrepareBody
                 return self::rawSource($ctx);
             }
             $body = ($ctx->utility->transform_request)($ctx);
-            $kind = \Voxgig\Struct\Struct::getpath($ctx->point, 'body.kind');
             if ('form' === $kind || 'multipart' === $kind) {
                 return self::encode($ctx, $kind, \Voxgig\Struct\Struct::undef() === $body ? null : $body);
             }
@@ -33,16 +34,23 @@ class ProjectNamePrepareBody
             // no-value sentinel, and an empty array is no body either: php
             // cannot tell an empty map from an empty list. The shared corpus
             // pins the missing-reference case to null.
-            if (\Voxgig\Struct\Struct::undef() === $body) {
-                return null;
+            if (\Voxgig\Struct\Struct::undef() === $body || (is_array($body) && 0 === count($body))) {
+                $body = null;
             }
-            return (is_array($body) && 0 === count($body)) ? null : $body;
+        } else {
+            $fields = \Voxgig\Struct\Struct::getprop($ctx->point, 'fields');
+            if (is_array($fields) && 0 < count($fields)) {
+                $body = self::matchBody($ctx, $fields);
+            }
         }
-        $fields = \Voxgig\Struct\Struct::getprop($ctx->point, 'fields');
-        if (is_array($fields) && 0 < count($fields)) {
-            return self::matchBody($ctx, $fields);
-        }
-        return null;
+        return 'none' === $kind ? self::undeclaredBody($body) : $body;
+    }
+
+    // The definition declares no body, so one goes out only where the call
+    // gives more than the operation's arguments.
+    private static function undeclaredBody(mixed $body): mixed
+    {
+        return \Voxgig\Struct\Struct::isempty($body) ? null : $body;
     }
 
     // A source is sent as its bytes. A bare stream can be read once, so it is

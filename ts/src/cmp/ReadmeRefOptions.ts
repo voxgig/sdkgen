@@ -3,6 +3,7 @@ import { KIT } from '@voxgig/apidef'
 
 import { cmp } from '../helpers/component'
 import { fact } from '../helpers/facts'
+import { heldOff } from '../helpers/optspec'
 import { serverVariableOption } from '../helpers/optionkey'
 
 
@@ -21,30 +22,35 @@ type OptionDoc = {
 }
 
 
-// The server variables of a templated URL, on the row a caller passes them in.
-function withServerVariables(model: any, rows: OptionDoc[]): void {
+// The server variables of a templated URL, on the row a caller passes them in,
+// and a mark on each row a live client is refused without.
+function withRequired(model: any, rows: OptionDoc[]): void {
   const svars = fact(model.main[KIT], 'server')
   const id = serverVariableOption(model)
-  const row = rows.find((o: OptionDoc) => id === o.id)
-  if (0 === svars.length || null == row) {
-    return
+  const row = 0 === svars.length ? undefined : rows.find((o: OptionDoc) => id === o.id)
+  if (null != row) {
+    const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
+      ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
+    row.desc = ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.'
   }
-  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
-    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
-  row.desc = (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
-    ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.'
+  const required = [...fact(model.main[KIT], 'required'), ...(svars.some((v: any) => v.required) ? [id] : [])]
+  rows.filter((o: OptionDoc) => required.includes(o.id))
+    .forEach((o: OptionDoc) => { o.desc = ('**Required.** ' + o.desc).trim() })
 }
 
 
 // The client options a target's REFERENCE lists, by group and then by name:
 // every listed row of the option table but those whose record is named in
-// `omit`, by id, where a block's name leaves out each of its members.
-function optionDocs(model: any, omit: string[] = []): OptionDoc[] {
+// `omit`, by id, where a block's name leaves out each of its members, and
+// those the target holds off.
+function optionDocs(model: any, omit: string[] = [], target?: any): OptionDoc[] {
   const rows: Record<string, any> = fact(model.main[KIT], 'optdoc')
+  const off = heldOff(model, target)
   const docs = Object.values(rows)
     .filter((row: any) => {
       const id = row.id ?? row.name
-      return true === row.listed && !omit.some((name: string) => name === id || id.startsWith(name + '.'))
+      return true === row.listed && !off.has(id) &&
+        !omit.some((name: string) => name === id || id.startsWith(name + '.'))
     })
     .map((row: any) => ({
       name: row.name,
@@ -56,14 +62,14 @@ function optionDocs(model: any, omit: string[] = []): OptionDoc[] {
       desc: row.desc?.cell ?? '',
       credential: true === row.credential,
     }))
-  withServerVariables(model, docs)
+  withRequired(model, docs)
   return docs
 }
 
 
 const ReadmeRefOptions = cmp(function ReadmeRefOptions(props: any) {
-  const { ctx$, omit } = props
-  const options = optionDocs(ctx$.model, omit)
+  const { ctx$, omit, target } = props
+  const options = optionDocs(ctx$.model, omit, target)
 
   if (0 === options.length) {
     return

@@ -11,13 +11,19 @@ class ProjectNameMakeOptions
     private const CLEAN = ['active', 'keys', 'values', 'mask', 'hint', 'min'];
 
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
-    private const SCHEME_AUTH = ['prefix', 'basic', 'in', 'name'];
+    private const SCHEME_AUTH = ['prefix', 'name'];
 
-    // The secrets feature supplies the credential at the transport, after the
-    // construction check and the auth step.
+    // The secrets and station features supply the credential at the transport,
+    // after the construction check and the auth step.
     public static function secrets_active(mixed $options): bool
     {
         return ProjectNameOption::secretsActive((object)['options' => $options]);
+    }
+
+    // Whether the constructor turns a feature on, asked before there is a table.
+    private static function feature_active(array $options, string $name): bool
+    {
+        return true === ProjectNameOption::featureOption((object)['options' => $options], $name, 'active');
     }
 
     private static function to_array_deep(mixed $val): mixed
@@ -53,22 +59,47 @@ class ProjectNameMakeOptions
                 || (null !== $given && !is_array($given))) {
                 continue;
             }
-            $out[$name] = array_merge(self::to_array_deep(\Voxgig\Struct\Struct::clone($dflt)), $given ?? []);
+            $out[$name] = self::overlay(self::to_array_deep(\Voxgig\Struct\Struct::clone($dflt)), $given ?? []);
         }
         return $out;
     }
 
-    // The caller's scheme, else the named server's, else the default server's
-    // where the caller gave no base, else the primary.
-    private static function auth_scheme(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
-        array $config, mixed $given, bool $authsuppressed, string $sdkname): ?array
+    // The over values on base: maps merge at every depth, and anything else, a
+    // list among them, replaces what is beneath it.
+    private static function overlay(mixed $base, mixed $over): mixed
+    {
+        // An empty map adds nothing to a map, which has to stay one: an empty array
+        // reads as a list below.
+        if (self::is_map($base) && (is_array($over) || $over instanceof \stdClass) && [] === (array)$over) {
+            return $base;
+        }
+        if (!self::is_map($base) || !self::is_map($over)) {
+            return $over;
+        }
+        $base = $base instanceof \stdClass ? get_object_vars($base) : $base;
+        foreach ($over instanceof \stdClass ? get_object_vars($over) : $over as $key => $val) {
+            $base[$key] = self::overlay($base[$key] ?? null, $val);
+        }
+        return $base;
+    }
+
+    // An empty array is a list here: an empty map has already become an object.
+    private static function is_map(mixed $val): bool
+    {
+        return $val instanceof \stdClass || (is_array($val) && [] !== $val && !array_is_list($val));
+    }
+
+    // The set the caller names, else the server in use's, else the first whose
+    // every credential has a value, else the first; and which of those it was.
+    private static function auth_set(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
+        array $config, mixed $given, array $opts, array $cfgopts, string $sdkname): ?array
     {
         $maps = function (mixed $list): array {
             $list = self::to_array_deep($list);
             return array_values(array_filter(is_array($list) ? $list : [], 'is_array'));
         };
-        $schemes = $maps($config['schemes'] ?? null);
-        if ($authsuppressed || empty($schemes)) {
+        $sets = $maps($config['sets'] ?? null);
+        if (false === self::read($given, 'auth.active') || empty($sets)) {
             return null;
         }
 
@@ -87,62 +118,159 @@ class ProjectNameMakeOptions
             $server = $servers[0] ?? null;
         }
         $asked = self::read($given, 'auth.scheme');
-        $name = is_string($asked) && '' !== $asked ? $asked : ($server['scheme'] ?? null);
-        if (!is_string($name) || '' === $name) {
-            return $schemes[0];
+        $name = is_string($asked) && '' !== $asked ? $asked : ($server['set'] ?? $server['scheme'] ?? null);
+        if (is_string($name) && '' !== $name) {
+            return [self::named_set($ctx, $cleanctx, $sets, $name, $sdkname), 'name'];
         }
 
-        // A declared name, else a kind exactly one scheme has.
-        $found = null;
+        $value = function (mixed $id) use ($opts, $cfgopts): bool {
+            if (!is_string($id)) {
+                return false;
+            }
+            $path = ProjectNameOption::path($id);
+            $val = self::walk($opts, $path) ?? self::walk($cfgopts, $path);
+            return is_string($val) && '' !== $val;
+        };
+        foreach ($sets as $set) {
+            $met = true;
+            foreach ($set['scheme'] ?? [] as $scheme) {
+                $met = $met && self::scheme_met(is_array($scheme) ? $scheme : [], $value);
+            }
+            if ($met) {
+                return [$set, 'met'];
+            }
+        }
+        return [$sets[0], 'first'];
+    }
+
+    // A scheme has what it sends with: every slot's credential, or for a kind
+    // that buys its token, the token or what buys one.
+    private static function scheme_met(array $scheme, \Closure $value): bool
+    {
+        $slot = is_array($scheme['slot'] ?? null) ? $scheme['slot'] : [];
+        $kind = $scheme['kind'] ?? null;
+        if ('client' === $kind) {
+            return $value($slot['token'] ?? null)
+                || ($value($slot['id'] ?? null) && $value($slot['secret'] ?? null));
+        }
+        if ('refresh' === $kind) {
+            return $value($slot['token'] ?? null) || $value($slot['refresh'] ?? null);
+        }
+        foreach ($slot as $id) {
+            if (!$value($id)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // A set by its name, its schemes' names joined by + in any order, else the
+    // set a declared scheme, or a kind only one scheme has, is sent alone in.
+    private static function named_set(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
+        array $sets, string $name, string $sdkname): array
+    {
+        $key = function (mixed $n): string {
+            $parts = explode('+', (string)$n);
+            sort($parts, SORT_STRING);
+            return implode('+', $parts);
+        };
+        foreach ($sets as $set) {
+            if ($key($name) === $key($set['name'] ?? '')) {
+                return $set;
+            }
+        }
+
         $kinded = [];
-        $names = [];
-        foreach ($schemes as $s) {
-            if (null === $found && $name === ($s['name'] ?? null)) {
-                $found = $s;
-            }
-            if ($name === ($s['kind'] ?? null)) {
-                $kinded[] = $s;
-            }
-            if ('' !== (string)($s['name'] ?? '')) {
-                $names[] = (string)$s['name'];
+        $declared = false;
+        foreach ($sets as $set) {
+            foreach ($set['scheme'] ?? [] as $s) {
+                if ($name === ($s['kind'] ?? null) && !in_array((string)($s['name'] ?? ''), $kinded, true)) {
+                    $kinded[] = (string)($s['name'] ?? '');
+                }
+                $declared = $declared || $name === ($s['name'] ?? null);
             }
         }
-        if (null === $found && 1 === count($kinded)) {
-            $found = $kinded[0];
+        $scheme = $declared ? $name : (1 === count($kinded) ? $kinded[0] : null);
+        $holding = function (array $names) use ($sets): array {
+            $out = [];
+            foreach ($sets as $set) {
+                foreach ($set['scheme'] ?? [] as $s) {
+                    if (in_array($s['name'] ?? null, $names, true)) {
+                        $out[] = (string)($set['name'] ?? '');
+                        break;
+                    }
+                }
+            }
+            return $out;
+        };
+
+        if (null !== $scheme) {
+            foreach ($sets as $set) {
+                $only = $set['scheme'] ?? [];
+                if (1 === count($only) && $scheme === ($only[0]['name'] ?? null)) {
+                    return $set;
+                }
+            }
+            $sending = $holding([$scheme]);
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
+                $sdkname . ": no set sends the auth scheme '" . $scheme . "' alone: name " .
+                (1 === count($sending) ? 'the set ' : 'one of the sets ') .
+                implode(', ', array_map(fn ($n) => "'" . $n . "'", $sending))));
         }
-        if (null === $found && 1 < count($kinded)) {
+
+        if (1 < count($kinded)) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_ambiguous',
                 $sdkname . ': the API declares ' . count($kinded) . " '" . $name .
-                "' schemes: name one of " . implode(', ', array_map(
-                    fn ($s) => (string)($s['name'] ?? ''), $kinded))));
-        }
-        if (null === $found) {
-            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
-                $sdkname . ": no auth scheme is named '" . $name . "': the API declares " .
-                (empty($names) ? 'none' : implode(', ', $names))));
+                "' schemes: name one of " . implode(', ', $holding($kinded))));
         }
 
-        // prepare_auth places a credential where the primary scheme does, and nowhere else.
-        $where = function (mixed $auth): string {
-            $in = is_array($auth) ? ($auth['in'] ?? null) : null;
-            return is_string($in) && '' !== $in ? $in : 'header';
-        };
-        $primary = self::read($config['options'] ?? null, 'auth.in');
-        $primary = is_string($primary) && '' !== $primary ? $primary : 'header';
-        if ('hmac' !== ($found['kind'] ?? null) && $where($found['auth'] ?? null) !== $primary) {
-            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_placement',
-                $sdkname . ": the auth scheme '" . $name . "' sends its credential in the " .
-                $where($found['auth'] ?? null) . ', and this client places one in the ' . $primary));
-        }
+        $names = array_values(array_filter(array_map(fn ($set) => (string)($set['name'] ?? ''), $sets),
+            fn ($n) => '' !== $n));
+        throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
+            $sdkname . ": no auth scheme is named '" . $name . "': the API declares " .
+            (empty($names) ? 'none' : implode(', ', $names))));
+    }
 
-        return $found;
+    // The chosen set's exchange in the feature's options, where the model's hold
+    // the primary's. A key bound to an option of its own goes to that option.
+    private static function set_exchange(array $config, array $cfgopts, array $set): array
+    {
+        $scheme = null;
+        $exchange = null;
+        foreach ($set['scheme'] ?? [] as $s) {
+            if (self::is_map($s['exchange'] ?? null)) {
+                $scheme = self::to_array_deep($s);
+                $exchange = $scheme['exchange'];
+                break;
+            }
+        }
+        $fopts = self::to_array_deep($config['feature']['secrets']['options'] ?? null);
+        if (null === $exchange || !self::is_map($fopts)) {
+            return [$config, $cfgopts];
+        }
+        $block = ProjectNameOption::featurePath('secrets', 'exchange');
+        $own = [];
+        $slot = is_array($scheme['slot'] ?? null) ? $scheme['slot'] : [];
+        foreach ($exchange as $key => $val) {
+            $bound = 'scope' === $key ? ($slot['scope'] ?? null) : null;
+            $at = is_string($bound) ? ProjectNameOption::path($bound)
+                : ProjectNameOption::featurePath('secrets', 'exchange.' . $key);
+            if ($block . '.' . $key === $at) {
+                $own[$key] = $val;
+            } else {
+                self::place($cfgopts, $at, $val);
+            }
+        }
+        $given = $fopts['exchange'] ?? [];
+        $fopts['exchange'] = self::overlay(is_array($given) ? $given : [], $own);
+        $config['feature']['secrets']['options'] = $fopts;
+        return [$config, $cfgopts];
     }
 
     // A copy of the config's options with the primary's auth options replaced by
     // the scheme's, each at its option's path.
     private static function scheme_auth(array $cfgopts, array $auth): array
     {
-        self::place($cfgopts, ProjectNameOption::path('auth'), []);
         foreach (self::SCHEME_AUTH as $key) {
             $path = ProjectNameOption::path('auth.' . $key);
             if (array_key_exists($key, $auth)) {
@@ -272,42 +400,32 @@ class ProjectNameMakeOptions
             }
         }
 
-        // `auth: null` switches auth off. A stored null does not survive
-        // validation, which replaces or rejects it, so it is withheld there
-        // and put back after: only a present null is a suppression.
-        $authpath = ProjectNameOption::path('auth');
-        $authsuppressed = self::present($options, $authpath) && null === self::walk($options, $authpath);
-
         $given = $options;
         $opts = self::to_array_deep(\Voxgig\Struct\Struct::clone($options));
         if (!is_array($opts)) {
             $opts = [];
         }
 
-        // The secret registry exists BEFORE validation, fed from the raw
-        // input, so the constructor's own rejection of a mistyped credential
-        // is clean too. An absent setting is left out of each layer.
-        $layer = function (mixed $node): array {
-            $out = [];
-            foreach (self::CLEAN as $key) {
-                $val = self::read($node, 'clean.' . $key);
-                if (null !== $val) {
-                    $out[$key] = $val;
+        // Registered BEFORE validation, so refusing a mistyped credential is
+        // clean too. A setting of another type than its default's is left to
+        // validation to refuse.
+        $cleandefaults = ProjectNameClean::defaults();
+        $cleanopts = $cleandefaults;
+        foreach ([$cfgopts, $opts] as $layer) {
+            foreach ($cleandefaults as $key => $dflt) {
+                $val = self::read($layer, 'clean.' . $key);
+                if (null !== $val && ProjectNameOption::kindOf($val) === ProjectNameOption::kindOf($dflt)) {
+                    $cleanopts[$key] = $val;
                 }
             }
-            return $out;
-        };
-        $cleancfg = ProjectNameClean::config(array_merge($layer($optspec), $layer($cfgopts), $layer($opts)));
+        }
+        $cleancfg = ProjectNameClean::config($cleanopts);
         $cleanctx = new ProjectNameContext(['cleancfg' => $cleancfg], null);
         self::add_settings($cleanctx, $opts);
         foreach ([self::read($cfgopts, 'clean.values'), self::read($opts, 'clean.values')] as $values) {
-            foreach (ProjectNameClean::splitvalues($values) as $raw) {
+            foreach (ProjectNameClean::clean_values($values) as $raw) {
                 ProjectNameClean::add($cleanctx, $raw);
             }
-        }
-
-        if ($authsuppressed) {
-            $opts = self::without($opts, $authpath);
         }
 
         // The feature option may be an ordered LIST of entries, whose position
@@ -334,27 +452,61 @@ class ProjectNameMakeOptions
         }
         self::add_secrets($cleanctx, $opts);
 
-        // Refused before validation: a moved or retired option, naming where it is set now.
+        // Refused before validation: an option in a former form, at a former
+        // path, retired, or a credential no scheme reads, saying why.
         $refused = ProjectNameOption::refusedOption($opts);
         if (null !== $refused) {
-            $rentry = $refused['entry'];
-            throw ProjectNameClean::call($cleanctx, $refused['moved']
-                ? $ctx->make_error('option_moved', $sdkname . ': the ' . $refused['at'] .
-                    ' option has moved: set ' . $rentry['path'] . ' instead')
-                : $ctx->make_error('option_retired', $sdkname . ': the ' . $refused['at'] .
-                    ' option is retired' . ('' === $rentry['retired'] ? '' : ': ' . $rentry['retired'])));
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error($refused['code'],
+                $sdkname . ': the ' . $refused['at'] . ' option ' . $refused['text']));
+        }
+
+        // Either switch puts the client in test mode; the mock transport is on
+        // unless the caller switched the feature off itself.
+        $testpath = ProjectNameOption::featurePath('test', 'active');
+        if (true === self::read($opts, 'test.active') && isset($config['feature']['test'])
+            && !self::present($opts, $testpath)) {
+            self::place($opts, $testpath, true);
+        }
+
+        // The chosen set's auth options and exchange sit beneath the caller's, as
+        // the primary's do. A set of several schemes places each where the API
+        // declares it.
+        $config = is_array($config) ? $config : [];
+        $chosen = self::auth_set($ctx, $cleanctx, $config, $given, $opts, $cfgopts, $sdkname);
+        $set = $chosen[0] ?? null;
+        if (null !== $set) {
+            $schemes = is_array($set['scheme'] ?? null) ? $set['scheme'] : [];
+            $lone = 1 === count($schemes) ? $schemes[0] : null;
+            $placed = null;
+            foreach (null === $lone ? self::SCHEME_AUTH : [] as $key) {
+                $val = self::read($given, 'auth.' . $key);
+                if (null === $placed && null !== $val && '' !== $val) {
+                    $placed = $key;
+                }
+            }
+            if (null !== $placed) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('set_placement',
+                    $sdkname . ": the auth set '" . ($set['name'] ?? '') . "' places each of its " .
+                    'schemes where the API declares it, so it takes no ' .
+                    ProjectNameOption::path('auth.' . $placed) . ' option'));
+            }
+            $secretname = self::walk($opts, ProjectNameOption::featurePath('secrets', 'name'));
+            if (null === $lone && isset($config['feature']['secrets']) && is_string($secretname)
+                && '' !== $secretname) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('secrets_name',
+                    $sdkname . ": the auth set '" . ($set['name'] ?? '') . "' asks the secrets feature " .
+                    "for each of its credentials by its option's id, so it takes no " .
+                    ProjectNameOption::featurePath('secrets', 'name') . ' option'));
+            }
+            if (null === $lone || is_array($lone['auth'] ?? null)) {
+                $cfgopts = self::scheme_auth($cfgopts, is_array($lone['auth'] ?? null) ? $lone['auth'] : []);
+            }
+            [$config, $cfgopts] = self::set_exchange($config, $cfgopts, $set);
         }
 
         $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath));
         if (null !== $fdefaults) {
             self::place($opts, $fpath, $fdefaults);
-        }
-
-        // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-        $scheme = self::auth_scheme($ctx, $cleanctx, is_array($config) ? $config : [],
-            $given, $authsuppressed, $sdkname);
-        if (is_array($scheme['auth'] ?? null)) {
-            $cfgopts = self::scheme_auth($cfgopts, $scheme['auth']);
         }
 
         // A key naming a real utility member REPLACES it; anything else is
@@ -378,18 +530,31 @@ class ProjectNameMakeOptions
 
         $sys_fetch = self::read($given, 'system.fetch');
 
+        // A header of the caller's replaces the default of its name in any case.
+        $defaults = self::read($cfgopts, 'headers');
+        $own = self::read($opts, 'headers');
+        if (is_array($defaults) && is_array($own)) {
+            ProjectNamePrepareHeaders::dropHeaders($defaults,
+                array_map(static fn($name) => strtolower((string)$name), array_keys($own)));
+            self::place($cfgopts, ProjectNameOption::path('headers'), $defaults);
+        }
+
         // An empty [] reads as a list and would clobber a map under merge.
-        $cfgopts = ProjectNameHelpers::empty_maps($cfgopts, $optspec);
-        $opts = ProjectNameHelpers::empty_maps($opts, $optspec);
-        $cfgopts_merge = empty($cfgopts) ? new \stdClass() : $cfgopts;
-        $opts_merge = empty($opts) ? new \stdClass() : $opts;
-        $merged = \Voxgig\Struct\Struct::merge([(object)[], $cfgopts_merge, $opts_merge]);
+        $merged = self::overlay(ProjectNameHelpers::empty_maps($cfgopts, $optspec),
+            ProjectNameHelpers::empty_maps($opts, $optspec));
+        $merged = self::is_map($merged) ? $merged : [];
+        foreach (self::typed() as $entry) {
+            if (!self::present($merged, $entry['path'])) {
+                self::place($merged, $entry['path'], $entry['default']);
+            }
+        }
         self::add_secrets($cleanctx, $merged);
         try {
-            $validated = \Voxgig\Struct\Struct::validate($merged, self::given_optspec($optspec, $merged));
+            $validated = \Voxgig\Struct\Struct::validate([] === $merged ? new \stdClass() : $merged,
+                self::given_optspec($optspec, $merged));
         } catch (\Throwable $err) {
-            ProjectNameClean::call($cleanctx, $err);
-            throw $err;
+            // The message quotes the offending value.
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('options_invalid', $err->getMessage()));
         }
         $opts = self::to_array_deep($validated);
         if (!is_array($opts)) {
@@ -400,31 +565,30 @@ class ProjectNameMakeOptions
             self::place($opts, ProjectNameOption::path('system.fetch'), $sys_fetch);
         }
 
-        // Restore the suppression the optspec default would otherwise erase.
-        if ($authsuppressed) {
-            self::place($opts, $authpath, null);
-        }
-
         foreach ($held as $path => $val) {
             self::place($opts, $path, $val);
         }
+
+        $authoff = false === self::read($opts, 'auth.active');
 
         $testmode = true === self::read($opts, 'test.active')
             || true === self::read($opts, 'feature.test.active');
 
         foreach ($testmode ? [] : ProjectNameSchema::option() as $entry) {
             $val = self::walk($opts, $entry['path']);
-            if (true === $entry['required'] && (null === $val || '' === $val)) {
+            // A feature's option is required only where that feature is active.
+            if (true === $entry['required'] && (null === $val || '' === $val)
+                && (!isset($entry['feature']) || self::feature_active($opts, $entry['feature']))) {
                 throw ProjectNameClean::call($cleanctx, $ctx->make_error('option_required',
                     $sdkname . ': the ' . $entry['path'] . ' option is required'));
             }
         }
 
         // A server named by the caller gives the base URL, unless the caller
-        // gave one, and its own variables' defaults.
+        // gave one, and its variables' defaults, beneath the caller's.
         $named = self::read($given, 'server.name');
         $givenbase = self::read($given, 'base');
-        $server = self::read($opts, 'server.name');
+        $variables = self::read($opts, 'server.variable');
         if (is_string($named)) {
             $found = null;
             $names = [];
@@ -446,21 +610,26 @@ class ProjectNameMakeOptions
             if (!is_string($givenbase) || $givenbase === '') {
                 self::place($opts, ProjectNameOption::path('base'), $found['url'] ?? null);
             }
-            $server = $found['variables'] ?? null;
+            $own = self::to_array_deep($found['variables'] ?? null);
+            $caller = self::read($given, 'server.variable');
+            $variables = self::overlay(is_array($own) ? $own : [],
+                self::to_array_deep(null === $caller ? [] : $caller));
+            self::place($opts, ProjectNameOption::path('server.variable'), $variables);
         }
-        $server = is_object($server) ? get_object_vars($server) : (is_array($server) ? $server : []);
+        $variables = is_object($variables) ? get_object_vars($variables)
+            : (is_array($variables) ? $variables : []);
 
         // Each placeholder of a templated base URL takes its server variable;
         // one left empty is refused, unless the client is in test mode, where
         // it reads "test-<name>".
         $base = self::read($opts, 'base');
         if (is_string($base) && strpos($base, '{') !== false) {
-            $vpath = ProjectNameOption::path('server.name');
+            $vpath = ProjectNameOption::path('server.variable');
             self::place($opts, ProjectNameOption::path('base'), preg_replace_callback(
                 '/\{([A-Za-z0-9_]+)\}/',
-                function ($m) use ($server, $testmode, $sdkname, $base, $cleanctx, $vpath) {
+                function ($m) use ($ctx, $variables, $testmode, $sdkname, $base, $cleanctx, $vpath) {
                     $name = $m[1];
-                    $val = $server[$name] ?? '';
+                    $val = $variables[$name] ?? '';
                     if (!is_string($val)) {
                         $val = '';
                     }
@@ -469,10 +638,10 @@ class ProjectNameMakeOptions
                             return 'test-' . $name;
                         }
                         // Its trace holds the raw options.
-                        throw ProjectNameClean::call($cleanctx, new \InvalidArgumentException(
+                        throw ProjectNameClean::call($cleanctx, $ctx->make_error('server_var_required',
                             $sdkname . ": the server variable '" . $name . "' is required: " .
                             "the API base URL is '" . $base . "' — pass " .
-                            self::passed($vpath, "['" . $name . "' => '...']") . ' in the SDK options'));
+                            self::passed($vpath, '{ ' . $name . ": '...' }") . ' in the SDK options'));
                     }
                     return $val;
                 },
@@ -499,33 +668,47 @@ class ProjectNameMakeOptions
             }
         }
 
-        // Refused without the credential the scheme needs, unless auth is off,
-        // the client is in test mode, or the secrets feature supplies it later.
-        $missing = [];
-        $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
+        // Where the project requires its credential, a client is refused without
+        // the chosen set's, unless auth is off, the client is in test mode, or the
+        // secrets or station feature supplies it later. With none chosen, every set
+        // is named.
+        $required = array_values(array_filter(is_array($config['sets'] ?? null) ? $config['sets'] : [],
+            fn ($s) => is_array($s) && is_array($s['credential'] ?? null) && [] !== $s['credential']));
+        $credential = null !== $set
+            ? array_map(fn ($id) => ProjectNameOption::path((string)$id),
+                is_array($set['credential'] ?? null) ? $set['credential'] : [])
             : \Voxgig\Struct\Struct::getprop($config, 'credential');
+        $missing = [];
         foreach (is_array($credential) ? $credential : [] as $path) {
             $val = self::walk($opts, (string)$path);
             if (!is_string($val) || $val === '') {
                 $missing[] = $path;
             }
         }
-        if (!empty($missing) && !$authsuppressed && !$testmode && !self::secrets_active($opts)) {
+        if (!empty($missing) && !$authoff && !$testmode && !self::secrets_active($opts)) {
+            $words = 'first' === ($chosen[1] ?? null) && 1 < count($required)
+                ? 'set ' . implode(', or ', array_map(fn ($s) => implode(' and ', array_map(
+                    fn ($id) => '`' . ProjectNameOption::path((string)$id) . '`', $s['credential'])), $required))
+                : 'set the ' . implode(' and ', $missing) . ' option' . (1 < count($missing) ? 's' : '');
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('auth_required',
-                $sdkname . ': the API requires a credential: set the ' . implode(' and ', $missing) .
-                ' option' . (1 < count($missing) ? 's' : '') . ', or, for a client that calls ' .
-                'only endpoints needing no credential, pass ' . self::pair($authpath, 'null')));
+                $sdkname . ': the API requires a credential: ' . $words . ', or, for a client that ' .
+                'calls only endpoints needing no credential, set ' . ProjectNameOption::path('auth.active') .
+                ' to false'));
         }
 
-        if (null !== $scheme && !$authsuppressed) {
-            self::place($opts, ProjectNameOption::path('auth.scheme'), $scheme['name'] ?? null);
-            if ('hmac' === ($scheme['kind'] ?? null) && !$testmode
+        if (null !== $set && !$authoff) {
+            self::place($opts, ProjectNameOption::path('auth.scheme'), $set['name'] ?? null);
+            $signs = null;
+            foreach (is_array($set['scheme'] ?? null) ? $set['scheme'] : [] as $s) {
+                $signs = $signs ?? ('hmac' === ($s['kind'] ?? null) ? $s : null);
+            }
+            if ([] !== ($set['credential'] ?? []) && null !== $signs && !$testmode
                 && true !== self::read($opts, 'feature.hmac.active')) {
                 $which = in_array('hmac', $generated, true)
                     ? 'is not active: set ' . ProjectNameOption::featurePath('hmac', 'active') . ', or'
                     : 'is not in this SDK:';
                 throw ProjectNameClean::call($cleanctx, $ctx->make_error('hmac_inactive',
-                    $sdkname . ": the auth scheme '" . ($scheme['name'] ?? '') . "' signs every " .
+                    $sdkname . ": the auth scheme '" . ($signs['name'] ?? '') . "' signs every " .
                     'request, and the hmac feature that signs ' . $which .
                     ' choose another scheme with ' . ProjectNameOption::path('auth.scheme')));
             }
@@ -556,7 +739,7 @@ class ProjectNameMakeOptions
         }
         $featureorder = array_merge($featureorder, $names);
 
-        // Beside the options, not in them: options_map hands them to callers.
+        // Beside the options, not in them: $client->options hands them to callers.
         $ctx->cleancfg = $cleancfg;
 
         // Again over the merged result: the config's own defaults can carry one.
@@ -566,7 +749,7 @@ class ProjectNameMakeOptions
         $ctx->optable = ProjectNameOption::makeOptionTable($opts, [
             'featureorder' => $featureorder,
             'testmode' => $testmode,
-            'scheme' => null === $scheme || $authsuppressed ? null : $scheme,
+            'set' => null === $set || $authoff ? null : $set,
             'allowmethod' => ProjectNameOption::allowSet(self::read($opts, 'allow.method')),
             'allowop' => ProjectNameOption::allowSet(self::read($opts, 'allow.op')),
         ]);
@@ -593,7 +776,8 @@ class ProjectNameMakeOptions
         return ProjectNameOption::present($node, $path);
     }
 
-    // Sets a value at a path, making the maps on the way.
+    // Sets a value at a path, making the maps absent on the way. A value on the
+    // way that is not a map is left for validation to refuse.
     private static function place(mixed &$node, string $path, mixed $value): void
     {
         $keys = explode('.', $path);
@@ -603,8 +787,11 @@ class ProjectNameMakeOptions
             if (!is_array($at)) {
                 $at = [];
             }
-            if (!is_array($at[$key] ?? null)) {
-                $at[$key] = [];
+            $next = $at[$key] ?? null;
+            if (null === $next || $next instanceof \stdClass) {
+                $at[$key] = (array)($next ?? []);
+            } elseif (!is_array($next) || ([] !== $next && array_is_list($next))) {
+                return;
             }
             $at = &$at[$key];
         }
@@ -636,6 +823,7 @@ class ProjectNameMakeOptions
         return $node;
     }
 
+    // A credential is one by its record, wherever the model moves it.
     private static function add_secrets(ProjectNameContext $cleanctx, mixed $opts): void
     {
         foreach (ProjectNameSchema::option() as $entry) {
@@ -655,19 +843,19 @@ class ProjectNameMakeOptions
         ProjectNameClean::add_options($cleanctx, $opts);
     }
 
-    // A value as a caller passes it at a path: `['a' => ['b' => value]]`.
+    // A value as a caller passes it at a path: `{ a: { b: value } }`.
     private static function passed(string $path, string $value): string
     {
-        return '[' . self::pair($path, $value) . ']';
+        foreach (array_reverse(explode('.', $path)) as $key) {
+            $value = '{ ' . $key . ': ' . $value . ' }';
+        }
+        return $value;
     }
 
-    private static function pair(string $path, string $value): string
+    // The options whose type the spec cannot default: lists and integers.
+    private static function typed(): array
     {
-        $keys = explode('.', $path);
-        $out = "'" . array_pop($keys) . "' => " . $value;
-        foreach (array_reverse($keys) as $key) {
-            $out = "'" . $key . "' => [" . $out . ']';
-        }
-        return $out;
+        return array_values(array_filter(ProjectNameSchema::option(),
+            fn (array $entry): bool => true === $entry['active'] && array_key_exists('default', $entry)));
     }
 }

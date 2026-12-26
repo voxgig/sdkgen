@@ -17,6 +17,8 @@ type Spec struct {
 	// The query parameters PrepareAuth placed: the credential, which the
 	// request sends and the entity's match leaves out.
 	AuthQuery []string
+	// Whether Path is a followed link's, not the route's.
+	Followed bool
 }
 
 func NewSpec(specmap map[string]any) *Spec {

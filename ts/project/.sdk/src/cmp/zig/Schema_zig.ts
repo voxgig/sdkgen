@@ -99,17 +99,30 @@ pub fn shared_entityspec() Value {
 })
 
 
+// As zig fmt writes an anonymous list: one item without inner spaces.
+function zigList(items: string[]): string {
+  return 1 === items.length ? '&.{' + items[0] + '}' : '&.{ ' + items.join(', ') + ' }'
+}
+
+
 // Only what differs from a blank entry is written.
 function optionEntry(entry: any): string {
   const text = (val: string) => stringLiteral(LANG, String(val))
   const fields = ['.id = ' + text(entry.id), '.slot = ' + entry.slot, '.path = ' + text(entry.path)]
   if (null != entry.home) fields.push('.home = ' + text(entry.home))
-  if (0 < entry.was.length) fields.push('.was = &.{ ' + entry.was.map(text).join(', ') + ' }')
+  if (0 < entry.was.length) fields.push('.was = ' + zigList(entry.was.map(text)))
   for (const flag of ['active', 'required', 'secret']) {
     if (true === entry[flag]) fields.push('.' + flag + ' = true')
   }
   if (null != entry.retired) fields.push('.retired = ' + text(entry.retired))
+  if (null != entry.unused) fields.push('.unused = ' + text(entry.unused))
+  if (null != entry.earlier) {
+    const earlier = entry.earlier
+    fields.push('.earlier = .{ ' + ['at', 'from', 'code', 'text']
+      .map((k) => '.' + k + ' = ' + text(earlier[k])).join(', ') + ' }')
+  }
   if (undefined !== entry.default) fields.push('.default = ' + text(JSON.stringify(entry.default)))
+  if (undefined !== entry.example) fields.push('.example = ' + text(JSON.stringify(entry.example)))
   if (null != entry.feature) fields.push('.feature = ' + text(entry.feature))
   if (null != entry.key) fields.push('.key = ' + text(entry.key))
   return '    .{ ' + fields.join(', ') + ' },\n'

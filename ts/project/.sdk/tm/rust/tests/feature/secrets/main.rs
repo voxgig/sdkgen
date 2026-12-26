@@ -11,7 +11,11 @@ use RUSTCRATE::{ProjectNameSDK, Value};
 
 #[path = "../../common/mod.rs"]
 mod common;
-use common::{at_home, at_path, keyed, UNKEYED};
+use common::{
+    at_home, at_path, credential as bound, fh_has_feature, keyed, path_of, place, scheme_of, schemes, set_ids,
+    set_of, sets, slot_ids, PLACING, UNKEYED,
+};
+use RUSTCRATE::utility::option::walk;
 
 const BASE: &str = "http://secrets.test/api";
 
@@ -20,7 +24,7 @@ const BASE: &str = "http://secrets.test/api";
 // The test harness has no skip of its own at run time, so the skip is a
 // printed reason.
 fn skipped_without_auth() -> bool {
-    if declares_auth() && keyed(Value::Noval).is_none() {
+    if declares_auth() && keyed(&Value::empty_map(), &PLACING).is_none() {
         println!("SKIP secrets: {}", UNKEYED);
         return true;
     }
@@ -38,7 +42,44 @@ fn declares_auth() -> bool {
 // Where the API's scheme signs, each client is pinned to one placing a key,
 // and the options go where this SDK's model sets them.
 fn keyed_or(opts: Value) -> Value {
-    at_path(&keyed(opts.clone()).unwrap_or(opts))
+    let opts = at_path(&opts);
+    keyed(&opts, &PLACING).unwrap_or(opts)
+}
+
+// The scheme these clients use, the option it reads its credential from, and
+// the name a memory provider holds it under.
+fn scheme() -> Value {
+    thread_local! {
+        static SCHEME: Value = keyed(&Value::empty_map(), &PLACING).map_or(Value::Noval, |opts| scheme_of(&opts));
+    }
+    SCHEME.with(|scheme| scheme.clone())
+}
+
+fn cred_id() -> String {
+    slot_ids(&scheme()).into_iter().next().unwrap_or_else(|| "apikey".to_string())
+}
+
+fn cred_env() -> String {
+    cred_id().split('.').collect::<Vec<&str>>().join("_").to_uppercase()
+}
+
+// The credential at its option, for the scheme these clients use.
+fn cred(value: Value, second: Value) -> Value {
+    bound(value, second, Some(&scheme()))
+}
+
+// Client options: the credential at the options its scheme binds, and the rest.
+fn with_cred(cred: Value, rest: Value) -> Value {
+    if let Value::Map(m) = &rest {
+        for (k, v) in m.borrow().iter() {
+            place(&cred, k, v.clone(), false);
+        }
+    }
+    cred
+}
+
+fn ops(names: &[&str]) -> Value {
+    Value::list(names.iter().map(|name| Value::str(*name)).collect())
 }
 
 // ---- the counted transport ---------------------------------------------
@@ -46,6 +87,8 @@ fn keyed_or(opts: Value) -> Value {
 #[derive(Clone)]
 struct Call {
     url: String,
+    // The headers as sent, by lower-cased name: a retry rewrites the request's own map.
+    headers: Vec<(String, String)>,
     auth: Option<String>,
     values: String,
     body: Option<String>,
@@ -141,8 +184,17 @@ impl Wire {
                     .join("\n"),
                 _ => String::new(),
             };
+            let headers = match getp(&fetchdef, "headers") {
+                Value::Map(m) => m
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| (k.to_lowercase(), v.as_str().unwrap_or_default().to_string()))
+                    .collect(),
+                _ => Vec::new(),
+            };
             w.calls.borrow_mut().push(Call {
                 url: url.clone(),
+                headers,
                 auth: placed(&url, &getp(&fetchdef, "headers")),
                 values,
                 body: get_str(&fetchdef, "body"),
@@ -229,12 +281,12 @@ fn response(status: i64, body: Value) -> Value {
 
 // Where the credential travels, as the config says prepare_auth places it,
 // and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: null` leaves no name to read.
+// a default client because a test's auth switched off leaves no name to read.
 fn cred_in() -> &'static str {
     static IN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     IN.get_or_init(|| {
-        match getp(&getp(&at_home(&getp(&RUSTCRATE::make_config(), "options")), "auth"), "in") {
-            Value::Str(s) if "query" == s || "cookie" == s => s,
+        match get_str(&getp(&scheme(), "auth"), "in") {
+            Some(s) if "query" == s || "cookie" == s => s,
             _ => "header".to_string(),
         }
     })
@@ -244,7 +296,7 @@ fn cred_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let client = RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval));
-        match getpath(&["auth", "name"], &at_home(&client.options_map())) {
+        match getpath(&["auth", "name"], &at_home(&client.options())) {
             Value::Str(s) if !s.is_empty() && "header" == cred_in() => s.to_ascii_lowercase(),
             Value::Str(s) if !s.is_empty() => s,
             _ => "authorization".to_string(),
@@ -317,12 +369,12 @@ fn cred_form() -> &'static (String, bool) {
         if "header" != cred_in() {
             return (String::new(), false);
         }
-        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map()), "auth");
+        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options()), "auth");
         let prefix = match getp(&auth, "prefix") {
             Value::Str(s) => s,
             _ => String::new(),
         };
-        (prefix, matches!(getp(&auth, "basic"), Value::Bool(true)))
+        (prefix, Some("basic") == get_str(&scheme(), "kind").as_deref())
     })
 }
 
@@ -376,6 +428,19 @@ fn try_sdk_with(
     secrets: Vec<(&str, Value)>,
     extra: Vec<(&str, Value)>,
 ) -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
+    try_sdk_opts(wire, secrets, jo(extra))
+}
+
+// `given` is client options at their ids, the credential's among them.
+fn sdk_opts(wire: &Wire, secrets: Vec<(&str, Value)>, given: Value) -> Rc<ProjectNameSDK> {
+    try_sdk_opts(wire, secrets, given).unwrap()
+}
+
+fn try_sdk_opts(
+    wire: &Wire,
+    secrets: Vec<(&str, Value)>,
+    given: Value,
+) -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
     let fopts = jo(vec![("active", Value::Bool(true))]);
     for (k, v) in secrets {
         RUSTCRATE::core::helpers::setp(&fopts, k, v);
@@ -383,15 +448,11 @@ fn try_sdk_with(
 
     let opts = jo(vec![
         ("base", Value::str(BASE)),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         ("feature", jo(vec![("secrets", fopts)])),
     ]);
-    for (k, v) in extra {
-        RUSTCRATE::core::helpers::setp(&opts, k, v);
-    }
-
-    ProjectNameSDK::new(keyed_or(opts))
+    ProjectNameSDK::new(keyed_or(with_cred(given, opts)))
 }
 
 fn providers(list: Vec<Value>) -> (&'static str, Value) {
@@ -405,6 +466,20 @@ fn memory(key: &str, value: &str) -> Value {
         ("kind", Value::str("memory")),
         ("values", jo(vec![(key, Value::str(value))])),
     ])
+}
+
+/// A `memory` provider holding each record by its id.
+fn memory_of(records: &[(String, String)]) -> Value {
+    let values = Value::empty_map();
+    for (id, value) in records {
+        RUSTCRATE::core::helpers::setp(&values, &env_of(id), Value::str(value));
+    }
+    jo(vec![("kind", Value::str("memory")), ("values", values)])
+}
+
+// The name a record is held under in an environment-keyed store.
+fn env_of(id: &str) -> String {
+    id.split('.').collect::<Vec<&str>>().join("_").to_uppercase()
 }
 
 /// A provider written as a plain callable - the Value-shaped half of the
@@ -421,7 +496,7 @@ where
 
 fn working() -> Value {
     callable(|name| {
-        if "apikey" == name {
+        if cred_id() == name {
             Value::str("RAWKEY01")
         } else {
             Value::Noval
@@ -488,11 +563,9 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
     let wire = Wire::new();
 
     // Not `sdk()`: the point is a client with the feature OFF.
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("OPTKEY01"), Value::str("PASS01")), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("OPTKEY01")),
-        ("secret", Value::str("PASS01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -500,11 +573,11 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(false)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -531,10 +604,9 @@ fn apikey_option_still_wins_over_the_chain() {
     // The explicit credential is a CLIENT option, not a feature option -
     // that is the whole point: `apikey` keeps its old meaning and the
     // feature seats it first in the chain.
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("OPTKEY01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("OPTKEY01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -542,11 +614,11 @@ fn apikey_option_still_wins_over_the_chain() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -561,13 +633,13 @@ fn apikey_option_still_wins_over_the_chain() {
         vec![
             Value::str("getfrom"),
             Value::str("options"),
-            Value::str("apikey"),
+            Value::str(cred_id()),
         ],
     );
     assert_eq!(
         got,
         Value::str("OPTKEY01"),
-        "the explicit apikey is not seated as the `options` memory store"
+        "the explicit credential is not seated as the `options` memory store"
     );
 }
 
@@ -577,7 +649,7 @@ fn an_omitted_apikey_defers_to_the_chain() {
         return;
     }
     let wire = Wire::new();
-    let client = sdk(&wire, vec![providers(vec![memory("APIKEY", "CHAINKEY01")])]);
+    let client = sdk(&wire, vec![providers(vec![memory(&cred_env(), "CHAINKEY01")])]);
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -587,10 +659,11 @@ fn an_omitted_apikey_defers_to_the_chain() {
 
     // The options map is FROZEN: the credential lives in feature state, and
     // a feature that wrote the shared options would be visible everywhere.
-    assert_eq!(
-        getp(&at_home(&client.options_map()), "apikey"),
-        Value::str(""),
-        "the feature must not write the shared options map"
+    let held = walk(&client.options(), &path_of(&cred_id()));
+    assert!(
+        matches!(&held, Value::Noval | Value::Null) || Value::str("") == held,
+        "the feature must not write the shared options map: {:?}",
+        held
     );
     assert_eq!(
         secrets_call(&client, vec![Value::str("credential")]),
@@ -604,10 +677,10 @@ fn a_resolved_key_is_placed_as_prepare_auth_places_it_the_secret_kept() {
         return;
     }
     let wire = Wire::new();
-    let client = sdk_with(
+    let client = sdk_opts(
         &wire,
-        vec![providers(vec![memory("APIKEY", "CHAINKEY05")])],
-        vec![("secret", Value::str("PASS01"))],
+        vec![providers(vec![memory(&cred_env(), "CHAINKEY05")])],
+        cred(Value::Noval, Value::str("PASS01")),
     );
 
     client
@@ -623,10 +696,9 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str(""), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -634,11 +706,11 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -647,19 +719,18 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
     credential_is(call_auth(&wire.api(), 0), "CHAINKEY01");
 }
 
-// `auth: null` - the documented way to disable auth outright, which
-// prepare_auth honours before it ever reads the apikey, and which the
-// transport injection must honour too.
+// Auth switched off, which prepare_auth honours before it ever reads the
+// credential, and which the transport injection must honour too.
 #[test]
-fn auth_null_suppresses_the_credential_chain_or_no_chain() {
+fn auth_switched_off_suppresses_the_credential_chain_or_no_chain() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new();
     let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
-        ("auth", Value::Null),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -667,7 +738,7 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
@@ -685,25 +756,20 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
         wire.trace()
     );
 
-    let opts = at_home(&client.options_map());
-    let suppressed = match &opts {
-        Value::Map(m) => matches!(m.borrow().get("auth"), Some(Value::Null)),
-        _ => false,
-    };
-    assert!(suppressed, "auth: null did not survive make_options");
+    // The switch survives option validation.
+    assert_eq!(walk(&client.options(), &path_of("auth.active")), Value::Bool(false));
 }
 
 #[test]
-fn auth_null_suppresses_an_explicit_apikey_too() {
+fn auth_switched_off_suppresses_an_explicit_credential_too() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("OPTKEY01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("OPTKEY01")),
-        ("auth", Value::Null),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -711,11 +777,11 @@ fn auth_null_suppresses_an_explicit_apikey_too() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -759,11 +825,13 @@ fn a_miss_falls_through_to_the_next_provider() {
     let client = sdk(
         &wire,
         vec![providers(vec![
-            callable(move |_name| {
-                *n.borrow_mut() += 1;
+            callable(move |name| {
+                if cred_id() == name {
+                    *n.borrow_mut() += 1;
+                }
                 Value::Noval
             }),
-            memory("APIKEY", "SECOND01"),
+            memory(&cred_env(), "SECOND01"),
         ])],
     );
 
@@ -789,7 +857,11 @@ fn a_callable_provider_is_accepted_verbatim() {
         &wire,
         vec![providers(vec![callable(move |name| {
             seen.borrow_mut().push(name.to_string());
-            Value::str("CUSTOM01")
+            if cred_id() == name {
+                Value::str("CUSTOM01")
+            } else {
+                Value::Noval
+            }
         })])],
     );
 
@@ -798,7 +870,7 @@ fn a_callable_provider_is_accepted_verbatim() {
         .expect("direct");
 
     credential_is(call_auth(&wire.api(), 0), "CUSTOM01");
-    assert_eq!(asked.borrow().clone(), vec!["apikey".to_string()]);
+    assert_eq!(asked.borrow().clone(), slot_ids(&scheme()));
 }
 
 // ---- FAIL-CLOSED: a provider ERROR is not a miss -------------------------
@@ -1078,11 +1150,16 @@ fn a_selected_plugin_kind_is_in_the_sdk_vocabulary() {
         return;
     }
 
+    // The memory store comes FIRST and holds every record the set asks for, so
+    // sekreto's first-hit rule answers from it and the vault is never contacted.
+    let ids = slot_ids(&scheme());
+    let held: Vec<(String, String)> =
+        ids.iter().enumerate().map(|(i, id)| (id.clone(), format!("VOCAB0{}", i + 1))).collect();
     let wire = Wire::new();
     let client = sdk(
         &wire,
         vec![providers(vec![
-            memory("APIKEY", "VOCAB01"),
+            memory_of(&held),
             jo(vec![
                 ("kind", Value::str("hashicorp")),
                 ("addr", Value::str("https://vault.test")),
@@ -1096,7 +1173,7 @@ fn a_selected_plugin_kind_is_in_the_sdk_vocabulary() {
         .expect("direct");
 
     assert_eq!(wire.api().len(), 1, "the chain was refused: {}", wire.trace());
-    credential_is(call_auth(&wire.api(), 0), "VOCAB01");
+    paired_is(call_auth(&wire.api(), 0), "VOCAB01", if 1 < ids.len() { "VOCAB02" } else { "" });
 }
 
 
@@ -1114,12 +1191,14 @@ fn a_provider_recovers_after_a_transient_failure() {
 
     let client = sdk(
         &wire,
-        vec![providers(vec![callable(move |_name| {
+        vec![providers(vec![callable(move |name| {
             *n.borrow_mut() += 1;
             if 1 == *n.borrow() {
                 jo(vec![("__err__", Value::str(BROKEN_MSG))])
-            } else {
+            } else if cred_id() == name {
                 Value::str("RECOVERED01")
+            } else {
+                Value::Noval
             }
         })])],
     );
@@ -1156,7 +1235,10 @@ fn cache_false_asks_the_chain_on_every_request() {
         &wire,
         vec![
             ("cache", Value::Bool(false)),
-            providers(vec![callable(move |_name| {
+            providers(vec![callable(move |name| {
+                if cred_id() != name {
+                    return Value::Noval;
+                }
                 *n.borrow_mut() += 1;
                 Value::str(format!("KEY{}", n.borrow()))
             })]),
@@ -1195,7 +1277,10 @@ fn cache_true_re_asks_after_a_miss() {
 
     let client = sdk(
         &wire,
-        vec![providers(vec![callable(move |_name| {
+        vec![providers(vec![callable(move |name| {
+            if cred_id() != name {
+                return Value::Noval;
+            }
             *n.borrow_mut() += 1;
             if *p.borrow() {
                 Value::str("LATEKEY01")
@@ -1245,7 +1330,10 @@ fn cache_true_keeps_a_hit() {
 
     let client = sdk(
         &wire,
-        vec![providers(vec![callable(move |_name| {
+        vec![providers(vec![callable(move |name| {
+            if cred_id() != name {
+                return Value::Noval;
+            }
             *n.borrow_mut() += 1;
             Value::str("STABLEKEY01")
         })])],
@@ -1279,7 +1367,10 @@ fn an_uncached_miss_retracts_the_credential() {
         &wire,
         vec![
             ("cache", Value::Bool(false)),
-            providers(vec![callable(move |_name| {
+            providers(vec![callable(move |name| {
+                if cred_id() != name {
+                    return Value::Noval;
+                }
                 *n.borrow_mut() += 1;
                 if 1 == *n.borrow() {
                     Value::str("ONCE01")
@@ -1365,12 +1456,17 @@ fn exchange(extra: Vec<(&str, Value)>) -> (&'static str, Value) {
 }
 
 fn exchange_sdk(wire: &Wire, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    exchange_sdk_with(wire, extra, Value::empty_map())
+}
+
+// `sdkopts` is client options beside the feature's own.
+fn exchange_sdk_with(wire: &Wire, extra: Vec<(&str, Value)>, sdkopts: Value) -> Rc<ProjectNameSDK> {
     let mut opts: Vec<(&str, Value)> = vec![
         ("name", Value::str("refresh_token")),
         providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
     ];
     opts.extend(extra);
-    sdk(wire, opts)
+    sdk_opts(wire, opts, sdkopts)
 }
 
 fn bodyof(call: &Call) -> Value {
@@ -1406,14 +1502,16 @@ fn the_refresh_token_buys_an_access_token_and_the_request_carries_it() {
 }
 
 #[test]
-fn an_explicit_exchange_refresh_wins_over_the_chain() {
+fn an_explicit_refresh_option_wins_over_the_chain() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new();
-    let client = exchange_sdk(
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    let client = exchange_sdk_with(
         &wire,
-        vec![exchange(vec![("refresh", Value::str("EXPLICIT01"))])],
+        vec![exchange(vec![("url", Value::str(format!("{}/auth/token", BASE)))])],
+        jo(vec![("refresh", Value::str("EXPLICIT01"))]),
     );
 
     client
@@ -1477,14 +1575,14 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
         return;
     }
     let wire = Wire::new().apistatus(&[401, 200]);
-    let client = sdk_with(
+    let client = sdk_opts(
         &wire,
         vec![
             ("name", Value::str("refresh_token")),
             providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
             exchange(vec![]),
         ],
-        vec![("secret", Value::str("PASS01"))],
+        cred(Value::Noval, Value::str("PASS01")),
     );
 
     client
@@ -1509,7 +1607,7 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
         .get_utility()
         .clean(&rootctx, &Value::str(format!("credential {}", held)));
     let surfaces = [
-        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options(), None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
     ];
     let leaks = surfaces
@@ -1524,36 +1622,52 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     assert_eq!(leaks, 0, "the placed credential was carried out: {:?}", surfaces);
 }
 
-// Whichever scheme the client chose, and whatever it says of Basic, the
-// re-placed token is what prepare_auth places with it as the credential.
+// Whichever scheme the client chose, the re-placed token is what
+// prepare_auth places with it as the credential.
 #[test]
 fn a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options() {
     if skipped_without_auth() {
         return;
     }
-    let auths = [jo(vec![]), jo(vec![("basic", Value::Bool(true))])];
+    let all = schemes();
+    let place_of = |s: &Value| {
+        get_str(&getp(s, "auth"), "in").filter(|at| !at.is_empty()).unwrap_or_else(|| "header".to_string())
+    };
+    let primary = all.first().map_or_else(|| "header".to_string(), place_of);
+    let ours = get_str(&scheme(), "name");
+    let mut auths = vec![Value::empty_map()];
+    for s in &all {
+        let name = get_str(s, "name").unwrap_or_default();
+        let placing = get_str(s, "kind").is_some_and(|kind| PLACING.contains(&kind.as_str()));
+        if !name.is_empty() && Some(&name) != ours.as_ref() && placing && place_of(s) == primary {
+            auths.push(jo(vec![("scheme", Value::str(name))]));
+        }
+    }
     let count = auths.len();
     for auth in auths {
         let shown = RUSTCRATE::utility::voxgigstruct::stringify(&auth, None, false);
+        let chosen = get_str(&auth, "scheme")
+            .and_then(|name| all.iter().find(|s| get_str(s, "name").as_deref() == Some(name.as_str())).cloned())
+            .unwrap_or_else(scheme);
+        let sdkopts = || with_cred(
+            bound(Value::Noval, Value::str("PASS01"), Some(&chosen)),
+            jo(vec![("auth", RUSTCRATE::utility::voxgigstruct::clone(&auth))]),
+        );
         let wire = Wire::new().apistatus(&[401, 200]);
-        let client = sdk_with(
+        let client = sdk_opts(
             &wire,
             vec![
                 ("name", Value::str("refresh_token")),
                 providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
                 exchange(vec![]),
             ],
-            vec![("secret", Value::str("PASS01")), ("auth", RUSTCRATE::utility::voxgigstruct::clone(&auth))],
+            sdkopts(),
         );
         client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
 
         let fetchdef = RUSTCRATE::test_sdk(
             Value::Noval,
-            keyed_or(jo(vec![
-                ("secret", Value::str("PASS01")),
-                ("auth", auth),
-                ("apikey", Value::str("ACCESS02")),
-            ])),
+            keyed_or(with_cred(bound(Value::str("ACCESS02"), Value::str("PASS01"), Some(&chosen)), sdkopts())),
         )
         .prepare(jo(vec![("path", Value::str("/"))]))
         .expect("prepare");
@@ -1766,10 +1880,9 @@ fn an_explicit_apikey_is_spent_before_anything_is_bought() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("HELDTOKEN01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("HELDTOKEN01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -1783,7 +1896,7 @@ fn an_explicit_apikey_is_spent_before_anything_is_bought() {
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1799,10 +1912,9 @@ fn a_held_apikey_that_has_expired_falls_through_to_the_exchange() {
         return;
     }
     let wire = Wire::new().apistatus(&[401, 200]);
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("STALETOKEN01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("STALETOKEN01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -1816,7 +1928,7 @@ fn a_held_apikey_that_has_expired_falls_through_to_the_exchange() {
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1878,15 +1990,15 @@ fn a_failing_token_endpoint_surfaces_the_api_refusal_not_a_spin() {
 }
 
 #[test]
-fn exchange_auth_null_suppresses_and_is_never_retried() {
+fn exchange_auth_switched_off_suppresses_and_is_never_retried() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new().apistatus(&[401]);
     let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
-        ("auth", Value::Null),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -1940,7 +2052,7 @@ fn the_exchange_goes_through_the_sdk_transport_when_no_system_fetch_is_given() {
     // immediately rather than hanging on a timeout.
     let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str("http://127.0.0.1:1/api")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         (
             "feature",
             jo(vec![(
@@ -2092,11 +2204,14 @@ impl Origins {
     }
 
     fn client(&self, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
-        let mut xopts = vec![("refresh", Value::str(REFRESH))];
+        // Pinned, since a scheme holding `refresh` buys where its definition says.
+        let url = format!("{}/auth/token", self.base);
+        let mut xopts: Vec<(&str, Value)> = vec![("url", Value::str(url))];
         xopts.extend(extra);
         ProjectNameSDK::new(keyed_or(jo(vec![
             ("base", Value::str(self.base.clone())),
-            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("refresh", Value::str(REFRESH)),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
             (
                 "feature",
                 jo(vec![(
@@ -2271,7 +2386,7 @@ fn test_mode_buys_nothing_and_needs_no_token_endpoint() {
         Value::Noval,
         keyed_or(jo(vec![
             ("base", Value::str(BASE)),
-            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
             ("system", jo(vec![("fetch", wire.fetch())])),
             (
                 "feature",
@@ -2307,7 +2422,7 @@ fn exchange_off_leaves_the_feature_exactly_as_it_was() {
         return;
     }
     let wire = Wire::new();
-    let client = sdk(&wire, vec![providers(vec![memory("APIKEY", "PLAINKEY01")])]);
+    let client = sdk(&wire, vec![providers(vec![memory(&cred_env(), "PLAINKEY01")])]);
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -2360,6 +2475,18 @@ fn grant(extra: Vec<(&str, Value)>) -> Vec<(&'static str, Value)> {
     vec![providers(vec![client_store()]), (key, value)]
 }
 
+// The form codec's serialisation of one value, as the grant body carries it.
+fn form_part(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'*' | b'-' | b'.' | b'_' => (b as char).to_string(),
+            b' ' => "+".to_string(),
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
+}
+
 // Every purchase was the grant: this form body, and the client's own Basic
 // credentials.
 fn granted(wire: &Wire, body: &str, pair: &str) -> usize {
@@ -2386,7 +2513,7 @@ fn the_client_credentials_grant() {
     // The grant posts a form body with Basic client authentication, and the
     // request carries the token.
     let wire = Wire::new();
-    sdk(&wire, grant(vec![("scope", Value::str("payments:read accounts"))]))
+    sdk_opts(&wire, grant(vec![]), jo(vec![("client", jo(vec![("scope", Value::str("payments:read accounts"))]))]))
         .direct(thing())
         .expect("direct");
     assert_eq!(wire.token().len(), 1);
@@ -2404,17 +2531,30 @@ fn the_client_credentials_grant() {
     bought += granted(&wire, GRANT, &pair);
     credential_is(call_auth(&wire.api(), 1), "ACCESS01");
 
-    // An explicit clientid and clientsecret win over the chain.
-    let wire = Wire::new();
-    let client = sdk(
-        &wire,
-        grant(vec![
-            ("clientid", Value::str("EXPLICITID01")),
-            ("clientsecret", Value::str("EXPLICITSECRET01")),
-        ]),
-    );
-    client.direct(thing()).expect("direct");
-    bought += granted(&wire, GRANT, &basic("EXPLICITID01:EXPLICITSECRET01"));
+    // An explicit client.id and client.secret win over the chain.
+    let explicit = || {
+        jo(vec![("client", jo(vec![
+            ("id", Value::str("EXPLICITID01")),
+            ("secret", Value::str("EXPLICITSECRET01")),
+        ]))])
+    };
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    let given = with_cred(explicit(), jo(vec![("base", Value::str(BASE))]));
+    let declared = items(&set_of(&at_path(&given)), "scheme")
+        .iter()
+        .map(|scheme| getp(scheme, "exchange"))
+        .find(|x| matches!(x, Value::Map(_)))
+        .unwrap_or(Value::Noval);
+    let wire = Wire::new().tokenpath(&token_path(&declared), "access_token");
+    let client = sdk_opts(&wire, grant(vec![]), explicit());
+    let res = client.direct(thing()).expect("direct");
+    assert_eq!(getp(&res, "ok"), Value::Bool(true), "the request failed: {:?}", get_str(&res, "err"));
+    assert_eq!(wire.token().len(), 1, "expected one purchase");
+    if let Some(url) = get_str(&declared, "url") {
+        assert_eq!(wire.token()[0].url, url);
+    }
+    let scope = get_str(&declared, "scope").map_or(String::new(), |scope| format!("&scope={}", form_part(&scope)));
+    bought += granted(&wire, &format!("{}{}", GRANT, scope), &basic("EXPLICITID01:EXPLICITSECRET01"));
     assert_eq!(
         secrets_call(
             &client,
@@ -2474,7 +2614,7 @@ fn the_client_credentials_grant() {
         }
         let client = ProjectNameSDK::new(keyed_or(jo(vec![
             ("base", Value::str("http://127.0.0.1:9/api")),
-            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
             ("feature", jo(vec![("secrets", fopts)])),
         ])))
         .unwrap();
@@ -2496,7 +2636,7 @@ fn the_client_credentials_grant() {
         getonly += 1;
     }
 
-    // The client credentials stay in the feature: options_map and an error
+    // The client credentials stay in the feature: options() and an error
     // hold none of them. Bought, refused, and the second purchase fails: the
     // refusal is the answer. Then the first purchase fails.
     let wire = Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]);
@@ -2517,7 +2657,7 @@ fn the_client_credentials_grant() {
         &Value::str(format!("id {}, secret {}, basic {}", CLIENTID, CLIENTSECRET, pair)),
     );
     let surfaces = vec![
-        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options(), None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&failed, None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&broken, None, false),
         brokenerr,
@@ -2537,7 +2677,7 @@ fn the_client_credentials_grant() {
     );
 }
 
-// Off by the config where it declares no auth, else by `auth: null`: either
+// Off by the config where it declares no auth, else by switching auth off: either
 // way the feature places no credential, buys no token and retries nothing.
 #[test]
 fn auth_off_places_no_credential_and_buys_no_token() {
@@ -2549,10 +2689,13 @@ fn auth_off_places_no_credential_and_buys_no_token() {
     };
     let mut sent: Vec<Call> = Vec::new();
     let mut bought = 0;
+    let mut unnamed = 0;
 
-    let scenarios: Vec<(&str, Vec<(&str, Value)>, Vec<(&str, Value)>, i64)> = vec![
-        ("a key the chain resolves", vec![providers(vec![memory("APIKEY", "OFFKEY01")])], vec![], 200),
-        ("an explicit apikey", vec![], vec![("apikey", Value::str("OFFKEY02"))], 200),
+    // An unnamed exchange names its secret as with auth on, by the scheme's
+    // credential option, or not at all where the API declares no scheme.
+    let scenarios: Vec<(&str, Vec<(&str, Value)>, Value, i64)> = vec![
+        ("a key the chain resolves", vec![providers(vec![memory(&cred_env(), "OFFKEY01")])], Value::empty_map(), 200),
+        ("an explicit credential", vec![], cred(Value::str("OFFKEY02"), Value::Noval), 200),
         (
             "a refusal",
             vec![
@@ -2560,17 +2703,29 @@ fn auth_off_places_no_credential_and_buys_no_token() {
                 providers(vec![memory("REFRESH_TOKEN", "OFFREFRESH01")]),
                 exchange(vec![]),
             ],
-            vec![],
+            Value::empty_map(),
+            401,
+        ),
+        (
+            "an unnamed refresh exchange",
+            vec![exchange(vec![])],
+            jo(vec![("refresh", Value::str("OFFREFRESH01"))]),
+            401,
+        ),
+        (
+            "an unnamed client credentials exchange",
+            vec![exchange(vec![("grant", Value::str("client_credentials"))])],
+            jo(vec![("client", jo(vec![("id", Value::str("OFFKEY01")), ("secret", Value::str("OFFKEY02"))]))]),
             401,
         ),
     ];
 
-    for (what, fopts, mut extra, status) in scenarios {
+    for (what, fopts, extra, status) in scenarios {
         if declared {
-            extra.push(("auth", Value::Null));
+            place(&extra, "auth.active", Value::Bool(false), false);
         }
         let wire = Wire::new().apistatus(&[status]);
-        let client = sdk_with(&wire, fopts, extra);
+        let client = sdk_opts(&wire, fopts, extra);
 
         let _ = client.direct(jo(vec![("path", Value::str("/thing"))]));
 
@@ -2586,6 +2741,9 @@ fn auth_off_places_no_credential_and_buys_no_token() {
 
         sent.extend(wire.api());
         bought += wire.token().len();
+        if what.starts_with("an unnamed") {
+            unnamed += 1;
+        }
     }
 
     println!(
@@ -2595,6 +2753,7 @@ fn auth_off_places_no_credential_and_buys_no_token() {
         sent.iter().filter(|c| carries(c)).count(),
         bought
     );
+    println!("secrets: auth off with an unnamed exchange: {} client(s) built", unnamed);
 }
 
 // A list call through the whole pipeline: the auth step, the secrets transport
@@ -2637,11 +2796,11 @@ fn a_refusal_reads_bare_with_the_feature_active() {
     if skipped_without_auth() {
         return;
     }
-    let allow = || vec![("allow", jo(vec![("op", Value::str("direct,graphql,list"))]))];
+    let allow = || vec![("allow", jo(vec![("op", ops(&["direct", "graphql", "list"]))]))];
     let mut seen = [0, 0, 0];
 
     let wire = Wire::new().apistatus(&[401]);
-    let msg = refusal(&sdk_with(&wire, vec![providers(vec![memory("APIKEY", "BAREKEY01")])], allow()));
+    let msg = refusal(&sdk_with(&wire, vec![providers(vec![memory(&cred_env(), "BAREKEY01")])], allow()));
     assert!(bare(&msg), "expected a bare message, got: {}", msg);
     credential_is(call_auth(&wire.api(), 0), "BAREKEY01");
     seen[0] += 1;
@@ -2666,4 +2825,763 @@ fn a_refusal_reads_bare_with_the_feature_active() {
 
     println!("secrets: 401 bare with a resolved credential: {}, after a purchase: {}, with none: {}",
         seen[0], seen[1], seen[2]);
+}
+
+// ---- beside a credential the caller set -----------------------------------
+
+// A header name in lower case, and with its first letter upper case.
+fn spellings(name: &str) -> Vec<String> {
+    let lower = name.to_lowercase();
+    vec![lower.clone(), lower[..1].to_uppercase() + &lower[1..]]
+}
+
+fn header(name: &str, value: &str) -> Value {
+    jo(vec![(name, Value::str(value))])
+}
+
+// The values a request carries under a header name, however it was spelled.
+fn values_of(call: &Call, name: &str) -> Vec<String> {
+    call.headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone()).collect()
+}
+
+// Where a scheme sends its credential, and under what name, a header's in lower case.
+fn sent_at(scheme: &Value) -> (String, String) {
+    let auth = getp(scheme, "auth");
+    let place = get_str(&auth, "in").filter(|place| !place.is_empty()).unwrap_or_else(|| "header".to_string());
+    let name = get_str(&auth, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| "Authorization".to_string());
+    if "header" == place {
+        return (place, name.to_lowercase());
+    }
+    (place, name)
+}
+
+// The option that sets a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+fn ways(scheme: &Value, value: &str) -> Vec<(&'static str, Value)> {
+    let (place, name) = sent_at(scheme);
+    let (key, text) = match place.as_str() {
+        "query" => return vec![("params", header(&name, value))],
+        "cookie" => ("cookie".to_string(), format!("theme=dark; {}={}", name, value)),
+        _ => (name, value.to_string()),
+    };
+    spellings(&key).iter().map(|own| ("headers", header(own, &text))).collect()
+}
+
+// Where the credential goes, as a scheme declares it.
+fn owned() -> Value {
+    jo(vec![("auth", jo(vec![("in", Value::str(cred_in())), ("name", Value::str(cred_name()))]))])
+}
+
+const STATES: [&str; 4] = ["option", "empty", "key", "token"];
+
+// A client: the key as its option with the feature off, or the feature on with
+// a chain that resolves nothing, the key, or a refresh token that buys one.
+fn sdk_in(wire: &Wire, state: &str, given: Value) -> Rc<ProjectNameSDK> {
+    match state {
+        "option" => {
+            let given = with_cred(cred(Value::str("HELDKEY01"), Value::str("PASS01")), given);
+            sdk_opts(wire, vec![("active", Value::Bool(false))], given)
+        }
+        "key" => sdk_opts(wire, vec![providers(vec![memory(&cred_env(), "HELDKEY01")])], given),
+        "token" => exchange_sdk_with(wire, vec![exchange(vec![])], given),
+        _ => sdk_opts(wire, vec![providers(vec![])], given),
+    }
+}
+
+// A value that went out as a credential is one the cleaned copies mask.
+fn registered(client: &Rc<ProjectNameSDK>, value: &str) -> bool {
+    let cleaned = client.get_utility().clean(&client.get_root_ctx(), &header("probe", value));
+    !format!("{:?}", cleaned).contains(value)
+}
+
+// An operation that declares the scheme's name as an argument, which its match
+// gives or not, through the steps it takes to its response.
+fn operate(client: &Rc<ProjectNameSDK>, scheme: &Value, reqmatch: Value) {
+    let (place, name) = sent_at(scheme);
+    let arg = jo(vec![("name", Value::str(&name)), ("orig", Value::str(&name)), ("kind", Value::str(&place))]);
+    let point = jo(vec![
+        ("parts", ja(vec![Value::str("thing")])),
+        ("args", jo(vec![("params", ja(vec![])), (&place, ja(vec![arg]))])),
+        ("params", ja(vec![])),
+        ("alias", jo(vec![])),
+        ("transform", jo(vec![])),
+    ]);
+    let utility = client.get_utility();
+    let ctx = utility.make_context(
+        CtxSpec {
+            opname: Some("load".to_string()),
+            point: Some(point),
+            reqmatch: Some(reqmatch),
+            ..Default::default()
+        },
+        Some(&client.get_root_ctx()),
+    );
+    utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_request(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+}
+
+#[test]
+fn what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing() {
+    if skipped_without_auth() {
+        return;
+    }
+    let (mut own, mut kept) = (0, 0);
+    let scheme = owned();
+    for state in STATES {
+        for way in ways(&scheme, "OWN01") {
+            let wire = Wire::new().apistatus(&[401]);
+            let client = sdk_in(&wire, state, Value::empty_map());
+            let calls = if "query" == cred_in() {
+                vec![("query", header(cred_name(), "OWN01")), ("path", Value::Str(format!("/thing?{}=OWN01", cred_name())))]
+            } else {
+                vec![("ctrl", jo(vec![way.clone()])), way.clone()]
+            };
+            for call in calls {
+                client.direct(jo(vec![("path", Value::str("/thing")), call])).expect("direct answers");
+            }
+            // A query argument is not the call's own.
+            let argued = "query" != cred_in();
+            if argued {
+                operate(&client, &scheme, header(cred_name(), "OWN01"));
+            }
+
+            assert_eq!(wire.token().len(), 0, "{}: a token was bought", state);
+            assert_eq!(wire.api().len(), if argued { 3 } else { 2 }, "{}: a refusal was retried", state);
+            for call in wire.api() {
+                own += 1;
+                assert_eq!(carried(&call, &scheme).as_deref(), Some("OWN01"),
+                    "{}: {:?}: {} {:?}", state, way, call.url, call.headers);
+                kept += 1;
+            }
+        }
+    }
+    println!("secrets: the call's own {} kept on {} of {} request(s)", cred_in(), kept, own);
+}
+
+#[test]
+fn what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else() {
+    if skipped_without_auth() {
+        return;
+    }
+    let (mut sent, mut replaced) = (0, 0);
+    let scheme = owned();
+    let mut cases: Vec<(Vec<(&str, Value)>, Value)> =
+        ways(&scheme, "OWN01").into_iter().map(|way| (vec![way], Value::Noval)).collect();
+    // A query argument does as the client's own parameter.
+    if "query" == cred_in() {
+        cases.push((vec![], header(cred_name(), "OWN01")));
+    }
+    for on in [true, false] {
+        for state in STATES {
+            for way in &cases {
+                let given = jo(way.0.clone());
+                if !on {
+                    place(&given, "auth", jo(vec![("active", Value::Bool(false))]), false);
+                }
+                let wire = Wire::new().apistatus(&[401]);
+                let client = sdk_in(&wire, state, given);
+                operate(&client, &scheme, way.1.clone());
+
+                let which = format!("auth {}, {}: {:?}", on, state, way);
+                let bought = on && "token" == state;
+                let held = on && "empty" != state;
+                assert_eq!(wire.token().len(), if bought { 2 } else { 0 }, "{}", which);
+                assert_eq!(wire.api().len(), if bought { 2 } else { 1 }, "{}", which);
+                for (i, call) in wire.api().iter().enumerate() {
+                    let value = carried(call, &scheme);
+                    if held {
+                        let token = if bought { format!("ACCESS0{}", 1 + i) } else { "HELDKEY01".to_string() };
+                        paired_is(value, &token, if "option" == state { "PASS01" } else { "" });
+                        replaced += 1;
+                    } else {
+                        assert_eq!(value.as_deref(), Some("OWN01"), "{}: {} {:?}", which, call.url, call.headers);
+                        sent += 1;
+                    }
+                }
+                if way.0.is_empty() {
+                    assert_eq!(registered(&client, "OWN01"), !held, "{}", which);
+                }
+            }
+        }
+    }
+    println!("secrets: the client's {} sent on {} request(s), replaced on {}", cred_in(), sent, replaced);
+}
+
+
+// ---- sets -----------------------------------------------------------------
+//
+// These cases send real requests through the Wire, not prepare(): this port
+// resolves the chain at the transport, where it places each scheme of the set.
+
+fn items(node: &Value, key: &str) -> Vec<Value> {
+    match getp(node, key) {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn kind_is(scheme: &Value, kind: &str) -> bool {
+    get_str(scheme, "kind").as_deref() == Some(kind)
+}
+
+// The kinds of scheme that send a key as given, and those that buy a token.
+const RAWKINDS: [&str; 2] = ["apikey", "bearer"];
+const BUYING: [&str; 2] = ["client", "refresh"];
+
+fn kind_in(scheme: &Value, kinds: &[&str]) -> bool {
+    kinds.iter().any(|kind| kind_is(scheme, kind))
+}
+
+// Whether each record of a set has an environment name of its own.
+fn env_apart(set: &Value) -> bool {
+    let ids = set_ids(set);
+    ids.iter().map(|id| env_of(id)).collect::<std::collections::BTreeSet<String>>().len() == ids.len()
+}
+
+// A set of several schemes that each place a key as given.
+fn raw_set(check: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    sets().into_iter().find(|set| {
+        let held = items(set, "scheme");
+        1 < held.len() && held.iter().all(|scheme| kind_in(scheme, &RAWKINDS)) && check(set)
+    })
+}
+
+// The set of one scheme of this kind, where it passes the check.
+fn lone_set(kind: &str, check: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    sets().into_iter().find(|set| {
+        let held = items(set, "scheme");
+        1 == held.len() && kind_is(&held[0], kind) && check(&held[0])
+    })
+}
+
+// What a request carries under one scheme of a set, where that scheme places it.
+fn carried(call: &Call, scheme: &Value) -> Option<String> {
+    let (place, name) = sent_at(scheme);
+    let mut found: Vec<String> = Vec::new();
+    if "query" == place {
+        let query = call.url.split_once('?').map_or("", |(_, query)| query);
+        for pair in query.split('&') {
+            let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
+            if name == pct_decode(key) {
+                found.push(pct_decode(val));
+            }
+        }
+    } else if "cookie" == place {
+        for piece in values_of(call, "cookie").join(", ").split(';') {
+            let (key, val) = piece.trim().split_once('=').unwrap_or((piece.trim(), ""));
+            if name == key {
+                found.push(val.to_string());
+            }
+        }
+    } else {
+        found.extend(values_of(call, &name));
+    }
+    if found.is_empty() {
+        None
+    } else {
+        Some(found.join(", "))
+    }
+}
+
+fn formed(scheme: &Value, value: &str) -> String {
+    let auth = getp(scheme, "auth");
+    let header = "header" == get_str(&auth, "in").unwrap_or_else(|| "header".to_string());
+    let prefix = if header { get_str(&auth, "prefix").unwrap_or_default() } else { String::new() };
+    if prefix.is_empty() {
+        value.to_string()
+    } else {
+        format!("{} {}", prefix, value)
+    }
+}
+
+// Options holding each value at the path of its option.
+fn holding(records: &[(String, &str)]) -> Value {
+    let opts = Value::empty_map();
+    for (id, value) in records {
+        place(&opts, &path_of(id), Value::str(*value), false);
+    }
+    opts
+}
+
+// A client naming a set, not pinned to a key, its options at the paths this
+// SDK sets them, the secrets feature's own beside them.
+fn set_sdk(wire: &Wire, base: &str, set: &Value, given: Value, fopts: Value)
+    -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
+    let opts = jo(vec![
+        ("base", Value::str(base)),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
+        ("system", jo(vec![("fetch", wire.fetch())])),
+        ("auth", jo(vec![("scheme", getp(set, "name"))])),
+        ("feature", jo(vec![("secrets", fopts)])),
+    ]);
+    ProjectNameSDK::new(at_path(&with_cred(given, opts)))
+}
+
+fn chained(records: &[(String, String)], extra: Vec<(&str, Value)>) -> Value {
+    let fopts = jo(vec![("active", Value::Bool(true)), ("providers", Value::list(vec![memory_of(records)]))]);
+    for (key, val) in extra {
+        RUSTCRATE::core::helpers::setp(&fopts, key, val);
+    }
+    fopts
+}
+
+fn sent_ok(client: &Rc<ProjectNameSDK>, path: &str) {
+    let res = client.direct(jo(vec![("path", Value::str(path))])).expect("direct");
+    assert_eq!(getp(&res, "ok"), Value::Bool(true), "the request failed: {:?}", get_str(&res, "err"));
+}
+
+#[derive(Default)]
+struct SetsSeen {
+    records: usize,
+    several: usize,
+    basic: usize,
+    signing: usize,
+    first: usize,
+    refresh: usize,
+    credname: usize,
+    given: usize,
+    scope: usize,
+    again: usize,
+    beside: usize,
+    gave: usize,
+    alone: usize,
+}
+
+// Each record of a set of several schemes is asked of the chain by its own id.
+fn sets_several(seen: &mut SetsSeen) {
+    // Records that meet as environment names are one variable there.
+    let Some(set) = raw_set(&env_apart) else {
+        println!("SKIP secrets: no set of this SDK sends several schemes that each place a key");
+        return;
+    };
+    let ids = set_ids(&set);
+    let records: Vec<(String, String)> = ids.iter().enumerate().map(|(i, id)| (id.clone(), format!("CHAINED0{}", i))).collect();
+    let wire = Wire::new();
+    let client = set_sdk(&wire, BASE, &set, Value::empty_map(), chained(&records, vec![]))
+        .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    sent_ok(&client, "/");
+    for scheme in items(&set, "scheme") {
+        let id = slot_ids(&scheme).into_iter().next().unwrap_or_default();
+        let at = ids.iter().position(|held| *held == id).unwrap_or(0);
+        assert_eq!(carried(&wire.api()[0], &scheme), Some(formed(&scheme, &format!("CHAINED0{}", at))),
+            "{}: {}", get_str(&scheme, "name").unwrap_or_default(), wire.trace());
+    }
+    seen.records += ids.len();
+    seen.several += 1;
+}
+
+// feature.secrets.name is refused where the chosen set asks for several records.
+fn sets_name_refused() {
+    let Some(set) = sets().into_iter().find(|set| 1 < items(set, "scheme").len()) else {
+        println!("SKIP secrets: every set of this SDK holds one scheme");
+        return;
+    };
+    let wire = Wire::new();
+    let fopts = chained(&[], vec![("name", Value::str("zzname"))]);
+    match set_sdk(&wire, BASE, &set, Value::empty_map(), fopts) {
+        Ok(_) => panic!("a client naming one secret for a set of several schemes was made"),
+        Err(err) => {
+            assert_eq!(err.code, "secrets_name", "{}", err.msg);
+            let quoted = format!("'{}'", get_str(&set, "name").unwrap_or_default());
+            assert!(err.msg.contains(&quoted), "{}", err.msg);
+        }
+    }
+}
+
+// A Basic set asks the chain for its user and its password by their ids.
+fn sets_basic(seen: &mut SetsSeen) {
+    let Some(set) = lone_set("basic", &|_| true) else {
+        println!("SKIP secrets: no set of this SDK sends HTTP Basic alone");
+        return;
+    };
+    let scheme = items(&set, "scheme")[0].clone();
+    let ids = slot_ids(&scheme);
+    let records = vec![(ids[0].clone(), "CHAINUSER01".to_string()), (ids[1].clone(), "CHAINPASS01".to_string())];
+    let wire = Wire::new();
+    let client = set_sdk(&wire, BASE, &set, Value::empty_map(), chained(&records, vec![]))
+        .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    sent_ok(&client, "/");
+    let pair = RUSTCRATE::utility::clean::base64_encode(b"CHAINUSER01:CHAINPASS01");
+    assert_eq!(carried(&wire.api()[0], &scheme), Some(formed(&scheme, &pair)), "{}", wire.trace());
+    seen.records += 2;
+    seen.basic += 1;
+}
+
+// The signer asks the chain for its key by each record's id.
+fn sets_signing(seen: &mut SetsSeen) {
+    let found = lone_set("hmac", &|_| true);
+    let Some(set) = found.filter(|_| fh_has_feature("hmac")) else {
+        println!("SKIP secrets: no set of this SDK signs alone with the hmac feature generated");
+        return;
+    };
+    let scheme = items(&set, "scheme")[0].clone();
+    let ids = slot_ids(&scheme);
+    let header = get_str(&getp(&scheme, "hmac"), "header").unwrap_or_else(|| "authorization".to_string()).to_lowercase();
+    let sent: RefCell<Vec<Call>> = RefCell::new(Vec::new());
+    let signed_by = |given: Value, fopts: Value| -> Option<String> {
+        let wire = Wire::new();
+        let feature = jo(vec![("hmac", jo(vec![("active", Value::Bool(true))])), ("secrets", fopts)]);
+        if fh_has_feature("test") {
+            RUSTCRATE::core::helpers::setp(&feature, "test", jo(vec![("active", Value::Bool(false))]));
+        }
+        let opts = jo(vec![
+            ("test", jo(vec![("active", Value::Bool(true))])),
+            ("base", Value::str("http://sign.test")),
+            ("path", jo(vec![("prefix", Value::str("")), ("suffix", Value::str(""))])),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
+            ("auth", jo(vec![("scheme", getp(&set, "name"))])),
+            ("system", jo(vec![
+                ("fetch", wire.fetch()),
+                ("now", Value::Num(1664932648.0)),
+                ("nonce", Value::str("n0")),
+            ])),
+            ("feature", feature),
+        ]);
+        let client = ProjectNameSDK::new(at_path(&with_cred(given, opts)))
+            .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+        let _ = client.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/thing"))]));
+        sent.borrow_mut().extend(wire.api());
+        let calls = wire.calls.borrow();
+        calls.first().and_then(|call| call.headers.iter().find(|(key, _)| *key == header).map(|(_, v)| v.clone()))
+    };
+    let given = signed_by(holding(&[(ids[0].clone(), "SIGNID01"), (ids[1].clone(), "SIGNSECRET01")]),
+        jo(vec![("active", Value::Bool(false))]));
+    let records = vec![(ids[0].clone(), "SIGNID01".to_string()), (ids[1].clone(), "SIGNSECRET01".to_string())];
+    let from_chain = signed_by(Value::empty_map(), chained(&records, vec![]));
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    let keyed = holding(&[(ids[0].clone(), "SIGNID01"), (ids[1].clone(), "SIGNSECRET01")]);
+    RUSTCRATE::core::helpers::setp(&keyed, "refresh", Value::str("REFRESH01"));
+    let exchanged = signed_by(keyed, jo(vec![
+        ("active", Value::Bool(true)),
+        ("exchange", jo(vec![("active", Value::Bool(true))])),
+    ]));
+    assert!(given.as_deref().is_some_and(|v| !v.is_empty()), "the signer signed nothing with its key given");
+    assert_eq!(from_chain, given);
+    assert_eq!(exchanged, given, "with the exchange on, the signing set did not sign as without it");
+    let signed = sent.borrow();
+    let beside: Vec<&String> = signed
+        .iter()
+        .flat_map(|call| &call.headers)
+        .filter(|(name, value)| {
+            *name != header
+                && ("authorization" == name
+                    || ["SIGNID01", "SIGNSECRET01", "ACCESS"].iter().any(|held| value.contains(held)))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(signed.len(), 3, "expected one request of each client");
+    assert!(beside.is_empty(), "a header beside the signature carried a credential: {:?}", beside);
+    println!("secrets: signed {} request(s) in {}, {} credential header(s) beside it", signed.len(), header, beside.len());
+    seen.records += 2;
+    seen.signing += 1;
+}
+
+// As the auth step has it for the options' own credentials: what the caller
+// sets stands in for the scheme it names, and under the first set's name
+// gives way to another set the chain resolves.
+fn sets_beside(seen: &mut SetsSeen) {
+    let mut first = sets().first().map(|set| items(set, "scheme")).unwrap_or_default();
+    first.retain(|scheme| !kind_is(scheme, "hmac"));
+    let shares =
+        |set: &Value| items(set, "scheme").iter().any(|scheme| first.iter().any(|one| sent_at(one) == sent_at(scheme)));
+    let raw: Vec<Value> = sets()
+        .into_iter()
+        .filter(|set| items(set, "scheme").iter().all(|scheme| kind_in(scheme, &RAWKINDS)) && env_apart(set))
+        .collect();
+    let several: Vec<&Value> = raw.iter().filter(|set| 1 < items(set, "scheme").len()).collect();
+    let others: Vec<&Value> = raw.iter().filter(|set| !first.is_empty() && !shares(set)).collect();
+    if several.is_empty() && others.is_empty() {
+        println!("SKIP secrets: no set of this SDK leaves a name for the caller to set");
+        return;
+    }
+    // The one request of a client of a set, with what the caller set and a chain
+    // that holds these options.
+    let called = |set: &Value, scheme: &Value, way: &(&'static str, Value), ids: Vec<String>| -> Call {
+        let records: Vec<(String, String)> = ids.into_iter().map(|id| (id, "CHAINED01".to_string())).collect();
+        let wire = Wire::new();
+        let client = set_sdk(&wire, BASE, set, jo(vec![way.clone()]), chained(&records, vec![]))
+            .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+        operate(&client, scheme, Value::Noval);
+        assert_eq!(wire.api().len(), 1, "expected one request: {}", wire.trace());
+        wire.api().remove(0)
+    };
+
+    for set in several {
+        let held = items(set, "scheme");
+        for (i, scheme) in held.iter().enumerate() {
+            let rest: Vec<&Value> = held.iter().enumerate().filter(|(j, _)| i != *j).map(|(_, other)| other).collect();
+            for way in ways(scheme, "CALLER01") {
+                let call = called(set, scheme, &way, rest.iter().flat_map(|other| slot_ids(other)).collect());
+                assert_eq!(carried(&call, scheme).as_deref(), Some("CALLER01"), "{} {:?}", call.url, call.headers);
+                for other in &rest {
+                    assert_eq!(carried(&call, other), Some(formed(other, "CHAINED01")), "{:?}: {} {:?}", way, call.url, call.headers);
+                }
+                seen.beside += 1;
+            }
+        }
+    }
+    for set in others {
+        for scheme in &first {
+            for way in ways(scheme, "CALLER01") {
+                let call = called(set, scheme, &way, set_ids(set));
+                assert_eq!(carried(&call, scheme), None, "{:?} beside the set: {} {:?}", way, call.url, call.headers);
+                seen.gave += 1;
+                let call = called(set, scheme, &way, vec![]);
+                assert_eq!(carried(&call, scheme).as_deref(), Some("CALLER01"), "{} {:?}", call.url, call.headers);
+                seen.alone += 1;
+            }
+        }
+    }
+}
+
+// The path of a declared exchange's endpoint, or the default.
+fn token_path(exchange: &Value) -> String {
+    match get_str(exchange, "url") {
+        Some(url) => {
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+            let path = rest.find('/').map_or("", |at| &rest[at..]);
+            path.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/').to_string()
+        }
+        None => "auth/token".to_string(),
+    }
+}
+
+// A client scheme spends the caller's token first, then buys with its declared exchange.
+fn sets_client(seen: &mut SetsSeen) {
+    let Some(set) = lone_set("client", &|scheme| matches!(getp(scheme, "exchange"), Value::Map(_))) else {
+        println!("SKIP secrets: no set of this SDK sends a client credentials scheme with a declared exchange");
+        return;
+    };
+    let scheme = items(&set, "scheme")[0].clone();
+    let exchange = getp(&scheme, "exchange");
+    let slot = getp(&scheme, "slot");
+    let slotted = |key: &str| get_str(&slot, key).unwrap_or_default();
+    let wire = Wire::new().apistatus(&[401, 200]).tokenpath(&token_path(&exchange), "access_token");
+    let given = holding(&[(slotted("token"), "CALLER01"), (slotted("id"), "CLIENT01"), (slotted("secret"), "SECRET01")]);
+    let fopts = jo(vec![
+        ("active", Value::Bool(true)),
+        ("providers", Value::list(vec![])),
+        ("exchange", jo(vec![("active", Value::Bool(true))])),
+    ]);
+    let client = set_sdk(&wire, "http://grant.test/api", &set, given, fopts)
+        .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    sent_ok(&client, "/thing");
+    let api = wire.api();
+    assert_eq!(api.len(), 2, "expected the refused request and its retry: {}", wire.trace());
+    assert_eq!(carried(&api[0], &scheme), Some(formed(&scheme, "CALLER01")));
+    assert_eq!(carried(&api[1], &scheme), Some(formed(&scheme, "ACCESS01")));
+    let bought = wire.token();
+    assert_eq!(bought.len(), 1, "expected one purchase, on the refusal");
+    if let Some(url) = get_str(&exchange, "url") {
+        assert_eq!(bought[0].url, url);
+    }
+    let body = bought[0].body.clone().unwrap_or_default();
+    assert!(body.starts_with("grant_type=client_credentials"), "{}", body);
+    let pair = RUSTCRATE::utility::clean::base64_encode(b"CLIENT01:SECRET01");
+    assert_eq!(bought[0].authz, Some(format!("Basic {}", pair)));
+    seen.first += 1;
+}
+
+// A refresh scheme asks the chain for its refresh token by that record's id,
+// and where the chain holds it under the credential's name alone, as 5.1.0
+// asked for it, the exchange still finds it.
+fn sets_refresh(seen: &mut SetsSeen) {
+    let Some(set) = lone_set("refresh", &|scheme| {
+        matches!(getp(scheme, "exchange"), Value::Map(_)) && get_str(&getp(scheme, "slot"), "refresh").is_some()
+    }) else {
+        println!("SKIP secrets: no set of this SDK sends a refresh scheme with a declared exchange");
+        return;
+    };
+    let scheme = items(&set, "scheme")[0].clone();
+    let exchange = getp(&scheme, "exchange");
+    let slot = getp(&scheme, "slot");
+    let (token, refresh) = (get_str(&slot, "token").unwrap_or_default(), get_str(&slot, "refresh").unwrap_or_default());
+    let field = get_str(&exchange, "request").unwrap_or_else(|| "refresh_token".to_string());
+    let bought_with = |records: Vec<(String, String)>| -> String {
+        let wire = Wire::new().apistatus(&[401, 200]).tokenpath(&token_path(&exchange), "access_token");
+        let fopts = chained(&records, vec![("exchange", jo(vec![("active", Value::Bool(true))]))]);
+        let client = set_sdk(&wire, "http://grant.test/api", &set, holding(&[(token.clone(), "CALLER01")]), fopts)
+            .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+        sent_ok(&client, "/thing");
+        let api = wire.api();
+        assert_eq!(api.len(), 2, "expected the refused request and its retry: {}", wire.trace());
+        assert_eq!(carried(&api[0], &scheme), Some(formed(&scheme, "CALLER01")));
+        assert_eq!(carried(&api[1], &scheme), Some(formed(&scheme, "ACCESS01")));
+        let bought = wire.token();
+        assert_eq!(bought.len(), 1, "expected one purchase, on the refusal");
+        match getp(&bodyof(&bought[0]), &field) {
+            Value::Str(sent) => sent,
+            other => panic!("the exchange sent no {}: {:?}", field, other),
+        }
+    };
+    let sent = bought_with(vec![(refresh.clone(), "CHAINREFRESH01".to_string()), (token.clone(), "WRONGREFRESH01".to_string())]);
+    assert_eq!(sent, "CHAINREFRESH01");
+    seen.refresh += 1;
+    let sent = bought_with(vec![(token.clone(), "OLDREFRESH01".to_string())]);
+    assert_eq!(sent, "OLDREFRESH01");
+    seen.credname += 1;
+}
+
+// Each value given in code reaches its own scheme where records meet as
+// environment names.
+fn sets_given(seen: &mut SetsSeen) {
+    let Some(set) = raw_set(&|set| !env_apart(set)) else {
+        println!("SKIP secrets: no set of this SDK sends two keys whose records meet as environment names");
+        return;
+    };
+    let ids = set_ids(&set);
+    let values: Vec<String> = (0..ids.len()).map(|i| format!("GIVEN0{}", i)).collect();
+    let records: Vec<(String, &str)> = ids.iter().cloned().zip(values.iter().map(String::as_str)).collect();
+    let wire = Wire::new();
+    let fopts = jo(vec![("active", Value::Bool(true)), ("providers", Value::list(vec![]))]);
+    let client = set_sdk(&wire, BASE, &set, holding(&records), fopts)
+        .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    sent_ok(&client, "/");
+    for scheme in items(&set, "scheme") {
+        let id = slot_ids(&scheme).into_iter().next().unwrap_or_default();
+        let at = ids.iter().position(|held| *held == id).unwrap_or(0);
+        assert_eq!(carried(&wire.api()[0], &scheme), Some(formed(&scheme, &values[at])),
+            "{}: {}", get_str(&scheme, "name").unwrap_or_default(), wire.trace());
+    }
+    seen.given += ids.len();
+}
+
+// One field of a form body, decoded.
+fn form_value(body: &str, key: &str) -> Option<String> {
+    let decode = |text: &str| pct_decode(&text.replace('+', " "));
+    body.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == decode(name)).then(|| decode(value))
+    })
+}
+
+// Each client scheme asks for its token with the scope its own exchange declares.
+fn sets_scope(seen: &mut SetsSeen) {
+    let found: Vec<Value> = sets().into_iter().filter(|set| {
+        let held = items(set, "scheme");
+        1 == held.len() && kind_is(&held[0], "client")
+            && get_str(&getp(&held[0], "exchange"), "scope").is_some_and(|scope| !scope.is_empty())
+    }).collect();
+    if found.is_empty() {
+        println!("SKIP secrets: no set of this SDK sends a client scheme whose exchange declares a scope");
+        return;
+    }
+    for set in found {
+        let name = get_str(&set, "name").unwrap_or_default();
+        let scheme = items(&set, "scheme")[0].clone();
+        let exchange = getp(&scheme, "exchange");
+        let slot = getp(&scheme, "slot");
+        let slotted = |key: &str| get_str(&slot, key).unwrap_or_default();
+        let wire = Wire::new().tokenpath(&token_path(&exchange), "access_token");
+        let given = holding(&[(slotted("id"), "CLIENT01"), (slotted("secret"), "SECRET01")]);
+        let fopts = jo(vec![
+            ("active", Value::Bool(true)),
+            ("providers", Value::list(vec![])),
+            ("exchange", jo(vec![("active", Value::Bool(true))])),
+        ]);
+        let client = set_sdk(&wire, "http://grant.test/api", &set, given, fopts)
+            .unwrap_or_else(|err| panic!("{}: no client: {}", name, err.msg));
+        sent_ok(&client, "/thing");
+        let bought = wire.token();
+        assert_eq!(bought.len(), 1, "{}: expected one purchase: {}", name, wire.trace());
+        let body = bought[0].body.clone().unwrap_or_default();
+        assert_eq!(form_value(&body, "scope"), get_str(&exchange, "scope"), "{}: {}", name, body);
+        seen.scope += 1;
+    }
+}
+
+// A set the chain resolves in part is asked again on the next request.
+fn sets_again(seen: &mut SetsSeen) {
+    let found: Vec<Value> = sets().into_iter().filter(|set| {
+        let held = items(set, "scheme");
+        2 == held.len()
+            && held.iter().any(|scheme| kind_in(scheme, &BUYING) && matches!(getp(scheme, "exchange"), Value::Map(_)))
+            && held.iter().any(|scheme| kind_in(scheme, &RAWKINDS))
+    }).collect();
+    if found.is_empty() {
+        println!("SKIP secrets: no set of this SDK sends a key beside a scheme that buys its token");
+        return;
+    }
+    for set in found {
+        let name = get_str(&set, "name").unwrap_or_default();
+        let held = items(&set, "scheme");
+        let buyer = held.iter().find(|scheme| kind_in(scheme, &BUYING)).cloned().unwrap_or(Value::Noval);
+        let key = held.iter().find(|scheme| kind_in(scheme, &RAWKINDS)).cloned().unwrap_or(Value::Noval);
+        let keyid = slot_ids(&key).into_iter().next().unwrap_or_default();
+        let slot = getp(&buyer, "slot");
+        let slotted = |key: &str| get_str(&slot, key).unwrap_or_default();
+        let given = if kind_is(&buyer, "client") {
+            holding(&[(slotted("id"), "CLIENT01"), (slotted("secret"), "SECRET01")])
+        } else {
+            holding(&[(slotted("refresh"), "REFRESH01")])
+        };
+        // The environment is the whole process's and these tests run at once,
+        // so a provider over a cell stands in for it.
+        let late: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let chain = {
+            let late = late.clone();
+            callable(move |asked| match late.borrow().as_ref() {
+                Some(value) if asked == keyid => Value::str(value),
+                _ => Value::Noval,
+            })
+        };
+        let wire = Wire::new().tokenpath(&token_path(&getp(&buyer, "exchange")), "access_token");
+        let fopts = jo(vec![
+            ("active", Value::Bool(true)),
+            ("providers", Value::list(vec![chain])),
+            ("exchange", jo(vec![("active", Value::Bool(true))])),
+        ]);
+        let client = set_sdk(&wire, "http://grant.test/api", &set, given, fopts)
+            .unwrap_or_else(|err| panic!("{}: no client: {}", name, err.msg));
+        sent_ok(&client, "/one");
+        *late.borrow_mut() = Some("LATEKEY01".to_string());
+        sent_ok(&client, "/two");
+        let api = wire.api();
+        assert_eq!(api.len(), 2, "{}: expected two requests: {}", name, wire.trace());
+        assert_eq!(carried(&api[0], &key), None, "{}", name);
+        assert_eq!(carried(&api[1], &key), Some(formed(&key, "LATEKEY01")), "{}: the second request", name);
+        assert_eq!(carried(&api[1], &buyer), Some(formed(&buyer, "ACCESS01")), "{}", name);
+        seen.again += 1;
+    }
+}
+
+// libtest has no hook after a group of tests, so one test runs the cases of
+// the sets in turn and prints what they saw.
+#[test]
+fn secrets_sets() {
+    if skipped_without_auth() {
+        return;
+    }
+    let mut seen = SetsSeen::default();
+    sets_several(&mut seen);
+    sets_name_refused();
+    sets_basic(&mut seen);
+    sets_signing(&mut seen);
+    sets_beside(&mut seen);
+    sets_client(&mut seen);
+    sets_refresh(&mut seen);
+    sets_given(&mut seen);
+    sets_scope(&mut seen);
+    sets_again(&mut seen);
+    println!(
+        "secrets: sets asked the chain for {} record(s) of {} set(s) of several schemes, {} Basic set(s) and \
+         {} signing set(s), and spent the caller's token first in {} client set(s)",
+        seen.records, seen.several, seen.basic, seen.signing, seen.first
+    );
+    println!(
+        "secrets: refresh sets asked the chain for the refresh token by its own id in {} set(s), and by the \
+         credential's name where that held none in {}",
+        seen.refresh, seen.credname
+    );
+    println!(
+        "secrets: {} value(s) given in code reached their own scheme, {} token request(s) carried their \
+         scheme's scope, and {} set(s) resolved in part were asked again",
+        seen.given, seen.scope, seen.again
+    );
+    println!(
+        "secrets: the caller's credential went out beside {} set(s) resolved in part, gave way to {} other set(s), \
+         and went out for {} that resolved none",
+        seen.beside, seen.gave, seen.alone
+    );
 }

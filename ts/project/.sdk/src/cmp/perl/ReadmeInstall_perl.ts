@@ -24,6 +24,9 @@ checkout with cpanminus:
 cpanm .
 \`\`\`
 
+That builds in the checkout, where MakeMaker writes a \`Makefile\` of its own
+over the one there: run it in a copy of the checkout to keep both.
+
 `)
     return
   }

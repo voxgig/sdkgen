@@ -10,6 +10,7 @@
 
 local BaseFeature = require("feature.base_feature")
 local media = require("utility.media")
+local ascii = require("utility.ascii")
 
 local CacheFeature = {}
 CacheFeature.__index = CacheFeature
@@ -96,10 +97,7 @@ local function header_text(v)
   if v == nil then
     return nil
   end
-  if math.type(v) == "float" and v == math.floor(v) then
-    return string.format("%d", math.tointeger(v))
-  end
-  return tostring(v)
+  return ascii.text(v)
 end
 
 
@@ -108,8 +106,8 @@ end
 local function cache_lifetime(headers, ttl)
   local control = ""
   for k, v in pairs(headers or {}) do
-    if type(k) == "string" and string.lower(k) == "cache-control" then
-      control = string.lower(header_text(v) or "")
+    if type(k) == "string" and ascii.lower(k) == "cache-control" then
+      control = ascii.lower(header_text(v) or "")
     end
   end
   local life = ttl
@@ -203,7 +201,7 @@ end
 function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
   local method = "GET"
   if fetchdef ~= nil and type(fetchdef["method"]) == "string" then
-    method = string.upper(fetchdef["method"])
+    method = ascii.upper(fetchdef["method"])
   end
 
   local methods = self.options["methods"] or { "GET" }
@@ -271,15 +269,15 @@ function CacheFeature:_digest(headers)
     for k, v in pairs(headers) do
       local text = type(k) == "string" and header_text(v) or nil
       if text ~= nil then
-        table.insert(pairs_, { string.lower(k), text })
+        table.insert(pairs_, { ascii.lower(k), text })
       end
     end
   end
   table.sort(pairs_, function(a, b)
     if a[1] ~= b[1] then
-      return a[1] < b[1]
+      return ascii.less(a[1], b[1])
     end
-    return a[2] < b[2]
+    return ascii.less(a[2], b[2])
   end)
   local parts = {}
   for _, p in ipairs(pairs_) do
@@ -331,7 +329,7 @@ function CacheFeature:_json(res)
   local ctype = ""
   if type(res["headers"]) == "table" then
     for k, v in pairs(res["headers"]) do
-      if type(k) == "string" and string.lower(k) == "content-type" then
+      if type(k) == "string" and ascii.lower(k) == "content-type" then
         ctype = tostring(v)
       end
     end
@@ -353,7 +351,7 @@ function CacheFeature:_snapshot(res)
   if type(res["headers"]) == "table" then
     for k, v in pairs(res["headers"]) do
       if type(k) == "string" then
-        headers[string.lower(k)] = v
+        headers[ascii.lower(k)] = v
       end
     end
   end

@@ -8,6 +8,7 @@ exports.canonToSpec = canonToSpec;
 exports.isAnyOf = isAnyOf;
 exports.oneUnionPaths = oneUnionPaths;
 exports.optionalSpec = optionalSpec;
+exports.plainValue = plainValue;
 exports.entityDataSpec = entityDataSpec;
 exports.entityOpSpec = entityOpSpec;
 exports.entitySpecs = entitySpecs;
@@ -16,6 +17,7 @@ exports.validateSeeds = validateSeeds;
 const jostraca_1 = require("jostraca");
 const canonType_1 = require("./canonType");
 const opShape_1 = require("./opShape");
+const media_1 = require("./media");
 // Backtick-wrapped, as the model and struct write an injection. Built per
 // call, not written literally: no editor can lose the backticks, and a module
 // reaching this one through an import cycle calls it before any constant exists.
@@ -67,6 +69,39 @@ function optionalSpec(spec) {
     }
     return anyOf([...alternatives(spec), S_NIL]);
 }
+// The plainest value of each kind a sentinel names. One it lists no value for
+// takes none that JSON can write, as a function does.
+const PLAIN = {
+    [S_STRING]: (name) => '<' + name + '>',
+    [S_ANY]: (name) => '<' + name + '>',
+    [sentinel('INTEGER')]: () => 1,
+    [sentinel('NUMBER')]: () => 1,
+    [sentinel('DECIMAL')]: () => 1,
+    [sentinel('BOOLEAN')]: () => false,
+    [sentinel('LIST')]: () => [],
+    [sentinel('MAP')]: () => ({}),
+};
+// The plainest value a spec takes, text as `<name>`; undefined for none.
+function plainValue(spec, name) {
+    if ('string' === typeof spec) {
+        return '' === spec ? '<' + name + '>' : /^`\$/.test(spec) ? PLAIN[spec]?.(name) : spec;
+    }
+    if (Array.isArray(spec)) {
+        const [op, ...rest] = spec;
+        if (S_NOF === op || S_EXACT === op) {
+            return (S_NOF === op ? rest.slice(1).map((alt) => plainValue(alt, name)) : rest)
+                .find((val) => null != val && '' !== val);
+        }
+        return sentinel('CHILD') === op ? [] :
+            spec.map((item, i) => plainValue(item, specPath(name, i)));
+    }
+    if (null != spec && 'object' === typeof spec) {
+        return Object.fromEntries(Object.entries(spec).filter(([key]) => !key.startsWith('`$'))
+            .map(([key, val]) => [key, plainValue(val, specPath(name, key))])
+            .filter(([, val]) => null != val));
+    }
+    return spec;
+}
 function specPath(path, step) {
     return '' === path ? String(step) : path + '.' + step;
 }
@@ -88,11 +123,10 @@ function canonToSpec(type, optional) {
     let spec;
     if (Array.isArray(type)) {
         // The model's union, apidef's `['`$ONE`', [members]]` rather than struct's.
-        // Members are mapped individually and spliced in flat; a member may itself
-        // be a union.
+        // Its members are spliced in flat, since one may itself be a union.
         if ('ONE' === (0, canonType_1.canonKey)(type[0]) && Array.isArray(type[1])) {
             const members = [];
-            for (const member of type[1]) {
+            for (const member of type[1].filter((m) => 'BINARY' !== (0, canonType_1.canonKey)(m))) {
                 for (const alt of alternatives(canonToSpec(member))) {
                     if (members.indexOf(alt) < 0 || 'string' !== typeof alt) {
                         members.push(alt);
@@ -112,7 +146,7 @@ function canonToSpec(type, optional) {
     }
     else {
         const key = (0, canonType_1.canonKey)(type);
-        spec = 'STRING' === key ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY);
+        spec = ['STRING', 'BINARY'].includes(key) ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY);
     }
     return optional ? optionalSpec(spec) : spec;
 }
@@ -128,13 +162,14 @@ function entityDataSpec(ent) {
     return spec;
 }
 function entityOpSpec(ent, opname) {
-    const { items } = (0, opShape_1.opTypeShape)(ent, opname);
+    // The content of a raw body never reaches validation.
+    const items = (0, opShape_1.opTypeShape)(ent, opname).items.filter((it) => media_1.RAW_BODY !== it.name);
     if (0 === items.length) {
         return null;
     }
     const spec = { [S_OPEN]: true };
     for (const it of items) {
-        spec[it.name] = canonToSpec(it.type, it.optional);
+        spec[it.name] = null == it.in ? canonToSpec(it.type, it.optional) : S_ANY;
     }
     return spec;
 }

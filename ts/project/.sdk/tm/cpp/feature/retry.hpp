@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -20,8 +21,8 @@ class RetryFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
+  // The jitter's seed and the activity tracking change under the lock.
   long long jseed = 1;
-
   int attempts = 0;
   Value retries = vlist();
 
@@ -72,7 +73,7 @@ private:
       if (streamed && !reopen.is_injector()) throw spent(ctx, res, err);
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
-      track(attempt + 1, res, err, wait);
+      track(ctx, attempt + 1, res, err, wait);
       sleep(ctx, fetchdef, wait);
       attempt++;
 
@@ -180,19 +181,24 @@ private:
     }
   }
 
+  std::mutex lock;
+
   unsigned long long nextRand() {
+    std::lock_guard<std::mutex> hold(lock);
     jseed = (jseed * 1103515245LL + 12345LL) & 0x7fffffffLL;
     return (unsigned long long)jseed;
   }
 
-  void track(int attempt, const Value& res, const SdkErrorPtr& err, int wait) {
-    attempts++;
+  void track(const CtxPtr& ctx, int attempt, const Value& res, const SdkErrorPtr& err, int wait) {
     Value entry = vmap();
     map_put(entry, "attempt", Value(attempt));
     map_put(entry, "wait", Value(wait));
     int status = fopt::fresStatus(res);
     if (status >= 0) map_put(entry, "status", Value(status));
-    if (err) map_put(entry, "error", Value(err->getMessage()));
+    if (err) map_put(entry, "error", ctx->utility->clean(ctx, Value(err->getMessage())));
+
+    std::lock_guard<std::mutex> hold(lock);
+    attempts++;
     retries.as_list()->push_back(entry);
   }
 };

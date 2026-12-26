@@ -88,27 +88,36 @@ let read_within (ctx : ctx) (reader : value) : value =
   go ();
   Str (Buffer.contents b)
 
+(* The definition declares no body, so one goes out only where the call gives
+ * more than the operation's arguments. *)
+let undeclared_body (body : value) : value = if isempty body then Noval else body
+
 (* A refusal raises Body_error, which make_spec turns into the operation's
  * error. *)
 let prepare_body_util (ctx : ctx) : value =
-  if ctx.c_op.op_input <> "data" then
-    (match getp ctx.c_point "fields" with
-     | List { contents = _ :: _ as fields } -> match_body ctx fields
-     | _ -> Noval)
-  else begin
-    (match Sdk_binary.lift_sources ctx with Some err -> raise (Body_error err) | None -> ());
-    let lifted = Option.value ctx.c_sources ~default:[] in
-    if is_raw_request ctx.c_point then
-      (match List.assoc_opt raw_body_key lifted with
-       | Some (LSource s) when Sdk_binary.in_memory s -> Str s.bs_data
-       | Some (LSource s) -> set_plan ctx { bp_parts = [PSource s]; bp_type = s.bs_type; bp_failure = None }
-       | Some (LValue (Func _ as reader)) -> read_within ctx reader
-       | Some (LValue v) -> v
-       | None -> Noval)
+  let kind = getp (getp ctx.c_point "body") "kind" in
+  let body =
+    if ctx.c_op.op_input <> "data" then
+      (match getp ctx.c_point "fields" with
+       | List { contents = _ :: _ as fields } -> match_body ctx fields
+       | _ -> Noval)
     else begin
-      let body = (cu ctx).u_transform_request ctx in
-      match getp (getp ctx.c_point "body") "kind" with
-      | Str ("form" | "multipart" as kind) -> encode_body ctx kind body
-      | _ -> body
-    end
-  end
+      (match Sdk_binary.lift_sources ctx with Some err -> raise (Body_error err) | None -> ());
+      let lifted = Option.value ctx.c_sources ~default:[] in
+      if is_raw_request ctx.c_point then
+        (match List.assoc_opt raw_body_key lifted with
+         | Some (LSource s) when Sdk_binary.in_memory s -> Str s.bs_data
+         | Some (LSource s) -> set_plan ctx { bp_parts = [PSource s]; bp_type = s.bs_type; bp_failure = None }
+         | Some (LValue (Func _ as reader)) -> read_within ctx reader
+         | Some (LValue v) -> v
+         | None -> Noval)
+      else begin
+        let data = (cu ctx).u_transform_request ctx in
+        match kind with
+        | Str ("form" | "multipart" as kind) -> encode_body ctx kind data
+        | _ -> data
+      end
+    end in
+  match kind with
+  | Str "none" -> undeclared_body body
+  | _ -> body

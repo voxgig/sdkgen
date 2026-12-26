@@ -72,7 +72,7 @@ internal class BinarySessionCases(private val t: BinaryTest) {
     ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = linkedMapOf<String, Any?>("auth" to null)
+    val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false))
     options.putAll(sdkopts)
     options["base"] = base
     options["feature"] = linkedMapOf<String, Any?>("binary" to binary)

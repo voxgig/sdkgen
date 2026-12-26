@@ -1,12 +1,11 @@
 // Transport response wrapper (mirrors core/response.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #define PREVIEW_LENGTH 160
 
@@ -43,7 +42,7 @@ const char* response_header(voxgig_value* headers, const char* name) {
   if (v_is_map(headers)) {
     voxgig_map* m = voxgig_as_map(headers);
     for (size_t i = 0; i < m->len; i++) {
-      if (strcasecmp(m->entries[i].key, name) == 0 && voxgig_is_string(m->entries[i].value)) {
+      if (ascii_casecmp(m->entries[i].key, name) == 0 && voxgig_is_string(m->entries[i].value)) {
         return voxgig_as_string(m->entries[i].value);
       }
     }
@@ -53,7 +52,7 @@ const char* response_header(voxgig_value* headers, const char* name) {
 
 static bool names_json(const char* type) {
   for (; *type; type++) {
-    if (strncasecmp(type, "json", 4) == 0) return true;
+    if (ascii_ncasecmp(type, "json", 4) == 0) return true;
   }
   return false;
 }
@@ -65,15 +64,15 @@ bool response_is_binary(voxgig_value* point, const char* type) {
   bool binary = false;
   if (get_bool(getp(point, "response"), "binary", &binary) && binary) return true;
 
-  while (isspace((unsigned char)*type)) type++;
+  while (ascii_space((unsigned char)*type)) type++;
   size_t len = strcspn(type, ";");
-  while (0 < len && isspace((unsigned char)type[len - 1])) len--;
-  if (0 == len || (5 <= len && strncasecmp(type, "text/", 5) == 0)) return false;
+  while (0 < len && ascii_space((unsigned char)type[len - 1])) len--;
+  if (0 == len || (5 <= len && ascii_ncasecmp(type, "text/", 5) == 0)) return false;
 
   for (size_t i = 0; i < len; i++) {
     for (const char* const* part = TEXT_MEDIA; *part; part++) {
       size_t n = strlen(*part);
-      if (i + n <= len && strncasecmp(type + i, *part, n) == 0) return false;
+      if (i + n <= len && ascii_ncasecmp(type + i, *part, n) == 0) return false;
     }
   }
   return true;
@@ -85,7 +84,7 @@ static char* flatten_space(const char* s) {
   size_t j = 0;
   bool space = false;
   for (; *s; s++) {
-    if (isspace((unsigned char)*s)) {
+    if (ascii_space((unsigned char)*s)) {
       space = 0 < j;
       continue;
     }

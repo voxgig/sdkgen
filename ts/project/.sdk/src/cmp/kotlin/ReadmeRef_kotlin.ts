@@ -1,13 +1,15 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinListMatch, kotlinString } from './utility_kotlin'
+import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString } from './utility_kotlin'
 import { fileLang } from './fileexample_kotlin'
 
 import { LANG } from './Language_kotlin'
@@ -88,10 +90,13 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`kotlin
+import ${kotlinPackage(model)}.core.${SDK}
+import ${kotlinPackage(model)}.core.SdkEntity
+
 val client = ${SDK}(options)
 \`\`\`
 
@@ -141,7 +146,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`optionsMap() -> MutableMap\`
+    Content(`#### \`options() -> MutableMap\`
 
 Return a deep copy of the current SDK options.
 
@@ -160,10 +165,10 @@ Make a direct HTTP request to any API endpoint. Returns a result
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`String\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Map\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`Map\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Map\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Map\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`Any?\` | Request body (maps are JSON-serialized). |
 
@@ -223,31 +228,7 @@ val ${eVar} = client.${accessor}(null)
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -391,24 +372,27 @@ The entity name (read-only property).
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`kotlin
+        Content(`\`\`\`kotlin
 val feature = mutableMapOf<String, Any?>(
 `)
-      activeFeatures.map((f: any) => {
-        Content(`    "${f.name}" to mapOf("active" to true),
+        off.map((f: any) => {
+          Content(`    "${f.name}" to mapOf("active" to true),
 `)
-      })
-      Content(`)
+        })
+        Content(`)
 val client = ${SDK}(mutableMapOf<String, Any?>("feature" to feature))
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

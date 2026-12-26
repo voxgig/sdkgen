@@ -70,18 +70,17 @@ const TestDirect = cmp(function TestDirect(props: any) {
     : ''
   const apikeyLiveField = authActive
     ? `
-      apikey: env.${ENVVAR.apikey},${authBasic ? `
-      secret: env.${ENVVAR.secret},` : ''}`
+      ...credential(env.${ENVVAR.apikey}${authBasic ? `, env.${ENVVAR.secret}` : ''}),`
     : ''
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
     .map((v: any) => `\n    ${lit(ENVVAR.server[v.name])}: ${JSON.stringify(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-      server: {${svars
+      server: { variable: {${svars
       .map((v: any) => `
         ${jsKey(v.name)}: ${jsProp('env', ENVVAR.server[v.name])},`).join('')}
-      },`
+      } },`
 
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
@@ -159,7 +158,7 @@ ${exampleIdLine}
   }
 
   const client = new ${nom(model.const, 'Name')}SDK(atPath({
-    auth: null,
+    auth: { active: false },
     base: 'http://localhost:8080',
     system: { fetch: mockFetch },
   }))

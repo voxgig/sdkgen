@@ -22,7 +22,6 @@ const jsonparse = @import("../utility/jsonparse.zig");
 const sdk = @import("sdk.zig");
 // The GENERATED option spec make_options validates against. A leaf module
 // (it imports only helpers and jsonparse), so this closes no cycle.
-const schema = @import("schema.zig");
 const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
@@ -200,9 +199,6 @@ const CLEAN_MAXDEPTH: usize = 32;
 const CLEAN_CIRCULAR = "[circular]";
 // The key of what stands in for a body of bytes; its value is the kind.
 const CLEAN_BINARY_KEY = "binary$";
-// The schema's own default, for a context that reaches clean before any
-// options exist.
-const CLEAN_DEFAULT_KEYS = "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature";
 
 const CleanCfg = struct {
     active: bool,
@@ -233,25 +229,21 @@ fn clean_normkey(key: []const u8) []const u8 {
 fn clean_count(v: Value, dflt: i64) i64 {
     return switch (v) {
         .integer => |i| if (i >= 0) i else dflt,
-        .float => |f| if (f >= 0) @as(i64, @intFromFloat(@floor(f))) else dflt,
-        .string => |s| blk: {
-            const n = std.fmt.parseFloat(f64, std.mem.trim(u8, s, " \t")) catch break :blk dflt;
-            break :blk if (n >= 0) @as(i64, @intFromFloat(@floor(n))) else dflt;
-        },
+        .float => |f| if (f >= 0 and f == @floor(f)) @as(i64, @intFromFloat(f)) else dflt,
         else => dflt,
     };
 }
 
 pub fn make_clean_config(cleanopts: Value) Value {
-    const keys_src: []const u8 = switch (h.getp(cleanopts, "keys")) {
-        .string => |s| s,
-        else => CLEAN_DEFAULT_KEYS,
-    };
+    const given = h.getp(cleanopts, "keys");
+    const names = if (given == .array) given else option.initial("clean.keys");
     const keys = h.olist();
-    var it = std.mem.splitScalar(u8, keys_src, ',');
-    while (it.next()) |p| {
-        const k = clean_normkey(std.mem.trim(u8, p, " \t"));
-        if (k.len != 0) keys.array.append(h.vstr(k)) catch {};
+    if (names == .array) {
+        for (names.array.data.items) |k| {
+            if (k != .string) continue;
+            const nk = clean_normkey(k.string);
+            if (nk.len != 0) keys.array.append(h.vstr(nk)) catch {};
+        }
     }
     const active = switch (h.getp(cleanopts, "active")) {
         .bool => |b| b,
@@ -271,23 +263,13 @@ pub fn make_clean_config(cleanopts: Value) Value {
     });
 }
 
-// The comma-separated `clean.values` option, or a list of strings.
+// The strings the `clean.values` option lists.
 pub fn clean_splitvalues(values: Value) [][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    switch (values) {
-        .array => |l| {
-            for (l.data.items) |v| {
-                if (v == .string) out.append(h.A(), v.string) catch {};
-            }
-        },
-        .string => |s| {
-            var it = std.mem.splitScalar(u8, s, ',');
-            while (it.next()) |p| {
-                const t = std.mem.trim(u8, p, " \t");
-                if (t.len != 0) out.append(h.A(), t) catch {};
-            }
-        },
-        else => {},
+    if (values == .array) {
+        for (values.array.data.items) |v| {
+            if (v == .string) out.append(h.A(), v.string) catch {};
+        }
     }
     return out.toOwnedSlice(h.A()) catch &.{};
 }
@@ -299,7 +281,7 @@ fn clean_config(ctx: *Context) Value {
     if (cfg == .object and h.getp(cfg, "values") == .array) return cfg;
     const block = h.omap();
     inline for (.{ "active", "keys", "mask", "hint", "min" }) |key| {
-        h.setp(block, key, option.walk(schema.shared_optspec(), option.path("clean." ++ key)));
+        h.setp(block, key, option.initial("clean." ++ key));
     }
     return make_clean_config(block);
 }
@@ -901,10 +883,7 @@ fn select_point(ctx: *Context) E!Value {
     } else false;
     if (!admitted) {
         const opname = if (h.op_action(ctx)) |action| fmt("{s}:{s}", .{ op.name, action }) else op.name;
-        const allow_op: []const u8 = switch (option.held(ctx, option.entry("allow.op"))) {
-            .string => |s| s,
-            else => "",
-        };
+        const allow_op = option.listed(option.held(ctx, option.entry("allow.op")));
         return ctx.fail("point_op_allow", fmt("Operation \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ opname, option.path("allow.op"), allow_op }));
     }
 
@@ -1059,10 +1038,7 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     spec.method = method;
 
     if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
-        const allow_method: []const u8 = switch (option.held(ctx, option.entry("allow.method"))) {
-            .string => |s| s,
-            else => "",
-        };
+        const allow_method = option.listed(option.held(ctx, option.entry("allow.method")));
         return ctx.fail("spec_method_allow", fmt("Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), allow_method }));
     }
 
@@ -1115,7 +1091,7 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
 
     const query = h.clone(spec.query);
     const spec2 = try prepare_auth_util(ctx);
-    spec2.note_authquery(query);
+    spec2.note_authquery(query, sent_in("query:", credential_names(ctx, config_sets(ctx))));
     ctx.spec = spec2;
     return spec2;
 }
@@ -1136,22 +1112,40 @@ fn placeholders(text: []const u8) [][]const u8 {
     return out.toOwnedSlice(h.A()) catch &.{};
 }
 
+pub const UrlParts = struct { route: []const u8, query: []const u8, fragment: []const u8 };
+
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+pub fn part_url(url: []const u8) UrlParts {
+    const hash = std.mem.indexOfScalar(u8, url, '#') orelse url.len;
+    const mark = std.mem.indexOfScalar(u8, url[0..hash], '?') orelse hash;
+    return .{ .route = url[0..mark], .query = url[mark..hash], .fragment = url[hash..] };
+}
+
 pub fn make_url_util(ctx: *Context) E![]const u8 {
     const spec = ctx.spec orelse return ctx.fail("url_no_spec", "Expected context spec property to be defined.");
     const result = ctx.result orelse return ctx.fail("url_no_result", "Expected context result property to be defined.");
 
+    // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    const route = part_url(spec.path).route;
+    var tail = spec.path[route.len..];
     var url = vs.join(h.A(), h.ja(&.{
         h.vstr(spec.base),
         h.vstr(spec.prefix),
-        h.vstr(spec.path),
+        h.vstr(route),
         h.vstr(spec.suffix),
     }), "/", true) catch "";
+    if (spec.followed) {
+        const lead: usize = if (std.mem.startsWith(u8, route, "/")) 1 else 0;
+        const rest = if (spec.base.len == 0) std.mem.trimStart(u8, route, "/") else route[lead..];
+        url = std.mem.concat(h.A(), u8, &.{ spec.base, "/", rest }) catch url;
+    }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
+    // A followed link keeps its own ending, whatever the route's.
     const orig = h.getp(ctx.point, "orig");
-    const slashed = (orig == .string and std.mem.endsWith(u8, orig.string, "/")) or
-        std.mem.endsWith(u8, spec.path, "/");
+    const slashed = (!spec.followed and orig == .string and std.mem.endsWith(u8, part_url(orig.string).route, "/")) or
+        std.mem.endsWith(u8, route, "/");
     if (slashed and spec.suffix.len == 0 and !std.mem.endsWith(u8, url, "/")) {
         url = std.mem.concat(h.A(), u8, &.{ url, "/" }) catch url;
     }
@@ -1177,6 +1171,7 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
                 const needle = fmt("{{{s}}}", .{key});
                 const sub = h.esc_url(text);
                 url = std.mem.replaceOwned(u8, h.A(), url, needle, sub) catch url;
+                tail = std.mem.replaceOwned(u8, h.A(), tail, needle, sub) catch tail;
                 h.setp(resmatch, key, val);
             }
         }
@@ -1186,13 +1181,16 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
     // The base's own placeholders are server variables, resolved with the options.
     var blen = spec.base.len;
     while (0 < blen and '/' == spec.base[blen - 1]) blen -= 1;
-    const route = if (std.mem.startsWith(u8, url, spec.base[0..blen])) url[blen..] else url;
-    const unfilled = placeholders(route);
+    const filled = if (std.mem.startsWith(u8, url, spec.base[0..blen])) url[blen..] else url;
+    const unfilled = placeholders(std.mem.concat(h.A(), u8, &.{ filled, tail }) catch filled);
     if (0 < unfilled.len) {
         return ctx.fail("url_param_missing", fmt("URL path has no value for {s}.", .{std.mem.join(h.A(), ", ", unfilled) catch ""}));
     }
 
-    var qsep: []const u8 = "?";
+    const parts = part_url(tail);
+    url = std.mem.concat(h.A(), u8, &.{ url, parts.query }) catch url;
+    const open = std.mem.endsWith(u8, parts.query, "?") or std.mem.endsWith(u8, parts.query, "&");
+    var qsep: []const u8 = if (0 == parts.query.len) "?" else if (open) "" else "&";
     if (spec.query == .object) {
         var it = spec.query.object.iterator();
         while (it.next()) |kv| {
@@ -1210,7 +1208,7 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
     }
 
     result.resmatch = resmatch;
-    return url;
+    return std.mem.concat(h.A(), u8, &.{ url, parts.fragment }) catch url;
 }
 
 fn query_delimiter(style: []const u8) []const u8 {
@@ -1273,6 +1271,15 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     return pairs.items;
 }
 
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+fn drop_unused_type(ctx: *Context, spec: *Spec) void {
+    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+    const bare = ctx.plan == null and h.is_noval(spec.body) and
+        (std.mem.eql(u8, spec.method, "DELETE") or std.mem.eql(u8, kind, "none"));
+    if (bare and !among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
+}
+
 pub fn make_fetch_def_util(ctx: *Context) E!Value {
     const spec = ctx.spec orelse return ctx.fail("fetchdef_no_spec", "Expected context spec property to be defined.");
 
@@ -1282,6 +1289,7 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
 
     const url = try make_url_util(ctx);
     spec.url = url;
+    drop_unused_type(ctx, spec);
 
     const fetchdef = h.omap();
     h.setp(fetchdef, "url", h.vstr(url));
@@ -1939,7 +1947,7 @@ pub fn prepare_headers_util(ctx: *Context) Value {
         clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
         var cit = call.object.iterator();
         while (cit.next()) |kv| {
-            remove_named(out, kv.key_ptr.*);
+            drop_headers(out, &.{kv.key_ptr.*});
             if (kv.value_ptr.* != .null) h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
         }
     }
@@ -1948,58 +1956,281 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     // A header argument replaces a default of the same name, whatever its case.
     for (call_args(ctx, "header")) |arg| {
         if (h.is_noval(arg.val)) continue;
-        const key = std.ascii.allocLowerString(h.A(), arg.wire) catch arg.wire;
-        remove_named(out, key);
-        h.setp(out, key, h.vstr(h.stringify(arg.val)));
+        drop_headers(out, &.{arg.wire});
+        h.setp(out, fold(arg.wire), h.vstr(h.stringify(arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
-    // percent-encoded, replacing a cookie of the same name among those the
-    // caller's headers already send.
-    var sent: std.ArrayList(CallArg) = .empty;
+    // percent-encoded, replacing a same-named cookie the caller's headers send.
+    var args: std.ArrayList(CallArg) = .empty;
     for (call_args(ctx, "cookie")) |arg| {
-        if (!h.is_noval(arg.val)) sent.append(h.A(), arg) catch {};
+        if (!h.is_noval(arg.val)) args.append(h.A(), arg) catch {};
     }
-    if (0 < sent.items.len) {
+    if (0 < args.items.len) {
         var names: std.ArrayList([]const u8) = .empty;
-        for (sent.items) |arg| {
+        for (args.items) |arg| {
             if (arg.val == .object) {
                 for (h.keysof_vec(arg.val)) |key| names.append(h.A(), h.esc_url(key)) catch {};
             } else {
                 names.append(h.A(), arg.wire) catch {};
             }
         }
-        var kept: std.ArrayList([]const u8) = .empty;
-        while (true) {
-            var kit = out.object.iterator();
-            const same: ?[]const u8 = while (kit.next()) |kv| {
-                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "cookie")) break kv.key_ptr.*;
-            } else null;
-            const removed = out.object.fetchOrderedRemove(same orelse break) orelse break;
-            if (removed.value != .string) continue;
-            for (h.cookie_keep(removed.value.string, names.items)) |cookie| kept.append(h.A(), cookie) catch {};
-        }
-        for (sent.items) |arg| {
+        var cookies: std.ArrayList([]const u8) = .empty;
+        cookies.appendSlice(h.A(), sent_cookies(out, names.items)) catch {};
+        for (args.items) |arg| {
             const pair = cookie_pair(arg.wire, arg.val);
-            if (0 < pair.len) kept.append(h.A(), pair) catch {};
+            if (0 < pair.len) cookies.append(h.A(), pair) catch {};
         }
-        if (0 < kept.items.len) {
-            const joined = std.mem.join(h.A(), "; ", kept.items) catch "";
-            h.setp(out, "cookie", h.vstr(joined));
-        }
+        set_cookies(out, cookies.items);
     }
+
+    // One cookie header goes out, however often the caller spells its name.
+    var spelled: usize = 0;
+    for (h.keysof_vec(out)) |key| {
+        if (std.ascii.eqlIgnoreCase(key, "cookie")) spelled += 1;
+    }
+    if (1 < spelled) set_cookies(out, sent_cookies(out, &.{}));
 
     return out;
 }
 
-// Removes each key of a map that names the header, whatever its case.
-fn remove_named(map: Value, name: []const u8) void {
-    while (true) {
-        var kit = map.object.iterator();
-        const same: ?[]const u8 = while (kit.next()) |kv| {
-            if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name)) break kv.key_ptr.*;
-        } else null;
-        _ = map.object.fetchOrderedRemove(same orelse break);
+/// Removes the headers of these names, whatever their case.
+pub fn drop_headers(headers: Value, names: []const []const u8) void {
+    for (h.keysof_vec(headers)) |key| {
+        for (names) |name| {
+            if (std.ascii.eqlIgnoreCase(key, name)) _ = headers.object.fetchOrderedRemove(key);
+        }
+    }
+}
+
+/// The control of a direct call, with the headers it passes beside it over the control's own.
+pub fn direct_ctrl(fetchargs: Value) Value {
+    const ctrl = map_copy(h.getp(fetchargs, "ctrl"));
+    const own = h.getp(fetchargs, "headers");
+    if (own == .object) {
+        const headers = map_copy(h.getp(ctrl, "headers"));
+        const names = h.keysof_vec(own);
+        drop_headers(headers, names);
+        for (names) |name| h.setp(headers, name, h.getp(own, name));
+        h.setp(ctrl, "headers", headers);
+    }
+    return ctrl;
+}
+
+fn map_copy(given: Value) Value {
+    const out = h.omap();
+    for (h.keysof_vec(given)) |key| h.setp(out, key, h.getp(given, key));
+    return out;
+}
+
+fn fold(name: []const u8) []const u8 {
+    return std.ascii.allocLowerString(h.A(), name) catch name;
+}
+
+pub fn among(name: []const u8, names: []const []const u8) bool {
+    for (names) |one| {
+        if (std.mem.eql(u8, one, name)) return true;
+    }
+    return false;
+}
+
+/// The cookies these headers send, however the header is spelled, less the named ones.
+pub fn sent_cookies(headers: Value, names: []const []const u8) []const []const u8 {
+    var cookies: std.ArrayList([]const u8) = .empty;
+    for (h.items_vec(headers)) |kv| {
+        if (!std.ascii.eqlIgnoreCase(kv.k, "cookie") or kv.v != .string) continue;
+        cookies.appendSlice(h.A(), h.cookie_keep(kv.v.string, names)) catch {};
+    }
+    return cookies.items;
+}
+
+pub fn set_cookies(headers: Value, cookies: []const []const u8) void {
+    drop_headers(headers, &.{"cookie"});
+    if (0 < cookies.len) h.setp(headers, "cookie", h.vstr(std.mem.join(h.A(), "; ", cookies) catch ""));
+}
+
+/// A name after the place it is sent in. A header's has no case; a cookie's
+/// and a query parameter's have one.
+fn placed(where: []const u8, name: []const u8) []const u8 {
+    return fmt("{s}:{s}", .{ where, if (std.mem.eql(u8, where, "header")) fold(name) else name });
+}
+
+fn parted(pairs: []const []const u8) []const h.KVpair {
+    var out: std.ArrayList(h.KVpair) = .empty;
+    for (pairs) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+        const value = std.mem.trim(u8, pair[@min(eq + 1, pair.len)..], " \t");
+        out.append(h.A(), .{ .k = std.mem.trim(u8, pair[0..eq], " \t"), .v = h.vstr(value) }) catch {};
+    }
+    return out.items;
+}
+
+fn unescaped(text: []const u8) []const u8 {
+    return std.Uri.percentDecodeInPlace(h.A().dupe(u8, text) catch return text);
+}
+
+// The names, decoded, and the values of the query a path holds.
+fn path_query(path: []const u8) []const h.KVpair {
+    var pairs: std.ArrayList([]const u8) = .empty;
+    var pieces = std.mem.tokenizeScalar(u8, std.mem.trimStart(u8, part_url(path).query, "?"), '&');
+    while (pieces.next()) |piece| pairs.append(h.A(), piece) catch {};
+    var out: std.ArrayList(h.KVpair) = .empty;
+    for (parted(pairs.items)) |kv| out.append(h.A(), .{ .k = unescaped(kv.k), .v = kv.v }) catch {};
+    return out.items;
+}
+
+fn add_names(names: *std.ArrayList([]const u8), where: []const u8, held: []const h.KVpair) void {
+    for (held) |kv| {
+        if (!h.is_noval(kv.v)) names.append(h.A(), placed(where, kv.k)) catch {};
+    }
+}
+
+fn names_in(headers: Value, query: Value, path: []const u8) []const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    add_names(&names, "header", h.items_vec(headers));
+    add_names(&names, "cookie", parted(sent_cookies(headers, &.{})));
+    add_names(&names, "query", h.items_vec(query));
+    add_names(&names, "query", path_query(path));
+    return names.items;
+}
+
+/// The names a call passes itself: in its headers, in the header and cookie
+/// arguments its operation declares, and in the query of a direct call or of
+/// the path. A query argument gives way to the client's credential: the types
+/// name it, so a call may pass a placeholder there.
+pub fn own_names(ctx: *Context) []const []const u8 {
+    var own: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "header", "cookie" }) |where| {
+        for (call_args(ctx, where)) |arg| {
+            if (h.is_noval(arg.val)) continue;
+            if (std.mem.eql(u8, where, "cookie")) {
+                add_names(&own, where, parted(h.cookie_keep(cookie_pair(arg.wire, arg.val), &.{})));
+            } else {
+                own.append(h.A(), placed(where, arg.wire)) catch {};
+            }
+        }
+    }
+    const direct = ctx.out_val("direct");
+    const path = h.get_str(direct, "path") orelse h.get_str(ctx.point, "orig") orelse "";
+    own.appendSlice(h.A(), names_in(ctx.ctrl.headers, h.getp(direct, "query"), path)) catch {};
+    return own.items;
+}
+
+/// The names what the request carries is sent under.
+pub fn sent_names(ctx: *Context) []const []const u8 {
+    const spec = ctx.spec orelse return &.{};
+    return names_in(spec.headers, spec.query, spec.path);
+}
+
+/// The schemes of a set, none where it has no list.
+pub fn set_schemes(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+fn config_sets(ctx: *Context) []const Value {
+    const sets = h.getp(ctx.config, "sets");
+    return if (sets == .array) sets.array.data.items else &.{};
+}
+
+/// The names the schemes send a credential under.
+fn scheme_names(ctx: *Context, schemes: []const Value, lone: bool) []const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (schemes) |scheme| {
+        const signs = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac");
+        const auth = h.getp(scheme, "auth");
+        const in: []const u8 = if (signs) "" else h.get_str(auth, "in") orelse "";
+        const where: []const u8 = if (0 < in.len) in else "header";
+        const given = [_]Value{
+            if (signs) h.getp(h.getp(scheme, "hmac"), "header") else h.getp(auth, "name"),
+            if (lone and !signs) option.held(ctx, option.entry("auth.name")) else h.vnull(),
+        };
+        for (given) |name| {
+            if (name == .string and 0 < name.string.len) names.append(h.A(), placed(where, name.string)) catch {};
+        }
+    }
+    return names.items;
+}
+
+/// The names these sets and the client's own send a credential under.
+fn credential_names(ctx: *Context, sets: []const Value) []const []const u8 {
+    const schemes = set_schemes(option.declared_set(ctx));
+    var names: std.ArrayList([]const u8) = .empty;
+    names.appendSlice(h.A(), scheme_names(ctx, schemes, 1 == schemes.len)) catch {};
+    for (sets) |set| {
+        names.appendSlice(h.A(), scheme_names(ctx, set_schemes(set), false)) catch {};
+    }
+    return names.items;
+}
+
+// The names among these that are sent in one place, as they are sent.
+fn sent_in(place: []const u8, names: []const []const u8) []const []const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    for (names) |name| {
+        if (std.mem.startsWith(u8, name, place)) found.append(h.A(), name[place.len..]) catch {};
+    }
+    return found.items;
+}
+
+/// Whether one of these names is one the scheme sends under.
+pub fn carries(ctx: *Context, scheme: Value, lone: bool, names: []const []const u8) bool {
+    for (scheme_names(ctx, &.{scheme}, lone)) |name| {
+        if (among(name, names)) return true;
+    }
+    return false;
+}
+
+/// Beside a credential of the client's, what the caller set under a scheme's
+/// name stays only where the call passes it or its scheme lacks a credential.
+/// Takes the rest out of the headers, and returns the query parameters that go.
+pub fn drop_caller(ctx: *Context, headers: Value, own: []const []const u8, lacking: []const Value) []const []const u8 {
+    const kept = scheme_names(ctx, lacking, 1 == set_schemes(option.declared_set(ctx)).len);
+    const sets = config_sets(ctx);
+    var gone: std.ArrayList([]const u8) = .empty;
+    for (credential_names(ctx, sets[0..@min(1, sets.len)])) |name| {
+        if (!among(name, own) and !among(name, kept)) gone.append(h.A(), name) catch {};
+    }
+    drop_headers(headers, sent_in("header:", gone.items));
+    const cookies = sent_cookies(headers, sent_in("cookie:", gone.items));
+    if (cookies.len < sent_cookies(headers, &.{}).len) set_cookies(headers, cookies);
+    return sent_in("query:", gone.items);
+}
+
+/// A value the caller sends under a scheme's name is a credential: a redirect
+/// to another origin and a cleaned copy drop only what the registry knows. A
+/// parameter the call does not pass itself may yet give way to what the secrets
+/// feature resolves, so that feature registers those it leaves.
+pub fn register_caller(ctx: *Context, own: []const []const u8) void {
+    const spec = ctx.spec orelse return;
+    const names = credential_names(ctx, config_sets(ctx));
+    for (h.items_vec(spec.headers)) |kv| register_named(ctx, names, "header", kv.k, &.{kv.v});
+    for (parted(sent_cookies(spec.headers, &.{}))) |kv| {
+        register_named(ctx, names, "cookie", kv.k, &.{ kv.v, h.vstr(unescaped(kv.v.string)) });
+    }
+    const resolves = h.veq(option.feature_option(ctx, "secrets", "active"), h.vbool(true));
+    for (h.items_vec(spec.query)) |kv| {
+        if (!resolves or among(placed("query", kv.k), own)) register_named(ctx, names, "query", kv.k, &.{kv.v});
+    }
+    register_query(ctx, spec.path, spec.params);
+}
+
+/// Registers what the query of a URL or a path carries under a scheme's name.
+pub fn register_query(ctx: *Context, url: []const u8, params: Value) void {
+    const names = credential_names(ctx, config_sets(ctx));
+    for (path_query(url)) |kv| {
+        const value = kv.v.string;
+        if (std.mem.startsWith(u8, value, "{") and std.mem.endsWith(u8, value, "}")) {
+            register_named(ctx, names, "query", kv.k, &.{h.getp(params, value[1 .. value.len - 1])});
+        } else {
+            register_named(ctx, names, "query", kv.k, &.{ kv.v, h.vstr(unescaped(value)) });
+        }
+    }
+}
+
+fn register_named(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, values: []const Value) void {
+    if (!among(placed(where, name), names)) return;
+    for (values) |value| {
+        if (!h.is_noval(value)) clean_add_util(ctx, h.stringify(value));
     }
 }
 
@@ -2038,19 +2269,26 @@ fn cookie_pair(wire: []const u8, val: Value) []const u8 {
 }
 
 pub fn prepare_body_util(ctx: *Context) E!Value {
+    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+    var body = h.vnull();
     if (std.mem.eql(u8, ctx.op.input, "data")) {
         try binary.lift_sources(ctx);
         if (is_raw_request(ctx.point)) return lifted_raw_body(ctx);
-        const body = transform_request_util(ctx);
-        const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+        body = transform_request_util(ctx);
         if (std.mem.eql(u8, kind, "form") or std.mem.eql(u8, kind, "multipart")) {
             return encode_body(ctx, kind, body);
         }
-        return body;
+    } else {
+        const fields = h.getp(ctx.point, "fields");
+        if (fields == .array and fields.array.data.items.len != 0) body = match_body(ctx, fields);
     }
-    const fields = h.getp(ctx.point, "fields");
-    if (fields == .array and fields.array.data.items.len != 0) return match_body(ctx, fields);
-    return h.vnull();
+    return if (std.mem.eql(u8, kind, "none")) undeclared_body(body) else body;
+}
+
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments.
+fn undeclared_body(body: Value) Value {
+    return if (h.is_empty(body)) h.vnull() else body;
 }
 
 // A list, load or remove routed to a method with a body sends the match
@@ -2397,8 +2635,9 @@ pub fn graphql_errors_util(ctx: *Context) bool {
 pub const prepare_auth_util = @import("prepare_auth.zig").prepare_auth_util;
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options its set takes that the client has not set and
+// the feature it needed that is off, or says auth is switched off. No mark,
+// no hint.
 fn credential_hint(ctx: *Context, status: i64) []const u8 {
     const mark = ctx.out_val("credential");
     const needs = h.getp(mark, "needs");
@@ -2408,13 +2647,23 @@ fn credential_hint(ctx: *Context, status: i64) []const u8 {
     const off = h.getp(mark, "off");
     if (off == .bool and off.bool) return ": auth is switched off for this client";
     const unset = h.getp(mark, "unset");
-    const left: usize = if (unset == .array) unset.array.data.items.len else 0;
-    if (left == 0) return "";
-    var named: []const u8 = "";
-    for (unset.array.data.items, 0..) |name, i| {
-        named = if (i == 0) h.stringify(name) else fmt("{s} and {s}", .{ named, h.stringify(name) });
+    var names: std.ArrayList([]const u8) = .empty;
+    if (unset == .array) {
+        for (unset.array.data.items) |name| names.append(h.A(), h.stringify(name)) catch {};
     }
-    return fmt(": the {s} {s} not set", .{ named, if (left > 1) "options are" else "option is" });
+    const many = 1 < names.items.len;
+    const named: []const u8 = if (2 < names.items.len)
+        fmt("{s} and {s}", .{ std.mem.join(h.A(), ", ", names.items[0 .. names.items.len - 1]) catch "", names.items[names.items.len - 1] })
+    else
+        std.mem.join(h.A(), " and ", names.items) catch "";
+    var missing: std.ArrayList([]const u8) = .empty;
+    if (0 < names.items.len) {
+        missing.append(h.A(), fmt("the {s} {s} not set", .{ named, if (many) "options are" else "option is" })) catch {};
+    }
+    const feature = h.getp(mark, "feature");
+    if (feature == .string) missing.append(h.A(), fmt("the {s} feature is not active", .{feature.string})) catch {};
+    if (0 == missing.items.len) return "";
+    return fmt(": {s}", .{std.mem.join(h.A(), if (many) ", and " else " and ", missing.items) catch ""});
 }
 
 pub fn result_basic_util(ctx: *Context) ?*SdkResult {
@@ -2589,11 +2838,12 @@ fn strip_action(reqdata: Value) Value {
 }
 
 // A header, cookie or query argument travels where prepare_headers_util or
-// prepare_query_util sends it, so the body is built from the request data
-// without it, unless the point marks it as a field the body keeps.
+// prepare_query_util sends it, and a `path` one in the URL, so the body is
+// built from the request data without it, unless the point marks it as a field
+// the body keeps.
 fn routed_arg_names(ctx: *Context) [][]const u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ "header", "cookie", "query" }) |kind| {
+    for ([_][]const u8{ "header", "cookie", "query", "path" }) |kind| {
         for (call_args(ctx, kind)) |arg| {
             if (!field_arg(ctx, arg.name)) names.append(h.A(), arg.name) catch {};
         }

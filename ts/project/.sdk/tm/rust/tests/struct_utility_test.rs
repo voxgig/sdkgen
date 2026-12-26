@@ -618,6 +618,18 @@ fn struct_utility() {
             |vin| validate(&vget(&vin, "data"), &vget(&vin, "spec"), None).map_err(|e| e.message),
         );
     }
+    for name in ["keys", "match", "contains", "unique", "if", "defs"] {
+        let label = format!("validate-{name}");
+        if run.predates(&["validate", name], &label) {
+            continue;
+        }
+        run.run_set_fallible(
+            &set!("validate", name),
+            false,
+            &label,
+            |vin| validate(&vget(&vin, "data"), &vget(&vin, "spec"), None).map_err(|e| e.message),
+        );
+    }
     run.run_set_fallible(
         &set!("validate", "special"),
         true,

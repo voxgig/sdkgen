@@ -32,9 +32,9 @@ servers:
 
 A variable with no usable default is REQUIRED: the SDK refuses to construct
 rather than issue requests to a URL with a literal `{account_id}` in it. Every
-target but Swift reports that refusal as an error from the constructor, and
-Swift stops the process. So a live suite for such an API cannot run at all
-until it is given the values, which is what `<PROJ>_SERVER_<NAME>` is for.
+target reports that refusal as an error from the constructor, so a live suite
+for such an API cannot run at all until it is given the values, which is what
+`<PROJ>_SERVER_<NAME>` is for.
 `account_id` becomes `<PROJ>_SERVER_ACCOUNT_ID`.
 
 In MOCK mode nothing needs supplying: a required variable resolves to the
@@ -73,8 +73,8 @@ pointed at the token endpoint:
 ```
 
 These options are merged UNDER the generated fields, so the suite's own
-`apikey` and `server` values still win: this block ADDS to the live client, it
-does not redirect it. The credential itself is NOT in the file — the providers
+credential and `server.variable` values still win: this block ADDS to the live
+client, it does not redirect it. The credential itself is NOT in the file — the providers
 it names read that from the environment or a gitignored `.env`.
 
 ## Target coverage
@@ -271,8 +271,8 @@ sent, and the start of the body, with credentials masked:
 | --- | --- |
 | `response_content_type` | A body that is not JSON and is not labelled as JSON. |
 | `response_json_invalid` | A body labelled as JSON, or not labelled at all, that does not parse. |
-| `request_status` | An HTTP failure; its message also describes a body that is not JSON, and, unless the client's `secrets` feature is active, says when a `401` or `403` answered a request that carried no credential. |
-| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, longer than the `maxBuffer` client option. |
+| `request_status` | An HTTP failure; its message also describes a body that is not JSON, and, unless the client's `secrets` or `station` feature is active, says when a `401` or `403` answered a request that carried no credential. |
+| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, longer than the `limit.buffer` client option. |
 
 `direct()` returns the same error as `err`, with `ok` set to `false`. The
 Rust, C and Zig SDKs return a plain value from `direct()`, so there `err`

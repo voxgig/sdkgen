@@ -37,6 +37,42 @@ function opCall(entity: string, op: any, opname: string): QuickCall {
 
 type QuickScope = 'top' | 'readme' | 'surface' | 'data'
 
+type NamedEntity = { key: string, name: string, e: any }
+
+
+function namedEntities(model: any): NamedEntity[] {
+  const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
+  return Object.entries(entity)
+    .filter(([, e]: [string, any]) => null != e && false !== e.active)
+    .map(([key, e]: [string, any]) => ({ key, name: String(e.name ?? key), e }))
+}
+
+
+// An entity whose load names its parent as well as its own id.
+function loadsNested(e: any): boolean {
+  return hasParamAncestors(e) && entityOps(e).includes('load') &&
+    opRequestShape(e, 'load').items.some((it: any) => !it.optional && it.name !== entityIdField(e))
+}
+
+
+// The entity the root README's examples call: the first with a list, else the
+// first whose load needs no parent, else any load, a create, any operation.
+function topEntity(named: NamedEntity[]): NamedEntity | undefined {
+  const has = (op: string) => ({ e }: NamedEntity) => entityOps(e).includes(op)
+  return named.find(has('list')) ??
+    named.find(({ e }) => entityOps(e).includes('load') && !loadsNested(e)) ??
+    named.find(has('load')) ??
+    named.find(has('create')) ??
+    named.find(({ e }) => null != entityPrimaryOp(e)) ??
+    named[0]
+}
+
+
+function quickEntity(model: any): string {
+  return topEntity(namedEntities(model))?.key ?? ''
+}
+
+
 // The calls each scope's quick starts make, across every target, which make a
 // subset: `top` the root README's, `readme` a target README's tutorial,
 // `surface` every call, since a consumer sets its credential once, and `data`
@@ -44,29 +80,25 @@ type QuickScope = 'top' | 'readme' | 'surface' | 'data'
 // it, or, with no table, every call, since its credentials step serves them all.
 function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
   const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
-  const active = Object.entries(entity).filter(([, e]: [string, any]) => null != e && false !== e.active)
-  const named = active.map(([key, e]: [string, any]) => ({ name: String(e.name ?? key), e }))
+  const named = namedEntities(model)
 
-  const first = named[0]
-  const nested = named.find(({ e }) =>
-    hasParamAncestors(e) && entityOps(e).includes('load') &&
-    opRequestShape(e, 'load').items.some((it: any) => !it.optional && it.name !== entityIdField(e)))
+  const top = topEntity(named)
+  const nested = named.find(({ e }) => loadsNested(e))
 
   const table = each(entity).find((e: any) =>
     null != e && null != e.name && false !== e.active && entityOps(e).includes('list'))
 
-  const ops = null == first ? [] : entityOps(first.e)
-  const primary = null == first ? null : entityPrimaryOp(first.e)
   const call = (at: { name: string, e: any }, opname: string) => opCall(at.name, at.e.op[opname], opname)
+  const calls = (at: NamedEntity | undefined, shown: string[]) =>
+    null == at ? [] : entityOps(at.e).filter((op) => shown.includes(op)).map((op) => call(at, op))
   const withNested = (calls: QuickCall[]) => null == nested ||
     calls.some((c) => c.entity === nested.name && 'load' === c.op) ? calls : [...calls, call(nested, 'load')]
 
   const surface = named.flatMap((at) => entityOps(at.e).map((op) => call(at, op)))
 
   return {
-    top: withNested(ops.filter((op) => 'list' === op || 'load' === op || primary === op)
-      .map((op) => call(first!, op))),
-    readme: withNested(ops.map((op) => call(first!, op))),
+    top: withNested(calls(top, ['list', 'load', String(entityPrimaryOp(top?.e))])),
+    readme: withNested(calls(named[0], entityOps(named[0]?.e))),
     surface,
     data: null == table ? surface : [call({ name: String(table.name), e: table }, 'list')],
   }
@@ -91,4 +123,5 @@ export {
   pointCredential,
   quickCalls,
   quickCounts,
+  quickEntity,
 }

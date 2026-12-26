@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "media.hpp"
+#include "prepare_headers.hpp"
 #include "transfer.hpp"
 #include "../core/sdk.hpp"
 
@@ -44,6 +45,16 @@ void planBody(CtxPtr ctx, const BodyPlanPtr& plan, Value fetchdef) {
   }
 }
 
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+void dropUnusedType(const CtxPtr& ctx, const SpecPtr& spec) {
+  bool bare = !spec->plan && is_nullish(spec->body) &&
+    ("DELETE" == spec->method || "none" == as_str(getp(getp(ctx->point, "body"), "kind")));
+  if (bare && !holds(ownNames(ctx), placed("header", "content-type"))) {
+    dropHeaders(spec->headers, {"content-type"});
+  }
+}
+
 }  // namespace
 
 Value makeFetchDef(CtxPtr ctx) {
@@ -58,6 +69,7 @@ Value makeFetchDef(CtxPtr ctx) {
 
   std::string url = ctx->utility->makeUrl(ctx);
   spec->url = url;
+  dropUnusedType(ctx, spec);
 
   Value fetchdef = vmap();
   map_put(fetchdef, "url", Value(url));

@@ -164,7 +164,7 @@ fn params(point: &Value) -> Value {
 // The entity's binary slots as its generated table names them (name, read,
 // write): the generator's own definition.
 fn slots_of(ename: &str) -> Vec<(&'static str, bool, bool)> {
-    entity(&new_client(jo(vec![("auth", Value::Null)])), ename).map(|e| e.slots).unwrap_or_default()
+    entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map(|e| e.slots).unwrap_or_default()
 }
 
 // The point a slot moves through, by way.
@@ -366,6 +366,12 @@ fn given_bytes() -> Vec<(&'static str, Value, Vec<&'static str>)> {
     ]
 }
 
+// A raw body's list holding an item that is not a byte, with that item's
+// index and how the refusal names it.
+fn not_bytes() -> Vec<(Vec<f64>, usize, &'static str)> {
+    vec![(vec![1.0, 256.0, 2.0], 1, "256"), (vec![0.0, -1.0], 1, "-1"), (vec![1.5, 300.0], 0, "1.5")]
+}
+
 fn code(res: Result<impl Sized, RUSTCRATE::ProjectNameError>) -> String {
     match res {
         Ok(_) => "ok".to_string(),
@@ -381,12 +387,12 @@ struct Case {
 }
 
 fn ent(base: &str, ename: &str) -> CodecEntity {
-    let client = new_client(jo(vec![("base", Value::str(base)), ("auth", Value::Null)]));
+    let client = new_client(jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))]))]));
     entity(&client, ename).expect("the generated codec table names the entity")
 }
 
 fn session_entity(ename: &str) -> bool {
-    entity(&new_client(jo(vec![("auth", Value::Null)])), ename).map_or(false, |e| e.session.is_some())
+    entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), ename).map_or(false, |e| e.session.is_some())
 }
 
 fn cases() -> Vec<Case> {
@@ -477,11 +483,33 @@ fn cases() -> Vec<Case> {
                 let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
                 let slot = action(&point).unwrap_or_default();
                 let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot);
-                // The reference's bare-stream case past maxBuffer has no counterpart:
+                // The reference's bare-stream case past limit.buffer has no counterpart:
                 // bytes reach an operation only as a BinarySource, never a bare stream.
                 // A session's append is sent through its operation here, as
                 // the reference does; the session's own rules are its driver's.
                 if "raw" == rbkind && writes {
+                    for (items, at, shown) in not_bytes() {
+                        let (ename, opname, point) = (ename.clone(), opname.clone(), point.clone());
+                        out.push(Case {
+                            name: format!("{} refuses a raw list holding {}", label, shown),
+                            run: Box::new(move |base, net| {
+                                let e = ent(base, &ename);
+                                net.answer("application/json", b"{\"id\":\"p1\"}");
+                                (e.set)(params(&point));
+                                let a = args(&point);
+                                setp(&a, "$body", Value::list(items.iter().map(|n| Value::Num(*n)).collect()));
+                                let err = match (e.op)(&opname, a, Value::Noval, OpWith::default()) {
+                                    Ok(_) => panic!("a raw list holding {} answered ok", shown),
+                                    Err(err) => err,
+                                };
+                                assert_eq!(err.code, "binary_source_refused", "{}", err.msg);
+                                let named = format!("{} at index {}", shown, at);
+                                assert!(err.msg.contains(&named), "{}", err.msg);
+                                assert!(net.arrivals.lock().unwrap().is_empty(), "the refused body was sent");
+                            }),
+                        });
+                    }
+
                     let (ename, opname, point, rb, label2) =
                         (ename.clone(), opname.clone(), point.clone(), rb.clone(), label.clone());
                     let way = if slotted { "binary" } else if binary { "plain binary" } else { "text" };
@@ -553,7 +581,7 @@ fn cases() -> Vec<Case> {
 
         out.extend(store_cases(&ename, &ops));
 
-        if let Some(e) = entity(&new_client(jo(vec![("auth", Value::Null)])), &ename) {
+        if let Some(e) = entity(&new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))]))])), &ename) {
             if let (Some(_), Some(_)) = (&e.inactive, &e.bytes) {
                 let ename = ename.clone();
                 out.push(Case {
@@ -563,7 +591,7 @@ fn cases() -> Vec<Case> {
                         let bytes = e.bytes.as_ref().unwrap();
                         let put = e.put.as_ref().unwrap();
                         // With the binary feature on, these are its to answer.
-                        let featured = new_client(jo(vec![("base", Value::str(base)), ("auth", Value::Null)])).binary_ext().is_some();
+                        let featured = new_client(jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))]))])).binary_ext().is_some();
                         if !featured {
                             let inactive = e.inactive.as_ref().unwrap();
                             for res in inactive("") {
@@ -952,16 +980,18 @@ fn binary_origins_through_the_handle() {
                 let rs = getp(&point, "response");
                 let rb = getp(&point, "body");
                 let want = if read { get_str(&rs, "media").unwrap_or_default() } else { "application/json".to_string() };
-                let client = new_client(common::signed(jo(vec![
+                let opts = common::credential(Value::str(SECRET), Value::str(SECRET), None);
+                for (key, val) in [
                     ("base", Value::str(format!("{}/redirect-", o.api))),
-                    ("apikey", Value::str(SECRET)),
-                    ("secret", Value::str(SECRET)),
-                    ("clean", jo(vec![("values", Value::str(SECRET))])),
+                    ("clean", jo(vec![("values", RUSTCRATE::core::helpers::ja(vec![Value::str(SECRET)]))])),
                     ("headers", jo(vec![
                         ("authorization", Value::str(format!("Bearer {}", SECRET))),
                         ("x-want", Value::str(want)),
                     ])),
-                ])));
+                ] {
+                    common::place(&opts, key, val, false);
+                }
+                let client = new_client(common::signed(opts));
                 let e = entity(&client, &ename).expect("the entity");
                 (e.set)(params(&point));
                 let slot = action(&point).unwrap_or_default();
@@ -1066,8 +1096,8 @@ fn binary_origins_at_the_transport() {
     let o = origins();
     let opts = |hosts: Vec<&str>| jo(vec![
         ("base", Value::str(o.api.clone())),
-        ("auth", Value::Null),
-        ("clean", jo(vec![("values", Value::str(SECRET))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("clean", jo(vec![("values", Value::list(vec![Value::str(SECRET)]))])),
         ("feature", jo(vec![("binary", jo(vec![("hosts", Value::list(hosts.into_iter().map(Value::str).collect()))]))])),
     ]);
     let client = new_client(opts(vec![]));
@@ -1246,7 +1276,7 @@ fn download(client: &Client, base: &str, path: &str) -> (Result<Value, RUSTCRATE
 fn limited(base: &str, connect: f64, idle: f64, extra: Vec<(&str, Value)>) -> Client {
     let opts = jo(vec![
         ("base", Value::str(base)),
-        ("auth", Value::Null),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
         ("feature", jo(vec![("binary", jo(vec![("connect", Value::Num(connect)), ("idle", Value::Num(idle))]))])),
     ]);
     for (k, v) in extra {
@@ -1424,7 +1454,7 @@ fn codec_core_read() {
             seen.borrow_mut().push(getp(&def, "headers"));
             reply.clone()
         });
-        let client = new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", Value::Null), ("system", jo(vec![("fetch", fetch)]))]));
+        let client = new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", jo(vec![("active", Value::Bool(false))])), ("system", jo(vec![("fetch", fetch)]))]));
         let e = entity(&client, &ename).expect("the generated codec table names the entity");
         (e.set)(params(&point));
         (client, e)

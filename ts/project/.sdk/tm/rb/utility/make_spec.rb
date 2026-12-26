@@ -4,6 +4,7 @@ require_relative 'graphql'
 require_relative 'prepare_method'
 require_relative 'media'
 require_relative 'option'
+require_relative 'prepare_headers'
 require_relative '../core/spec'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
@@ -38,7 +39,7 @@ module ProjectNameUtilities
     unless ProjectNameUtilities.allows(ProjectNameUtilities.option(ctx, DERIVED["allowmethod"]), ctx.spec.method)
       return nil, ctx.make_error("spec_method_allow",
         "Method \"#{ctx.spec.method}\" not allowed by SDK option #{OPTION["allow.method"]["path"]} " \
-        "value: \"#{ProjectNameUtilities.option(ctx, OPTION["allow.method"])}\"")
+        "value: \"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, OPTION["allow.method"]))}\"")
     end
 
     ctx.spec.params = utility.prepare_params.call(ctx)
@@ -81,15 +82,16 @@ module ProjectNameUtilities
 
     ctx.ctrl.explain["spec"] = ctx.spec if ctx.ctrl.explain
 
-    # Whatever prepare_auth sets in the query, under whichever name, is the
-    # credential; a key it leaves as it was is the caller's.
+    # Whatever prepare_auth sets in the query, under whichever name, is a
+    # credential, and so is what the caller sends under a scheme's name.
     query = (ctx.spec.query || {}).dup
 
     spec, err = utility.prepare_auth.call(ctx)
     return nil, err if err
 
+    names = ProjectNameUtilities.credential_names(ctx, ProjectNameUtilities.config_sets(ctx))
     spec.authquery = (spec.query || {}).keys.select { |k|
-      !query.key?(k) || query[k] != spec.query[k]
+      !query.key?(k) || query[k] != spec.query[k] || names.include?(ProjectNameUtilities.placed("query", k))
     }
 
     ctx.spec = spec

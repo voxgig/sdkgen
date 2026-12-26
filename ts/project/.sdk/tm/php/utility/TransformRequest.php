@@ -145,12 +145,13 @@ class ProjectNameTransformRequest
     }
 
     // A header, cookie or query argument travels where PrepareHeaders or
-    // PrepareQuery sends it, so the body is built from the request data
-    // without it, unless the point marks it as a field the body keeps.
+    // PrepareQuery sends it, and a `path` one in the URL, so the body is built
+    // from the request data without it, unless the point marks it as a field
+    // the body keeps.
     private static function routed_arg_names(ProjectNameContext $ctx): array
     {
-        $args = array_merge(ProjectNameParam::callArgs($ctx, 'header'),
-            ProjectNameParam::callArgs($ctx, 'cookie'), ProjectNameParam::callArgs($ctx, 'query'));
+        $args = array_merge(...array_map(fn($kind) => ProjectNameParam::callArgs($ctx, $kind),
+            ['header', 'cookie', 'query', 'path']));
         return array_values(array_filter(array_map(fn($arg) => $arg[0], $args),
             fn($name) => !self::field_arg($ctx, $name)));
     }

@@ -11,6 +11,7 @@
 #define SDK_FEATURE_METRICS_HPP
 
 #include <map>
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -51,7 +52,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Aggregates (mirrors the ts client._metrics record).
+  // Aggregates (mirrors the ts client._metrics record), changed under the
+  // lock.
   MetricsBucket total;
   std::map<std::string, MetricsBucket> ops;
 
@@ -68,7 +70,9 @@ public:
 
   void prePoint(CtxPtr ctx) override {
     if (!active) return;
-    starts[ctx->id] = fopt::foptNow(options)();
+    long long start = fopt::foptNow(options)();
+    std::lock_guard<std::mutex> hold(lock);
+    starts[ctx->id] = start;
   }
 
   void preDone(CtxPtr ctx) override {
@@ -82,33 +86,51 @@ public:
   }
 
 private:
+  std::mutex lock;
   std::map<std::string, long long> starts;
 
   void record(CtxPtr ctx, bool ok) {
     // Record once per operation: the missing start marker makes a second
     // call (PreDone followed by PreUnexpected on failure) a no-op.
-    auto it = starts.find(ctx->id);
-    if (it == starts.end()) return;
-    long long start = it->second;
-    starts.erase(it);
+    long long start = 0;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      auto it = starts.find(ctx->id);
+      if (it == starts.end()) return;
+      start = it->second;
+      starts.erase(it);
+    }
 
     long long dur = fopt::foptNow(options)() - start;
     if (dur < 0) dur = 0;
 
-    MetricsBucket& op = ops[util::opFileKey(ctx)];
-
-    bump(total, ok, dur);
-    bump(op, ok, dur);
+    std::string key = util::opFileKey(ctx);
     std::string slot, direction;
     int64_t bytes = 0;
-    if (util::transferMoved(ctx, slot, direction, bytes) && 0 <= bytes) {
-      total.add(direction, bytes);
-      op.add(direction, bytes);
+    bool moved = util::transferMoved(ctx, slot, direction, bytes) && 0 <= bytes;
+    Value sink = getp(options, "sink");
+
+    Value totalv;
+    std::map<std::string, Value> records;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      MetricsBucket& op = ops[key];
+      bump(total, ok, dur);
+      bump(op, ok, dur);
+      if (moved) {
+        total.add(direction, bytes);
+        op.add(direction, bytes);
+      }
+
+      // The sink reads a copy of the counters.
+      if (sink.is_injector()) {
+        totalv = total.value();
+        for (const auto& entry : ops) records[entry.first] = entry.second.value();
+      }
     }
 
-    Value sink = getp(options, "sink");
     if (sink.is_injector()) {
-      Value sent = counters(ctx);
+      Value sent = counters(ctx, totalv, records);
       vs::Injection inj(Value::undef(), Value::undef());
       // A failing sink never changes the operation's outcome.
       try {
@@ -121,10 +143,11 @@ private:
 
   // Each bucket is cleaned on its own, so a sensitive word in an operation
   // name cannot mask the counters filed under it.
-  Value counters(CtxPtr ctx) const {
+  static Value counters(CtxPtr ctx, const Value& totalv,
+                        const std::map<std::string, Value>& records) {
     Value opsv = vmap();
-    for (const auto& entry : ops) map_put(opsv, entry.first, ctx->utility->clean(ctx, entry.second.value()));
-    return vmap({{"total", ctx->utility->clean(ctx, total.value())}, {"ops", opsv}});
+    for (const auto& entry : records) map_put(opsv, entry.first, ctx->utility->clean(ctx, entry.second));
+    return vmap({{"total", ctx->utility->clean(ctx, totalv)}, {"ops", opsv}});
   }
 
   void bump(MetricsBucket& bucket, bool ok, long long dur) {

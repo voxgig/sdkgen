@@ -315,7 +315,7 @@
 (defn- utility-key [name]
   (-> (str name)
       (str/replace #"([a-z0-9])([A-Z])" "$1-$2")
-      (str/lower-case)
+      (core/lower)
       (keyword)))
 
 

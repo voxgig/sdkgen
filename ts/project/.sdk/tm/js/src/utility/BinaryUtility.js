@@ -266,6 +266,9 @@ class BodyPlan {
   failure
   /** @type {Set<AsyncIterator<any>>} */
   #open = new Set()
+  // The attempt whose reads count: one that lands after its request is over
+  // changes nothing.
+  #attempt = 0
 
   /**
    * @param {(BinarySourceBase | Uint8Array)[]} parts
@@ -301,6 +304,7 @@ class BodyPlan {
   open(ctx) {
     const plan = this
     const parts = this.parts
+    const attempt = ++this.#attempt
     const transfer = ctx.transfer
     let at = 0
     /** @type {AsyncIterator<any> | undefined} */
@@ -310,7 +314,7 @@ class BodyPlan {
       transfer.count = 0
     }
     const count = (/** @type {Uint8Array} */ chunk) => {
-      if (null != transfer) {
+      if (null != transfer && attempt === plan.#attempt) {
         transfer.count += chunk.byteLength
         // A report that fails is the caller's, never the body's.
         try {
@@ -357,7 +361,9 @@ class BodyPlan {
           }
         }
         catch (err) {
-          plan.failure = err
+          if (attempt === plan.#attempt) {
+            plan.failure = err
+          }
           throw err
         }
       },
@@ -371,6 +377,7 @@ class BodyPlan {
   // a caller's stream is cancelled, a file closed.
   /** @returns {Promise<void>} */
   async release() {
+    this.#attempt++
     const open = [...this.#open]
     this.#open.clear()
     for (const reader of open) {

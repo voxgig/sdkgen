@@ -79,24 +79,24 @@ sub init {
 sub sign {
   my ($self, $ctx, $url, $fetchdef) = @_;
   my $fmt = $self->{format};
-  my %option = map { ($_ => $ProjectNameOption::OPTION{$_}) } qw(apikey password system.now system.nonce);
+  my %option = map { ($_ => $ProjectNameOption::OPTION{$_}) } qw(system.now system.nonce);
   my $testmode = ProjectNameHelpers::is_true(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{testmode}));
-  my $secret = ProjectNameOption::option($ctx, $option{password});
-
-  my $secrets = $self->{client}{_secrets};
-  my $held = Scalar::Util::blessed($secrets) && $secrets->can('credential') ? $secrets->credential : undef;
-  my $ident = filled($held) ? $held : ProjectNameOption::option($ctx, $option{apikey});
+  my $scheme = signing_scheme($ctx);
+  # Each read as the secrets feature resolved it, where it is on.
+  my $secret = ProjectNameOption::held_option($ctx, ProjectNameOption::slot_id($scheme, 'secret'));
+  my $ident = ProjectNameOption::held_option($ctx, ProjectNameOption::slot_id($scheme, 'id'));
   unless (filled($ident) && filled($secret)) {
     return ($fetchdef, undef) if $testmode;
     return (undef, $self->refuse($ctx, 'hmac_credential',
-      "the hmac scheme signs with the $option{apikey}{path} and $option{password}{path} options, and "
-      . (filled($ident) ? $option{password} : $option{apikey})->{path} . ' is not set'));
+      'the hmac scheme signs with the ' . slot_path($scheme, 'id') . ' and '
+      . slot_path($scheme, 'secret') . ' options, and '
+      . slot_path($scheme, filled($ident) ? 'secret' : 'id') . ' is not set'));
   }
 
   my $key = key_bytes($secret, $fmt->{decode});
   return (undef, $self->refuse($ctx, 'hmac_secret',
-    "the $option{password}{path} option is not $fmt->{decode}"))
+    'the ' . slot_path($scheme, 'secret') . " option is not $fmt->{decode}"))
     unless defined $key;
 
   my $hashed = grep { 'bodyhash' eq $_ } @{ $fmt->{sign} }, @{ $fmt->{value} };
@@ -148,13 +148,26 @@ sub refuse {
   return $ctx->make_error($code, $why);
 }
 
-# The chosen scheme's format; undef where the client authenticates some other way.
+# The chosen set's signing scheme; undef where the client's set signs nothing.
+sub signing_scheme {
+  my ($ctx) = @_;
+  my $set = ProjectNameOption::auth_set($ctx);
+  my ($scheme) = grep { Voxgig::Struct::ismap($_) && 'hmac' eq ($_->{kind} // '') }
+    @{ Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme}) ? $set->{scheme} : [] };
+  return $scheme;
+}
+
 sub signing_format {
   my ($ctx) = @_;
-  my $scheme = ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{scheme});
-  return undef unless defined ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{auth})
-    && Voxgig::Struct::ismap($scheme) && 'hmac' eq ($scheme->{kind} // '');
-  return $scheme->{hmac};
+  my $scheme = signing_scheme($ctx);
+  return defined $scheme ? $scheme->{hmac} : undef;
+}
+
+sub slot_path {
+  my ($scheme, $slot) = @_;
+  my $id = ProjectNameOption::slot_id($scheme, $slot) // $slot;
+  my $entry = $ProjectNameOption::OPTION{$id};
+  return ref $entry ? $entry->{path} : $id;
 }
 
 sub filled {

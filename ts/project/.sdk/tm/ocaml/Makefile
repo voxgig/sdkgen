@@ -81,8 +81,8 @@ CORPUS = SDKREL/.sdk/test/test.json
 # sdk_prepare_auth.ml is GENERATED (src/cmp/ocaml/PrepareAuth_ocaml.ts), not
 # copied from the template tree: WHERE the credential goes - a header, a query
 # parameter or a cookie, and under what name - is a fact about the API, and a
-# template can hold only one answer. It goes after sdk_helpers.ml, whose
-# client/value accessors it uses, and before sdk_runtime.ml, which binds
+# template can hold only one answer. It goes after sdk_prepare_headers.ml,
+# whose header helpers it uses, and before sdk_runtime.ml, which binds
 # `prepare_auth_util` to it and registers that in the utility record.
 #
 # The body codecs under codec/ ship only when the model's points use them, so
@@ -105,8 +105,8 @@ UTILITY_SRC = sdk_media.ml sdk_prepare_method.ml sdk_clean.ml sdk_op_key.ml \
 
 RUNTIME = utility/vregex.ml utility/voxgig_struct.ml sdk_json.ml \
   sdk_types.ml sdk_helpers.ml sdk_sha2.ml sdk_schema.ml sdk_option.ml \
-  sdk_prepare_auth.ml sdk_binary.ml $(CODEC_SRC) sdk_codec.ml \
-  $(UTILITY_SRC) sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
+  sdk_binary.ml $(CODEC_SRC) sdk_codec.ml $(UTILITY_SRC) \
+  sdk_prepare_auth.ml sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
 
 # The vendored corpus engine plus the adapter that drives it. Order matters:
 # the adapter references the vendored module.

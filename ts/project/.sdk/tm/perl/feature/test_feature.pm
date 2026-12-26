@@ -721,16 +721,22 @@ sub build_args {
       my $v = ProjectNameUtilities::param_value($ctx, $ctx->{point}, $key);
       my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
 
-      my $qor = [{ $key => $v }];
-      push @$qor, { $ka => $v } if defined $ka && !ref $ka;
-
-      # An alternative, never a replacement: a seed keeping the parameter
-      # flat is still found.
       my $kf = $idfrom->{$key};
-      if (defined $kf && !ref $kf && $kf ne $key) {
-        my $nest = $v;
-        $nest = { $_ => $nest } for reverse split /\./, $kf;
-        push @$qor, $nest;
+      my $numeric = Voxgig::Struct::T_number() & Voxgig::Struct::typify($v);
+
+      my $qor = [];
+      # A record's id is its map key, so a number is also tried as its text.
+      for my $form ($numeric ? ($v, "$v") : ($v)) {
+        push @$qor, { $key => $form };
+        push @$qor, { $ka => $form } if defined $ka && !ref $ka;
+
+        # An alternative, never a replacement: a seed keeping the parameter
+        # flat is still found.
+        if (defined $kf && !ref $kf && $kf ne $key) {
+          my $nest = $form;
+          $nest = { $_ => $nest } for reverse split /\./, $kf;
+          push @$qor, $nest;
+        }
       }
 
       push @$qand, { '`$OR`' => $qor };

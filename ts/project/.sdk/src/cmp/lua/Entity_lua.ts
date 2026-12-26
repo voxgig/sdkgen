@@ -13,6 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_lua'
+import { luaPackage, ownModules } from './utility_lua'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -29,6 +30,7 @@ const Entity = cmp(function Entity(props: any) {
 
   const entrep = {
     ...stdrep,
+    ...ownModules(model),
   }
 
   names(entrep, entity.Name, 'EntityName')
@@ -44,7 +46,7 @@ const Entity = cmp(function Entity(props: any) {
   const named = slots.filter((slot: any) => '' !== slot.name).map((slot: any) => slot.name)
 
   const binaryImport = 0 === slots.length ? '' :
-    `local BinaryHandle = require("utility.codec.handle")
+    `local BinaryHandle = require("${luaPackage(model)}.utility.codec.handle")
 
 local BINARY_SLOTS = {
 ${slotDefs}
@@ -103,7 +105,7 @@ function ${cls}:_binary_session(method, ...)
 end
 `
 
-  Folder({ name: 'entity' }, () => {
+  Folder({ name: luaPackage(model) + '/entity' }, () => {
 
     File({ name: entity.name + '_entity.' + target.ext }, () => {
 

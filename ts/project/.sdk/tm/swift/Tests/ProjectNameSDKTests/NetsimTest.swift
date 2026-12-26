@@ -7,57 +7,55 @@ import XCTest
 @testable import ProjectNameSdk
 
 final class NetsimTest: XCTestCase {
-  private func directPing(_ net: VMap) -> VMap {
+  private func directPing(_ net: VMap) throws -> VMap {
     let testopts = VMap()
     testopts.entries["net"] = .map(net)
-    let client = ProjectNameSDK.testSDK(testopts, nil)
+    let client = try ProjectNameSDK.testSDK(testopts, nil)
     let args = VMap()
     args.entries["path"] = .string("/ping")
     return client.direct(args)
   }
 
-  func testOfflineSimulationFailsRequest() {
+  func testOfflineSimulationFailsRequest() throws {
     let net = VMap()
     net.entries["offline"] = .bool(true)
-    let res = directPing(net)
+    let res = try directPing(net)
     XCTAssertEqual(gp(.map(res), "ok"), .bool(false), "offline network must fail the call")
   }
 
-  func testFailstatusSimulationSurfacesStatus() {
-    let net = VMap()
-    net.entries["failTimes"] = .int(1)
-    net.entries["failStatus"] = .int(503)
-    let res = directPing(net)
+  private func failing() -> VMap {
+    vm(("fail", .map(vm(("times", .int(1)), ("status", .int(503))))))
+  }
+
+  func testASimulatedFailureSurfacesItsStatus() throws {
+    let res = try directPing(failing())
     XCTAssertEqual(gp(.map(res), "ok"), .bool(false), "expected failed call")
     XCTAssertEqual(toInt(gp(.map(res), "status")), 503)
   }
 
-  func testLatencySimulationDelaysRequest() {
+  func testLatencySimulationDelaysRequest() throws {
     let delay = 60
     let net = VMap()
-    net.entries["latency"] = .int(Int64(delay))
+    net.entries["latency"] = .map(vm(("min", .int(Int64(delay))), ("max", .int(Int64(delay)))))
     let start = Date()
-    _ = directPing(net)
+    _ = try directPing(net)
     let elapsedMs = Date().timeIntervalSince(start) * 1000
     XCTAssertGreaterThanOrEqual(elapsedMs, Double(delay - 25),
       "expected >= \(delay - 25)ms latency, got \(elapsedMs)ms")
   }
 
-  func testPlainTestSdkWorksWithoutNet() {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+  func testPlainTestSdkWorksWithoutNet() throws {
+    let client = try ProjectNameSDK.testSDK(nil, nil)
     XCTAssertEqual(client.mode, "test")
   }
 
-  func testMockOffersNoText() {
+  func testMockOffersNoText() throws {
     let args = VMap()
     args.entries["path"] = .string("/ping")
-    let plain = ProjectNameSDK.testSDK(nil, nil).direct(args)
+    let plain = try ProjectNameSDK.testSDK(nil, nil).direct(args)
     XCTAssertNil(plain.entries["text"], "a test-mode result has no text")
 
-    let net = VMap()
-    net.entries["failTimes"] = .int(1)
-    net.entries["failStatus"] = .int(503)
-    let failed = directPing(net)
+    let failed = try directPing(failing())
     XCTAssertNil(failed.entries["text"], "a test-mode result has no text")
   }
 }

@@ -8,7 +8,6 @@
 #define SDK_FEATURE_BINARY_SESSION_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -604,7 +603,7 @@ inline BinarySessionToken token(const BinarySessionCall& call) {
 inline bool digestForm(const std::string& text) {
   if (44 != text.size() || '=' != text[43]) return false;
   return std::all_of(text.begin(), text.begin() + 43, [](char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || '+' == c || '/' == c;
+    return ascii::alnum(c) || '+' == c || '/' == c;
   });
 }
 

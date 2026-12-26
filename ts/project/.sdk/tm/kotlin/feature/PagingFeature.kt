@@ -19,6 +19,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
   private var options: MutableMap<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._paging record).
+  private val lock = Any()
   var last: MutableMap<String, Any?>? = null
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -239,7 +240,9 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
 
     result.paging = paging
-    this.last = paging
+    synchronized(this.lock) {
+      this.last = paging
+    }
 
     // The Context shares the caller's paging map by reference, so refill it
     // in place; an immutable map falls back to replacing the reference.
@@ -377,6 +380,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       spec.prefix = ""
       spec.path = path
       spec.suffix = ""
+      spec.followed = true
       spec.query = query
     }
 

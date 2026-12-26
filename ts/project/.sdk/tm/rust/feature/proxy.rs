@@ -142,7 +142,7 @@ impl Feature for ProxyFeature {
             if url.is_empty() {
                 url = first_env(&["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]);
             }
-            if no_proxy.is_none() {
+            if no_proxy.as_deref().unwrap_or_default().is_empty() {
                 let np = first_env(&["NO_PROXY", "no_proxy"]);
                 if !np.is_empty() {
                     no_proxy = Some(np.split(',').map(|s| s.to_string()).collect());

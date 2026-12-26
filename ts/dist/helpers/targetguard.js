@@ -6,9 +6,12 @@ exports.untestedTargets = untestedTargets;
 exports.entitylessTargets = entitylessTargets;
 exports.entitylessNote = entitylessNote;
 exports.refuseBrokenTargets = refuseBrokenTargets;
+exports.uncontractedTargets = uncontractedTargets;
 const apidef_1 = require("@voxgig/apidef");
+const applicability_1 = require("./applicability");
 const facts_1 = require("./facts");
 const surface_1 = require("./surface");
+const optioncontract_1 = require("./optioncontract");
 const utility_1 = require("../utility");
 // What every SDK target's generated suite and test mode need.
 const REQUIRED_FEATURE = 'test';
@@ -30,17 +33,30 @@ function entityless(target) {
         ('' === surface && (phase.feature || phase.readme || phase.agentguide || phase.test));
 }
 function untestedTargets(model) {
-    if (true === model.main[apidef_1.KIT].feature?.[REQUIRED_FEATURE]?.active) {
-        return [];
-    }
+    const feature = model.main[apidef_1.KIT].feature?.[REQUIRED_FEATURE];
+    const active = true === feature?.active;
     return activeTargets(model)
         .filter(([, target]) => 'sdk' === (0, surface_1.surfaceOf)(target))
-        .map(([name]) => ({
+        .filter(([, target]) => !active || !(0, applicability_1.featureApplies)(feature, target))
+        .map(([name, target]) => ({
         target: name, problem: 'untested',
-        note: 'Target "' + name + '" is an SDK, and the model has no active `' +
-            REQUIRED_FEATURE + '` feature, which its generated tests and test mode need. ' +
-            'Run `voxgig-sdkgen target add ' + name + '`, which installs it.',
+        note: active ? unappliedNote(name, target, feature) :
+            'Target "' + name + '" is an SDK, and the model has no active `' +
+                REQUIRED_FEATURE + '` feature, which its generated tests and test mode need. ' +
+                'Run `voxgig-sdkgen target add ' + name + '`, which installs it.',
     }));
+}
+function unappliedNote(name, target, feature) {
+    const need = ', which its generated tests and test mode need.';
+    if (!(0, applicability_1.carries)(target, feature)) {
+        return 'Target "' + name + '" is an SDK whose `feature.carries` leaves out the `' +
+            REQUIRED_FEATURE + '` feature' + need + ' Set `' + REQUIRED_FEATURE +
+            '` to `true` in that map.';
+    }
+    const provided = (0, applicability_1.providedBy)(target);
+    const unmet = (0, applicability_1.featureTags)(feature.needs).filter((n) => !provided.includes(n));
+    return 'Target "' + name + '" is an SDK that does not provide ' + unmet.join(', ') +
+        ', which the `' + REQUIRED_FEATURE + '` feature needs' + need;
 }
 function entitylessTargets(model) {
     return activeTargets(model)
@@ -56,8 +72,17 @@ function entitylessNote(name) {
         'does not build. Remove `phase: entity: active: false` from its model or, ' +
         'for a target that is not an SDK, declare its `surface`.';
 }
+// A target that reads another release's option table builds a client that
+// reads keys this release's config does not hold.
+function uncontractedTargets(model) {
+    return activeTargets(model)
+        .map(([name, target]) => ({ target: name, problem: 'option',
+        note: (0, optioncontract_1.optionContractNote)(name, target) }))
+        .filter((b) => '' !== b.note);
+}
 function refuseBrokenTargets(model) {
-    const broken = [...untestedTargets(model), ...entitylessTargets(model)];
+    const broken = [...uncontractedTargets(model), ...untestedTargets(model),
+        ...entitylessTargets(model)];
     if (0 < broken.length) {
         throw new utility_1.SdkGenError(broken.map((b) => b.note).join('\n'));
     }

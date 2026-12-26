@@ -51,10 +51,14 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const factory: LanguageCall['factory'] = (x) => `client.${entityName(x.ent)}()`
 
 
+const dictionary = (pairs: [string, string][]): string => 0 === pairs.length ?
+  'new Dictionary<string, object?>()' :
+  `new Dictionary<string, object?> {${pairs.map(([k, v]) => ` [${literal(k)}] = ${v}`).join(',')} }`
+
+
 const grammar: Grammar = {
   str: literal, int: '1L', float: '1.0', bool: 'true', nul: 'null',
-  arr: 'new List<object?>()', obj: 'new Dictionary<string, object?>()',
-  map: (pairs) => `new Dictionary<string, object?> {${pairs.map(([k, v]) => ` [${literal(k)}] = ${v}`).join(',')} }`,
+  arr: 'new List<object?>()', obj: dictionary([]), map: dictionary,
   none: () => 'null',
 }
 
@@ -72,6 +76,7 @@ const LANG: Language = {
       ARRAY: 'List<object?>',
       OBJECT: 'Dictionary<string, object?>',
       ANY: 'object?',
+      BINARY: 'byte[]',
     },
     any: 'object?',
   },
@@ -79,6 +84,12 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal,
+  },
+
+  value: {
+    num: (n) => Number.isInteger(n) ? n + 'L' : String(n),
+    list: (items) => 0 === items.length ? grammar.arr : `new List<object?> { ${items.join(', ')} }`,
+    map: dictionary,
   },
 
   call: { varName, factory, grammar },

@@ -189,12 +189,14 @@ type Transfer struct {
 	Restarted   *bool
 	// A Stream() hands its body to the caller once the headers arrive: the
 	// record has no byte count.
-	Streamed bool
-	ReprDigest  string
-	Info        map[string]any
-	Bytes       []byte
-	Receive     func(ctx *Context, response *Response) error
-	Tick        func(final bool)
+	Streamed   bool
+	ReprDigest string
+	Info       map[string]any
+	Bytes      []byte
+	Receive    func(ctx *Context, response *Response) error
+	// The progress report due now, or nil. Its numbers are taken here; run,
+	// it calls the caller.
+	Tick func(final bool) func()
 	// A stream() read's chunks, taken after the operation completes, and
 	// what releases its body unread.
 	Chunks func() ([]byte, error)
@@ -258,9 +260,17 @@ func (r *BinaryRange) Header() string {
 	return "bytes=" + strconv.FormatInt(r.Start, 10) + "-" + strconv.FormatInt(r.Start+r.Length-1, 10)
 }
 
-func (t *Transfer) tick() {
-	if nil != t && nil != t.Tick {
-		t.Tick(false)
+func (t *Transfer) due(final bool) func() {
+	if nil == t || nil == t.Tick {
+		return nil
+	}
+	return t.Tick(final)
+}
+
+// Makes the progress report that is due.
+func (t *Transfer) Report(final bool) {
+	if report := t.due(final); nil != report {
+		report()
 	}
 }
 
@@ -299,11 +309,20 @@ type BinarySeam interface {
 type BodyPlan struct {
 	Parts []any
 	Type  string
-	// What a source failed with while the transport read it.
-	Failure error
 
 	mu      sync.Mutex
 	readers []*planReader
+	failure error
+	// The attempt whose reads count: one that lands after its request is over
+	// changes nothing.
+	attempt int
+}
+
+// What a source failed with while the transport read it, else nil.
+func (p *BodyPlan) Failure() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.failure
 }
 
 func (p *BodyPlan) Size() (int64, bool) {
@@ -355,14 +374,15 @@ func (p *BodyPlan) MarshalJSON() ([]byte, error) {
 // transfer, and a source's failure is kept for the transport to report.
 func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 	transfer := ctx.Transfer
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.attempt++
 	if nil != transfer {
 		transfer.Attempt++
 		transfer.Count = 0
 	}
-	reader := &planReader{plan: p, ctx: ctx, transfer: transfer}
-	p.mu.Lock()
+	reader := &planReader{plan: p, attempt: p.attempt, ctx: ctx, transfer: transfer}
 	p.readers = append(p.readers, reader)
-	p.mu.Unlock()
 	return reader
 }
 
@@ -370,6 +390,7 @@ func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 // no reader reached is let go: a caller's stream is closed, read or not.
 func (p *BodyPlan) Release() {
 	p.mu.Lock()
+	p.attempt++
 	readers := p.readers
 	p.readers = nil
 	p.mu.Unlock()
@@ -385,6 +406,7 @@ func (p *BodyPlan) Release() {
 
 type planReader struct {
 	plan     *BodyPlan
+	attempt  int
 	ctx      *Context
 	transfer *Transfer
 	mu       sync.Mutex
@@ -415,8 +437,7 @@ func (r *planReader) Read(buf []byte) (int, error) {
 				continue
 			}
 			if nil != err {
-				r.plan.Failure = BinaryError(r.ctx, err)
-				return n, r.plan.Failure
+				return n, r.fail(err)
 			}
 			return n, nil
 		}
@@ -428,8 +449,7 @@ func (r *planReader) Read(buf []byte) (int, error) {
 		if src, ok := part.(BinarySourceBase); ok {
 			rc, err := src.Open()
 			if nil != err {
-				r.plan.Failure = BinaryError(r.ctx, err)
-				return 0, r.plan.Failure
+				return 0, r.fail(err)
 			}
 			r.mu.Lock()
 			if r.closed {
@@ -448,9 +468,32 @@ func (r *planReader) Read(buf []byte) (int, error) {
 }
 
 func (r *planReader) count(n int) {
-	if nil != r.transfer {
+	if nil == r.transfer {
+		return
+	}
+	var report func()
+	r.live(func() {
 		r.transfer.Count += int64(n)
-		r.transfer.tick()
+		report = r.transfer.due(false)
+	})
+	// The caller's callback runs outside the lock: one that waits never holds
+	// up the call.
+	if nil != report {
+		report()
+	}
+}
+
+func (r *planReader) fail(err error) error {
+	failure := BinaryError(r.ctx, err)
+	r.live(func() { r.plan.failure = failure })
+	return failure
+}
+
+func (r *planReader) live(change func()) {
+	r.plan.mu.Lock()
+	defer r.plan.mu.Unlock()
+	if r.attempt == r.plan.attempt {
+		change()
 	}
 }
 

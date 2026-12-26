@@ -1,11 +1,13 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession, optionPairs, optionPath,
+  entityClassName, entityCollection, fileMethods, entitySession, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { swiftClient, swiftString, swiftVarName } from './utility_swift'
+
+import { LANG } from './Language_swift'
 
 
 type Item = { name: string, code: string }
@@ -23,12 +25,14 @@ function swiftLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes. A handle sends no header and no cookie
+// from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
   const idF = entityIdField(ent)
-  const items = 'read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF)
+  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
+    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire)
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => ({
@@ -56,7 +60,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const file = swiftString(ent.name + '.bin')
 
   const imports = 'import Foundation\nimport ' + Name + 'Sdk\n\n'
-  const switched = feature ? optionPairs(model, [['feature.binary.active', '.bool(true)']]) : []
+  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', '.bool(true)']], ['binary']) : []
   const opened = swiftClient(Name, switched,
     ['client', eVar, 'handle', 'range', 'head', 'info', 'content', 'token'])
   const buffer = optionPath(model, 'limit.buffer')
@@ -223,7 +227,7 @@ function sessionExample(ent: any, eVar: string, cls: string, imports: string,
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'write').map((it) => 'size' === it.name ?
+  const items = fileIdentity(ent, 'create', 'call').map((it) => 'size' === it.name ?
     { ...it, code: /^\.double\(/.test(it.code) ? '.double(4.0)' : '.int(4)' } : it)
   return imports + opened +
     'let content = BinarySource.bytes(Data([1, 2, 3, 4]))\n' +

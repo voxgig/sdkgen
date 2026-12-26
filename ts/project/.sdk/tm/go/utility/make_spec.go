@@ -2,6 +2,7 @@ package utility
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -47,7 +48,7 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 	ctx.Spec.Method = utility.PrepareMethod(ctx)
 
 	if !core.Allows(core.Option(ctx, core.DERIVED.AllowMethod), ctx.Spec.Method) {
-		allowMethod, _ := core.Option(ctx, core.OPTION["allow.method"]).(string)
+		allowMethod := core.AllowText(core.Option(ctx, core.OPTION["allow.method"]))
 		return nil, ctx.MakeError("spec_method_allow",
 			"Method \""+ctx.Spec.Method+
 				"\" not allowed by SDK option "+core.OptionPath("allow.method")+" value: \""+allowMethod+"\"")
@@ -104,8 +105,8 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 		ctx.Ctrl.Explain["spec"] = ctx.Spec
 	}
 
-	// Whatever PrepareAuth sets in the query, under whichever name, is the
-	// credential; a key it leaves as it was is the caller's.
+	// Whatever PrepareAuth sets in the query, under whichever name, is a
+	// credential, and so is what the caller sends under a scheme's name.
 	query := map[string]any{}
 	for k, v := range ctx.Spec.Query {
 		query[k] = v
@@ -116,9 +117,11 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 		return nil, err
 	}
 
+	names := credentialNames(ctx, configSets(ctx))
 	spec.AuthQuery = []string{}
 	for k, v := range spec.Query {
-		if prev, had := query[k]; !had || !reflect.DeepEqual(prev, v) {
+		if prev, had := query[k]; !had || !reflect.DeepEqual(prev, v) ||
+			slices.Contains(names, placed("query", k)) {
 			spec.AuthQuery = append(spec.AuthQuery, k)
 		}
 	}

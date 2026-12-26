@@ -3,7 +3,6 @@ import * as Path from 'node:path'
 
 
 import {
-  Content,
   File,
   Fragment,
   Line,
@@ -37,7 +36,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/js/fragment/')
@@ -50,9 +48,7 @@ const Config = cmp(async function Config(props: any) {
 
   const auth = configDef.options.auth
   const authBlock = null == auth ? '' : `auth: {
-      prefix: '${auth.prefix}',${auth.basic ? `
-      basic: true,` : ''}${null == auth.in ? '' : `
-      in: '${auth.in}',`}${null == auth.name ? '' : `
+      prefix: '${auth.prefix}',${null == auth.name ? '' : `
       name: '${auth.name}',`}
     },
 
@@ -60,9 +56,9 @@ const Config = cmp(async function Config(props: any) {
 
   const server = configDef.options.server
   const serverBlock = null == server ? '' :
-    'server: {\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `      ${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
-    '    },\n\n    '
+    'server: {\n      variable: {\n' +
+    Object.entries(server.variable).map(([name, dflt]: [string, any]) => `        ${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
+    '      },\n    },\n\n    '
 
   File({ name: 'Config.' + target.ext }, () => {
 
@@ -141,15 +137,6 @@ const Config = cmp(async function Config(props: any) {
         },
 
 
-        '// #EntityConfigs': () => {
-          each(entity, (entity: any) => {
-            Content(`
-        ${entity.name}: {
-        },
-  `)
-          })
-        },
-
         "'ENTITYMAP'": formatJson(configDef.entity, { margin: 2 }).trim(),
 
         '// #ConstructConfig': () => constructConfig(configDef),
@@ -160,8 +147,8 @@ const Config = cmp(async function Config(props: any) {
 
 
 // The servers a caller names, the options a client is refused without, the
-// options that set its credential, and the security schemes it can choose
-// between.
+// options that set its credential, the security schemes it can choose
+// between, and the sets of them a request sends together.
 function constructConfig(configDef: any) {
   if (null != configDef.servers) {
     Line(`\n  servers = ${formatJson(configDef.servers, { margin: 2 }).trim()}`)
@@ -174,6 +161,9 @@ function constructConfig(configDef: any) {
   }
   if (null != configDef.schemes) {
     Line(`\n  schemes = ${formatJson(configDef.schemes, { margin: 2 }).trim()}`)
+  }
+  if (null != configDef.sets) {
+    Line(`\n  sets = ${formatJson(configDef.sets, { margin: 2 }).trim()}`)
   }
 }
 

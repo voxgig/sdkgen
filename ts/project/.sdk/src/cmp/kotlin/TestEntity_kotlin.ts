@@ -1,5 +1,5 @@
 import { stringLiteral, flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
-import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -153,8 +153,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverEnvEntry = svars.map((v: any) =>
     `      envm[${kotlinLit(ENVVAR.server[v.name])}] = ${kotlinLit(v.dflt)}\n`).join('')
   const serverLiveField = 0 === svars.length ? '' :
-    '        liveOpts["server"] = linkedMapOf<String, Any?>(' + svars.map((v: any) =>
-      kotlinLit(v.name) + ' to env[' + kotlinLit(ENVVAR.server[v.name]) + ']').join(', ') + ')\n'
+    '        RunnerSupport.place(liveOpts, ' +
+      kotlinLit(optionPath(model, 'server.variable') ?? 'server.variable') + ', linkedMapOf<String, Any?>(' +
+      svars.map((v: any) => kotlinLit(v.name) + ' to env[' + kotlinLit(ENVVAR.server[v.name]) + ']')
+        .join(', ') + '))\n'
 
   const idnames = [...new Set([...buildIdNames(entity, setupflow),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -327,7 +329,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
     }
 
     if (dobasic) {
-      Content(failureTests(SDK, entity, accessor))
+      Content(failureTests(SDK, props.entity, accessor))
     }
     Content(routeTest(SDK, entity, accessor))
     Content(directRouteTest(SDK, model, entity))
@@ -396,7 +398,7 @@ ${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? ` 
         // sdk-test-control.json's test.client.options seeds the live
         // client; the generated fields below overwrite anything they name.
         val liveOpts = RunnerSupport.liveClientOptions()
-${authActive ? `        liveOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        liveOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        // An empty map, not null: merge answers null when its last entry is null.
+${authActive ? `        liveOpts.putAll(RunnerSupport.credential(env[${lit(ENVVAR.apikey)}]${authSecret ? `, env[${lit(ENVVAR.secret)}]` : ''}))\n` : ''}${serverLiveField}        // An empty map, not null: merge answers null when its last entry is null.
         val mergedOpts = Struct.merge(Struct.jt(liveOpts, extra ?: linkedMapOf<String, Any?>()))
         client = ${SDK}(Helpers.toMapAny(mergedOpts)?.let { RunnerSupport.atPath(it) })
       }

@@ -89,13 +89,10 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 
 	// A source that failed while the transport read it says why; the
 	// transport's own report names only itself.
-	if plan, ok := spec.Body.(*core.BodyPlan); ok && nil != plan.Failure && nil != response.Err &&
-		!aborted(ctx) {
-		response.Err = plan.Failure
-	}
-
-	// A source the request did not take to its end is let go.
 	if plan, ok := spec.Body.(*core.BodyPlan); ok {
+		if failure := plan.Failure(); nil != failure && nil != response.Err && !aborted(ctx) {
+			response.Err = failure
+		}
 		plan.Release()
 	}
 

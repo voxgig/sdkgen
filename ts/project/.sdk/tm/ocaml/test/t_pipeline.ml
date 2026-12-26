@@ -18,9 +18,8 @@ let mk_ctx ?(ctrl = Noval) (cl : sdk_client) (opname : string) : ctx =
     cl.cl_rootctx
 
 (* A context built by hand reads its own options, not its client's table. *)
-let own_options (ctx : ctx) (opts : value) : unit =
-  ctx.c_options <- at_path opts;
-  ctx.c_optable <- None
+let own_options (ctx : ctx) (opts : value) : ctx =
+  { ctx with c_options = at_path opts; c_optable = None }
 
 let full_spec () : spec =
   new_spec (jo [("base", Str "http://h"); ("prefix", Str ""); ("suffix", Str "");
@@ -57,18 +56,24 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
 (* make_options resolves the feature add-order into the option table: a map
    defaults test-first (so the test mock is the base transport), an explicit
    array preserves the developer order, and a map without test is
-   deterministic (names sorted). The config declares each feature named here:
-   make_options refuses any other. Answers the order and the options. *)
+   deterministic (names sorted). The config declares each feature named here,
+   and the server the options name: make_options refuses any other. Answers the
+   order of the active ones, as the constructor reads it (an option filled in
+   names its feature too), and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
-  let ctx = mk_ctx cl "load" in
-  ctx.c_options <- at_path (jo [("feature", feature)]);
-  ctx.c_config <- jo [("options", empty_map ());
+  let options = at_path (jo [("feature", feature)]) in
+  let server = jo [("name", Sdk_option.walk options (String.split_on_char '.' (path_of "server.name")));
+                   ("url", Str "https://order.example.test")] in
+  let ctx = { (mk_ctx cl "load") with c_options = options } in
+  ctx.c_config <- jo [("options", empty_map ()); ("servers", ja [server]);
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
   let opts = cl.cl_utility.u_make_options ctx in
   let order = match Sdk_option.option ctx Sdk_option.derived_featureorder with
-    | List r -> String.concat "," (List.map (function Str s -> s | _ -> "") !r)
+    | List r -> String.concat "," (List.filter_map (function
+        | Str s when is_true (Sdk_option.feature_option ctx s "active") -> Some s
+        | _ -> None) !r)
     | _ -> "" in
   (order, at_home opts)
 
@@ -92,8 +97,7 @@ let () =
 
   test "make_point.rejects_disallowed_op" (fun () ->
       let cl = client () in
-      let ctx = mk_ctx cl "nope" in
-      own_options ctx (jo [("allow", jo [("op", Str "load")])]);
+      let ctx = own_options (mk_ctx cl "nope") (jo [("allow", jo [("op", lst [Str "load"])])]) in
       match cl.cl_utility.u_make_point ctx with
       | (_, Some e) -> check_str "code" e.err_code "point_op_allow"
       | _ -> failwith "expected error");
@@ -105,10 +109,9 @@ let () =
       let audio = jo [("method", Str "GET"); ("parts", ja [Str "episode"; Str "{id}"; Str "audio"]);
                       ("select", jo [("exist", ja [Str "id"]); ("$action", Str "audio")])] in
       let point allow reqmatch =
-        let ctx = mk_ctx cl "load" in
+        let ctx = own_options (mk_ctx cl "load") (jo [("allow", jo [("op", lst [Str allow])])]) in
         ctx.c_op <- new_operation (jo [("name", Str "load"); ("entity", Str "episode");
                                        ("input", Str "match"); ("points", ja [plain; audio])]);
-        own_options ctx (jo [("allow", jo [("op", Str allow)])]);
         ctx.c_reqmatch <- reqmatch;
         ctx.c_match <- empty_map ();
         match cl.cl_utility.u_make_point ctx with
@@ -300,7 +303,7 @@ let () =
   (* Nothing listens on port 9; this target has no transport of its own, so
    * a request the guard let through fails as fetch_no_transport. *)
   test "fetcher.getonly_guard" (fun () ->
-      let cl = Sdk_client.make (at_path (jo [("base", Str "http://127.0.0.1:9"); ("auth", Null)])) in
+      let cl = Sdk_client.make (at_path (jo [("base", Str "http://127.0.0.1:9"); ("auth", auth_off ())])) in
       let ctx = mk_ctx cl "create" in
       let url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" in
       let def m = jo [("method", Str m); ("headers", empty_map ())] in
@@ -368,6 +371,124 @@ let () =
          | Str s -> check_str "every digit" s "{\"n\":[1234567.89,0.1234567890123456]}"
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
+
+  (* The call's own headers, or else the client's. *)
+  let own_headers (call : value) : value = match call with
+    | Noval -> jo [("content-type", Str "application/json")]
+    | given -> clone given in
+
+  (* The point is what the generated config holds for an update whose
+     definition declares no body. *)
+  let undeclared_body ?(call = Noval) (data : value) : spec =
+    let cl = client () in
+    let ctx = mk_ctx cl "update" in
+    let arg kind name orig = ja [jo [("name", Str name); ("orig", Str orig); ("kind", Str kind)]] in
+    ctx.c_op <- new_operation (jo [("name", Str "update"); ("input", Str "data")]);
+    ctx.c_point <-
+      jo [("method", Str "PUT"); ("parts", ja [Str "thing"; Str "{id}"; Str "seen"]); ("params", ja [Str "id"]);
+          ("args", jo [("params", arg "param" "id" "id"); ("header", arg "header" "trace" "X-Trace");
+                       ("query", arg "query" "full" "full"); ("path", ja [jo [("name", Str "id")]])]);
+          ("transform", jo [("req", Str "`reqdata`"); ("res", Str "`body`")]);
+          ("body", jo [("kind", Str "none")])];
+    ctx.c_reqdata <- data;
+    ctx.c_ctrl.ctrl_headers <- call;
+    let sp = full_spec () in
+    sp.sp_headers <- own_headers call;
+    ctx.c_spec <- Some sp;
+    sp.sp_params <- cl.cl_utility.u_prepare_params ctx;
+    sp.sp_body <- cl.cl_utility.u_prepare_body ctx;
+    (match cl.cl_utility.u_make_fetch_def ctx with
+     | (_, None) -> sp
+     | _ -> failwith "unexpected") in
+
+  test "prepare_body.undeclared_sends_the_arguments_without_one" (fun () ->
+      let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("full", Bool true)]) in
+      check "body none" (is_noval sp.sp_body);
+      check "no content type" (veq sp.sp_headers (empty_map ()));
+      check "params" (veq sp.sp_params (jo [("id", Str "t1")])));
+
+  test "prepare_body.without_one_the_content_type_a_call_passes_itself_stays" (fun () ->
+      let own = jo [("Content-Type", Str "text/plain")] in
+      let sp = undeclared_body ~call:own (jo [("id", Str "t1")]) in
+      check "body none" (is_noval sp.sp_body);
+      check "own content type" (veq sp.sp_headers own));
+
+  test "prepare_body.undeclared_is_sent_for_a_name_beyond_the_arguments" (fun () ->
+      let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("note", Str "n")]) in
+      check "body" (veq sp.sp_body (jo [("note", Str "n")]));
+      check "content type" (veq sp.sp_headers (jo [("content-type", Str "application/json")])));
+
+  let sent_headers ?(body = Noval) ?plan ?(call = Noval) (verb : string) : value =
+    let cl = client () in
+    let ctx = mk_ctx cl "load" in
+    ctx.c_ctrl.ctrl_headers <- call;
+    let sp = full_spec () in
+    sp.sp_method <- verb;
+    sp.sp_body <- body;
+    sp.sp_plan <- plan;
+    sp.sp_headers <- own_headers call;
+    ctx.c_spec <- Some sp;
+    (match cl.cl_utility.u_make_fetch_def ctx with
+     | (fetchdef, None) -> getp fetchdef "headers"
+     | _ -> failwith "unexpected") in
+
+  test "make_fetch_def.a_delete_without_a_body_states_no_content_type" (fun () ->
+      check "none" (veq (sent_headers "DELETE") (empty_map ())));
+
+  test "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" (fun () ->
+      let own = jo [("Content-Type", Str "text/plain")] in
+      check "own" (veq (sent_headers ~call:own "DELETE") own));
+
+  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" (fun () ->
+      let plan = { bp_parts = [PBytes "x"]; bp_type = None; bp_failure = None } in
+      check "body" (veq (sent_headers ~body:(jo [("x", Num 1.)]) "DELETE") (own_headers Noval));
+      check "stream" (veq (getp (sent_headers ~plan "DELETE") "content-type") (Str "application/json"));
+      check "get" (veq (sent_headers "GET") (own_headers Noval)));
+
+  (* With no origin in the base, a path that starts with // names a host. *)
+  test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->
+      let cl = client () in
+      List.iter (fun (base, path, url) ->
+          let ctx = mk_ctx cl "load" in
+          let sp = new_spec (jo [("base", Str base); ("path", Str path)]) in
+          sp.sp_followed <- true;
+          ctx.c_spec <- Some sp;
+          ctx.c_result <- Some (new_result (empty_map ()));
+          match cl.cl_utility.u_make_url ctx with
+          | (got, None) -> check_str path got url
+          | _ -> failwith "unexpected")
+        [("http://h", "/v1//a", "http://h/v1//a");
+         ("http://h", "//other.test/a", "http://h//other.test/a");
+         ("", "//other.test/a", "/other.test/a")]);
+
+  test "make_url.the_parameters_follow_the_query_a_path_holds" (fun () ->
+      let cl = client () in
+      List.iter (fun (path, query, want) ->
+          let ctx = mk_ctx cl "load" in
+          let sp = new_spec (jo [("base", Str "http://h"); ("path", Str path);
+                                 ("params", jo [("id", Str "u1")]); ("query", jo query)]) in
+          sp.sp_authquery <- ["api_key"];
+          let rt = new_result (empty_map ()) in
+          ctx.c_spec <- Some sp;
+          ctx.c_result <- Some rt;
+          (match cl.cl_utility.u_make_url ctx with
+           | (url, None) -> check_str path url want
+           | (_, Some e) -> check_str path e.err_code want);
+          if not (is_noval (getp rt.rt_resmatch "api_key")) then failwith "a credential in the match")
+        [("/x?page=2", [], "http://h/x?page=2");
+         ("/x?page=2", [("size", Str "5")], "http://h/x?page=2&size=5");
+         ("/x?page=2", [("api_key", Str "KEY01")], "http://h/x?page=2&api_key=KEY01");
+         ("/x?page=2#top", [("size", Str "5")], "http://h/x?page=2&size=5#top");
+         ("/x?", [("size", Str "5")], "http://h/x?size=5");
+         ("/x/?next=https://a/b", [], "http://h/x/?next=https://a/b");
+         ("/x/{id}?user={id}", [], "http://h/x/u1?user=u1");
+         ("/x?user={name}", [], "url_param_missing")]);
+
+  test "json_read.surrogates" (fun () ->
+      match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
+      | Str s -> check_str "a pair is one character, a lone half U+FFFD" s
+                   "\u{1F600} \u{FFFD} \u{FFFD} \u{FFFD}A \u{E9}\u{2603}"
+      | _ -> failwith "not a string");
 
   test "done.returns_resdata_on_success" (fun () ->
       let cl = client () in
@@ -438,14 +559,13 @@ let () =
    * run instead of assuming the authorization header. The probe answers
    * (query, name, value, pair), where `pair` is the `<scheme>=` lead-in of a
    * cookie credential, which rides the header bag under "cookie". None is a
-   * public API. `basic` is false so an HTTP Basic SDK places the key as is. *)
-  let auth_opts prefix = jo [("prefix", Str prefix); ("basic", Bool false)] in
+   * public API. *)
+  let auth_opts prefix = jo [("prefix", Str prefix)] in
   let auth_bags () = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   let auth_bag (sp : spec) (query : bool) = if query then sp.sp_query else sp.sp_headers in
   let auth_run (opts : value) (sp : spec) =
     let cl = client () in
-    let ctx = mk_ctx cl "load" in
-    own_options ctx opts;
+    let ctx = own_options (mk_ctx cl "load") opts in
     ctx.c_spec <- Some sp;
     ignore (cl.cl_utility.u_prepare_auth ctx) in
   let cookie_pair (v : value) =
@@ -467,7 +587,23 @@ let () =
     | Some (k, v), _ -> Some (false, k, v, "")
     | None, Some (k, v) -> Some (true, k, v, "")
     | None, None -> None in
-  let cred = auth_probe (jo [("apikey", Str "K"); ("auth", auth_opts "Bearer")]) in
+  (* A first set of several schemes places each where the API declares it, and
+   * takes no auth.prefix. *)
+  let several = match sets () with
+    | first :: _ when List.length (schemes_of first) > 1 ->
+      Some "the first set of this SDK sends several schemes, each placed where the API declares it"
+    | _ -> None in
+  (match several with Some why -> print_endline ("SKIP pipeline prepare_auth: " ^ why) | None -> ());
+  let auth_test name f = if Option.is_none several then test name f in
+  let cred = if Option.is_some several then None
+    else auth_probe (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) in
+
+  (* The first scheme decides what goes out: a key or a token as it is, HTTP
+   * Basic the user and password joined and base64-encoded (RFC 7617). *)
+  let first_scheme = match getp (Sdk_config.make_config ()) "schemes" with
+    | List { contents = s :: _ } -> s | _ -> Noval in
+  let basic = getp first_scheme "kind" = Str "basic" in
+  let sent key = if basic then base64_encode (key ^ ":") else key in
 
   (* Runs prepare_auth over fresh bags, seeding the credential's slot first
    * when there is a seed, and returns what is left there. *)
@@ -481,34 +617,127 @@ let () =
       getp (auth_bag sp query) name in
 
   (* Without this every case below could pass on the public-API path. *)
-  test "prepare_auth.probe_finds_the_credential" (fun () ->
-      let any = auth_probe (jo [("apikey", Str "K"); ("secret", Str "S");
-                                ("auth", jo [("prefix", Str "Bearer"); ("basic", Bool true)])]) in
-      check "probe" (Option.is_none cred = Option.is_none any));
+  (* Every credential the scheme takes, a Basic password included, so
+   * something lands unless the API is public. *)
+  auth_test "prepare_auth.probe_finds_the_credential" (fun () ->
+      let any = auth_probe (bound ~key:"K" ~pass:"S" (jo [("auth", auth_opts "Bearer")])) in
+      check "probe" (Option.is_none cred = Option.is_none any);
+      (* A primary scheme that places a credential leaves no public-API path. *)
+      if List.mem (getp first_scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] then
+        check "the probe finds the primary scheme's credential" (Option.is_some cred));
 
-  test "prepare_auth.apikey_placed_where_this_api_puts_it" (fun () ->
+  auth_test "prepare_auth.credential_placed_where_this_api_puts_it" (fun () ->
       match cred with
       | None ->
-        check "public API" (is_noval (auth_placed (jo [("apikey", Str "K"); ("auth", auth_opts "Bearer")]) None))
+        check "public API" (is_noval (auth_placed (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) None))
       | Some (_, _, v, pair) when "" <> pair -> check "cookie pair" (cookie_pair v)
       (* A query parameter has nowhere to put a scheme name. *)
-      | Some (query, _, v, _) -> check_vstr "placed" v (if query then "K" else "Bearer K"));
+      | Some (query, _, v, _) -> check_vstr "placed" v (if query then "K" else "Bearer " ^ sent "K"));
 
-  test "prepare_auth.raw_apikey" (fun () ->
-      let got = auth_placed (jo [("apikey", Str "K"); ("auth", auth_opts "")]) None in
+  auth_test "prepare_auth.raw_credential" (fun () ->
+      let got = auth_placed (bound ~key:"K" (jo [("auth", auth_opts "")])) None in
       match cred with
       | None -> check "public API" (is_noval got)
-      | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ "K"));
+      | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ sent "K"));
 
-  test "prepare_auth.empty_apikey_drops_credential" (fun () ->
-      check "dropped"
-        (is_noval (auth_placed (jo [("apikey", Str ""); ("auth", auth_opts "Bearer")]) (Some "stale"))));
+  (* Where no credential is placed, what holds the scheme's name is the caller's and goes out. *)
+  let none_placed opts =
+    let left = auth_placed opts (Some "stale") in
+    match cred with
+    | Some (_, _, _, pair) -> check_vstr "the caller's" left (pair ^ "stale")
+    | None -> check "public API" (is_noval left) in
 
-  test "prepare_auth.missing_apikey_drops_credential" (fun () ->
-      check "dropped" (is_noval (auth_placed (jo [("auth", auth_opts "Bearer")]) (Some "stale"))));
+  auth_test "prepare_auth.empty_credential_places_none" (fun () ->
+      none_placed (bound ~key:"" (jo [("auth", auth_opts "Bearer")])));
 
-  test "prepare_auth.no_auth_block_drops_credential" (fun () ->
-      check "dropped" (is_noval (auth_placed (jo [("apikey", Str "K")]) (Some "stale"))));
+  auth_test "prepare_auth.auth_off_places_no_credential" (fun () ->
+      none_placed (bound ~key:"K" (jo [("auth", auth_off ())])));
+
+  auth_test "prepare_auth.missing_credential_places_none" (fun () ->
+      none_placed (jo [("auth", auth_opts "Bearer")]));
+
+  (* A header's name has no case, the header that holds the cookies included; a
+   * cookie's and a query parameter's name has one. A query argument gives way. *)
+  auth_test "prepare_auth.replaces_the_callers_and_what_a_call_passes_stays" (fun () ->
+      match cred with
+      | None -> ()
+      | Some (query, held, _, pair) ->
+        let cookie = "" <> pair in
+        let name = if cookie then String.sub pair 0 (String.length pair - 1) else held in
+        let upper = String.uppercase_ascii name in
+        let other = if upper <> name then upper else String.lowercase_ascii name in
+        let bag key own =
+          if query then jo [("other", Str "1"); (other, Str "2"); (name, Str own)]
+          else if cookie then jo [(key, Str ("other=1; " ^ other ^ "=2; " ^ name ^ "=" ^ own))]
+          else jo [("x-other", Str "1"); (key, Str own)] in
+        let seeded = bag (if cookie then "Cookie" else other) "stale" in
+        let wanted = bag (if cookie then "cookie" else name) (sent "K") in
+        let where = if query then "query" else if cookie then "cookie" else "header" in
+        let arg = jo [("name", Str "own"); ("orig", Str name)] in
+        List.iter (fun passes ->
+            let cl = client () in
+            let ctx = own_options (mk_ctx cl "load") (bound ~key:"K" (jo [("auth", auth_opts "")])) in
+            let sp = auth_bags () in
+            List.iter (fun (key, v) -> setp (auth_bag sp query) key v) (entries_of seeded);
+            ctx.c_spec <- Some sp;
+            ctx.c_point <- jo [("args", jo [(where, ja [arg])])];
+            ctx.c_reqmatch <- (if passes then jo [("own", Str "stale")] else empty_map ());
+            ignore (cl.cl_utility.u_prepare_auth ctx);
+            let got = auth_bag sp query in
+            check ((if passes then "what the call passes stays: " else "the credential replaces the caller's: ")
+                   ^ stringify got) (veq got (if passes && not query then seeded else wanted)))
+          [false; true]);
+
+  (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)
+  auth_test "prepare_auth.basic_blank_password" (fun () ->
+      match cred with
+      | Some (false, _, _, "") when basic ->
+        let auth = jo [("prefix", Str "Basic")] in
+        let placed ?pass key seed = auth_placed (bound ~key ?pass (jo [("auth", auth)])) seed in
+        check_vstr "user and password" (placed ~pass:"S" "K" None) ("Basic " ^ base64_encode "K:S");
+        check_vstr "user alone" (placed "K" None) ("Basic " ^ base64_encode "K:");
+        check_vstr "blank password" (placed ~pass:"" "K" None) ("Basic " ^ base64_encode "K:");
+        check_vstr "no user" (placed ~pass:"S" "" (Some "stale")) "stale"
+      | _ -> check "a Basic SDK's probe finds its credential in the header" (not basic));
+
+  (* Each scheme a set sends alone, placing a credential, reads it from the
+   * options its slots bind: a key or a token as it is, a Basic user and
+   * password encoded as a pair. Auth off sends none. *)
+  test "prepare_auth.each_scheme_sends_what_its_slots_bind" (fun () ->
+      let where auth = match getp auth "in" with Str s when s <> "" -> s | _ -> "header" in
+      let placed opts =
+        let cl = Sdk_client.test_with Noval (at_path opts) in
+        let ctx = mk_ctx cl "load" in
+        let sp = auth_bags () in
+        ctx.c_spec <- Some sp;
+        ignore (cl.cl_utility.u_prepare_auth ctx);
+        let first bag = match bag with Map { entries = (_, v) :: _ } -> Some v | _ -> None in
+        match first sp.sp_headers with Some v -> Some v | None -> first sp.sp_query in
+      let checked = ref 0 in
+      List.iter (fun set ->
+          match schemes_of set with
+          | [scheme] when List.mem (getp scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] ->
+            let kind = match getp scheme "kind" with Str k -> k | _ -> "" in
+            let label = "the " ^ kind ^ " scheme " ^ (match getp scheme "name" with Str n -> n | _ -> "") in
+            let auth = getp scheme "auth" in
+            let opts = bound ~key:"BOUND01" ~pass:"PASS01" (jo [("auth", jo [("scheme", getp set "name")])]) in
+            let raw = if kind = "basic" then base64_encode "BOUND01:PASS01" else "BOUND01" in
+            let text key = match getp auth key with Str s -> s | _ -> "" in
+            let want = match where auth with
+              | "query" -> raw
+              | "cookie" -> text "name" ^ "=" ^ raw
+              | _ -> if "" = text "prefix" then raw else text "prefix" ^ " " ^ raw in
+            (match placed opts with
+             | Some v -> check_vstr label v want
+             | None -> failwith (label ^ " placed nothing"));
+            let off = clone opts in
+            place off (id_home "auth.active") (Bool false);
+            check (label ^ " placed a credential with auth off") (Option.is_none (placed off));
+            Printf.printf "credential: %s through %s, none with auth off\n" kind
+              (String.concat ", " (slot_ids scheme));
+            incr checked
+          | _ -> ()) (sets ());
+      Printf.printf "prepare_auth: %d scheme(s) send what their slots bind\n" !checked);
 
   test "result_headers.no_headers_empty_map" (fun () ->
       let cl = client () in
@@ -532,4 +761,4 @@ let () =
           check "no text" (is_noval (getp res "text")))
         [Sdk_client.test ();
          Sdk_client.test_with
-           (jo [("net", jo [("failTimes", Num 1.); ("failStatus", Num 503.)])]) Noval])
+           (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])]) Noval])

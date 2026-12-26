@@ -23,8 +23,9 @@ interface ParamDef {
 
 // An option as the generated table holds it (Schema's OPTION): its slot, the
 // path a caller sets it at, the generator's path where the model moved it, the
-// earlier paths a caller is refused at, its flags, and for an option that is
-// off, its default and whether it is retired.
+// paths a caller is refused at, a form refused where its path holds another
+// option or its type changed, its flags, its default where a caller's value is
+// checked against a type, and why a caller who sets it is refused.
 interface OptionEntry {
   slot: number
   path: string
@@ -34,9 +35,21 @@ interface OptionEntry {
   required: boolean
   secret: boolean
   retired?: string
+  unused?: string
+  earlier?: OptionEarlier
   default?: any
+  example?: any
   feature?: string
   key?: string
+}
+
+
+// A value of type `from` at `at`, refused with `code` and `text`.
+interface OptionEarlier {
+  at: string
+  from: string
+  code: string
+  text: string
 }
 
 
@@ -85,5 +98,6 @@ export type {
   Feature,
   FeatureOptions,
   OptionEntry,
+  OptionEarlier,
   ParamDef,
 }

@@ -413,7 +413,6 @@ public static class OptionProbe
 `
 
 
-// A refusal traps in swift, so its probe asks the generated option spec.
 const SWIFT_PROBE = String.raw`import Foundation
 import XCTest
 @testable import DemoSdk
@@ -427,12 +426,12 @@ final class OptionProbeTest: XCTestCase {
     feature.entries["retry"] = .map(retry)
     let opts = VMap()
     opts.entries["feature"] = .map(feature)
-    let inj = Injection(val: .noval, parent: .noval)
-    inj.errs = VList()
-    _ = try? validate(.map(opts), SdkSchema.optspec, inj)
-    let text = inj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
-    print("option-probe: strict " + (inj.errs.items.isEmpty ? "accepted unnamed" :
-      ("refused " + (text.contains("retires") ? "named" : "unnamed"))))
+    do {
+      _ = try DemoSDK.testSDK(nil, opts)
+      print("option-probe: strict accepted unnamed")
+    } catch {
+      print("option-probe: strict refused " + ("\(error)".contains("retires") ? "named" : "unnamed"))
+    }
 
     let onEnrty: (VMap) -> Void = { _ in }
     let debug = VMap()
@@ -442,14 +441,14 @@ final class OptionProbeTest: XCTestCase {
     cfeature.entries["debug"] = .map(debug)
     let copts = VMap()
     copts.entries["feature"] = .map(cfeature)
-    let cinj = Injection(val: .noval, parent: .noval)
-    cinj.errs = VList()
-    _ = try? validate(.map(copts), SdkSchema.optspec, cinj)
-    let ctext = cinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
-    print("option-probe: callback " + (cinj.errs.items.isEmpty ? "accepted unnamed" :
-      ("refused " + (ctext.contains("onEnrty") ? "named" : "unnamed"))))
+    do {
+      _ = try DemoSDK.testSDK(nil, copts)
+      print("option-probe: callback accepted unnamed")
+    } catch {
+      print("option-probe: callback refused " + ("\(error)".contains("onEnrty") ? "named" : "unnamed"))
+    }
 
-    let on = DemoSDK.testSDK(nil, nil).features.contains { $0.name == "log" }
+    let on = try DemoSDK.testSDK(nil, nil).features.contains { $0.name == "log" }
     print("option-probe: default " + (on ? "on" : "off"))
   }
 }

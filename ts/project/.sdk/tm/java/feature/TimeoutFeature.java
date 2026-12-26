@@ -1,5 +1,8 @@
 package JAVAPACKAGE.feature;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -9,6 +12,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
@@ -16,14 +20,15 @@ import JAVAPACKAGE.utility.Fetcher;
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// on its own thread and its answer is let go, as the ts feature lets go of
-// the losing racer's.
+// on its own thread and its own copy of the call, and its answer is let go,
+// as the ts feature lets go of the losing racer's.
 public class TimeoutFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private final Object lock = new Object();
   public int count = 0;
   public int ms = 0;
 
@@ -72,9 +77,10 @@ public class TimeoutFeature extends BaseFeature {
     final LongSupplier now = FeatureOptions.foptNow(this.options);
     final long start = now.getAsLong();
     final AtomicLong arrived = new AtomicLong(Long.MAX_VALUE);
+    final Apart apart = new Apart(ctx, fetchdef);
     CompletableFuture<Object> fut = CompletableFuture.supplyAsync(() -> {
       try {
-        return inner.fetch(ctx, url, fetchdef);
+        return inner.fetch(apart.ctx, url, apart.fetchdef);
       }
       finally {
         arrived.set(now.getAsLong());
@@ -91,12 +97,14 @@ public class TimeoutFeature extends BaseFeature {
         if (deadline < arrived.get() - start) {
           throw timeout(ctx, deadline);
         }
+        apart.keep();
         throw unwrap(e);
       }
       if (deadline < arrived.get() - start) {
         abandon(fut);
         throw timeout(ctx, deadline);
       }
+      apart.keep();
       return out;
     }
     catch (TimeoutException e) {
@@ -113,6 +121,62 @@ public class TimeoutFeature extends BaseFeature {
   // An answer no one waits for any more is let go, now or when it lands.
   private static void abandon(CompletableFuture<Object> fut) {
     fut.thenAccept(Fetcher::release);
+  }
+
+  // An attempt's own copy of what a transport writes on a call: past the
+  // deadline it goes on writing while the caller reads the call. keep hands
+  // those writes back, once the caller has taken the attempt's answer.
+  private static final class Apart {
+    final Context ctx;
+    final Map<String, Object> fetchdef;
+    private final List<Runnable> kept = new ArrayList<>();
+
+    Apart(Context live, Map<String, Object> fetchdef) {
+      this.ctx = live.clone();
+      this.fetchdef = new LinkedHashMap<>(fetchdef);
+      this.ctx.out = mine(live.out);
+      if (live.ctrl != null) {
+        this.ctx.ctrl = live.ctrl.clone();
+        this.ctx.ctrl.explain = mine(live.ctrl.explain);
+      }
+      Map<String, Object> headers = Helpers.toMapAny(fetchdef.get("headers"));
+      Map<String, Object> own = mine(headers);
+      if (own != null) {
+        this.fetchdef.put("headers", own);
+      }
+      if (live.spec != null) {
+        this.ctx.spec = live.spec.clone();
+        if (headers == live.spec.headers) {
+          this.ctx.spec.headers = own;
+        }
+      }
+    }
+
+    // Only what changed goes back: an explain map a caller cannot write to
+    // is left alone by a transport that writes none.
+    private Map<String, Object> mine(Map<String, Object> live) {
+      if (live == null) {
+        return null;
+      }
+      Map<String, Object> own = new LinkedHashMap<>(live);
+      this.kept.add(() -> {
+        for (String name : new ArrayList<>(live.keySet())) {
+          if (!own.containsKey(name)) {
+            live.remove(name);
+          }
+        }
+        own.forEach((name, value) -> {
+          if (!live.containsKey(name) || value != live.get(name)) {
+            live.put(name, value);
+          }
+        });
+      });
+      return own;
+    }
+
+    void keep() {
+      this.kept.forEach(Runnable::run);
+    }
   }
 
   // The response, or the caller's cancel, whichever comes first.
@@ -161,7 +225,9 @@ public class TimeoutFeature extends BaseFeature {
   }
 
   private void track(int deadline) {
-    this.count++;
-    this.ms = deadline;
+    synchronized (this.lock) {
+      this.count++;
+      this.ms = deadline;
+    }
   }
 }

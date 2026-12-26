@@ -74,7 +74,7 @@ const Config = cmp(async function Config(props: any) {
       featurePlugins[fname].join(', ') + '),\n').join('')
 
   // The servers a caller names, the options that refuse a client or set its
-  // credential, and the security schemes it can choose between.
+  // credential, the security schemes and the sets of them it can choose between.
   const config = {
     main: configDef.main,
     feature: featureConfig,
@@ -84,6 +84,7 @@ const Config = cmp(async function Config(props: any) {
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
     ...(null == configDef.needs ? {} : { needs: configDef.needs }),
     ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
+    ...(null == configDef.sets ? {} : { sets: configDef.sets }),
   }
 
   File({ name: 'Config.' + target.ext }, () => {

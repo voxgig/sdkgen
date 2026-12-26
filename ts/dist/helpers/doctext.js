@@ -7,10 +7,8 @@ const apidef_1 = require("@voxgig/apidef");
 const canonSpec_1 = require("./canonSpec");
 const text_1 = require("./text");
 // A struct.validate sentinel as a reader's word for it: '`$FUNCTION`' ->
-// 'function'. A union renders its members, so netsim's latency reads
-// 'number | map'. Anything unrecognised renders verbatim rather than being
-// dropped — a doc table that silently omits an option is the failure this
-// whole path exists to fix.
+// 'function'. A union renders its members, and anything unrecognised renders
+// verbatim, since a table that drops an option in silence is worse.
 function sentinelName(v) {
     if (Array.isArray(v)) {
         const members = ((0, canonSpec_1.isAnyOf)(v) ? (0, canonSpec_1.alternatives)(v) : v.slice(1))
@@ -79,14 +77,6 @@ function docTexts(model) {
     }
     for (const f of Object.values(kit.feature || {})) {
         add(f, ['title'], str(f.title), false);
-        const opts = f.config?.options || {};
-        const spec = f.config?.optspec || {};
-        for (const k of Object.keys(opts)) {
-            add(f, ['option', k, 'value'], renderValue(opts[k]), false);
-        }
-        for (const k of Object.keys(spec).filter((k) => null == opts[k])) {
-            add(f, ['option', k, 'type'], sentinelName(spec[k]), false);
-        }
     }
     return texts;
 }

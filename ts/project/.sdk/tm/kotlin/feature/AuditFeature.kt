@@ -16,9 +16,10 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
-  private var seq = 0
 
   // Activity tracking (mirrors the ts client._audit record).
+  private val lock = Any()
+  private var seq = 0
   var records: MutableList<MutableMap<String, Any?>> = mutableListOf()
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -53,8 +54,6 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
     }
     ctx.out[AUDIT_SEEN_KEY] = true
 
-    this.seq++
-
     var actor = "anonymous"
     val optActor = FeatureOptions.foptStr(this.options, "actor", "")
     if ("" != optActor) {
@@ -68,7 +67,6 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
     val opname = ctx.op.name
 
     val raw = linkedMapOf<String, Any?>()
-    raw["seq"] = this.seq
     raw["ts"] = FeatureOptions.foptNow(this.options).getAsLong()
     raw["actor"] = actor
     raw["entity"] = entity
@@ -89,12 +87,19 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
     if (action != null) {
       raw["action"] = action
     }
-    val record = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, raw)) ?: raw
-
-    this.records.add(record)
-    val max = FeatureOptions.foptInt(this.options, "max", 1000)
-    while (this.records.size > max) {
-      this.records.removeAt(0)
+    // The sequence number is taken with the append, so the records stay in
+    // its order when requests run at once.
+    val record = synchronized(this.lock) {
+      this.seq++
+      val numbered = linkedMapOf<String, Any?>("seq" to this.seq)
+      numbered.putAll(raw)
+      val record = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, numbered)) ?: numbered
+      this.records.add(record)
+      val max = FeatureOptions.foptInt(this.options, "max", 1000)
+      while (this.records.size > max) {
+        this.records.removeAt(0)
+      }
+      record
     }
 
     val sink = this.options?.get("sink")

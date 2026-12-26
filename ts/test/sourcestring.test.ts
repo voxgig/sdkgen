@@ -4,6 +4,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { JSON_LANG, sourceString, stringLiteral } from '../dist/sdkgen.js'
+import { valueLiteral } from '../dist/helpers/sourcestring'
 
 import { bundledLanguage, bundledModule } from './generateharness'
 
@@ -59,6 +60,62 @@ describe('stringLiteral', () => {
 
   test('a language that states no literal is refused', () => {
     throws(() => stringLiteral({ name: 'cobol' }, 'x'), /no string literal for the language 'cobol'/)
+  })
+})
+
+
+// One value of each kind, as a document writes an option's.
+describe('valueLiteral', () => {
+
+  const VALUE = { 'a-b': 'x$', on: [true, -2, 0.5, null], none: [], open: {} }
+
+  const WRITTEN: Record<string, string> = {
+    c: `cmap(4, "a-b", v_str("x$"), "on", clist(4, v_bool(true), v_num(-2), v_num(0.5), v_null()), ` +
+      `"none", v_list(), "open", v_map())`,
+    clojure: `(vs/jm "a-b" "x$" "on" (vs/jt true -2 0.5 nil) "none" (vs/jt) "open" (vs/jm))`,
+    cpp: `vmap({{"a-b", Value("x$")}, {"on", vlist({Value(true), Value(-2), Value(0.5), Value(nullptr)})}, ` +
+      `{"none", vlist()}, {"open", vmap()}})`,
+    csharp: `new Dictionary<string, object?> { ["a-b"] = "x$", ` +
+      `["on"] = new List<object?> { true, -2L, 0.5, null }, ["none"] = new List<object?>(), ` +
+      `["open"] = new Dictionary<string, object?>() }`,
+    elixir: `%{"a-b" => "x$", "on" => [true, -2, 0.5, nil], "none" => [], "open" => %{}}`,
+    go: `map[string]any{"a-b": "x$", "on": []any{true, -2, 0.5, nil}, "none": []any{}, "open": map[string]any{}}`,
+    java: `Map.of("a-b", "x$", "on", java.util.List.of(true, -2L, 0.5, null), "none", java.util.List.of(), ` +
+      `"open", Map.of())`,
+    js: `{ 'a-b': 'x$', on: [true, -2, 0.5, null], none: [], open: {} }`,
+    kotlin: `mutableMapOf<String, Any?>("a-b" to "x\\$", "on" to listOf<Any?>(true, -2L, 0.5, null), ` +
+      `"none" to listOf<Any?>(), "open" to mutableMapOf<String, Any?>())`,
+    lua: `{ ["a-b"] = "x$", on = { true, -2, 0.5, nil }, none = setmetatable({}, { __jsontype = "array" }), open = {} }`,
+    ocaml: `(jo [("a-b", (Str "x$")); ("on", (ja [(Bool true); (Num (-2.)); (Num 0.5); Null])); ` +
+      `("none", (empty_list ())); ("open", (empty_map ()))])`,
+    perl: `{ 'a-b' => 'x$', 'on' => [1, -2, 0.5, undef], 'none' => [], 'open' => {} }`,
+    php: `["a-b" => "x\\$", "on" => [true, -2, 0.5, null], "none" => [], "open" => []]`,
+    py: `{"a-b": "x$", "on": [True, -2, 0.5, None], "none": [], "open": {}}`,
+    rb: `{ "a-b" => "x$", "on" => [true, -2, 0.5, nil], "none" => [], "open" => {} }`,
+    rust: `jo(vec![("a-b", Value::str("x$")), ` +
+      `("on", Value::list(vec![Value::Bool(true), Value::Num(-2.0), Value::Num(0.5), Value::Null])), ` +
+      `("none", Value::empty_list()), ("open", Value::empty_map())])`,
+    scala: `java.util.Map.of("a-b", "x$", "on", java.util.List.of(java.lang.Boolean.TRUE, ` +
+      `java.lang.Long.valueOf(-2L), java.lang.Double.valueOf(0.5), null), "none", java.util.List.of(), ` +
+      `"open", java.util.Map.of())`,
+    swift: `.map(VMap([("a-b", .string("x$")), ("on", .list([.bool(true), .int(-2), .double(0.5), .null])), ` +
+      `("none", .list([])), ("open", .map(VMap()))]))`,
+    ts: `{ 'a-b': 'x$', on: [true, -2, 0.5, null], none: [], open: {} }`,
+    zig: `h.jo(&.{.{ "a-b", h.vstr("x$") }, .{ "on", h.ja(&.{ h.vbool(true), h.vnum(-2), h.vfloat(0.5), h.vnull() }) }, ` +
+      `.{ "none", h.olist() }, .{ "open", h.omap() }})`,
+  }
+
+  test('every bundled SDK language writes each kind of value', () => {
+    deepStrictEqual(Object.fromEntries(SDKS.map((t: string) => [t, valueLiteral(lang(t), VALUE)])), WRITTEN)
+  })
+
+  test('JavaScript reads the value back', () => {
+    deepStrictEqual(new Function('return ' + valueLiteral(lang('js'), VALUE))(), VALUE)
+  })
+
+  test('a language that states nothing of a value writes the neutral form', () => {
+    const plain = { name: 'cobol', string: { literal: JSON.stringify } }
+    strictEqual(valueLiteral(plain, { a: ['x', 1, true, null, {}] }), '{ "a": ["x", 1, true, null, {}] }')
   })
 })
 

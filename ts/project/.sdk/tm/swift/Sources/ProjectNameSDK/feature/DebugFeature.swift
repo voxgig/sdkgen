@@ -10,6 +10,7 @@ public final class DebugFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._debug record).
+  private let lock = NSLock()
   public var entries: [VMap] = []
 
   private static let entryKey = "debug_entry"
@@ -186,11 +187,13 @@ public final class DebugFeature: BaseFeature {
     // above never saw.
     entry = fclean(ctx, entry)
 
-    entries.append(entry)
     let max = foptInt(options, "max", 100)
+    lock.lock()
+    entries.append(entry)
     while entries.count > max {
       entries.removeFirst()
     }
+    lock.unlock()
 
     if let onEntry = gp(options, "onEntry").asNative as? (VMap) -> Void {
       onEntry(entry)

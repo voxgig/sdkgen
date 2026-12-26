@@ -203,9 +203,9 @@
 ;; ---- origins -----------------------------------------------------------------
 
 (defn- origin [^URI u]
-  (let [scheme (str/lower-case (str (.getScheme u)))
+  (let [scheme (core/lower (str (.getScheme u)))
         port (.getPort u)]
-    (str scheme "://" (str/lower-case (str (.getHost u)))
+    (str scheme "://" (core/lower (str (.getHost u)))
          (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port)))))
 
 (defn- api-origin [ctx]
@@ -215,7 +215,7 @@
 (defn- reachable? [ctx from ^URI url]
   (or (= from (origin url))
       (let [hosts (core/transfer-hosts ctx)
-            host (str/lower-case (str (.getHost url)))]
+            host (core/lower (str (.getHost url)))]
         (boolean (some (hash-set host (str host ":" (.getPort url))) hosts)))))
 
 ;; ---- state -------------------------------------------------------------------
@@ -245,7 +245,7 @@
   (when-let [^java.util.Map s (and (instance? java.util.Map transfer) (get transfer "session"))]
     (let [out (vs/jm)]
       (doseq [item (or (when (vs/ismap headers) (vs/items headers)) [])]
-        (.put ^java.util.Map out (str/lower-case (str (vs/getprop item 0))) (str (vs/getprop item 1))))
+        (.put ^java.util.Map out (core/lower (str (vs/getprop item 0))) (str (vs/getprop item 1))))
       (.put s "answer" out))))
 
 ;; ---- the token ---------------------------------------------------------------
@@ -292,7 +292,7 @@
           (invalid "holds a digest that is not a SHA-256 value"))
         (let [url (when (some? (get t "url"))
                     (let [u (try (URI/create (str (get t "url"))) (catch Throwable _ nil))]
-                      (when-not (and u (#{"http" "https"} (some-> (.getScheme u) str/lower-case)) (some? (.getHost u)))
+                      (when-not (and u (#{"http" "https"} (some-> (.getScheme u) core/lower)) (some? (.getHost u)))
                         (invalid "holds a session URL that is not http or https"))
                       (when (some? (.getRawUserInfo u))
                         (invalid "holds a session URL with credentials in it"))

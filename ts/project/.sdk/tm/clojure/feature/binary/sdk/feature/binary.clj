@@ -54,7 +54,7 @@
 
 (defn- set-header [^java.util.Map headers nm value]
   (doseq [k (vec (.keySet headers))]
-    (when (= nm (str/lower-case (str k))) (.remove headers k)))
+    (when (= nm (core/lower (str k))) (.remove headers k)))
   (.put headers nm (str value)))
 
 (defn- mine? [t] (and (instance? java.util.Map t) (= "binary" (get t "owner"))))
@@ -106,22 +106,24 @@
 (defn- transfer [c opts ctrl]
   (let [t (vs/jm "slot" (:slot c) "direction" (:direction c) "count" 0 "attempt" 0 "owner" "binary")
         progress (ctrl-get ctrl "progress")
-        last (atom nil)]
+        last (atom nil)
+        ;; The progress report due now, or nil: its numbers are taken at once,
+        ;; and running it calls the caller.
+        due (fn [final]
+              (let [now (System/currentTimeMillis)]
+                (when (and (fn? progress) (or final (nil? @last) (>= (- now @last) PROGRESS-INTERVAL)))
+                  (reset! last now)
+                  (let [attempt (get t "attempt")
+                        restarted (get t "restarted")
+                        state {"slot" (get t "slot") "direction" (get t "direction") "count" (get t "count")
+                               "total" (get t "total") "attempt" attempt
+                               "restarted" (if (boolean? restarted) restarted (> attempt 1))}]
+                    ;; A report to the caller never changes the transfer it reports on.
+                    (fn [] (try (progress state) (catch Throwable _ nil)))))))]
     (when (string? (get opts "ifMatch")) (.put ^java.util.Map t "ifMatch" (get opts "ifMatch")))
     (when (string? (get opts "ifNoneMatch")) (.put ^java.util.Map t "ifNoneMatch" (get opts "ifNoneMatch")))
-    (.put ^java.util.Map t "tick"
-          (fn [final]
-            (let [now (System/currentTimeMillis)]
-              (when (and (fn? progress) (or final (nil? @last) (>= (- now @last) PROGRESS-INTERVAL)))
-                (reset! last now)
-                (let [attempt (get t "attempt")
-                      restarted (get t "restarted")]
-                  ;; A report to the caller never changes the transfer it reports on.
-                  (try
-                    (progress {"slot" (get t "slot") "direction" (get t "direction") "count" (get t "count")
-                               "total" (get t "total") "attempt" attempt
-                               "restarted" (if (boolean? restarted) restarted (> attempt 1))})
-                    (catch Throwable _ nil)))))))
+    (.put ^java.util.Map t "due" due)
+    (.put ^java.util.Map t "tick" (fn [final] (when-let [report (due final)] (report))))
     t))
 
 ;; A slot's info lives on its entity's context, so it goes when the entity

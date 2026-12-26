@@ -3,11 +3,17 @@ declare(strict_types=1);
 
 // ProjectName SDK EntityName entity
 
+namespace ProjectNameSDK;
+
 require_once __DIR__ . '/../utility/struct/Struct.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../utility/Binary.php';
 // #BinaryRequire
 
+use ProjectNameBinaryHandle;
+use ProjectNameBinaryUtility;
+use ProjectNameError;
+use ProjectNameHelpers;
 use Voxgig\Struct\Struct;
 
 class EntyClass
@@ -452,3 +458,7 @@ class EntyClass
         return $out;
     }
 }
+
+// Its name in an earlier SDK, where the program has no class so named itself.
+class_exists('EntyClass', false) || interface_exists('EntyClass', false) ||
+    class_alias(__NAMESPACE__ . '\\EntyClass', 'EntyClass');

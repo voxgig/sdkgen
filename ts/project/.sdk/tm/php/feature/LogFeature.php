@@ -7,9 +7,13 @@ require_once __DIR__ . '/BaseFeature.php';
 
 class ProjectNameLogFeature extends ProjectNameBaseFeature
 {
+    private const LEVELS = ['trace' => 10, 'debug' => 20, 'info' => 30, 'warn' => 40,
+        'error' => 50, 'fatal' => 60, 'silent' => 70];
+
     private mixed $client;
     private ?array $options;
     private mixed $logger;
+    private int $floor;
 
     public function __construct()
     {
@@ -20,6 +24,7 @@ class ProjectNameLogFeature extends ProjectNameBaseFeature
         $this->client = null;
         $this->options = null;
         $this->logger = null;
+        $this->floor = 0;
     }
 
     public function init(ProjectNameContext $ctx, array $options): void
@@ -33,6 +38,9 @@ class ProjectNameLogFeature extends ProjectNameBaseFeature
                 $this->logger = $options['logger'];
             } else {
                 $this->logger = STDERR;
+                // The built-in logger's alone: a caller's own filters for
+                // itself. An unknown name is read as info.
+                $this->floor = self::LEVELS[$options['level'] ?? 'info'] ?? self::LEVELS['info'];
             }
         }
     }
@@ -41,7 +49,7 @@ class ProjectNameLogFeature extends ProjectNameBaseFeature
     // sees it.
     private function _loghook(string $hook, ProjectNameContext $ctx, string $level = 'info'): void
     {
-        if (!$this->logger) {
+        if (!$this->logger || (self::LEVELS[$level] ?? $this->floor) < $this->floor) {
             return;
         }
         $opname = $ctx->op ? $ctx->op->name : '';

@@ -32,7 +32,7 @@ let () =
           jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
               ("json", json_thunk (jo [("id", Str "direct01")])); ("body", Str body)]) in
       let client = Sdk_client.make
-          (at_path (jo [("auth", Null); ("base", Str "http://localhost:8080");
+          (at_path (jo [("auth", auth_off ()); ("base", Str "http://localhost:8080");
                         ("system", jo [("fetch", mock)])])) in
       let result = Sdk_client.direct client
           (jo [("path", Str "/${ocamlString(entity.name)}"); ("method", Str "GET")]) in

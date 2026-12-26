@@ -1,14 +1,14 @@
 
-import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaLit, javaOptionPuts } from './utility_java'
+import { javaVarName, javaOptionPuts, testExample } from './utility_java'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_java'
+import { LANG } from './Language_java'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -22,9 +22,10 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A required credential, read as the quick start reads it. Map.of refuses
   // the null an unset variable reads as, so a block holding one is a map.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const fetchOptions = optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-      .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const fetchOptions = clientPairs(model, target, LANG, [
+    ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+      .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),
     ['base', '"http://localhost:8080"'],
     ['system.fetch', 'mockFetch'],
@@ -40,42 +41,19 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? javaVarName(exampleEntity.name) : 'entity'
   const accessor = exampleEntity ? javaVarName(exampleEntity.name) : 'entity'
-  // Model-driven id key: null when the entity has no id-like field, so a
-  // match op takes an empty match.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'null'
-  if (exampleEntity && isMatchOp) {
-    const items = javaMapItems(matchExampleItems(exampleEntity, primaryOp, idF))
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? javaMapOf(items.map((it: any) =>
-        `${JSON.stringify(it.name)}, ${it.name === idF ? '"test01"' : javaLit(it.type)}`))
-      : 'null'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = javaMapItems(requiredItems(exampleEntity, 'list'))
-    testArg = javaMapOf(chosen.map((it: any) =>
-      `${JSON.stringify(it.name)}, ${javaLit(it.type)}`))
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = javaMapItems(requestExampleItems(exampleEntity, primaryOp))
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = javaMapOf(chosen.map((it: any) =>
-      `${JSON.stringify(it.name)}, ${javaLit(it.type)}`))
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = 'list' === primaryOp
     ? `// list returns a list of entities, one per mock record; it raises on error.
-List<?> ${eVar}List = (List<?>) client.${accessor}(null).list(${testArg}, null);
+List<?> ${eVar}List = (List<?>) client.${accessor}(null).list(${test.arg}, null);
 for (Object ${eVar}Item : ${eVar}List) {
     System.out.println(((SdkEntity) ${eVar}Item).data());
 }`
     : primaryOp
     ? `// Entity ops return the entity; they raise on error.
-SdkEntity ${eVar} = (SdkEntity) client.${accessor}(null).${primaryOp}(${testArg}, null);
+SdkEntity ${eVar} = (SdkEntity) client.${accessor}(null).${primaryOp}(${test.arg}, null);
 // data() reads the entity's mock record
 System.out.println(${eVar}.data());`
     : `Map<String, Object> result = client.direct(Map.of(
@@ -135,10 +113,11 @@ System.out.println(fetchdef.get("headers"));
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`java
-${SDK} client = ${SDK}.testSDK(null, null);
+${SDK} client = ${test.client};
 
 ${testModeExample}
 \`\`\`

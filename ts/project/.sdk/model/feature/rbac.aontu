@@ -18,7 +18,7 @@ main: kit: feature: rbac: {
       # '<op>' or '*', most specific first
       rules: {}
       # deny operations that have no matching rule
-      deny: false
+      deny: *false | boolean
     }
   }
 

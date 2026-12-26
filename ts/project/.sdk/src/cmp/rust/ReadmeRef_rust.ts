@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -80,12 +82,12 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const optionKeys = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+    const optionKeys = 0 === optionDocs(model, ['extend', 'utility'], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
     const refusal = 0 === required.length ? '' : `
-Construction refuses \`options\` without a \`server\` value for ${required.join(' or ')}:
+Construction refuses \`options\` without a \`${optionPath(model, serverVariableOption(model))}\` value for ${required.join(' or ')}:
 \`new\` returns an \`Err\` holding a \`${model.const.Name}Error\` whose \`code\` is
 \`server_var_required\` and whose message names the variable.
 `
@@ -147,7 +149,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map() -> Value\`
+    Content(`#### \`options() -> Value\`
 
 Return a deep copy of the current SDK options.
 
@@ -166,10 +168,10 @@ escape hatch resolves to \`Ok\` even on a non-2xx response — branch on
 
 | Key | Value type | Description |
 | --- | --- | --- |
-| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map\` | Path parameter values. |
-| \`query\` | \`map\` | Query string parameters. |
+| \`query\` | \`map\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map\` | Request headers (merged with defaults). |
 | \`body\` | \`any\` | Request body (maps are JSON-serialized). |
 
@@ -225,31 +227,7 @@ let ${eVar} = client.${method}(Value::Noval);
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -321,12 +299,12 @@ let result = client.${method}(Value::Noval).create(jo(vec![
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    (${JSON.stringify(it.name)}, ${rustLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)}),\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)}),\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`rust
 let result = client.${method}(Value::Noval).${opname}(jo(vec![
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-]), Value::Noval).unwrap();
+${updateLines}]), Value::Noval).unwrap();
 \`\`\`
 
 `)
@@ -393,26 +371,29 @@ Return the entity name.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`rust
+        Content(`\`\`\`rust
 let client = ${model.const.Name}SDK::new(jo(vec![
     ("feature", jo(vec![
 `)
-      activeFeatures.map((f: any) => {
-        Content(`        ("${f.name}", jo(vec![("active", Value::Bool(true))])),
+        off.map((f: any) => {
+          Content(`        ("${f.name}", jo(vec![("active", Value::Bool(true))])),
 `)
-      })
-      Content(`    ])),
+        })
+        Content(`    ])),
 ]))
 .expect("valid client options");
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

@@ -52,7 +52,7 @@ func (f *ProxyFeature) Init(ctx *core.Context, options map[string]any) {
 		if f.url == "" {
 			f.url = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
 		}
-		if noProxy == nil {
+		if len(noProxy) == 0 {
 			if np := firstEnv("NO_PROXY", "no_proxy"); np != "" {
 				noProxy = strings.Split(np, ",")
 			}

@@ -1,8 +1,8 @@
 // Behavioural tests for the secrets feature (vendored @voxgig/sekreto).
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
+// The contract under test: the credential OPTION keeps its exact meaning
 // and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) — explicit-beats-lookup falls
+// chain (a provider named `options`) — explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (env, dotenv, a custom provider, a vault)
@@ -16,9 +16,12 @@ const { test, describe, beforeEach, after } = require('node:test')
 const assert = require('node:assert')
 const Http = require('node:http')
 
-const { SDK, atHome, atPath, keyed, UNKEYED } = require('../../utility/index')
+const {
+  SDK, atHome, atPath, credential, keyed, pathOf, place, schemeOf, setIds, setOf, slotIds, UNKEYED,
+} = require('../../utility/index')
 
 const { config } = require('../../..')
+const { OPTION } = require('../../../src/Schema')
 
 
 const ENVPREFIX = 'PROJECTENV_TEST_SECRETS_'
@@ -34,18 +37,35 @@ const NOAUTH = null == atHome(config.options)?.auth ?
 const KEYLESS = undefined === keyed({}) ? UNKEYED : false
 
 function keyedSdk(sdkopts) {
-  return new SDK(atPath(keyed(sdkopts)))
+  return new SDK(keyed(atPath(sdkopts)))
 }
 
 function keyedTest(sdkopts) {
-  return SDK.test({}, atPath(keyed(sdkopts)))
+  return SDK.test({}, keyed(atPath(sdkopts)))
 }
 
 
-// Where the credential travels, as the config says prepareAuth places it,
-// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: null` leaves no name to read.
-const CREDIN = atHome(config.options)?.auth?.in || 'header'
+// The scheme these clients use, the option it reads its credential from, and
+// the variable an env provider finds it in.
+const SCHEME = KEYLESS ? undefined : schemeOf(keyed({}))
+const CREDID = slotIds(SCHEME)[0] ?? 'apikey'
+const CREDVAR = CREDID.split('.').join('_').toUpperCase()
+const CREDENV = ENVPREFIX + CREDVAR
+
+// The credential at its option, for the scheme these clients use.
+function cred(value, second) {
+  return credential(value, second, SCHEME)
+}
+
+function credOption(sdk) {
+  return pathOf(CREDID).split('.').reduce((at, key) => at?.[key], sdk.options())
+}
+
+
+// Where the credential travels, as the scheme places it, and under the
+// DEFAULT client's auth.name, a header's lower-cased. Read from a default
+// client because a test's auth switched off leaves no name to read.
+const CREDIN = SCHEME?.auth?.in || 'header'
 
 const CREDNAME = (() => {
   const auth = atHome(keyedTest({}).options()).auth
@@ -96,12 +116,18 @@ async function prepared(sdkopts) {
 }
 
 
+// Options with the feature off, whatever the project's model says.
+function inactive(sdkopts) {
+  return { ...sdkopts, feature: { secrets: { active: false } } }
+}
+
+
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
 // The query and the cookie take the key as it is.
 const CREDFORM = (() => {
   const auth = 'header' === CREDIN ? atHome(keyedTest({}).options()).auth || {} : {}
-  return { prefix: 'string' === typeof auth.prefix ? auth.prefix : '', basic: true === auth.basic }
+  return { prefix: 'string' === typeof auth.prefix ? auth.prefix : '', basic: 'basic' === SCHEME?.kind }
 })()
 
 
@@ -128,7 +154,8 @@ function stubfetch(opts) {
   let apicall = -1
 
   const fetch = async (url, init) => {
-    calls.push({ url, init, auth: placed(url, init.headers) })
+    // The headers as sent: a retry rewrites the request's own map.
+    calls.push({ url, init, auth: placed(url, init.headers), headers: { ...init.headers } })
 
     if (url.endsWith('/' + (o.path || 'auth/token'))) {
       if (true === o.tokenfails) {
@@ -183,12 +210,12 @@ function envchain(extra) {
 describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
   beforeEach(() => {
-    delete process.env[ENVPREFIX + 'APIKEY']
+    delete process.env[CREDENV]
   })
 
 
-  test('inactive: apikey option behaves exactly as before', async () => {
-    const { sdk, fetchdef } = await prepared({ apikey: 'OPTKEY01' })
+  test('inactive: the credential option behaves exactly as before', async () => {
+    const { sdk, fetchdef } = await prepared(inactive(cred('OPTKEY01')))
     credentialIs(credentialOf(fetchdef), 'OPTKEY01')
 
     // No feature, no instance: the accessor is the only way in.
@@ -196,87 +223,64 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('inactive: no apikey means no credential header', async () => {
-    const { fetchdef } = await prepared({})
+  test('inactive: no credential option means no credential header', async () => {
+    const { fetchdef } = await prepared(inactive())
     assert.equal(credentialOf(fetchdef), undefined)
   })
 
 
-  test('active: apikey option still wins over the chain', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY01'
+  test('active: the credential option still wins over the chain', async () => {
+    process.env[CREDENV] = 'ENVKEY01'
     const { sdk, fetchdef } = await prepared(
-      Object.assign({ apikey: 'OPTKEY01' }, envchain()))
+      Object.assign(cred('OPTKEY01'), envchain()))
 
     credentialIs(credentialOf(fetchdef), 'OPTKEY01')
 
     // The explicit option is a real store, not a special case: a directed
     // read names it like any other.
-    assert.equal(await sdk.secrets().getfrom('options', 'apikey'), 'OPTKEY01')
+    assert.equal(await sdk.secrets().getfrom('options', CREDID), 'OPTKEY01')
   })
 
 
-  // The three ways an apikey can be "not given", pinned together because
-  // they are easy to conflate and only one of them is a suppression.
-  //
-  // makeOptions normalises an omitted apikey to '' before features
-  // initialise, so by init time omitted and explicit-empty are
-  // indistinguishable — both defer to the chain, deliberately.
-
-  test('active: an OMITTED apikey defers to the chain', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY01'
+  test('active: an OMITTED credential defers to the chain', async () => {
+    process.env[CREDENV] = 'ENVKEY01'
     const { fetchdef } = await prepared(envchain())
     credentialIs(credentialOf(fetchdef), 'ENVKEY01')
   })
 
 
   test('active: a resolved key is placed as prepareAuth places it, the secret kept', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY03'
-    const { fetchdef } = await prepared(Object.assign({ secret: 'PASS01' }, envchain()))
+    process.env[CREDENV] = 'ENVKEY03'
+    const { fetchdef } = await prepared(Object.assign(cred(undefined, 'PASS01'), envchain()))
     credentialIs(credentialOf(fetchdef), 'ENVKEY03', 'PASS01')
   })
 
 
-  test('active: an explicitly EMPTY apikey also defers to the chain', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY01'
+  test('active: an explicitly EMPTY credential also defers to the chain', async () => {
+    process.env[CREDENV] = 'ENVKEY01'
     const { fetchdef } = await prepared(
-      Object.assign({ apikey: '' }, envchain()))
+      Object.assign(cred(''), envchain()))
     credentialIs(credentialOf(fetchdef), 'ENVKEY01')
   })
 
 
-  // `auth: null` — the documented way to disable auth outright, which
-  // prepareAuth honours before it ever reads the apikey.
-  //
-  // This needs an explicit guard because struct 0.3.2 nearly removed it in
-  // silence. Under 0.0.10, getprop returned a stored null as null, so
-  // validate saw `auth: null` as a non-map and REJECTED it for any SDK
-  // whose optspec supplies an `auth` default. Under 0.3.2 getprop treats a
-  // stored null as "no value", so the default fires instead and the
-  // suppression became "use default auth" — transmitting a credential the
-  // caller explicitly asked not to send. makeOptions now captures
-  // suppliedness BEFORE validate and restores the null after it.
-  //
-  // No corpus entry could catch this: corpus nulls travel as the
-  // '__NULL__' string, so real-JSON-null semantics are invisible to every
-  // port's shared fixtures.
-  test('active: auth null suppresses the credential, chain or no chain',
+  test('active: auth switched off suppresses the credential, chain or no chain',
     async () => {
-      process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY01'
+      process.env[CREDENV] = 'ENVKEY01'
       const { sdk, fetchdef } = await prepared(
-        Object.assign({ auth: null }, envchain()))
+        Object.assign({ auth: { active: false } }, envchain()))
 
       // Nothing on the wire, even though the chain would have resolved.
       assert.equal(credentialOf(fetchdef), undefined)
 
-      // The suppression survives option validation rather than being
-      // replaced by the optspec's default auth map.
-      assert.equal(atHome(sdk.options()).auth, null)
+      // The switch survives option validation.
+      assert.equal(atHome(sdk.options()).auth.active, false)
     })
 
 
-  test('active: auth null suppresses an EXPLICIT apikey too', async () => {
+  test('active: auth switched off suppresses an EXPLICIT credential too', async () => {
     const { fetchdef } = await prepared(
-      Object.assign({ apikey: 'OPTKEY01', auth: null }, envchain()))
+      Object.assign({ ...cred('OPTKEY01'), auth: { active: false } }, envchain()))
     assert.equal(credentialOf(fetchdef), undefined)
   })
 
@@ -288,21 +292,21 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [{
-            lookup(name) { asked.push(name); return 'CUSTOM01' },
+            lookup(name) { asked.push(name); return CREDID === name ? 'CUSTOM01' : undefined },
             describe() { return 'custom:test' },
           }],
         },
       },
     })
     credentialIs(credentialOf(fetchdef), 'CUSTOM01')
-    assert.deepEqual(asked, ['apikey'])
+    assert.deepEqual(asked, slotIds(SCHEME))
   })
 
 
   test('active: a miss everywhere leaves the header off', async () => {
     const { sdk, fetchdef } = await prepared(envchain())
     assert.equal(credentialOf(fetchdef), undefined)
-    assert.equal(atHome(sdk.options()).apikey, '')
+    assert.ok([undefined, ''].includes(credOption(sdk)), String(credOption(sdk)))
   })
 
 
@@ -378,7 +382,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   function rawSdk(stub, provider) {
     return keyedSdk({
       base: RAWBASE,
-      allow: { op: 'direct,graphql' },
+      allow: { op: ['direct', 'graphql'] },
       system: { fetch: stub.fetch },
       feature: { secrets: { active: true, providers: [provider] } },
     })
@@ -391,7 +395,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   }
 
   const WORKINGPROVIDER = {
-    lookup(name) { return 'apikey' === name ? 'RAWKEY01' : undefined },
+    lookup(name) { return CREDID === name ? 'RAWKEY01' : undefined },
     describe() { return 'working:test' },
   }
 
@@ -464,10 +468,10 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [{
-            lookup(_name) {
+            lookup(name) {
               calls++
               if (1 === calls) throw new Error('vault unreachable')
-              return 'RECOVERED01'
+              return CREDID === name ? 'RECOVERED01' : undefined
             },
             describe() { return 'flaky:test' },
           }],
@@ -494,7 +498,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
           active: true,
           cache: false,
           providers: [{
-            lookup(_name) { calls++; return 'KEY' + calls },
+            lookup(name) { return CREDID === name ? 'KEY' + (++calls) : undefined },
             describe() { return 'counting:test' },
           }],
         },
@@ -525,7 +529,8 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
           secrets: {
             active: true,
             providers: [{
-              lookup(_name) {
+              lookup(name) {
+                if (CREDID !== name) return undefined
                 calls++
                 // Absent on the first ask, present on the second.
                 return 1 < calls ? 'LATEKEY' : undefined
@@ -558,7 +563,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [{
-            lookup(_name) { calls++; return 'KEY' + calls },
+            lookup(name) { return CREDID === name ? 'KEY' + (++calls) : undefined },
             describe() { return 'counting:test' },
           }],
         },
@@ -632,14 +637,18 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     // Construction is where an unknown kind is refused, so the Sekreto
     // being built at all IS the regression check. The memory store comes
-    // FIRST so sekreto's first-hit rule answers from it and the vault is
-    // never contacted — the kind has to be declarable, not reachable.
+    // FIRST and holds every record the set asks for, so sekreto's first-hit
+    // rule answers from it and the vault is never contacted — the kind has
+    // to be declarable, not reachable.
+    const ids = [CREDID, ...slotIds(SCHEME).slice(1)]
+    const held = Object.fromEntries(ids
+      .map((id, i) => [id.split('.').join('_').toUpperCase(), 'VOCAB0' + (i + 1)]))
     const sdk = keyedTest({
       feature: {
         secrets: {
           active: true,
           providers: [
-            { kind: 'memory', values: { APIKEY: 'VOCAB01' } },
+            { kind: 'memory', values: held },
             { kind: 'hashicorp', addr: 'https://vault.test', token: 'x' },
           ],
         },
@@ -648,7 +657,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     const fetchdef = await sdk.prepare({ path: '/' })
     assert.ok(!(fetchdef instanceof Error), String(fetchdef))
-    credentialIs(credentialOf(fetchdef), 'VOCAB01')
+    credentialIs(credentialOf(fetchdef), 'VOCAB01', 1 < ids.length ? 'VOCAB02' : undefined)
   })
 
 
@@ -661,7 +670,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   // because this file is a TEMPLATE: it ships to every project, and no
   // project's entity names are known here.
   test('active: entity ops resolve via the PreSpec hook', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY02'
+    process.env[CREDENV] = 'ENVKEY02'
 
     const sdk = keyedTest(envchain())
 
@@ -673,7 +682,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     // hypothetical: sdkgen's own generate fixture has seven entities and
     // the first of them, `ambient`, has no list.
     let op = null
-    for (const name of Object.keys(atHome(sdk.options()).entity || {})) {
+    for (const name of Object.keys(config.entity || {})) {
       const accessor = name.charAt(0).toUpperCase() + name.slice(1)
       if ('function' !== typeof sdk[accessor]) continue
       const ent = sdk[accessor]()
@@ -689,7 +698,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     }
 
     // Before any op, nothing has been resolved.
-    assert.equal(atHome(sdk.options()).apikey, '')
+    assert.ok([undefined, ''].includes(credOption(sdk)), String(credOption(sdk)))
 
     // The op itself may fail (no seeded data, no live API) — irrelevant
     // here. What matters is that the awaited PreSpec hook ran and the
@@ -701,7 +710,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     assert.equal(sdk._secrets.credential(), 'ENVKEY02',
       'the entity op did not resolve the secret through PreSpec')
-    assert.equal(atHome(sdk.options()).apikey, '', 'the resolved secret was written into the options')
+    assert.ok([undefined, ''].includes(credOption(sdk)), 'the resolved secret was written into the options')
   })
 
 })
@@ -766,11 +775,13 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('an explicit exchange.refresh wins over the chain', async () => {
+  test('an explicit refresh option wins over the chain', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'FROMCHAIN'
 
     const stub = stubfetch()
-    const sdk = exchangeSdk(stub, { exchange: { active: true, refresh: 'EXPLICIT01' } })
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    const sdk = exchangeSdk(stub, { exchange: { active: true, url: BASE + '/auth/token' } },
+      { refresh: 'EXPLICIT01' })
 
     await sdk.direct({ path: '/thing' })
 
@@ -868,7 +879,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
       const stub = stubfetch({ apiStatus: [401, 200] })
-      const sdk = exchangeSdk(stub, {}, { secret: 'PASS01' })
+      const sdk = exchangeSdk(stub, {}, cred(undefined, 'PASS01'))
 
       await sdk.direct({ path: '/thing' })
 
@@ -878,18 +889,23 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     })
 
 
-  // Whichever scheme the client chose, and whatever it says of Basic, the
-  // re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   test('a token bought on a refusal is re-placed as prepareAuth places it for the same options', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-    const auths = [{}, { basic: true }]
+    const where = (s) => s?.auth?.in || 'header'
+    const schemes = config.schemes || []
+    const auths = [{}, ...schemes.filter((s) => '' !== s.name && SCHEME !== s &&
+      ['apikey', 'bearer', 'basic'].includes(s.kind) && where(s) === where(schemes[0]))
+      .map((s) => ({ scheme: s.name }))]
     for (const auth of auths) {
-      const sdkopts = { secret: 'PASS01', auth }
+      const chosen = schemes.find((s) => auth.scheme === s.name) ?? SCHEME
+      const sdkopts = { ...credential(undefined, 'PASS01', chosen), auth }
       const stub = stubfetch({ apiStatus: [401, 200] })
       await exchangeSdk(stub, {}, sdkopts).direct({ path: '/thing' })
 
-      const { fetchdef } = await prepared({ ...sdkopts, apikey: 'ACCESS02' })
+      const { fetchdef } = await prepared({ ...sdkopts, ...credential('ACCESS02', 'PASS01', chosen) })
       assert.equal(stub.api()[1]?.auth, credentialOf(fetchdef),
         'auth ' + JSON.stringify(auth) + ': the re-placed token differs from prepareAuth\'s')
     }
@@ -997,7 +1013,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('an explicit apikey is spent before anything is bought', async () => {
+  test('an explicit credential is spent before anything is bought', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     // A caller who already holds an access token should use it; expiry is
@@ -1005,7 +1021,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     const stub = stubfetch({ apiStatus: [200] })
     const sdk = keyedSdk({
       base: BASE,
-      apikey: 'HELDTOKEN01',
+      ...cred('HELDTOKEN01'),
       system: { fetch: stub.fetch },
       feature: {
         secrets: {
@@ -1024,13 +1040,13 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('a held apikey that has expired falls through to the exchange', async () => {
+  test('a held credential that has expired falls through to the exchange', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
     const stub = stubfetch({ apiStatus: [401, 200] })
     const sdk = keyedSdk({
       base: BASE,
-      apikey: 'STALETOKEN01',
+      ...cred('STALETOKEN01'),
       system: { fetch: stub.fetch },
       feature: {
         secrets: {
@@ -1174,17 +1190,16 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  test('auth: null suppresses the credential, refusal or not', async () => {
+  test('auth switched off suppresses the credential, refusal or not', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-    // `auth: null` is the documented way to send no credential at all.
     // A refusal of a deliberately unauthenticated request is not an
     // expired token: buying one and retrying would transmit exactly the
     // credential the caller suppressed.
     const stub = stubfetch({ apiStatus: [401] })
     const sdk = keyedSdk({
       base: BASE,
-      auth: null,
+      auth: { active: false },
       system: { fetch: stub.fetch },
       feature: {
         secrets: {
@@ -1207,7 +1222,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     // refresh token used to go to the token endpoint in a request body
     // even here. Stopping the retry does not unsend it.
     assert.equal(stub.token().length, 0,
-      'auth: null suppressed the credential but the refresh token was ' +
+      'auth off suppressed the credential but the refresh token was ' +
       'still POSTed to the exchange endpoint')
   })
 
@@ -1232,7 +1247,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     const bought = stub.token().length
 
     const feature = sdk._secrets
-    const { fetchdef } = await prepared({ apikey: 'STALE01' })
+    const { fetchdef } = await prepared(cred('STALE01'))
 
     feature._cred = 'STALE01'
 
@@ -1284,12 +1299,12 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
 
   test('exchange off leaves the feature exactly as it was', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'PLAINKEY01'
+    process.env[CREDENV] = 'PLAINKEY01'
 
     const { fetchdef } = await prepared(envchain())
 
     credentialIs(credentialOf(fetchdef), 'PLAINKEY01')
-    delete process.env[ENVPREFIX + 'APIKEY']
+    delete process.env[CREDENV]
   })
 
 
@@ -1367,11 +1382,13 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   function redirectSdk(o, exchange) {
     return keyedSdk({
       base: o.base,
+      refresh: REFRESH,
       feature: {
         secrets: {
           active: true,
           name: 'refresh_token',
-          exchange: Object.assign({ active: true, refresh: REFRESH }, exchange || {}),
+          // Pinned, since a scheme holding `refresh` buys where its definition says.
+          exchange: Object.assign({ active: true, url: o.base + '/auth/token' }, exchange || {}),
         },
       },
     })
@@ -1476,11 +1493,12 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       const url = o.base + '/auth/token'
       const sdk = () => keyedSdk({
         base: o.away.replace(/\/auth\/token$/, ''),
+        refresh: REFRESH,
         feature: {
           secrets: {
             active: true,
             name: 'refresh_token',
-            exchange: { active: true, refresh: REFRESH, url, redirect: 'same-origin' },
+            exchange: { active: true, url, redirect: 'same-origin' },
           },
         },
       })
@@ -1534,8 +1552,9 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  function grantSdk(stub, exchange) {
+  function grantSdk(stub, exchange, sdkopts) {
     return keyedSdk({
+      ...(sdkopts || {}),
       base: BASE,
       system: { fetch: stub.fetch },
       feature: {
@@ -1565,7 +1584,7 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
   test('the grant posts a form body with Basic client authentication, and the request carries the token',
     async () => {
       const stub = stubfetch()
-      await grantSdk(stub, { scope: 'payments:read accounts' }).direct({ path: '/thing' })
+      await grantSdk(stub, {}, { client: { scope: 'payments:read accounts' } }).direct({ path: '/thing' })
 
       assert.equal(stub.token().length, 1)
       granted(stub, GRANT + '&scope=payments%3Aread+accounts')
@@ -1588,13 +1607,23 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
     })
 
 
-  test('an explicit clientid and clientsecret win over the chain', async () => {
-    const stub = stubfetch()
-    const sdk = grantSdk(stub, { clientid: 'EXPLICITID01', clientsecret: 'EXPLICITSECRET01' })
+  test('an explicit client id and secret win over the chain', async () => {
+    const explicit = { client: { id: 'EXPLICITID01', secret: 'EXPLICITSECRET01' } }
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    const exchange = (setOf(atPath({ ...explicit, base: BASE }))?.scheme ?? [])
+      .find((s) => null != s.exchange)?.exchange
+    const stub = stubfetch(null == exchange?.url ? {} :
+      { path: new URL(exchange.url).pathname.replace(/^\/+/, '') })
+    const sdk = grantSdk(stub, {}, explicit)
 
-    await sdk.direct({ path: '/thing' })
+    const res = await sdk.direct({ path: '/thing' })
 
-    granted(stub, GRANT, Buffer.from('EXPLICITID01:EXPLICITSECRET01').toString('base64'))
+    assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
+    assert.equal(stub.token().length, 1, 'expected one purchase')
+    if (null != exchange?.url) assert.equal(stub.token()[0].url, exchange.url)
+    const scope = null == exchange?.scope ? '' :
+      '&' + new URLSearchParams({ scope: exchange.scope }).toString()
+    granted(stub, GRANT + scope, Buffer.from('EXPLICITID01:EXPLICITSECRET01').toString('base64'))
     assert.equal(await sdk.secrets().getfrom('options', 'client.id'), 'EXPLICITID01')
   })
 
@@ -1715,9 +1744,10 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
 })
 
 
-// Off by the config where it declares no auth, else by `auth: null`: either
-// way the feature places no credential, buys no token and retries nothing.
-const AUTHOFF = NOAUTH ? { by: 'config', opts: {} } : { by: 'option', opts: { auth: null } }
+// Off by the config where it declares no auth, else by the auth.active option:
+// either way the feature places no credential, buys no token and retries nothing.
+const AUTHOFF =
+  NOAUTH ? { by: 'config', opts: {} } : { by: 'option', opts: { auth: { active: false } } }
 
 
 describe('secrets with auth off', () => {
@@ -1726,10 +1756,11 @@ describe('secrets with auth off', () => {
   const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01']
   const sent = []
   let bought = 0
+  let unnamed = 0
 
 
   beforeEach(() => {
-    delete process.env[ENVPREFIX + 'APIKEY']
+    delete process.env[CREDENV]
     delete process.env[ENVPREFIX + 'REFRESH_TOKEN']
   })
 
@@ -1737,6 +1768,7 @@ describe('secrets with auth off', () => {
   after(() => {
     console.log('secrets: auth off by ' + AUTHOFF.by + ': ' + sent.length + ' request(s), ' +
       sent.filter(carries).length + ' credential(s), ' + bought + ' token(s)')
+    console.log('secrets: auth off with an unnamed exchange: ' + unnamed + ' client(s) built')
   })
 
 
@@ -1770,7 +1802,7 @@ describe('secrets with auth off', () => {
 
 
   test('a key the chain resolves is not placed', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'OFFKEY01'
+    process.env[CREDENV] = 'OFFKEY01'
 
     const stub = stubfetch()
     const sdk = await offsdk(stub, {}, {})
@@ -1782,9 +1814,9 @@ describe('secrets with auth off', () => {
   })
 
 
-  test('an explicit apikey is not placed', async () => {
+  test('an explicit credential is not placed', async () => {
     const stub = stubfetch()
-    await offsdk(stub, { apikey: 'OFFKEY02' }, {})
+    await offsdk(stub, credential('OFFKEY02'), {})
 
     assert.equal(stub.api().length, 1)
     assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
@@ -1802,6 +1834,25 @@ describe('secrets with auth off', () => {
     assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
   })
 
+
+  // The secret is named as with auth on, by the scheme's credential option, or
+  // not at all where the API declares no scheme: either way the client is built.
+  test('an unnamed exchange builds a client that sends no credential', async () => {
+    for (const [sdkopts, exchange] of [
+      [{ refresh: 'OFFREFRESH01' }, { active: true }],
+      [{ client: { id: 'OFFKEY01', secret: 'OFFKEY02' } },
+        { active: true, grant: 'client_credentials' }],
+    ]) {
+      const stub = stubfetch({ apiStatus: [401] })
+      await offsdk(stub, sdkopts, { exchange })
+      unnamed++
+
+      assert.equal(stub.token().length, 0, 'a token was bought with auth off')
+      assert.equal(stub.api().length, 1, 'a refusal was retried with auth off')
+      assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
+    }
+  })
+
 })
 
 
@@ -1814,7 +1865,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
 
 
   beforeEach(() => {
-    delete process.env[ENVPREFIX + 'APIKEY']
+    delete process.env[CREDENV]
     delete process.env[ENVPREFIX + 'REFRESH_TOKEN']
   })
 
@@ -1854,7 +1905,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
 
 
   test('a credential the chain resolved', async () => {
-    process.env[ENVPREFIX + 'APIKEY'] = 'BAREKEY01'
+    process.env[CREDENV] = 'BAREKEY01'
     const stub = stubfetch({ apiStatus: [401] })
     await refused(stub, {})
     authIs(stub.api()[0], 'BAREKEY01')
@@ -1878,6 +1929,617 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
     await refused(stub, {})
     assert.equal(stub.api()[0].auth, undefined, 'nothing resolved, yet a credential went out')
     seen.none++
+  })
+
+})
+
+
+
+// The values a request carries under a header name, however it is spelled.
+function valuesOf(headers, name) {
+  return Object.keys(headers ?? {}).filter((key) => name.toLowerCase() === key.toLowerCase())
+    .map((key) => String(headers[key]))
+}
+
+// A header name in lower case, and with its first letter upper case.
+function spellings(name) {
+  const lower = name.toLowerCase()
+  return [lower, lower.charAt(0).toUpperCase() + lower.slice(1)]
+}
+
+
+// The options that set a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+function ways(scheme, value) {
+  const { in: where = 'header', name = 'Authorization' } = scheme.auth ?? {}
+  return 'query' === where ? [{ params: { [name]: value } }] :
+    spellings('cookie' === where ? 'cookie' : name).map((header) =>
+      ({ headers: { [header]: 'cookie' === where ? 'theme=dark; ' + name + '=' + value : value } }))
+}
+
+// A value that went out as a credential is one the cleaned copies mask.
+function registered(sdk, value) {
+  return !JSON.stringify(sdk.utility().clean(sdk._rootctx, { probe: value })).includes(value)
+}
+
+// An operation that declares the scheme's name as an argument, which its match
+// gives or not, through the steps it takes to its response.
+async function operate(sdk, scheme, match) {
+  const { in: where = 'header', name = 'Authorization' } = scheme.auth ?? {}
+  const utility = sdk.utility()
+  const args = { params: [], [where]: [{ name, orig: name, kind: where }] }
+  const point = { parts: ['thing'], args, params: [], alias: {}, transform: {} }
+  const ctx = utility.makeContext({ opname: 'load', point, reqmatch: match }, sdk._rootctx)
+  await utility.featureHook(ctx, 'PreSpec')
+  for (const step of [utility.makeSpec, utility.makeRequest]) {
+    const out = await step(ctx)
+    if (out instanceof Error) throw out
+  }
+}
+
+
+describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS }, () => {
+
+  const BASE = 'http://own.test/api'
+  const OWNED = { auth: { in: CREDIN, name: CREDNAME } }
+  const seen = { own: 0, kept: 0, sent: 0, replaced: 0 }
+
+
+  beforeEach(() => {
+    delete process.env[CREDENV]
+    delete process.env[ENVPREFIX + 'REFRESH_TOKEN']
+  })
+
+
+  after(() => {
+    console.log('secrets: the call\'s own ' + CREDIN + ' kept on ' + seen.kept + ' of ' + seen.own + ' request(s)')
+    console.log('secrets: the client\'s ' + CREDIN + ' sent on ' + seen.sent + ' request(s), replaced on ' +
+      seen.replaced)
+  })
+
+
+  // The key as the client's option with the feature off, or the feature on with
+  // a chain that resolves nothing, the key, or a refresh token that buys one.
+  function chained(state) {
+    if ('key' === state) process.env[CREDENV] = 'HELDKEY01'
+    if ('token' === state) process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'REFRESH01'
+    return 'option' === state ? cred('HELDKEY01', 'PASS01') :
+      envchain('token' === state ? { name: 'refresh_token', exchange: { active: true } } : {})
+  }
+
+
+  function ownSdk(stub, sdkopts) {
+    return keyedSdk({ ...sdkopts, base: BASE, system: { fetch: stub.fetch } })
+  }
+
+
+  test('what a call passes itself goes out as passed, and its refusal buys nothing', async () => {
+    for (const state of ['option', 'empty', 'key', 'token']) {
+      for (const way of ways(OWNED, 'OWN01')) {
+        const stub = stubfetch({ apiStatus: [401] })
+        const sdk = ownSdk(stub, chained(state))
+        const calls = 'query' === CREDIN ?
+          [{ query: { [CREDNAME]: 'OWN01' } }, { path: '/thing?' + CREDNAME + '=OWN01' }] : [{ ctrl: way }, way]
+        for (const call of calls) {
+          await sdk.direct({ path: '/thing', ...call })
+        }
+        // A query argument is not the call's own.
+        if ('query' !== CREDIN) {
+          await operate(sdk, OWNED, { [CREDNAME]: 'OWN01' })
+        }
+
+        assert.equal(stub.token().length, 0, state + ': a token was bought')
+        assert.equal(stub.api().length, 'query' === CREDIN ? 2 : 3, state + ': a refusal was retried')
+        seen.own += stub.api().length
+        for (const call of stub.api()) {
+          assert.equal(carried(call, OWNED), 'OWN01', state + ': ' + JSON.stringify(way))
+          seen.kept++
+        }
+      }
+    }
+  })
+
+
+  test('what the client sets gives way to a credential the client holds, and to nothing else', async () => {
+    const given = ways(OWNED, 'OWN01').map((way) => [way, {}])
+    // A query argument does as the client's own parameter.
+    if ('query' === CREDIN) {
+      given.push([{}, { [CREDNAME]: 'OWN01' }])
+    }
+    for (const auth of [{}, { auth: { active: false } }]) {
+      for (const state of ['option', 'empty', 'key', 'token']) {
+        for (const [way, match] of given) {
+          const stub = stubfetch({ apiStatus: [401] })
+          const sdk = ownSdk(stub, { ...auth, ...way, ...chained(state) })
+          await operate(sdk, OWNED, match)
+
+          const held = !('auth' in auth) && 'empty' !== state
+          const refused = held && 'token' === state
+          const which = JSON.stringify([auth, state, way, match])
+          assert.equal(stub.token().length, refused ? 2 : 0, which)
+          assert.equal(stub.api().length, refused ? 2 : 1, which)
+          stub.api().forEach((call, i) => {
+            const value = carried(call, OWNED)
+            if (held) {
+              credentialIs(value, refused ? 'ACCESS0' + (1 + i) : 'HELDKEY01', 'option' === state ? 'PASS01' : '')
+              seen.replaced++
+            }
+            else {
+              assert.equal(value, 'OWN01', which)
+              seen.sent++
+            }
+          })
+          if (CREDNAME in match) {
+            assert.equal(registered(sdk, 'OWN01'), !held, which)
+          }
+        }
+      }
+    }
+  })
+
+})
+
+
+// The sets of schemes this SDK chooses between.
+const SETS = config.sets ?? []
+
+// What a request carries under one scheme of a set, where that scheme places it.
+function carried(fetchdef, scheme) {
+  const where = scheme.auth?.in ?? 'header'
+  const name = String(scheme.auth?.name ?? 'Authorization')
+  const found = []
+  if ('query' === where) {
+    const url = String(fetchdef?.url ?? '')
+    const at = url.indexOf('?')
+    for (const pair of at < 0 ? [] : url.slice(at + 1).split('&')) {
+      const [key, ...val] = pair.split('=')
+      if (name === decodeURIComponent(key)) found.push(decodeURIComponent(val.join('=')))
+    }
+  }
+  else if ('cookie' === where) {
+    for (const piece of valuesOf(fetchdef?.headers, 'cookie').join(', ').split(';')) {
+      const [key, ...val] = piece.trim().split('=')
+      if (name === key) found.push(val.join('='))
+    }
+  }
+  else {
+    found.push(...valuesOf(fetchdef?.headers, name))
+  }
+  return 0 === found.length ? undefined : found.join(', ')
+}
+
+function formed(scheme, value) {
+  const prefix = 'header' === (scheme.auth?.in ?? 'header') && 'string' === typeof scheme.auth?.prefix ?
+    scheme.auth.prefix : ''
+  return '' === prefix ? value : prefix + ' ' + value
+}
+
+function envOf(id) {
+  return ENVPREFIX + id.split('.').join('_').toUpperCase()
+}
+
+function holding(entries) {
+  const opts = {}
+  for (const [id, value] of entries) place(opts, OPTION[id].path, value)
+  return opts
+}
+
+// The kinds of scheme that send a key as given, and those that buy a token.
+const RAWKINDS = ['apikey', 'bearer']
+const BUYING = ['client', 'refresh']
+
+// The path the stub answers a purchase on: the exchange's declared URL, else the default.
+function tokenPath(exchange) {
+  return null == exchange?.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '')
+}
+
+
+describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
+
+  const seen = {
+    records: 0, several: 0, basic: 0, signing: 0, first: 0, refresh: 0, credname: 0,
+    given: 0, scope: 0, again: 0, beside: 0, gave: 0, alone: 0,
+  }
+
+  after(() => {
+    console.log('secrets: sets asked the chain for ' + seen.records + ' record(s) of ' + seen.several +
+      ' set(s) of several schemes, ' + seen.basic + ' Basic set(s) and ' + seen.signing +
+      ' signing set(s), and spent the caller\'s token first in ' + seen.first + ' client set(s)')
+    console.log('secrets: refresh sets asked the chain for the refresh token by its own id in ' +
+      seen.refresh + ' set(s), and by the credential\'s name where that held none in ' + seen.credname)
+    console.log('secrets: ' + seen.given + ' value(s) given in code reached their own scheme, ' +
+      seen.scope + ' token request(s) carried their scheme\'s scope, and ' + seen.again +
+      ' set(s) resolved in part were asked again')
+    console.log('secrets: the caller\'s credential went out beside ' + seen.beside + ' set(s) resolved in part, gave way to ' +
+      seen.gave + ' other set(s), and went out for ' + seen.alone + ' that resolved none')
+  })
+
+
+  test('each record of a set of several schemes is asked of the chain by its own id', async (t) => {
+    // Records that meet as environment names are one variable there.
+    const set = SETS.find((s) => 1 < s.scheme.length &&
+      s.scheme.every((x) => RAWKINDS.includes(x.kind)) &&
+      new Set(setIds(s).map(envOf)).size === setIds(s).length)
+    if (null == set) {
+      return t.skip('no set of this SDK sends several schemes that each place a key')
+    }
+    const ids = setIds(set)
+    ids.forEach((id, i) => { process.env[envOf(id)] = 'CHAINED0' + i })
+    try {
+      const sdk = SDK.test({}, atPath({ auth: { scheme: set.name }, ...envchain() }))
+      const fetchdef = await sdk.prepare({ path: '/' })
+      assert.ok(!(fetchdef instanceof Error), String(fetchdef))
+      for (const scheme of set.scheme) {
+        const id = slotIds(scheme)[0]
+        assert.equal(carried(fetchdef, scheme), formed(scheme, 'CHAINED0' + ids.indexOf(id)), scheme.name)
+      }
+      seen.records += ids.length
+      seen.several++
+    }
+    finally {
+      ids.forEach((id) => { delete process.env[envOf(id)] })
+    }
+  })
+
+
+  test('feature.secrets.name is refused where the chosen set asks for several records', (t) => {
+    const set = SETS.find((s) => 1 < s.scheme.length)
+    if (null == set) {
+      return t.skip('every set of this SDK holds one scheme')
+    }
+    assert.throws(() => SDK.test({}, atPath({ auth: { scheme: set.name }, ...envchain({ name: 'zzname' }) })),
+      (err) => {
+        assert.equal(err.code, 'secrets_name', err.message)
+        assert.ok(err.message.includes("'" + set.name + "'"), err.message)
+        return true
+      })
+  })
+
+
+  test('a Basic set asks the chain for its user and its password by their ids', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'basic' === s.scheme[0].kind)
+    if (null == set) {
+      return t.skip('no set of this SDK sends HTTP Basic alone')
+    }
+    const scheme = set.scheme[0]
+    const [user, pass] = slotIds(scheme)
+    process.env[envOf(user)] = 'CHAINUSER01'
+    process.env[envOf(pass)] = 'CHAINPASS01'
+    try {
+      const sdk = SDK.test({}, atPath({ auth: { scheme: set.name }, ...envchain() }))
+      const fetchdef = await sdk.prepare({ path: '/' })
+      assert.ok(!(fetchdef instanceof Error), String(fetchdef))
+      assert.equal(carried(fetchdef, scheme),
+        formed(scheme, Buffer.from('CHAINUSER01:CHAINPASS01').toString('base64')))
+      seen.records += 2
+      seen.basic++
+    }
+    finally {
+      delete process.env[envOf(user)]
+      delete process.env[envOf(pass)]
+    }
+  })
+
+
+  test('the signer asks the chain for its key by each record\'s id', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'hmac' === s.scheme[0].kind)
+    if (null == set || null == config.feature?.hmac) {
+      return t.skip('no set of this SDK signs alone with the hmac feature generated')
+    }
+    const scheme = set.scheme[0]
+    const [id, secret] = slotIds(scheme)
+    const header = String(scheme.hmac?.header ?? 'authorization').toLowerCase()
+    let signed = 0
+    let beside = 0
+    const signedBy = async (opts) => {
+      const sent = []
+      const fetch = async (_url, init) => {
+        sent.push(init.headers)
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      const feature = { ...(opts.feature ?? {}), hmac: { active: true } }
+      if (null != config.feature?.test) feature.test = { active: false }
+      const sdk = new SDK(atPath({
+        ...opts,
+        test: { active: true },
+        base: 'http://sign.test', path: { prefix: '', suffix: '' },
+        auth: { scheme: set.name },
+        system: { fetch, now: 1664932648, nonce: 'n0' },
+        feature,
+      }))
+      await sdk.direct({ method: 'GET', path: '/thing' })
+      signed += sent.length
+      beside += sent.flatMap((headers) => Object.keys(headers)
+        .filter((name) => header !== name.toLowerCase() && ('authorization' === name.toLowerCase() ||
+          ['SIGNID01', 'SIGNSECRET01', 'ACCESS'].some((held) => String(headers[name]).includes(held))))).length
+      return sent[0]?.[header]
+    }
+
+    const given = await signedBy(holding([[id, 'SIGNID01'], [secret, 'SIGNSECRET01']]))
+    process.env[envOf(id)] = 'SIGNID01'
+    process.env[envOf(secret)] = 'SIGNSECRET01'
+    try {
+      const chained = await signedBy(envchain())
+      // With the exchange on, the set has no scheme to place a bought token:
+      // it buys none, and its request goes out signed as before.
+      const exchanged = await signedBy({
+        ...holding([[id, 'SIGNID01'], [secret, 'SIGNSECRET01']]),
+        refresh: 'REFRESH01',
+        feature: { secrets: { active: true, exchange: { active: true } } },
+      })
+      assert.ok('string' === typeof given && '' !== given, 'the signer signed nothing with its key given')
+      assert.equal(chained, given)
+      assert.equal(exchanged, given, 'with the exchange on, the signing set did not sign as without it')
+      assert.equal(signed, 3, 'expected one request of each client')
+      assert.equal(beside, 0, 'a header beside the signature carried a credential')
+      console.log('secrets: signed ' + signed + ' request(s) in ' + header + ', ' + beside +
+        ' credential header(s) beside it')
+      seen.records += 2
+      seen.signing++
+    }
+    finally {
+      delete process.env[envOf(id)]
+      delete process.env[envOf(secret)]
+    }
+  })
+
+
+  // As the auth step has it for the options' own credentials: what the caller
+  // sets stands in for the scheme it names, and under the first set's name
+  // gives way to another set the chain resolves.
+  test('what the caller sets goes out beside a set the chain resolves in part, and not beside another', async (t) => {
+    const raw = (set) => set.scheme.every((x) => RAWKINDS.includes(x.kind)) &&
+      new Set(setIds(set).map(envOf)).size === setIds(set).length
+    // Where a scheme sends, and under what name, whatever a header's case.
+    const named = (scheme) => {
+      const { in: where = 'header', name = 'Authorization' } = scheme.auth ?? {}
+      return where + ' ' + ('header' === where ? name.toLowerCase() : name)
+    }
+    const several = SETS.filter((s) => 1 < s.scheme.length && raw(s))
+    const first = (SETS[0]?.scheme ?? []).filter((x) => 'hmac' !== x.kind)
+    const others = SETS.slice(1).filter((s) => raw(s) && 0 < first.length &&
+      !s.scheme.some((x) => first.map(named).includes(named(x))))
+    if (0 === several.length && 0 === others.length) {
+      return t.skip('no set of this SDK leaves a name for the caller to set')
+    }
+    const send = async (set, scheme, way, ids) => {
+      ids.forEach((id) => { process.env[envOf(id)] = 'CHAINED01' })
+      try {
+        const stub = stubfetch()
+        const sdk = new SDK(atPath({
+          base: 'http://set.test/api',
+          system: { fetch: stub.fetch },
+          auth: { scheme: set.name },
+          ...way,
+          ...envchain(),
+        }))
+        await operate(sdk, scheme, {})
+        assert.equal(stub.api().length, 1, set.name)
+        return stub.api()[0]
+      }
+      finally {
+        ids.forEach((id) => { delete process.env[envOf(id)] })
+      }
+    }
+
+    for (const set of several) {
+      for (const scheme of set.scheme) {
+        const rest = set.scheme.filter((x) => scheme !== x)
+        for (const way of ways(scheme, 'CALLER01')) {
+          const call = await send(set, scheme, way, rest.flatMap(slotIds))
+          assert.equal(carried(call, scheme), 'CALLER01', set.name + ': ' + JSON.stringify(call))
+          for (const other of rest) {
+            assert.equal(carried(call, other), formed(other, 'CHAINED01'), set.name + ': ' + other.name)
+          }
+          seen.beside++
+        }
+      }
+    }
+    for (const set of others) {
+      for (const scheme of first) {
+        for (const way of ways(scheme, 'CALLER01')) {
+          const which = set.name + ': ' + JSON.stringify(way)
+          assert.equal(carried(await send(set, scheme, way, setIds(set)), scheme), undefined, which)
+          seen.gave++
+          assert.equal(carried(await send(set, scheme, way, []), scheme), 'CALLER01', which)
+          seen.alone++
+        }
+      }
+    }
+  })
+
+
+  test('a client scheme spends the caller\'s token first, then buys with its declared exchange', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'client' === s.scheme[0].kind &&
+      null != s.scheme[0].exchange)
+    if (null == set) {
+      return t.skip('no set of this SDK sends a client credentials scheme with a declared exchange')
+    }
+    const scheme = set.scheme[0]
+    const exchange = scheme.exchange
+    const path = null == exchange.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '')
+    const stub = stubfetch({ apiStatus: [401, 200], path })
+    const sdk = new SDK(atPath({
+      base: 'http://grant.test/api',
+      system: { fetch: stub.fetch },
+      auth: { scheme: set.name },
+      ...holding([[scheme.slot.token, 'CALLER01'], [scheme.slot.id, 'CLIENT01'], [scheme.slot.secret, 'SECRET01']]),
+      feature: { secrets: { active: true, providers: [], exchange: { active: true } } },
+    }))
+
+    const res = await sdk.direct({ path: '/thing' })
+
+    assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
+    const api = stub.api()
+    assert.equal(api.length, 2, 'expected the refused request and its retry')
+    assert.equal(carried(api[0], scheme), formed(scheme, 'CALLER01'))
+    assert.equal(carried(api[1], scheme), formed(scheme, 'ACCESS01'))
+    const bought = stub.token()
+    assert.equal(bought.length, 1, 'expected one purchase, on the refusal')
+    if (null != exchange.url) assert.equal(bought[0].url, exchange.url)
+    assert.ok(String(bought[0].init.body).startsWith('grant_type=client_credentials'), bought[0].init.body)
+    assert.equal(bought[0].init.headers.authorization,
+      'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
+    seen.first++
+  })
+
+
+  test('a refresh scheme asks the chain for its refresh token by that record\'s id', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'refresh' === s.scheme[0].kind &&
+      null != s.scheme[0].exchange && 'string' === typeof s.scheme[0].slot?.refresh)
+    if (null == set) {
+      return t.skip('no set of this SDK sends a refresh scheme with a declared exchange')
+    }
+    const scheme = set.scheme[0]
+    const exchange = scheme.exchange
+    const path = null == exchange.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '')
+    const stub = stubfetch({ apiStatus: [401, 200], path })
+    const tokenname = envOf(scheme.slot.token)
+    process.env[envOf(scheme.slot.refresh)] = 'CHAINREFRESH01'
+    process.env[tokenname] = 'WRONGREFRESH01'
+    try {
+      const chain = envchain({ exchange: { active: true } })
+      const sdk = new SDK(atPath({
+        base: 'http://grant.test/api',
+        system: { fetch: stub.fetch },
+        auth: { scheme: set.name },
+        ...holding([[scheme.slot.token, 'CALLER01']]),
+        ...chain,
+      }))
+
+      const res = await sdk.direct({ path: '/thing' })
+
+      assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
+      const api = stub.api()
+      assert.equal(api.length, 2, 'expected the refused request and its retry')
+      assert.equal(carried(api[0], scheme), formed(scheme, 'CALLER01'))
+      assert.equal(carried(api[1], scheme), formed(scheme, 'ACCESS01'))
+      const bought = stub.token()
+      assert.equal(bought.length, 1, 'expected one purchase, on the refusal')
+      const field = 'string' === typeof exchange.request ? exchange.request : 'refresh_token'
+      assert.equal(JSON.parse(String(bought[0].init.body))[field], 'CHAINREFRESH01', bought[0].init.body)
+      seen.refresh++
+
+      // Where the chain holds it under the credential's name alone, as 5.1.0
+      // asked for it, the exchange still finds it.
+      delete process.env[envOf(scheme.slot.refresh)]
+      process.env[tokenname] = 'OLDREFRESH01'
+      const stub2 = stubfetch({ apiStatus: [401, 200], path })
+      const sdk2 = new SDK(atPath({
+        base: 'http://grant.test/api',
+        system: { fetch: stub2.fetch },
+        auth: { scheme: set.name },
+        ...holding([[scheme.slot.token, 'CALLER01']]),
+        ...envchain({ exchange: { active: true } }),
+      }))
+      const res2 = await sdk2.direct({ path: '/thing' })
+      assert.equal(res2.ok, true, JSON.stringify(res2.err?.message ?? res2))
+      const bought2 = stub2.token()
+      assert.equal(bought2.length, 1, 'expected one purchase, on the refusal')
+      assert.equal(JSON.parse(String(bought2[0].init.body))[field], 'OLDREFRESH01', bought2[0].init.body)
+      seen.credname++
+    }
+    finally {
+      delete process.env[envOf(scheme.slot.refresh)]
+      delete process.env[tokenname]
+    }
+  })
+
+
+  test('each value given in code reaches its own scheme where two records meet as environment names',
+    async (t) => {
+      const set = SETS.find((s) => 1 < s.scheme.length &&
+        s.scheme.every((x) => RAWKINDS.includes(x.kind)) &&
+        new Set(setIds(s).map(envOf)).size < setIds(s).length)
+      if (null == set) {
+        return t.skip('no set of this SDK sends two keys whose records meet as environment names')
+      }
+      const ids = setIds(set)
+      const sdk = SDK.test({}, atPath({
+        auth: { scheme: set.name },
+        ...holding(ids.map((id, i) => [id, 'GIVEN0' + i])),
+        feature: { secrets: { active: true, providers: [] } },
+      }))
+      const fetchdef = await sdk.prepare({ path: '/' })
+      assert.ok(!(fetchdef instanceof Error), String(fetchdef))
+      for (const scheme of set.scheme) {
+        assert.equal(carried(fetchdef, scheme), formed(scheme, 'GIVEN0' + ids.indexOf(slotIds(scheme)[0])),
+          scheme.name)
+      }
+      seen.given += ids.length
+    })
+
+
+  test('each client scheme asks for its token with the scope its own exchange declares', async (t) => {
+    const sets = SETS.filter((s) => 1 === s.scheme.length && 'client' === s.scheme[0].kind &&
+      'string' === typeof s.scheme[0].exchange?.scope && '' !== s.scheme[0].exchange.scope)
+    if (0 === sets.length) {
+      return t.skip('no set of this SDK sends a client scheme whose exchange declares a scope')
+    }
+    for (const set of sets) {
+      const scheme = set.scheme[0]
+      const stub = stubfetch({ path: tokenPath(scheme.exchange) })
+      const sdk = new SDK(atPath({
+        base: 'http://grant.test/api',
+        system: { fetch: stub.fetch },
+        auth: { scheme: set.name },
+        ...holding([[scheme.slot.id, 'CLIENT01'], [scheme.slot.secret, 'SECRET01']]),
+        feature: { secrets: { active: true, providers: [], exchange: { active: true } } },
+      }))
+
+      const res = await sdk.direct({ path: '/thing' })
+
+      assert.equal(res.ok, true, set.name + ': ' + JSON.stringify(res.err?.message ?? res))
+      const bought = stub.token()
+      assert.equal(bought.length, 1, set.name + ': expected one purchase')
+      assert.equal(new URLSearchParams(String(bought[0].init.body)).get('scope'), scheme.exchange.scope,
+        set.name + ': ' + bought[0].init.body)
+      seen.scope++
+    }
+  })
+
+
+  test('a set the chain resolves in part is asked again on the next request', async (t) => {
+    const sets = SETS.filter((s) => 2 === s.scheme.length &&
+      s.scheme.some((x) => BUYING.includes(x.kind) && null != x.exchange) &&
+      s.scheme.some((x) => RAWKINDS.includes(x.kind)))
+    if (0 === sets.length) {
+      return t.skip('no set of this SDK sends a key beside a scheme that buys its token')
+    }
+    for (const set of sets) {
+      const buyer = set.scheme.find((x) => BUYING.includes(x.kind))
+      const key = set.scheme.find((x) => RAWKINDS.includes(x.kind))
+      const keyenv = envOf(slotIds(key)[0])
+      const given = 'client' === buyer.kind ?
+        [[buyer.slot.id, 'CLIENT01'], [buyer.slot.secret, 'SECRET01']] : [[buyer.slot.refresh, 'REFRESH01']]
+      const stub = stubfetch({ path: tokenPath(buyer.exchange) })
+      delete process.env[keyenv]
+      try {
+        const sdk = new SDK(atPath({
+          base: 'http://grant.test/api',
+          system: { fetch: stub.fetch },
+          auth: { scheme: set.name },
+          ...holding(given),
+          ...envchain({ exchange: { active: true } }),
+        }))
+
+        const first = await sdk.direct({ path: '/one' })
+        process.env[keyenv] = 'LATEKEY01'
+        const second = await sdk.direct({ path: '/two' })
+
+        assert.equal(first.ok, true, set.name + ': ' + JSON.stringify(first.err?.message ?? first))
+        assert.equal(second.ok, true, set.name + ': ' + JSON.stringify(second.err?.message ?? second))
+        const api = stub.api()
+        assert.equal(api.length, 2, set.name + ': expected two requests')
+        assert.equal(carried(api[0], key), undefined, set.name)
+        assert.equal(carried(api[1], key), formed(key, 'LATEKEY01'), set.name + ': the second request')
+        assert.equal(carried(api[1], buyer), formed(buyer, 'ACCESS01'), set.name)
+        seen.again++
+      }
+      finally {
+        delete process.env[keyenv]
+      }
+    }
   })
 
 })

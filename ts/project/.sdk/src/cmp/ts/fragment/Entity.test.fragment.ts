@@ -25,7 +25,7 @@ import {
   makeValid,
   maybeSkipControl,
 } from '../../utility'
-import { atPath, extendedClient } from '../../utility/index'
+import { atPath, credential, extendedClient } from '../../utility/index'
 
 
 loadEnvLocal(__dirname + '/../../../SDKREL/.env.local')

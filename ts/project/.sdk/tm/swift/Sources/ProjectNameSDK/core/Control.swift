@@ -28,4 +28,18 @@ public final class Control {
   public var headers: VMap? = nil
 
   public init() {}
+
+  // Field for field: what a field holds is shared.
+  init(copying ctrl: Control) {
+    throwErr = ctrl.throwErr
+    err = ctrl.err
+    explain = ctrl.explain
+    actor = ctrl.actor
+    paging = ctrl.paging
+    transfer = ctrl.transfer
+    progress = ctrl.progress
+    signal = ctrl.signal
+    accept = ctrl.accept
+    headers = ctrl.headers
+  }
 }

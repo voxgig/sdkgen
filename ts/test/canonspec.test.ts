@@ -100,6 +100,11 @@ describe('canonSpec: sentinel mapping', () => {
     ok(!accepts({ a: 'x' }, spec), 'still typed')
   })
 
+  test('file content is checked as the string it was, which admits a source lifted out of the data', () => {
+    deepStrictEqual(canonToSpec(S('BINARY')), canonToSpec(S('STRING')))
+    deepStrictEqual(canonToSpec(ONE([S('STRING'), S('BINARY')])), canonToSpec(ONE([S('STRING')])))
+  })
+
   test('an unknown or missing sentinel degrades to $ANY, never a throw', () => {
     for (const bad of [undefined, null, '', 'nonsense', S('WAT'), 42, [1, 2]]) {
       ok(accepts({ a: 'anything' }, { a: canonToSpec(bad) }), 'accepts: ' + String(bad))

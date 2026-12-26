@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -33,6 +34,7 @@ public class PagingFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._paging record).
+  private final Object lock = new Object();
   public Map<String, Object> last;
 
   private static final Pattern LINK_NEXT_RE =
@@ -287,7 +289,9 @@ public class PagingFeature extends BaseFeature {
     }
 
     result.paging = paging;
-    this.last = paging;
+    synchronized (this.lock) {
+      this.last = paging;
+    }
 
     if (ctx.ctrl != null) {
       // The Context shares the caller's paging map by reference, so refill
@@ -423,6 +427,7 @@ public class PagingFeature extends BaseFeature {
     spec.prefix = "";
     spec.path = path;
     spec.suffix = "";
+    spec.followed = true;
     spec.query = query;
   }
 

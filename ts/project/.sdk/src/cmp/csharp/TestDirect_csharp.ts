@@ -27,6 +27,7 @@ import {
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectDiscovery,
   fact,
+  optionPath,
   stringLiteral,
 } from '@voxgig/sdkgen'
 
@@ -104,9 +105,11 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const apikeyEnvEntry = authActive
     ? `\n            [${lit(ENVVAR.apikey)}] = "",${authSecret ? `\n            [${lit(ENVVAR.secret)}] = "",` : ''}`
     : ''
-  const apikeyLiveField = authActive
-    ? `\n                ["apikey"] = env[${lit(ENVVAR.apikey)}],${authSecret ? `\n                ["secret"] = env[${lit(ENVVAR.secret)}],` : ''}`
-    : ''
+  const apikeyLiveField = authActive ? `
+            foreach (var _kv in TestRunner.Credential(env[${lit(ENVVAR.apikey)}]${authSecret ? `, env[${lit(ENVVAR.secret)}]` : ''}))
+            {
+                liveOpts[_kv.Key] = _kv.Value;
+            }` : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
   // impossible to construct without values: makeOptions raises rather than
@@ -116,11 +119,11 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n            [${lit(ENVVAR.server[v.name])}] = ${lit(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-                ["server"] = new Dictionary<string, object?>
-                {${svars
+            TestRunner.Place(liveOpts, ${lit(optionPath(model, 'server.variable') ?? 'server.variable')}, new Dictionary<string, object?>
+            {${svars
       .map((v: any) => `
-                    [${lit(v.name)}] = env[${lit(ENVVAR.server[v.name])}],`).join('')}
-                },`
+                [${lit(v.name)}] = env[${lit(ENVVAR.server[v.name])}],`).join('')}
+            });`
 
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
@@ -578,18 +581,12 @@ ${loadSkipBlock}        if (setup.Live)
             // sdk-test-control.json's test.client.options goes UNDER the
             // generated fields: it adds to the live client, it does not
             // redirect it, so the generated entries overwrite it here.
-            var liveOpts = TestRunner.LiveClientOptions();
-            foreach (var _kv in new Dictionary<string, object?>
-            {${apikeyLiveField}${serverLiveField}
-            })
-            {
-                liveOpts[_kv.Key] = _kv.Value;
-            }
+            var liveOpts = TestRunner.LiveClientOptions();${apikeyLiveField}${serverLiveField}
             var liveClient = new ${Name}SDK(TestRunner.AtPath(liveOpts));
 
             var idmap = new Dictionary<string, object?>();
             var entidRaw = env[${lit(entidEnvVar)}];
-            if (entidRaw is string entidStr && entidStr.StartsWith("{"))
+            if (entidRaw is string entidStr && entidStr.StartsWith('{'))
             {
                 try
                 {
@@ -641,7 +638,7 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd(${lit(key)}, ${formatC
 
         var client = new ${Name}SDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://localhost:8080",
             ["system"] = new Dictionary<string, object?>
             {

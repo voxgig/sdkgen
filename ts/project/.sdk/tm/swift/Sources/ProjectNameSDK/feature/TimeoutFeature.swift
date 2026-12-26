@@ -1,7 +1,8 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// on its own background queue, and the answer it still delivers is let go.
+// on its own background queue and its own copy of the call, and the answer
+// it still delivers is let go.
 
 import Foundation
 
@@ -10,6 +11,7 @@ public final class TimeoutFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private let lock = NSLock()
   public var count = 0
   public var ms = 0
 
@@ -36,21 +38,18 @@ public final class TimeoutFeature: BaseFeature {
     }
   }
 
-  // Captures the inner transport's outcome from the background queue. An
-  // answer no one waits for any more is let go by whichever of landing and
-  // abandoning comes second.
+  // Captures the inner transport's outcome from the background queue. The
+  // caller may look, after the deadline, as the losing racer writes. An answer
+  // no one waits for any more is let go by whichever of landing and abandoning
+  // comes second.
   private final class Box: @unchecked Sendable {
     private let lock = NSLock()
     private var gone = false
-    var result: Value = .noval
-    var err: Error? = nil
-    var arrived: Int64 = Int64.max
+    private var landed: (result: Value, err: Error?, arrived: Int64)?
 
     func land(_ result: Value, _ err: Error?, _ arrived: Int64) {
       lock.lock()
-      self.result = result
-      self.err = err
-      self.arrived = arrived
+      landed = (result, err, arrived)
       let abandoned = gone
       lock.unlock()
       if abandoned {
@@ -58,18 +57,90 @@ public final class TimeoutFeature: BaseFeature {
       }
     }
 
-    func landed() -> Int64 {
+    func look() -> (result: Value, err: Error?, arrived: Int64)? {
       lock.lock()
       defer { lock.unlock() }
-      return arrived
+      return landed
     }
 
     func abandon() {
       lock.lock()
       gone = true
-      let held = result
+      let held = landed?.result
       lock.unlock()
-      releaseBody(held)
+      if let held = held {
+        releaseBody(held)
+      }
+    }
+  }
+
+  // An attempt's own copy of what a transport writes on a call: past the
+  // deadline it goes on writing while the caller reads the call. keep hands
+  // those writes back, once the caller has taken the attempt's answer.
+  private final class Apart: @unchecked Sendable {
+    let ctx: Context
+    let fetchdef: VMap
+    private let live: Context
+    private var kept: [(live: VMap, own: VMap)] = []
+
+    init(_ live: Context, _ fetchdef: VMap) {
+      self.live = live
+      ctx = Context(copying: live)
+      self.fetchdef = VMap(fetchdef.entries)
+      ctx.ctrl = Control(copying: live.ctrl)
+      ctx.ctrl.explain = live.ctrl.explain.map(mine)
+      let headers = fetchdef.entries["headers"]?.asMap
+      let own = headers.map(mine)
+      if let own = own {
+        self.fetchdef.entries["headers"] = .map(own)
+      }
+      if let spec = live.spec {
+        ctx.spec = Spec(copying: spec)
+        if let own = own, spec.headers === headers {
+          ctx.spec?.headers = own
+        }
+      }
+    }
+
+    private func mine(_ live: VMap) -> VMap {
+      let own = VMap(live.entries)
+      kept.append((live, own))
+      return own
+    }
+
+    func keep() {
+      live.out = ctx.out
+      for hand in kept {
+        hand.live.entries = hand.own.entries
+      }
+    }
+  }
+
+  // The attempt holds its context, and so the client. The worker takes the
+  // call out of it before it signals, since the queue can release the
+  // worker's block after the caller has woken and let the client go.
+  private final class Attempt: @unchecked Sendable {
+    private var run: (() throws -> Value)?
+
+    init(_ run: @escaping () throws -> Value) {
+      self.run = run
+    }
+
+    func take() -> (() throws -> Value)? {
+      defer { run = nil }
+      return run
+    }
+  }
+
+  private static func perform(_ attempt: Attempt, _ box: Box?, _ now: () -> Int64) {
+    guard let run = attempt.take() else { return }
+    do {
+      let result = try run()
+      // No box is left once the caller has gone, so no one takes the answer.
+      guard let box = box else { return releaseBody(result) }
+      box.land(result, nil, now())
+    } catch {
+      box?.land(.noval, error, now())
     }
   }
 
@@ -94,16 +165,12 @@ public final class TimeoutFeature: BaseFeature {
     let start = now()
     let box = Box()
     let sem = DispatchSemaphore(value: 0)
+    let apart = Apart(ctx, fetchdef)
+    let attempt = Attempt { try inner(apart.ctx, url, apart.fetchdef) }
 
-    DispatchQueue.global().async {
-      var result: Value = .noval
-      var err: Error? = nil
-      do {
-        result = try inner(ctx, url, fetchdef)
-      } catch {
-        err = error
-      }
-      box.land(result, err, now())
+    // An error in the box holds the context too, so the worker holds the box weakly.
+    DispatchQueue.global().async { [weak box] in
+      TimeoutFeature.perform(attempt, box, now)
       sem.signal()
     }
 
@@ -112,17 +179,17 @@ public final class TimeoutFeature: BaseFeature {
       box.abandon()
       throw ctx.makeError("request_aborted", "request aborted")
     }
-    let arrived = box.landed()
-    if Int64.max == arrived || Int64(msLimit) < arrived - start {
+    guard let landed = box.look(), landed.arrived - start <= Int64(msLimit) else {
       box.abandon()
       throw timeout(ctx, msLimit)
     }
+    apart.keep()
 
     // Unwraps any inner exception.
-    if let err = box.err {
+    if let err = landed.err {
       throw err
     }
-    return box.result
+    return landed.result
   }
 
   // Waits for the worker up to ms, or until the caller cancels; true when
@@ -148,7 +215,9 @@ public final class TimeoutFeature: BaseFeature {
   }
 
   private func track(_ msLimit: Int) {
+    lock.lock()
     count += 1
     ms = msLimit
+    lock.unlock()
   }
 }

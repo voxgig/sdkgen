@@ -53,6 +53,12 @@ const RULES = {
     says: 'py-data\'s data() refuses every API that declares a scheme (to sdkgen 4.63.1)',
     refuses: (row) => 'static' === row.kind || 'other' === row.kind,
   },
+  // option_unused: with no scheme, no credential option is read.
+  unused: {
+    says: 'refuses a client given apikey or any credential option where the API declares ' +
+      'no scheme (sdkgen 5.0.0)',
+    refuses: (row) => 'none' === row.kind,
+  },
 }
 
 const DEFINITION_RE = /\.(json|ya?ml|graphql)$/i

@@ -92,7 +92,7 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
     {
         var file = Path.GetFullPath(Path.Combine(dir, name));
         var rel = Path.GetRelativePath(dir, file);
-        if ("" == rel || "." == rel || ".." == rel || rel.StartsWith(".." + Path.DirectorySeparatorChar) ||
+        if ("" == rel || "." == rel || ".." == rel || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
             Path.IsPathRooted(rel) || rel.Contains(Path.DirectorySeparatorChar) ||
             rel.Contains(Path.AltDirectorySeparatorChar))
         {

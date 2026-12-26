@@ -8,7 +8,7 @@ type OptionDoc = {
     desc: string;
     credential: boolean;
 };
-declare function optionDocs(model: any, omit?: string[]): OptionDoc[];
+declare function optionDocs(model: any, omit?: string[], target?: any): OptionDoc[];
 declare const ReadmeRefOptions: import("jostraca").Component<any, never, never>;
 export { ReadmeRefOptions, optionDocs, };
 export type { OptionDoc };

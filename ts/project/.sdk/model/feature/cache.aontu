@@ -13,12 +13,12 @@ main: kit: feature: cache: {
     options: {
       active: *false | boolean
       # time-to-live in milliseconds; a response's Cache-Control max-age caps it
-      ttl: 5000
+      ttl: *5000 | number
       # maximum cached entries in this client's store (oldest evicted)
-      max: 256
+      max: *256 | number
       # cacheable request methods; any other but GET and HEAD is a write, which
       # drops its own path, everything under it and its parent path's entry
-      methods: ['GET']
+      methods: *['GET'] | [&: string]
     }
   }
 

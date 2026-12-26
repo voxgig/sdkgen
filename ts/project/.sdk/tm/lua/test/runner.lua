@@ -2,6 +2,7 @@
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local runner = {}
 
@@ -165,8 +166,8 @@ end
 -- "base" in this block would face no competing value and would silently
 -- redirect the whole suite - credential included - to another host.
 local LIVE_RESERVED = {
-  base = true, prefix = true, suffix = true,
-  server = true, apikey = true, secret = true,
+  base = true, path = true, server = true, apikey = true, token = true, username = true,
+  password = true, key = true, prefix = true, suffix = true, secret = true,
 }
 
 function runner.live_client_options()
@@ -239,7 +240,7 @@ function runner.live_list(data)
   for k, _ in pairs(data) do
     keys[#keys + 1] = tostring(k)
   end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   for _, k in ipairs(keys) do
     if type(data[k]) == "table" and is_list(data[k]) then
       return data[k]
@@ -263,7 +264,7 @@ function runner.live_describe(result, err)
   end
   local ctype = nil
   for k, v in pairs(result["headers"] or {}) do
-    if string.lower(tostring(k)) == "content-type" then
+    if ascii.lower(tostring(k)) == "content-type" then
       ctype = (tostring(v):match("^[^;]*"):gsub("%s+$", ""))
     end
   end
@@ -353,14 +354,15 @@ function runner.live_observe(pending, err, setup, strict)
 end
 
 
--- The content a file flow moves, by the rule apidef writes its steps with.
-runner.UNKEYED = "a client of these options signs, and this SDK declares" ..
-  " no scheme placing a credential where its primary does"
+local OPTION = require("schema").OPTION
+
+-- The SDK's null, as the struct library carries it.
+local NULLMARK = "__NULL__"
 
 -- Each option the model sets elsewhere than the generator: from where, to
 -- where, deepest first.
 local MOVED = {}
-for _, entry in pairs(require("schema").OPTION) do
+for _, entry in pairs(OPTION) do
   if entry.home ~= nil then MOVED[#MOVED + 1] = entry end
 end
 table.sort(MOVED, function(a, b) return a.slot < b.slot end)
@@ -398,6 +400,11 @@ local function plain(val)
   if type(val) ~= "table" then return false end
   local mt = getmetatable(val)
   return mt == nil or mt.__jsontype ~= nil
+end
+
+-- A map: data that is not a list.
+local function plainmap(val)
+  return plain(val) and not vs.islist(val)
 end
 
 local function copy(val)
@@ -445,9 +452,9 @@ local function named(item)
   return plain(item) and type(item.name) == "string"
 end
 
--- A feature list is moved as the map it names.
-local function moved(opts, moves)
-  if #moves == 0 or not plain(opts) then return opts end
+-- A copy of options, changed while a feature list is the map it names.
+local function changed(opts, change)
+  if not plain(opts) then return opts end
   local out = copy(opts)
   local list = (plain(out.feature) and vs.islist(out.feature)) and out.feature or nil
   if list ~= nil then
@@ -461,10 +468,7 @@ local function moved(opts, moves)
     end
     out.feature = fmap
   end
-  for _, move in ipairs(moves) do
-    local found, val = take(out, keys_of(move[1]))
-    if found then put(out, keys_of(move[2]), val) end
-  end
+  change(out)
   if list ~= nil then
     local fmap = plain(out.feature) and out.feature or {}
     local rebuilt, listed = {}, {}
@@ -482,7 +486,7 @@ local function moved(opts, moves)
     for name in pairs(fmap) do
       if not listed[name] then rest[#rest + 1] = name end
     end
-    table.sort(rest)
+    table.sort(rest, ascii.less)
     for _, name in ipairs(rest) do
       local entry = { name = name }
       for k, v in pairs(fmap[name]) do entry[k] = v end
@@ -493,8 +497,24 @@ local function moved(opts, moves)
   return out
 end
 
--- Options a test writes at the generator's paths, at this SDK's model paths.
+local function moved(opts, moves)
+  if #moves == 0 then return opts end
+  return changed(opts, function(out)
+    for _, move in ipairs(moves) do
+      local found, val = take(out, keys_of(move[1]))
+      if found then put(out, keys_of(move[2]), val) end
+    end
+  end)
+end
+
+-- Options a test writes at the generator's paths, at this SDK's model paths,
+-- with each one this SDK requires that the test leaves out.
 function runner.at_path(opts)
+  return runner.filled(runner.as_given(opts))
+end
+
+-- The same with nothing added: for a test whose subject is an option left out.
+function runner.as_given(opts)
   return moved(opts, TO_PATH)
 end
 
@@ -514,13 +534,393 @@ local function renamed(path, moves)
   return found == nil and path or found[2] .. string.sub(path, #found[1] + 1)
 end
 
--- Where this SDK's model sets what the generator sets at a path, and back.
-function runner.path_of(home)
-  return renamed(home, TO_PATH)
+local function schemes()
+  local config = require("config_shared")()
+  return type(config.schemes) == "table" and config.schemes or {}
+end
+
+local function sets()
+  local config = require("config_shared")()
+  local out = {}
+  for _, set in ipairs(type(config.sets) == "table" and config.sets or {}) do
+    if plain(set) then out[#out + 1] = set end
+  end
+  return out
+end
+
+local function schemes_of(set)
+  local out = {}
+  for _, scheme in ipairs(plain(set) and type(set.scheme) == "table" and set.scheme or {}) do
+    if plain(scheme) then out[#out + 1] = scheme end
+  end
+  return out
+end
+
+-- The option ids the first set binds, a key or user slot before a secret.
+local SLOTS = { "key", "token", "user", "id", "pass", "secret" }
+
+local function rank(slot)
+  for i, name in ipairs(SLOTS) do
+    if name == slot then return i end
+  end
+  return #SLOTS + 1
+end
+
+-- A scheme's options by slot, the credential's slot first.
+function runner.slot_ids(scheme)
+  local slot = (plain(scheme) and plain(scheme.slot)) and scheme.slot or {}
+  local names = {}
+  for name in pairs(slot) do names[#names + 1] = name end
+  table.sort(names, function(a, b)
+    if rank(a) ~= rank(b) then return rank(a) < rank(b) end
+    return ascii.less(a, b)
+  end)
+  local ids = {}
+  for _, name in ipairs(names) do ids[#ids + 1] = slot[name] end
+  return ids
+end
+
+-- A set's options, scheme by scheme; of a scheme that buys its token, the token.
+function runner.set_ids(set)
+  local ids, seen = {}, {}
+  for _, scheme in ipairs(schemes_of(set)) do
+    local each = runner.slot_ids(scheme)
+    if scheme.kind == "client" or scheme.kind == "refresh" then
+      each = { plain(scheme.slot) and scheme.slot.token or nil }
+    end
+    for _, id in ipairs(each) do
+      if type(id) == "string" and not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+      end
+    end
+  end
+  return ids
+end
+
+-- Each option by its id, and each active one by each path it was set at
+-- (D36). An earlier path several options list names the one the first scheme
+-- binds, else the first. Read on first use.
+local BOUND, ENTRIES, BYNAME, NAMES, QUOTED, BYKEY
+
+local function index()
+  if ENTRIES ~= nil then return end
+  BOUND = sets()[1] ~= nil and runner.set_ids(sets()[1]) or runner.slot_ids(schemes()[1])
+  ENTRIES, BYNAME, NAMES, QUOTED, BYKEY = {}, {}, {}, {}, {}
+  for id, entry in pairs(OPTION) do
+    local own = { id = id }
+    for k, v in pairs(entry) do own[k] = v end
+    ENTRIES[#ENTRIES + 1] = own
+  end
+  table.sort(ENTRIES, function(a, b) return a.slot < b.slot end)
+  local bound = {}
+  for _, id in ipairs(BOUND) do bound[id] = true end
+  local claimed = {}
+  for _, entry in ipairs(ENTRIES) do
+    BYNAME[entry.id] = entry
+    claimed[#claimed + 1] = entry
+  end
+  local function claims(entry) return bound[entry.id] and 0 or 1 end
+  table.sort(claimed, function(a, b)
+    if claims(a) ~= claims(b) then return claims(a) < claims(b) end
+    return a.slot < b.slot
+  end)
+  for _, entry in ipairs(claimed) do
+    for _, was in ipairs(entry.active == true and type(entry.was) == "table" and entry.was or {}) do
+      if BYNAME[was] == nil or not BYNAME[was].active then BYNAME[was] = entry end
+    end
+  end
+  for name in pairs(BYNAME) do NAMES[#NAMES + 1] = name end
+  table.sort(NAMES, ascii.less)
+  -- The earlier names a message can quote: camel-cased or dotted, never a word.
+  for _, name in ipairs(NAMES) do
+    if name ~= BYNAME[name].id and string.find(name, "[%u.]") ~= nil then
+      QUOTED[#QUOTED + 1] = name
+    end
+  end
+  table.sort(QUOTED, function(a, b)
+    if #a ~= #b then return #a > #b end
+    return ascii.less(a, b)
+  end)
+  -- A feature's option by the key its source reads, where no id or earlier
+  -- path names it.
+  for _, entry in ipairs(ENTRIES) do
+    if entry.active == true and entry.feature ~= nil and entry.key ~= nil then
+      local key = "feature." .. entry.feature .. "." .. entry.key
+      if BYNAME[key] == nil then BYKEY[key] = entry.id end
+    end
+  end
+end
+
+-- Whether an option's name lies beneath this one.
+local function beneath(name)
+  local prefix = name .. "."
+  for _, n in ipairs(NAMES) do
+    if string.sub(n, 1, #prefix) == prefix then return true end
+  end
+  return false
+end
+
+-- Where this SDK sets an option a test names by its id or by a path it was
+-- set at, and back. A name no option has, beneath one that has, follows it.
+function runner.path_of(name)
+  index()
+  local head = nil
+  for _, n in ipairs(NAMES) do
+    if (name == n or string.sub(name, 1, #n + 1) == n .. ".") and (head == nil or #n > #head) then
+      head = n
+    end
+  end
+  if head == nil then return renamed(name, TO_PATH) end
+  return BYNAME[head].path .. string.sub(name, #head + 1)
 end
 
 function runner.home_of(path)
   return renamed(path, TO_HOME)
+end
+
+function runner.setting_path(id)
+  local entry = OPTION[id]
+  return type(entry) == "table" and (entry.home or entry.path) or id
+end
+
+-- A value at a dotted path, merged with a map already there unless it
+-- replaces it.
+function runner.place(node, path, value, replace)
+  local keys = keys_of(path)
+  for i = 1, #keys - 1 do
+    if not plainmap(node[keys[i]]) then node[keys[i]] = {} end
+    node = node[keys[i]]
+  end
+  local last = keys[#keys]
+  local here = node[last]
+  if not replace and plainmap(here) and plainmap(value) then
+    local out = {}
+    for k, v in pairs(here) do out[k] = v end
+    for k, v in pairs(value) do out[k] = v end
+    value = out
+  end
+  node[last] = value
+end
+
+-- Whether a value put at a path would replace none.
+local function vacant(node, path)
+  for _, key in ipairs(keys_of(path)) do
+    if not plainmap(node) then return false end
+    node = node[key]
+    if node == nil then return true end
+  end
+  return false
+end
+
+-- The options of a client that sets none, read once.
+local started
+
+local function turned_on(opts, name)
+  local path = runner.path_of("feature." .. name .. ".active")
+  local on = runner.walk(opts, path)
+  if on == nil then
+    started = started or require("project-name-_sdk").test(nil, nil):options()
+    on = runner.walk(started, path)
+  end
+  return on == true
+end
+
+-- Options at their paths, with the example of each required one a live client
+-- lacks but those at `left`: a feature's only where they, or the model, turn
+-- the feature on, and for the scheme the set their own credential chooses.
+function runner.filled(opts, ...)
+  index()
+  local asked, left = {}, {}
+  for _, entry in ipairs(ENTRIES) do
+    if entry.example ~= nil then asked[#asked + 1] = entry end
+  end
+  if #asked == 0 then return opts end
+  for _, path in ipairs({ ... }) do left[path] = true end
+  return changed(opts == nil and {} or opts, function(out)
+    for _, id in ipairs({ "test.active", "feature.test.active" }) do
+      if runner.walk(out, runner.path_of(id)) == true then return end
+    end
+    for _, entry in ipairs(asked) do
+      if not left[entry.path] and vacant(out, entry.path)
+        and (entry.feature == nil or turned_on(out, entry.feature)) then
+        local set = entry.id == "auth.scheme" and runner.set_of(out) or nil
+        local name = set ~= nil and set.name ~= "" and set.name or nil
+        put(out, keys_of(entry.path), copy(name or entry.example))
+      end
+    end
+  end)
+end
+
+-- The options that give a scheme, the first set's by default, a credential:
+-- its first slot takes `value`, its second `second`.
+function runner.credential(value, second, scheme)
+  index()
+  local ids = scheme == nil and BOUND or runner.slot_ids(scheme)
+  local opts = {}
+  for i, id in ipairs(ids) do
+    local val = nil
+    if i == 1 then val = value elseif i == 2 then val = second end
+    if val ~= nil then runner.place(opts, runner.setting_path(id), val) end
+  end
+  return opts
+end
+
+-- A value's kind as the option table's former forms name it.
+local function kind_of(val)
+  if val == nil or val == NULLMARK then return "null" end
+  if type(val) == "table" then
+    if vs.islist(val) then return "list" end
+    return plain(val) and "map" or "object"
+  end
+  return type(val)
+end
+
+-- A value a corpus case gives in an earlier form, given to `into` in today's:
+-- true where it was one. A map replaced a scalar where it holds keys no
+-- option has; a number sets each leaf of the map that replaced it; a string
+-- sets a list of its comma-separated parts, or a number; null switches it off.
+local function former(name, value, into)
+  local kind = kind_of(value)
+  local map = kind ~= "map"
+  if not map then
+    for key in pairs(value) do
+      local sub = name .. "." .. tostring(key)
+      local known = false
+      for _, n in ipairs(NAMES) do
+        if n == sub or string.sub(n, 1, #sub + 1) == sub .. "." then
+          known = true
+          break
+        end
+      end
+      if not known then
+        map = true
+        break
+      end
+    end
+  end
+  local path = runner.path_of(name)
+  local entry = nil
+  for _, e in ipairs(ENTRIES) do
+    local earlier = e.earlier
+    if type(earlier) == "table" and earlier.at ~= nil and (earlier.at == name or earlier.at == path)
+      and earlier.from == kind and map then
+      entry = e
+      break
+    end
+  end
+  if entry == nil then return false end
+  if entry.earlier.code == "option_moved" then
+    into(entry.id, value)
+  elseif kind == "null" then
+    into(name .. ".active", false)
+  elseif entry.id ~= name then
+    for _, e in ipairs(ENTRIES) do
+      if e.active and string.sub(e.id, 1, #name + 1) == name .. "." then into(e.id, value) end
+    end
+  elseif vs.islist(entry.default) then
+    local parts = setmetatable({}, { __jsontype = "array" })
+    for part in string.gmatch(tostring(value), "[^,]+") do
+      local trimmed = string.match(part, "^%s*(.-)%s*$")
+      if trimmed ~= "" then parts[#parts + 1] = trimmed end
+    end
+    into(entry.id, parts)
+  else
+    into(entry.id, tonumber(value))
+  end
+  return true
+end
+
+-- The options a corpus case writes (D36), where this SDK sets them: each
+-- named by its id or a path it was set at, in today's form; one this SDK
+-- does not take, a retired one among them, is left out. A feature's options
+-- in the array form of `feature` stay in its entry. A null is NULLMARK.
+function runner.translated(opts)
+  index()
+  local out = {}
+  local function visit(node, prefix, into)
+    local keys = {}
+    for key in pairs(node) do keys[#keys + 1] = key end
+    table.sort(keys, function(a, b) return ascii.less(tostring(a), tostring(b)) end)
+    for _, key in ipairs(keys) do
+      local name = prefix == "" and tostring(key) or prefix .. "." .. tostring(key)
+      local value = node[key]
+      if not former(name, value, into) then
+        if plainmap(value) and next(value) ~= nil and beneath(name) then
+          visit(value, name, into)
+        elseif BYNAME[name] == nil or BYNAME[name].active ~= false then
+          into(name, value)
+        end
+      end
+    end
+  end
+  local function at(name) return runner.path_of(BYKEY[name] or name) end
+  opts = plainmap(opts) and opts or {}
+  local feature = vs.islist(opts.feature) and opts.feature or nil
+  local rest = {}
+  for k, v in pairs(opts) do
+    if feature == nil or k ~= "feature" then rest[k] = v end
+  end
+  visit(rest, "", function(name, value) runner.place(out, at(name), value) end)
+  if feature ~= nil then
+    local block = runner.path_of("feature") .. "."
+    local list = setmetatable({}, { __jsontype = "array" })
+    for _, item in ipairs(feature) do
+      if plainmap(item) and type(item.name) == "string" then
+        local entry = { name = item.name }
+        local own = block .. item.name .. "."
+        local fopts = {}
+        for k, v in pairs(item) do
+          if k ~= "name" then fopts[k] = v end
+        end
+        visit(fopts, "feature." .. item.name, function(key, value)
+          local path = at(key)
+          if string.sub(path, 1, #own) == own then
+            runner.place(entry, string.sub(path, #own + 1), value)
+          else
+            runner.place(out, path, value)
+          end
+        end)
+        list[#list + 1] = entry
+      else
+        list[#list + 1] = item
+      end
+    end
+    runner.place(out, runner.path_of("feature"), list, true)
+  end
+  return out
+end
+
+-- A message naming an option by an earlier name, naming it as this SDK
+-- sets it.
+function runner.renamed_text(text)
+  index()
+  for _, name in ipairs(QUOTED) do
+    local path = BYNAME[name].path
+    local out, init = {}, 1
+    while true do
+      local s, e = string.find(text, name, init, true)
+      if s == nil then break end
+      local before = string.sub(text, s - 1, s - 1)
+      local after = string.sub(text, e + 1, e + 1)
+      out[#out + 1] = string.sub(text, init, s - 1)
+      local inside = (s > 1 and string.find(before, "^[%w_.$]$") ~= nil)
+        or string.find(after, "^[%w_$]$") ~= nil
+      out[#out + 1] = inside and name or path
+      init = e + 1
+    end
+    out[#out + 1] = string.sub(text, init)
+    text = table.concat(out)
+  end
+  return text
+end
+
+function runner.walk(node, path)
+  for key in string.gmatch(path, "[^.]+") do
+    if not plain(node) then return nil end
+    node = node[key]
+  end
+  return node
 end
 
 -- A client with features of a test's own, given as `extend`. Where this SDK
@@ -531,7 +931,7 @@ function runner.extended_client(opts, make)
   make = make or sdk.new
   local placed = runner.at_path(opts)
   local extend = plain(placed) and placed.extend or nil
-  if (require("schema").OPTION.extend or {}).retired == nil or type(extend) ~= "table" then
+  if (OPTION.extend or {}).retired == nil or type(extend) ~= "table" then
     return make(placed)
   end
   local own = {}
@@ -554,45 +954,129 @@ function runner.extended_client(opts, make)
 end
 
 
--- Whether a client of these options would sign: its scheme is one the hmac
--- feature signs with.
-function runner.signs(opts)
+-- The set a client of these options (at their paths) uses, and the scheme of
+-- a set of one. A set is chosen by the values its schemes' slots hold too.
+function runner.set_of(opts)
+  opts = plain(opts) and opts or {}
+  local ids, seen = { "auth.active", "auth.scheme", "server.name", "base" }, {}
+  for _, set in ipairs(sets()) do
+    for _, scheme in ipairs(schemes_of(set)) do
+      for _, id in pairs(plain(scheme.slot) and scheme.slot or {}) do
+        if type(id) == "string" and not seen[id] then
+          seen[id] = true
+          ids[#ids + 1] = id
+        end
+      end
+    end
+  end
   local scope = {}
-  for _, key in ipairs({ "auth", "server", "base" }) do scope[key] = (opts or {})[key] end
-  local config = require("config_shared")()
-  local client = require("project-name-_sdk").test(nil, runner.at_path(scope))
-  local name = vs.getpath(runner.at_home(client:options_map()), "auth.scheme")
-  for _, s in ipairs(type(config.schemes) == "table" and config.schemes or {}) do
-    if s.name == name and s.kind == "hmac" then return true end
+  for _, id in ipairs(ids) do
+    local val = runner.walk(opts, runner.path_of(id))
+    if val ~= nil then runner.place(scope, runner.path_of(id), val) end
+  end
+  -- Options no client takes use no set; building the client says why.
+  local ok, client = pcall(require("project-name-_sdk").test, nil, scope)
+  if not ok then return nil end
+  local name = runner.walk(client:options(), runner.path_of("auth.scheme"))
+  for _, set in ipairs(sets()) do
+    if set.name == name then return set end
+  end
+  return nil
+end
+
+function runner.scheme_of(opts)
+  local list = schemes_of(runner.set_of(opts))
+  if #list ~= 1 then return nil end
+  for _, s in ipairs(schemes()) do
+    if s.name == list[1].name then return s end
+  end
+  return nil
+end
+
+-- Whether a client of these options would sign.
+function runner.signs(opts)
+  for _, scheme in ipairs(schemes_of(runner.set_of(opts))) do
+    if scheme.kind == "hmac" then return true end
   end
   return false
 end
 
--- A test of where the credential goes needs a scheme that places one. Where
--- a client of these options would sign, they are pinned to the first
--- declared scheme placing a key where the primary does; nil where there is
--- none.
-function runner.keyed(opts)
-  local out = {}
-  for k, v in pairs(opts or {}) do out[k] = v end
-  if not runner.signs(out) then return out end
-  local config = require("config_shared")()
-  local schemes = type(config.schemes) == "table" and config.schemes or {}
-  local function placement(auth) return type(auth) == "table" and auth["in"] or "header" end
-  local primary = placement(runner.at_home(config.options or {}).auth)
-  for _, s in ipairs(schemes) do
-    if s.kind ~= "hmac" and placement(s.auth) == primary then
-      local auth = {}
-      if type(out.auth) == "table" then
-        for k, v in pairs(out.auth) do auth[k] = v end
+-- The kinds of scheme that place a credential, and those that send it as given.
+runner.PLACING = { "apikey", "bearer", "basic" }
+runner.RAW = { "apikey", "bearer" }
+
+local function among(kinds, kind)
+  for _, k in ipairs(kinds) do
+    if k == kind then return true end
+  end
+  return false
+end
+
+-- A test of where the credential goes needs a scheme of one of `kinds`, sent
+-- alone. Options are kept where the client's scheme is of those kinds and no
+-- other scheme of them holds the values; else they are pinned to the first
+-- such scheme placing where the primary does, each value moved by position
+-- from the scheme holding it; nil where there is none.
+function runner.keyed(opts, kinds)
+  opts = plain(opts) and opts or {}
+  kinds = kinds or runner.PLACING
+  local all = schemes()
+  local set = runner.set_of(opts)
+  if set == nil then return opts end
+  local chosen = runner.scheme_of(opts)
+  local own = chosen ~= nil and runner.slot_ids(chosen) or runner.set_ids(set)
+  local function holds(ids)
+    for _, id in ipairs(ids) do
+      if OPTION[id] ~= nil and runner.walk(opts, OPTION[id].path) ~= nil then return true end
+    end
+    return false
+  end
+  local given = nil
+  if not holds(own) then
+    for _, s in ipairs(sets()) do
+      for _, x in ipairs(schemes_of(s)) do
+        if given == nil and among(kinds, x.kind) and holds(runner.slot_ids(x)) then given = x end
       end
-      auth.scheme = s.name
-      out.auth = auth
-      return out
     end
   end
-  return nil
+  if chosen ~= nil and among(kinds, chosen.kind) and given == nil then return opts end
+  local alone = {}
+  for _, s in ipairs(sets()) do
+    local list = schemes_of(s)
+    if #list == 1 then alone[list[1].name] = true end
+  end
+  local function where(s)
+    return (plain(s) and plain(s.auth) and s.auth["in"]) or "header"
+  end
+  local scheme = nil
+  for _, s in ipairs(all) do
+    if alone[s.name] and among(kinds, s.kind) and where(s) == where(all[1]) then
+      scheme = s
+      break
+    end
+  end
+  if scheme == nil then return nil end
+  local out = copy(opts)
+  local to = runner.slot_ids(scheme)
+  local values = {}
+  for i, id in ipairs(given ~= nil and runner.slot_ids(given) or own) do
+    local found, val = take(out, keys_of(OPTION[id].path))
+    values[i] = { found = found, val = val }
+  end
+  runner.place(out, runner.path_of("auth.scheme"), scheme.name)
+  for i, held in ipairs(values) do
+    if held.found and to[i] ~= nil then runner.place(out, OPTION[to[i]].path, held.val) end
+  end
+  return out
 end
+
+-- Why a test of where the credential goes skips: no scheme places one where
+-- the client signs, or each that does encodes the key a raw case sends as given.
+runner.UNKEYED = "a client of these options signs, and this SDK declares no scheme " ..
+  "placing a credential where its primary does"
+
+runner.UNRAW = "this SDK declares no scheme sending a key as given where its primary " ..
+  "places one"
 
 -- A client that would sign is refused while the signer is off, so where this
 -- SDK carries the signer these options switch it on, as a caller would.
@@ -611,6 +1095,7 @@ function runner.signed(opts)
   return out
 end
 
+-- The content a file flow moves, by the rule apidef writes its steps with.
 function runner.file_content(content, size, seed)
   local n = content == "text" and 96 or 256
   local out = {}

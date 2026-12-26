@@ -75,6 +75,21 @@ defmodule ProjectName.HmacTest do
 
   defp has_feature(name), do: S.getprop(S.getprop(ProjectName.Config.shared_config(), "feature"), name) != nil
 
+  # Whether the project requires the credential of the set the scheme is sent alone in.
+  defp required? do
+    set =
+      S.getprop(ProjectName.Config.shared_config(), "sets")
+      |> elems()
+      |> Enum.find(fn set ->
+        case elems(S.getprop(set, "scheme")) do
+          [one] -> S.getprop(one, "name") == S.getprop(scheme(), "name")
+          _ -> false
+        end
+      end)
+
+    set != nil and elems(S.getprop(set, "credential")) != []
+  end
+
   # Decided as this file compiles, so ExUnit can skip and say why.
   @noscheme if(nil == (S.getprop(ProjectName.Config.shared_config(), "schemes") |> then(fn v ->
                  if S.islist(v) and S.size(v) > 0,
@@ -87,6 +102,27 @@ defmodule ProjectName.HmacTest do
 
   defp hmac_on, do: S.jm(["hmac", S.jm(["active", true])])
   defp named(name, kvs \\ []), do: S.jm(["name", name, "active", true] ++ kvs)
+
+  # Test mode answers from the mock unless the test feature is switched off,
+  # as these clients' own transport must answer.
+  defp unmocked(feature) do
+    cond do
+      not has_feature("test") ->
+        feature
+
+      S.islist(feature) ->
+        S.jt(Enum.map(0..(S.size(feature) - 1)//1, &S.getelem(feature, &1)) ++
+          [S.jm(["name", "test", "active", false])])
+
+      "test" in S.keysof(feature) ->
+        feature
+
+      true ->
+        out = S.clone(feature)
+        S.setprop(out, "test", S.jm(["active", false]))
+        out
+    end
+  end
 
   # A client of the hmac scheme, in test mode unless told otherwise, whose
   # transport records what it is sent and answers with the statuses given.
@@ -119,15 +155,17 @@ defmodule ProjectName.HmacTest do
     sdk =
       ProjectName.new(
         ProjectName.Omni.at_path(
-          S.jm([
-            "test", S.jm(["active", Keyword.get(over, :test, true)]),
-            "apikey", Keyword.get(over, :apikey, @apikey),
-            "secret", Keyword.get(over, :secret, @secret),
-            "base", @base, "prefix", "", "suffix", "",
-            "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
-            "system", S.jm(["fetch", fetch] ++ seam),
-            "feature", Keyword.get(over, :feature, hmac_on())
-          ])
+          ProjectName.Omni.bound(
+            S.jm([
+              "test", S.jm(["active", Keyword.get(over, :test, true)]),
+              "base", @base, "path", S.jm(["prefix", "", "suffix", ""]),
+              "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
+              "system", S.jm(["fetch", fetch] ++ seam),
+              "feature", unmocked(Keyword.get(over, :feature, hmac_on()))
+            ]),
+            key: Keyword.get(over, :id, @apikey),
+            pass: Keyword.get(over, :secret, @secret)
+          )
         )
       )
 
@@ -172,13 +210,16 @@ defmodule ProjectName.HmacTest do
   defp live_client(base) do
     ProjectName.new(
       ProjectName.Omni.at_path(
-        S.jm([
-          "test", S.jm(["active", false]),
-          "apikey", @apikey, "secret", @secret,
-          "base", base, "prefix", "", "suffix", "",
-          "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
-          "feature", hmac_on()
-        ])
+        ProjectName.Omni.bound(
+          S.jm([
+            "test", S.jm(["active", false]),
+            "base", base, "path", S.jm(["prefix", "", "suffix", ""]),
+            "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
+            "feature", hmac_on()
+          ]),
+          key: @apikey,
+          pass: @secret
+        )
       )
     )
   end
@@ -272,38 +313,59 @@ defmodule ProjectName.HmacTest do
     apply(S.getprop(ent, "_module"), String.to_atom(op), [ent, S.jm(Enum.flat_map(match, fn {k, v} -> [k, v] end)), S.jm([])])
   end
 
+  @ops ["create", "list", "load", "patch", "remove", "update"]
+
   # The first operation, of those named, that completes against a plain 200:
-  # with no arguments, else with every path parameter its points declare.
-  defp usable_op(only \\ nil) do
+  # with no arguments, else with every path parameter its points declare. Where
+  # none does, a failure not the SDK's own error, or nothing tried, fails the
+  # search.
+  defp usable_op(only \\ @ops) do
     {probe, _} = client(feature: S.jm([]))
     entities = S.getprop(ProjectName.Config.shared_config(), "entity")
 
-    Enum.find_value(accessors(probe), fn {fun, ent} ->
-      opdefs = S.getprop(S.getprop(entities, S.getprop(ent, "_name")), "op")
-      ops = if S.ismap(opdefs), do: Enum.sort(S.keysof(opdefs)), else: []
+    targets =
+      for {fun, ent} <- accessors(probe),
+          op <- only,
+          opdef = opdef(entities, S.getprop(ent, "_name"), op),
+          match <- [%{}, Map.new(params(opdef), &{&1, "p1"})],
+          do: {fun, op, match}
 
-      Enum.find_value(Enum.filter(ops, &(only == nil or &1 in only)), fn op ->
-        params =
-          for point <- elems(S.getprop(S.getprop(opdefs, op), "points")),
-              p <- elems(S.getpath(point, "args.params")),
-              is_binary(S.getprop(p, "name")),
-              do: S.getprop(p, "name")
+    {found, failures} = first_complete(targets, [])
 
-        Enum.find_value([%{}, Map.new(params, &{&1, "p1"})], fn match ->
-          target = {fun, op, match}
+    if found == nil do
+      for {kind, reason, trace} <- failures, not match?(%ProjectName.Error{}, reason),
+          do: :erlang.raise(kind, reason, trace)
 
-          try do
-            {sdk, _} = client(feature: S.jm([]))
-            call(sdk, target)
-            target
-          rescue
-            _ -> nil
-          catch
-            _, _ -> nil
-          end
-        end)
-      end)
-    end)
+      names = if S.ismap(entities), do: S.keysof(entities), else: []
+      declared = for name <- names, op <- only, opdef(entities, name, op) != nil, do: {name, op}
+      assert targets != [] or declared == [], "the search tried none of the operations this SDK declares"
+    end
+
+    found
+  end
+
+  defp opdef(entities, name, op), do: S.getprop(S.getprop(S.getprop(entities, name), "op"), op)
+
+  defp params(opdef) do
+    for point <- elems(S.getprop(opdef, "points")),
+        p <- elems(S.getpath(point, "args.params")),
+        is_binary(S.getprop(p, "name")),
+        do: S.getprop(p, "name")
+  end
+
+  defp first_complete([], failures), do: {nil, Enum.reverse(failures)}
+
+  defp first_complete([target | rest], failures) do
+    failure =
+      try do
+        {sdk, _} = client(feature: S.jm([]))
+        call(sdk, target)
+        nil
+      catch
+        kind, reason -> {kind, reason, __STACKTRACE__}
+      end
+
+    if failure == nil, do: {target, failures}, else: first_complete(rest, [failure | failures])
   end
 
   describe "hmac" do
@@ -429,7 +491,7 @@ defmodule ProjectName.HmacTest do
 
     test "a retry is signed afresh, wherever hmac is activated" do
       if has_feature("retry") do
-        retry = named("retry", ["minDelay", 1, "jitter", false])
+        retry = named("retry", ["delay", S.jm(["min", 1]), "jitter", false])
         hmac = named("hmac")
 
         for feature <- [S.jt([hmac, retry]), S.jt([retry, hmac])] do
@@ -451,7 +513,7 @@ defmodule ProjectName.HmacTest do
       if write != nil do
         {sdk, sent} =
           client(statuses: [503, 200], seam: ["now", @now],
-            feature: S.jt([named("idempotency"), named("retry", ["minDelay", 1, "jitter", false]), named("hmac")]))
+            feature: S.jt([named("idempotency"), named("retry", ["delay", S.jm(["min", 1]), "jitter", false]), named("hmac")]))
 
         call(sdk, write)
         [a, b] = sent.()
@@ -519,17 +581,46 @@ defmodule ProjectName.HmacTest do
     end
 
     test "a test client without its credentials is sent unsigned" do
-      {sdk, sent} = client(apikey: "", secret: "")
+      {sdk, sent} = client(id: "", secret: "")
       assert S.getprop(direct(sdk, "GET"), "ok") == true
       assert sig(hd(sent.())) == nil
       assert counts(sdk) == {0, 0}
     end
 
     # Switched off by name: an empty map keeps a model default that turns it on.
-    test "a live client of the scheme without the feature is refused" do
+    # Where the project requires the credential the client is refused; else it
+    # sends the request unsigned, and the refusal names the feature.
+    test "a live client of the scheme without the feature is refused only where its credential is required" do
       off = S.jm(["hmac", S.jm(["active", false])])
-      err = assert_raise ProjectName.Error, fn -> client(test: false, feature: off) end
-      assert Regex.match?(~r/hmac_inactive|signs every request/, "#{err.code} #{Exception.message(err)}")
+
+      if required?() do
+        err = assert_raise ProjectName.Error, fn -> client(test: false, feature: off) end
+        assert Regex.match?(~r/hmac_inactive|signs every request/, "#{err.code} #{Exception.message(err)}")
+      else
+        {sdk, sent} = client(test: false, feature: off, statuses: [401])
+        utility = ProjectName.get_utility(sdk)
+
+        point =
+          S.jm(["parts", S.jt([]), "args", S.jm(["params", S.jt([])]), "params", S.jt([]),
+                "alias", S.jm([]), "transform", S.jm([])])
+
+        ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(sdk))
+
+        for step <- ["make_spec", "make_request", "make_response"] do
+          {_, err} = S.getprop(utility, step).(ctx)
+          if err != nil, do: raise(err)
+        end
+
+        assert length(sent.()) == 1
+        assert sig(hd(sent.())) == nil
+        result = S.getprop(ctx, "result")
+        assert S.getprop(result, "status") == 401
+        err = S.getprop(result, "err")
+        assert is_struct(err, ProjectName.Error) and String.ends_with?(err.msg, ": the hmac feature is not active"),
+               inspect(err)
+
+        IO.puts("hmac: a client without the feature constructed and its 401 named the feature")
+      end
     end
 
     test "neither a credential nor a signature reaches a diagnostic" do
@@ -545,13 +636,13 @@ defmodule ProjectName.HmacTest do
       end
 
       on.("log", ["logger", sink])
-      on.("debug", ["trace", true, "onEntry", sink])
+      on.("debug", ["trace", true, "sink", sink])
       on.("audit", ["sink", sink])
       on.("telemetry", ["exporter", sink])
 
       # Each call is answered once with success and once with a failure.
       op = usable_op()
-      {sdk, sent} = client(apikey: Enum.at(canary, 0), secret: Enum.at(canary, 1), feature: feature,
+      {sdk, sent} = client(id: Enum.at(canary, 0), secret: Enum.at(canary, 1), feature: feature,
                            statuses: [200, 401, 200, 401])
 
       results =
@@ -570,6 +661,7 @@ defmodule ProjectName.HmacTest do
             [res, S.getprop(res, "err")]
           end)
 
+      IO.puts("hmac: swept #{if(op, do: 2, else: 0)} operation call(s), 2 direct call(s)")
       assert sent.() != [] and Enum.all?(sent.(), &is_binary(sig(&1)))
       recs = Enum.map(:ets.lookup(records, :rec), &elem(&1, 1))
       if op != nil and S.size(feature) > 1, do: assert(recs != [])

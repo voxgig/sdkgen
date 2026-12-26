@@ -9,8 +9,10 @@
 // churn - the go split's zero-churn rule, class-scoped.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
 using Xunit;
@@ -172,7 +174,7 @@ public static class TestRunner
             foreach (var rawline in File.ReadAllLines(envFile))
             {
                 var line = rawline.Trim();
-                if (line == "" || line.StartsWith("#"))
+                if (line == "" || line.StartsWith('#'))
                 {
                     continue;
                 }
@@ -196,7 +198,7 @@ public static class TestRunner
                 if (!string.IsNullOrEmpty(envval))
                 {
                     envval = envval.Trim();
-                    if (envval.StartsWith("{"))
+                    if (envval.StartsWith('{'))
                     {
                         try
                         {
@@ -286,9 +288,13 @@ public static class TestRunner
     // generated dictionary only names a field when the model calls for one,
     // so a "base" in this block would face no competing value and would
     // silently redirect the whole suite - credential included - to another
-    // host.
+    // host. An earlier name among them stays out as it did before the
+    // option moved.
     private static readonly string[] LiveReserved =
-        { "base", "prefix", "suffix", "server", "apikey", "secret" };
+    {
+        "base", "path", "server", "apikey", "token", "username", "password", "key",
+        "prefix", "suffix", "secret",
+    };
 
     public static Dictionary<string, object?> LiveClientOptions()
     {
@@ -424,7 +430,7 @@ public static class TestRunner
         }
         if (ctx.Options == null && client != null)
         {
-            ctx.Options = client.OptionsMap();
+            ctx.Options = client.Options();
         }
 
         // Handle spec from JSON map (Context expects a Spec, JSON gives map).
@@ -477,7 +483,7 @@ public static class TestRunner
     {
         if (ctx.Client != null && ctx.Options == null)
         {
-            ctx.Options = ctx.Client.OptionsMap();
+            ctx.Options = ctx.Client.Options();
         }
     }
 
@@ -697,9 +703,17 @@ public static class TestRunner
             .ToList();
     }
 
-    // Options a test writes at the generator's paths, at this SDK's model paths.
+    // Options a test writes at the generator's paths, at this SDK's model paths,
+    // with each one this SDK requires that the test leaves out.
     [return: NotNullIfNotNull(nameof(opts))]
     public static Dictionary<string, object?>? AtPath(Dictionary<string, object?>? opts)
+    {
+        return Filled(AsGiven(opts));
+    }
+
+    // The same with nothing added: for a test whose subject is an option left out.
+    [return: NotNullIfNotNull(nameof(opts))]
+    public static Dictionary<string, object?>? AsGiven(Dictionary<string, object?>? opts)
     {
         return Moved(opts, ToPath);
     }
@@ -711,15 +725,271 @@ public static class TestRunner
         return Moved(opts, ToHome);
     }
 
-    // Where this SDK's model sets what the generator sets at a path, and back.
-    public static string PathOf(string home)
+    // The option ids the first set binds, a key or user slot before a secret.
+    private static readonly string[] Slots = { "key", "token", "user", "id", "pass", "secret" };
+    private static readonly List<string> Bound = null != Sets().FirstOrDefault()
+        ? SetIds(Sets().First()) : SlotIds(Schemes().FirstOrDefault());
+
+    // A scheme's options by slot, the credential's slot first.
+    public static List<string> SlotIds(object? scheme)
     {
-        return Renamed(home, ToPath);
+        return (StructUtils.GetProp(scheme, "slot") as Dictionary<string, object?>
+                ?? new Dictionary<string, object?>())
+            .OrderBy(kv => Array.IndexOf(Slots, kv.Key))
+            .Select(kv => Convert.ToString(kv.Value, CultureInfo.InvariantCulture) ?? "").ToList();
+    }
+
+    // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+    public static List<string> SetIds(object? set)
+    {
+        var ids = new List<string>();
+        foreach (var scheme in SdkOption.SetSchemes(set))
+        {
+            var kind = scheme.GetValueOrDefault("kind") as string;
+            var each = "client" == kind || "refresh" == kind
+                ? new List<string> { StructUtils.GetPath(scheme, StructUtils.Jt("slot", "token")) as string ?? "" }
+                : SlotIds(scheme);
+            foreach (var id in each)
+            {
+                if ("" != id && !ids.Contains(id)) ids.Add(id);
+            }
+        }
+        return ids;
+    }
+
+    // Each option by its id and by each path it was set at. An earlier path
+    // several options list names the one the first scheme binds, else the first.
+    private static readonly Dictionary<string, OptionEntry> ByName = Named();
+
+    private static Dictionary<string, OptionEntry> Named()
+    {
+        var out_ = new Dictionary<string, OptionEntry>(SdkSchema.Option);
+        foreach (var (id, entry) in SdkSchema.Option.OrderBy(kv => Bound.Contains(kv.Key) ? 0 : 1)
+            .ThenBy(kv => kv.Value.Slot).Select(kv => (kv.Key, kv.Value)))
+        {
+            foreach (var was in entry.Was)
+            {
+                if (!(out_.TryGetValue(was, out var held) && held.Active))
+                {
+                    out_[was] = entry;
+                }
+            }
+        }
+        return out_;
+    }
+
+    private static readonly Dictionary<OptionEntry, string> Ids =
+        SdkSchema.Option.ToDictionary(kv => kv.Value, kv => kv.Key);
+
+    // The earlier names a message can quote: camel-cased or dotted, never a word.
+    private static readonly List<string> Quoted = ByName.Keys
+        .Where(name => name != Ids[ByName[name]] && Regex.IsMatch(name, "[A-Z.]"))
+        .OrderByDescending(name => name.Length).ToList();
+
+    // A feature's option by the key its source reads, where no id or earlier
+    // path names it.
+    private static readonly Dictionary<string, string> ByKey = ByFeatureKey();
+
+    private static Dictionary<string, string> ByFeatureKey()
+    {
+        var out_ = new Dictionary<string, string>();
+        foreach (var (id, entry) in SdkSchema.Option.Select(kv => (kv.Key, kv.Value)))
+        {
+            if (!entry.Active || null == entry.Feature) continue;
+            var key = "feature." + entry.Feature + "." + entry.Key;
+            if (!ByName.ContainsKey(key)) out_[key] = id;
+        }
+        return out_;
+    }
+
+    // Where this SDK sets an option a test names by its id or by a path it was
+    // set at, and back. A name no option has, beneath one that has, follows it.
+    public static string PathOf(string name)
+    {
+        var head = ByName.Keys.Where(n => name == n || name.StartsWith(n + ".", StringComparison.Ordinal))
+            .OrderByDescending(n => n.Length).FirstOrDefault();
+        return null == head ? Renamed(name, ToPath) : ByName[head].Path + name.Substring(head.Length);
+    }
+
+    // The options that give a scheme, the first by default, a credential, where
+    // a test sets them: its first slot takes value, its second second.
+    public static Dictionary<string, object?> Credential(object? value, object? second = null, object? scheme = null)
+    {
+        var opts = new Dictionary<string, object?>();
+        var ids = null == scheme ? Bound : SlotIds(scheme);
+        for (var i = 0; i < ids.Count; i++)
+        {
+            var val = 0 == i ? value : 1 == i ? second : null;
+            if (null != val)
+            {
+                Place(opts, SettingPath(ids[i]), val);
+            }
+        }
+        return opts;
+    }
+
+    public static string SettingPath(string id) =>
+        SdkOption.OPTION[id] is { } entry ? entry.Home ?? entry.Path : id;
+
+    // A value at a dotted path, merged with a map already there unless it replaces it.
+    public static void Place(Dictionary<string, object?> node, string path, object? value, bool replace = false)
+    {
+        var keys = path.Split('.');
+        var at = node;
+        foreach (var key in keys[..^1])
+        {
+            if (at.GetValueOrDefault(key) is not Dictionary<string, object?> next)
+            {
+                next = new Dictionary<string, object?>();
+                at[key] = next;
+            }
+            at = next;
+        }
+        if (!replace && at.GetValueOrDefault(keys[^1]) is Dictionary<string, object?> here
+            && value is Dictionary<string, object?> given)
+        {
+            var merged = new Dictionary<string, object?>(here);
+            foreach (var kv in given)
+            {
+                merged[kv.Key] = kv.Value;
+            }
+            at[keys[^1]] = merged;
+        }
+        else
+        {
+            at[keys[^1]] = value;
+        }
     }
 
     public static string HomeOf(string path)
     {
         return Renamed(path, ToHome);
+    }
+
+    private static string KindOf(object? value) => value switch
+    {
+        null => "null",
+        System.Collections.IList => "list",
+        Dictionary<string, object?> => "map",
+        string => "string",
+        bool => "boolean",
+        sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal => "number",
+        _ => "object",
+    };
+
+    // A value a corpus case gives in an earlier form, given to into in today's:
+    // true where it was one. A map replaced a scalar where it holds keys no option
+    // has; a number sets each leaf of the map that replaced it; a string sets a
+    // list of its comma-separated parts, or a number; null switches it off.
+    private static bool Former(string name, object? value, Action<string, object?> into)
+    {
+        var kind = KindOf(value);
+        var map = "map" != kind || ((Dictionary<string, object?>)value!).Keys.Any(key =>
+            !ByName.Keys.Any(n => n == name + "." + key || n.StartsWith(name + "." + key + ".", StringComparison.Ordinal)));
+        var found = SdkSchema.Option.FirstOrDefault(kv =>
+            (name == kv.Value.Earlier?.At || PathOf(name) == kv.Value.Earlier?.At) &&
+            kind == kv.Value.Earlier?.From && map);
+        if (null == found.Value)
+        {
+            return false;
+        }
+        var (id, entry) = (found.Key, found.Value);
+        if ("option_moved" == entry.Earlier!.Code)
+        {
+            into(id, value);
+        }
+        else if ("null" == kind)
+        {
+            into(name + ".active", false);
+        }
+        else if (id != name)
+        {
+            foreach (var leaf in SdkSchema.Option.Where(kv => kv.Value.Active
+                && kv.Key.StartsWith(name + ".", StringComparison.Ordinal)))
+            {
+                into(leaf.Key, value);
+            }
+        }
+        else if (entry.Default is System.Collections.IList)
+        {
+            into(id, Convert.ToString(value, CultureInfo.InvariantCulture)!.Split(',')
+                .Select(part => part.Trim()).Where(part => "" != part).Cast<object?>().ToList());
+        }
+        else
+        {
+            var text = Convert.ToString(value, CultureInfo.InvariantCulture)!.Trim();
+            into(id, long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole) ? whole
+                : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) ? real
+                : double.NaN);
+        }
+        return true;
+    }
+
+    // The options a corpus case writes, where this SDK sets them: each named by
+    // its id or a path it was set at, in today's form; one this SDK does not
+    // take, a retired one among them, is left out. A feature's options in the
+    // array form of feature stay in its entry.
+    public static Dictionary<string, object?> Translated(Dictionary<string, object?>? opts)
+    {
+        var out_ = new Dictionary<string, object?>();
+        void Visit(Dictionary<string, object?> node, string prefix, Action<string, object?> into)
+        {
+            foreach (var (key, value) in node.Select(kv => (kv.Key, kv.Value)))
+            {
+                var name = "" == prefix ? key : prefix + "." + key;
+                if (Former(name, value, into))
+                {
+                    continue;
+                }
+                if (value is Dictionary<string, object?> inner && 0 < inner.Count
+                    && ByName.Keys.Any(n => n.StartsWith(name + ".", StringComparison.Ordinal)))
+                {
+                    Visit(inner, name, into);
+                }
+                else if (!(ByName.TryGetValue(name, out var held) && !held.Active))
+                {
+                    into(name, value);
+                }
+            }
+        }
+        string At(string name) => PathOf(ByKey.GetValueOrDefault(name) ?? name);
+        var feature = opts?.GetValueOrDefault("feature") as List<object?>;
+        var top = new Dictionary<string, object?>(opts ?? new Dictionary<string, object?>());
+        if (null != feature)
+        {
+            top.Remove("feature");
+        }
+        Visit(top, "", (name, value) => Place(out_, At(name), value));
+        if (null != feature)
+        {
+            var block = PathOf("feature") + ".";
+            Place(out_, PathOf("feature"), feature.Select(item =>
+            {
+                if (item is not Dictionary<string, object?> named || named.GetValueOrDefault("name") is not string itemName)
+                {
+                    return item;
+                }
+                var entry = new Dictionary<string, object?> { ["name"] = itemName };
+                var own = block + itemName + ".";
+                var rest = new Dictionary<string, object?>(named);
+                rest.Remove("name");
+                Visit(rest, "feature." + itemName, (key, value) =>
+                {
+                    var path = At(key);
+                    if (path.StartsWith(own, StringComparison.Ordinal)) Place(entry, path.Substring(own.Length), value);
+                    else Place(out_, path, value);
+                });
+                return (object?)entry;
+            }).ToList(), true);
+        }
+        return out_;
+    }
+
+    // A message naming an option by an earlier name, naming it as this SDK sets it.
+    public static string RenamedText(string text)
+    {
+        return Quoted.Aggregate(text, (out_, name) => Regex.Replace(out_,
+            "(?<![\\w.$])" + Regex.Escape(name) + "(?![\\w$])", ByName[name].Path.Replace("$", "$$")));
     }
 
     private static string Renamed(string path, List<(string From, string To)> moves)
@@ -737,14 +1007,85 @@ public static class TestRunner
     }
 
     // Deepest first, each value leaves the maps it emptied and merges into a map
-    // already at its new path. A feature list is moved as the map it names.
+    // already at its new path.
     private static Dictionary<string, object?>? Moved(Dictionary<string, object?>? opts,
         List<(string From, string To)> moves)
     {
-        if (0 == moves.Count || null == opts)
+        return 0 == moves.Count || null == opts ? opts : Changed(opts, out_ =>
+        {
+            foreach (var (from, to) in moves)
+            {
+                if (Take(out_, from.Split('.'), out var val))
+                {
+                    Put(out_, to.Split('.'), val);
+                }
+            }
+        });
+    }
+
+    // The options the model requires, each with the value a test that leaves it out gives.
+    private static readonly List<KeyValuePair<string, OptionEntry>> Asked = SdkSchema.Option
+        .Where(kv => null != kv.Value.Example).OrderBy(kv => kv.Value.Slot).ToList();
+
+    // Options at their paths, with the example of each required one a live client
+    // lacks: a feature's only where they, or the model, turn the feature on, and
+    // for the scheme the set their own credential chooses.
+    [return: NotNullIfNotNull(nameof(opts))]
+    public static Dictionary<string, object?>? Filled(Dictionary<string, object?>? opts)
+    {
+        if (0 == Asked.Count)
         {
             return opts;
         }
+        return Changed(opts ?? new Dictionary<string, object?>(), out_ =>
+        {
+            if (new[] { "test.active", "feature.test.active" }.Any(id => SdkOption.Walk(out_, PathOf(id)) is true))
+            {
+                return;
+            }
+            foreach (var (id, entry) in Asked.Select(kv => (kv.Key, kv.Value)))
+            {
+                if (Vacant(out_, entry.Path) && (null == entry.Feature || TurnedOn(out_, entry.Feature)))
+                {
+                    var name = "auth.scheme" == id ? StructUtils.GetProp(SetOf(out_), "name") as string : null;
+                    Put(out_, entry.Path.Split('.'), Copy(string.IsNullOrEmpty(name) ? entry.Example : name));
+                }
+            }
+        });
+    }
+
+    // Whether a value put at a path would replace none.
+    private static bool Vacant(Dictionary<string, object?> opts, string path)
+    {
+        object? node = opts;
+        foreach (var key in path.Split('.'))
+        {
+            if (node is not Dictionary<string, object?> map)
+            {
+                return false;
+            }
+            if (!map.TryGetValue(key, out node))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The options of a client that sets none, read once.
+    private static readonly Lazy<Dictionary<string, object?>> Started =
+        new(() => ProjectNameSDK.TestSDK(null, null).Options());
+
+    private static bool TurnedOn(Dictionary<string, object?> opts, string name)
+    {
+        var path = PathOf("feature." + name + ".active");
+        return (SdkOption.Walk(opts, path) ?? SdkOption.Walk(Started.Value, path)) is true;
+    }
+
+    // A copy of options, changed while a feature list is the map it names.
+    private static Dictionary<string, object?> Changed(Dictionary<string, object?> opts,
+        Action<Dictionary<string, object?>> change)
+    {
         var out_ = (Dictionary<string, object?>)Copy(opts)!;
         var list = out_.GetValueOrDefault("feature") as List<object?>;
         if (null != list)
@@ -761,13 +1102,7 @@ public static class TestRunner
             }
             out_["feature"] = named;
         }
-        foreach (var (from, to) in moves)
-        {
-            if (Take(out_, from.Split('.'), out var val))
-            {
-                Put(out_, to.Split('.'), val);
-            }
-        }
+        change(out_);
         if (null != list)
         {
             var fmap = out_.GetValueOrDefault("feature") as Dictionary<string, object?>
@@ -914,52 +1249,104 @@ public static class TestRunner
         return client;
     }
 
-    // Whether a client of these options would sign: its scheme is one the
-    // hmac feature signs with.
-    public static bool Signs(Dictionary<string, object?>? opts)
+    private static List<object?> Schemes() =>
+        (StructUtils.GetProp(SdkConfig.SharedConfig(), "schemes") as System.Collections.IList)?
+            .Cast<object?>().ToList() ?? new List<object?>();
+
+    // The sets of schemes a client chooses between.
+    public static List<object?> Sets() =>
+        (StructUtils.GetProp(SdkConfig.SharedConfig(), "sets") as System.Collections.IList)?
+            .Cast<object?>().ToList() ?? new List<object?>();
+
+    public static object? SchemeNamed(object? name) =>
+        null == name ? null : Schemes().FirstOrDefault(s => name.Equals(StructUtils.GetProp(s, "name")));
+
+    // The set a client of these options (at their paths) uses, and the scheme of
+    // a set of one. A set is chosen by the values its schemes' slots hold too.
+    public static object? SetOf(Dictionary<string, object?>? opts = null)
     {
         var scope = new Dictionary<string, object?>();
-        foreach (var key in new[] { "auth", "server", "base" })
+        var slots = Sets().SelectMany(set => SdkOption.SetSchemes(set))
+            .SelectMany(s => (s.GetValueOrDefault("slot") as Dictionary<string, object?>
+                ?? new Dictionary<string, object?>()).Values.OfType<string>());
+        foreach (var id in new[] { "auth.active", "auth.scheme", "server.name", "base" }.Concat(slots).Distinct())
         {
-            if (opts != null && opts.TryGetValue(key, out var v)) scope[key] = v;
+            var val = SdkOption.Walk(opts, PathOf(id));
+            if (null != val) Place(scope, PathOf(id), val);
         }
-        var schemes = (StructUtils.GetProp(SdkConfig.SharedConfig(), "schemes") as System.Collections.IList)?
-            .Cast<object?>().ToList() ?? new List<object?>();
-        var name = SdkOption.Walk(AtHome(ProjectNameSDK.TestSDK(null, AtPath(scope)).OptionsMap()),
-            "auth.scheme");
-        var chosen = schemes.FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name")));
-        return "hmac".Equals(StructUtils.GetProp(chosen, "kind"));
+        var name = SdkOption.Walk(ProjectNameSDK.TestSDK(null, scope).Options(), PathOf("auth.scheme"));
+        return null == name ? null : Sets().FirstOrDefault(s => name.Equals(StructUtils.GetProp(s, "name")));
     }
 
+    public static object? SchemeOf(Dictionary<string, object?>? opts = null)
+    {
+        var schemes = SdkOption.SetSchemes(SetOf(opts));
+        return 1 == schemes.Count ? SchemeNamed(schemes[0].GetValueOrDefault("name")) : null;
+    }
+
+    // Whether a client of these options would sign.
+    public static bool Signs(Dictionary<string, object?>? opts)
+    {
+        return SdkOption.SetSchemes(SetOf(opts)).Any(s => "hmac".Equals(s.GetValueOrDefault("kind")));
+    }
+
+    // The kinds of scheme that place a credential, and those that send it as given.
+    public static readonly string[] Placing = { "apikey", "bearer", "basic" };
+    public static readonly string[] Raw = { "apikey", "bearer" };
+
+    // Why a test of where the credential goes skips: no scheme places one where
+    // the client signs, or each that does encodes the key a raw case sends as given.
     public const string Unkeyed = "a client of these options signs, and this SDK declares" +
         " no scheme placing a credential where its primary does";
+    public const string Unraw = "this SDK declares no scheme sending a key as given where its primary" +
+        " places one";
 
-    // A test of where the credential goes needs a scheme that places one.
-    // Where a client of these options would sign, they are pinned to the
-    // first declared scheme placing a key where the primary does; null where
-    // there is none.
-    public static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts)
+    // A test of where the credential goes needs a scheme of one of kinds,
+    // sent alone. Options whose client would use another set, or that hold a
+    // credential only for a scheme of those kinds the client does not choose,
+    // are pinned to the first declared scheme of those kinds placing it where
+    // the primary does, each credential moved to the option of the same slot
+    // there; null where there is none.
+    public static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts, string[]? kinds = null)
     {
-        var given = opts == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(opts);
-        if (!Signs(given))
+        kinds ??= Placing;
+        var given = (Dictionary<string, object?>)Copy(opts ?? new Dictionary<string, object?>())!;
+        var set = SetOf(given);
+        if (null == set)
         {
             return given;
         }
-        var config = SdkConfig.SharedConfig();
-        var schemes = (StructUtils.GetProp(config, "schemes") as System.Collections.IList)?
-            .Cast<object?>().ToList() ?? new List<object?>();
-        static object Placement(object? auth) => StructUtils.GetProp(auth, "in") ?? "header";
-        var primary = Placement(SdkOption.Walk(AtHome(config.GetValueOrDefault("options") as Dictionary<string, object?>), "auth"));
-        var scheme = schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind"))
-            && primary.Equals(Placement(StructUtils.GetProp(s, "auth"))));
-        if (scheme == null)
+        var chosen = SchemeOf(given);
+        bool Holds(string id) => null != SdkOption.Walk(given, SdkOption.Path(id));
+        var own = null == chosen ? SetIds(set) : SlotIds(chosen);
+        var held = own.Any(Holds) ? null : Sets().SelectMany(s => SdkOption.SetSchemes(s))
+            .FirstOrDefault(s => kinds.Contains(s.GetValueOrDefault("kind") as string) && SlotIds(s).Any(Holds));
+        if (kinds.Contains(StructUtils.GetProp(chosen, "kind") as string) && null == held)
+        {
+            return given;
+        }
+        var alone = Sets().Select(s => SdkOption.SetSchemes(s)).Where(s => 1 == s.Count)
+            .Select(s => s[0].GetValueOrDefault("name")).ToList();
+        var schemes = Schemes();
+        static object Where(object? s) => StructUtils.GetPath(s, StructUtils.Jt("auth", "in")) ?? "header";
+        var primary = Where(schemes.FirstOrDefault());
+        var scheme = schemes.FirstOrDefault(s => alone.Contains(StructUtils.GetProp(s, "name"))
+            && kinds.Contains(StructUtils.GetProp(s, "kind") as string) && primary.Equals(Where(s)));
+        if (null == scheme)
         {
             return null;
         }
-        var auth = given.TryGetValue("auth", out var a) && a is Dictionary<string, object?> am
-            ? new Dictionary<string, object?>(am) : new Dictionary<string, object?>();
-        auth["scheme"] = StructUtils.GetProp(scheme, "name");
-        given["auth"] = auth;
+        var to = SlotIds(scheme);
+        var values = (null == held ? own : SlotIds(held)).Select(id =>
+            Take(given, SdkOption.Path(id).Split('.'), out var val) ? val : null).ToList();
+        Place(given, PathOf("auth.scheme"), StructUtils.GetProp(scheme, "name"));
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (null != values[i] && i < to.Count)
+            {
+                Place(given, SdkOption.Path(to[i]), values[i]);
+            }
+        }
         return given;
     }
 

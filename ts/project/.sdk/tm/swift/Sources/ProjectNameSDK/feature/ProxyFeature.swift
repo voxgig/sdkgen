@@ -18,6 +18,7 @@ public final class ProxyFeature: BaseFeature {
   private var target = ""
 
   // Activity tracking (mirrors the ts client._proxy record).
+  private let lock = NSLock()
   public var routed = 0
   public var url = ""
 
@@ -47,7 +48,7 @@ public final class ProxyFeature: BaseFeature {
       if target == "" {
         target = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
       }
-      if noProxyList == nil {
+      if noProxyList?.isEmpty ?? true {
         let np = firstEnv("NO_PROXY", "no_proxy")
         if np != "" {
           noProxyList = np.split(separator: ",", omittingEmptySubsequences: false).map { String($0) }
@@ -93,7 +94,9 @@ public final class ProxyFeature: BaseFeature {
     }
     routedDef.entries["proxy"] = .string(target)
 
+    lock.lock()
     routed += 1
+    lock.unlock()
     return routedDef
   }
 

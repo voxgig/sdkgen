@@ -3,7 +3,9 @@
 // harness (mirrors java test/FeatureTest.java). Each block runs only when
 // its feature is present in this SDK.
 
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <regex>
 #include <thread>
@@ -373,6 +375,20 @@ static void retry_retriesTransportErrorThenReturnsIt() {
   ASSERT_EQ(*n, 3, "expected 3 attempts");
 }
 
+static void retry_theRecordMasksASecretItsErrorQuotes() {
+  if (!have({"retry"})) return;
+  const std::string secret = "sk-retry-secret-0123456789";
+  FetcherFn server = [secret](CtxPtr ctx, const std::string& url, const Value&) -> Value {
+    throw ctx->makeError("boom", "no answer from " + url + "?key=" + secret);
+  };
+  auto rf = std::make_shared<RetryFeature>();
+  auto h = fhMakeOpts(fhMap({{"clean", fhMap({{"values", vlist({Value(secret)})}})}}), server,
+    {FF(rf, fhMap({{"retries", Value(1)}, {"minDelay", Value(0)}}))});
+  h->op(fhOp("load"));
+  const std::string kept = vs::jsonify(rf->retries, 0);
+  ASSERT_TRUE(kept.find("?key=[redacted]") != std::string::npos, "expected the secret masked, got " + kept);
+}
+
 static void retry_retriesNilTransportResult() {
   if (!have({"retry"})) return;
   auto n = std::make_shared<int>(0);
@@ -465,6 +481,49 @@ static void timeout_msZeroDisables() {
   if (!have({"timeout"})) return;
   auto h = fhMake(nullptr, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(0)}}))});
   ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success");
+}
+
+// Many locales write 1.25 as 1,25, and read 1.25 as 1.
+static void cost_fractionsHaveAPoint() {
+  if (!have({"cost"})) return;
+  FetcherFn server = [](CtxPtr, const std::string&, const Value&) -> Value {
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"x-cost", Value("1.25")}}));
+  };
+  auto h = fhMake(server, {FF(std::make_shared<CostFeature>(), fhMap({{"header", Value("x-cost")},
+      {"perUnit", Value(1)}, {"budget", Value(2.5)}, {"onBudget", Value("deny")}}))});
+  h->op(fhOp("load"));
+  h->op(fhOp("load"));
+  FhOpResult res = h->op(fhOp("load"));
+  ASSERT_EQ(fhErrCode(res.err), std::string("cost_budget"), "expected the third call to be refused");
+  ASSERT_TRUE(res.err && std::string::npos !=
+      std::string(res.err->msg).find("Cost budget of 2.5 USD is spent (2.5 USD used)"),
+      "expected the refusal to name both amounts");
+}
+
+// The attempt the deadline gave up on is priced with no answer to read.
+static void timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+  if (!have({"timeout", "cost", "retry"})) return;
+  auto sent = std::make_shared<std::atomic<int>>(0);
+  std::promise<void> release;
+  std::shared_future<void> released = release.get_future().share();
+  FetcherFn server = [sent, released](CtxPtr, const std::string&, const Value&) -> Value {
+    if (1 == ++*sent) released.wait();
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"x-cost", Value("2")}}));
+  };
+  auto f = std::make_shared<CostFeature>();
+  auto h = fhMake(server,
+      {FF(f, fhMap({{"header", Value("x-cost")}, {"perUnit", Value(1)}, {"unit", Value(5)}})),
+       FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(250)}})),
+       FF(std::make_shared<RetryFeature>(), fhMap({{"retries", Value(1)}, {"minDelay", Value(0)}}))});
+  // The held attempt goes on reading the client after this test.
+  static std::vector<decltype(h)> keep;
+  keep.push_back(h);
+  FhOpResult res = h->op(fhOp("load"));
+  release.set_value();
+  ASSERT_TRUE(res.ok, "expected the second attempt to answer");
+  ASSERT_EQ_VAL(getp(f->last, "source"), Value("header"), "expected the answered attempt's source");
+  ASSERT_EQ_VAL(getp(f->last, "amount"), Value(7.0), "expected both attempts' prices");
+  ASSERT_EQ_VAL(getp(f->last, "attempts"), Value(2), "expected 2 attempts");
 }
 
 static void timeout_inactiveDoesNotWrap() {
@@ -1099,10 +1158,10 @@ static void actionKeys_costPricedApart() {
   ASSERT_EQ_VAL(getp(f->last, "action"), Value("audio"), "expected last.action audio");
 }
 
-// An action that holds a registered secret (the client's apikey) is cleaned
+// An action that holds a registered secret (a value the client cleans) is cleaned
 // wherever a consumer reads it, and still matched raw by a rule or a rate.
 static const std::string AK_SECRET = "ak-secret-action-canary-5d1e";
-static Value akSecretOpts() { return fhMap({{"apikey", Value(AK_SECRET)}}); }
+static Value akSecretOpts() { return fhMap({{"clean", fhMap({{"values", vlist({Value(AK_SECRET)})}})}}); }
 static Value akSecret() { return fhMap({{"$action", Value(AK_SECRET)}, {"id", Value("e1")}}); }
 
 template <typename M>
@@ -1153,7 +1212,7 @@ static void actionKeys_costBucketCleansTheAction() {
 // consumer reads it, and the raw rule still decides.
 static void actionKeys_sensitiveKeyMasksTheAction() {
   if (!have({"rbac", "metrics", "cost"})) return;
-  Value opts = fhMap({{"clean", fhMap({{"keys", Value("action")}})}});
+  Value opts = fhMap({{"clean", fhMap({{"keys", vlist({Value("action")})}})}});
   const std::string masked = "episode.load:[redacted]";
 
   auto rf = std::make_shared<RbacFeature>();
@@ -1568,6 +1627,44 @@ static void proxy_bypassesNoProxyHosts() {
   ASSERT_TRUE(getp(rec->fetchdef(0), "proxy").is_undef(), "expected noProxy bypass");
 }
 
+// MinGW declares neither setenv nor unsetenv.
+static void proxyEnv(const char* key, const char* val) {
+#ifdef _WIN32
+  _putenv_s(key, val);
+#else
+  if (*val) setenv(key, val, 1); else unsetenv(key);
+#endif
+}
+
+static void proxy_fromEnvFillsAnEmptyOption() {
+  if (!have({"proxy"})) return;
+  proxyEnv("HTTPS_PROXY", "http://env-proxy:8080");
+  proxyEnv("NO_PROXY", "api.test");
+  auto route = [](const Value& noProxy) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<ProxyFeature>(),
+        fhMap({{"fromEnv", Value(true)}, {"url", Value("")}, {"noProxy", noProxy}}))});
+    h->op(fhOp("load"));
+    return getp(rec->fetchdef(0), "proxy");
+  };
+  Value empty = route(vlist());
+  Value listed = route(vlist({Value("other.test")}));
+  proxyEnv("HTTPS_PROXY", "");
+  proxyEnv("NO_PROXY", "");
+  ASSERT_TRUE(empty.is_undef(), "an empty noProxy reads NO_PROXY");
+  ASSERT_EQ_VAL(listed, Value("http://env-proxy:8080"), "an empty url reads HTTPS_PROXY");
+}
+
+static void proxy_anEmptyUrlIsNoUrl() {
+  if (!have({"proxy"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<ProxyFeature>(), fhMap({{"url", Value("")}, {"noProxy", vlist()}}))});
+  h->op(fhOp("load"));
+  ASSERT_TRUE(getp(rec->fetchdef(0), "proxy").is_undef(), "an empty url must not route");
+}
+
 static void proxy_noUrlIsNoop() {
   if (!have({"proxy"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -1788,13 +1885,15 @@ static void transfer_validateBinaryContent() {
   auto h = fhMake(nullptr, {FF(vf, fhMap({}))});
   Value seen = vlist();
   vf->onInvalid = [seen](const Value& report) { seen.as_list()->push_back(report); };
+  Value title = Value("t");
   auto check = [&](bool open, Value lifted, std::shared_ptr<BinarySources> given) -> SdkErrorPtr {
     Value fields = fhMap({{"title", Value("`$STRING`")}, {"audio", Value("`$STRING`")}});
     if (open) map_put(fields, "`$OPEN`", Value(true));
     vf->spec = fhMap({{"episode", fhMap({{"op", fhMap({{"create", fields}})}})}});
     CtxSpec cs;
     cs.setOpname("create");
-    cs.reqdata = fhMap({{"title", Value("t")}});
+    cs.reqdata = fhMap({{"title", title}});
+    if (open) map_put(cs.reqdata, "password", Value("hunter22"));
     CtxPtr ctx = h->utility->makeContext(cs, h->rootctx);
     ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("episode")}, {"name", Value("create")},
       {"input", Value("data")}}));
@@ -1814,6 +1913,22 @@ static void transfer_validateBinaryContent() {
     std::string::npos != f3->msg.find("audio to be file content"), "F3: a number is not content");
   ASSERT_NOTNULL(check(true, vmap(), nullptr), "F4: audio is required");
   ASSERT_TRUE(std::string::npos == vs::jsonify(seen, 0).find("SECRET-AUDIO"), "F5: onInvalid never sees content");
+
+  for (const char* mode : {"throw", "report"}) {
+    for (int count = 1; count <= 2; count++) {
+      vf->mode = mode;
+      title = 1 == count ? Value("t") : Value(5);
+      seen.as_list()->clear();
+      SdkErrorPtr err = check(true, fhMap({{"audio", Value(7)}}), nullptr);
+      ASSERT_TRUE((nullptr == err) == ("report" == vf->mode), "F6: the mode decides the call");
+      ASSERT_EQ((int) seen.as_list()->size(), 1, "F6: onInvalid hears of a wrong file once");
+      const Value report = (*seen.as_list())[0];
+      const List& errs = *getp(report, "errs").as_list();
+      ASSERT_EQ((int) errs.size(), count, "F6: with every error of the call");
+      ASSERT_TRUE(std::string::npos != as_str(errs[0]).find("audio to be file content"), "F6: the file's first");
+      ASSERT_TRUE("[redacted]" == as_str(getp(getp(report, "data"), "password")), "F6: and a masked record");
+    }
+  }
 }
 
 static void transfer_liftRefusesASourceInAPlainField() {
@@ -1865,6 +1980,7 @@ int main() {
   T_RUN(retry_givesUpAfterBudget);
   T_RUN(retry_doesNotRetryNonRetryableStatus);
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
+  T_RUN(retry_theRecordMasksASecretItsErrorQuotes);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
   T_RUN(retry_inactiveDoesNotWrap);
@@ -1879,6 +1995,8 @@ int main() {
   T_RUN(timeout_lateFailureTimesOut);
   T_RUN(timeout_fastRequestPasses);
   T_RUN(timeout_msZeroDisables);
+  T_RUN(timeout_costNamesTheSourceOfAnAnsweredAttempt);
+  T_RUN(cost_fractionsHaveAPoint);
   T_RUN(timeout_inactiveDoesNotWrap);
 
   T_RUN(ratelimit_throttlesOnceBurstSpent);
@@ -1975,6 +2093,8 @@ int main() {
 
   T_RUN(proxy_routesThroughProxy);
   T_RUN(proxy_bypassesNoProxyHosts);
+  T_RUN(proxy_fromEnvFillsAnEmptyOption);
+  T_RUN(proxy_anEmptyUrlIsNoUrl);
   T_RUN(proxy_noUrlIsNoop);
   T_RUN(proxy_inactiveDoesNotWrap);
 

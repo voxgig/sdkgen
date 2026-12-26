@@ -120,8 +120,8 @@ static int64_t backoff(voxgig_value* options, voxgig_value* out, PNError* e, int
   return wait < max_delay ? wait : max_delay;
 }
 
-static void track_attempt(RetryTrack* track, int64_t attempt, voxgig_value* out, PNError* e,
-                          int64_t wait) {
+static void track_attempt(Context* ctx, RetryTrack* track, int64_t attempt, voxgig_value* out,
+                          PNError* e, int64_t wait) {
   track->attempts += 1;
   voxgig_value* entry = voxgig_new_map();
   setp(entry, "attempt", v_num((double)attempt));
@@ -130,7 +130,7 @@ static void track_attempt(RetryTrack* track, int64_t attempt, voxgig_value* out,
     int64_t status;
     if (fres_status(out, &status)) setp(entry, "status", v_num((double)status));
   } else {
-    setp(entry, "error", v_str(e->msg));
+    setp(entry, "error", clean_util(ctx, v_str(e->msg)));
   }
   voxgig_list_push(voxgig_as_list(track->retries), entry);
 }
@@ -186,7 +186,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
     }
 
     int64_t wait = backoff(options, out, e, attempt, min_delay, max_delay, factor);
-    track_attempt(st->track, attempt + 1, out, e, wait);
+    track_attempt(ctx, st->track, attempt + 1, out, e, wait);
     if (fwait(options, fetchdef, wait)) {
       *err = context_make_error(ctx, "request_aborted", "request aborted");
       return NULL;
@@ -232,7 +232,9 @@ static void retry_hook(Feature* f, const char* name, Context* ctx) {
 
 static voxgig_value* retry_track(Feature* f) {
   RetryTrack* t = ((RetryFeature*)f)->track;
-  return cmap(1, "attempts", v_num((double)t->attempts));
+  return cmap(3, "attempts", v_num((double)t->attempts),
+              "retries", v_num((double)voxgig_list_len(voxgig_as_list(t->retries))),
+              "oldest", voxgig_getelem(t->retries, v_int(0), v_undef()));
 }
 
 static const FeatureVT RETRY_VT = {

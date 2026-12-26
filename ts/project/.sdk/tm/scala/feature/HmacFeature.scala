@@ -25,6 +25,7 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   var format: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._hmac record).
+  private val lock = new Object()
   var signed: Int = 0
   var refused: Int = 0
 
@@ -56,19 +57,20 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     val fmt = this.format
     val testmode = java.lang.Boolean.TRUE == option(ctx, DERIVED.testmode)
 
-    val held = this.held()
-    val id = if (filled(held)) held else str(option(ctx, OPTION.get("apikey")))
-    val secret = str(option(ctx, OPTION.get("password")))
+    val scheme = signingScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    val secret = str(OptionUtility.heldOption(ctx, OptionUtility.slotId(scheme, "secret")))
+    val id = str(OptionUtility.heldOption(ctx, OptionUtility.slotId(scheme, "id")))
     if ("" == id || "" == secret) {
       if (testmode) return fetchdef
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + OptionUtility.path("apikey") +
-        " and " + OptionUtility.path("password") + " options, and " +
-        OptionUtility.path(if ("" != id) "password" else "apikey") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + slotPath(scheme, "id") +
+        " and " + slotPath(scheme, "secret") + " options, and " +
+        slotPath(scheme, if ("" != id) "secret" else "id") + " is not set")
     }
 
     val key = keyBytes(secret, String.valueOf(fmt.get("decode")))
     if (key == null) {
-      throw refuse(ctx, "hmac_secret", "the " + OptionUtility.path("password") + " option is not " + fmt.get("decode"))
+      throw refuse(ctx, "hmac_secret", "the " + slotPath(scheme, "secret") + " option is not " + fmt.get("decode"))
     }
 
     val signParts = parts(fmt.get("sign"))
@@ -112,7 +114,9 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     values("signature") = encode(hmac(String.valueOf(fmt.get("digest")), key,
       fill(signParts, values).getBytes(StandardCharsets.UTF_8)), String.valueOf(fmt.get("output")))
 
-    this.signed += 1
+    lock.synchronized {
+      this.signed += 1
+    }
     val out = new LinkedHashMap[String, Object](fetchdef)
     out.put("headers", withHeader(fetchdef.get("headers"), String.valueOf(fmt.get("header")),
       fill(valueParts, values)))
@@ -120,35 +124,28 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   }
 
   private def refuse(ctx: Context, code: String, why: String): SdkError = {
-    this.refused += 1
-    ctx.makeError(code, why)
-  }
-
-  // The secrets feature, where this SDK carries it, holds what it resolved or
-  // bought; it is reached by name because a trimmed SDK has no such class.
-  private def held(): String = {
-    if (this.client == null) return null
-    val it = this.client.features.iterator()
-    while (it.hasNext) {
-      val f = it.next()
-      if ("secrets" == f.getName() && f.getActive()) {
-        return try f.getClass.getMethod("credential").invoke(f) match {
-          case s: String => s
-          case _ => null
-        } catch { case _: ReflectiveOperationException => null }
-      }
+    lock.synchronized {
+      this.refused += 1
     }
-    null
+    ctx.makeError(code, why)
   }
 }
 
 object HmacFeature {
 
-  // The chosen scheme's format; none where the client authenticates some other way.
+  // The chosen set's signing scheme; none where the client authenticates some other way.
+  def signingScheme(ctx: Context): JMap[String, Object] =
+    OptionUtility.setSchemes(OptionUtility.authSet(ctx)).find(s => "hmac" == s.get("kind")).orNull
+
   def signingFormat(ctx: Context): JMap[String, Object] = {
-    if (null == OptionUtility.option(ctx, OptionUtility.OPTION.get("auth"))) return null
-    val scheme = Maps.map(OptionUtility.option(ctx, OptionUtility.DERIVED.scheme))
-    if (scheme == null || "hmac" != scheme.get("kind")) null else Maps.map(scheme.get("hmac"))
+    val scheme = signingScheme(ctx)
+    if (scheme == null) null else Maps.map(scheme.get("hmac"))
+  }
+
+  // Where a caller sets the option a slot of the scheme reads.
+  def slotPath(scheme: JMap[String, Object], slot: String): String = {
+    val id = OptionUtility.slotId(scheme, slot)
+    OptionUtility.path(if (id == null) slot else id)
   }
 
   def filled(value: Object): Boolean = value match {

@@ -8,9 +8,9 @@
 #ifndef SDK_FEATURE_PROXY_HPP
 #define SDK_FEATURE_PROXY_HPP
 
-#include <cctype>
 #include <cstdlib>
 #include <initializer_list>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <vector>
@@ -29,7 +29,7 @@ public:
 
   // Activity tracking (mirrors the ts client._proxy record). `url` is the
   // CLEANED target: the raw one, userinfo included, stays in target_ for
-  // routing.
+  // routing. The count changes under the lock.
   int routed = 0;
   std::string url = "";
 
@@ -42,28 +42,21 @@ public:
     if (!active) return;
 
     target_ = fopt::foptStr(options, "url", "");
-    bool hasNoProxy = fopt::foptList(options, "noProxy").is_list();
     std::vector<std::string> noProxyRaw = fopt::foptStrList(options, "noProxy");
 
     if (fopt::foptBool(options, "fromEnv", false)) {
       if (target_.empty()) {
         target_ = firstEnv({"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"});
       }
-      if (!hasNoProxy) {
-        std::string np = firstEnv({"NO_PROXY", "no_proxy"});
-        if (!np.empty()) {
-          noProxyRaw = splitComma(np);
-          hasNoProxy = true;
-        }
+      if (noProxyRaw.empty()) {
+        noProxyRaw = splitComma(firstEnv({"NO_PROXY", "no_proxy"}));
       }
     }
 
     noProxy.clear();
-    if (hasNoProxy) {
-      for (std::string np : noProxyRaw) {
-        np = trim(np);
-        if (!np.empty()) noProxy.push_back(np);
-      }
+    for (std::string np : noProxyRaw) {
+      np = trim(np);
+      if (!np.empty()) noProxy.push_back(np);
     }
 
     // A proxy URL may carry credentials as userinfo, from the option or the
@@ -84,6 +77,7 @@ public:
 
 private:
   std::string target_ = "";
+  std::mutex lock;
 
   Value route(const std::string& u, const Value& fetchdef) {
     if (target_.empty() || bypass(u)) {
@@ -97,6 +91,7 @@ private:
     }
     map_put(out, "proxy", Value(target_));
 
+    std::lock_guard<std::mutex> hold(lock);
     routed++;
     return out;
   }
@@ -122,8 +117,8 @@ private:
   static std::string percentDecode(const std::string& s) {
     std::string out;
     for (size_t i = 0; i < s.size(); i++) {
-      if ('%' == s[i] && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) &&
-          std::isxdigit((unsigned char)s[i + 2])) {
+      if ('%' == s[i] && i + 2 < s.size() && ascii::xdigit(s[i + 1]) &&
+          ascii::xdigit(s[i + 2])) {
         out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
         i += 2;
       } else {

@@ -20,6 +20,8 @@ class Spec {
     // The query parameters prepareAuth placed: the credential, which the
     // request sends and the entity's match leaves out.
     this.authquery = getprop(specmap, 'authquery', [])
+    // Whether the path is a followed link's, not the route's.
+    this.followed = getprop(specmap, 'followed', false)
   }
 }
 

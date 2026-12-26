@@ -13,6 +13,7 @@ public final class ClienttrackFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._clienttrack record).
+  private let lock = NSLock()
   public var session = ""
   public var requests = 0
   public var lastRequestID = ""
@@ -36,8 +37,10 @@ public final class ClienttrackFeature: BaseFeature {
     if !active {
       return
     }
+    lock.lock()
     session = foptStr(options, "sessionId", genid("session"))
     clientName = nameVersion()
+    lock.unlock()
   }
 
   public override func preRequest(_ ctx: Context) {
@@ -49,21 +52,24 @@ public final class ClienttrackFeature: BaseFeature {
       return
     }
 
+    // Requests at once share the session the first of them sets, and the
+    // last request id is the one generated last.
+    lock.lock()
     // Lazily establish the session when postConstruct never fired.
     if session == "" {
       session = foptStr(options, "sessionId", genid("session"))
     }
-
-    let h = foptMap(options, "headers")
+    let current = session
     requests += 1
     let requestId = genid("request")
-
-    fheaderSetDefault(spec.headers, foptStr(h, "agent", "User-Agent"), nameVersion())
-    fheaderSetDefault(spec.headers, foptStr(h, "client", "X-Client-Id"), session)
-    spec.headers.entries[foptStr(h, "request", "X-Request-Id")] = .string(requestId)
-
     lastRequestID = requestId
     clientName = nameVersion()
+    lock.unlock()
+
+    let h = foptMap(options, "headers")
+    fheaderSetDefault(spec.headers, foptStr(h, "agent", "User-Agent"), nameVersion())
+    fheaderSetDefault(spec.headers, foptStr(h, "client", "X-Client-Id"), current)
+    spec.headers.entries[foptStr(h, "request", "X-Request-Id")] = .string(requestId)
   }
 
   private func nameVersion() -> String {

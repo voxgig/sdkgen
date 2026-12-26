@@ -39,8 +39,8 @@ pub fn result_basic_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options the set takes that the client has not set, and
+// the feature it needed, or says auth is switched off. No mark, no hint.
 fn credential_hint(ctx: &Rc<Context>, status: i64) -> String {
     let mark = ctx.out_val("credential");
     let names = |key: &str| -> Vec<String> {
@@ -57,9 +57,20 @@ fn credential_hint(ctx: &Rc<Context>, status: i64) -> String {
     if Value::Bool(true) == getp(&mark, "off") {
         return ": auth is switched off for this client".to_string();
     }
-    match unset.len() {
-        0 => String::new(),
-        1 => format!(": the {} option is not set", unset[0]),
-        _ => format!(": the {} options are not set", unset.join(" and ")),
+    let named = match unset.split_last() {
+        Some((last, rest)) if 1 < rest.len() => format!("{} and {}", rest.join(", "), last),
+        _ => unset.join(" and "),
+    };
+    let mut missing: Vec<String> = Vec::new();
+    if !unset.is_empty() {
+        missing.push(format!("the {}{} not set", named, if 1 < unset.len() { " options are" } else { " option is" }));
+    }
+    if let Value::Str(feature) = getp(&mark, "feature") {
+        missing.push(format!("the {} feature is not active", feature));
+    }
+    if missing.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", missing.join(if 1 < unset.len() { ", and " } else { " and " }))
     }
 }

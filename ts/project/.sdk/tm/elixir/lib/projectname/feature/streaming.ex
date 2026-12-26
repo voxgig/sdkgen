@@ -48,8 +48,12 @@ defmodule ProjectName.Feature.Streaming do
           S.setprop(result, "stream", fn -> stream_items(f, result) end)
 
           client = S.getprop(f, "client")
-          track = F.track_node(client, "_streaming", S.jm(["opened", 0]))
-          S.setprop(track, "opened", S.getprop(track, "opened") + 1)
+
+          F.locked(f, fn ->
+            track = F.track_node(client, "_streaming", S.jm(["opened", 0]))
+            S.setprop(track, "opened", S.getprop(track, "opened") + 1)
+          end)
+
           nil
         end
       end
@@ -96,11 +100,10 @@ defmodule ProjectName.Feature.Streaming do
     opname in ops
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

@@ -63,24 +63,23 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
 
   def sign(ctx, url, fetchdef)
     fmt = @format
-    records = ProjectNameUtilities::OPTION
     testmode = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["testmode"]) == true
-    secret = ProjectNameUtilities.option(ctx, records["password"])
-
-    secrets = @client.instance_variable_get(:@_secrets)
-    held = secrets.respond_to?(:credential) ? secrets.credential : nil
-    ident = filled?(held) ? held : ProjectNameUtilities.option(ctx, records["apikey"])
+    scheme = ProjectNameHmacFeature.signing_scheme(ctx)
+    # Each read as the secrets feature resolved it, where it is on.
+    secret = ProjectNameUtilities.held_option(ctx, ProjectNameUtilities.slot_id(scheme, "secret"))
+    ident = ProjectNameUtilities.held_option(ctx, ProjectNameUtilities.slot_id(scheme, "id"))
     unless filled?(ident) && filled?(secret)
       return fetchdef, nil if testmode
       return nil, refuse(ctx, "hmac_credential",
-        "the hmac scheme signs with the #{records["apikey"]["path"]} and " \
-        "#{records["password"]["path"]} options, and " +
-        (filled?(ident) ? records["password"] : records["apikey"])["path"] + " is not set")
+        "the hmac scheme signs with the #{ProjectNameHmacFeature.slot_path(scheme, "id")} and " \
+        "#{ProjectNameHmacFeature.slot_path(scheme, "secret")} options, and " +
+        ProjectNameHmacFeature.slot_path(scheme, filled?(ident) ? "secret" : "id") + " is not set")
     end
 
     key = ProjectNameHmacFeature.key_bytes(secret, fmt["decode"])
     if key.nil?
-      return nil, refuse(ctx, "hmac_secret", "the #{records["password"]["path"]} option is not " + fmt["decode"])
+      return nil, refuse(ctx, "hmac_secret",
+        "the #{ProjectNameHmacFeature.slot_path(scheme, "secret")} option is not " + fmt["decode"])
     end
 
     hashed = fmt["sign"].include?("bodyhash") || fmt["value"].include?("bodyhash")
@@ -95,8 +94,8 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
       fetchdef = ProjectNameHmacFeature.with_body_type(fetchdef)
     end
 
-    seam = testmode ? { "now" => ProjectNameUtilities.option(ctx, records["system.now"]),
-                        "nonce" => ProjectNameUtilities.option(ctx, records["system.nonce"]) } : {}
+    seam = testmode ? { "now" => ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["system.now"]),
+                        "nonce" => ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["system.nonce"]) } : {}
     # Without a base, as in a test, the URL is a path alone.
     at = URI.parse(url.to_s)
     query = at.query.to_s
@@ -156,12 +155,23 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
     body.is_a?(String) ? body.b : body.to_s.encode(Encoding::UTF_8).b
   end
 
-  # The chosen scheme's format; nil where the client authenticates some other way.
+  # The scheme of the client's set that signs, and its format; nil where the
+  # client authenticates some other way.
+  def self.signing_scheme(ctx)
+    schemes = ProjectNameStruct.getprop(ProjectNameUtilities.auth_set(ctx), "scheme")
+    (schemes.is_a?(Array) ? schemes : []).find { |s| s.is_a?(Hash) && "hmac" == s["kind"] }
+  end
+
   def self.signing_format(ctx)
-    scheme = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["scheme"])
-    return nil if ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["auth"]).nil? ||
-                  !scheme.is_a?(Hash) || "hmac" != scheme["kind"]
-    scheme["hmac"]
+    scheme = signing_scheme(ctx)
+    scheme.nil? ? nil : scheme["hmac"]
+  end
+
+  # Where a caller sets the option a slot of the scheme reads.
+  def self.slot_path(scheme, slot)
+    id = ProjectNameUtilities.slot_id(scheme, slot) || slot
+    entry = ProjectNameUtilities::OPTION[id]
+    entry.nil? ? id : entry["path"]
   end
 
   def self.key_bytes(secret, decode)

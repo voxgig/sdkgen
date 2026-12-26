@@ -2,7 +2,9 @@ package utility
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,10 +18,8 @@ import (
 // {name} placeholders in a templated server URL (OpenAPI server variables).
 var serverVarRe = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
 
-var cleanSettings = []string{"active", "keys", "values", "mask", "hint", "min"}
-
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
-var schemeAuthKeys = []string{"prefix", "basic", "in", "name"}
+var schemeAuthKeys = []string{"prefix", "name"}
 
 // A credential is one by its record, wherever the model moves it.
 var secretOptions = optionsWhere(func(entry *core.OptionEntry) bool {
@@ -28,6 +28,11 @@ var secretOptions = optionsWhere(func(entry *core.OptionEntry) bool {
 
 var requiredOptions = optionsWhere(func(entry *core.OptionEntry) bool {
 	return entry.Required
+})
+
+// The options whose type the spec cannot default: lists and integers.
+var typedOptions = optionsWhere(func(entry *core.OptionEntry) bool {
+	return entry.Active && nil != entry.Default
 })
 
 func canonNumbers(node any) {
@@ -69,9 +74,6 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 
 	opts := vs.Clone(options).(map[string]any)
 
-	authval, authgiven := core.OptionLookup(options, core.OptionPath("auth"))
-	authsuppressed := authgiven && authval == nil
-
 	config := ctx.Config
 	if config == nil {
 		config = map[string]any{}
@@ -86,21 +88,22 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	}
 	given := options
 
-	// The registry exists BEFORE validation, fed from the raw input, so the
-	// constructor's own rejection of a mistyped credential is clean too.
-	cleanraw := map[string]any{}
-	for _, layer := range []map[string]any{core.OPTSPEC, cfgopts, opts} {
+	// Registered BEFORE validation, so refusing a mistyped credential is clean too.
+	cleandefaults := cleanDefaults()
+	cleanopts := cleanDefaults()
+	for _, layer := range []map[string]any{cfgopts, opts} {
 		for _, key := range cleanSettings {
-			if val, set := core.OptionLookup(layer, core.OptionPath("clean."+key)); set {
-				cleanraw[key] = val
+			val := readOption(layer, "clean."+key)
+			if nil != val && core.KindOf(val) == core.KindOf(cleandefaults[key]) {
+				cleanopts[key] = val
 			}
 		}
 	}
-	cleancfg := makeCleanConfig(cleanraw)
+	cleancfg := makeCleanConfig(cleanopts)
 	cleanctx := &core.Context{CleanCfg: cleancfg}
-	cleanAddOptions(cleanctx, cleanOmitSettings(opts))
+	cleanAddSettings(cleanctx, opts)
 	for _, block := range []map[string]any{cfgopts, opts} {
-		for _, s := range cleanSplit(readOption(block, "clean.values")) {
+		for _, s := range cleanValues(readOption(block, "clean.values")) {
 			cleancfg.add(s)
 		}
 	}
@@ -130,32 +133,67 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	}
 	addSecrets(cleancfg, opts)
 
-	// Refused before validation: a moved or retired option, naming where it is set now.
+	// Refused before validation: an option in a former form, at a former path,
+	// or retired, naming what to set now.
 	if refused := core.RefusedOption(opts); nil != refused {
-		if refused.Moved {
-			return nil, cleanUtil(cleanctx, core.NewProjectNameError("option_moved",
-				sdkname+": the "+refused.At+" option has moved: set "+refused.Entry.Path+" instead",
-				ctx)).(*core.ProjectNameError)
-		}
-		reason := ""
-		if "" != *refused.Entry.Retired {
-			reason = ": " + *refused.Entry.Retired
-		}
-		return nil, cleanUtil(cleanctx, core.NewProjectNameError("option_retired",
-			sdkname+": the "+refused.At+" option is retired"+reason, ctx)).(*core.ProjectNameError)
+		return nil, cleanUtil(cleanctx, core.NewProjectNameError(refused.Code,
+			sdkname+": the "+refused.At+" option "+refused.Text, ctx)).(*core.ProjectNameError)
 	}
 
-	if fm, ok := featureDefaults(core.ToMapAny(config["feature"]), opts["feature"]); ok {
-		opts["feature"] = fm
+	// Either switch puts the client in test mode; the mock transport is on
+	// unless the caller switched the feature off itself.
+	if true == readOption(opts, "test.active") && nil != core.ToMapAny(config["feature"])["test"] {
+		if _, set := core.OptionLookup(opts, core.FeaturePath("test", "active")); !set {
+			placeOption(opts, core.FeaturePath("test", "active"), true)
+		}
 	}
 
-	// The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-	scheme, serr := authScheme(ctx, cleanctx, config, given, sdkname)
+	// The chosen set's auth options and exchange sit beneath the caller's, as
+	// the primary's do. A set of several schemes places each where the API
+	// declares it.
+	chosen, serr := authSet(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
 	if serr != nil {
 		return nil, serr
 	}
-	if sauth := core.ToMapAny(scheme["auth"]); sauth != nil {
-		cfgopts = schemeAuth(cfgopts, sauth)
+	var set map[string]any
+	if nil != chosen {
+		set = chosen.set
+	}
+	if nil != set {
+		schemes := core.SetSchemes(set)
+		var lone map[string]any
+		if 1 == len(schemes) {
+			lone = schemes[0]
+		}
+		setname, _ := set["name"].(string)
+		if nil == lone {
+			for _, key := range schemeAuthKeys {
+				if val := readOption(given, "auth."+key); nil != val && "" != val {
+					return nil, cleanUtil(cleanctx, core.NewProjectNameError("set_placement",
+						sdkname+": the auth set '"+setname+"' places each of its schemes where the API "+
+							"declares it, so it takes no "+core.OptionPath("auth."+key)+" option",
+						ctx)).(*core.ProjectNameError)
+				}
+			}
+			_, hassecrets := core.ToMapAny(config["feature"])["secrets"]
+			if secretname, _ := core.OptionWalk(opts, core.FeaturePath("secrets", "name")).(string); hassecrets &&
+				"" != secretname {
+				return nil, cleanUtil(cleanctx, core.NewProjectNameError("secrets_name",
+					sdkname+": the auth set '"+setname+"' asks the secrets feature for each of its "+
+						"credentials by its option's id, so it takes no "+core.FeaturePath("secrets", "name")+
+						" option", ctx)).(*core.ProjectNameError)
+			}
+		}
+		if nil == lone {
+			cfgopts = schemeAuth(cfgopts, map[string]any{})
+		} else if lauth := core.ToMapAny(lone["auth"]); nil != lauth {
+			cfgopts = schemeAuth(cfgopts, lauth)
+		}
+		config, cfgopts = setExchange(config, cfgopts, set)
+	}
+
+	if fdefaults := featureDefaults(core.ToMapAny(config["feature"]), opts["feature"]); nil != fdefaults {
+		opts["feature"] = fdefaults
 	}
 
 	if customUtils := core.ToMapAny(readOption(opts, "utility")); customUtils != nil {
@@ -169,25 +207,30 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	optspec := core.OPTSPEC
-
-	// Kept aside from merge and validation; nil is the SDK's own transport.
+	// Kept aside from validation; nil is the SDK's own transport.
 	sysFetch := readOption(opts, "system.fetch")
 
-	// Clone the config side before merging: `config` is a process-wide
-	// singleton (see core.SharedConfig), and Merge would otherwise use its
-	// nested maps as merge TARGETS, carrying one instance's options into the next.
-	merged := vs.Merge([]any{map[string]any{}, vs.Clone(cfgopts), opts})
+	// Cloned: the process-wide config (see core.SharedConfig) must not carry
+	// one client's options into the next.
+	beneath := vs.Clone(cfgopts)
+	// A header of the caller's replaces the default of its name in any case.
+	for name := range core.ToMapAny(readOption(opts, "headers")) {
+		core.DropHeaders(core.ToMapAny(readOption(beneath, "headers")), strings.ToLower(name))
+	}
+	merged := overlay(beneath, opts).(map[string]any)
+	for _, entry := range typedOptions {
+		if _, set := core.OptionLookup(merged, entry.Path); !set {
+			placeOption(merged, entry.Path, vs.Clone(entry.Default))
+		}
+	}
 
 	// To reflect a json.Number is a string, so the validator refuses one where
 	// the feature readers accept it. Canonicalise first: options decoded with
 	// UseNumber() are otherwise judged by a rule nothing else applies.
 	canonNumbers(merged)
-	if mm, ok := merged.(map[string]any); ok {
-		addSecrets(cleancfg, mm)
-	}
+	addSecrets(cleancfg, merged)
 
-	validated, verr := vs.Validate(merged, givenOptspec(optspec, merged))
+	validated, verr := vs.Validate(merged, givenOptspec(core.OPTSPEC, merged))
 	if verr != nil {
 		return nil, cleanUtil(cleanctx,
 			core.NewProjectNameError("options_invalid", verr.Error(), nil)).(*core.ProjectNameError)
@@ -198,16 +241,17 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		placeOption(opts, core.OptionPath("system.fetch"), sysFetch)
 	}
 
-	// Restore the suppression the optspec default would otherwise erase.
-	if authsuppressed {
-		placeOption(opts, core.OptionPath("auth"), nil)
-	}
+	authoff := false == readOption(opts, "auth.active")
 
 	testmode := true == readOption(opts, "test.active") ||
 		true == readOption(opts, "feature.test.active")
 
 	if !testmode {
 		for _, entry := range requiredOptions {
+			// A feature's option is required only where that feature is active.
+			if "" != entry.Feature && !featureActive(opts, entry.Feature) {
+				continue
+			}
 			if val := core.OptionWalk(opts, entry.Path); nil == val || "" == val {
 				return nil, cleanUtil(cleanctx, core.NewProjectNameError("option_required",
 					sdkname+": the "+entry.Path+" option is required", ctx)).(*core.ProjectNameError)
@@ -216,19 +260,18 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	// A server named by the caller gives the base URL, unless the caller gave
-	// one, and its own variables' defaults.
-	server := core.ToMapAny(readOption(opts, "server.name"))
+	// one, and its variables' defaults, beneath the caller's.
+	variables := readOption(opts, "server.variable")
 	if named, ok := readOption(given, "server.name").(string); ok {
 		var found map[string]any
 		names := []string{}
 		servers, _ := config["servers"].([]any)
 		for _, s := range servers {
 			sm := core.ToMapAny(s)
-			if sn, _ := sm["name"].(string); sn != "" {
-				names = append(names, sn)
-				if nil == found && named == sn {
-					found = sm
-				}
+			sn, _ := sm["name"].(string)
+			names = append(names, sn)
+			if nil == found && named == sn {
+				found = sm
 			}
 		}
 		if nil == found {
@@ -243,30 +286,37 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		if givenbase, _ := readOption(given, "base").(string); "" == givenbase {
 			placeOption(opts, core.OptionPath("base"), found["url"])
 		}
-		server = core.ToMapAny(found["variables"])
+		own, _ := vs.Clone(found["variables"]).(map[string]any)
+		if nil == own {
+			own = map[string]any{}
+		}
+		variables = own
+		if gvars, set := core.OptionLookup(given, core.OptionPath("server.variable")); set {
+			variables = overlay(own, vs.Clone(gvars))
+		}
+		placeOption(opts, core.OptionPath("server.variable"), variables)
 	}
 
 	if base, ok := readOption(opts, "base").(string); ok && strings.Contains(base, "{") {
-		missing := ""
+		vars := core.ToMapAny(variables)
+		var unfilled error
 		resolved := serverVarRe.ReplaceAllStringFunc(base, func(ph string) string {
 			name := ph[1 : len(ph)-1]
-			val, _ := server[name].(string)
-			if val == "" {
+			val, _ := vars[name].(string)
+			if "" == val && nil == unfilled {
 				if testmode {
 					return "test-" + name
 				}
-				if missing == "" {
-					missing = name
-				}
+				unfilled = cleanUtil(cleanctx, core.NewProjectNameError("server_var_required",
+					sdkname+": the server variable '"+name+"' is required: "+
+						"the API base URL is '"+base+"' — pass "+
+						passedOption(core.OptionPath("server.variable"), "{ "+name+": '...' }")+
+						" in the SDK options", ctx)).(*core.ProjectNameError)
 			}
 			return val
 		})
-		if missing != "" {
-			return nil, core.NewProjectNameError("server_var_required",
-				sdkname+": the server variable '"+missing+"' is required: "+
-					"the API base URL is '"+base+"' — pass "+
-					passedOption(core.OptionPath("server.name"),
-						`map[string]any{"`+missing+`": "..."}`)+" in the SDK options", ctx)
+		if nil != unfilled {
+			return nil, unfilled
 		}
 		placeOption(opts, core.OptionPath("base"), resolved)
 	}
@@ -307,39 +357,71 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	// Refused without the credential the scheme needs, unless auth is off,
-	// the client is in test mode, or the secrets feature supplies it later.
-	needed := []string{}
-	credential, _ := config["credential"].([]any)
-	if sc, ok := scheme["credential"].([]any); ok {
-		credential = sc
-	}
-	for _, n := range credential {
-		path, _ := n.(string)
-		if val, _ := core.OptionWalk(opts, path).(string); "" == val {
-			needed = append(needed, path)
+	// Where the project requires its credential, a client is refused without
+	// the chosen set's, unless auth is off, the client is in test mode, or the
+	// secrets or station feature supplies it later. With none chosen, every set
+	// is named.
+	sets, _ := config["sets"].([]any)
+	required := []map[string]any{}
+	for _, s := range sets {
+		if sm := core.ToMapAny(s); 0 < len(stringList(sm["credential"])) {
+			required = append(required, sm)
 		}
 	}
-	if 0 < len(needed) && !authsuppressed && !testmode && !secretsActive(opts) {
-		plural := ""
-		if 1 < len(needed) {
-			plural = "s"
+	credential := stringList(config["credential"])
+	if nil != set {
+		credential = []string{}
+		for _, id := range stringList(set["credential"]) {
+			credential = append(credential, core.OptionPath(id))
+		}
+	}
+	missing := []string{}
+	for _, path := range credential {
+		if val, _ := core.OptionWalk(opts, path).(string); "" == val {
+			missing = append(missing, path)
+		}
+	}
+	if 0 < len(missing) && !authoff && !testmode && !secretsActive(opts) {
+		words := ""
+		if nil != chosen && "first" == chosen.by && 1 < len(required) {
+			each := []string{}
+			for _, s := range required {
+				ids := []string{}
+				for _, id := range stringList(s["credential"]) {
+					ids = append(ids, "`"+core.OptionPath(id)+"`")
+				}
+				each = append(each, strings.Join(ids, " and "))
+			}
+			words = "set " + strings.Join(each, ", or ")
+		} else {
+			plural := ""
+			if 1 < len(missing) {
+				plural = "s"
+			}
+			words = "set the " + strings.Join(missing, " and ") + " option" + plural
 		}
 		return nil, cleanUtil(cleanctx, core.NewProjectNameError("auth_required",
-			sdkname+": the API requires a credential: set the "+strings.Join(needed, " and ")+
-				" option"+plural+", or, for a client that calls only endpoints needing no "+
-				"credential, pass \""+core.OptionPath("auth")+"\": nil", ctx)).(*core.ProjectNameError)
+			sdkname+": the API requires a credential: "+words+", or, for a client that calls "+
+				"only endpoints needing no credential, set "+core.OptionPath("auth.active")+" to false",
+			ctx)).(*core.ProjectNameError)
 	}
 
-	if scheme != nil && !authsuppressed {
-		placeOption(opts, core.OptionPath("auth.scheme"), scheme["name"])
+	if nil != set && !authoff {
+		placeOption(opts, core.OptionPath("auth.scheme"), set["name"])
+		var signs map[string]any
+		for _, s := range core.SetSchemes(set) {
+			if "hmac" == s["kind"] {
+				signs = s
+				break
+			}
+		}
 		hmacon := true == readOption(opts, "feature.hmac.active")
-		if "hmac" == scheme["kind"] && !testmode && !hmacon {
+		if 0 < len(stringList(set["credential"])) && nil != signs && !testmode && !hmacon {
 			which := "is not in this SDK:"
 			if _, has := core.ToMapAny(config["feature"])["hmac"]; has {
 				which = "is not active: set " + core.FeaturePath("hmac", "active") + ", or"
 			}
-			name, _ := scheme["name"].(string)
+			name, _ := signs["name"].(string)
 			return nil, cleanUtil(cleanctx, core.NewProjectNameError("hmac_inactive",
 				sdkname+": the auth scheme '"+name+"' signs every request, and the hmac "+
 					"feature that signs "+which+" choose another scheme with "+
@@ -409,22 +491,22 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		featureorder = append(featureorder, ordered...)
 	}
 
-	// Beside the options, not in them: OptionsMap hands them to callers.
+	// Beside the options, not in them: Options() hands them to callers.
 	ctx.CleanCfg = cleancfg
 
 	// Again over the merged result: the config's own defaults can carry one.
-	cleanAddOptions(cleanctx, cleanOmitSettings(opts))
+	cleanAddSettings(cleanctx, opts)
 
-	var derivedScheme any
-	if scheme != nil && !authsuppressed {
-		derivedScheme = vs.Clone(scheme)
+	var derivedSet any
+	if nil != set && !authoff {
+		derivedSet = vs.Clone(set)
 	}
 
 	// Last, once the options are final: each is read here, once, by its path.
 	ctx.Optable = core.MakeOptionTable(opts, core.OptionDerived{
 		FeatureOrder: featureorder,
 		TestMode:     testmode,
-		Scheme:       derivedScheme,
+		Set:          derivedSet,
 		AllowMethod:  core.AllowSet(readOption(opts, "allow.method")),
 		AllowOp:      core.AllowSet(readOption(opts, "allow.op")),
 	})
@@ -432,11 +514,24 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	return opts, nil
 }
 
+// The over values on base, which it changes: maps merge at every depth, and
+// anything else, a list among them, replaces what is beneath it.
+func overlay(base any, over any) any {
+	bm, bok := base.(map[string]any)
+	om, ook := over.(map[string]any)
+	if !bok || !ook {
+		return over
+	}
+	for key, val := range om {
+		bm[key] = overlay(bm[key], val)
+	}
+	return bm
+}
+
 // A copy of the config's options with the primary's auth options replaced by
 // the scheme's, each at its option's path.
 func schemeAuth(cfgopts map[string]any, auth map[string]any) map[string]any {
 	out := vs.Clone(cfgopts).(map[string]any)
-	placeOption(out, core.OptionPath("auth"), map[string]any{})
 	for _, key := range schemeAuthKeys {
 		if val, has := auth[key]; has {
 			placeOption(out, core.OptionPath("auth."+key), val)
@@ -452,15 +547,18 @@ func readOption(m any, id string) any {
 	return core.OptionWalk(m, core.OptionPath(id))
 }
 
-// Sets a value at a path, making the maps on the way.
+// Sets a value at a path, making the maps absent on the way. A value on the
+// way that is not a map is left for validation to refuse.
 func placeOption(m map[string]any, path string, value any) {
 	keys := strings.Split(path, ".")
 	node := m
 	for _, key := range keys[:len(keys)-1] {
+		if nil == node[key] {
+			node[key] = map[string]any{}
+		}
 		next, ok := node[key].(map[string]any)
 		if !ok {
-			next = map[string]any{}
-			node[key] = next
+			return
 		}
 		node = next
 	}
@@ -486,14 +584,15 @@ func addSecrets(cfg *cleanConfig, opts map[string]any) {
 	}
 }
 
-// A value as a caller passes it at a path: "a": map[string]any{"b": value}.
+// A value as a caller passes it at a path, in the words every target's
+// message uses: `{ a: { b: value } }`.
 func passedOption(path string, value string) string {
 	keys := strings.Split(path, ".")
 	out := value
-	for i := len(keys) - 1; 0 < i; i-- {
-		out = `map[string]any{"` + keys[i] + `": ` + out + `}`
+	for i := len(keys) - 1; 0 <= i; i-- {
+		out = "{ " + keys[i] + ": " + out + " }"
 	}
-	return `"` + keys[0] + `": ` + out
+	return out
 }
 
 func optionsWhere(keep func(entry *core.OptionEntry) bool) []*core.OptionEntry {
@@ -507,94 +606,244 @@ func optionsWhere(keep func(entry *core.OptionEntry) bool) []*core.OptionEntry {
 	return out
 }
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-func authScheme(ctx *core.Context, cleanctx *core.Context, config map[string]any,
-	given map[string]any, sdkname string) (map[string]any, error) {
-	schemes, _ := config["schemes"].([]any)
-	authval, authgiven := core.OptionLookup(given, core.OptionPath("auth"))
-	if (authgiven && authval == nil) || 0 == len(schemes) {
+// The set the caller names, else the server in use's, else the first whose
+// every credential has a value, else the first.
+type chosenSet struct {
+	set map[string]any
+	by  string
+}
+
+func authSet(ctx *core.Context, cleanctx *core.Context, config map[string]any, given map[string]any,
+	opts map[string]any, cfgopts map[string]any, sdkname string) (*chosenSet, error) {
+	sets, _ := config["sets"].([]any)
+	if false == readOption(given, "auth.active") || 0 == len(sets) {
 		return nil, nil
 	}
 
 	servers, _ := config["servers"].([]any)
 	var server map[string]any
-	if want, ok := readOption(given, "server.name").(string); ok {
+	if named, ok := readOption(given, "server.name").(string); ok {
 		for _, s := range servers {
-			if sm := core.ToMapAny(s); want == sm["name"] {
+			if sm := core.ToMapAny(s); named == sm["name"] {
 				server = sm
 				break
 			}
 		}
-	} else if base, _ := readOption(given, "base").(string); "" == base && 0 < len(servers) {
+	} else if givenbase, _ := readOption(given, "base").(string); "" == givenbase && 0 < len(servers) {
 		server = core.ToMapAny(servers[0])
 	}
 	name, _ := readOption(given, "auth.scheme").(string)
 	if "" == name {
-		name, _ = server["scheme"].(string)
+		if served, ok := server["set"].(string); ok {
+			name = served
+		} else {
+			name, _ = server["scheme"].(string)
+		}
 	}
-	if "" == name {
-		return core.ToMapAny(schemes[0]), nil
+	if "" != name {
+		found, err := namedSet(ctx, cleanctx, sets, name, sdkname)
+		if nil != err {
+			return nil, err
+		}
+		return &chosenSet{set: found, by: "name"}, nil
 	}
 
-	// A declared name, else a kind exactly one scheme has.
-	var found map[string]any
-	kinded := []string{}
-	names := []string{}
-	for _, s := range schemes {
+	value := func(id string) bool {
+		if "" == id {
+			return false
+		}
+		val := core.OptionWalk(opts, core.OptionPath(id))
+		if nil == val {
+			val = core.OptionWalk(cfgopts, core.OptionPath(id))
+		}
+		text, _ := val.(string)
+		return "" != text
+	}
+	for _, s := range sets {
 		sm := core.ToMapAny(s)
-		sname, _ := sm["name"].(string)
-		if "" != sname {
-			names = append(names, sname)
+		met := true
+		for _, scheme := range core.SetSchemes(sm) {
+			met = met && schemeMet(scheme, value)
 		}
-		if nil == found && name == sname {
-			found = sm
-		}
-		if name == sm["kind"] {
-			kinded = append(kinded, sname)
+		if met {
+			return &chosenSet{set: sm, by: "met"}, nil
 		}
 	}
-	if nil == found && 1 == len(kinded) {
-		for _, s := range schemes {
-			if sm := core.ToMapAny(s); name == sm["kind"] {
-				found = sm
+	return &chosenSet{set: core.ToMapAny(sets[0]), by: "first"}, nil
+}
+
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+func schemeMet(scheme map[string]any, value func(id string) bool) bool {
+	slot := core.ToMapAny(scheme["slot"])
+	id := func(key string) string {
+		text, _ := slot[key].(string)
+		return text
+	}
+	switch scheme["kind"] {
+	case "client":
+		return value(id("token")) || (value(id("id")) && value(id("secret")))
+	case "refresh":
+		return value(id("token")) || value(id("refresh"))
+	}
+	for key := range slot {
+		if !value(id(key)) {
+			return false
+		}
+	}
+	return true
+}
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+func namedSet(ctx *core.Context, cleanctx *core.Context, sets []any, name string,
+	sdkname string) (map[string]any, error) {
+	key := func(n string) string {
+		parts := strings.Split(n, "+")
+		sort.Strings(parts)
+		return strings.Join(parts, "+")
+	}
+	for _, s := range sets {
+		sm := core.ToMapAny(s)
+		if setname, _ := sm["name"].(string); key(name) == key(setname) {
+			return sm, nil
+		}
+	}
+
+	declared := false
+	kinded := []string{}
+	for _, s := range sets {
+		for _, scheme := range core.SetSchemes(core.ToMapAny(s)) {
+			sname, _ := scheme["name"].(string)
+			declared = declared || name == sname
+			if name == scheme["kind"] && !slices.Contains(kinded, sname) {
+				kinded = append(kinded, sname)
 			}
 		}
 	}
-	if nil == found && 1 < len(kinded) {
-		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_ambiguous",
-			sdkname+": the API declares "+strconv.Itoa(len(kinded))+" '"+name+
-				"' schemes: name one of "+strings.Join(kinded, ", "), ctx)).(*core.ProjectNameError)
+	holding := func(names []string) []string {
+		out := []string{}
+		for _, s := range sets {
+			sm := core.ToMapAny(s)
+			for _, scheme := range core.SetSchemes(sm) {
+				if sname, _ := scheme["name"].(string); slices.Contains(names, sname) {
+					setname, _ := sm["name"].(string)
+					out = append(out, setname)
+					break
+				}
+			}
+		}
+		return out
 	}
-	if nil == found {
-		declared := "none"
-		if 0 < len(names) {
-			declared = strings.Join(names, ", ")
+
+	if declared || 1 == len(kinded) {
+		scheme := name
+		if !declared {
+			scheme = kinded[0]
+		}
+		for _, s := range sets {
+			sm := core.ToMapAny(s)
+			if schemes := core.SetSchemes(sm); 1 == len(schemes) && scheme == schemes[0]["name"] {
+				return sm, nil
+			}
+		}
+		sending := holding([]string{scheme})
+		which := "one of the sets "
+		if 1 == len(sending) {
+			which = "the set "
+		}
+		quoted := []string{}
+		for _, n := range sending {
+			quoted = append(quoted, "'"+n+"'")
 		}
 		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_unknown",
-			sdkname+": no auth scheme is named '"+name+"': the API declares "+declared,
-			ctx)).(*core.ProjectNameError)
+			sdkname+": no set sends the auth scheme '"+scheme+"' alone: name "+which+
+				strings.Join(quoted, ", "), ctx)).(*core.ProjectNameError)
 	}
 
-	// PrepareAuth places a credential where the primary scheme does, and nowhere else.
-	where := func(auth any) string {
-		if in, _ := core.ToMapAny(auth)["in"].(string); "" != in {
-			return in
+	if 1 < len(kinded) {
+		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_ambiguous",
+			sdkname+": the API declares "+strconv.Itoa(len(kinded))+" '"+name+
+				"' schemes: name one of "+strings.Join(holding(kinded), ", "), ctx)).(*core.ProjectNameError)
+	}
+
+	names := []string{}
+	for _, s := range sets {
+		if setname, _ := core.ToMapAny(s)["name"].(string); "" != setname {
+			names = append(names, setname)
 		}
-		return "header"
 	}
-	primary, _ := readOption(config["options"], "auth.in").(string)
-	if "" == primary {
-		primary = "header"
+	declares := "none"
+	if 0 < len(names) {
+		declares = strings.Join(names, ", ")
 	}
-	if "hmac" != found["kind"] && where(found["auth"]) != primary {
-		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_placement",
-			sdkname+": the auth scheme '"+name+"' sends its credential in the "+
-				where(found["auth"])+", and this client places one in the "+primary,
-			ctx)).(*core.ProjectNameError)
-	}
+	return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_unknown",
+		sdkname+": no auth scheme is named '"+name+"': the API declares "+declares,
+		ctx)).(*core.ProjectNameError)
+}
 
-	return found, nil
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key bound to an option of its own goes to that option. The
+// config is shared by every client, so the maps on the way are copied.
+func setExchange(config map[string]any, cfgopts map[string]any,
+	set map[string]any) (map[string]any, map[string]any) {
+	var scheme, exchange map[string]any
+	for _, one := range core.SetSchemes(set) {
+		if exchange = core.ToMapAny(one["exchange"]); nil != exchange {
+			scheme = one
+			break
+		}
+	}
+	feature := core.ToMapAny(config["feature"])
+	secrets := core.ToMapAny(feature["secrets"])
+	fopts := core.ToMapAny(secrets["options"])
+	if nil == exchange || nil == fopts {
+		return config, cfgopts
+	}
+	block := core.FeaturePath("secrets", "exchange")
+	own := map[string]any{}
+	placed := cfgopts
+	copied := false
+	for _, key := range vs.KeysOf(exchange) {
+		at := core.FeaturePath("secrets", "exchange."+key)
+		if bound, ok := core.ToMapAny(scheme["slot"])["scope"].(string); "scope" == key && ok {
+			at = core.OptionPath(bound)
+		}
+		if block+"."+key == at {
+			own[key] = vs.Clone(exchange[key])
+		} else {
+			if !copied {
+				placed = vs.Clone(cfgopts).(map[string]any)
+				copied = true
+			}
+			placeOption(placed, at, vs.Clone(exchange[key]))
+		}
+	}
+	beneath, _ := vs.Clone(fopts["exchange"]).(map[string]any)
+	if nil == beneath {
+		beneath = map[string]any{}
+	}
+	options := maps.Clone(fopts)
+	options["exchange"] = overlay(beneath, own)
+	nsecrets := maps.Clone(secrets)
+	nsecrets["options"] = options
+	nfeature := maps.Clone(feature)
+	nfeature["secrets"] = nsecrets
+	nconfig := maps.Clone(config)
+	nconfig["feature"] = nfeature
+	return nconfig, placed
+}
+
+// The strings a list holds.
+func stringList(list any) []string {
+	items, _ := list.([]any)
+	out := []string{}
+	for _, item := range items {
+		if text, ok := item.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
 }
 
 // The spec less the optional entries the options leave out, one per set:
@@ -661,50 +910,42 @@ func optionalEntry(spec any) bool {
 		"`$NIL`" == vs.GetElem(spec, -1) && 1 == len(count) && (1.0 == least || 1 == least)
 }
 
-// The model's options for a feature sit beneath the caller's, key by key: a
-// key the caller sets replaces the default whole, so a list is never merged.
-func featureDefaults(cfgfeature map[string]any, feature any) (map[string]any, bool) {
+// The model's options for a feature sit beneath the caller's.
+func featureDefaults(cfgfeature map[string]any, feature any) any {
+	given, ok := feature.(map[string]any)
+	if nil != feature && !ok {
+		return feature
+	}
 	out := map[string]any{}
-	if feature != nil {
-		fm, ok := feature.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		for k, v := range fm {
-			out[k] = v
-		}
+	for k, v := range given {
+		out[k] = v
 	}
 	for name, fdef := range cfgfeature {
-		dflt := core.ToMapAny(core.ToMapAny(fdef)["options"])
-		given, named := out[name]
-		if dflt == nil || (!named && dflt["active"] != true) {
+		dflt, ok := core.ToMapAny(fdef)["options"].(map[string]any)
+		fopts, named := out[name]
+		if !ok || (nil == fopts && true != dflt["active"]) {
 			continue
 		}
-		gm := map[string]any{}
-		if named && given != nil {
-			if gm, _ = given.(map[string]any); gm == nil {
-				continue
-			}
+		if _, ismap := fopts.(map[string]any); nil != fopts && !ismap {
+			continue
 		}
-		merged := vs.Clone(dflt).(map[string]any)
-		for k, v := range gm {
-			merged[k] = v
+		if named {
+			out[name] = overlay(vs.Clone(dflt), fopts)
+		} else {
+			out[name] = vs.Clone(dflt)
 		}
-		out[name] = merged
 	}
-	return out, true
+	if nil == feature && 0 == len(out) {
+		return nil
+	}
+	return out
 }
 
-// A feature's name is not a field name: only the sensitive names inside its
-// settings count, so `secrets` does not make every setting a secret. Entity
-// blocks (per-entity settings, seeded records) hold no credential, and nor do
-// rbac's rules, keyed by entity and operation names.
-func cleanAddOptions(ctx *core.Context, opts map[string]any) {
-	top := cleanOmit(opts, "feature", "entity")
-	if test, ok := top["test"]; ok {
-		top["test"] = cleanPlain(test, "")
-	}
-	cleanAddSensitive(ctx, top)
+// Registration skips rbac's rules, keyed by entity and op names, the test
+// feature's entity data, and the clean settings wherever the model places
+// them. The keys under `feature` name features, not fields: `secrets` is no secret.
+func cleanAddSettings(ctx *core.Context, opts map[string]any) {
+	cleanAddSensitive(ctx, cleanOmitSettings(cleanOmit(opts, "feature")))
 	switch feature := opts["feature"].(type) {
 	case map[string]any:
 		for name, fopts := range feature {
@@ -768,8 +1009,13 @@ func cleanOmitAt(m map[string]any, path []string) map[string]any {
 	return out
 }
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 func secretsActive(options map[string]any) bool {
 	return core.SecretsActive(&core.Context{Options: options})
+}
+
+// Whether the constructor turns a feature on, asked before there is a table.
+func featureActive(options map[string]any, name string) bool {
+	return true == core.FeatureOption(&core.Context{Options: options}, name, "active")
 }

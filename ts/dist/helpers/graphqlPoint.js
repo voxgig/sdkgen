@@ -8,6 +8,7 @@ exports.primaryPoint = primaryPoint;
 exports.graphqlDirectSkip = graphqlDirectSkip;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
+const sentArg_1 = require("./sentArg");
 function pointIsGraphql(point) {
     return 'graphql' === point?.k;
 }
@@ -39,7 +40,7 @@ function ownField(point, entityName, opname) {
         snake === entityName;
 }
 function pointExist(point) {
-    const exist = point?.q?.exist;
+    const exist = (0, sentArg_1.pointSelect)(point)?.exist;
     return Array.isArray(exist) ? exist.map(String) : [];
 }
 // Ahead of every earlier point a call reaching it would select first; a

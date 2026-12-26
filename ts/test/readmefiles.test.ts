@@ -5,7 +5,7 @@ import { Jostraca, Project, Folder, File, names } from 'jostraca'
 import { memfs } from 'memfs'
 
 import {
-  ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fileMethods, slotMedia, entitySlots,
+  ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fieldsComment, fileMethods, slotMedia, entitySlots,
   fileExampleVarName,
 } from '../dist/sdkgen.js'
 import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
@@ -97,6 +97,29 @@ describe('readme files', () => {
     const without = bodyNote(op, { values: 'x', tier: 'streamed', feature: false })
     ok(!without.includes('binary'), without)
     ok(without.startsWith('Sends its body unencoded'), without)
+  })
+
+
+  test('bodyNote says where an operation declares no body', () => {
+    const note = (points: any) => bodyNote({ points }, { values: 'x' })
+    const none = 'Declares no request body: a call sends one, as JSON, only for a name that is ' +
+      'none of the operation\'s arguments.\n\n'
+    deepStrictEqual(note([{ m: 'POST', nb: true }]), none)
+    deepStrictEqual(note([{ m: 'POST', nb: true }, { m: 'POST', a: false }]), none)
+    // Nor where another endpoint declares one, the model does not say, or a GraphQL document goes out.
+    deepStrictEqual(note([{ m: 'POST', nb: true }, { m: 'PUT', bf: ['title'] }]), '')
+    deepStrictEqual(note([{ m: 'POST' }]), '')
+    deepStrictEqual(note([{ m: 'POST', k: 'graphql', nb: true }]), '')
+    deepStrictEqual(note([]), '')
+  })
+
+
+  test('fieldsComment ends an update\'s example, but one that declares no body', () => {
+    const update = { points: [{ m: 'PUT', bf: ['title'] }, { m: 'PUT', nb: true }] }
+    strictEqual(fieldsComment(update, 'update', '  // '), '  // Fields to update\n')
+    strictEqual(fieldsComment(update, 'patch', '  (* ', ' *)'), '  (* Only the fields to change *)\n')
+    strictEqual(fieldsComment({ points: [{ m: 'PUT', nb: true }] }, 'update', '  // '), '')
+    strictEqual(fieldsComment(undefined, 'update', '  // '), '  // Fields to update\n')
   })
 
 

@@ -114,7 +114,7 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
 
   val allowop = Option.option(ctx, Option.DERIVED.allowop)
   if (opKeys(ctx).none { Option.allows(allowop, it) }) {
-    val allowOp = Option.option(ctx, Option.OPTION["allow.op"]) as? String ?: ""
+    val allowOp = Option.listText(Option.option(ctx, Option.OPTION["allow.op"]))
     val action = opAction(ctx)
     throw ctx.makeError(
       "point_op_allow",

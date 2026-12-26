@@ -1,7 +1,7 @@
 import { Context } from '../types'
 
 import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
-import { RAW_BODY, isRawRequest } from './MediaUtility'
+import { RAW_BODY, isRawRequest, isRawValue } from './MediaUtility'
 
 function prepareBody(ctx: Context) {
   const op = ctx.op
@@ -41,7 +41,14 @@ function prepareBody(ctx: Context) {
     body = matchBody(ctx)
   }
 
-  return body
+  return 'none' === ctx.point?.body?.kind ? undeclaredBody(ctx, body) : body
+}
+
+
+// The definition declares no body, so one goes out only where the call gives more
+// than the operation's arguments.
+function undeclaredBody(ctx: Context, body: any): any {
+  return isRawValue(body) || !ctx.utility.struct.isempty(body) ? body : undefined
 }
 
 

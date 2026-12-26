@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, pickExampleEntity, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,21 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { perlStringLiteral } from './utility_perl'
+import { testExample } from './utility_perl'
 
 import { LANG } from './Language_perl'
-
-
-// A type-correct Perl literal for a field's canonical type.
-function perlLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'undef'
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return '1'
-  if ('ARRAY' === k) return '[]'
-  if ('OBJECT' === k) return '{}'
-  return "'example'"
-}
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -32,37 +20,17 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
   // Pick an entity with a real op (prefer a read op) — never fabricate a
   // `load` on an op-less entity.
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
+  const { client, arg, seeded } = testExample(model, exampleEntity, primaryOp)
 
   Content(`\`\`\`perl
 use lib '${target.name}/lib';
 use ${model.const.Name}SDK;
 
-my $client = ${model.const.Name}SDK->test(undef, undef);
+${seeded ? '# Seed fixture data so offline calls resolve without a live server.\n' : ''}my $client = ${client};
 `)
 
   if (exampleEntity && primaryOp) {
     const eName = nom(exampleEntity, 'Name')
-    const idF = entityIdField(exampleEntity)
-    const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-    let arg = ''
-    if (isMatchOp || ('list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length)) {
-      // Every REQUIRED match key (id first) — the same shape that generates
-      // the op's match resolution, so the block runs offline against a seeded
-      // fixture.
-      const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
-        .sort((a: any, b: any) =>
-          (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-      arg = 0 < items.length
-        ? `{ ${items.map((it: any) =>
-          `${perlStringLiteral(it.name)} => ${isMatchOp && it.name === idF ? "'test01'" : perlLit(it.type)}`).join(', ')} }`
-        : ''
-    } else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
-      const items = requestExampleItems(exampleEntity, primaryOp)
-        .filter((it: any) => it.name !== idF && it.name !== 'id')
-      const required = items.filter((it: any) => !it.optional)
-      const chosen = required.length ? required : items.slice(0, 3)
-      arg = `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
-    }
     // A list() result is an arrayref — name the variable accordingly.
     const eVar = 'list' === primaryOp ? entityListVar(eName.toLowerCase(), LANG) : eName.toLowerCase()
     Content(`my $${eVar} = $client->${eName}->${primaryOp}(${arg});

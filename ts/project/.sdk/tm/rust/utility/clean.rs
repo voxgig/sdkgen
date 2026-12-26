@@ -8,7 +8,7 @@ use crate::core::response::{header_value, is_binary_response, Response};
 use crate::core::spec::Spec;
 use crate::utility::binary::Lifted;
 use crate::utility::media::{is_raw_request, RAW_BODY};
-use crate::utility::option::{path, walk};
+use crate::utility::option::{entry, path, walk};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -51,8 +51,18 @@ fn normkey(key: &str) -> String {
         .collect()
 }
 
-fn strs(val: &Value) -> Vec<String> {
-    match val {
+// The names a list of keys gives, each as a key is compared.
+fn clean_keys(keys: &Value) -> Vec<String> {
+    clean_values(keys)
+        .iter()
+        .map(|k| normkey(k))
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+/// The strings a list holds; anything else holds none.
+pub fn clean_values(values: &Value) -> Vec<String> {
+    match values {
         Value::List(l) => l
             .borrow()
             .iter()
@@ -61,41 +71,32 @@ fn strs(val: &Value) -> Vec<String> {
                 _ => None,
             })
             .collect(),
-        Value::Str(s) => s
-            .split(',')
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect(),
         _ => Vec::new(),
     }
 }
 
-fn splitkeys(keys: &Value) -> Vec<String> {
-    strs(keys)
-        .iter()
-        .map(|k| normkey(k))
-        .filter(|k| !k.is_empty())
-        .collect()
-}
-
-/// The comma-separated literal values a caller registers; a list is taken
-/// as-is for a caller that has one.
-pub fn splitvalues(values: &Value) -> Vec<String> {
-    strs(values)
-}
-
-// The spec carries numbers as strings, so every target reads it alike.
 fn count(val: &Value, dflt: usize) -> usize {
-    let n = match val {
-        Value::Num(n) => *n,
-        Value::Str(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
-        _ => f64::NAN,
-    };
-    if n.is_finite() && 0.0 <= n {
-        n.floor() as usize
-    } else {
-        dflt
+    match val {
+        Value::Num(n) if n.is_finite() && 0.0 <= *n && 0.0 == n.fract() => *n as usize,
+        _ => dflt,
     }
+}
+
+const CLEAN: [&str; 6] = ["active", "keys", "values", "mask", "hint", "min"];
+
+/// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+pub fn clean_defaults() -> Value {
+    let spec = crate::core::schema::optspec();
+    let out = Value::empty_map();
+    for key in CLEAN {
+        let id = format!("clean.{}", key);
+        let val = match entry(&id) {
+            Some(found) if found.default.is_some() => found.default_value(),
+            _ => walk(&spec, &path(&id)),
+        };
+        setp(&out, key, val);
+    }
+    out
 }
 
 /// The clean registry from a clean option block: what make_options stores
@@ -110,7 +111,7 @@ pub fn make_clean_config(cleanopts: &Value) -> Value {
         ("active", Value::Bool(active)),
         (
             "keys",
-            Value::list(splitkeys(&getp(cleanopts, "keys")).into_iter().map(Value::str).collect()),
+            Value::list(clean_keys(&getp(cleanopts, "keys")).into_iter().map(Value::str).collect()),
         ),
         ("values", Value::empty_list()),
         ("mask", Value::str(mask)),
@@ -119,27 +120,21 @@ pub fn make_clean_config(cleanopts: &Value) -> Value {
     ])
 }
 
-// A context without a registry (make_error is reached with a bare one) falls
-// back to the schema defaults, read where the option records put them, so
-// nothing leaves raw for want of a constructor.
+// A context without a registry (make_error is reached with a bare one) still
+// masks by the defaults.
 fn config_block(ctx: &Context) -> Value {
     let cfg = ctx.cleancfg.borrow().clone();
     if let Value::Map(_) = cfg {
         return cfg;
     }
-    let spec = crate::core::schema::optspec();
-    let block = Value::empty_map();
-    for key in ["active", "keys", "mask", "hint", "min"] {
-        setp(&block, key, walk(&spec, &path(&format!("clean.{}", key))));
-    }
-    make_clean_config(&block)
+    make_clean_config(&clean_defaults())
 }
 
 fn read_config(block: &Value) -> CleanConfig {
     CleanConfig {
         active: !matches!(getp(block, "active"), Value::Bool(false)),
-        keys: strs(&getp(block, "keys")),
-        values: strs(&getp(block, "values")),
+        keys: clean_values(&getp(block, "keys")),
+        values: clean_values(&getp(block, "values")),
         mask: match getp(block, "mask") {
             Value::Str(s) => s,
             _ => DEFAULT_MASK.to_string(),

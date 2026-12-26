@@ -37,7 +37,9 @@ class CustomUtilityTest {
       customUtils[key] = util(key.uppercase())
     }
 
-    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(fhMap("apikey", "APIKEY01", "utility", customUtils)))
+    val opts = RunnerSupport.credential("APIKEY01")
+    opts["utility"] = customUtils
+    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts))
 
     val u = client.getUtility()
 

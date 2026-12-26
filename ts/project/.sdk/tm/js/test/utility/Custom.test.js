@@ -3,14 +3,14 @@ const { test, describe } = require('node:test')
 const { equal } = require('node:assert')
 
 const { ProjectNameSDK } = require('../..')
-const { atPath } = require('./index')
+const { atPath, credential } = require('./index')
 
 
 describe('Custom', () => {
 
   test('basic', async () => {
     const client = ProjectNameSDK.test({}, atPath({
-      apikey: 'APIKEY01',
+      ...credential('APIKEY01'),
 
       // NOTE: original utility.options must remain in place.
       utility: {

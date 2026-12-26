@@ -44,9 +44,15 @@ defmodule ProjectName.Feature.Test do
     Feature.install(f, "slots", fn -> slots(f) end)
     # More slots, in the shape of the `binary` option, for a test that reads
     # content it did not write.
-    Feature.install(f, "seed_slots", fn seeds -> S.setprop(f, "_bytes", Map.merge(S.getprop(f, "_bytes"), seed_slots(seeds))) end)
+    Feature.install(f, "seed_slots", fn seeds ->
+      more = seed_slots(seeds)
+      Feature.locked(f, fn -> S.setprop(f, "_bytes", Map.merge(S.getprop(f, "_bytes"), more)) end)
+    end)
 
-    test_fetcher = fn fctx, _url, fetchdef -> respond_op(f, entity, fctx, fetchdef) end
+    # Requests at once read and write the records one at a time.
+    test_fetcher = fn fctx, _url, fetchdef ->
+      Feature.locked(f, fn -> respond_op(f, entity, fctx, fetchdef) end)
+    end
 
     utility = S.getprop(ctx, "utility")
     net = S.getprop(opts, "net")
@@ -679,17 +685,24 @@ defmodule ProjectName.Feature.Test do
         v = Utility.param_value(ctx, S.getprop(ctx, "point"), key)
         ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
 
-        qor = S.jt([S.jm([key, v])])
-        if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, v]))
-
-        # An alternative, never a replacement: a seed keeping the parameter
-        # flat is still found.
         kf = if idfrom != nil, do: S.getprop(idfrom, key), else: nil
 
-        if is_binary(kf) and kf != key do
-          nest = kf |> String.split(".") |> Enum.reverse() |> Enum.reduce(v, fn seg, acc -> S.jm([seg, acc]) end)
-          Feature.list_push(qor, nest)
-        end
+        # A record's id is its map key, so a number is also tried as its text.
+        forms = if is_number(v), do: [v, S.stringify(v)], else: [v]
+
+        qor = S.jt([])
+
+        Enum.each(forms, fn form ->
+          Feature.list_push(qor, S.jm([key, form]))
+          if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, form]))
+
+          # An alternative, never a replacement: a seed keeping the parameter
+          # flat is still found.
+          if is_binary(kf) and kf != key do
+            nest = kf |> String.split(".") |> Enum.reverse() |> Enum.reduce(form, fn seg, acc -> S.jm([seg, acc]) end)
+            Feature.list_push(qor, nest)
+          end
+        end)
 
         Feature.list_push(qand, S.jm(["`$OR`", qor]))
       end
@@ -709,8 +722,13 @@ defmodule ProjectName.Feature.Test do
 
     # Injectable sleep lives in the `net` block (net.sleep), not feature opts.
     fn fctx, url, fetchdef ->
-      call = S.getprop(f, "_netcalls") + 1
-      S.setprop(f, "_netcalls", call)
+      call =
+        Feature.locked(f, fn ->
+          call = S.getprop(f, "_netcalls") + 1
+          S.setprop(f, "_netcalls", call)
+          call
+        end)
+
       netsleep = fn ms -> ProjectName.Feature.wait(f, ms, fetchdef, S.getprop(net, "sleep")) end
 
       out = cond do

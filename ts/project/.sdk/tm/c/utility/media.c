@@ -3,16 +3,15 @@
 // for the request body.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 static bool ieq_n(const char* s, size_t n, const char* lit) {
   if (strlen(lit) != n) return false;
   for (size_t i = 0; i < n; i++) {
-    if (tolower((unsigned char)s[i]) != lit[i]) return false;
+    if (ascii_lower((unsigned char)s[i]) != lit[i]) return false;
   }
   return true;
 }
@@ -20,8 +19,8 @@ static bool ieq_n(const char* s, size_t n, const char* lit) {
 bool media_is_json(const char* media) {
   if (NULL == media) return false;
   size_t n = strcspn(media, ";");
-  while (n > 0 && isspace((unsigned char)media[n - 1])) n--;
-  while (n > 0 && isspace((unsigned char)*media)) {
+  while (n > 0 && ascii_space((unsigned char)media[n - 1])) n--;
+  while (n > 0 && ascii_space((unsigned char)*media)) {
     media++;
     n--;
   }
@@ -76,12 +75,12 @@ const char* media_chosen(voxgig_value* point, const char* accept) {
   while (0 < n && (' ' == accept[n - 1] || '\t' == accept[n - 1])) n--;
   voxgig_value* res = getp(point, "response");
   const char* media = get_str(res, "media");
-  if (NULL != media && strlen(media) == n && 0 == strncasecmp(media, accept, n)) return media;
+  if (NULL != media && strlen(media) == n && 0 == ascii_ncasecmp(media, accept, n)) return media;
   voxgig_value* alts = getp(res, "alternatives");
   voxgig_list* al = v_is_list(alts) ? voxgig_as_list(alts) : NULL;
   for (size_t i = 0; NULL != al && i < al->len; i++) {
     const char* m = get_str(al->items[i], "media");
-    if (NULL != m && strlen(m) == n && 0 == strncasecmp(m, accept, n)) return m;
+    if (NULL != m && strlen(m) == n && 0 == ascii_ncasecmp(m, accept, n)) return m;
   }
   return NULL;
 }

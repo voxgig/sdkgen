@@ -24,7 +24,7 @@ defmodule ProjectName.Feature.Proxy do
 
     if active do
       opts = F.opts(f)
-      url = S.getprop(opts, "url")
+      url = firstv([S.getprop(opts, "url")])
       no_proxy = S.getprop(opts, "noProxy")
 
       {url, no_proxy} =
@@ -130,8 +130,11 @@ defmodule ProjectName.Feature.Proxy do
 
   defp track(f) do
     client = S.getprop(f, "client")
-    track = F.track_node(client, "_proxy", S.jm(["routed", 0, "url", S.getprop(f, "clean_url")]))
-    S.setprop(track, "routed", S.getprop(track, "routed") + 1)
+
+    F.locked(f, fn ->
+      track = F.track_node(client, "_proxy", S.jm(["routed", 0, "url", S.getprop(f, "clean_url")]))
+      S.setprop(track, "routed", S.getprop(track, "routed") + 1)
+    end)
   end
 
   # First present value (Python `a or b or ...`): nil / false / "" and empty
@@ -148,11 +151,10 @@ defmodule ProjectName.Feature.Proxy do
     end
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

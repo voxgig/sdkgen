@@ -16,6 +16,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
+import SCALAPACKAGE.utility.OptionUtility
 import SCALAPACKAGE.utility.struct.Struct
 
 object HmacTestMain {
@@ -111,6 +112,13 @@ object HmacTestMain {
   private lazy val HASHES: Boolean =
     (asList(FORMAT.get("sign")) ++ asList(FORMAT.get("value"))).contains("bodyhash")
 
+  // Whether the project requires the credential of the set the scheme is sent alone in.
+  private lazy val REQUIRED: Boolean = SCHEME != null && SdkTestSupport.sets().find(set =>
+    OptionUtility.setSchemes(set) match {
+      case List(one) => SCHEME.get("name") == one.get("name")
+      case _ => false
+    }).exists(set => asList(set.get("credential")).nonEmpty)
+
   private def hasFeature(name: String): Boolean = {
     val f = asMap(CONFIG.get("feature"))
     f != null && f.get(name) != null
@@ -166,17 +174,33 @@ object HmacTestMain {
         )
       }
     val system = jmap((Seq("fetch" -> fetch) ++ seam)*)
-    val sdk = new ProjectNameSDK(SdkTestSupport.atPath(jmap(
+    val opts = SdkTestSupport.credential(apikey, secret, SCHEME)
+    opts.putAll(jmap(
       "test" -> jmap("active" -> java.lang.Boolean.valueOf(test)),
-      "apikey" -> apikey,
-      "secret" -> secret,
-      "base" -> BASE, "prefix" -> "", "suffix" -> "",
+      "base" -> BASE, "path" -> jmap("prefix" -> "", "suffix" -> ""),
       "auth" -> jmap("scheme" -> (if (SCHEME == null) null else SCHEME.get("name"))),
       "system" -> system,
-      "feature" -> (if (feature == null) hmacOn() else feature),
-    )))
+      "feature" -> unmocked(if (feature == null) hmacOn() else feature),
+    ))
+    val sdk = new ProjectNameSDK(SdkTestSupport.atPath(opts))
     (sdk, sent)
   }
+
+  // Test mode answers from the mock unless the test feature is switched off,
+  // as these clients' own transport must answer.
+  private def unmocked(feature: Object): Object =
+    if (!hasFeature("test")) feature
+    else feature match {
+      case list: JList[_] =>
+        val out = new ArrayList[Object](list.asInstanceOf[JList[Object]])
+        out.add(named("test", "active" -> java.lang.Boolean.FALSE))
+        out
+      case _ =>
+        val out = jmap("test" -> jmap("active" -> java.lang.Boolean.FALSE))
+        val set = asMap(feature)
+        if (set != null) out.putAll(set)
+        out
+    }
 
   private def hmacOf(sdk: ProjectNameSDK): HmacFeature =
     sdk.features.toArray.collectFirst { case f: HmacFeature => f }.get
@@ -233,13 +257,16 @@ object HmacTestMain {
     finally http.stop(0)
   }
 
-  private def live(base: String): ProjectNameSDK = signingAs(new ProjectNameSDK(SdkTestSupport.atPath(jmap(
-    "test" -> jmap("active" -> java.lang.Boolean.FALSE),
-    "apikey" -> APIKEY, "secret" -> SECRET,
-    "base" -> base, "prefix" -> "", "suffix" -> "",
-    "auth" -> jmap("scheme" -> SCHEME.get("name")),
-    "feature" -> hmacOn(),
-  ))), VENDOR_FORMAT)
+  private def live(base: String): ProjectNameSDK = {
+    val opts = SdkTestSupport.credential(APIKEY, SECRET, SCHEME)
+    opts.putAll(jmap(
+      "test" -> jmap("active" -> java.lang.Boolean.FALSE),
+      "base" -> base, "path" -> jmap("prefix" -> "", "suffix" -> ""),
+      "auth" -> jmap("scheme" -> SCHEME.get("name")),
+      "feature" -> hmacOn(),
+    ))
+    signingAs(new ProjectNameSDK(SdkTestSupport.atPath(opts)), VENDOR_FORMAT)
+  }
 
   private def answerOk(ex: HttpExchange): Unit = {
     val out = "{\"id\":\"i1\"}".getBytes(StandardCharsets.UTF_8)
@@ -289,16 +316,19 @@ object HmacTestMain {
     }
   }
 
+  private val OPS = List("create", "list", "load", "patch", "remove", "update")
+
   // The first operation, of those named, that completes against a plain 200:
-  // with no arguments, else with every path parameter its points declare.
-  private def usableOp(only: List[String] = null): Target = {
+  // with no arguments, else with every path parameter its points declare. Where
+  // none does, an error not the SDK's own, or nothing tried, fails the search.
+  private def usableOp(only: List[String] = OPS): Target = {
+    val failures = scala.collection.mutable.ListBuffer[Throwable]()
     val entities = Option(asMap(CONFIG.get("entity"))).getOrElse(new LinkedHashMap[String, Object]())
     for (m <- accessors()) {
       val inst = entityOf(client(feature = new LinkedHashMap[String, Object]())._1, m)
       val opdefs = if (inst == null) null else asMap(Struct.getprop(entities.get(inst.getName()), "op"))
       if (opdefs != null) {
-        for (op <- opdefs.keySet().toArray.toList.map(String.valueOf).filter(o => only == null ||
-            only.contains(o)).sorted) {
+        for (op <- only.filter(o => opdefs.get(o) != null)) {
           val filled = new LinkedHashMap[String, Object]()
           for (point <- asList(Struct.getprop(opdefs.get(op), "points"))) {
             for (p <- asList(Struct.getpath(point, java.util.List.of("args", "params")))) {
@@ -311,12 +341,16 @@ object HmacTestMain {
           for (matched <- List(new LinkedHashMap[String, Object](), filled)) {
             val target = Target(m, op, matched)
             val ok = try { call(client(feature = new LinkedHashMap[String, Object]())._1, target); true }
-              catch { case _: Throwable => false }
+              catch { case e: Throwable => failures += e; false }
             if (ok) return target
           }
         }
       }
     }
+    failures.find(e => !e.isInstanceOf[SdkError]).foreach(e => throw e)
+    val declared = entities.values().toArray.exists(ent =>
+      only.exists(op => Struct.getprop(Struct.getprop(ent, "op"), op) != null))
+    check(failures.nonEmpty || !declared, "the search tried none of the operations this SDK declares")
     null
   }
 
@@ -434,7 +468,7 @@ object HmacTestMain {
   def aRetryIsSignedAfreshWhereverHmacIsActivated(): Unit = {
     scheme()
     need("retry")
-    val retry = named("retry", "minDelay" -> java.lang.Integer.valueOf(1), "jitter" -> java.lang.Boolean.FALSE)
+    val retry = named("retry", "delay" -> jmap("min" -> java.lang.Integer.valueOf(1)), "jitter" -> java.lang.Boolean.FALSE)
     val hmac = named("hmac")
     for (feature <- List(jlist(hmac, retry), jlist(retry, hmac))) {
       val (sdk, sent) = client(feature = feature, statuses = List(503, 200), seam = Seq("now" -> NOW))
@@ -454,7 +488,7 @@ object HmacTestMain {
     assume(write != null, "no write of this SDK completes against a plain 200")
     val (sdk, sent) = client(statuses = List(503, 200), seam = Seq("now" -> NOW), feature = jlist(
       named("idempotency"),
-      named("retry", "minDelay" -> java.lang.Integer.valueOf(1), "jitter" -> java.lang.Boolean.FALSE),
+      named("retry", "delay" -> jmap("min" -> java.lang.Integer.valueOf(1)), "jitter" -> java.lang.Boolean.FALSE),
       named("hmac"),
     ))
     call(sdk, write)
@@ -511,14 +545,36 @@ object HmacTestMain {
   }
 
   // Switched off by name: an empty map keeps a model default that turns it on.
-  def aLiveClientOfTheSchemeWithoutTheFeatureIsRefused(): Unit = {
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
+  def aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired(): Unit = {
     scheme()
     val off = jmap("hmac" -> jmap("active" -> java.lang.Boolean.FALSE))
-    val err = try { client(test = false, feature = off); null }
-      catch { case e: SdkError => e }
-    check(err != null, "the client was constructed")
-    check("hmac_inactive|signs every request".r.findFirstIn(err.code + " " + err.getMessage).isDefined,
-      err.getMessage)
+    if (REQUIRED) {
+      val err = try { client(test = false, feature = off); null }
+        catch { case e: SdkError => e }
+      check(err != null, "the client was constructed")
+      check("hmac_inactive|signs every request".r.findFirstIn(err.code + " " + err.getMessage).isDefined,
+        err.getMessage)
+      return
+    }
+    val (sdk, sent) = client(test = false, feature = off, statuses = List(401))
+    val utility = sdk.getUtility()
+    val point = jmap("parts" -> new ArrayList[Object](), "args" -> jmap("params" -> new ArrayList[Object]()),
+      "params" -> new ArrayList[Object](), "alias" -> jmap(), "transform" -> jmap())
+    val ctx = utility.makeContext(jmap("opname" -> "list", "point" -> point), sdk.getRootCtx())
+    utility.makeSpec(ctx)
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    same(1, sent.size, "requests sent")
+    same(null, sig(sent.get(0)), "signature")
+    same(401, ctx.result.status, "status")
+    val said = ctx.result.err match {
+      case e: SdkError => e.msg
+      case other => String.valueOf(other)
+    }
+    check(": the hmac feature is not active$".r.findFirstIn(said).isDefined, said)
+    println("hmac: a client without the feature constructed and its 401 named the feature")
   }
 
   def neitherACredentialNorASignatureReachesADiagnostic(): Unit = {
@@ -535,7 +591,7 @@ object HmacTestMain {
     }
     if (hasFeature("debug")) {
       feature.put("debug", jmap("active" -> java.lang.Boolean.TRUE, "trace" -> java.lang.Boolean.TRUE,
-        "onEntry" -> sink))
+        "sink" -> sink))
     }
     if (hasFeature("audit")) feature.put("audit", jmap("active" -> java.lang.Boolean.TRUE, "sink" -> sink))
     if (hasFeature("telemetry")) {
@@ -555,6 +611,7 @@ object HmacTestMain {
       results.add(res)
       results.add(res.get("err"))
     }
+    println("hmac: swept " + (if (op == null) 0 else 2) + " operation call(s), 2 direct call(s)")
 
     check(!sent.isEmpty && sent.toArray.forall { case s: Sent => sig(s).isInstanceOf[String] },
       "every request is signed")
@@ -599,8 +656,8 @@ object HmacTestMain {
       "theTimeAndNonceOptionsAreReadInTestModeOnly" -> (() => theTimeAndNonceOptionsAreReadInTestModeOnly()),
       "aTestClientWithoutItsCredentialsIsSentUnsigned" ->
         (() => aTestClientWithoutItsCredentialsIsSentUnsigned()),
-      "aLiveClientOfTheSchemeWithoutTheFeatureIsRefused" ->
-        (() => aLiveClientOfTheSchemeWithoutTheFeatureIsRefused()),
+      "aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired" ->
+        (() => aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired()),
       "neitherACredentialNorASignatureReachesADiagnostic" ->
         (() => neitherACredentialNorASignatureReachesADiagnostic()),
     )

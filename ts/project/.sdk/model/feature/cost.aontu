@@ -16,18 +16,18 @@ main: kit: feature: cost: {
   config: {
     options: {
       active: *false | boolean
-      currency: 'USD'
-      unit: 0
+      currency: *'USD' | string
+      unit: *0 | number
       rates: {}
       # response header carrying a reported usage figure (per attempt)
-      header: ''
+      header: *'' | string
       # response body path carrying a reported usage figure (per operation),
       # e.g. 'usage.total_tokens'
-      path: ''
-      perUnit: 0
-      budget: 0
+      path: *'' | string
+      perUnit: *0 | number
+      budget: *0 | number
       # once the budget is spent: 'warn' records it, 'deny' refuses the call
-      onBudget: 'warn'
+      onBudget: *'warn' | string
     }
   }
 

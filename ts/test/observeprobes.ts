@@ -164,7 +164,7 @@ const accessor = { kitten: 'Kitten', rate: 'Rate' }
     metrics: { active: true, sink: boom },
     audit: { active: true, sink: boom },
     cost: { active: true, sink: boom },
-    debug: { active: true, onEntry: boom },
+    debug: { active: true, sink: boom },
     telemetry: { active: true, exporter: boom },
   } })
   const outcomes = []
@@ -263,7 +263,7 @@ func TestObserveProbe(t *testing.T) {
 		"metrics":   map[string]any{"active": true, "sink": boom},
 		"audit":     map[string]any{"active": true, "sink": boom},
 		"cost":      map[string]any{"active": true, "sink": boom},
-		"debug":     map[string]any{"active": true, "onEntry": boom},
+		"debug":     map[string]any{"active": true, "sink": boom},
 		"telemetry": map[string]any{"active": true, "exporter": boom},
 	}})
 	o1 := observeOutcome(failing.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil))
@@ -325,7 +325,7 @@ failing = DemoSDK.test({"entity": json.loads(SEED)}, {"feature": {
     "metrics": {"active": True, "sink": boom},
     "audit": {"active": True, "sink": boom},
     "cost": {"active": True, "sink": boom},
-    "debug": {"active": True, "onEntry": boom},
+    "debug": {"active": True, "sink": boom},
     "telemetry": {"active": True, "exporter": boom},
 }})
 outcomes = [outcome(lambda: failing.Kitten(None).update({"id": "k1", "cat_id": "c1", "title": "b"}, None))
@@ -378,7 +378,7 @@ failing = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, { 'feature' => {
   'metrics' => { 'active' => true, 'sink' => boom },
   'audit' => { 'active' => true, 'sink' => boom },
   'cost' => { 'active' => true, 'sink' => boom },
-  'debug' => { 'active' => true, 'onEntry' => boom },
+  'debug' => { 'active' => true, 'sink' => boom },
   'telemetry' => { 'active' => true, 'exporter' => boom },
 } })
 outcomes = 2.times.map do
@@ -439,7 +439,7 @@ $failing = DemoSDK::test(['entity' => $seed()], ['feature' => [
     'metrics' => ['active' => true, 'sink' => $boom],
     'audit' => ['active' => true, 'sink' => $boom],
     'cost' => ['active' => true, 'sink' => $boom],
-    'debug' => ['active' => true, 'onEntry' => $boom],
+    'debug' => ['active' => true, 'sink' => $boom],
     'telemetry' => ['active' => true, 'exporter' => $boom],
 ]]);
 $outcomes = [];
@@ -497,7 +497,7 @@ my $failing = DemoSDK->test({ entity => $seed->() }, { feature => {
   metrics => { active => 1, sink => $boom },
   audit => { active => 1, sink => $boom },
   cost => { active => 1, sink => $boom },
-  debug => { active => 1, onEntry => $boom },
+  debug => { active => 1, sink => $boom },
   telemetry => { active => 1, exporter => $boom },
 } });
 my @outcomes = map {
@@ -590,7 +590,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    System.out.println("observe-
       "metrics", m("active", true, "sink", boom),
       "audit", m("active", true, "sink", boom),
       "cost", m("active", true, "sink", boom),
-      "debug", m("active", true, "onEntry", boom),
+      "debug", m("active", true, "sink", boom),
       "telemetry", m("active", true, "exporter", boom))));
     String o1 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
     String o2 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
@@ -669,7 +669,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       "metrics", m("active", true, "sink", boom),
       "audit", m("active", true, "sink", boom),
       "cost", m("active", true, "sink", boomAny),
-      "debug", m("active", true, "onEntry", boom),
+      "debug", m("active", true, "sink", boom),
       "telemetry", m("active", true, "exporter", boom))))
     val o1 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
     val o2 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
@@ -735,7 +735,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       "metrics", m("active", java.lang.Boolean.TRUE, "sink", boom),
       "audit", m("active", java.lang.Boolean.TRUE, "sink", boom),
       "cost", m("active", java.lang.Boolean.TRUE, "sink", boomAny),
-      "debug", m("active", java.lang.Boolean.TRUE, "onEntry", boom),
+      "debug", m("active", java.lang.Boolean.TRUE, "sink", boom),
       "telemetry", m("active", java.lang.Boolean.TRUE, "exporter", boom))))
     val o1 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
     val o2 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
@@ -824,7 +824,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `        Console.WriteLine("obser
             "metrics", M("active", true, "sink", boom),
             "audit", M("active", true, "sink", boom),
             "cost", M("active", true, "sink", boomCost),
-            "debug", M("active", true, "onEntry", boom),
+            "debug", M("active", true, "sink", boom),
             "telemetry", M("active", true, "exporter", boom))));
         var o1 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
         var o2 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
@@ -847,7 +847,7 @@ struct ObserveSinkFailure: Error {}
 
 final class ObserveProbeTest: XCTestCase {
   func client(_ sdkopts: VMap?) -> DemoSDK {
-    return DemoSDK.testSDK(vm(("entity", ${lit(OBSERVE_SEED, SWIFT_LIT)})), sdkopts)
+    return try! DemoSDK.testSDK(vm(("entity", ${lit(OBSERVE_SEED, SWIFT_LIT)})), sdkopts)
   }
 
   // An operation's entity is the one it was called on, whose data the op updates.
@@ -897,7 +897,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    print("observe-probe: match 
       ("metrics", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
       ("audit", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
       ("cost", .map(vm(("active", .bool(true)), ("sink", .nat(countCost))))),
-      ("debug", .map(vm(("active", .bool(true)), ("onEntry", .nat(count))))),
+      ("debug", .map(vm(("active", .bool(true)), ("sink", .nat(count))))),
       ("telemetry", .map(vm(("active", .bool(true)), ("exporter", .nat(count))))))))))
     let o1 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
     let o2 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
@@ -997,7 +997,7 @@ fn observe_probe() {
         ("metrics", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
         ("audit", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
         ("cost", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
-        ("debug", jo(vec![("active", Value::Bool(true)), ("onEntry", boom.clone())])),
+        ("debug", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
         ("telemetry", jo(vec![("active", Value::Bool(true)), ("exporter", boom)])),
     ]))]));
     let kitten = || jo(vec![("id", Value::str("k1")), ("cat_id", Value::str("c1")), ("title", Value::str("b"))]);
@@ -1105,7 +1105,7 @@ int main(void) {
     "metrics", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
     "audit", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
     "cost", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
-    "debug", cmap(2, "active", v_bool(true), "onEntry", vfn(boom, &thrown)),
+    "debug", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
     "telemetry", cmap(2, "active", v_bool(true), "exporter", vfn(boom, &thrown)))));
   char o1[64];
   char o2[64];
@@ -1217,7 +1217,7 @@ int main() {
     {"metrics", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"audit", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"cost", vmap({{"active", Value(true)}, {"sink", boom}})},
-    {"debug", vmap({{"active", Value(true)}, {"onEntry", boom}})},
+    {"debug", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"telemetry", vmap({{"active", Value(true)}, {"exporter", boom}})},
   })}}));
   auto kitten = []() { return vmap({{"id", Value("k1")}, {"cat_id", Value("c1")}, {"title", Value("b")}}); };
@@ -1279,7 +1279,7 @@ const CLOJURE_PROBE = String.raw`
                     "metrics" (vs/jm "active" true "sink" boom)
                     "audit" (vs/jm "active" true "sink" boom)
                     "cost" (vs/jm "active" true "sink" boom)
-                    "debug" (vs/jm "active" true "onEntry" boom)
+                    "debug" (vs/jm "active" true "sink" boom)
                     "telemetry" (vs/jm "active" true "exporter" boom))))
       run #(outcome (fn [] (e-kitten/update (api/kitten sdk nil) (vs/jm "id" "k1" "cat_id" "c1" "title" "b") nil)))
       o1 (run)
@@ -1334,7 +1334,7 @@ local failing = client({ feature = {
   metrics = { active = true, sink = boom },
   audit = { active = true, sink = boom },
   cost = { active = true, sink = boom },
-  debug = { active = true, onEntry = boom },
+  debug = { active = true, sink = boom },
   telemetry = { active = true, exporter = boom },
 } })
 local o1 = outcome(failing:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil))
@@ -1410,7 +1410,7 @@ defmodule Demo.ObserveProbeTest do
       "metrics", S.jm(["active", true, "sink", boom]),
       "audit", S.jm(["active", true, "sink", boom]),
       "cost", S.jm(["active", true, "sink", boom]),
-      "debug", S.jm(["active", true, "onEntry", boom]),
+      "debug", S.jm(["active", true, "sink", boom]),
       "telemetry", S.jm(["active", true, "exporter", boom])
     ])]))
     run = fn -> outcome(fn -> Demo.Entity.Kitten.update(Demo.kitten(failing), S.jm(["id", "k1", "cat_id", "c1", "title", "b"])) end) end
@@ -1478,7 +1478,7 @@ let () =
       ("metrics", jo [("active", Bool true); ("sink", boom)]);
       ("audit", jo [("active", Bool true); ("sink", boom)]);
       ("cost", jo [("active", Bool true); ("sink", boom)]);
-      ("debug", jo [("active", Bool true); ("onEntry", boom)]);
+      ("debug", jo [("active", Bool true); ("sink", boom)]);
       ("telemetry", jo [("active", Bool true); ("exporter", boom)])])]) in
   let run () = outcome (fun () -> (Sdk_client.kitten failing Noval).e_update
                            (jo [("id", Str "k1"); ("cat_id", Str "c1"); ("title", Str "b")]) (empty_map ())) in
@@ -1560,7 +1560,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    std.debug.print("observe-pro
         .{ "metrics", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "audit", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "cost", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
-        .{ "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "onEntry", boomv } }) },
+        .{ "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "telemetry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "exporter", boomv } }) },
     }) }}));
     const o1 = outcome(failing.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap()));

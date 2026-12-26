@@ -8,32 +8,39 @@ defmodule ProjectName.PrepareBody do
   @spec prepare_body_impl(Utility.vmap()) :: term()
   def prepare_body_impl(ctx) do
     op = S.getprop(ctx, "op")
+    kind = S.getprop(S.getprop(S.getprop(ctx, "point"), "body"), "kind")
 
-    if S.getprop(op, "input") != "data" do
-      match_body(ctx)
-    else
-      refused = ProjectName.Binary.lift_sources(ctx)
-      kind = S.getprop(S.getprop(S.getprop(ctx, "point"), "body"), "kind")
+    body =
+      if S.getprop(op, "input") != "data" do
+        match_body(ctx)
+      else
+        refused = ProjectName.Binary.lift_sources(ctx)
 
-      cond do
-        refused != nil ->
-          refused
+        cond do
+          refused != nil ->
+            refused
 
-        kind == "raw" ->
-          case Map.get(S.getprop(ctx, "sources") || %{}, Media.raw_body_key()) do
-            %ProjectName.BinarySource{kind: "bytes", data: data} -> data
-            %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
-            raw -> if ProjectName.Transfer.streamed?(raw), do: read_within(ctx, raw), else: raw
-          end
+          kind == "raw" ->
+            case Map.get(S.getprop(ctx, "sources") || %{}, Media.raw_body_key()) do
+              %ProjectName.BinarySource{kind: "bytes", data: data} -> data
+              %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
+              raw -> if ProjectName.Transfer.streamed?(raw), do: read_within(ctx, raw), else: raw
+            end
 
-        kind in ["form", "multipart"] ->
-          encode_body(ctx, kind, Utility.transform_request(ctx))
+          kind in ["form", "multipart"] ->
+            encode_body(ctx, kind, Utility.transform_request(ctx))
 
-        true ->
-          Utility.transform_request(ctx)
+          true ->
+            Utility.transform_request(ctx)
+        end
       end
-    end
+
+    if kind == "none", do: undeclared_body(body), else: body
   end
+
+  # The definition declares no body, so one goes out only where the call gives
+  # more than the operation's arguments.
+  defp undeclared_body(body), do: if(S.isempty(body), do: nil, else: body)
 
   # A caller's bare stream as the body is read into memory before the first
   # attempt, so a retry sends the same bytes; past maxBuffer the read stops

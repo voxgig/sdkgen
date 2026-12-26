@@ -18,15 +18,15 @@ describe("netsim", function()
     assert.are.equal(false, res.ok, "offline network must fail the call")
   end)
 
-  it("failStatus simulation surfaces the error status", function()
-    local client = sdk.test({ net = { failTimes = 1, failStatus = 503 } }, nil)
+  it("a simulated failure surfaces its status", function()
+    local client = sdk.test({ net = { fail = { times = 1, status = 503 } } }, nil)
     local res = client:direct({ path = "/ping" })
     assert.are.equal(false, res.ok)
     assert.are.equal(503, res.status, "simulated failure status is surfaced")
   end)
 
   it("the mock offers no text", function()
-    for _, opts in ipairs({ {}, { net = { failTimes = 1, failStatus = 503 } } }) do
+    for _, opts in ipairs({ {}, { net = { fail = { times = 1, status = 503 } } } }) do
       local res = sdk.test(opts, nil):direct({ path = "/ping" })
       assert.is_nil(res.text, "a test-mode result has no text")
     end
@@ -34,7 +34,7 @@ describe("netsim", function()
 
   it("latency simulation delays the request", function()
     local delay = 60
-    local client = sdk.test({ net = { latency = delay } }, nil)
+    local client = sdk.test({ net = { latency = { min = delay, max = delay } } }, nil)
     -- The default netsim sleep is a CPU spin, so os.clock() measures it.
     local start = os.clock()
     client:direct({ path = "/ping" })
@@ -47,7 +47,7 @@ describe("netsim", function()
   it("injected sleep makes latency deterministic", function()
     local slept = 0
     local client = sdk.test({ net = {
-      latency = 250,
+      latency = { min = 250, max = 250 },
       sleep = function(ms) slept = slept + ms end,
     } }, nil)
     client:direct({ path = "/ping" })
@@ -55,7 +55,7 @@ describe("netsim", function()
   end)
 
   it("connection errors are simulated first-N", function()
-    local client = sdk.test({ net = { errorTimes = 1 } }, nil)
+    local client = sdk.test({ net = { error = { times = 1 } } }, nil)
     local res = client:direct({ path = "/ping" })
     assert.are.equal(false, res.ok)
     assert.are.equal("netsim_conn", res.err.code)

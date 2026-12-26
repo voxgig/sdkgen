@@ -19,7 +19,7 @@ static Value mkutil(const std::string& tag) {
 
 static std::string upper(const std::string& s) {
   std::string o = s;
-  for (auto& c : o) c = static_cast<char>(std::toupper((unsigned char)c));
+  for (auto& c : o) c = ascii::upper(c);
   return o;
 }
 
@@ -36,7 +36,7 @@ static void basic() {
 
   auto client = ProjectNameSDK::testSDK(
       Value::undef(),
-      sdktest::atPath(fhMap({{"apikey", Value("APIKEY01")}, {"utility", customUtils}})));
+      sdktest::atPath(sdktest::withCredential(fhMap({{"utility", customUtils}}), "APIKEY01")));
 
   UtilityPtr u = client->getUtility();
 

@@ -21,14 +21,12 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
 
     // Null is a public API, a legitimate shape. A `scheme` given is the one
     // the caller's own client was pinned to.
-    fun probe(basic: Boolean, scheme: Any? = null): AuthCredential? {
-      val auth = linkedMapOf<String, Any?>("prefix" to "Bearer", "basic" to basic)
+    fun probe(both: Boolean, scheme: Any? = null): AuthCredential? {
+      val auth = linkedMapOf<String, Any?>("prefix" to "Bearer")
       if (null != scheme) auth["scheme"] = scheme
-      val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>(
-        "apikey" to "K",
-        "secret" to (if (basic) "S" else ""),
-        "auth" to auth,
-      )))
+      val opts = RunnerSupport.credential("K", if (both) "S" else null, RunnerSupport.schemeNamed(scheme))
+      opts["auth"] = auth
+      val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts))
       val utility = client.getUtility()
       val ctx = utility.makeContext(
         linkedMapOf<String, Any?>("client" to client, "utility" to utility), client.getRootCtx())
@@ -45,12 +43,15 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
       return null
     }
 
-    // The second probe switches Basic on: an HTTP Basic API's config carries
-    // `auth.basic: true`, whose branch writes nothing without a secret, so a
-    // probe left on that branch would read an auth-active SDK as public.
+    // The second probe sets every slot the scheme binds, so something lands
+    // unless the API is public, and always where the scheme takes a
+    // credential it does not sign with.
     fun discover(scheme: Any? = null): AuthCredential? {
       val cred = probe(false, scheme)
       assertEquals(null == cred, null == probe(true, scheme), "credential probe missed Basic auth")
+      val chosen = RunnerSupport.schemeNamed(scheme) ?: RunnerSupport.schemeOf()
+      val takes = "hmac" != chosen?.get("kind") && !(chosen?.get("needs") as? List<*>).isNullOrEmpty()
+      assertTrue(null != cred || !takes, "the probe found no credential, where this SDK's scheme takes one: $chosen")
       return cred
     }
 
@@ -65,12 +66,6 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
       if (null != cred) return cred.container(spec)[cred.name]
       assertTrue(spec.headers.isEmpty() && spec.query.isEmpty(), "public API placed a credential")
       return null
-    }
-
-    fun contains(spec: Spec, cred: AuthCredential?): Boolean {
-      if (null != cred) return cred.container(spec).containsKey(cred.name)
-      actual(spec, cred)
-      return false
     }
 
     fun seed(cred: AuthCredential?): Spec {

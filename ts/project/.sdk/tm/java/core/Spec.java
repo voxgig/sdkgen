@@ -7,7 +7,7 @@ import java.util.Map;
 
 /** The resolved HTTP request specification for one operation. */
 @SuppressWarnings({"unchecked"})
-public class Spec {
+public class Spec implements Cloneable {
 
   public List<Object> parts;
   public Map<String, Object> headers = new LinkedHashMap<>();
@@ -25,8 +25,21 @@ public class Spec {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   public List<String> authquery = new ArrayList<>();
+  // Whether the path is a followed link's, not the route's.
+  public boolean followed = false;
 
   public Spec() {}
+
+  // Field for field: what a field holds is shared.
+  @Override
+  public Spec clone() {
+    try {
+      return (Spec) super.clone();
+    }
+    catch (CloneNotSupportedException e) {
+      throw new AssertionError(e);
+    }
+  }
 
   public Spec(Map<String, Object> specmap) {
     if (specmap == null) {

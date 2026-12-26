@@ -13,8 +13,8 @@
 // later reaches the same list every context reads.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,61 +58,56 @@ static char* normkey(const char* key) {
   for (size_t i = 0; i < n; i++) {
     char c = key[i];
     if ('-' == c || '_' == c) continue;
-    out[o++] = (char)tolower((unsigned char)c);
+    out[o++] = (char)ascii_lower((unsigned char)c);
   }
   out[o] = '\0';
   return out;
 }
 
-// A comma-separated string as a list of trimmed, non-empty entries; a list
-// is taken as-is.
+// The strings a list holds; anything else holds none.
 static voxgig_value* strs(voxgig_value* val) {
   voxgig_value* out = v_list();
-  if (voxgig_is_list(val)) {
-    voxgig_list* l = voxgig_as_list(val);
-    for (size_t i = 0; i < l->len; i++) {
-      if (voxgig_is_string(l->items[i])) {
-        voxgig_list_push(voxgig_as_list(out), voxgig_retain(l->items[i]));
-      }
+  if (!voxgig_is_list(val)) return out;
+  voxgig_list* l = voxgig_as_list(val);
+  for (size_t i = 0; i < l->len; i++) {
+    if (voxgig_is_string(l->items[i])) {
+      voxgig_list_push(voxgig_as_list(out), voxgig_retain(l->items[i]));
     }
-    return out;
-  }
-  if (!voxgig_is_string(val)) return out;
-  const char* p = voxgig_as_string(val);
-  while (1) {
-    const char* comma = strchr(p, ',');
-    const char* start = p;
-    const char* end = comma ? comma : p + strlen(p);
-    while (start < end && isspace((unsigned char)*start)) start++;
-    while (end > start && isspace((unsigned char)end[-1])) end--;
-    if (end > start) {
-      voxgig_list_push(voxgig_as_list(out), voxgig_new_string_n(start, (size_t)(end - start)));
-    }
-    if (!comma) break;
-    p = comma + 1;
   }
   return out;
 }
 
-voxgig_value* clean_split_values(voxgig_value* values) { return strs(values); }
+voxgig_value* clean_values(voxgig_value* values) { return strs(values); }
 
-// The spec carries numbers as strings, so every target reads it alike.
+// A whole, non-negative number, else the default.
 static int64_t count(voxgig_value* val, int64_t dflt) {
   double n;
   if (voxgig_is_int(val)) {
     n = (double)voxgig_as_int(val);
   } else if (voxgig_is_double(val)) {
     n = voxgig_as_double(val);
-  } else if (voxgig_is_string(val)) {
-    char* end = NULL;
-    const char* s = voxgig_as_string(val);
-    n = strtod(s, &end);
-    if (end == s) return dflt;
   } else {
     return dflt;
   }
-  if (n != n || n < 0) return dflt;
+  if (n != n || n < 0 || n != (double)(int64_t)n) return dflt;
   return (int64_t)n;
+}
+
+static const char* const CLEAN_SETTINGS[] = {
+  "clean.active", "clean.keys", "clean.values", "clean.mask", "clean.hint", "clean.min", NULL,
+};
+
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+voxgig_value* clean_defaults(void) {
+  voxgig_value* out = v_map();
+  for (size_t i = 0; NULL != CLEAN_SETTINGS[i]; i++) {
+    const OptionEntry* entry = option_entry(CLEAN_SETTINGS[i]);
+    voxgig_value* val = NULL != entry && NULL != entry->dflt ? json_parse(entry->dflt)
+      : option_walk(shared_optspec(), option_path(CLEAN_SETTINGS[i]));
+    setp(out, CLEAN_SETTINGS[i] + strlen("clean."), val);
+    voxgig_release(val);
+  }
+  return out;
 }
 
 voxgig_value* clean_make_config(voxgig_value* cleanopts) {
@@ -142,21 +137,12 @@ voxgig_value* clean_make_config(voxgig_value* cleanopts) {
     "min", v_int(min));
 }
 
-// A context without a registry (make_error is reached with a bare one) falls
-// back to the schema defaults, read where the option records put them, so
-// nothing leaves raw for want of a constructor.
+// A context without a registry (make_error is reached with a bare one) still
+// masks by the defaults.
 static voxgig_value* config_block(Context* ctx) {
   voxgig_value* cfg = ctx ? ctx->cleancfg : NULL;
   if (voxgig_is_map(cfg)) return cfg;
-  static const char* const SETTINGS[] = {
-    "clean.active", "clean.keys", "clean.mask", "clean.hint", "clean.min", NULL,
-  };
-  voxgig_value* spec = v_map();
-  for (size_t i = 0; NULL != SETTINGS[i]; i++) {
-    setp(spec, SETTINGS[i] + strlen("clean."),
-      option_walk(shared_optspec(), option_path(SETTINGS[i])));
-  }
-  return clean_make_config(spec);
+  return clean_make_config(clean_defaults());
 }
 
 static void read_cfg(voxgig_value* block, CleanCfg* cfg) {
