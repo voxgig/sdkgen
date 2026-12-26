@@ -123,7 +123,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
       entry.size = CacheFeature.sizeOf(snapshot)
       entry.snapshot = snapshot
       lock.synchronized {
-        if (maxBytes() < entry.size) {
+        if (sizeMax() < entry.size) {
           this.bypass += 1
         }
         else {
@@ -185,7 +185,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     drop(key)
     val max = FeatureOptions.foptInt(this.options, "max", 256)
     while (!this.store.isEmpty &&
-      (this.store.size() >= max || maxBytes() < this.size + entry.size)) {
+      (this.store.size() >= max || sizeMax() < this.size + entry.size)) {
       drop(this.store.keySet().iterator().next())
     }
     this.store.put(key, entry)
@@ -199,7 +199,8 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     }
   }
 
-  private def maxBytes(): Long = FeatureOptions.foptNum(this.options, "maxBytes", 33554432).toLong
+  private def sizeMax(): Long =
+    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432).toLong
 
   // A body the transport could not read as JSON passes through, for the operation to report.
   // A body that declares another type than JSON, or is too long, passes by unread.
@@ -210,7 +211,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     }
     val rm = res.asInstanceOf[JMap[String, Object]]
     java.lang.Boolean.TRUE != rm.get("unreadable") && json(res) && (rm.get("body") match {
-      case text: String => text.length <= maxBytes()
+      case text: String => text.length <= sizeMax()
       case _ => true
     })
   }

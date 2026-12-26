@@ -994,7 +994,7 @@
                  (locking fa
                    (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
                      (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
-        max-bytes (fn [] (opt fa "maxBytes" 33554432))
+        size-max (fn [] (mget (opt fa "size") "max" 33554432))
         text-of (fn [res] (let [body (vs/getprop res "body")] (when (string? body) body)))
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
@@ -1010,7 +1010,7 @@
                                  (let [s (vs/getprop res "status")] (and (number? s) (>= s 200) (< s 300)))
                                  (not (true? (vs/getprop res "unreadable")))
                                  (json? res)
-                                 (<= (count (text-of res)) (max-bytes))))
+                                 (<= (count (text-of res)) (size-max))))
         snapshot (fn [res]
                    (let [headers (vs/getprop res "headers")]
                      {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
@@ -1046,7 +1046,7 @@
                (let [^java.util.Map store (:store @fa)]
                  (while (and (pos? (.size store))
                              (or (>= (.size store) (opt fa "max" 256))
-                                 (< (max-bytes) (+ (:size @fa) (:size entry)))))
+                                 (< (size-max) (+ (:size @fa) (:size entry)))))
                    (drop! (first (.keySet store))))
                  (.put store key entry)
                  (swap! fa update :size + (:size entry))))
@@ -1081,7 +1081,7 @@
                                     entry {:expiry (+ now ttl) :scope (cache-scope url)
                                            :size (size-of snap) :snapshot snap}]
                                 (locking fa
-                                  (if (< (max-bytes) (:size entry))
+                                  (if (< (size-max) (:size entry))
                                     (track! "bypass")
                                     (do (put! key entry) (track! "miss"))))
                                 [(replay snap data) nil])

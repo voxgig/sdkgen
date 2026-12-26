@@ -837,7 +837,7 @@ if (has_feature('cache')) {
     my $want = $res->{json}->();
     my $seen = 0;
     $res->{json} = sub { $seen++; $want };
-    my $h = harness([fspec('cache', 'ttl' => 10000, 'maxBytes' => 100)], server => sub { ($res, undef) });
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'size' => { 'max' => 100 })], server => sub { ($res, undef) });
     my ($out, $err) = $h->{utility}{fetcher}->($h->{rootctx}, 'http://api.test/w/1', { 'method' => 'GET' });
     is($seen, $reads, "cache reads $what $reads time(s)");
     is($out->{json}->(), $want, "cache hands on $what");
@@ -848,7 +848,7 @@ if (has_feature('cache')) {
   {
     my %sizes = ('/a' => 40, '/b' => 40, '/c' => 40, '/large' => 90, '/over' => 101);
     my $calls = 0;
-    my $h = harness([fspec('cache', 'ttl' => 10000, 'maxBytes' => 100)], server => sub {
+    my $h = harness([fspec('cache', 'ttl' => 10000, 'size' => { 'max' => 100 })], server => sub {
       my ($fctx, $url) = @_;
       $calls++;
       (my $path = $url) =~ s{^http://api\.test}{};

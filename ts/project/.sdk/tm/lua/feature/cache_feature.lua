@@ -315,7 +315,7 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
 
   local snapshot, data = self:_snapshot(res)
   local size = snapshot_size(snapshot)
-  if size > self:_max_bytes() then
+  if size > self:_size_max() then
     self:_track("bypass")
   else
     self:_put(key, { expiry = now + ttl, scope = url_scope(fullurl), size = size, snapshot = snapshot })
@@ -368,7 +368,7 @@ end
 function CacheFeature:_put(key, entry)
   self:_drop(key)
   local max = self.options["max"] == nil and 256 or self.options["max"]
-  while #self.order > 0 and (#self.order >= max or self.size + entry.size > self:_max_bytes()) do
+  while #self.order > 0 and (#self.order >= max or self.size + entry.size > self:_size_max()) do
     self:_drop(self.order[1])
   end
   table.insert(self.order, key)
@@ -392,8 +392,9 @@ function CacheFeature:_drop(key)
 end
 
 
-function CacheFeature:_max_bytes()
-  local max = self.options["maxBytes"]
+function CacheFeature:_size_max()
+  local size = self.options["size"]
+  local max = type(size) == "table" and size["max"] or nil
   return max == nil and 33554432 or max
 end
 
@@ -405,7 +406,7 @@ function CacheFeature:_cacheable(res)
     return false
   end
   local status, text = res["status"], res["body"]
-  if type(text) == "string" and #text > self:_max_bytes() then
+  if type(text) == "string" and #text > self:_size_max() then
     return false
   end
   return type(status) == "number" and status >= 200 and status < 300 and self:_json(res)

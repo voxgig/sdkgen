@@ -146,8 +146,8 @@ fn through(
     let out = inner(ctx, url, fetchdef);
 
     if let Ok(res) = &out {
-        let max_bytes = fopt_num(options, "maxBytes", 33554432.0);
-        let ttl = if storable(res, max_bytes) {
+        let size_max = fopt_num(&fopt_map(options, "size"), "max", 33554432.0);
+        let ttl = if storable(res, size_max) {
             lifetime(&getp(res, "headers"), fopt_int(options, "ttl", 5000))
         } else {
             0
@@ -157,7 +157,7 @@ fn through(
             let snap = Rc::new(snap);
             let size = size_of(&snap);
             let mut t = track.borrow_mut();
-            if max_bytes < size as f64 {
+            if size_max < size as f64 {
                 t.bypass += 1;
             } else {
                 let entry = CacheEntry {
@@ -166,7 +166,7 @@ fn through(
                     size,
                     snapshot: snap.clone(),
                 };
-                put(&mut t, options, key, entry, max_bytes);
+                put(&mut t, options, key, entry, size_max);
                 t.miss += 1;
             }
             return Ok(replay(&snap, data));
@@ -220,11 +220,11 @@ fn invalidate(t: &mut CacheTrack, url: &str) {
 }
 
 // The oldest entries go first.
-fn put(t: &mut CacheTrack, options: &Value, key: String, entry: CacheEntry, max_bytes: f64) {
+fn put(t: &mut CacheTrack, options: &Value, key: String, entry: CacheEntry, size_max: f64) {
     drop_entry(t, &key);
     let max = fopt_int(options, "max", 256) as usize;
     while !t.order.is_empty()
-        && (t.store.len() >= max || max_bytes < (t.size + entry.size) as f64)
+        && (t.store.len() >= max || size_max < (t.size + entry.size) as f64)
     {
         let oldest = t.order[0].clone();
         drop_entry(t, &oldest);
@@ -295,11 +295,11 @@ fn scope_under(scope: &str, prefix: &str) -> bool {
 
 // A body the transport could not read as JSON passes through, for the operation to report.
 // A body that declares another type than JSON, or is too long, passes by unread.
-fn storable(res: &Value, max_bytes: f64) -> bool {
+fn storable(res: &Value, size_max: f64) -> bool {
     matches!(fres_status(res), Some(status) if (200..300).contains(&status))
         && !matches!(getp(res, "unreadable"), Value::Bool(true))
         && json(res)
-        && !matches!(getp(res, "body"), Value::Str(text) if max_bytes < text.len() as f64)
+        && !matches!(getp(res, "body"), Value::Str(text) if size_max < text.len() as f64)
 }
 
 fn json(res: &Value) -> bool {

@@ -551,9 +551,9 @@ describe('feature:cache', () => {
       strictEqual(await res.json(), await res.json(), 'two reads of one answer give two bodies')
     })
 
-    test(lang + ': maxBytes bounds the text of the whole store, oldest out first', async () => {
+    test(lang + ': size.max bounds the text of the whole store, oldest out first', async () => {
       const sizes: Record<string, number> = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
-      const c = cached({ maxBytes: 100 }, (path) => texted(JSON.stringify('x'.repeat(sizes[path] - 2))))
+      const c = cached({ size: { max: 100 } }, (path) => texted(JSON.stringify('x'.repeat(sizes[path] - 2))))
       await c.load('/a')
       await c.load('/b')
       strictEqual(c.total(), 80)
@@ -579,11 +579,20 @@ describe('feature:cache', () => {
     })
 
     test(lang + ': values are counted by the length of their text', async () => {
-      const c = cached({ maxBytes: 20 }, (path) => makeResponse(200, { v: '/over' === path ? 'x'.repeat(13) : 'x' }))
+      const c = cached({ size: { max: 20 } }, (path) => makeResponse(200, { v: '/over' === path ? 'x'.repeat(13) : 'x' }))
       await c.load('/w')
       strictEqual(c.total(), '{"v":"x"}'.length)
       await c.load('/over')
       strictEqual(c.h.client._cache.bypass, 1)
+    })
+
+    test(lang + ': the store holds 33554432 characters where the option or its map is missing', async () => {
+      for (const options of [{}, { size: {} }]) {
+        const c = cached(options, (path) => texted(JSON.stringify('x'.repeat('/over' === path ? 33554431 : 33554430))))
+        await c.load('/most')
+        await c.load('/over')
+        deepStrictEqual([c.total(), c.h.client._cache.miss, c.h.client._cache.bypass], [33554432, 1, 1])
+      }
     })
 
     test(lang + ': an entry replaced, expired, evicted or dropped by a write gives its text back', async () => {

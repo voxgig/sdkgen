@@ -932,7 +932,7 @@ test "feature cache: hands on unread what it will not store" {
         const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
         const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
             .{ "ttl", h.vnum(10000) },
-            .{ "maxBytes", h.vnum(100) },
+            .{ "size", h.jo(&.{.{ "max", h.vnum(100) }}) },
         }) }});
         const get = h.jo(&.{.{ "method", h.vstr("GET") }});
         const answer = try hh.utility.fetch(hh.rootctx, "http://api.test/w/1", get);
@@ -965,7 +965,7 @@ test "feature cache: bounds the text of the store" {
     const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
     const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
         .{ "ttl", h.vnum(10000) },
-        .{ "maxBytes", h.vnum(100) },
+        .{ "size", h.jo(&.{.{ "max", h.vnum(100) }}) },
     }) }});
     const steps = [_]struct { path: []const u8, calls: usize, size: usize }{
         .{ .path = "/a", .calls = 1, .size = 40 },

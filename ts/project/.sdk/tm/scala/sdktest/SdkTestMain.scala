@@ -711,7 +711,7 @@ object SdkTestMain {
         val want = jsonOf(res); var seen = 0; val f = new CacheFeature()
         val counted: Supplier[Object] = () => { seen += 1; want }
         res.put("json", counted)
-        val h = fhMake((c, u, fd) => res, fhF(f, om("ttl" -> I(10000), "maxBytes" -> I(100))))
+        val h = fhMake((c, u, fd) => res, fhF(f, om("ttl" -> I(10000), "size" -> om("max" -> I(100)))))
         val out = h.utility.fetcher(h.rootctx, "http://api.test/w/1", om("method" -> "GET"))
         eqI("cache.unstored." + what + ".reads", reads, seen); eq("cache.unstored." + what, want, jsonOf(out))
         eqI("cache.unstored." + what + ".bypass", 1, f.bypass); eqL("cache.unstored." + what + ".size", 0, f.size)
@@ -726,7 +726,7 @@ object SdkTestMain {
         calls += 1
         fhTexted("\"" + "x" * (sizes(u.substring("http://api.test".length)) - 2) + "\"", null)
       }
-      val h = fhMake(srv, fhF(f, om("ttl" -> I(10000), "maxBytes" -> I(100))))
+      val h = fhMake(srv, fhF(f, om("ttl" -> I(10000), "size" -> om("max" -> I(100)))))
       val steps = Seq(("/a", 1, 40), ("/b", 2, 80),
         // The oldest goes, and the two newest stay.
         ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),

@@ -266,7 +266,7 @@ fn full(track: *CacheTrack, options: Value, more: usize) bool {
 
 // Whether this much text is over the bound.
 fn over(options: Value, size: usize) bool {
-    return sup.fopt_num(options, "maxBytes", 33554432) < @as(f64, @floatFromInt(size));
+    return sup.fopt_num(sup.fopt_map(options, "size"), "max", 33554432) < @as(f64, @floatFromInt(size));
 }
 
 fn dropEntry(track: *CacheTrack, key: []const u8) void {

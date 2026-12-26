@@ -759,6 +759,20 @@ describe('run', () => {
     }
   })
 
+  test('ends soon after its command where a program that it left holds the output', posix, async () => {
+    const begun = Date.now()
+    const ran = run('/bin/sh', ['-c', 'sleep 30 & echo started $!; exit 3'], process.cwd())
+    const pid = started(ran.out)
+    try {
+      deepStrictEqual([ran.ok, ran.timedOut], [false, false], ran.out)
+      ok(Date.now() - begun < 20000, 'waited for sleep ' + pid)
+      ok(await gone(pid), 'sleep ' + pid + ' outlived the command that left it')
+    }
+    finally {
+      reap(pid)
+    }
+  })
+
   test('off CI, stops what its command left running when it exits', posix, async () => {
     const ran = run('/bin/sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo started $!'], process.cwd())
     const pid = started(ran.out)

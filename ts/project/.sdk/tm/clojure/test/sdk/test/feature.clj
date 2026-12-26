@@ -888,7 +888,7 @@
                     (let [want ((mget res "json"))
                           seen (atom 0)
                           _ (.put ^java.util.Map res "json" (fn [] (swap! seen inc) want))
-                          h (make-harness [(fspec "cache" "ttl" 10000 "maxBytes" 100)] :server (fn [_ _ _] [res nil]))
+                          h (make-harness [(fspec "cache" "ttl" 10000 "size" (vs/jm "max" 100))] :server (fn [_ _ _] [res nil]))
                           root (:rootctx h)
                           [out err] ((core/uget root :fetcher) root "http://api.test/w/1" (vs/jm "method" "GET"))]
                       (t/is-nil err what)
@@ -902,7 +902,7 @@
                                         (fn [_n fd]
                                           [(make-texted (quoted (sizes (str/replace (vs/getprop fd "url") "http://api.test" ""))))
                                            nil]))
-                        h (make-harness [(fspec "cache" "ttl" 10000 "maxBytes" 100)] :server server)]
+                        h (make-harness [(fspec "cache" "ttl" 10000 "size" (vs/jm "max" 100))] :server server)]
                     (doseq [[path wanted total] [["/a" 1 40] ["/b" 2 80]
                                                  ;; The oldest goes, and the two newest stay.
                                                  ["/c" 3 80] ["/b" 3 80] ["/c" 3 80]

@@ -1069,7 +1069,10 @@ fn feature_cache_hands_on_unread_what_it_will_not_store() {
             }),
         );
         let f = Rc::new(RefCell::new(CacheFeature::new()));
-        let options = jo(vec![("ttl", Value::Num(10000.0)), ("maxBytes", Value::Num(100.0))]);
+        let options = jo(vec![
+            ("ttl", Value::Num(10000.0)),
+            ("size", jo(vec![("max", Value::Num(100.0))])),
+        ]);
         let h = fh_make(Some(Rc::new(move |_ctx, _url, _fd| Ok(res.clone()))), vec![(fr(&f), options)]);
         let fetch = h.utility.fetcher.borrow().clone();
         let get = jo(vec![("method", Value::str("GET"))]);
@@ -1102,7 +1105,10 @@ fn feature_cache_bounds_the_text_of_the_store() {
         Ok(fh_texted(&format!("\"{}\"", "x".repeat(size - 2)), Value::Noval))
     });
     let f = Rc::new(RefCell::new(CacheFeature::new()));
-    let options = jo(vec![("ttl", Value::Num(10000.0)), ("maxBytes", Value::Num(100.0))]);
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("size", jo(vec![("max", Value::Num(100.0))])),
+    ]);
     let h = fh_make(Some(server), vec![(fr(&f), options)]);
     let steps = [
         ("/a", 1, 40),

@@ -139,7 +139,7 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 		snapshot, data := f.snapshot(res)
 		size := snapshot.size()
 		f.mu.Lock()
-		if f.maxBytes() < size {
+		if f.sizeMax() < size {
 			f.Bypass++
 		} else {
 			f.put(key, &cacheEntry{expiry: now + ttl, scope: cacheScope(url), size: size, snapshot: snapshot})
@@ -197,7 +197,7 @@ func (f *CacheFeature) invalidate(url string) {
 func (f *CacheFeature) put(key string, entry *cacheEntry) {
 	f.drop(key)
 	max := foptInt(f.options, "max", 256)
-	for len(f.order) > 0 && (len(f.store) >= max || f.maxBytes() < f.size+entry.size) {
+	for len(f.order) > 0 && (len(f.store) >= max || f.sizeMax() < f.size+entry.size) {
 		f.drop(f.order[0])
 	}
 	f.store[key] = entry
@@ -284,7 +284,7 @@ func (f *CacheFeature) storable(res any) bool {
 	unreadable, _ := rm["unreadable"].(bool)
 	text, _ := rm["body"].(string)
 	return ok && status >= 200 && status < 300 && !unreadable &&
-		len(text) <= f.maxBytes() && f.json(rm)
+		len(text) <= f.sizeMax() && f.json(rm)
 }
 
 func (f *CacheFeature) json(rm map[string]any) bool {
@@ -298,8 +298,8 @@ func (f *CacheFeature) json(rm map[string]any) bool {
 	return true
 }
 
-func (f *CacheFeature) maxBytes() int {
-	return foptInt(f.options, "maxBytes", 33554432)
+func (f *CacheFeature) sizeMax() int {
+	return foptInt(foptMap(f.options, "size"), "max", 33554432)
 }
 
 // snapshot is what the store keeps of a response, and the body of this answer.

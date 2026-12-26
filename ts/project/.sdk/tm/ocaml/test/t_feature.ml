@@ -507,7 +507,7 @@ let () =
             let want = call_json (getp res "json") in
             let seen = ref 0 in
             setp res "json" (vfunc0 (fun () -> incr seen; want));
-            let (h, store) = cached (fun _ _ _ -> (res, None)) [("ttl", Num 10000.); ("maxBytes", Num 100.)] in
+            let (h, store) = cached (fun _ _ _ -> (res, None)) [("ttl", Num 10000.); ("size", jo [("max", Num 100.)])] in
             let (out, err) = h.h_utility.u_fetcher h.h_rootctx "http://api.test/w/1" (jo [("method", Str "GET")]) in
             check what (err = None);
             check_int what !seen reads;
@@ -523,7 +523,7 @@ let () =
         let (srv, calls) = recording_server ~reply:(fun _ fd ->
             let url = vs_str (getp fd "url") and base = String.length "http://api.test" in
             (make_texted (quoted (List.assoc (String.sub url base (String.length url - base)) sizes)), None)) () in
-        let (h, store) = cached srv [("ttl", Num 10000.); ("maxBytes", Num 100.)] in
+        let (h, store) = cached srv [("ttl", Num 10000.); ("size", jo [("max", Num 100.)])] in
         List.iter (fun (path, wanted, total) ->
             let res = op h ~op:"load" ~path () in
             check_int path (String.length (vs_str res.or_data)) (List.assoc path sizes - 2);
