@@ -217,8 +217,8 @@ object PrepareHeaders {
   }
 
   private def copied(value: Object): JMap[String, Object] = {
-    val given = Helpers.toMapAny(value)
-    if (given == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](given)
+    val map = Helpers.toMapAny(value)
+    if (map == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](map)
   }
 
   // The lower-case names of the headers a call passes itself.
