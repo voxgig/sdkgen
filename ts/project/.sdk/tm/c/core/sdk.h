@@ -1420,6 +1420,10 @@ void fopt_sleep_call(voxgig_value* options, int64_t ms);
 bool fwait(voxgig_value* options, voxgig_value* fetchdef, int64_t ms);
 voxgig_value* fheader_get(voxgig_value* headers, const char* name); // Noval if none
 void fheader_set_default(voxgig_value* headers, const char* name, const char* value);
+// Names a header a feature wrote anew for this call: the cache leaves it out
+// of its key.
+void fpercall(Context* ctx, const char* name);
+bool fis_percall(Context* ctx, const char* name);
 bool fres_status(voxgig_value* res, int64_t* out);
 const char* fres_header(voxgig_value* res, const char* name); // borrowed or NULL
 int64_t fparse_int(const char* s, int64_t def);

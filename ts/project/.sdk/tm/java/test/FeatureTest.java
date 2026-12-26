@@ -351,6 +351,48 @@ public class FeatureTest {
   }
 
   @Test
+  public void retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    assumeFeatures("retry");
+    for (String code : new String[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" }) {
+      assertEquals(code + ": 1 sent, 0 records, 0 ms", retried(code));
+    }
+    for (String code : new String[] { "timeout", "netsim_conn", null }) {
+      assertEquals(code + ": 3 sent, 2 records, 3 ms", retried(code));
+    }
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private static String retried(String code) {
+    FhClock clock = new FhClock();
+    RetryFeature rf = new RetryFeature();
+    final int[] n = { 0 };
+    FhHarness h = fhMake(
+        (ctx, url, fetchdef) -> {
+          n[0]++;
+          throw null == code ? new IllegalStateException("no answer") : ctx.makeError(code, "no answer");
+        },
+        fhF(rf, fhMap("retries", 2, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) clock::sleep)));
+    assertFalse(h.op(fhOp("load")).ok, "expected failure");
+    return code + ": " + n[0] + " sent, " + rf.retries.size() + " records, " + clock.t + " ms";
+  }
+
+  @Test
+  public void retry_aFingerprintThatIsNoneIsRefusedOnce() {
+    assumeFeatures("retry");
+    FhClock clock = new FhClock();
+    JAVAPACKAGE.core.ProjectNameSDK client =
+        new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
+        "base", "https://127.0.0.1:1", "auth", fhMap("active", false), "tls", fhMap("fingerprint", "none"),
+        "feature", fhMap("retry", fhMap("active", true, "sleep", (IntConsumer) clock::sleep)))));
+    Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"), client.getRootCtx());
+    JAVAPACKAGE.core.SdkError err = org.junit.jupiter.api.Assertions.assertThrows(
+        JAVAPACKAGE.core.SdkError.class, () -> ctx.utility.fetcher.fetch(ctx, "https://127.0.0.1:1/w",
+            fhMap("method", "GET", "headers", fhMap())));
+    assertEquals("fetch_tls after 0 ms", err.code + " after " + clock.t + " ms");
+  }
+
+  @Test
   public void retry_retriesNilTransportResult() {
     assumeFeatures("retry");
     final int[] n = { 0 };
@@ -853,6 +895,42 @@ public class FeatureTest {
     assertEquals(2, rec.calls.size(), "a second tenant was served the first tenant's entry");
     h.op(fhOp("load").path("/w/1").headers(fhMap("x-tenant", "tenant-b")));
     assertEquals(2, rec.calls.size(), "the same headers did not share an entry");
+  }
+
+  @Test
+  public void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    assumeFeatures("cache", "clienttrack", "telemetry");
+    // Each writer, under names of its own as well, and a header of the caller's.
+    FhFeature[] writers = {
+      fhF(new ClienttrackFeature(), fhMap()),
+      fhF(new ClienttrackFeature(), fhMap("headers", fhMap("request", "X-Call"))),
+      fhF(new TelemetryFeature(), fhMap()),
+      fhF(new TelemetryFeature(),
+          fhMap("headers", fhMap("trace", "X-A", "span", "X-B", "parent", "X-C"))),
+    };
+    String[] own = {"X-Client-Id", "X-Request-Id", "X-Mine", "traceparent"};
+    for (int i = 0; i < own.length; i++) {
+      FhRecorder rec = new FhRecorder();
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)), writers[i]);
+      List<Integer> sent = new ArrayList<>();
+      for (String mine : new String[] {null, null, "a", "b", "b"}) {
+        h.op(fhOp("load").path("/w/1").headers(mine == null ? fhMap() : fhMap(own[i], mine)));
+        sent.add(rec.calls.size());
+      }
+      assertEquals(Arrays.asList(1, 1, 2, 3, 3), sent, "case " + i + ", beside " + own[i]);
+    }
+  }
+
+  @Test
+  public void cache_idempotencyKeysKeepTwoEqualWritesApart() {
+    assumeFeatures("cache", "idempotency");
+    FhRecorder rec = new FhRecorder();
+    FhHarness h = fhMake(rec::fetch,
+        fhF(new CacheFeature(), fhMap("methods", Arrays.asList("GET", "POST"))),
+        fhF(new IdempotencyFeature(), null));
+    h.op(fhOp("create").path("/w"));
+    h.op(fhOp("create").path("/w"));
+    assertEquals(2, rec.calls.size(), "the second write was served from the cache");
   }
 
   @Test

@@ -566,6 +566,36 @@ class FeatureTest < Minitest::Test
     assert_equal 3, calls.length
   end
 
+  def test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is
+    skip_unless_feature("retry")
+    once = [1, 0, 0]
+    thrice = [3, 2, 3]
+    { "fetch_getonly_block" => once, "fetch_tls" => once, "hmac_secret" => once, "request_aborted" => once,
+      "timeout" => thrice, "netsim_conn" => thrice, nil => thrice }.each do |code, want|
+      clock = H::Clock.new
+      server, calls = H.recording_server { |_n, _fd|
+        [nil, code.nil? ? RuntimeError.new("no answer") : ProjectNameError.new("no answer", code: code)]
+      }
+      h = harness([fspec("retry",
+        "retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => clock.sleeper)],
+        server: server)
+      _, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w", { "method" => "GET", "headers" => {} })
+      refute_nil err, code.inspect
+      records = (h.track(:@_retry) || { "retries" => [] })["retries"]
+      assert_equal want, [calls.length, records.length, clock.time], code.inspect
+    end
+  end
+
+  def test_retry_a_fingerprint_that_is_none_is_refused_once
+    skip_unless_feature("retry")
+    clock = H::Clock.new
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+      "base" => "https://127.0.0.1:1", "auth" => { "active" => false }, "tls" => { "fingerprint" => "none" },
+      "feature" => { "retry" => { "active" => true, "sleep" => clock.sleeper } } }))
+    res = client.direct({ "path" => "/w" })
+    assert_equal ["fetch_tls", 0], [res["err"].code, clock.time]
+  end
+
   def test_retry_honours_a_server_retry_after
     skip_unless_feature("retry")
     skip_unless_feature("netsim")
@@ -916,6 +946,34 @@ class FeatureTest < Minitest::Test
     h.op(path: "/w/1", headers: { "X-Tenant" => "tenant-b" })
     assert_equal 2, calls.length
     h.op(path: "/w/1", headers: { "x-tenant" => "tenant-b" })
+    assert_equal 2, calls.length
+  end
+
+  def test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key
+    ["cache", "clienttrack", "telemetry"].each { |name| skip_unless_feature(name) }
+    # A feature, the names it gives its headers, and a header of the caller's.
+    [
+      ["clienttrack", {}, "X-Client-Id"],
+      ["clienttrack", { "request" => "X-Call" }, "X-Request-Id"],
+      ["telemetry", {}, "X-Mine"],
+      ["telemetry", { "trace" => "X-A", "span" => "X-B", "parent" => "X-C" }, "traceparent"],
+    ].each do |name, headers, own|
+      server, calls = H.recording_server
+      h = harness([fspec("cache", "ttl" => 10000), fspec(name, "headers" => headers)], server: server)
+      sent = [{}, {}, { own => "a" }, { own => "b" }, { own => "b" }].map do |mine|
+        h.op(path: "/w/1", headers: mine)
+        calls.length
+      end
+      assert_equal [1, 1, 2, 3, 3], sent, "#{name} beside #{own}"
+    end
+  end
+
+  def test_cache_idempotency_keys_keep_two_equal_writes_apart
+    ["cache", "idempotency"].each { |name| skip_unless_feature(name) }
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "methods" => ["GET", "POST"]), fspec("idempotency")], server: server)
+    h.op(opname: "create", path: "/w")
+    h.op(opname: "create", path: "/w")
     assert_equal 2, calls.length
   end
 

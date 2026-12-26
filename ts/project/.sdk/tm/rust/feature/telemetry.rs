@@ -139,21 +139,17 @@ impl Feature for TelemetryFeature {
         let h = fopt_map(&self.options, "headers");
         let trace_id = get_str(&span, "traceId").unwrap_or_default();
         let span_id = get_str(&span, "spanId").unwrap_or_default();
+        let trace = fopt_str(&h, "trace", "X-Trace-Id");
+        let own = fopt_str(&h, "span", "X-Span-Id");
+        let parent = fopt_str(&h, "parent", "traceparent");
+        setp(&headers, &trace, Value::str(trace_id.clone()));
+        setp(&headers, &own, Value::str(span_id.clone()));
         setp(
             &headers,
-            &fopt_str(&h, "trace", "X-Trace-Id"),
-            Value::str(trace_id.clone()),
-        );
-        setp(
-            &headers,
-            &fopt_str(&h, "span", "X-Span-Id"),
-            Value::str(span_id.clone()),
-        );
-        setp(
-            &headers,
-            &fopt_str(&h, "parent", "traceparent"),
+            &parent,
             Value::str(format!("00-{}-{}-01", trace_id, span_id)),
         );
+        fpercall(ctx, &[&trace, &own, &parent]);
     }
 
     fn pre_done(&mut self, ctx: &Rc<Context>) {

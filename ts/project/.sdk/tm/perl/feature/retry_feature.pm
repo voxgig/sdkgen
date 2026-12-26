@@ -103,9 +103,17 @@ sub _spent {
   return $spent;
 }
 
+# The SDK's own refusals: another attempt would be refused the same way.
+my %REFUSED = map { $_ => 1 } qw(
+  binary_redirect_refused binary_source_refused binary_source_spent
+  fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
+  hmac_body hmac_credential hmac_secret request_aborted
+);
+
 sub _retryable {
   my ($self, $res, $err) = @_;
-  return 1 if defined $err;
+  return Scalar::Util::blessed($err) && $err->isa('ProjectNameError') && $REFUSED{$err->code} ? 0 : 1
+    if defined $err;
   return 1 if !defined $res;
   my $status = Voxgig::Struct::ismap($res) ? $res->{status} : undef;
   return 0 unless defined $status && !ref($status)

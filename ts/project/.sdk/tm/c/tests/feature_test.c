@@ -38,6 +38,11 @@ static voxgig_value* rep_boom(void* ud, int64_t n, voxgig_value* fd, Context* ct
   *e = context_make_error(ctx, "boom", "boom");
   return NULL;
 }
+static voxgig_value* rep_fails(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd;
+  *e = context_make_error(ctx, (const char*)ud, "no answer");
+  return NULL;
+}
 #define RETRY_SECRET "sk-retry-secret-0123456789"
 static voxgig_value* rep_quotes_secret(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)ud; (void)n; (void)fd;
@@ -486,6 +491,42 @@ static void test_retry_retries_transport_error_then_returns_it(void) {
   FhOpResult res = fh_op(&h, op_load());
   CHECK(!res.ok, "retry transport error: expected failure");
   CHECK_INT_EQ(rec_count(calls), 3, "retry transport error: 3 attempts");
+}
+
+static void test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(void) {
+  if (!fh_present("retry")) return;
+  struct { char* code; int sent, records, ms; } cases[] = {
+    {"fetch_getonly_block", 1, 0, 0}, {"fetch_tls", 1, 0, 0}, {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
+    {"timeout", 3, 2, 3}, {"netsim_conn", 3, 2, 3}, {"custom", 3, 2, 3},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    FhClock clock = fh_clock_new();
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(rep_fails, cases[i].code, &calls);
+    Feature* rf = feature_retry_new();
+    FhFeat feats[] = {{rf, cmap(4, "retries", v_num(2), "minDelay", v_num(1),
+                               "jitter", v_bool(false), "sleep", fh_sleep_fn(&clock))}};
+    FhHarness h = fh_make(srv, feats, 1);
+    CHECK(!fh_op(&h, op_load()).ok, cases[i].code);
+    CHECK_INT_EQ(rec_count(calls), cases[i].sent, cases[i].code);
+    CHECK_INT_EQ(fh_track_int(rf, "retries"), cases[i].records, cases[i].code);
+    CHECK_INT_EQ(fh_t(&clock), cases[i].ms, cases[i].code);
+  }
+}
+
+static void test_retry_a_fingerprint_that_is_none_is_refused_once(void) {
+  if (!fh_present("retry")) return;
+  FhClock clock = fh_clock_new();
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(4, "base", v_str("https://127.0.0.1:1"),
+    "auth", cmap(1, "active", v_bool(false)), "tls", cmap(1, "fingerprint", v_str("none")),
+    "feature", cmap(1, "retry", cmap(2, "active", v_bool(true), "sleep", fh_sleep_fn(&clock))))), &err);
+  CHECK(NULL != sdk && NULL == err, "the client is made");
+  if (NULL == sdk) return;
+  utility_fetch(sdk_get_utility(sdk), sdk_get_root_ctx(sdk), "https://127.0.0.1:1/w",
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  CHECK_STR_EQ(NULL == err ? NULL : err->code, "fetch_tls", "a fingerprint that is none");
+  CHECK_INT_EQ(fh_t(&clock), 0, "a fingerprint that is none: ms waited");
 }
 
 static void test_retry_record_masks_a_secret_its_error_quotes(void) {
@@ -1131,6 +1172,48 @@ static void test_cache_keys_on_request_headers(void) {
   CHECK_INT_EQ(rec_count(calls), 2, "cache tenant header: 2 calls");
   fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", v_str("tenant-b"))));
   CHECK_INT_EQ(rec_count(calls), 2, "cache same headers: still 2 calls");
+}
+
+static void test_cache_leaves_out_a_header_written_anew_for_each_call(void) {
+  if (!fh_present("cache") || !fh_present("clienttrack") || !fh_present("telemetry")) return;
+  // Each writer, under names of its own as well, and a header of the caller's.
+  struct { Feature* writer; voxgig_value* names; const char* own; } cases[] = {
+    {feature_clienttrack_new(), v_map(), "X-Client-Id"},
+    {feature_clienttrack_new(), cmap(1, "request", v_str("X-Call")), "X-Request-Id"},
+    {feature_telemetry_new(), v_map(), "X-Mine"},
+    {feature_telemetry_new(),
+     cmap(3, "trace", v_str("X-A"), "span", v_str("X-B"), "parent", v_str("X-C")), "traceparent"},
+  };
+  const char* mine[] = {NULL, NULL, "a", "b", "b"};
+  const int want[] = {1, 1, 2, 3, 3};
+  for (int c = 0; c < 4; c++) {
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+    FhFeat feats[] = {{feature_cache_new(), cmap(1, "ttl", v_num(10000))},
+                      {cases[c].writer, cmap(1, "headers", cases[c].names)}};
+    FhHarness h = fh_make(srv, feats, 2);
+    for (int i = 0; i < 5; i++) {
+      fh_op(&h, op_load_headers("/w/1", mine[i] ? cmap(1, cases[c].own, v_str(mine[i])) : v_map()));
+      CHECK_INT_EQ(rec_count(calls), want[i], cases[c].own);
+    }
+  }
+}
+
+static void test_cache_idempotency_keys_keep_two_equal_writes_apart(void) {
+  if (!fh_present("cache") || !fh_present("idempotency")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  voxgig_value* methods = v_list();
+  voxgig_list_push(voxgig_as_list(methods), v_str("GET"));
+  voxgig_list_push(voxgig_as_list(methods), v_str("POST"));
+  FhFeat feats[] = {{feature_cache_new(), cmap(1, "methods", methods)}, {feature_idempotency_new(), NULL}};
+  FhHarness h = fh_make(srv, feats, 2);
+  for (int i = 0; i < 2; i++) {
+    FhOpSpec o = op_load_path("/w");
+    o.op = "create";
+    fh_op(&h, o);
+  }
+  CHECK_INT_EQ(rec_count(calls), 2, "cache: the second write was sent");
 }
 
 static void test_cache_a_write_drops_its_collection(void) {
@@ -2892,6 +2975,8 @@ int main(void) {
   RUN(test_retry_gives_up_after_budget);
   RUN(test_retry_does_not_retry_non_retryable_status);
   RUN(test_retry_retries_transport_error_then_returns_it);
+  RUN(test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is);
+  RUN(test_retry_a_fingerprint_that_is_none_is_refused_once);
   RUN(test_retry_record_masks_a_secret_its_error_quotes);
   RUN(test_retry_retries_nil_transport_result);
   RUN(test_retry_honours_server_retry_after);
@@ -2928,6 +3013,8 @@ int main(void) {
   RUN(test_cache_evicts_oldest_past_max);
   RUN(test_cache_inactive_does_not_wrap);
   RUN(test_cache_keys_on_request_headers);
+  RUN(test_cache_leaves_out_a_header_written_anew_for_each_call);
+  RUN(test_cache_idempotency_keys_keep_two_equal_writes_apart);
   RUN(test_cache_a_write_drops_its_collection);
   RUN(test_cache_control_prevents_storing);
   RUN(test_cache_max_age_caps_the_ttl);

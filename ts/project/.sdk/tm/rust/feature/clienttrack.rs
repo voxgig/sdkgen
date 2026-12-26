@@ -135,11 +135,9 @@ impl Feature for ClienttrackFeature {
             &fopt_str(&h, "client", "X-Client-Id"),
             &self.session,
         );
-        setp(
-            &headers,
-            &fopt_str(&h, "request", "X-Request-Id"),
-            Value::str(request_id.clone()),
-        );
+        let request = fopt_str(&h, "request", "X-Request-Id");
+        setp(&headers, &request, Value::str(request_id.clone()));
+        fpercall(ctx, &[&request]);
 
         self.last_request_id = request_id;
         self.client_name = self.full_name();

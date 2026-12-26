@@ -12,6 +12,11 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import feature_option
 
 
+# The SDK's own refusals: another attempt would be refused the same way.
+_REFUSED = ("binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+            "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block",
+            "fetch_tls", "hmac_body", "hmac_credential", "hmac_secret", "request_aborted")
+
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -123,8 +128,9 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
                 fdef = dict(fetchdef, body=reopen())
 
     def _retryable(self, res, err, raised):
-        if raised is not None or err is not None:
-            return True
+        failure = raised if raised is not None else err
+        if failure is not None:
+            return getattr(failure, "code", None) not in _REFUSED
         if res is None:
             return True
         status = res.get("status") if isinstance(res, dict) else None

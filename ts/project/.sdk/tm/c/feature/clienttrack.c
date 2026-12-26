@@ -91,7 +91,9 @@ static void ct_pre_request(ClienttrackFeature* cf, Context* ctx) {
   char* full = ct_full_name(cf);
   fheader_set_default(headers, fopt_str(h, "agent", "User-Agent"), full);
   fheader_set_default(headers, fopt_str(h, "client", "X-Client-Id"), cf->session);
-  setp(headers, fopt_str(h, "request", "X-Request-Id"), v_str(request_id));
+  const char* request = fopt_str(h, "request", "X-Request-Id");
+  setp(headers, request, v_str(request_id));
+  fpercall(ctx, request);
 
   cf->last_request_id = request_id;
   cf->client_name = ct_full_name(cf);

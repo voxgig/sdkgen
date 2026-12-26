@@ -1093,19 +1093,25 @@ fn binary_origins_at_the_transport() {
     assert!(cleaned.contains(CAPABILITY), "O2: a capability was registered without a transfer");
     o.take();
 
-    // O3: an upload never follows to another origin.
-    let ctx = transfer_ctx(&client, Some("write"), None);
-    let err = fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().expect("O3 bytes");
+    // O3: an upload never follows to another origin, nor with retry on.
+    let retrying = opts(vec![]);
+    if common::fh_has_feature("retry") {
+        let on = jo(vec![("active", Value::Bool(true)), ("delay", jo(vec![("min", Value::Num(1.0))]))]);
+        common::place(&retrying, "feature.retry", on, false);
+    }
+    let retrying = new_client(retrying);
+    let ctx = transfer_ctx(&retrying, Some("write"), None);
+    let err = fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().expect("O3 bytes");
     assert_eq!(err.code, "binary_redirect_refused");
     assert!(err.msg.contains("an upload never follows"), "{}", err.msg);
     let (plan, _) = abc(false);
-    let ctx = transfer_ctx(&client, Some("write"), Some(plan));
-    assert_eq!(fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", None).err().map(|e| e.code),
+    let ctx = transfer_ctx(&retrying, Some("write"), Some(plan));
+    assert_eq!(fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", None).err().map(|e| e.code),
         Some("binary_redirect_refused".to_string()), "O3 stream");
-    let ctx = transfer_ctx(&client, Some("read"), None);
-    assert_eq!(fetch(&client, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().map(|e| e.code),
+    let ctx = transfer_ctx(&retrying, Some("read"), None);
+    assert_eq!(fetch(&retrying, &ctx, &format!("{}/up-out", o.api), "PUT", Some("UP")).err().map(|e| e.code),
         Some("binary_redirect_refused".to_string()), "O3 a body on a read");
-    assert!(o.take().iter().all(|h| "api" == h.where_));
+    assert_eq!(o.take().iter().map(|h| h.where_.as_str()).collect::<Vec<_>>(), vec!["api", "api", "api"], "O3");
 
     // O4: a listed host takes the upload, bare.
     let listed = new_client(opts(vec!["localhost"]));

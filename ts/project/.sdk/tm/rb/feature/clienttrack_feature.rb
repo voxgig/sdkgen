@@ -71,7 +71,9 @@ class ProjectNameClienttrackFeature < ProjectNameBaseFeature
     h = @options["headers"] || {}
     _set(spec.headers, h["agent"] || "User-Agent", _client_name)
     _set(spec.headers, h["client"] || "X-Client-Id", session)
-    spec.headers[h["request"] || "X-Request-Id"] = request_id
+    request = h["request"] || "X-Request-Id"
+    spec.headers[request] = request_id
+    (ctx.out["percall"] ||= []) << request
   end
 
   # Do not clobber a caller-provided value (e.g. a custom User-Agent).

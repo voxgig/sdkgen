@@ -111,9 +111,27 @@ fn with_retry(
     }
 }
 
+/// The SDK's own refusals: another attempt would be refused the same way.
+const REFUSED: [&str; 14] = [
+    "binary_redirect_refused",
+    "binary_source_refused",
+    "binary_source_spent",
+    "fetch_getonly_block",
+    "fetch_invalid",
+    "fetch_mode_block",
+    "fetch_no_client",
+    "fetch_test_block",
+    "fetch_tls",
+    "hmac_body",
+    "hmac_credential",
+    "hmac_digest",
+    "hmac_secret",
+    "request_aborted",
+];
+
 fn retryable(options: &Value, out: &Result<Value, ProjectNameError>) -> bool {
     let res = match out {
-        Err(_) => return true,
+        Err(e) => return !REFUSED.contains(&e.code.as_str()),
         Ok(r) => r,
     };
     if res.is_noval() || res.is_null() {

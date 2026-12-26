@@ -546,6 +546,8 @@ describe('binary: origins', {
   const slots = ORIGINS
   const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
   const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
+  // Where this SDK carries it, retry is on: it repeats no refusal.
+  const retry = null == CONFIG.feature?.retry ? {} : { retry: { active: true, delay: { min: 1 } } }
   const tally = { refused: 0, followed: 0, leaked: 0 }
   const arrived: { where: string, method: string, url: string, headers: any }[] = []
   let api: any
@@ -617,7 +619,8 @@ describe('binary: origins', {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
       const client = new (ProjectNameSDK as any)(atPath(signed({ base: apibase, ...credential(SECRET, SECRET),
-        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })))
+        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want },
+        feature: retry })))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)

@@ -163,13 +163,15 @@ static int pair_cmp(const void* a, const void* b) {
   return c != 0 ? c : strcmp(x->value, y->value);
 }
 
-static char* digest(const uint8_t secret[16], voxgig_value* headers) {
+// A header that a feature writes anew for each call is no part of the request.
+static char* digest(const uint8_t secret[16], Context* ctx, voxgig_value* headers) {
   size_t n = 0, total = 0;
   HeaderPair* pairs = NULL;
   if (voxgig_is_map(headers)) {
     voxgig_map* hm = voxgig_as_map(headers);
     pairs = (HeaderPair*)calloc(hm->len + 1, sizeof(HeaderPair));
     for (size_t i = 0; i < hm->len; i++) {
+      if (fis_percall(ctx, hm->entries[i].key)) continue;
       char* value = header_text(hm->entries[i].value);
       if (!value) continue;
       pairs[n].name = str_lower(hm->entries[i].key);
@@ -473,7 +475,7 @@ static voxgig_value* through(Fetcher* self, Context* ctx, const char* url,
     return passed;
   }
 
-  char* hdigest = digest(track->secret, getp(fetchdef, "headers"));
+  char* hdigest = digest(track->secret, ctx, getp(fetchdef, "headers"));
   size_t klen = strlen(method) + 1 + strlen(url) + 1 + strlen(hdigest) + 1;
   char* key = (char*)malloc(klen);
   snprintf(key, klen, "%s %s %s", method, url, hdigest);

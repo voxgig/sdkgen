@@ -60,7 +60,7 @@ class CacheFeature extends BaseFeature {
       }
     }
 
-    const key = method + ' ' + url + ' ' + await this._digest(fetchdef && fetchdef.headers)
+    const key = method + ' ' + url + ' ' + await this._digest(ctx, fetchdef && fetchdef.headers)
     const now = this._now()
     const hit = this._store.get(key)
 
@@ -106,10 +106,11 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  async _digest(headers) {
+  // A header that a feature writes anew for each call is no part of the request.
+  async _digest(ctx, headers) {
     const subtle = globalThis.crypto.subtle
     const mac = await subtle.sign('HMAC', await this._key,
-      new TextEncoder().encode(headerText(headers)))
+      new TextEncoder().encode(headerText(headers, ctx?.out?.percall || [])))
     return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('')
   }
 
@@ -268,10 +269,10 @@ function cacheKey() {
 }
 
 
-function headerText(headers) {
+function headerText(headers, percall) {
   const pairs = []
   for (const name of Object.keys(headers || {})) {
-    if (null != headers[name]) {
+    if (null != headers[name] && !percall.includes(name)) {
       pairs.push([name.toLowerCase(), String(headers[name])])
     }
   }

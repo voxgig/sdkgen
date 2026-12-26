@@ -8,7 +8,9 @@
 const std = @import("std");
 const h = @import("../core/helpers.zig");
 const ctl = @import("../core/control.zig");
+const types = @import("../core/types.zig");
 const Value = h.Value;
+const Context = types.Context;
 
 pub fn fopt_bool(options: Value, key: []const u8, def: bool) bool {
     return switch (h.getp(options, key)) {
@@ -122,6 +124,24 @@ pub fn fheader_set_default(headers: Value, name: []const u8, value: []const u8) 
     if (headers != .object) return;
     if (fheader_get(headers, name) != null) return;
     h.setp(headers, name, h.vstr(value));
+}
+
+// Names headers a feature wrote anew for this call: the cache leaves them out
+// of its key.
+pub fn fpercall(ctx: *Context, names: []const []const u8) void {
+    const had = ctx.out_val("percall");
+    const all = if (had == .array) had else h.olist();
+    for (names) |name| all.array.append(h.vstr(name)) catch {};
+    ctx.out_set("percall", types.OutVal{ .val = all });
+}
+
+pub fn fis_percall(ctx: *Context, name: []const u8) bool {
+    const names = ctx.out_val("percall");
+    if (names != .array) return false;
+    for (names.array.data.items) |item| {
+        if (item == .string and std.mem.eql(u8, item.string, name)) return true;
+    }
+    return false;
 }
 
 // The numeric status from a transport-shaped response map.

@@ -497,6 +497,32 @@ object SdkTestMain {
       val srv: FetcherFn = (c, u, fd) => { n(0) += 1; throw c.makeError("boom", "boom") }
       val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
       val r = h.op(fhOp("load")); check("retry.transportError.fail", !r.ok, "expected failure"); eqI("retry.transportError.attempts", 3, n(0)) }
+    // What a call with retry on does where the transport fails with `code`.
+    def retried(code: String): String = {
+      val clk = new FhClock(); val rf = new RetryFeature(); val n = new Array[Int](1)
+      val srv: FetcherFn = (c, u, fd) => {
+        n(0) += 1
+        if (code == null) throw new IllegalStateException("no answer")
+        throw c.makeError(code, "no answer")
+      }
+      val h = fhMake(srv, fhF(rf, om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
+      check("retry.refused.fail", !h.op(fhOp("load")).ok, "expected failure")
+      "" + n(0) + " sent, " + rf.retries.size() + " records, " + clk.t + " ms"
+    }
+    for (code <- List("fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted")) {
+      eq("retry.refused." + code, "1 sent, 0 records, 0 ms", retried(code))
+    }
+    for (code <- List("timeout", "netsim_conn", null)) {
+      eq("retry.failed." + code, "3 sent, 2 records, 3 ms", retried(code))
+    }
+    { val clk = new FhClock()
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "https://127.0.0.1:1",
+        "auth" -> om("active" -> B(false)), "tls" -> om("fingerprint" -> "none"),
+        "feature" -> om("retry" -> om("active" -> B(true), "sleep" -> f0(clk.sleepFn))))))
+      val ctx = client.getUtility().makeContext(om("opname" -> "load"), client.getRootCtx())
+      val code = try { ctx.utility.fetcher(ctx, "https://127.0.0.1:1/w", om("method" -> "GET", "headers" -> om())); "answered" }
+        catch { case e: SdkError => e.code }
+      eq("retry.aFingerprintThatIsNoneIsRefusedOnce", "fetch_tls after 0 ms", code + " after " + clk.t + " ms") }
     { val secret = "sk-retry-secret-0123456789"; val rf = new RetryFeature()
       val srv: FetcherFn = (c, u, fd) => throw new IllegalStateException("no answer from " + u + "?key=" + secret)
       val h = fhMake(srv, fhF(rf, om("retries" -> I(1), "minDelay" -> I(0))))
@@ -615,6 +641,27 @@ object SdkTestMain {
       eqI("cache.tenantHeader", 2, rec.calls.size())
       h.op(fhOp("load").withPath("/w/1").withHeaders(om("x-tenant" -> "tenant-b")))
       eqI("cache.sameHeaders", 2, rec.calls.size()) }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    for ((writer, own) <- Seq(
+        (fhF(new ClienttrackFeature(), om()), "X-Client-Id"),
+        (fhF(new ClienttrackFeature(), om("headers" -> om("request" -> "X-Call"))), "X-Request-Id"),
+        (fhF(new TelemetryFeature(), om()), "X-Mine"),
+        (fhF(new TelemetryFeature(),
+          om("headers" -> om("trace" -> "X-A", "span" -> "X-B", "parent" -> "X-C"))), "traceparent"))) {
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))), writer)
+      val sent = Seq(om(), om(), om(own -> "a"), om(own -> "b"), om(own -> "b")).map { mine =>
+        h.op(fhOp("load").withPath("/w/1").withHeaders(mine))
+        rec.calls.size()
+      }
+      check("cache.writtenAnew beside " + own, sent == Seq(1, 1, 2, 3, 3), "requests sent: " + sent)
+    }
+    { val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(new CacheFeature(), om("methods" -> jl("GET", "POST"))), fhF(new IdempotencyFeature(), null))
+      h.op(fhOp("create").withPath("/w"))
+      h.op(fhOp("create").withPath("/w"))
+      eqI("cache.idempotentWrites", 2, rec.calls.size()) }
     { val rec = new FhRecorder(); val f = new CacheFeature()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
       val paths = Seq("/w/1", "/w", "/w/1/part", "/other/1", "/w/2")

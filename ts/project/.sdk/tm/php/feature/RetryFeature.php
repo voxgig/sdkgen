@@ -105,11 +105,18 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
         return $spent;
     }
 
+    // The SDK's own refusals: another attempt would be refused the same way.
+    private const REFUSED = [
+        'binary_redirect_refused', 'binary_source_refused', 'binary_source_spent',
+        'fetch_getonly_block', 'fetch_invalid', 'fetch_mode_block', 'fetch_test_block', 'fetch_tls',
+        'hmac_body', 'hmac_credential', 'hmac_secret', 'request_aborted',
+    ];
+
     private function _retryable(mixed $res, mixed $err): bool
     {
-        // A transport-level error (error tuple member or thrown) is retryable.
+        // A transport-level error (error tuple member or thrown).
         if ($err !== null) {
-            return true;
+            return !($err instanceof ProjectNameError && in_array($err->sdk_code, self::REFUSED, true));
         }
         if ($res === null) {
             return true;

@@ -722,6 +722,50 @@ class FeatureTest extends TestCase
         $this->assertSame('boom', self::code($res['err']));
     }
 
+    public function test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(): void
+    {
+        $this->needs('retry');
+        $once = [1, 0, 0.0];
+        $thrice = [3, 2, 3.0];
+        foreach ([
+            'fetch_getonly_block' => $once, 'fetch_tls' => $once, 'hmac_secret' => $once, 'request_aborted' => $once,
+            'timeout' => $thrice, 'netsim_conn' => $thrice, '' => $thrice,
+        ] as $code => $want) {
+            foreach ([true, false] as $thrown) {
+                $clock = new FtClock();
+                $calls = 0;
+                $server = function (ProjectNameContext $ctx, string $_url, array $_fd) use (&$calls, $code, $thrown): array {
+                    $calls++;
+                    $err = $code === '' ? new \RuntimeException('no answer') : $ctx->make_error($code, 'no answer');
+                    if ($thrown) {
+                        throw $err;
+                    }
+                    return [null, $err];
+                };
+                $h = new FtHarness([
+                    ['name' => 'retry', 'options' => [
+                        'retries' => 2, 'minDelay' => 1, 'jitter' => false, 'sleep' => $clock->sleep(),
+                    ]],
+                ], $server);
+                $this->assertFalse($h->op(['op' => 'load'])['ok']);
+                $records = $h->client->_retry['retries'] ?? [];
+                $this->assertSame($want, [$calls, count($records), $clock->t], $code);
+            }
+        }
+    }
+
+    public function test_retry_a_fingerprint_that_is_none_is_refused_once(): void
+    {
+        $this->needs('retry');
+        $clock = new FtClock();
+        $client = new ProjectNameSDK(Runner::atPath([
+            'base' => 'https://127.0.0.1:1', 'auth' => ['active' => false], 'tls' => ['fingerprint' => 'none'],
+            'feature' => ['retry' => ['active' => true, 'sleep' => $clock->sleep()]],
+        ]));
+        $res = $client->direct(['path' => '/w']);
+        $this->assertSame(['fetch_tls', 0.0], [$res['err']->sdk_code, $clock->t]);
+    }
+
     public function test_retry_honours_a_server_retry_after(): void
     {
         $this->needs('retry', 'netsim');
@@ -1065,6 +1109,43 @@ class FeatureTest extends TestCase
         $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => ['X-Tenant' => 'tenant-b']]);
         $this->assertCount(2, $rec->calls);
         $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => ['x-tenant' => 'tenant-b']]);
+        $this->assertCount(2, $rec->calls);
+    }
+
+    public function test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key(): void
+    {
+        $this->needs('cache', 'clienttrack', 'telemetry');
+        // A feature, the names it gives its headers, and a header of the caller's.
+        foreach ([
+            ['clienttrack', [], 'X-Client-Id'],
+            ['clienttrack', ['request' => 'X-Call'], 'X-Request-Id'],
+            ['telemetry', [], 'X-Mine'],
+            ['telemetry', ['trace' => 'X-A', 'span' => 'X-B', 'parent' => 'X-C'], 'traceparent'],
+        ] as [$name, $headers, $own]) {
+            $rec = new FtRecorder();
+            $h = new FtHarness([
+                ['name' => 'cache', 'options' => ['ttl' => 10000]],
+                ['name' => $name, 'options' => ['headers' => $headers]],
+            ], $rec->server());
+            $sent = [];
+            foreach ([[], [], [$own => 'a'], [$own => 'b'], [$own => 'b']] as $mine) {
+                $h->op(['op' => 'load', 'path' => '/w/1', 'headers' => $mine]);
+                $sent[] = count($rec->calls);
+            }
+            $this->assertSame([1, 1, 2, 3, 3], $sent, "{$name} beside {$own}");
+        }
+    }
+
+    public function test_cache_idempotency_keys_keep_two_equal_writes_apart(): void
+    {
+        $this->needs('cache', 'idempotency');
+        $rec = new FtRecorder();
+        $h = new FtHarness([
+            ['name' => 'cache', 'options' => ['methods' => ['GET', 'POST']]],
+            ['name' => 'idempotency'],
+        ], $rec->server());
+        $h->op(['op' => 'create', 'path' => '/w']);
+        $h->op(['op' => 'create', 'path' => '/w']);
         $this->assertCount(2, $rec->calls);
     }
 

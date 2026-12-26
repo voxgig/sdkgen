@@ -66,10 +66,13 @@ public final class TelemetryFeature: BaseFeature {
     let h = foptMap(options, "headers")
     let traceId = gp(span, "traceId").asString ?? ""
     let spanId = gp(span, "spanId").asString ?? ""
-    spec.headers.entries[foptStr(h, "trace", "X-Trace-Id")] = .string(traceId)
-    spec.headers.entries[foptStr(h, "span", "X-Span-Id")] = .string(spanId)
-    spec.headers.entries[foptStr(h, "parent", "traceparent")] =
-      .string("00-" + traceId + "-" + spanId + "-01")
+    let trace = foptStr(h, "trace", "X-Trace-Id")
+    let own = foptStr(h, "span", "X-Span-Id")
+    let parent = foptStr(h, "parent", "traceparent")
+    spec.headers.entries[trace] = .string(traceId)
+    spec.headers.entries[own] = .string(spanId)
+    spec.headers.entries[parent] = .string("00-" + traceId + "-" + spanId + "-01")
+    fpercall(ctx, trace, own, parent)
   }
 
   public override func preDone(_ ctx: Context) {

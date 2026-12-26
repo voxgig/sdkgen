@@ -180,6 +180,14 @@ defmodule ProjectName.Feature do
     end
   end
 
+  # Names headers a feature wrote anew for this call: the cache leaves them
+  # out of its key.
+  def add_percall(ctx, names) do
+    S.setprop(S.getprop(ctx, "out"), "percall", percall(ctx) ++ names)
+  end
+
+  def percall(ctx), do: S.getprop(S.getprop(ctx, "out"), "percall", [])
+
   # Case-insensitive header lookup, nil when absent.
   def header_get(headers, name) do
     lower = String.downcase(name)

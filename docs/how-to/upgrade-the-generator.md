@@ -6829,6 +6829,41 @@ transport hands over values that its text does not give, as the mock of the
 A C or Zig SDK never frees the values of a call. There, each answer from the
 cache now adds its parsed body to the memory the program holds.
 
+### Expect `retry` to give up at once on what the SDK refuses
+
+`retry` took every error for a passing failure. A write that the GET-only guard
+blocks, an upload that is redirected to another origin, or a request under a
+`tls.fingerprint` that is no fingerprint was refused three times, with two waits
+between and two records in `client._retry`. The first refusal is now final: the
+call fails at once, with the same error, and leaves no record. The
+[`retry` reference](../reference/features.md#retry) lists the codes it goes by.
+A connection that fails, a timeout and a failure that `netsim` simulates are
+retried as before.
+
+A `tls.fingerprint` that is no fingerprint now fails with the code `fetch_tls`
+in every language whose SDK opens its own connections. In C the code was
+`fetch_transport`, and in Go, Python, Ruby, PHP, Perl and Lua the error had none:
+`direct()` gave a plain string for it in the last five. Its text is the same. A
+`tls.ca` that holds no certificate has the code `fetch_tls` in Go, Java, Kotlin
+and Scala too.
+
+### Expect the cache to answer beside `clienttrack` and `telemetry`
+
+Each of these two features writes headers whose values are new for each call,
+and the key of the `cache` feature covered them. So a client with `cache` on
+beside either of them never got an answer from its cache. The key now leaves
+those headers out, and two equal calls send one request, as they do without the
+two features.
+
+An answer from the cache sends no request, so the request id or the trace of
+that call is in no log of the server. A program that needs each call to reach
+the server leaves `cache` off.
+
+A feature of your own that writes such a header adds the header's name to the
+list in `ctx.out.percall`, as
+[the hooks reference](../reference/hooks.md#operation-pipeline-in-order)
+describes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

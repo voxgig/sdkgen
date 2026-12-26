@@ -594,6 +594,24 @@ Anything else, including a `404` or a `422`, is returned to the caller
 immediately: retrying a request the server understood and rejected only
 wastes time.
 
+An error with which the SDK itself refuses the request is final too, because
+the next attempt would meet the same refusal. The call fails with it at once,
+and `client._retry` records nothing. `retry` knows such an error by its code:
+
+| Code | Why the SDK refuses |
+| --- | --- |
+| `fetch_getonly_block`, `fetch_mode_block`, `fetch_test_block` | The run the client is part of allows no such request. |
+| `fetch_tls` | The `tls` options cannot be honoured. |
+| `fetch_invalid`, `fetch_no_client`, `fetch_no_transport` | The client has nothing to send the request with. |
+| `binary_redirect_refused` | The file may not go where the server redirects it. |
+| `binary_source_refused`, `binary_source_spent` | The file cannot be read, or not a second time. |
+| `hmac_secret`, `hmac_credential`, `hmac_body`, `hmac_digest` | The request cannot be signed. |
+| `request_aborted` | The caller cancelled the call. |
+
+An error with any other code, or with none, is retried. So is one that a
+transport or a feature of your own raises, unless it carries a code of this
+table.
+
 Backoff is `delay.min * factor ^ attempt`, plus a random jitter of up to
 `delay.min`, capped at `delay.max`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `delay.max`), so a server that
@@ -795,6 +813,14 @@ its value. It is a keyed hash under a secret drawn at random when the
 client is built, so no header value appears in the key in plain form, and
 two clients digest the same headers differently. Two requests that differ
 only in a header, such as a tenant or a credential, never share an entry.
+
+A header that a feature writes anew for each call is left out, since no two
+calls would share an entry with it in the key: the request id of
+[`clienttrack`](#clienttrack) and the three headers of
+[`telemetry`](#telemetry), under the names your options give them. An answer
+from the cache sends no request, so the ids of that call never reach the
+server. The key that [`idempotency`](#idempotency) writes stays in the digest:
+where `methods` names a write, two writes are two requests.
 
 The keyed hash is HMAC-SHA256 wherever the standard library has it: `ts`,
 `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `scala`,

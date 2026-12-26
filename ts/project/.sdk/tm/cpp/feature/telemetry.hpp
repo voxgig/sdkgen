@@ -72,10 +72,13 @@ public:
     Value h = fopt::foptMap(options, "headers");
     std::string traceId = getp(span, "traceId").is_string() ? getp(span, "traceId").as_string() : "";
     std::string spanId = getp(span, "spanId").is_string() ? getp(span, "spanId").as_string() : "";
-    map_put(spec->headers, fopt::foptStr(h, "trace", "X-Trace-Id"), Value(traceId));
-    map_put(spec->headers, fopt::foptStr(h, "span", "X-Span-Id"), Value(spanId));
-    map_put(spec->headers, fopt::foptStr(h, "parent", "traceparent"),
-            Value("00-" + traceId + "-" + spanId + "-01"));
+    std::string trace = fopt::foptStr(h, "trace", "X-Trace-Id");
+    std::string own = fopt::foptStr(h, "span", "X-Span-Id");
+    std::string parent = fopt::foptStr(h, "parent", "traceparent");
+    map_put(spec->headers, trace, Value(traceId));
+    map_put(spec->headers, own, Value(spanId));
+    map_put(spec->headers, parent, Value("00-" + traceId + "-" + spanId + "-01"));
+    fopt::fpercall(ctx, {trace, own, parent});
   }
 
   void preDone(CtxPtr ctx) override {

@@ -170,7 +170,9 @@ public final class Fetcher {
       return context;
     }
     catch (GeneralSecurityException | IOException e) {
-      throw new RuntimeException("fetch: tls: " + e.getMessage(), e);
+      SdkError unread = new SdkError("fetch_tls", "fetch: tls: " + e.getMessage(), null);
+      unread.initCause(e);
+      throw unread;
     }
   }
 

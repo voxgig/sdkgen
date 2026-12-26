@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <set>
 #include <string>
 
 #include "../core/types.hpp"
@@ -100,8 +101,18 @@ private:
     return out;
   }
 
+  // The SDK's own refusals: another attempt would be refused the same way.
+  static bool refused(const std::string& code) {
+    static const std::set<std::string> codes = {
+      "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+      "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_transport",
+      "fetch_test_block", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret",
+      "request_aborted"};
+    return 0 < codes.count(code);
+  }
+
   bool retryable(const Value& res, const SdkErrorPtr& err) {
-    if (err) return true;
+    if (err) return !refused(err->code);
     if (is_nullish(res)) return true;
     int status = fopt::fresStatus(res);
     if (status < 0) return false;

@@ -470,6 +470,68 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void ARefusalOfTheSdksOwnIsNotRepeatedAFailureIs()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var code in new[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" })
+        {
+            Assert.Equal($"{code}: 1 sent, 0 records, 0 ms", Retried(code));
+        }
+        foreach (var code in new string?[] { "timeout", "netsim_conn", null })
+        {
+            Assert.Equal($"{code}: 3 sent, 2 records, 3 ms", Retried(code));
+        }
+    }
+
+    [Fact]
+    public void AFingerprintThatIsNoneIsRefusedOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = "https://127.0.0.1:1",
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["tls"] = new Dictionary<string, object?> { ["fingerprint"] = "none" },
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["sleep"] = (Action<int>)clock.Sleep },
+            },
+        }));
+        var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+            client.GetRootCtx());
+        var err = Assert.ThrowsAny<ProjectNameError>(() => client.GetUtility().Fetcher(ctx, "https://127.0.0.1:1/w",
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() }));
+        Assert.Equal("fetch_tls after 0 ms", $"{err.Code} after {clock.T} ms");
+    }
+
+    // What a call with retry on does where the transport fails with `code`.
+    private static string Retried(string? code)
+    {
+        var clock = new FhClock();
+        var rf = new RetryFeature();
+        var n = 0;
+        FetcherFunc server = (ctx, _, _) =>
+        {
+            n++;
+            if (code == null)
+            {
+                throw new InvalidOperationException("no answer");
+            }
+            throw ctx.MakeError(code, "no answer");
+        };
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 2,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        Assert.False(h.Op(new FhOpSpec { Op = "load" }).Ok, "expected failure");
+        return $"{code}: {n} sent, {rf.Retries.Count} records, {clock.T} ms";
+    }
+
+    [Fact]
     public void TheRecordMasksASecretItsErrorQuotes()
     {
         if (Fh.SkipWithout("retry")) return;
@@ -1162,6 +1224,51 @@ public class FeatureCacheTest
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["X-Tenant"] = "tenant-b" } });
         Assert.Equal(2, rec.Calls.Count);
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
+        Assert.Equal(2, rec.Calls.Count);
+    }
+
+    [Fact]
+    public void AHeaderWrittenAnewForEachCallStaysOutOfTheKey()
+    {
+        if (Fh.SkipWithout("cache", "clienttrack", "telemetry")) return;
+        // Each writer, under names of its own as well, and a header of the caller's.
+        var cases = new (BaseFeature Writer, Dictionary<string, object?> Names, string Own)[]
+        {
+            (new ClienttrackFeature(), new Dictionary<string, object?>(), "X-Client-Id"),
+            (new ClienttrackFeature(), new Dictionary<string, object?> { ["request"] = "X-Call" }, "X-Request-Id"),
+            (new TelemetryFeature(), new Dictionary<string, object?>(), "X-Mine"),
+            (new TelemetryFeature(),
+                new Dictionary<string, object?> { ["trace"] = "X-A", ["span"] = "X-B", ["parent"] = "X-C" },
+                "traceparent"),
+        };
+        foreach (var (writer, names, own) in cases)
+        {
+            var rec = new FhRecorder();
+            var h = Fh.Make(rec.Fetch,
+                (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }),
+                (writer, new Dictionary<string, object?> { ["headers"] = names }));
+            var sent = new List<int>();
+            foreach (var mine in new[] { "", "", "a", "b", "b" })
+            {
+                var headers = new Dictionary<string, object?>();
+                if ("" != mine) headers[own] = mine;
+                h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = headers });
+                sent.Add(rec.Calls.Count);
+            }
+            Assert.Equal(new List<int> { 1, 1, 2, 3, 3 }, sent);
+        }
+    }
+
+    [Fact]
+    public void IdempotencyKeysKeepTwoEqualWritesApart()
+    {
+        if (Fh.SkipWithout("cache", "idempotency")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch,
+            (new CacheFeature(), new Dictionary<string, object?> { ["methods"] = new List<object?> { "GET", "POST" } }),
+            (new IdempotencyFeature(), null));
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
         Assert.Equal(2, rec.Calls.Count);
     }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,7 +115,7 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 		return res, err
 	}
 
-	key := method + " " + url + " " + f.digest(fetchdef["headers"])
+	key := method + " " + url + " " + f.digest(ctx, fetchdef["headers"])
 	now := foptNow(f.options)()
 
 	f.mu.Lock()
@@ -155,17 +156,21 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 	return res, err
 }
 
-func (f *CacheFeature) digest(headers any) string {
+// A header that a feature writes anew for each call is no part of the request.
+func (f *CacheFeature) digest(ctx *core.Context, headers any) string {
+	percall, _ := ctx.Out["percall"].([]string)
 	pairs := [][2]string{}
 	if hm, ok := headers.(map[string]any); ok {
 		for k, v := range hm {
-			if v != nil {
+			if v != nil && !slices.Contains(percall, k) {
 				pairs = append(pairs, [2]string{strings.ToLower(k), fmt.Sprint(v)})
 			}
 		}
 	} else if hm, ok := headers.(map[string]string); ok {
 		for k, v := range hm {
-			pairs = append(pairs, [2]string{strings.ToLower(k), v})
+			if !slices.Contains(percall, k) {
+				pairs = append(pairs, [2]string{strings.ToLower(k), v})
+			}
 		}
 	}
 	sort.Slice(pairs, func(i, j int) bool {

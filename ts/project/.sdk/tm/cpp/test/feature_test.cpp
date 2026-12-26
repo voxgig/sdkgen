@@ -424,6 +424,46 @@ static void retry_retriesTransportErrorThenReturnsIt() {
   ASSERT_EQ(*n, 3, "expected 3 attempts");
 }
 
+static void retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+  if (!have({"retry"})) return;
+  struct Case { std::string code; int sent; int records; long long ms; };
+  const std::vector<Case> cases = {
+    {"fetch_getonly_block", 1, 0, 0}, {"fetch_invalid", 1, 0, 0}, {"hmac_secret", 1, 0, 0}, {"request_aborted", 1, 0, 0},
+    {"timeout", 3, 2, 3}, {"netsim_conn", 3, 2, 3}, {"custom", 3, 2, 3}};
+  for (const auto& c : cases) {
+    FhClock clock;
+    auto n = std::make_shared<int>(0);
+    const std::string code = c.code;
+    FetcherFn server = [n, code](CtxPtr ctx, const std::string&, const Value&) -> Value {
+      (*n)++;
+      throw ctx->makeError(code, "no answer");
+    };
+    auto rf = std::make_shared<RetryFeature>();
+    auto h = fhMake(server, {FF(rf, fhMap({{"retries", Value(2)}, {"minDelay", Value(1)}, {"jitter", Value(false)}, {"sleep", clock.sleepFn()}}))});
+    ASSERT_FALSE(h->op(fhOp("load")).ok, code + ": expected failure");
+    ASSERT_EQ(*n, c.sent, code + ": requests sent");
+    ASSERT_EQ((int)rf->retries.as_list()->size(), c.records, code + ": records");
+    ASSERT_EQ(clock.t, c.ms, code + ": ms waited");
+  }
+}
+
+static void retry_aClientWithNoTransportIsRefusedOnce() {
+  if (!have({"retry"})) return;
+  FhClock clock;
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(fhMap({{"base", Value("http://127.0.0.1:9")},
+    {"auth", fhMap({{"active", Value(false)}})},
+    {"feature", fhMap({{"retry", fhMap({{"active", Value(true)}, {"sleep", clock.sleepFn()}})}})}})));
+  std::string code = "answered";
+  try {
+    client->getUtility()->fetcher(client->getRootCtx(), "http://127.0.0.1:9/w",
+      fhMap({{"method", Value("GET")}, {"headers", vmap()}}));
+  } catch (const SdkErrorPtr& e) {
+    code = e->code;
+  }
+  ASSERT_TRUE(code == "fetch_no_transport", "expected fetch_no_transport, got " + code);
+  ASSERT_TRUE(0 == clock.t, "a refusal waits for nothing");
+}
+
 static void retry_theRecordMasksASecretItsErrorQuotes() {
   if (!have({"retry"})) return;
   const std::string secret = "sk-retry-secret-0123456789";
@@ -905,6 +945,45 @@ static void cache_keysOnRequestHeaders() {
   ASSERT_EQ((int)rec->calls.size(), 2, "a second tenant was served the first tenant's entry");
   h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"x-tenant", Value("tenant-b")}})));
   ASSERT_EQ((int)rec->calls.size(), 2, "the same headers did not share an entry");
+}
+
+static void cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+  if (!have({"cache", "clienttrack", "telemetry"})) return;
+  // Each writer, under names of its own as well, and a header of the caller's.
+  std::vector<std::pair<FhFeature, std::string>> cases = {
+      {FF(std::make_shared<ClienttrackFeature>(), fhMap({})), "X-Client-Id"},
+      {FF(std::make_shared<ClienttrackFeature>(),
+          fhMap({{"headers", fhMap({{"request", Value("X-Call")}})}})), "X-Request-Id"},
+      {FF(std::make_shared<TelemetryFeature>(), fhMap({})), "X-Mine"},
+      {FF(std::make_shared<TelemetryFeature>(),
+          fhMap({{"headers", fhMap({{"trace", Value("X-A")}, {"span", Value("X-B")},
+                                    {"parent", Value("X-C")}})}})), "traceparent"},
+  };
+  for (const auto& c : cases) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr x, const std::string& u, const Value& fd) { return rec->fetch(x, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}})), c.first});
+    std::vector<int> sent;
+    for (const char* mine : {"", "", "a", "b", "b"}) {
+      Value headers = fhMap({});
+      if (*mine) map_put(headers, c.second, Value(mine));
+      h->op(fhOp("load").setPath("/w/1").setHeaders(headers));
+      sent.push_back((int) rec->calls.size());
+    }
+    ASSERT_TRUE((std::vector<int>{1, 1, 2, 3, 3}) == sent, "requests sent beside " + c.second);
+  }
+}
+
+static void cache_idempotencyKeysKeepTwoEqualWritesApart() {
+  if (!have({"cache", "idempotency"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(),
+                              fhMap({{"methods", vlist({Value("GET"), Value("POST")})}})),
+                           FF(std::make_shared<IdempotencyFeature>(), Value::undef())});
+  h->op(fhOp("create").setPath("/w"));
+  h->op(fhOp("create").setPath("/w"));
+  ASSERT_EQ((int)rec->calls.size(), 2, "the second write was served from the cache");
 }
 
 static void cache_aWriteDropsItsCollection() {
@@ -2310,6 +2389,8 @@ int main() {
   T_RUN(retry_givesUpAfterBudget);
   T_RUN(retry_doesNotRetryNonRetryableStatus);
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
+  T_RUN(retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs);
+  T_RUN(retry_aClientWithNoTransportIsRefusedOnce);
   T_RUN(retry_theRecordMasksASecretItsErrorQuotes);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
@@ -2348,6 +2429,8 @@ int main() {
   T_RUN(cache_evictsOldestPastMax);
   T_RUN(cache_inactiveDoesNotWrap);
   T_RUN(cache_keysOnRequestHeaders);
+  T_RUN(cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey);
+  T_RUN(cache_idempotencyKeysKeepTwoEqualWritesApart);
   T_RUN(cache_aWriteDropsItsCollection);
   T_RUN(cache_cacheControlPreventsStoring);
   T_RUN(cache_maxAgeCapsTheTtl);

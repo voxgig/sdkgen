@@ -777,10 +777,16 @@ Value originFetch(bool self) {
 
 std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
 
+// Retry, where this SDK carries it: it repeats no refusal.
+Value retryOn() {
+  return fh::fhHasFeature("retry")
+    ? vmap({ { "retry", vmap({ { "active", Value(true) }, { "delay", vmap({ { "min", Value(1) } }) } }) } }) : vmap();
+}
+
 SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
                           bool self = false) {
   ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(fh::fhSigned(sdktest::withCredential(
-    vmap({ { "base", Value(API) },
+    vmap({ { "base", Value(API) }, { "feature", retryOn() },
     { "system", vmap({ { "fetch", originFetch(self) } }) },
     { "clean", vmap({ { "values", vlist({ Value(ORIGIN_SECRET) }) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },

@@ -548,7 +548,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   local trust, untrusted = tls.trust(option(ctx, OPTION["tls.fingerprint"]),
     option(ctx, OPTION["tls.ca"]))
   if untrusted ~= nil then
-    return nil, untrusted
+    return nil, ctx:make_error("fetch_tls", untrusted)
   end
   local method = ascii.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"

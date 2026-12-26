@@ -292,7 +292,7 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
   end
 
   local headers = fetchdef ~= nil and fetchdef["headers"] or nil
-  local key = method .. " " .. fullurl .. " " .. self:_digest(headers)
+  local key = method .. " " .. fullurl .. " " .. self:_digest(ctx, headers)
   local now = self:_now()
   local hit = self.store[key]
 
@@ -325,12 +325,17 @@ function CacheFeature:_through(ctx, fullurl, fetchdef, inner)
 end
 
 
-function CacheFeature:_digest(headers)
+-- A header that a feature writes anew for each call is no part of the request.
+function CacheFeature:_digest(ctx, headers)
+  local percall = {}
+  for _, name in ipairs(ctx.out["percall"] or {}) do
+    percall[name] = true
+  end
   local pairs_ = {}
   if type(headers) == "table" then
     for k, v in pairs(headers) do
       local text = type(k) == "string" and header_text(v) or nil
-      if text ~= nil then
+      if text ~= nil and not percall[k] then
         table.insert(pairs_, { ascii.lower(k), text })
       end
     end

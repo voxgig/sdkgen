@@ -1,10 +1,12 @@
 package feature
 
 import (
+	"errors"
 	"io"
 	"math"
 	"math/rand"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,7 +150,18 @@ func (f *failedStatus) Status() int {
 	return status
 }
 
+// The SDK's own refusals: another attempt would be refused the same way.
+var retryRefusals = []string{
+	"binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+	"fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
+	"hmac_body", "hmac_credential", "hmac_secret", "request_aborted",
+}
+
 func (f *RetryFeature) retryable(res any, err error) bool {
+	var own *core.ProjectNameError
+	if errors.As(err, &own) {
+		return !slices.Contains(retryRefusals, own.Code)
+	}
 	if err != nil {
 		return true
 	}

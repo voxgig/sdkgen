@@ -464,6 +464,50 @@ final class FeatureRetryTest: XCTestCase {
     XCTAssertEqual(n, 3)
   }
 
+  func testARefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    if Fh.skipWithout("retry") { return }
+    for code in ["fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted"] {
+      XCTAssertEqual(retried(code), "\(code): 1 sent, 0 records, 0 ms")
+    }
+    for code in ["timeout", "netsim_conn", ""] {
+      XCTAssertEqual(retried(code), "\(code): 3 sent, 2 records, 3 ms")
+    }
+  }
+
+  func testAFingerprintThatIsNoneIsRefusedOnce() throws {
+    if Fh.skipWithout("retry") { return }
+    let clock = FhClock()
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("https://127.0.0.1:1")),
+      ("auth", .map(vm(("active", .bool(false))))), ("tls", .map(vm(("fingerprint", .string("none"))))),
+      ("feature", .map(vm(("retry", .map(vm(("active", .bool(true)), ("sleep", .nat(clock.sleep)))))))))))
+    let ctx = client.getUtility().makeContext(["opname": "load"], client.getRootCtx())
+    var code = "answered"
+    do {
+      _ = try client.getUtility().fetcher(ctx, "https://127.0.0.1:1/w",
+        vm(("method", .string("GET")), ("headers", .map(VMap()))))
+    } catch let err as ProjectNameError {
+      code = err.code
+    }
+    XCTAssertEqual("\(code) after \(clock.t) ms", "fetch_tls after 0 ms")
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private func retried(_ code: String) -> String {
+    let clock = FhClock()
+    let rf = RetryFeature()
+    var n = 0
+    let server: FetcherFunc = { ctx, _, _ in
+      n += 1
+      if code.isEmpty { throw NSError(domain: "test", code: 1) }
+      throw ctx.makeError(code, "no answer")
+    }
+    let h = Fh.make(server, (rf, vm(
+      ("retries", .int(2)), ("minDelay", .int(1)), ("jitter", .bool(false)),
+      ("sleep", .nat(clock.sleep)))))
+    XCTAssertFalse(h.op(FhOpSpec(op: "load")).ok, "expected failure")
+    return "\(code): \(n) sent, \(rf.retries.count) records, \(clock.t) ms"
+  }
+
   func testTheRecordMasksASecretItsErrorQuotes() {
     if Fh.skipWithout("retry") { return }
     let server: FetcherFunc = { ctx, url, _ in
@@ -969,6 +1013,43 @@ final class FeatureCacheTest: XCTestCase {
     XCTAssertEqual(rec.calls.count, 2, "a second tenant was served the first tenant's entry")
     _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: vm(("x-tenant", .string("tenant-b")))))
     XCTAssertEqual(rec.calls.count, 2, "the same headers did not share an entry")
+  }
+
+  func testAHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    if Fh.skipWithout("cache", "clienttrack", "telemetry") { return }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let cases: [(BaseFeature, VMap, String)] = [
+      (ClienttrackFeature(), vm(), "X-Client-Id"),
+      (ClienttrackFeature(), vm(("request", .string("X-Call"))), "X-Request-Id"),
+      (TelemetryFeature(), vm(), "X-Mine"),
+      (TelemetryFeature(),
+       vm(("trace", .string("X-A")), ("span", .string("X-B")), ("parent", .string("X-C"))),
+       "traceparent"),
+    ]
+    for (writer, names, own) in cases {
+      let rec = FhRecorder()
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))),
+                      (writer, vm(("headers", .map(names)))))
+      var sent: [Int] = []
+      for mine in ["", "", "a", "b", "b"] {
+        let headers = VMap()
+        if "" != mine { headers.entries[own] = .string(mine) }
+        _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: headers))
+        sent.append(rec.calls.count)
+      }
+      XCTAssertEqual(sent, [1, 1, 2, 3, 3], "beside " + own)
+    }
+  }
+
+  func testIdempotencyKeysKeepTwoEqualWritesApart() {
+    if Fh.skipWithout("cache", "idempotency") { return }
+    let rec = FhRecorder()
+    let h = Fh.make(rec.fetch,
+                    (CacheFeature(), vm(("methods", .list(VList([.string("GET"), .string("POST")]))))),
+                    (IdempotencyFeature(), nil))
+    _ = h.op(FhOpSpec(op: "create", path: "/w"))
+    _ = h.op(FhOpSpec(op: "create", path: "/w"))
+    XCTAssertEqual(rec.calls.count, 2, "the second write was served from the cache")
   }
 
   func testAWriteDropsItsCollection() {
