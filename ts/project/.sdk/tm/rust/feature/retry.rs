@@ -103,7 +103,7 @@ fn with_retry(
         }
 
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
-        track_attempt(track, attempt + 1, &out, wait);
+        track_attempt(track, options, attempt + 1, &out, wait);
         if fwait(options, fetchdef, wait) {
             return Err(ctx.make_error("request_aborted", "request aborted"));
         }
@@ -225,6 +225,7 @@ pub fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
 
 fn track_attempt(
     track: &Rc<RefCell<RetryTrack>>,
+    options: &Value,
     attempt: i64,
     out: &Result<Value, ProjectNameError>,
     wait: i64,
@@ -246,6 +247,10 @@ fn track_attempt(
         }
     }
     t.retries.push(entry);
+    let max = fopt_int(options, "max", 1000).max(0) as usize;
+    while t.retries.len() > max {
+        t.retries.remove(0);
+    }
 }
 
 fn spent(ctx: &Rc<Context>, out: &Result<Value, ProjectNameError>) -> ProjectNameError {

@@ -207,9 +207,13 @@ public final class RetryFeature: BaseFeature {
       entry.entries["error"] = .string(errMessage(err))
     }
 
+    let mx = max(0, foptInt(options, "max", 1000))
     lock.lock()
     attempts += 1
     retries.append(entry)
+    while retries.count > mx {
+      retries.removeFirst()
+    }
     lock.unlock()
   }
 }

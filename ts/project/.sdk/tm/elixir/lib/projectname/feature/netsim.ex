@@ -192,7 +192,7 @@ defmodule ProjectName.Feature.Netsim do
       Feature.locked(f, fn ->
         t = Feature.track_node(client, "_netsim", S.jm(["calls", 0, "applied", S.jt([])]))
         S.setprop(t, "calls", S.getprop(t, "calls") + 1)
-        Feature.list_push(S.getprop(t, "applied"), applied)
+        Feature.push_record(f, S.getprop(t, "applied"), applied)
         if S.ismap(explain), do: S.clone(t)
       end)
 

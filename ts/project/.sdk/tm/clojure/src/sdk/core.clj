@@ -110,6 +110,9 @@
         (when (< (aget pos 0) n) (fail))
         v))))
 
+;; The values of a body's text; a blank one has none.
+(defn read-json [^String text] (when-not (str/blank? text) (json-parse text)))
+
 ;; The option spec, parsed ONCE. sdk.schema holds the raw JSON and nothing
 ;; else — it cannot parse its own data without requiring this namespace,
 ;; which would close a cycle — so the parse lives here, behind a delay so it
@@ -3300,9 +3303,7 @@
 (defn- whole-answer [resp body-bytes]
   (let [raw (decode-body body-bytes (.orElse (.firstValue (.headers ^java.net.http.HttpResponse resp) "content-encoding") ""))
         body (String. ^bytes raw "UTF-8")
-        [json-body unreadable] (if (str/blank? body)
-                                 [nil false]
-                                 (try [(json-parse body) false] (catch Exception _ [nil true])))]
+        [json-body unreadable] (try [(read-json body) false] (catch Exception _ [nil true]))]
     [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
             "json" (fn [] json-body) "body" body "bytes" (fn [] raw) "unreadable" unreadable) nil]))
 

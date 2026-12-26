@@ -1,7 +1,6 @@
 -- ProjectName SDK utility: fetcher
 
 local vs = require("utility.struct.struct")
-local json = require("dkjson")
 local tls = require("utility.tls")
 local transfer = require("utility.transfer")
 local media = require("utility.media")
@@ -470,16 +469,7 @@ local function send_once(fullurl, fetchdef, trust)
     body = decoded
   end
 
-  local json_body = nil
-  local unreadable = false
-  if string.find(body, "%S") then
-    local decoded, pos, err = json.decode(body)
-    if err ~= nil or string.find(body, "%S", pos) then
-      unreadable = true
-    else
-      json_body = decoded
-    end
-  end
+  local json_body, unreadable = media.read_json(body)
 
   local status_text = "OK"
   if code >= 400 then

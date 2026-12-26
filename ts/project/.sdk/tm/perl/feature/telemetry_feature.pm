@@ -119,7 +119,10 @@ sub _close {
   my $t = $self->_telemetry;
   if ($t) {
     $t->{active} -= 1;
-    push @{ $t->{spans} }, $out;
+    my $spans = $t->{spans};
+    push @$spans, $out;
+    my $max = defined $self->{options}{max} ? $self->{options}{max} : 1000;
+    shift @$spans while @$spans && @$spans > $max;
   }
 
   my $exporter = $self->{options}{exporter};

@@ -751,16 +751,14 @@ original object. An entry keeps the text of the body, and each answer served
 from it is parsed from that text afresh. So a hit gives what the miss gave,
 and changing the value one call returned changes no other call's.
 
-A transport can also hand over parsed values and no text to keep, as the
-mock of the [`test`](#test) feature does, and a `system.fetch` whose answer
-has only a `json` reader. The entry then keeps a copy of the values, and
-each answer gets a copy of that one, with every number and string as the
-transport gave it. Only maps and lists are copied: any other object, such as
-an instance of a class, is handed on as it is.
-
-In every target but `ts` and `js`, a `system.fetch` that gives the text it
-read as `body` says so with `unreadable: false`, as the SDK's own transport
-does. Without that, the entry keeps the text and a copy of the values.
+A transport can also hand over values that its text does not give: the mock
+of the [`test`](#test) feature, a `system.fetch` whose answer has only a
+`json` reader, or a wrapper of your own that changes what `json` gives. The
+entry then keeps a copy of the values, and each answer gets a copy of that
+one, with every number and string as the transport gave it. Only maps and
+lists are copied: any other object, such as an instance of a class, is
+handed on as it is. In `ts` and `js`, an answer that has a `text` reader is
+always kept as its text.
 
 **Seam:** transport wrapper. No pipeline hooks.
 

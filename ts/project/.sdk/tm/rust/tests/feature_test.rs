@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{get_bool, get_str, getp, ja, jo, vfn};
+use RUSTCRATE::core::helpers::{call_json, get_bool, get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::feature::audit::AuditFeature;
 use RUSTCRATE::feature::cache::CacheFeature;
 use RUSTCRATE::feature::clienttrack::ClienttrackFeature;
@@ -35,6 +35,23 @@ fn opspec(op: &str) -> FhOpSpec {
         op: op.to_string(),
         ..Default::default()
     }
+}
+
+// What a feature that lists its records on the client keeps of them: how many
+// it records, how many stay, and the option. The default keeps a thousand.
+const MAX_CASES: [(i64, usize, Option<f64>); 3] =
+    [(3, 2, Some(2.0)), (3, 0, Some(0.0)), (1001, 1000, None)];
+
+fn with_max(max: Option<f64>, options: Vec<(&str, Value)>) -> Value {
+    let out = jo(options);
+    if let Some(max) = max {
+        setp(&out, "max", Value::Num(max));
+    }
+    out
+}
+
+fn first(records: &[Value], key: &str) -> Value {
+    records.first().map_or(Value::Noval, |record| getp(record, key))
 }
 
 // --- netsim -----------------------------------------------------------------
@@ -330,6 +347,29 @@ fn feature_netsim_body_fault_leaves_a_404_and_an_empty_answer_untouched() {
 }
 
 #[test]
+fn feature_netsim_keeps_the_last_max_records() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let f = Rc::new(RefCell::new(NetsimFeature::new()));
+        let options = with_max(
+            max,
+            vec![("errorTimes", Value::Num(1.0)), ("failTimes", Value::Num(2.0))],
+        );
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        for _ in 0..records {
+            h.op(opspec("load"));
+        }
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((records, kept), (t.calls, t.applied.len()));
+        let oldest = if 0 < kept { Value::Num(503.0) } else { Value::Noval };
+        assert_eq!(oldest, first(&t.applied, "failStatus"), "the oldest record went first");
+    }
+}
+
+#[test]
 fn feature_netsim_inactive_does_not_wrap() {
     if !fh_present(&["netsim"]) {
         return;
@@ -416,6 +456,37 @@ fn feature_retry_gives_up_after_budget() {
     );
     let res = h.op(opspec("load"));
     assert_eq!(res.result.unwrap().borrow().status, 500, "expected final 500");
+}
+
+#[test]
+fn feature_retry_keeps_the_last_max_records() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let (server, _calls) = fh_recorder(Some(Rc::new(move |n, _fd| {
+            let status = if n <= records { 503 } else { 200 };
+            Ok(fh_response(status, Value::empty_map(), Value::Noval))
+        })));
+        let f = Rc::new(RefCell::new(RetryFeature::new()));
+        let options = with_max(
+            max,
+            vec![
+                ("retries", Value::Num(records as f64)),
+                ("minDelay", Value::Num(1.0)),
+                ("factor", Value::Num(1.0)),
+                ("jitter", Value::Bool(false)),
+                ("sleep", FhClock::new().sleep_fn()),
+            ],
+        );
+        let h = fh_make(Some(server), vec![(fr(&f), options)]);
+        assert!(h.op(opspec("load")).ok, "expected success after {} retries", records);
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((records, kept), (t.attempts, t.retries.len()));
+        let oldest = if 0 < kept { Value::Num(2.0) } else { Value::Noval };
+        assert_eq!(oldest, first(&t.retries, "attempt"), "the oldest record went first");
+    }
 }
 
 #[test]
@@ -833,6 +904,250 @@ fn feature_cache_does_not_cache_non_2xx() {
     });
     assert_eq!(calls.borrow().len(), 2, "expected 2 calls");
     assert_eq!(f.borrow().track.borrow().bypass, 2, "expected 2 bypasses");
+}
+
+fn fh_cache_read(h: &FhHarness, path: &str) -> FhOpResult {
+    h.op(FhOpSpec {
+        op: "load".to_string(),
+        path: path.to_string(),
+        ..Default::default()
+    })
+}
+
+fn compact(v: &Value) -> String {
+    vs::jsonify(v, Some(&vs::JsonFlags { indent: 0, offset: 0 }))
+}
+
+// Changes an answer where a later one would show it: at its top and below it.
+fn fh_change(data: &Value) {
+    if let Value::List(list) = getp(data, "list") {
+        setp(&list.borrow()[1], "deep", Value::str("changed"));
+    }
+    setp(data, "id", Value::str("changed"));
+}
+
+#[test]
+fn feature_cache_each_answer_has_a_body_of_its_own() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let text = concat!(
+        r#"{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"#,
+        r#""none":null,"empty":[],"bare":{}}"#
+    );
+    let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| Ok(fh_texted(text, Value::Noval)))));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    let miss = fh_cache_read(&h, "/w/1");
+    let hit = fh_cache_read(&h, "/w/1");
+    for answer in [&miss, &hit] {
+        assert_eq!(text, compact(&answer.data));
+        fh_change(&answer.data);
+        assert_eq!(
+            text,
+            compact(&fh_cache_read(&h, "/w/1").data),
+            "a change to one answer reached a later one"
+        );
+    }
+    assert_eq!(1, calls.borrow().len());
+    let body = hit.ctx.response.borrow().as_ref().map(|res| res.borrow().body.clone());
+    assert_eq!(Some(Value::str(text)), body);
+    // An entry counts the values it holds beside its text.
+    assert_eq!(text.len(), f.borrow().track.borrow().size);
+}
+
+// Text has no infinite number: read from it, this one would be null.
+#[test]
+fn feature_cache_values_come_back_as_the_transport_gave_them() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let made = || {
+        jo(vec![
+            ("id", Value::str("w1")),
+            ("moons", Value::Num(f64::INFINITY)),
+            ("list", ja(vec![Value::Num(1.0), jo(vec![("deep", Value::Bool(true))])])),
+        ])
+    };
+    for text in ["not-used", r#"{"id":"w1","moons":null,"list":[1,{"deep":true}]}"#] {
+        let seed = made();
+        let sent = seed.clone();
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            let res = fh_response(200, sent.clone(), Value::Noval);
+            setp(&res, "body", Value::str(text));
+            Ok(res)
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        for n in 0..2 {
+            let seen = fh_cache_read(&h, "/w/1").data;
+            assert_eq!(made(), seen, "answer {}", n);
+            fh_change(&seen);
+            assert_eq!(made(), seed, "a change reached the transport's own value");
+        }
+        setp(&seed, "id", Value::str("theirs"));
+        assert_eq!(made(), fh_cache_read(&h, "/w/1").data);
+        assert_eq!(1, calls.borrow().len());
+    }
+}
+
+#[test]
+fn feature_cache_keeps_what_a_wrapper_beneath_it_changed() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let ours = || jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
+    let changes: [(&str, fn(&Value)); 2] = [
+        ("in place", |res| setp(&call_json(&getp(res, "json")), "name", Value::str("ours"))),
+        ("its own json", |res| {
+            let data = jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
+            setp(res, "json", vfn(move |_| data.clone()));
+        }),
+    ];
+    for (how, change) in changes {
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            let res = fh_texted(r#"{"id":"w1","name":"theirs"}"#, Value::Noval);
+            change(&res);
+            Ok(res)
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        for n in 0..2 {
+            assert_eq!(ours(), fh_cache_read(&h, "/w/1").data, "{}: answer {}", how, n);
+        }
+        assert_eq!(1, calls.borrow().len(), "{}", how);
+    }
+}
+
+#[test]
+fn feature_cache_hands_on_unread_what_it_will_not_store() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let over = "x".repeat(99);
+    let no_store = jo(vec![("cache-control", Value::str("no-store"))]);
+    let cases = [
+        ("a text over the bound", fh_texted(&format!("\"{}\"", over), Value::Noval), 0),
+        ("no lifetime", fh_texted("\"x\"", no_store), 0),
+        // How long values are shows only once they are read.
+        ("values over the bound", fh_response(200, Value::str(over), Value::Noval), 1),
+    ];
+    for (what, res, reads) in cases {
+        let want = call_json(&getp(&res, "json"));
+        let seen = Rc::new(RefCell::new(0));
+        let (count, data) = (seen.clone(), want.clone());
+        setp(
+            &res,
+            "json",
+            vfn(move |_| {
+                *count.borrow_mut() += 1;
+                data.clone()
+            }),
+        );
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let options = jo(vec![("ttl", Value::Num(10000.0)), ("maxBytes", Value::Num(100.0))]);
+        let h = fh_make(Some(Rc::new(move |_ctx, _url, _fd| Ok(res.clone()))), vec![(fr(&f), options)]);
+        let fetch = h.utility.fetcher.borrow().clone();
+        let get = jo(vec![("method", Value::str("GET"))]);
+        let out = match fetch(&h.rootctx, "http://api.test/w/1", &get) {
+            Ok(out) => out,
+            Err(err) => panic!("{}: {}", what, err.msg),
+        };
+        assert_eq!(reads, *seen.borrow(), "times the json was read: {}", what);
+        assert_eq!(want, call_json(&getp(&out, "json")), "{}", what);
+        let track = f.borrow().track.clone();
+        assert_eq!((1, 0), (track.borrow().bypass, track.borrow().size), "{}", what);
+    }
+}
+
+#[test]
+fn feature_cache_bounds_the_text_of_the_store() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let size_of = |path: &str| match path {
+        "/large" => 90,
+        "/over" => 101,
+        _ => 40,
+    };
+    let calls = Rc::new(RefCell::new(0));
+    let count = calls.clone();
+    let server: RUSTCRATE::FetcherFn = Rc::new(move |_ctx, url, _fd| {
+        *count.borrow_mut() += 1;
+        let size: usize = size_of(url.trim_start_matches("http://api.test"));
+        Ok(fh_texted(&format!("\"{}\"", "x".repeat(size - 2)), Value::Noval))
+    });
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let options = jo(vec![("ttl", Value::Num(10000.0)), ("maxBytes", Value::Num(100.0))]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let steps = [
+        ("/a", 1, 40),
+        ("/b", 2, 80),
+        // The oldest goes, and the two newest stay.
+        ("/c", 3, 80),
+        ("/b", 3, 80),
+        ("/c", 3, 80),
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ("/over", 4, 80),
+        ("/b", 4, 80),
+        ("/large", 5, 90),
+        ("/large", 5, 90),
+        ("/b", 6, 40),
+    ];
+    let track = f.borrow().track.clone();
+    for (n, (path, wanted, total)) in steps.into_iter().enumerate() {
+        let data = fh_cache_read(&h, path).data;
+        assert_eq!(size_of(path), compact(&data).len(), "read {}", n);
+        assert_eq!(
+            (wanted, total),
+            (*calls.borrow(), track.borrow().size),
+            "calls and total after read {}, {}",
+            n,
+            path
+        );
+    }
+    assert_eq!(1, track.borrow().bypass);
+}
+
+#[test]
+fn feature_cache_an_entry_gives_its_text_back() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let (server, _calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+        Ok(match n {
+            9 => fh_response(500, Value::Noval, Value::Noval),
+            _ => fh_texted(&format!("\"{}\"", n), Value::Noval),
+        })
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("max", Value::Num(2.0)),
+        ("now", clock.now_fn()),
+    ]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let steps = [
+        ("load", "/a", 0, 3),
+        ("load", "/a", 20000, 3), // replaces the expired one
+        ("load", "/b", 0, 6),
+        ("load", "/c", 0, 6), // evicts /a
+        ("update", "/b", 0, 3),
+        ("update", "/c", 0, 0),
+        ("load", "/d", 0, 3),
+        ("load", "/e", 20000, 6),
+        ("load", "/d", 0, 3), // expired, and the read then failed
+    ];
+    for (op, path, wait, total) in steps {
+        clock.advance(wait);
+        h.op(FhOpSpec {
+            op: op.to_string(),
+            path: path.to_string(),
+            ..Default::default()
+        });
+        assert_eq!(total, f.borrow().track.borrow().size, "{} {}", op, path);
+    }
 }
 
 #[test]
@@ -1534,6 +1849,34 @@ fn feature_telemetry_injected_idgen_and_clock() {
     let fb = f.borrow();
     assert_eq!(getp(&fb.spans[0], "traceId"), Value::str("trace-X"));
     assert_eq!(getp(&fb.spans[0], "durationMs"), Value::Num(0.0));
+}
+
+#[test]
+fn feature_telemetry_keeps_the_last_max_spans() {
+    if !fh_present(&["telemetry"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let exported = Rc::new(RefCell::new(0));
+        let ec = exported.clone();
+        let f = Rc::new(RefCell::new(TelemetryFeature::new()));
+        let exporter = vfn(move |_span| {
+            *ec.borrow_mut() += 1;
+            Value::Noval
+        });
+        let h = fh_make(None, vec![(fr(&f), with_max(max, vec![("exporter", exporter)]))]);
+        for n in 1..=records {
+            h.op(FhOpSpec {
+                op: "load".to_string(),
+                entity: format!("w{}", n),
+                ..Default::default()
+            });
+        }
+        let tf = f.borrow();
+        assert_eq!((records, kept, 0), (*exported.borrow(), tf.spans.len(), tf.active_spans));
+        let oldest = if 0 < kept { Value::str("w2.load") } else { Value::Noval };
+        assert_eq!(oldest, first(&tf.spans, "name"), "the oldest span went first");
+    }
 }
 
 #[test]
@@ -2932,8 +3275,6 @@ fn feature_support_smoke() {
 // --- file transfers: the test feature's byte store ----------------------------
 
 use std::io::Read as _;
-
-use RUSTCRATE::core::helpers::setp;
 
 use RUSTCRATE::utility::binary::{BinarySource, BodyPlan, Lifted, PlanPart, SourceContent};
 use RUSTCRATE::{CtxSpec, FetcherFn, Operation, ProjectNameError};

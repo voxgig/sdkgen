@@ -238,10 +238,15 @@ public class RetryFeature : BaseFeature
             entry["error"] = err.Message;
         }
 
+        var max = FoptInt(_options, "max", 1000);
         lock (_lock)
         {
             Attempts++;
             Retries.Add(entry);
+            while (Math.Max(0, max) < Retries.Count)
+            {
+                Retries.RemoveAt(0);
+            }
         }
     }
 }

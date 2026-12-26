@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,14 +42,14 @@ type cacheEntry struct {
 	snapshot *cacheSnapshot
 }
 
-// The body is kept in one form: the text, where the transport says that it
-// read it, or a copy of the values a transport handed over.
+// The body is kept in one form: the text, where reading it gives what the
+// transport's answer gave, else a copy of those values.
 type cacheSnapshot struct {
 	status     int
 	statusText string
 	headers    map[string]any
 	text       *string
-	read       bool
+	valued     bool
 	data       any
 }
 
@@ -128,12 +129,17 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 
 	res, err := inner(ctx, url, fetchdef)
 
+	ttl := int64(0)
 	if err == nil && f.storable(res) {
+		headers, _ := res.(map[string]any)["headers"].(map[string]any)
+		ttl = cacheLifetime(headers, int64(foptInt(f.options, "ttl", 5000)))
+	}
+
+	if ttl > 0 {
 		snapshot, data := f.snapshot(res)
 		size := snapshot.size()
-		ttl := cacheLifetime(snapshot.headers, int64(foptInt(f.options, "ttl", 5000)))
 		f.mu.Lock()
-		if ttl <= 0 || f.maxBytes() < size {
+		if f.maxBytes() < size {
 			f.Bypass++
 		} else {
 			f.put(key, &cacheEntry{expiry: now + ttl, scope: cacheScope(url), size: size, snapshot: snapshot})
@@ -271,12 +277,14 @@ func cacheUnder(scope string, prefix string) bool {
 }
 
 // A body the transport could not read as JSON passes through, for the operation to report.
-// A body that declares another type than JSON passes by, unread.
+// A body that declares another type than JSON, or is too long, passes by unread.
 func (f *CacheFeature) storable(res any) bool {
 	status, ok := fresStatus(res)
 	rm, _ := res.(map[string]any)
 	unreadable, _ := rm["unreadable"].(bool)
-	return ok && status >= 200 && status < 300 && !unreadable && f.json(rm)
+	text, _ := rm["body"].(string)
+	return ok && status >= 200 && status < 300 && !unreadable &&
+		len(text) <= f.maxBytes() && f.json(rm)
 }
 
 func (f *CacheFeature) json(rm map[string]any) bool {
@@ -312,25 +320,24 @@ func (f *CacheFeature) snapshot(res any) (*cacheSnapshot, any) {
 		}
 	}
 
-	var data any
+	var given any
 	if jf, ok := rm["json"].(func() any); ok {
-		data = jf()
+		given = jf()
 	}
 	if text, ok := rm["body"].(string); ok {
-		unreadable, said := rm["unreadable"].(bool)
-		snap.text, snap.read = &text, said && !unreadable
+		snap.text = &text
+		if data := snap.body(); reflect.DeepEqual(data, given) {
+			return snap, data
+		}
 	}
-	if !snap.read {
-		snap.data = vs.Clone(data)
-		data = snap.body()
-	}
+	snap.valued, snap.data = true, vs.Clone(given)
 
-	return snap, data
+	return snap, snap.body()
 }
 
 // A body of one answer's own.
 func (s *cacheSnapshot) body() any {
-	if !s.read {
+	if s.valued {
 		return vs.Clone(s.data)
 	}
 	var data any
@@ -343,7 +350,7 @@ func (s *cacheSnapshot) size() int {
 	if s.text != nil {
 		size = len(*s.text)
 	}
-	if !s.read {
+	if s.valued {
 		size += len(vs.Jsonify(s.data, map[string]any{"indent": 0}))
 	}
 	return size

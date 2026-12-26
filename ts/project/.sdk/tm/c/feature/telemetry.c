@@ -84,7 +84,10 @@ static void telemetry_close(TelemetryFeature* tf, Context* ctx, bool ok) {
   span = clean_util(ctx, span);
 
   tf->active_spans -= 1;
-  voxgig_list_push(voxgig_as_list(tf->spans), voxgig_retain(span));
+  voxgig_list* spans = voxgig_as_list(tf->spans);
+  voxgig_list_push(spans, voxgig_retain(span));
+  int64_t max = fopt_int(tf->options, "max", 1000);
+  while (0 < spans->len && max < (int64_t)spans->len) voxgig_list_erase(spans, 0);
 
   voxgig_value* exporter = getp(tf->options, "exporter");
   if (voxgig_is_func(exporter)) {
@@ -187,8 +190,9 @@ static void telemetry_hook(Feature* f, const char* name, Context* ctx) {
 static voxgig_value* telemetry_track(Feature* f) {
   TelemetryFeature* tf = (TelemetryFeature*)f;
   int64_t nspans = (int64_t)voxgig_list_len(voxgig_as_list(tf->spans));
-  return cmap(2, "spans", v_num((double)nspans),
-              "active", v_num((double)tf->active_spans));
+  return cmap(3, "spans", v_num((double)nspans),
+              "active", v_num((double)tf->active_spans),
+              "oldest", voxgig_getelem(tf->spans, v_int(0), v_undef()));
 }
 
 static const FeatureVT TELEMETRY_VT = {

@@ -71,6 +71,15 @@ let track_bucket (client : sdk_client) (name : string) (mk : unit -> value) : va
 let bump_num (m : value) (key : string) (by : float) =
   setp m key (Num ((match getp m key with Num n -> n | _ -> 0.) +. by))
 
+(* Appends to a list of records, which keeps the last `max` of them. *)
+let push_record (records : value) (options : value) (record : value) =
+  let mx = max 0 (opt_int options "max" ~default:1000) in
+  match records with
+  | List r ->
+    r := !r @ [record];
+    while List.length !r > mx do (match !r with _ :: tl -> r := tl | [] -> ()) done
+  | _ -> ()
+
 let string_upper = String.uppercase_ascii
 let string_lower = String.lowercase_ascii
 
@@ -228,10 +237,19 @@ let retry_feature () : feature =
       let base = min_delay *. (factor ** float_of_int attempt) in
       let jitter = if getp !options "jitter" = Bool false then 0. else Random.float 1. *. min_delay in
       Float.min max_delay (base +. jitter) in
-  let track ctx =
+  let track ctx attempt res err raised wait =
     let cl = cc ctx in
     let bucket = track_bucket cl "retry" (fun () -> jo [("attempts", Num 0.); ("retries", empty_list ())]) in
-    locked lock (fun () -> bump_num bucket "attempts" 1.) in
+    let error = match raised, err with
+      | Some e, _ -> [("error", Str (Printexc.to_string e))]
+      | None, Some e -> [("error", Str e.err_msg)]
+      | None, None -> [] in
+    let status = match getp res "status" with Num _ as s -> [("status", s)] | _ -> [] in
+    let entry = (cu ctx).u_clean ctx
+        (jo ([("attempt", vint_of attempt)] @ status @ error @ [("wait", Num wait)])) in
+    locked lock (fun () ->
+        bump_num bucket "attempts" 1.;
+        push_record (getp bucket "retries") !options entry) in
   (* A method whose request may be sent again with the same effect, or one
      the idempotency feature keyed. *)
   let idempotent ctx fetchdef =
@@ -276,7 +294,7 @@ let retry_feature () : feature =
       end
       else begin
         let wait = backoff !res !attempt in
-        track ctx;
+        track ctx (!attempt + 1) !res !err !raised wait;
         if wait_of !options fetchdef wait then begin
           result := (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted"));
           running := false
@@ -473,9 +491,48 @@ let cache_under (scope : string) (prefix : string) : bool =
   let lp = String.length prefix in
   scope = prefix || (String.length scope > lp && String.sub scope 0 lp = prefix && scope.[lp] = '/')
 
-let cache_feature () : feature =
+(* What an entry keeps of an answer: its text, and a copy of the values where
+   reading the text does not give them. *)
+type cache_snapshot = {
+  cn_status : value;
+  cn_status_text : value;
+  cn_headers : value;
+  cn_text : string option;
+  cn_values : value option;
+}
+
+type cache_entry = { ce_expiry : float; ce_scope : string; ce_size : int; ce_snapshot : cache_snapshot }
+
+(* The entries, oldest first, and the total of their sizes. *)
+type cache_store = { mutable ca_entries : (string * cache_entry) list; mutable ca_size : int }
+
+(* A body of one answer's own. A blank text has no values. *)
+let cache_body (snap : cache_snapshot) : value =
+  match snap.cn_values, snap.cn_text with
+  | Some values, _ -> clone values
+  | None, Some text when String.trim text <> "" -> (try Sdk_json.json_read text with _ -> Noval)
+  | None, _ -> Noval
+
+(* Whether two bodies are the same in kind, in value and in order. What the
+   reader never makes is not the same. *)
+let rec cache_same (a : value) (b : value) : bool =
+  match a, b with
+  | Noval, Noval | Null, Null -> true
+  | Bool x, Bool y -> x = y
+  | Num x, Num y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y)
+  | Str x, Str y -> String.equal x y
+  | List x, List y -> List.compare_lengths !x !y = 0 && List.for_all2 cache_same !x !y
+  | Map x, Map y ->
+    List.compare_lengths x.entries y.entries = 0
+    && List.for_all2 (fun (k, v) (l, w) -> String.equal k l && cache_same v w) x.entries y.entries
+  | _ -> false
+
+let cache_size (snap : cache_snapshot) : int =
+  Option.fold ~none:0 ~some:String.length snap.cn_text
+  + Option.fold ~none:0 ~some:(fun v -> String.length (jsonify ~flags:(jo [("indent", Num 0.)]) v)) snap.cn_values
+
+let cache_feature ?(store = { ca_entries = []; ca_size = 0 }) () : feature =
   let options = ref (empty_map ()) in
-  let store = ref [] in
   let secret = ref "" in
   let f = { f_name = "cache"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
@@ -484,43 +541,67 @@ let cache_feature () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "cache" (fun () -> jo [("hit", Num 0.); ("miss", Num 0.); ("bypass", Num 0.)]) in
     locked lock (fun () -> bump_num bucket kind 1.) in
-  (* A body the transport could not read as JSON passes through, for the operation to report. *)
-  let cacheable res = match res with
-    | Map _ when getp res "unreadable" = Bool true -> false
-    | Map _ -> (match getp res "status" with Num n -> n >= 200. && n < 300. | _ -> false)
-    | _ -> false in
+  let over size = opt_num !options "maxBytes" ~default:33554432. < float_of_int size in
   let json res =
     match header_ci (getp res "headers") "content-type" with
     | Str t -> "" = t || is_json_media t
     | _ -> true in
+  (* A body the transport could not read as JSON passes through, for the operation to report.
+     A body that declares another type than JSON, or is too long, passes by unread. *)
+  let storable res = match res with
+    | Map _ when getp res "unreadable" = Bool true -> false
+    | Map _ ->
+      (match getp res "status" with Num n -> n >= 200. && n < 300. | _ -> false)
+      && json res
+      && (match getp res "body" with Str t -> not (over (String.length t)) | _ -> true)
+    | _ -> false in
   let snapshot res =
-    let data = match getp res "json" with Func _ as fn -> (try call_json fn with _ -> Noval) | _ -> Noval in
     let headers = empty_map () in
-    (match getp res "headers" with Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h) | _ -> ());
-    let text = match getp res "body" with Str _ as t -> t | _ -> Noval in
-    jo [("status", getp res "status"); ("statusText", getp res "statusText"); ("data", data); ("headers", headers);
-        ("text", text)] in
+    (match getp res "headers" with
+     | Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h)
+     | _ -> ());
+    { cn_status = getp res "status"; cn_status_text = getp res "statusText"; cn_headers = headers;
+      cn_text = (match getp res "body" with Str t -> Some t | _ -> None); cn_values = None } in
+  (* The snapshot with its body, and the body of this answer. It keeps the text
+     where reading it gives what the answer's json gave, else a copy of those
+     values. *)
+  let hold snap res =
+    let given = match getp res "json" with Func _ as fn -> (try call_json fn with _ -> Noval) | _ -> Noval in
+    let data = cache_body snap in
+    if cache_same data given then (snap, data)
+    else begin
+      let snap = { snap with cn_values = Some (clone given) } in
+      (snap, cache_body snap)
+    end in
   (* The text the transport read, or chunks when it read none: a replay offers
    * no text the original did not. *)
-  let replay snap =
-    let data = getp snap "data" in
-    let body = match getp snap "text" with Str _ as t -> t | _ -> ja [Str "not-used"] in
-    jo [("status", getp snap "status"); ("statusText", getp snap "statusText");
-        ("body", body); ("json", json_thunk data);
-        ("headers", (match clone (getp snap "headers") with Map _ as m -> m | _ -> empty_map ()))] in
-  let evict () =
+  let replay snap data =
+    let body = match snap.cn_text with Some t -> Str t | None -> ja [Str "not-used"] in
+    jo [("status", snap.cn_status); ("statusText", snap.cn_status_text); ("body", body);
+        ("json", json_thunk data); ("headers", clone snap.cn_headers)] in
+  (* put and drop run under the lock. The oldest entries go first. *)
+  let drop key =
+    match List.assoc_opt key store.ca_entries with
+    | Some entry ->
+      store.ca_entries <- List.remove_assoc key store.ca_entries;
+      store.ca_size <- store.ca_size - entry.ce_size
+    | None -> () in
+  let put key entry =
+    drop key;
     let mx = opt_int !options "max" ~default:256 in
-    let rec drop () = match !store with
-      | _ :: tl when List.length !store >= mx -> store := tl; drop ()
+    let rec make_room () = match store.ca_entries with
+      | (oldest, _) :: _ when List.length store.ca_entries >= mx || over (store.ca_size + entry.ce_size) ->
+        drop oldest; make_room ()
       | _ -> () in
-    drop () in
+    make_room ();
+    store.ca_entries <- store.ca_entries @ [(key, entry)];
+    store.ca_size <- store.ca_size + entry.ce_size in
   let invalidate url =
     let path = cache_scope url in
     let collection = cache_parent path in
     locked lock (fun () ->
-        store := List.filter (fun (_, e) ->
-            let scope = vstr_of (getp e "scope") in
-            not (cache_under scope path || scope = collection)) !store) in
+        List.iter (fun (key, entry) ->
+            if cache_under entry.ce_scope path || entry.ce_scope = collection then drop key) store.ca_entries) in
   let through ctx url fetchdef inner =
     let meth = match getp fetchdef "method" with Str s -> string_upper s | _ -> "GET" in
     let methods = List.map string_upper (opt_str_list !options "methods" ~default:["GET"]) in
@@ -530,33 +611,35 @@ let cache_feature () : feature =
     end else begin
       let key = meth ^ " " ^ url ^ " " ^ cache_digest !secret (getp fetchdef "headers") in
       let now = now_of !options in
-      match locked lock (fun () -> List.assoc_opt key !store) with
-      | Some hit when (match getp hit "expiry" with Num e -> e > now | _ -> false) ->
-        track ctx "hit"; (replay (getp hit "snapshot"), None)
-      | _ ->
+      let hit = locked lock (fun () ->
+          match List.assoc_opt key store.ca_entries with
+          | Some entry when entry.ce_expiry > now -> Some entry.ce_snapshot
+          | Some _ -> drop key; None
+          | None -> None) in
+      match hit with
+      | Some snap -> track ctx "hit"; (replay snap (cache_body snap), None)
+      | None ->
         let (res, err) = inner ctx url fetchdef in
-        (* A body that declares another type than JSON passes by, unread. *)
-        if err = None && cacheable res && not (json res) then (track ctx "bypass"; (res, err))
-        else if err = None && cacheable res then begin
-          let snap = snapshot res in
-          let ttl = cache_lifetime (getp snap "headers") (opt_num !options "ttl" ~default:5000.) in
-          if ttl <= 0. then (track ctx "bypass"; (replay snap, None))
+        let ttl = if err = None && storable res
+          then cache_lifetime (getp res "headers") (opt_num !options "ttl" ~default:5000.) else 0. in
+        if ttl <= 0. then (track ctx "bypass"; (res, err))
+        else begin
+          let (snap, data) = hold (snapshot res) res in
+          let entry = { ce_expiry = now +. ttl; ce_scope = cache_scope url; ce_size = cache_size snap; ce_snapshot = snap } in
+          if over entry.ce_size then track ctx "bypass"
           else begin
-            let entry = jo [("expiry", Num (now +. ttl)); ("scope", Str (cache_scope url)); ("snapshot", snap)] in
-            locked lock (fun () ->
-                store := List.remove_assoc key !store;
-                evict ();
-                store := !store @ [(key, entry)]);
-            track ctx "miss";
-            (replay snap, None)
-          end
-        end else (track ctx "bypass"; (res, err))
+            locked lock (fun () -> put key entry);
+            track ctx "miss"
+          end;
+          (replay snap data, None)
+        end
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       if f.f_active then begin
-        store := [];
+        store.ca_entries <- [];
+        store.ca_size <- 0;
         secret := cache_secret ();
         let u = cu ctx in
         let inner = u.u_fetcher in
@@ -986,7 +1069,7 @@ let telemetry_feature () : feature =
       let t = telemetry ctx in
       locked lock (fun () ->
           bump_num t "active" (-1.);
-          match getp t "spans" with List r -> r := !r @ [out] | _ -> ());
+          push_record (getp t "spans") !options out);
       (match getp !options "exporter" with Func _ as fn -> (try ignore (call_vfn fn out) with _ -> ()) | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
@@ -1981,9 +2064,9 @@ let netsim_feature () : feature =
        replaces the list, so the record can share it. *)
     locked lock (fun () ->
         bump_num bucket "calls" 1.;
-        let seen = match getp bucket "applied" with
-          | List r -> r := !r @ [applied]; List (ref !r)
-          | v -> v in
+        let records = getp bucket "applied" in
+        push_record records !options applied;
+        let seen = match records with List r -> List (ref !r) | v -> v in
         match ctx.c_ctrl.ctrl_explain with
         | Map _ as ex -> setp ex "netsim" (jo [("calls", getp bucket "calls"); ("applied", seen)])
         | _ -> ()) in

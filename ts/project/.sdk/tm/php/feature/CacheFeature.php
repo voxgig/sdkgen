@@ -17,6 +17,8 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
     private mixed $client;
     private ?array $options;
     private array $store;
+    // The total of the entries' sizes.
+    private int $size = 0;
     private string $secret = '';
 
     public function __construct()
@@ -41,6 +43,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         }
 
         $this->store = [];
+        $this->size = 0;
         $this->secret = random_bytes(32);
 
         $utility = $ctx->utility;
@@ -69,34 +72,36 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
 
         $key = $method . ' ' . $url . ' ' . $this->_digest($fetchdef['headers'] ?? null);
         $now = $this->_now();
+        if (isset($this->store[$key]) && $this->store[$key]['expiry'] <= $now) {
+            $this->_drop($key);
+        }
         $hit = $this->store[$key] ?? null;
 
-        if ($hit !== null && $hit['expiry'] > $now) {
+        if ($hit !== null) {
             $this->_track('hit');
-            return [$this->_replay($hit['snapshot']), null];
+            return [self::replay($hit['snapshot'], self::body($hit['snapshot'])), null];
         }
 
         [$res, $err] = $inner($ctx, $url, $fetchdef);
 
-        // A body that declares another type than JSON passes by, unread.
-        if ($this->_cacheable($res, $err) && !$this->_json($res)) {
-            $this->_track('bypass');
-            return [$res, $err];
+        $ttl = 0.0;
+        if ($this->_cacheable($res, $err)) {
+            $ttl = self::lifetime($res['headers'] ?? null,
+                is_numeric($this->options['ttl'] ?? null) ? (float)$this->options['ttl'] : 5000.0);
         }
 
-        if ($this->_cacheable($res, $err)) {
-            $snapshot = $this->_snapshot($res);
-            $ttl = self::lifetime($snapshot['headers'],
-                is_numeric($this->options['ttl'] ?? null) ? (float)$this->options['ttl'] : 5000.0);
-            if ($ttl <= 0) {
+        if ($ttl > 0) {
+            [$snapshot, $data] = self::snapshot($res);
+            $size = self::size($snapshot);
+            if ($size > $this->_maxBytes()) {
                 $this->_track('bypass');
-                return [$this->_replay($snapshot), null];
+            } else {
+                $this->_put($key, [
+                    'expiry' => $now + $ttl, 'scope' => self::scope($url), 'size' => $size, 'snapshot' => $snapshot,
+                ]);
+                $this->_track('miss');
             }
-            unset($this->store[$key]);
-            $this->_evict();
-            $this->store[$key] = ['expiry' => $now + $ttl, 'scope' => self::scope($url), 'snapshot' => $snapshot];
-            $this->_track('miss');
-            return [$this->_replay($snapshot), null];
+            return [self::replay($snapshot, $data), null];
         }
 
         $this->_track('bypass');
@@ -127,17 +132,40 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         $collection = self::parent($path);
         foreach ($this->store as $key => $entry) {
             if (self::under($entry['scope'], $path) || $entry['scope'] === $collection) {
-                unset($this->store[$key]);
+                $this->_drop((string)$key);
             }
         }
     }
 
+    private function _put(string $key, array $entry): void
+    {
+        $this->_drop($key);
+        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 256;
+        while (count($this->store) > 0
+            && (count($this->store) >= $max || $this->size + $entry['size'] > $this->_maxBytes())) {
+            $this->_drop((string)array_key_first($this->store));
+        }
+        $this->store[$key] = $entry;
+        $this->size += $entry['size'];
+    }
+
+    private function _drop(string $key): void
+    {
+        $this->size -= $this->store[$key]['size'] ?? 0;
+        unset($this->store[$key]);
+    }
+
+    private function _maxBytes(): int
+    {
+        return is_numeric($this->options['maxBytes'] ?? null) ? (int)$this->options['maxBytes'] : 33554432;
+    }
+
     // The configured ttl capped by the response's Cache-Control; zero when
     // the response may not be stored.
-    private static function lifetime(array $headers, float $ttl): float
+    private static function lifetime(mixed $headers, float $ttl): float
     {
         $control = '';
-        foreach ($headers as $name => $val) {
+        foreach (is_array($headers) ? $headers : [] as $name => $val) {
             if (strtolower((string)$name) === 'cache-control') {
                 $control = strtolower((string)$val);
             }
@@ -176,14 +204,19 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         return $scope === $prefix || str_starts_with($scope, $prefix . '/');
     }
 
+    // A body the transport could not read as JSON passes through, for the operation to report.
+    // A body that declares another type than JSON, or is too long, passes by unread.
     private function _cacheable(mixed $res, mixed $err): bool
     {
-        // A body the transport could not read as JSON passes through, for the operation to report.
         if ($err !== null || !is_array($res) || true === ($res['unreadable'] ?? false)) {
             return false;
         }
         $status = $res['status'] ?? null;
-        return is_numeric($status) && (int)$status >= 200 && (int)$status < 300;
+        if (!is_numeric($status) || (int)$status < 200 || (int)$status >= 300) {
+            return false;
+        }
+        $body = $res['body'] ?? null;
+        return !(is_string($body) && strlen($body) > $this->_maxBytes()) && $this->_json($res);
     }
 
     private function _json(array $res): bool
@@ -192,53 +225,76 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         return '' === $type || ProjectNameMedia::isJsonMedia($type);
     }
 
-    private function _snapshot(array $res): array
+    // What the store keeps of a response, and the body of this answer. It
+    // keeps the text where reading it gives what the answer's json gave, else
+    // a copy of those values.
+    private static function snapshot(array $res): array
     {
-        $data = null;
+        $given = null;
         $jf = $res['json'] ?? null;
         if (is_callable($jf)) {
             try {
-                $data = $jf();
+                $given = $jf();
             } catch (\Throwable $_e) {
-                $data = null;
+                $given = null;
             }
         }
-        $headers = is_array($res['headers'] ?? null) ? $res['headers'] : [];
         $body = $res['body'] ?? null;
-        return [
+        $snapshot = [
             'status' => $res['status'] ?? null,
             'statusText' => $res['statusText'] ?? '',
-            'data' => $data,
-            'headers' => $headers,
+            'headers' => is_array($res['headers'] ?? null) ? $res['headers'] : [],
             'text' => is_string($body) ? $body : null,
+            'valued' => false,
+            'data' => null,
         ];
+        if ($snapshot['text'] !== null) {
+            $data = self::body($snapshot);
+            if ($data === $given) {
+                return [$snapshot, $data];
+            }
+        }
+        $snapshot['valued'] = true;
+        $snapshot['data'] = self::copy($given);
+        return [$snapshot, self::body($snapshot)];
+    }
+
+    // A body of one answer's own, read as the transport reads one.
+    private static function body(array $snapshot): mixed
+    {
+        return $snapshot['valued'] ? self::copy($snapshot['data']) : json_decode($snapshot['text'], true);
+    }
+
+    // An array is a value of its own already, but for the objects in it. Only
+    // a plain object is copied: any other is handed on as it is.
+    private static function copy(mixed $val): mixed
+    {
+        if (is_array($val)) {
+            return array_map(fn (mixed $v): mixed => self::copy($v), $val);
+        }
+        if (is_object($val) && \stdClass::class === get_class($val)) {
+            return (object)self::copy((array)$val);
+        }
+        return $val;
+    }
+
+    private static function size(array $snapshot): int
+    {
+        return strlen($snapshot['text'] ?? '') + ($snapshot['valued']
+            ? strlen(\Voxgig\Struct\Struct::jsonify($snapshot['data'], ['indent' => 0])) : 0);
     }
 
     // The text the transport read, or chunks when it read none: a replay
     // offers no text the original did not.
-    private function _replay(array $snapshot): array
+    private static function replay(array $snapshot, mixed $data): array
     {
-        $data = $snapshot['data'];
         return [
             'status' => $snapshot['status'],
             'statusText' => $snapshot['statusText'],
             'body' => $snapshot['text'] ?? ['not-used'],
-            // Fresh closure per replay: the body is re-readable on every hit.
             'json' => function () use ($data) { return $data; },
             'headers' => $snapshot['headers'],
         ];
-    }
-
-    private function _evict(): void
-    {
-        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 256;
-        while (count($this->store) >= $max) {
-            $oldest = array_key_first($this->store);
-            if ($oldest === null) {
-                break;
-            }
-            unset($this->store[$oldest]);
-        }
     }
 
     private function _now(): float

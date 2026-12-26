@@ -8,6 +8,7 @@ const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
 const media = @import("../core/utility.zig");
+const jsonparse = @import("../utility/jsonparse.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -18,20 +19,24 @@ const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 pub const CacheSnapshot = struct {
     status: i64,
     status_text: []const u8,
-    data: Value,
     headers: Value,
     text: ?[]const u8 = null,
+    // The body, where it is these values rather than the text.
+    data: ?Value = null,
 };
 
 pub const CacheEntry = struct {
     expiry: i64,
     scope: []const u8,
+    size: usize,
     snapshot: *CacheSnapshot,
 };
 
 pub const CacheTrack = struct {
     store: std.StringHashMap(CacheEntry),
     order: std.ArrayList([]const u8),
+    // The total of the entries' sizes.
+    size: usize = 0,
     secret: [32]u8 = undefined,
 
     // Activity tracking (mirrors the ts client._cache record).
@@ -147,34 +152,42 @@ fn through(track: *CacheTrack, options: Value, ctx: *Context, url: []const u8, f
 
     if (track.store.get(key)) |hit| {
         if (hit.expiry > now) {
-            const snap = hit.snapshot;
             track.hit += 1;
-            return replay(snap);
+            return replay(hit.snapshot, bodyOf(hit.snapshot));
         }
+        dropEntry(track, key);
     }
 
-    if (inner.invoke(ctx, url, fetchdef)) |res| {
-        if (storable(res) and json(res)) {
-            const snap = h.A().create(CacheSnapshot) catch unreachable;
-            snap.* = snapshot(res);
-            const ttl = lifetime(snap.headers, sup.fopt_int(options, "ttl", 5000));
-            if (ttl <= 0) {
-                track.bypass += 1;
-                return replay(snap);
-            }
-            dropEntry(track, key);
-            evict(track, options);
-            track.store.put(key, .{ .expiry = now + ttl, .scope = urlScope(url), .snapshot = snap }) catch {};
-            track.order.append(h.A(), key) catch {};
-            track.miss += 1;
-            return replay(snap);
-        }
-        track.bypass += 1;
-        return res;
-    } else |e| {
+    const res = inner.invoke(ctx, url, fetchdef) catch |e| {
         track.bypass += 1;
         return e;
+    };
+
+    var ttl: i64 = 0;
+    if (storable(res, options)) {
+        ttl = lifetime(h.getp(res, "headers"), sup.fopt_int(options, "ttl", 5000));
     }
+    if (ttl <= 0) {
+        track.bypass += 1;
+        return res;
+    }
+
+    const snap = h.A().create(CacheSnapshot) catch unreachable;
+    snap.* = snapshot(res);
+    const data = keep(snap, res);
+    const size = sizeOf(snap);
+    if (over(options, size)) {
+        track.bypass += 1;
+    } else {
+        put(track, options, key, .{
+            .expiry = now + ttl,
+            .scope = urlScope(url),
+            .size = size,
+            .snapshot = snap,
+        });
+        track.miss += 1;
+    }
+    return replay(snap, data);
 }
 
 fn headerText(v: Value) ?[]const u8 {
@@ -235,8 +248,30 @@ fn invalidate(track: *CacheTrack, url: []const u8) void {
     for (dropped.items) |key| dropEntry(track, key);
 }
 
+// The oldest entries go first.
+fn put(track: *CacheTrack, options: Value, key: []const u8, entry: CacheEntry) void {
+    dropEntry(track, key);
+    while (track.order.items.len > 0 and full(track, options, entry.size)) {
+        dropEntry(track, track.order.items[0]);
+    }
+    track.store.put(key, entry) catch return;
+    track.order.append(h.A(), key) catch {};
+    track.size += entry.size;
+}
+
+fn full(track: *CacheTrack, options: Value, more: usize) bool {
+    const max: usize = @intCast(@max(sup.fopt_int(options, "max", 256), 0));
+    return track.store.count() >= max or over(options, track.size + more);
+}
+
+// Whether this much text is over the bound.
+fn over(options: Value, size: usize) bool {
+    return sup.fopt_num(options, "maxBytes", 33554432) < @as(f64, @floatFromInt(size));
+}
+
 fn dropEntry(track: *CacheTrack, key: []const u8) void {
-    if (!track.store.remove(key)) return;
+    const dropped = track.store.fetchRemove(key) orelse return;
+    track.size -= dropped.value.size;
     var i: usize = track.order.items.len;
     while (i > 0) {
         i -= 1;
@@ -298,13 +333,15 @@ fn scopeUnder(scope: []const u8, prefix: []const u8) bool {
 }
 
 // A body the transport could not read as JSON passes through, for the operation to report.
-fn storable(res: Value) bool {
+// A body that declares another type than JSON, or is too long, passes by unread.
+fn storable(res: Value, options: Value) bool {
     const status = sup.fres_status(res) orelse return false;
+    if (status < 200 or status >= 300) return false;
     if (h.get_bool(res, "unreadable") orelse false) return false;
-    return status >= 200 and status < 300;
+    const text = h.get_str(res, "body") orelse "";
+    return json(res) and !over(options, text.len);
 }
 
-// A body that declares another type than JSON passes by, unread.
 fn json(res: Value) bool {
     const headers = h.getp(res, "headers");
     if (headers != .object) return true;
@@ -331,16 +368,76 @@ fn snapshot(res: Value) CacheSnapshot {
     return .{
         .status = sup.fres_status(res) orelse 0,
         .status_text = h.get_str(res, "statusText") orelse "",
-        .data = h.call_json(h.getp(res, "json")),
         .headers = headers,
         .text = if (body == .string) body.string else null,
     };
 }
 
-// replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer. Its body is the text the transport read, or
-// chunks when it read none, so a replay offers no text the original did not.
-fn replay(snap: *CacheSnapshot) Value {
+// The body of this answer, once the snapshot has it too. It keeps the text
+// where reading it gives what the answer's json gave, else a copy of those
+// values.
+fn keep(snap: *CacheSnapshot, res: Value) Value {
+    const given = h.call_json(h.getp(res, "json"));
+    if (snap.text != null) {
+        const data = bodyOf(snap);
+        if (same(data, given)) return data;
+    }
+    snap.data = h.clone(given);
+    return bodyOf(snap);
+}
+
+// A body of one answer's own.
+fn bodyOf(snap: *const CacheSnapshot) Value {
+    if (snap.data) |data| return h.clone(data);
+    return jsonparse.json_parse(snap.text orelse "") catch h.vnull();
+}
+
+// Whether two bodies are the same in kind, in value and in order, which
+// h.veq does not read. What the reader never makes is not the same.
+fn same(a: Value, b: Value) bool {
+    return switch (a) {
+        .null => b == .null,
+        .bool => |x| b == .bool and x == b.bool,
+        .integer => |x| b == .integer and x == b.integer,
+        .float => |x| b == .float and @as(u64, @bitCast(x)) == @as(u64, @bitCast(b.float)),
+        .string => |x| b == .string and std.mem.eql(u8, x, b.string),
+        .number_string => |x| b == .number_string and std.mem.eql(u8, x, b.number_string),
+        .array => |x| blk: {
+            if (b != .array) break :blk false;
+            const y = b.array;
+            if (x.data.items.len != y.data.items.len) break :blk false;
+            for (x.data.items, y.data.items) |xi, yi| {
+                if (!same(xi, yi)) break :blk false;
+            }
+            break :blk true;
+        },
+        .object => |x| blk: {
+            if (b != .object) break :blk false;
+            const y = b.object;
+            if (x.count() != y.count()) break :blk false;
+            var xs = x.iterator();
+            var ys = y.iterator();
+            while (xs.next()) |xe| {
+                const ye = ys.next() orelse break :blk false;
+                if (!std.mem.eql(u8, xe.key_ptr.*, ye.key_ptr.*)) break :blk false;
+                if (!same(xe.value_ptr.*, ye.value_ptr.*)) break :blk false;
+            }
+            break :blk true;
+        },
+        .function => false,
+    };
+}
+
+fn sizeOf(snap: *const CacheSnapshot) usize {
+    const text = snap.text orelse "";
+    const data = snap.data orelse return text.len;
+    return text.len + h.jsonify_compact(data).len;
+}
+
+// replay builds a fresh transport-shaped response. Its body is the text the
+// transport read, or chunks when it read none, so a replay offers no text the
+// original did not.
+fn replay(snap: *const CacheSnapshot, data: Value) Value {
     const headers = h.omap();
     if (snap.headers == .object) {
         var it = snap.headers.object.iterator();
@@ -352,16 +449,7 @@ fn replay(snap: *CacheSnapshot) Value {
         .{ "status", h.vnum(snap.status) },
         .{ "statusText", h.vstr(snap.status_text) },
         .{ "body", if (snap.text) |text| h.vstr(text) else h.ja(&.{h.vstr("not-used")}) },
-        .{ "json", h.json_thunk(snap.data) },
+        .{ "json", h.json_thunk(data) },
         .{ "headers", headers },
     });
-}
-
-// evict drops oldest entries (FIFO) until the store is under `max`.
-fn evict(track: *CacheTrack, options: Value) void {
-    const max: usize = @intCast(@max(sup.fopt_int(options, "max", 256), 0));
-    while (track.store.count() >= max and track.order.items.len > 0) {
-        const oldest = track.order.orderedRemove(0);
-        _ = track.store.remove(oldest);
-    }
 }

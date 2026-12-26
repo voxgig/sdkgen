@@ -136,6 +136,15 @@ FH voxgig_value* fh_response(int64_t status, voxgig_value* data, voxgig_value* h
               "body", v_str("not-used"), "json", json_thunk(data), "headers", h);
 }
 
+// fh_response as the SDK's own transport answers: the text it read, and the
+// values it parsed from it.
+FH voxgig_value* fh_texted(const char* text, voxgig_value* headers) {
+  voxgig_value* res = fh_response(200, json_parse(text), headers);
+  setp(res, "body", v_str(text));
+  setp(res, "unreadable", v_bool(false));
+  return res;
+}
+
 // ---- recording mock transport ----------------------------------------------
 // A reply callback: given the 1-based call number and the fetchdef, returns a
 // transport-shaped response (or sets *err for a transport-level failure).

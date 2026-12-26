@@ -94,7 +94,10 @@ class ProjectNameTelemetryFeature < ProjectNameBaseFeature
     unless t.nil?
       @lock.synchronize do
         t["active"] -= 1
-        t["spans"] << out
+        spans = t["spans"]
+        spans << out
+        max = @options["max"].nil? ? 1000 : @options["max"]
+        spans.shift while !spans.empty? && spans.length > max
       end
     end
 

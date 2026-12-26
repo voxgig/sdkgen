@@ -138,7 +138,7 @@ defmodule ProjectName.Feature.Telemetry do
 
       F.locked(f, fn ->
         S.setprop(telemetry, "active", S.getprop(telemetry, "active") - 1)
-        F.list_push(S.getprop(telemetry, "spans"), out)
+        F.push_record(f, S.getprop(telemetry, "spans"), out)
       end)
 
       exporter = S.getprop(F.opts(f), "exporter")

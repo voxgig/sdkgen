@@ -5218,7 +5218,7 @@ const HEAP_FEATURES = ['test', 'log', 'cache', 'retry', 'timeout', 'audit', 'cli
 const HEAP_LINES = [
   /heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control, \d+ rounds: [1-9]\d* by nothing$/m,
   /heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
-  /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+$/m,
+  /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+, telemetry max 5 [\d.+]+$/m,
   /heap: a client returned from a scope: (\d+) of \1 operations$/m,
   /heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
   /heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,

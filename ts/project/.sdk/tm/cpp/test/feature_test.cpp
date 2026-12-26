@@ -72,6 +72,26 @@ static Value collectFn(Value sink) { // Consumer<record>
 template <typename T>
 static FhFeature FF(std::shared_ptr<T> f, const Value& opts) { return fhF(f, opts); }
 
+// A mock transport that answers each request by its number.
+static FetcherFn serverOf(std::shared_ptr<FhRecorder> rec) {
+  return [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+}
+
+// What a feature that lists its records on the client keeps of them. The
+// default, where max is -1, keeps a thousand.
+struct MaxCase { int records; int kept; int max; };
+static const MaxCase MAX_CASES[] = {{3, 2, 2}, {3, 0, 0}, {1001, 1000, -1}};
+
+static Value withMax(const MaxCase& c, const Value& options) {
+  if (0 <= c.max) map_put(options, "max", Value(c.max));
+  return options;
+}
+
+// What the oldest record the feature still has says under a key.
+static Value oldest(const Value& records, const std::string& key) {
+  return records.as_list()->empty() ? Value::undef() : getp(records.as_list()->front(), key);
+}
+
 // ============================ netsim ===================================
 
 static void netsim_fixedLatencyThenDelegate() {
@@ -151,6 +171,18 @@ static void netsim_rateLimitTimes429RetryAfter() {
   FhOpResult res = h->op(fhOp("load"));
   ASSERT_EQ(res.result->status, 429, "expected 429");
   ASSERT_EQ_VAL(getp(res.result->headers, "retry-after"), Value("3"), "expected retry-after 3");
+}
+
+static void netsim_keepsTheLastMaxRecords() {
+  if (!have({"netsim"})) return;
+  for (const auto& c : MAX_CASES) {
+    auto f = std::make_shared<NetsimFeature>();
+    auto h = fhMake(nullptr, {FF(f, withMax(c, fhMap({{"errorTimes", Value(1)}, {"failTimes", Value(2)}})))});
+    for (int n = 0; n < c.records; n++) h->op(fhOp("load"));
+    ASSERT_EQ(f->calls, c.records, "every call is counted");
+    ASSERT_EQ((int)f->applied.as_list()->size(), c.kept, "the records kept");
+    if (0 < c.kept) ASSERT_EQ_VAL(oldest(f->applied, "failStatus"), Value(503), "the oldest record went first");
+  }
 }
 
 static void netsim_inactiveDoesNotWrap() {
@@ -284,6 +316,23 @@ static void retry_givesUpAfterBudget() {
       FF(std::make_shared<NetsimFeature>(), fhMap({{"failTimes", Value(9)}, {"failStatus", Value(500)}})),
       FF(rf, fhMap({{"retries", Value(2)}, {"minDelay", Value(1)}, {"jitter", Value(false)}, {"sleep", clock.sleepFn()}}))});
   ASSERT_EQ(h->op(fhOp("load")).result->status, 500, "expected final 500");
+}
+
+static void retry_keepsTheLastMaxRecords() {
+  if (!have({"retry"})) return;
+  for (const auto& c : MAX_CASES) {
+    FhClock clock;
+    auto rec = std::make_shared<FhRecorder>();
+    int records = c.records;
+    rec->reply = [records](int n, const Value&) { return fhResponse(n <= records ? 503 : 200, vmap(), Value::undef()); };
+    auto f = std::make_shared<RetryFeature>();
+    auto h = fhMake(serverOf(rec), {FF(f, withMax(c, fhMap({{"retries", Value(records)}, {"minDelay", Value(1)},
+        {"factor", Value(1)}, {"jitter", Value(false)}, {"sleep", clock.sleepFn()}})))});
+    ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success after the retries");
+    ASSERT_EQ(f->attempts, records, "every retry is counted");
+    ASSERT_EQ((int)f->retries.as_list()->size(), c.kept, "the records kept");
+    if (0 < c.kept) ASSERT_EQ_VAL(oldest(f->retries, "attempt"), Value(2), "the oldest record went first");
+  }
 }
 
 static void retry_doesNotRetryNonRetryableStatus() {
@@ -588,6 +637,175 @@ static void cache_doesNotCacheNon2xx() {
   h->op(fhOp("load").setPath("/w"));
   ASSERT_EQ((int)rec->calls.size(), 2, "expected 2 calls");
   ASSERT_EQ(f->bypass, 2, "expected 2 bypasses");
+}
+
+// Changes an answer where a later one would show it: at its top and below it.
+static void change(const Value& data) {
+  setp(vs::getelem(getp(data, "list"), Value(1)), "deep", Value("changed"));
+  setp(data, "id", Value("changed"));
+}
+
+static Value readJson(const Value& res) {
+  vs::Injection inj(Value::undef(), Value::undef());
+  return mapget(res, "json").as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+}
+
+static void cache_eachAnswerHasABodyOfItsOwn() {
+  if (!have({"cache"})) return;
+  const std::string text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5,"
+                           "\"none\":null,\"empty\":[],\"bare\":{}}";
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [text](int, const Value&) { return fhTexted(text, Value::undef()); };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}}))});
+  FhOpResult miss = h->op(fhOp("load").setPath("/w/1"));
+  FhOpResult hit = h->op(fhOp("load").setPath("/w/1"));
+  for (const auto& answer : {miss, hit}) {
+    ASSERT_EQ(vs::jsonify(answer.data, 0), text, "the answer");
+    change(answer.data);
+    ASSERT_EQ(vs::jsonify(h->op(fhOp("load").setPath("/w/1")).data, 0), text,
+              "a change to one answer reached a later one");
+  }
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  ASSERT_EQ_VAL(hit.ctx->response->body, Value(text), "the text of a hit");
+  // An entry counts the values it holds beside its text.
+  ASSERT_EQ(f->size, text.size(), "the entry is the text alone");
+}
+
+// Read from its text, each number would be an integer.
+static void cache_valuesComeBackAsTheTransportGaveThem() {
+  if (!have({"cache"})) return;
+  auto made = [] {
+    return fhMap({{"id", Value("w1")}, {"moons", Value(3.0)},
+                  {"list", vlist({Value(1.0), fhMap({{"deep", Value(true)}})})}});
+  };
+  for (const std::string text : {"not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"}) {
+    Value seed = made();
+    auto rec = std::make_shared<FhRecorder>();
+    rec->reply = [seed, text](int, const Value&) {
+      Value res = fhResponse(200, seed, Value::undef());
+      map_put(res, "body", Value(text));
+      return res;
+    };
+    auto h = fhMake(serverOf(rec), {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}}))});
+    for (int n = 0; n < 2; n++) {
+      Value seen = h->op(fhOp("load").setPath("/w/1")).data;
+      ASSERT_EQ_VAL(seen, made(), "answer " + std::to_string(n));
+      ASSERT_TRUE(getp(seen, "moons").is_double(), "the number keeps its type");
+      change(seen);
+      ASSERT_EQ_VAL(seed, made(), "a change reached the transport's own value");
+    }
+    map_put(seed, "id", Value("theirs"));
+    ASSERT_EQ_VAL(h->op(fhOp("load").setPath("/w/1")).data, made(), "the entry holds the transport's own value");
+    ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  }
+}
+
+static void cache_keepsWhatAWrapperBeneathItChanged() {
+  if (!have({"cache"})) return;
+  auto ours = [] { return fhMap({{"id", Value("w1")}, {"name", Value("ours")}}); };
+  for (bool inPlace : {true, false}) {
+    auto rec = std::make_shared<FhRecorder>();
+    rec->reply = [ours, inPlace](int, const Value&) {
+      Value res = fhTexted("{\"id\":\"w1\",\"name\":\"theirs\"}", Value::undef());
+      if (inPlace) map_put(readJson(res), "name", Value("ours"));
+      else map_put(res, "json", json_thunk(ours()));
+      return res;
+    };
+    auto h = fhMake(serverOf(rec), {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}}))});
+    for (int n = 0; n < 2; n++) {
+      ASSERT_EQ_VAL(h->op(fhOp("load").setPath("/w/1")).data, ours(),
+                    (inPlace ? "in place: answer " : "its own json: answer ") + std::to_string(n));
+    }
+    ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  }
+}
+
+static void cache_handsOnUnreadWhatItWillNotStore() {
+  if (!have({"cache"})) return;
+  const std::string over(99, 'x');
+  struct Case { std::string what; Value res; int reads; };
+  const std::vector<Case> cases = {
+    {"a text over the bound", fhTexted("\"" + over + "\"", Value::undef()), 0},
+    {"no lifetime", fhTexted("\"x\"", fhMap({{"cache-control", Value("no-store")}})), 0},
+    // How long values are shows only once they are read.
+    {"values over the bound", fhResponse(200, Value(over), Value::undef()), 1},
+  };
+  for (const auto& c : cases) {
+    Value want = readJson(c.res);
+    auto seen = std::make_shared<int>(0);
+    vs::Injector counted = [want, seen](vs::Injection&, const Value&, const std::string&, const Value&) {
+      ++*seen;
+      return want;
+    };
+    map_put(c.res, "json", Value(counted));
+    Value res = c.res;
+    auto f = std::make_shared<CacheFeature>();
+    auto h = fhMake([res](CtxPtr, const std::string&, const Value&) { return res; },
+                    {FF(f, fhMap({{"ttl", Value(10000)}, {"maxBytes", Value(100)}}))});
+    Value out = h->utility->fetcher(h->rootctx, "http://api.test/w/1", fhMap({{"method", Value("GET")}}));
+    ASSERT_EQ(*seen, c.reads, "times the json was read: " + c.what);
+    ASSERT_EQ_VAL(readJson(out), want, c.what);
+    ASSERT_EQ(f->bypass, 1, c.what);
+    ASSERT_EQ(f->size, (size_t)0, c.what);
+  }
+}
+
+static void cache_boundsTheTextOfTheStore() {
+  if (!have({"cache"})) return;
+  auto sized = [](const std::string& path) { return "/large" == path ? 90 : "/over" == path ? 101 : 40; };
+  int calls = 0;
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake([&](CtxPtr, const std::string& url, const Value&) {
+    calls++;
+    return fhTexted("\"" + std::string(sized(url.substr(std::string("http://api.test").size())) - 2, 'x') + "\"",
+                    Value::undef());
+  }, {FF(f, fhMap({{"ttl", Value(10000)}, {"maxBytes", Value(100)}}))});
+  struct Step { std::string path; int calls; size_t total; };
+  const std::vector<Step> steps = {
+    {"/a", 1, 40}, {"/b", 2, 80},
+    // The oldest goes, and the two newest stay.
+    {"/c", 3, 80}, {"/b", 3, 80}, {"/c", 3, 80},
+    // Longer than the bound by itself: handed on whole, and nothing goes.
+    {"/over", 4, 80}, {"/b", 4, 80},
+    {"/large", 5, 90}, {"/large", 5, 90}, {"/b", 6, 40},
+  };
+  for (const auto& step : steps) {
+    Value data = h->op(fhOp("load").setPath(step.path)).data;
+    ASSERT_EQ((int)as_str(data).size(), sized(step.path) - 2, "read of " + step.path);
+    ASSERT_EQ(calls, step.calls, "calls after " + step.path);
+    ASSERT_EQ(f->size, step.total, "total after " + step.path);
+  }
+  ASSERT_EQ(f->bypass, 1, "expected 1 bypass");
+}
+
+static void cache_anEntryGivesItsTextBack() {
+  if (!have({"cache"})) return;
+  FhClock clock;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int n, const Value&) {
+    return 9 == n ? fhResponse(500, Value::undef(), Value::undef())
+                  : fhTexted("\"" + std::to_string(n) + "\"", Value::undef());
+  };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(serverOf(rec), {FF(f, fhMap({{"ttl", Value(10000)}, {"max", Value(2)}, {"now", clock.nowFn()}}))});
+  struct Step { std::string op; std::string path; int wait; size_t total; };
+  const std::vector<Step> steps = {
+    {"load", "/a", 0, 3},
+    {"load", "/a", 20000, 3}, // replaces the expired one
+    {"load", "/b", 0, 6},
+    {"load", "/c", 0, 6}, // evicts /a
+    {"update", "/b", 0, 3},
+    {"update", "/c", 0, 0},
+    {"load", "/d", 0, 3},
+    {"load", "/e", 20000, 6},
+    {"load", "/d", 0, 3}, // expired, and the read then failed
+  };
+  for (const auto& step : steps) {
+    clock.advance(step.wait);
+    h->op(fhOp(step.op).setPath(step.path));
+    ASSERT_EQ(f->size, step.total, step.op + " " + step.path);
+  }
 }
 
 static void cache_passesOtherThanJsonByUnread() {
@@ -929,6 +1147,20 @@ static void telemetry_injectedIdgenAndClock() {
   h->op(fhOp("load"));
   ASSERT_EQ_VAL(getp((*f->spans.as_list())[0], "traceId"), Value("trace-X"), "expected injected trace id");
   ASSERT_EQ(as_long(getp((*f->spans.as_list())[0], "durationMs")), (long long)0, "expected 0ms span");
+}
+
+static void telemetry_keepsTheLastMaxSpans() {
+  if (!have({"telemetry"})) return;
+  for (const auto& c : MAX_CASES) {
+    Value exported = vlist();
+    auto f = std::make_shared<TelemetryFeature>();
+    auto h = fhMake(nullptr, {FF(f, withMax(c, fhMap({{"exporter", collectFn(exported)}})))});
+    for (int n = 1; n <= c.records; n++) h->op(fhOp("load").setEntity("w" + std::to_string(n)));
+    ASSERT_EQ((int)exported.as_list()->size(), c.records, "every span is exported");
+    ASSERT_EQ((int)f->spans.as_list()->size(), c.kept, "the spans kept");
+    ASSERT_EQ(f->activeSpans, 0, "no span is open");
+    if (0 < c.kept) ASSERT_EQ_VAL(oldest(f->spans, "name"), Value("w2.load"), "the oldest span went first");
+  }
 }
 
 static void telemetry_inactiveRecordsNothing() {
@@ -1938,6 +2170,7 @@ int main() {
   T_RUN(netsim_errorTimesConnectionError);
   T_RUN(netsim_offlineFailsEveryCall);
   T_RUN(netsim_rateLimitTimes429RetryAfter);
+  T_RUN(netsim_keepsTheLastMaxRecords);
   T_RUN(netsim_inactiveDoesNotWrap);
   T_RUN(netsim_bodyCutAfterBytes);
   T_RUN(netsim_bodyCorruptAt);
@@ -1950,6 +2183,7 @@ int main() {
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
+  T_RUN(retry_keepsTheLastMaxRecords);
   T_RUN(retry_inactiveDoesNotWrap);
 
   T_RUN(cancel_endsTheRetryBackoff);
@@ -1973,6 +2207,12 @@ int main() {
   T_RUN(cache_servesRepeatedReadFromCache);
   T_RUN(cache_doesNotCacheNonGet);
   T_RUN(cache_doesNotCacheNon2xx);
+  T_RUN(cache_eachAnswerHasABodyOfItsOwn);
+  T_RUN(cache_valuesComeBackAsTheTransportGaveThem);
+  T_RUN(cache_keepsWhatAWrapperBeneathItChanged);
+  T_RUN(cache_handsOnUnreadWhatItWillNotStore);
+  T_RUN(cache_boundsTheTextOfTheStore);
+  T_RUN(cache_anEntryGivesItsTextBack);
   T_RUN(cache_passesOtherThanJsonByUnread);
   T_RUN(cache_refetchesAfterTtl);
   T_RUN(cache_evictsOldestPastMax);
@@ -2005,6 +2245,7 @@ int main() {
   T_RUN(telemetry_opensSpansAndPropagatesHeaders);
   T_RUN(telemetry_recordsFailedSpan);
   T_RUN(telemetry_injectedIdgenAndClock);
+  T_RUN(telemetry_keepsTheLastMaxSpans);
   T_RUN(telemetry_inactiveRecordsNothing);
 
   T_RUN(debug_redactsAndHonoursOnEntryMax);

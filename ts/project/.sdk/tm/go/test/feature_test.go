@@ -849,7 +849,7 @@ func TestFeatureCache(t *testing.T) {
 	})
 
 	t.Run("each-answer-has-a-body-of-its-own", func(t *testing.T) {
-		text := `{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null}`
+		text := `{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}`
 		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) { return fhTexted(text), nil }}
 		f := feat.NewCacheFeature()
 		h := fhMake(rec.fetch, fhF(f, map[string]any{"ttl": 10000}))
@@ -884,26 +884,94 @@ func TestFeatureCache(t *testing.T) {
 	})
 
 	t.Run("values-come-back-as-the-transport-gave-them", func(t *testing.T) {
-		seed := map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}
-		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) { return fhResponse(200, seed, nil), nil }}
-		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
-		load := func() map[string]any {
-			return h.op(fhOpSpec{op: "load", path: "/w/1"}).data.(map[string]any)
+		made := func() map[string]any {
+			return map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}
 		}
-		want := map[string]any{"id": "w1", "moons": 3, "list": []any{int64(1), map[string]any{"deep": true}}}
-		for i, seen := range []map[string]any{load(), load()} {
-			if !reflect.DeepEqual(want, seen) {
-				t.Fatalf("answer %d: expected %v, got %v", i, want, seen)
+		// Read from its text, each number would be a float64.
+		for _, text := range []string{"not-used", `{"id":"w1","moons":3,"list":[1,{"deep":true}]}`} {
+			seed := made()
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				res := fhResponse(200, seed, nil)
+				res["body"] = text
+				return res, nil
+			}}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
+			load := func() map[string]any {
+				return h.op(fhOpSpec{op: "load", path: "/w/1"}).data.(map[string]any)
 			}
-			seen["list"].([]any)[1].(map[string]any)["deep"] = "changed"
-			seen["id"] = "changed"
-			if !reflect.DeepEqual(want, seed) {
-				t.Fatalf("answer %d: a change reached the transport's own value: %v", i, seed)
+			for i := 0; i < 2; i++ {
+				seen := load()
+				if !reflect.DeepEqual(made(), seen) {
+					t.Fatalf("answer %d: expected %v, got %v", i, made(), seen)
+				}
+				seen["list"].([]any)[1].(map[string]any)["deep"] = "changed"
+				seen["id"] = "changed"
+				if !reflect.DeepEqual(made(), seed) {
+					t.Fatalf("answer %d: a change reached the transport's own value: %v", i, seed)
+				}
+			}
+			seed["id"] = "theirs"
+			if later := load(); !reflect.DeepEqual(made(), later) || len(rec.calls) != 1 {
+				t.Errorf("expected the entry unchanged after 1 call, got %v after %d", later, len(rec.calls))
 			}
 		}
-		seed["id"] = "theirs"
-		if later := load(); !reflect.DeepEqual(want, later) || len(rec.calls) != 1 {
-			t.Errorf("expected the entry unchanged after 1 call, got %v after %d", later, len(rec.calls))
+	})
+
+	t.Run("keeps-what-a-wrapper-beneath-it-changed", func(t *testing.T) {
+		for name, change := range map[string]func(res map[string]any){
+			"in place": func(res map[string]any) {
+				res["json"].(func() any)().(map[string]any)["name"] = "ours"
+			},
+			"its own json": func(res map[string]any) {
+				res["json"] = func() any { return map[string]any{"id": "w1", "name": "ours"} }
+			},
+		} {
+			rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
+				res := fhTexted(`{"id":"w1","name":"theirs"}`)
+				change(res)
+				return res, nil
+			}}
+			h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(), map[string]any{"ttl": 10000}))
+			for i := 0; i < 2; i++ {
+				data := h.op(fhOpSpec{op: "load", path: "/w/1"}).data
+				if !reflect.DeepEqual(any(map[string]any{"id": "w1", "name": "ours"}), data) {
+					t.Errorf("%s: answer %d is %v", name, i, data)
+				}
+			}
+			if len(rec.calls) != 1 {
+				t.Errorf("%s: expected 1 call, got %d", name, len(rec.calls))
+			}
+		}
+	})
+
+	t.Run("hands-on-unread-what-it-will-not-store", func(t *testing.T) {
+		long, brief := strings.Repeat("x", 99), fhTexted(`"x"`)
+		brief["headers"] = map[string]any{"cache-control": "no-store"}
+		for _, c := range []struct {
+			name  string
+			res   map[string]any
+			reads int
+		}{
+			{"a text over the bound", fhTexted(`"` + long + `"`), 0},
+			{"no lifetime", brief, 0},
+			// How long values are shows only once they are read.
+			{"values over the bound", fhResponse(200, long, nil), 1},
+		} {
+			reads, want := 0, c.res["json"].(func() any)()
+			c.res["json"] = func() any { reads++; return want }
+			f := feat.NewCacheFeature()
+			h := fhMake(func(*sdk.Context, string, map[string]any) (any, error) { return c.res, nil },
+				fhF(f, map[string]any{"ttl": 10000, "maxBytes": 100}))
+			res, _ := h.utility.Fetcher(h.rootctx, "http://api.test/w/1", map[string]any{"method": "GET"})
+			if reads != c.reads {
+				t.Errorf("%s: read %d times, want %d", c.name, reads, c.reads)
+			}
+			if got := res.(map[string]any)["json"].(func() any)(); got != want {
+				t.Errorf("%s: answered %v", c.name, got)
+			}
+			if f.Bypass != 1 || len(fhCacheEntries(f)) != 0 {
+				t.Errorf("%s: %d bypassed and %d stored", c.name, f.Bypass, len(fhCacheEntries(f)))
+			}
 		}
 	})
 

@@ -6627,13 +6627,8 @@ stored, and counts as a `bypass`. A program that caches larger answers sets
 
 An entry now keeps the text of a body and no parsed value beside it, and each
 answer from the cache is parsed from that text. So each call gets a value of its
-own. Until now every answer from one entry was the same value, and a program
-that changed it changed what the next call got.
-
-One case needs a change: a wrapper of your own around the transport, beneath the
-cache, that changes what `json` gives. In every target but `ts` and `js`, where
-the cache always read the text, remove `unreadable` from the answer it
-returns. The cache then keeps the values the wrapper gave.
+own, at the cost of one parse. Until now every answer from one entry was the
+same value, and a program that changed it changed what the next call got.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

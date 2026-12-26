@@ -55,6 +55,13 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # What a feature that lists its records on the client keeps of them: the
+  # records made, those kept, and its options. The default keeps a thousand.
+  @max_cases [{3, 2, %{"max" => 2}}, {3, 0, %{"max" => 0}}, {1001, 1000, %{}}]
+
+  # What the oldest record the feature still has says under a key.
+  defp oldest(records, key), do: S.getprop(S.getelem(records, 0), key)
+
   test "at least the test feature is present" do
     assert has?("test")
   end
@@ -74,6 +81,19 @@ defmodule ProjectName.FeatureTest do
   end
 
   # === netsim ===
+
+  test "netsim keeps the last max records" do
+    if has?("netsim") do
+      for {records, kept, opts} <- @max_cases do
+        h = harness([fspec("netsim", Map.merge(%{"errorTimes" => 1, "failTimes" => 2}, opts))])
+        for _ <- 1..records, do: FH.op(h, %{})
+        netsim = track(h, "_netsim")
+        assert S.getprop(netsim, "calls") == records
+        assert S.size(S.getprop(netsim, "applied")) == kept
+        assert oldest(S.getprop(netsim, "applied"), "failStatus") == if(kept > 0, do: 503)
+      end
+    end
+  end
 
   test "netsim fixed latency then delegate" do
     if has?("netsim") do
@@ -257,6 +277,30 @@ defmodule ProjectName.FeatureTest do
   end
 
   # === retry ===
+
+  test "retry keeps the last max records" do
+    if has?("retry") do
+      for {records, kept, opts} <- @max_cases do
+        clock = FH.make_clock()
+
+        {server, _calls} =
+          FH.recording_server(fn n, _fd ->
+            {FH.make_response(if(n <= records, do: 503, else: 200), S.jm([])), nil}
+          end)
+
+        options =
+          Map.merge(%{"retries" => records, "minDelay" => 1, "factor" => 1, "jitter" => false,
+                      "sleep" => FH.clock_sleep(clock)}, opts)
+
+        h = harness([fspec("retry", options)], %{server: server})
+        assert FH.op(h, %{}).ok == true
+        retry = track(h, "_retry")
+        assert S.getprop(retry, "attempts") == records
+        assert S.size(S.getprop(retry, "retries")) == kept
+        assert oldest(S.getprop(retry, "retries"), "attempt") == if(kept > 0, do: 2)
+      end
+    end
+  end
 
   test "retry retries transient failures then succeeds" do
     if has?("retry") and has?("netsim") do
@@ -649,6 +693,194 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  defp shown(data), do: S.jsonify(data, S.jm(["indent", 0]))
+
+  # Changes an answer where a later one would show it: at its top and below it.
+  defp change(data) do
+    S.setprop(S.getelem(S.getprop(data, "list"), 1), "deep", "changed")
+    S.setprop(data, "id", "changed")
+  end
+
+  test "cache each answer has a body of its own" do
+    if has?("cache") do
+      text = ~s({"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}})
+      {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_texted(text), nil} end)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+      miss = FH.op(h, %{path: "/w/1"})
+      hit = FH.op(h, %{path: "/w/1"})
+
+      for answer <- [miss, hit] do
+        assert shown(answer.data) == text
+        change(answer.data)
+
+        assert shown(FH.op(h, %{path: "/w/1"}).data) == text,
+               "a change to one answer reached a later one"
+      end
+
+      assert S.size(calls) == 1
+      assert S.getprop(S.getprop(hit.ctx, "response"), "body") == text
+      # An entry counts the values it holds beside its text.
+      assert S.getprop(FH.feature(h, "cache"), "size") == byte_size(text)
+    end
+  end
+
+  # Read from its text, the float would be an integer.
+  test "cache values come back as the transport gave them" do
+    if has?("cache") do
+      for text <- ["not-used", ~s({"id":"w1","moons":3,"list":[1,{"deep":true}]})] do
+        seed = S.jm(["id", "w1", "moons", 3.0, "list", S.jt([1, S.jm(["deep", true])])])
+        want = shown(seed)
+
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            {S.setprop(FH.make_response(200, seed), "body", text), nil}
+          end)
+
+        h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+        for _ <- 1..2 do
+          seen = FH.op(h, %{path: "/w/1"}).data
+          assert shown(seen) == want
+          assert is_float(S.getprop(seen, "moons"))
+          change(seen)
+          assert shown(seed) == want, "a change reached the transport's own value"
+        end
+
+        S.setprop(seed, "id", "theirs")
+        assert shown(FH.op(h, %{path: "/w/1"}).data) == want
+        assert S.size(calls) == 1
+      end
+    end
+  end
+
+  test "cache keeps what a wrapper beneath it changed" do
+    if has?("cache") do
+      wraps = %{
+        "in place" => fn res -> S.setprop(S.getprop(res, "json").(), "name", "ours") end,
+        "its own json" => fn res ->
+          S.setprop(res, "json", fn -> S.jm(["id", "w1", "name", "ours"]) end)
+        end
+      }
+
+      for {how, wrap} <- wraps do
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            res = FH.make_texted(~s({"id":"w1","name":"theirs"}))
+            wrap.(res)
+            {res, nil}
+          end)
+
+        h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+        for _ <- 1..2 do
+          assert shown(FH.op(h, %{path: "/w/1"}).data) == ~s({"id":"w1","name":"ours"}), how
+        end
+
+        assert S.size(calls) == 1, how
+      end
+    end
+  end
+
+  test "cache hands on unread what it will not store" do
+    if has?("cache") do
+      long = String.duplicate("x", 99)
+
+      for {what, res, reads} <- [
+            {"a text over the bound", FH.make_texted("\"" <> long <> "\""), 0},
+            {"no lifetime", FH.make_texted("\"x\"", S.jm(["cache-control", "no-store"])), 0},
+            # How long values are shows only once they are read.
+            {"values over the bound", FH.make_response(200, long), 1}
+          ] do
+        want = S.getprop(res, "json").()
+        seen = S.jm(["n", 0])
+
+        S.setprop(res, "json", fn ->
+          S.setprop(seen, "n", S.getprop(seen, "n") + 1)
+          want
+        end)
+
+        server = fn _ctx, _url, _fd -> {res, nil} end
+        h = harness([fspec("cache", %{"ttl" => 10000, "maxBytes" => 100})], %{server: server})
+        fetcher = S.getprop(h.utility, "fetcher")
+        {out, err} = fetcher.(h.rootctx, "http://api.test/w/1", S.jm(["method", "GET"]))
+        assert err == nil, what
+        assert S.getprop(seen, "n") == reads, what
+        assert S.getprop(out, "json").() == want, what
+        assert S.getprop(track(h, "_cache"), "bypass") == 1, what
+        assert S.getprop(FH.feature(h, "cache"), "size") == 0, what
+      end
+    end
+  end
+
+  test "cache bounds the text of the store" do
+    if has?("cache") do
+      sizes = %{"/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101}
+
+      {server, calls} =
+        FH.recording_server(fn _n, fd ->
+          long = sizes[String.replace(S.getprop(fd, "url"), "http://api.test", "")]
+          {FH.make_texted("\"" <> String.duplicate("x", long - 2) <> "\""), nil}
+        end)
+
+      h = harness([fspec("cache", %{"ttl" => 10000, "maxBytes" => 100})], %{server: server})
+      cache = FH.feature(h, "cache")
+
+      for {path, wanted, total} <- [
+            {"/a", 1, 40},
+            {"/b", 2, 80},
+            # The oldest goes, and the two newest stay.
+            {"/c", 3, 80},
+            {"/b", 3, 80},
+            {"/c", 3, 80},
+            # Longer than the bound by itself: handed on whole, and nothing goes.
+            {"/over", 4, 80},
+            {"/b", 4, 80},
+            {"/large", 5, 90},
+            {"/large", 5, 90},
+            {"/b", 6, 40}
+          ] do
+        assert String.length(FH.op(h, %{path: path}).data) == sizes[path] - 2, path
+        assert {S.size(calls), S.getprop(cache, "size")} == {wanted, total}, path
+      end
+
+      assert S.getprop(track(h, "_cache"), "bypass") == 1
+    end
+  end
+
+  test "cache an entry gives its text back" do
+    if has?("cache") do
+      clock = FH.make_clock()
+
+      {server, _calls} =
+        FH.recording_server(fn
+          9, _fd -> {FH.make_response(500), nil}
+          n, _fd -> {FH.make_texted("\"" <> Integer.to_string(n) <> "\""), nil}
+        end)
+
+      options = %{"ttl" => 10000, "max" => 2, "now" => FH.clock_now(clock)}
+      h = harness([fspec("cache", options)], %{server: server})
+
+      for {op, path, wait, total} <- [
+            {"load", "/a", 0, 3},
+            # Replaces the expired one.
+            {"load", "/a", 20000, 3},
+            {"load", "/b", 0, 6},
+            # Evicts /a.
+            {"load", "/c", 0, 6},
+            {"update", "/b", 0, 3},
+            {"update", "/c", 0, 0},
+            {"load", "/d", 0, 3},
+            {"load", "/e", 20000, 6},
+            # Expired, and the read then failed.
+            {"load", "/d", 0, 3}
+          ] do
+        FH.clock_advance(clock, wait)
+        FH.op(h, %{op: op, path: path})
+        assert S.getprop(FH.feature(h, "cache"), "size") == total, op <> " " <> path
+      end
+    end
+  end
+
   test "cache keys on the request headers" do
     if has?("cache") do
       {server, calls} = FH.recording_server()
@@ -883,6 +1115,22 @@ defmodule ProjectName.FeatureTest do
   end
 
   # === telemetry ===
+
+  test "telemetry keeps the last max spans" do
+    if has?("telemetry") do
+      for {records, kept, opts} <- @max_cases do
+        exported = S.jm(["n", 0])
+        exporter = fn _span -> S.setprop(exported, "n", S.getprop(exported, "n") + 1) end
+        h = harness([fspec("telemetry", Map.merge(%{"exporter" => exporter}, opts))])
+        for n <- 1..records, do: FH.op(h, %{entity: "w" <> Integer.to_string(n)})
+        t = track(h, "_telemetry")
+        assert S.getprop(exported, "n") == records
+        assert S.size(S.getprop(t, "spans")) == kept
+        assert S.getprop(t, "active") == 0
+        assert oldest(S.getprop(t, "spans"), "name") == if(kept > 0, do: "w2.load")
+      end
+    end
+  end
 
   test "telemetry opens spans and propagates trace headers" do
     if has?("telemetry") do

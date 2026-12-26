@@ -72,6 +72,12 @@
   (or (track-get fa k)
       (get (core/client-track-update! (:client @fa) k #(or % default)) k)))
 
+;; Appends to a list of records, which keeps the last `max` of them.
+(defn- push-record! [fa ^java.util.List records record]
+  (.add records record)
+  (let [max (opt fa "max" 1000)]
+    (while (and (pos? (.size records)) (> (.size records) max)) (.remove records 0))))
+
 ;; A feature atom seeded with the common metadata.
 (defn- new-feature [name active version]
   (atom {:name name :active active :version (or version "0.0.1") :_options nil
@@ -744,7 +750,7 @@
                       (locking fa
                         (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                           (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
-                          (.add ^java.util.List (mget track "retries") entry))))
+                          (push-record! fa (mget track "retries") entry))))
                     ;; A transport may return an answer beside its error.
                     (when (some? err) (core/cancel-body res))
                     (if (cancel-wait fa wait fetchdef)
@@ -926,16 +932,33 @@
 (defn- cache-under? [scope prefix]
   (or (= scope prefix) (str/starts-with? scope (str prefix "/"))))
 
+;; A copy of a body's values. A persistent collection, which no caller can
+;; change, is handed on as it is.
+(defn- cache-copy [v]
+  (cond (instance? clojure.lang.IPersistentCollection v) v
+        (vs/ismap v) (let [out ^java.util.Map (vs/jm)] (doseq [[k x] v] (.put out k (cache-copy x))) out)
+        (vs/islist v) (let [out ^java.util.List (vs/jt)] (doseq [x v] (.add out (cache-copy x))) out)
+        :else v))
+
+;; Whether two bodies are the same in kind, in value and in order. What the
+;; reader never makes is not the same.
+(defn- cache-same? [a b]
+  (cond (or (nil? a) (nil? b)) (and (nil? a) (nil? b))
+        (not= (class a) (class b)) false
+        (instance? java.util.LinkedHashMap a)
+        (and (= (count a) (count b))
+             (every? true? (map (fn [[k x] [l y]] (and (= k l) (cache-same? x y))) a b)))
+        (instance? java.util.ArrayList a) (and (= (count a) (count b)) (every? true? (map cache-same? a b)))
+        :else (and (or (string? a) (number? a) (boolean? a)) (.equals ^Object a b))))
+
 (defn cache-feature []
   (let [fa (new-feature "cache" false "0.0.1")
         track! (fn [kind]
                  (locking fa
                    (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
                      (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
-        ;; A body the transport could not read as JSON passes through, for the operation to report.
-        cacheable? (fn [res] (and (vs/ismap res)
-                                  (not (true? (vs/getprop res "unreadable")))
-                                  (let [s (vs/getprop res "status")] (and (number? s) (>= s 200) (< s 300)))))
+        max-bytes (fn [] (opt fa "maxBytes" 33554432))
+        text-of (fn [res] (let [body (vs/getprop res "body")] (when (string? body) body)))
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
                       type (or (when (vs/ismap h)
@@ -944,37 +967,59 @@
                                        (or (vs/items h) [])))
                                "")]
                   (or (= "" type) (core/json-media? type))))
+        ;; A body the transport could not read as JSON passes through, for the operation to report.
+        ;; A body that declares another type than JSON, or is too long, passes by unread.
+        storable? (fn [res] (and (vs/ismap res)
+                                 (let [s (vs/getprop res "status")] (and (number? s) (>= s 200) (< s 300)))
+                                 (not (true? (vs/getprop res "unreadable")))
+                                 (json? res)
+                                 (<= (count (text-of res)) (max-bytes))))
         snapshot (fn [res]
-                   (let [jf (vs/getprop res "json")
-                         data (when (fn? jf) (try (jf) (catch Throwable _ nil)))
-                         headers (if (vs/ismap (vs/getprop res "headers")) (vs/clone (vs/getprop res "headers")) (vs/jm))]
-                     (vs/jm "status" (vs/getprop res "status") "statusText" (vs/getprop res "statusText")
-                            "data" data "headers" headers
-                            "text" (let [body (vs/getprop res "body")] (when (string? body) body)))))
+                   (let [headers (vs/getprop res "headers")]
+                     {:status (vs/getprop res "status") :status-text (vs/getprop res "statusText")
+                      :headers (if (vs/ismap headers) (vs/clone headers) (vs/jm)) :text (text-of res)}))
+        ;; A body of one answer's own.
+        body (fn [{:keys [text valued data]}]
+               (if valued (cache-copy data) (try (core/read-json text) (catch Exception _ nil))))
+        ;; The snapshot with its body, and the body of this answer. It keeps the text
+        ;; where reading it gives what the answer's json gave, else a copy of those
+        ;; values.
+        hold (fn [{:keys [text] :as snap} res]
+               (let [jf (vs/getprop res "json")
+                     given (when (fn? jf) (try (jf) (catch Throwable _ nil)))
+                     data (when text (body snap))]
+                 (if (and text (cache-same? data given))
+                   [snap data]
+                   (let [snap (assoc snap :valued true :data (cache-copy given))]
+                     [snap (body snap)]))))
+        size-of (fn [{:keys [text valued data]}]
+                  (+ (count text) (if valued (count (vs/jsonify data (vs/jm "indent" 0))) 0)))
         ;; The text the transport read, or bytes when it read none: a replay
         ;; offers no text the original did not.
-        replay (fn [snap]
-                 (let [data (mget snap "data")]
-                   (vs/jm "status" (mget snap "status") "statusText" (mget snap "statusText")
-                          "body" (or (mget snap "text") (.getBytes "not-used" "UTF-8")) "json" (fn [] data)
-                          "headers" (if (vs/ismap (mget snap "headers")) (vs/clone (mget snap "headers")) (vs/jm)))))
-        evict! (fn []
-                 (let [max (opt fa "max" 256)]
-                   (loop []
-                     (when (>= (count (:store @fa)) max)
-                       (when-let [oldest (first (keys (:store @fa)))]
-                         (swap! fa update :store dissoc oldest)
-                         (recur))))))
+        replay (fn [snap data]
+                 (vs/jm "status" (:status snap) "statusText" (:status-text snap)
+                        "body" (or (:text snap) (.getBytes "not-used" "UTF-8")) "json" (fn [] data)
+                        "headers" (vs/clone (:headers snap))))
+        ;; put! and drop! run under the lock. The oldest entries go first.
+        drop! (fn [key]
+                (when-let [entry (.remove ^java.util.Map (:store @fa) key)]
+                  (swap! fa update :size - (:size entry))))
+        put! (fn [key entry]
+               (drop! key)
+               (let [^java.util.Map store (:store @fa)]
+                 (while (and (pos? (.size store))
+                             (or (>= (.size store) (opt fa "max" 256))
+                                 (< (max-bytes) (+ (:size @fa) (:size entry)))))
+                   (drop! (first (.keySet store))))
+                 (.put store key entry)
+                 (swap! fa update :size + (:size entry))))
         invalidate! (fn [url]
                       (let [path (cache-scope url)
                             collection (cache-parent path)]
                         (locking fa
-                          (swap! fa update :store
-                                 (fn [store]
-                                   (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
-                                                                  (or (cache-under? scope path)
-                                                                      (= scope collection))))
-                                                    store)))))))
+                          (doseq [[key {:keys [scope]}] (vec (.entrySet ^java.util.Map (:store @fa)))]
+                            (when (or (cache-under? scope path) (= scope collection))
+                              (drop! key))))))
         through (fn [ctx url fetchdef inner]
                   (let [method (core/upper (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
                         methods (or (opt fa "methods") (vs/jt "GET"))]
@@ -983,30 +1028,27 @@
                       (let [key (str method " " url " "
                                      (cache-digest (:secret @fa) (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
                             now (now-ms fa)
-                            hit (get (:store @fa) key)]
-                        (if (and (some? hit) (> (mget hit "expiry") now))
-                          (do (track! "hit") [(replay (mget hit "snapshot")) nil])
-                          (let [[res err] (inner ctx url fetchdef)]
-                            (cond
-                              ;; A body that declares another type than JSON passes by, unread.
-                              (and (nil? err) (cacheable? res) (not (json? res)))
-                              (do (track! "bypass") [res err])
-
-                              (and (nil? err) (cacheable? res))
-                              (let [snap (snapshot res)
-                                    ttl (cache-lifetime (mget snap "headers") (opt fa "ttl" 5000))]
-                                (if (<= ttl 0)
-                                  (do (track! "bypass") [(replay snap) nil])
-                                  (do
-                                    (locking fa
-                                      (swap! fa update :store dissoc key)
-                                      (evict!)
-                                      (swap! fa update :store assoc key
-                                             (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
-                                      (track! "miss"))
-                                    [(replay snap) nil])))
-
-                              :else (do (track! "bypass") [res err])))))
+                            hit (locking fa
+                                  (when-let [entry (.get ^java.util.Map (:store @fa) key)]
+                                    (if (> (:expiry entry) now)
+                                      (do (track! "hit") (:snapshot entry))
+                                      (do (drop! key) nil))))]
+                        (if hit
+                          [(replay hit (body hit)) nil]
+                          (let [[res err] (inner ctx url fetchdef)
+                                ttl (if (and (nil? err) (storable? res))
+                                      (cache-lifetime (vs/getprop res "headers") (opt fa "ttl" 5000))
+                                      0)]
+                            (if (pos? ttl)
+                              (let [[snap data] (hold (snapshot res) res)
+                                    entry {:expiry (+ now ttl) :scope (cache-scope url)
+                                           :size (size-of snap) :snapshot snap}]
+                                (locking fa
+                                  (if (< (max-bytes) (:size entry))
+                                    (track! "bypass")
+                                    (do (put! key entry) (track! "miss"))))
+                                [(replay snap data) nil])
+                              (do (track! "bypass") [res err])))))
 
                       (contains? #{"GET" "HEAD"} method)
                       (inner ctx url fetchdef)
@@ -1017,7 +1059,9 @@
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :store {}
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options)
+                           ;; The entries, oldest first, and the total of their sizes.
+                           :store (vs/jm) :size 0
                            :secret (let [bytes (byte-array 32)]
                                      (.nextBytes (java.security.SecureRandom.) bytes)
                                      (javax.crypto.spec.SecretKeySpec. bytes "HmacSHA256")))
@@ -1668,7 +1712,7 @@
                       (when-let [t (telem)]
                         (locking fa
                           (.put ^java.util.Map t "active" (dec (long (mget t "active"))))
-                          (.add ^java.util.List (mget t "spans") out)))
+                          (push-record! fa (mget t "spans") out)))
                       (let [exporter (opt fa "exporter")]
                         (when (fn? exporter) (try (exporter out) (catch Throwable _ nil))))))))]
     (swap! fa assoc :spans {})
@@ -2083,7 +2127,7 @@
                        copied (locking fa
                                 (let [t (track-ensure! fa "_netsim" (vs/jm "calls" 0 "applied" (vs/jt)))]
                                   (.put ^java.util.Map t "calls" (inc (long (mget t "calls"))))
-                                  (.add ^java.util.List (mget t "applied") applied)
+                                  (push-record! fa (mget t "applied") applied)
                                   (when ex
                                     (vs/jm "calls" (mget t "calls")
                                            "applied" (java.util.ArrayList. ^java.util.Collection (mget t "applied"))))))]

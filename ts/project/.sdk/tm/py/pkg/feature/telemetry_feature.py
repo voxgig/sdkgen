@@ -109,7 +109,11 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         telemetry = self.client._telemetry
         with self._lock:
             telemetry["active"] -= 1
-            telemetry["spans"].append(out)
+            spans = telemetry["spans"]
+            spans.append(out)
+            mx = 1000 if self.options.get("max") is None else self.options.get("max")
+            while spans and mx < len(spans):
+                spans.pop(0)
 
         exporter = self.options.get("exporter")
         if callable(exporter):

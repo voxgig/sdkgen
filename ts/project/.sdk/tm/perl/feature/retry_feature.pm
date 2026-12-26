@@ -172,12 +172,15 @@ sub _track {
     $self->{client}{_retry} = $track;
   }
   $track->{attempts} += 1;
-  push @{ $track->{retries} }, {
+  my $retries = $track->{retries};
+  push @$retries, {
     'attempt' => $attempt,
     'status' => (Voxgig::Struct::ismap($res) ? $res->{status} : undef),
     'error' => (defined $err ? "$err" : undef),
     'wait' => $wait,
   };
+  my $max = defined $self->{options}{max} ? $self->{options}{max} : 1000;
+  shift @$retries while @$retries && @$retries > $max;
   return;
 }
 

@@ -237,12 +237,17 @@ function RetryFeature:_track(ctx, attempt, res, err, wait)
       errmsg = tostring(err)
     end
   end
-  table.insert(client._retry.retries, {
+  local retries = client._retry.retries
+  table.insert(retries, {
     attempt = attempt,
     status = res ~= nil and res["status"] or nil,
     error = errmsg,
     wait = wait,
   })
+  local max = self.options["max"] == nil and 1000 or self.options["max"]
+  while #retries > 0 and #retries > max do
+    table.remove(retries, 1)
+  end
 end
 
 

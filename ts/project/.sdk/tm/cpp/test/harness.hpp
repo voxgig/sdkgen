@@ -72,6 +72,15 @@ inline Value fhResponse(int status, const Value& data, const Value& headers) {
   return out;
 }
 
+// fhTexted — fhResponse as a transport that reads text answers: the text, and
+// the values parsed from it.
+inline Value fhTexted(const std::string& text, const Value& headers) {
+  Value out = fhResponse(200, vs::parse_json(text), headers);
+  map_put(out, "body", Value(text));
+  map_put(out, "unreadable", Value(false));
+  return out;
+}
+
 // FhRecorder — a mock transport recording every call.
 struct FhRecorder {
   std::vector<Value> calls;

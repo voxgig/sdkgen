@@ -9,7 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.{Json, OptionUtility}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -76,6 +76,15 @@ object SdkTestMain {
     out.put("body", "not-used")
     out.put("json", js)
     out.put("headers", h)
+    out
+  }
+
+  // fhTexted is fhResponse as the SDK's own transport answers: the text it
+  // read, and the values it parsed from it.
+  def fhTexted(text: String, headers: JMap[String, Object]): JMap[String, Object] = {
+    val out = fhResponse(200, Json.parse(text), headers)
+    out.put("body", text)
+    out.put("unreadable", B(false))
     out
   }
 
@@ -299,6 +308,15 @@ object SdkTestMain {
 
   // ================= feature behavior tests =================================
 
+  // What a feature that lists its records on the client keeps of them: the
+  // records made, those kept, and its options. The default keeps a thousand.
+  private def maxCases: Seq[(Int, Int, JMap[String, Object])] =
+    Seq((3, 2, om("max" -> I(2))), (3, 0, om("max" -> I(0))), (1001, 1000, om()))
+
+  // What the oldest record the feature still has says under a key.
+  private def oldest(records: JList[JMap[String, Object]], key: String): Object =
+    if (records.isEmpty) null else records.get(0).get(key)
+
   private def testNetsim(): Unit = {
     { val clk = new FhClock(); val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("latency" -> I(250), "sleep" -> f0(clk.sleepFn))))
@@ -327,6 +345,14 @@ object SdkTestMain {
     { val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("rateLimitTimes" -> I(1), "retryAfter" -> I(3))))
       val r = h.op(fhOp("load")); eqI("netsim.429", 429, r.result.status); eq("netsim.retryAfter", "3", r.result.headers.get("retry-after")) }
+    for ((records, kept, options) <- maxCases) {
+      val f = new NetsimFeature()
+      options.put("errorTimes", I(1)); options.put("failTimes", I(2))
+      val h = fhMake(null, fhF(f, options))
+      for (_ <- 1 to records) h.op(fhOp("load"))
+      eqI("netsim.max.calls", records, f.calls); eqI("netsim.max.kept", kept, f.applied.size())
+      eq("netsim.max.oldest", if (kept > 0) I(503) else null, oldest(f.applied, "failStatus"))
+    }
     { val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false), "offline" -> B(true))))
       val r = h.op(fhOp("load")); check("netsim.inactive.ok", r.ok, "err=" + r.err); eqI("netsim.inactive.calls", 0, f.calls) }
@@ -442,6 +468,17 @@ object SdkTestMain {
       val h = fhMake(null, fhF(new NetsimFeature(), om("failTimes" -> I(9), "failStatus" -> I(500))),
         fhF(rf, om("retries" -> I(2), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
       eqI("retry.givesUp", 500, h.op(fhOp("load")).result.status) }
+    for ((records, kept, options) <- maxCases) {
+      val clk = new FhClock(); val f = new RetryFeature()
+      val rec = new FhRecorder()
+      rec.reply = (n, fd) => fhResponse(if (n.intValue() <= records) 503 else 200, om(), null)
+      options.put("retries", I(records)); options.put("minDelay", I(1)); options.put("factor", I(1))
+      options.put("jitter", B(false)); options.put("sleep", f0(clk.sleepFn))
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, options))
+      val r = h.op(fhOp("load")); check("retry.max.ok", r.ok, "err=" + r.err)
+      eqI("retry.max.attempts", records, f.attempts); eqI("retry.max.kept", kept, f.retries.size())
+      eq("retry.max.oldest", if (kept > 0) I(2) else null, oldest(f.retries, "attempt"))
+    }
     { val rec = new FhRecorder(); rec.reply = (n, fd) => fhResponse(404, null, null)
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))
       h.op(fhOp("load")); eqI("retry.nonRetryable", 1, rec.calls.size()) }
@@ -589,6 +626,124 @@ object SdkTestMain {
       eqI("cache.insideMaxAge", 1, rec.calls.size())
       clk.advance(600); h.op(fhOp("load").withPath("/w"))
       eqI("cache.maxAge", 2, rec.calls.size()) }
+  }
+
+  private def jsonOf(res: Object): Object =
+    res.asInstanceOf[JMap[String, Object]].get("json").asInstanceOf[Supplier[Object]].get()
+
+  // Changes an answer where a later one would show it: at its top and below it.
+  private def change(data: Object): Unit = {
+    val seen = data.asInstanceOf[JMap[String, Object]]
+    seen.get("list").asInstanceOf[JList[Object]].get(1).asInstanceOf[JMap[String, Object]].put("deep", "changed")
+    seen.put("id", "changed")
+  }
+
+  private def testCacheBodies(): Unit = {
+    // Each answer has a body of its own, and the entry holds the text alone.
+    { val text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5," +
+        "\"none\":null,\"empty\":[],\"bare\":{}}"
+      val rec = new FhRecorder(); rec.reply = (n, fd) => fhTexted(text, null); val f = new CacheFeature()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
+      def load(): FhOpResult = h.op(fhOp("load").withPath("/w/1"))
+      val miss = load(); val hit = load()
+      for (answer <- Seq(miss, hit)) {
+        check("cache.own.answer", Json.parse(text) == answer.data, "got " + answer.data)
+        change(answer.data)
+        eq("cache.own.later", text, Struct.jsonify(load().data, java.util.Map.of("indent", 0)))
+      }
+      eqI("cache.own.calls", 1, rec.calls.size()); eq("cache.own.text", text, hit.ctx.response.body)
+      // An entry counts the values it holds beside its text.
+      eqL("cache.own.size", text.length, f.size) }
+    // Values come back as the transport gave them: from the text, each number
+    // would be a Long.
+    { def made(): JMap[String, Object] = om("id" -> "w1", "moons" -> I(3), "list" -> jl(I(1), om("deep" -> B(true))))
+      for (text <- Seq("not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}")) {
+        val seed = made(); val rec = new FhRecorder()
+        rec.reply = (n, fd) => { val res = fhResponse(200, seed, null); res.put("body", text); res }
+        val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+        def load(): Object = h.op(fhOp("load").withPath("/w/1")).data
+        for (n <- 0 to 1) {
+          val seen = load()
+          check("cache.values.answer" + n, made() == seen, "got " + seen)
+          change(seen)
+          check("cache.values.seed" + n, made() == seed, "a change reached the transport's own value")
+        }
+        seed.put("id", "theirs")
+        check("cache.values.entry", made() == load(), "the entry holds the transport's own value")
+        eqI("cache.values.calls", 1, rec.calls.size())
+      } }
+    // What a wrapper beneath the cache changed is what every answer has.
+    { def ours(): JMap[String, Object] = om("id" -> "w1", "name" -> "ours")
+      for (inPlace <- Seq(true, false)) {
+        val how = if (inPlace) "inPlace" else "ownJson"; val rec = new FhRecorder()
+        rec.reply = (n, fd) => {
+          val res = fhTexted("{\"id\":\"w1\",\"name\":\"theirs\"}", null)
+          val own: Supplier[Object] = () => ours()
+          if (inPlace) jsonOf(res).asInstanceOf[JMap[String, Object]].put("name", "ours")
+          else res.put("json", own)
+          res
+        }
+        val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+        for (n <- 0 to 1) {
+          val seen = h.op(fhOp("load").withPath("/w/1")).data
+          check("cache.wrapper." + how + n, ours() == seen, "got " + seen)
+        }
+        eqI("cache.wrapper." + how + ".calls", 1, rec.calls.size())
+      } }
+    // What it will not store it hands on unread, but for how long values are,
+    // which shows only once they are read.
+    { val over = "x" * 99
+      val cases = Seq(
+        ("text", fhTexted("\"" + over + "\"", null), 0),
+        ("lifetime", fhTexted("\"x\"", om("cache-control" -> "no-store")), 0),
+        ("values", fhResponse(200, over, null), 1))
+      for ((what, res, reads) <- cases) {
+        val want = jsonOf(res); var seen = 0; val f = new CacheFeature()
+        val counted: Supplier[Object] = () => { seen += 1; want }
+        res.put("json", counted)
+        val h = fhMake((c, u, fd) => res, fhF(f, om("ttl" -> I(10000), "maxBytes" -> I(100))))
+        val out = h.utility.fetcher(h.rootctx, "http://api.test/w/1", om("method" -> "GET"))
+        eqI("cache.unstored." + what + ".reads", reads, seen); eq("cache.unstored." + what, want, jsonOf(out))
+        eqI("cache.unstored." + what + ".bypass", 1, f.bypass); eqL("cache.unstored." + what + ".size", 0, f.size)
+      } }
+  }
+
+  // The bound on the text the whole store holds, and what gives it back.
+  private def testCacheSizes(): Unit = {
+    { val sizes = Map("/a" -> 40, "/b" -> 40, "/c" -> 40, "/large" -> 90, "/over" -> 101)
+      var calls = 0; val f = new CacheFeature()
+      val srv: FetcherFn = (c, u, fd) => {
+        calls += 1
+        fhTexted("\"" + "x" * (sizes(u.substring("http://api.test".length)) - 2) + "\"", null)
+      }
+      val h = fhMake(srv, fhF(f, om("ttl" -> I(10000), "maxBytes" -> I(100))))
+      val steps = Seq(("/a", 1, 40), ("/b", 2, 80),
+        // The oldest goes, and the two newest stay.
+        ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ("/over", 4, 80), ("/b", 4, 80),
+        ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40))
+      for ((path, wanted, total) <- steps) {
+        val data = h.op(fhOp("load").withPath(path)).data
+        eqI("cache.bound" + path + ".read", sizes(path) - 2, String.valueOf(data).length)
+        eqI("cache.bound" + path + ".calls", wanted, calls); eqL("cache.bound" + path + ".size", total, f.size)
+      }
+      eqI("cache.bound.bypass", 1, f.bypass) }
+    { val clk = new FhClock(); val rec = new FhRecorder(); val f = new CacheFeature()
+      rec.reply = (n, fd) => if (n.intValue() == 9) fhResponse(500, null, null) else fhTexted("\"" + n + "\"", null)
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(f, om("ttl" -> I(10000), "max" -> I(2), "now" -> f0(clk.nowFn))))
+      val steps = Seq(("load", "/a", 0, 3),
+        ("load", "/a", 20000, 3), // replaces the expired one
+        ("load", "/b", 0, 6),
+        ("load", "/c", 0, 6), // evicts /a
+        ("update", "/b", 0, 3), ("update", "/c", 0, 0),
+        ("load", "/d", 0, 3), ("load", "/e", 20000, 6),
+        ("load", "/d", 0, 3)) // expired, and the read then failed
+      for ((op, path, ms, total) <- steps) {
+        clk.advance(ms); h.op(fhOp(op).withPath(path))
+        eqL("cache.gives." + op + path, total, f.size)
+      } }
   }
 
   private def testIdempotency(): Unit = {
@@ -822,6 +977,16 @@ object SdkTestMain {
       val idg: JFunction[String, String] = (k) => k + "-X"
       val h = fhMake(null, fhF(f, om("idgen" -> idg, "now" -> f0(clk.nowFn))))
       h.op(fhOp("load")); eq("telemetry.injId", "trace-X", f.spans.get(0).get("traceId")); eq("telemetry.injDur", java.lang.Long.valueOf(0L), f.spans.get(0).get("durationMs")) }
+    for ((records, kept, options) <- maxCases) {
+      val f = new TelemetryFeature(); var exported = 0
+      val exp: Consumer[JMap[String, Object]] = (m) => exported += 1
+      options.put("exporter", exp)
+      val h = fhMake(null, fhF(f, options))
+      for (n <- 1 to records) h.op(fhOp("load").withEntity("w" + n))
+      eqI("telemetry.max.exported", records, exported); eqI("telemetry.max.kept", kept, f.spans.size())
+      eqI("telemetry.max.open", 0, f.activeSpans)
+      eq("telemetry.max.oldest", if (kept > 0) "w2.load" else null, oldest(f.spans, "name"))
+    }
     { val f = new TelemetryFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false))))
       h.op(fhOp("load")); eqI("telemetry.inactive", 0, f.spans.size()) }
@@ -1826,7 +1991,8 @@ object SdkTestMain {
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
-      "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
+      "ratelimit" -> testRatelimit, "cache" -> testCache, "cacheBodies" -> testCacheBodies,
+      "cacheSizes" -> testCacheSizes, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
       "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,

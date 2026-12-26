@@ -90,6 +90,27 @@ static voxgig_value* const_42(void* ud, voxgig_value* arg) {
 // Convenience: default op (load /widget).
 static FhOpSpec op_load(void) { FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "load"; return o; }
 
+// What a feature that lists its records on the client keeps of them. The
+// default, where max is -1, keeps a thousand.
+typedef struct {
+  int records;
+  int kept;
+  int max;
+} MaxCase;
+
+static const MaxCase MAX_CASES[] = {{3, 2, 2}, {3, 0, 0}, {1001, 1000, -1}};
+#define N_MAX_CASES (sizeof(MAX_CASES) / sizeof(MAX_CASES[0]))
+
+static voxgig_value* with_max(MaxCase c, voxgig_value* options) {
+  if (0 <= c.max) setp(options, "max", v_num(c.max));
+  return options;
+}
+
+// What the oldest record the feature still has says under a key.
+static voxgig_value* oldest(Feature* f, const char* key) {
+  return getp(getp(feature_track(f), "oldest"), key);
+}
+
 // =============================================================================
 // netsim
 // =============================================================================
@@ -187,6 +208,22 @@ static void test_netsim_rate_limit_times_429_retry_after(void) {
   FhOpResult res = fh_op(&h, op_load());
   CHECK_INT_EQ(res.result->status, 429, "netsim rateLimit: 429");
   CHECK_STR_EQ(get_str(res.result->headers, "retry-after"), "3", "netsim rateLimit: retry-after 3");
+}
+
+static void test_netsim_keeps_the_last_max_records(void) {
+  if (!fh_present("netsim")) return;
+  for (size_t i = 0; i < N_MAX_CASES; i++) {
+    MaxCase c = MAX_CASES[i];
+    Feature* f = feature_netsim_new();
+    FhFeat feats[] = {{f, with_max(c, cmap(2, "errorTimes", v_num(1), "failTimes", v_num(2)))}};
+    FhHarness h = fh_make(NULL, feats, 1);
+    for (int n = 0; n < c.records; n++) fh_op(&h, op_load());
+    CHECK_INT_EQ(fh_track_int(f, "calls"), c.records, "netsim max: every call is counted");
+    CHECK_INT_EQ(fh_track_int(f, "applied"), c.kept, "netsim max: the records kept");
+    if (0 < c.kept) {
+      CHECK_INT_EQ(to_int(oldest(f, "failStatus")), 503, "netsim max: the oldest record went first");
+    }
+  }
 }
 
 static void test_netsim_inactive_does_not_wrap(void) {
@@ -393,6 +430,31 @@ static void test_retry_gives_up_after_budget(void) {
   FhHarness h = fh_make(NULL, feats, 2);
   FhOpResult res = fh_op(&h, op_load());
   CHECK_INT_EQ(res.result->status, 500, "retry budget: final 500");
+}
+
+static voxgig_value* rep_503_then_ok(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)fd; (void)ctx; *e = NULL;
+  return fh_response(n <= *(const int*)ud ? 503 : 200, v_map(), v_undef());
+}
+
+static void test_retry_keeps_the_last_max_records(void) {
+  if (!fh_present("retry")) return;
+  for (size_t i = 0; i < N_MAX_CASES; i++) {
+    MaxCase c = MAX_CASES[i];
+    FhClock clock = fh_clock_new();
+    Fetcher* srv = fh_recorder(rep_503_then_ok, &c.records, NULL);
+    Feature* f = feature_retry_new();
+    FhFeat feats[] = {{f, with_max(c, cmap(5, "retries", v_num(c.records), "minDelay", v_num(1),
+                                          "factor", v_num(1), "jitter", v_bool(false),
+                                          "sleep", fh_sleep_fn(&clock)))}};
+    FhHarness h = fh_make(srv, feats, 1);
+    CHECK(fh_op(&h, op_load()).ok, "retry max: expected success after the retries");
+    CHECK_INT_EQ(fh_track_int(f, "attempts"), c.records, "retry max: every retry is counted");
+    CHECK_INT_EQ(fh_track_int(f, "retries"), c.kept, "retry max: the records kept");
+    if (0 < c.kept) {
+      CHECK_INT_EQ(to_int(oldest(f, "attempt")), 2, "retry max: the oldest record went first");
+    }
+  }
 }
 
 static void test_retry_does_not_retry_non_retryable_status(void) {
@@ -694,6 +756,242 @@ static void test_cache_does_not_cache_non_2xx(void) {
   fh_op(&h, op_load_path("/w"));
   CHECK_INT_EQ(rec_count(calls), 2, "cache non-2xx: 2 calls");
   CHECK_INT_EQ(fh_track_int(f, "bypass"), 2, "cache non-2xx: 2 bypasses");
+}
+
+static voxgig_value* rep_text(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_texted((const char*)ud, v_undef());
+}
+
+static char* compact(voxgig_value* v) { return voxgig_jsonify(v, cmap(1, "indent", v_num(0))); }
+
+// Changes an answer where a later one would show it: at its top and below it.
+static void change(voxgig_value* data) {
+  setp(voxgig_getelem(getp(data, "list"), v_int(1), v_undef()), "deep", v_str("changed"));
+  setp(data, "id", v_str("changed"));
+}
+
+static void test_cache_each_answer_has_a_body_of_its_own(void) {
+  if (!fh_present("cache")) return;
+  const char* text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5,"
+                     "\"none\":null,\"empty\":[],\"bare\":{}}";
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_text, (void*)text, &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpResult answers[2];
+  for (int n = 0; n < 2; n++) answers[n] = fh_op(&h, op_load_path("/w/1"));
+  for (int n = 0; n < 2; n++) {
+    CHECK_STR_EQ(compact(answers[n].data), text, "cache own body: the answer");
+    change(answers[n].data);
+    CHECK_STR_EQ(compact(fh_op(&h, op_load_path("/w/1")).data), text,
+                 "cache own body: a change to one answer reached a later one");
+  }
+  CHECK_INT_EQ(rec_count(calls), 1, "cache own body: 1 call");
+  CHECK(v_str_eq(answers[1].ctx->response->body, text), "cache own body: the text of a hit");
+  // An entry counts the values it holds beside its text.
+  CHECK_INT_EQ(fh_track_int(f, "size"), strlen(text), "cache own body: the entry is the text alone");
+}
+
+typedef struct {
+  voxgig_value* seed;
+  const char* text;
+} Seeded;
+
+static voxgig_value* rep_seeded(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  Seeded* s = (Seeded*)ud;
+  voxgig_value* res = fh_response(200, s->seed, v_undef());
+  setp(res, "body", v_str(s->text));
+  return res;
+}
+
+static voxgig_value* seed_made(void) {
+  return cmap(3, "id", v_str("w1"), "moons", v_num(3), "list",
+              clist(2, v_num(1), cmap(1, "deep", v_bool(true))));
+}
+
+// Read from its text, each number would be an integer.
+static void test_cache_values_come_back_as_the_transport_gave_them(void) {
+  if (!fh_present("cache")) return;
+  const char* texts[] = {"not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"};
+  for (int i = 0; i < 2; i++) {
+    Seeded s = {seed_made(), texts[i]};
+    voxgig_value* calls;
+    FhFeat feats[] = {{feature_cache_new(), cmap(1, "ttl", v_num(10000))}};
+    FhHarness h = fh_make(fh_recorder(rep_seeded, &s, &calls), feats, 1);
+    for (int n = 0; n < 2; n++) {
+      voxgig_value* seen = fh_op(&h, op_load_path("/w/1")).data;
+      CHECK(v_eq(seen, seed_made()), "cache values: the answer");
+      CHECK(voxgig_is_double(getp(seen, "moons")), "cache values: the number keeps its type");
+      change(seen);
+      CHECK(v_eq(s.seed, seed_made()), "cache values: a change reached the transport's own value");
+    }
+    setp(s.seed, "id", v_str("theirs"));
+    CHECK(v_eq(fh_op(&h, op_load_path("/w/1")).data, seed_made()),
+          "cache values: the entry holds the transport's own value");
+    CHECK_INT_EQ(rec_count(calls), 1, "cache values: 1 call");
+  }
+}
+
+static voxgig_value* rep_changed(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  voxgig_value* res = fh_texted("{\"id\":\"w1\",\"name\":\"theirs\"}", v_undef());
+  if (*(const bool*)ud) {
+    setp(call_json(getp(res, "json")), "name", v_str("ours"));
+  } else {
+    setp(res, "json", json_thunk(cmap(2, "id", v_str("w1"), "name", v_str("ours"))));
+  }
+  return res;
+}
+
+static void test_cache_keeps_what_a_wrapper_beneath_it_changed(void) {
+  if (!fh_present("cache")) return;
+  for (int i = 0; i < 2; i++) {
+    bool in_place = 0 == i;
+    voxgig_value* calls;
+    FhFeat feats[] = {{feature_cache_new(), cmap(1, "ttl", v_num(10000))}};
+    FhHarness h = fh_make(fh_recorder(rep_changed, &in_place, &calls), feats, 1);
+    for (int n = 0; n < 2; n++) {
+      CHECK_STR_EQ(get_str(fh_op(&h, op_load_path("/w/1")).data, "name"), "ours",
+                   in_place ? "cache wrapper: changed in place" : "cache wrapper: its own json");
+    }
+    CHECK_INT_EQ(rec_count(calls), 1, "cache wrapper: 1 call");
+  }
+}
+
+typedef struct {
+  voxgig_value* data;
+  int reads;
+} Counted;
+
+static voxgig_value* counted_read(void* ud, voxgig_value* arg) {
+  (void)arg;
+  ((Counted*)ud)->reads++;
+  return v_share(((Counted*)ud)->data);
+}
+
+static voxgig_value* rep_same(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  return (voxgig_value*)ud;
+}
+
+static char* quoted(int size) {
+  char* s = (char*)malloc((size_t)size + 1);
+  memset(s, 'x', (size_t)size);
+  s[0] = s[size - 1] = '"';
+  s[size] = '\0';
+  return s;
+}
+
+static void test_cache_hands_on_unread_what_it_will_not_store(void) {
+  if (!fh_present("cache")) return;
+  struct {
+    const char* what;
+    voxgig_value* res;
+    int reads;
+  } cases[] = {
+    {"cache unread: a text over the bound", fh_texted(quoted(101), v_undef()), 0},
+    {"cache unread: no lifetime",
+     fh_texted("\"x\"", cmap(1, "cache-control", v_str("no-store"))), 0},
+    // How long values are shows only once they are read.
+    {"cache unread: values over the bound", fh_response(200, json_parse(quoted(101)), v_undef()), 1},
+  };
+  for (size_t i = 0; i < 3; i++) {
+    Counted c = {call_json(getp(cases[i].res, "json")), 0};
+    setp(cases[i].res, "json", vfn(counted_read, &c));
+    Feature* f = feature_cache_new();
+    FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "maxBytes", v_num(100))}};
+    FhHarness h = fh_make(fh_recorder(rep_same, cases[i].res, NULL), feats, 1);
+    PNError* err = NULL;
+    voxgig_value* out = h.utility->fetcher->fn(h.utility->fetcher, h.rootctx, "http://api.test/w/1",
+                                              cmap(1, "method", v_str("GET")), &err);
+    CHECK(NULL == err, cases[i].what);
+    CHECK_INT_EQ(c.reads, cases[i].reads, cases[i].what);
+    CHECK(v_eq(call_json(getp(out, "json")), c.data), cases[i].what);
+    CHECK_INT_EQ(fh_track_int(f, "bypass"), 1, cases[i].what);
+    CHECK_INT_EQ(fh_track_int(f, "size"), 0, cases[i].what);
+  }
+}
+
+static int sized(const char* path) {
+  return 0 == strcmp(path, "/large") ? 90 : 0 == strcmp(path, "/over") ? 101 : 40;
+}
+
+static voxgig_value* sized_fetch(Fetcher* self, Context* ctx, const char* url, voxgig_value* fd,
+                                 PNError** e) {
+  (void)ctx; (void)fd; *e = NULL;
+  (*(int*)self->state)++;
+  return fh_texted(quoted(sized(url + strlen("http://api.test"))), v_undef());
+}
+
+static void test_cache_bounds_the_text_of_the_store(void) {
+  if (!fh_present("cache")) return;
+  static const struct {
+    const char* path;
+    int calls;
+    int total;
+  } steps[] = {
+    {"/a", 1, 40}, {"/b", 2, 80},
+    // The oldest goes, and the two newest stay.
+    {"/c", 3, 80}, {"/b", 3, 80}, {"/c", 3, 80},
+    // Longer than the bound by itself: handed on whole, and nothing goes.
+    {"/over", 4, 80}, {"/b", 4, 80},
+    {"/large", 5, 90}, {"/large", 5, 90}, {"/b", 6, 40},
+  };
+  int calls = 0;
+  Fetcher srv = {sized_fetch, &calls};
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "maxBytes", v_num(100))}};
+  FhHarness h = fh_make(&srv, feats, 1);
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+    voxgig_value* data = fh_op(&h, op_load_path(steps[i].path)).data;
+    CHECK_INT_EQ(strlen(compact(data)), sized(steps[i].path), "cache size.max: the answer is whole");
+    CHECK_INT_EQ(calls, steps[i].calls, "cache size.max: calls");
+    CHECK_INT_EQ(fh_track_int(f, "size"), steps[i].total, "cache size.max: total");
+  }
+  CHECK_INT_EQ(fh_track_int(f, "bypass"), 1, "cache size.max: 1 bypass");
+}
+
+static voxgig_value* rep_numbered(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  char text[32];
+  snprintf(text, sizeof(text), "\"%lld\"", (long long)n);
+  return 9 == n ? fh_response(500, v_undef(), v_undef()) : fh_texted(text, v_undef());
+}
+
+static void test_cache_an_entry_gives_its_text_back(void) {
+  if (!fh_present("cache")) return;
+  static const struct {
+    const char* op;
+    const char* path;
+    int wait;
+    int total;
+  } steps[] = {
+    {"load", "/a", 0, 3},
+    {"load", "/a", 20000, 3}, // replaces the expired one
+    {"load", "/b", 0, 6},
+    {"load", "/c", 0, 6}, // evicts /a
+    {"update", "/b", 0, 3},
+    {"update", "/c", 0, 0},
+    {"load", "/d", 0, 3},
+    {"load", "/e", 20000, 6},
+    {"load", "/d", 0, 3}, // expired, and the read then failed
+  };
+  FhClock clock = fh_clock_new();
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(3, "ttl", v_num(10000), "max", v_num(2), "now", fh_now_fn(&clock))}};
+  FhHarness h = fh_make(fh_recorder(rep_numbered, NULL, NULL), feats, 1);
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+    char what[64];
+    snprintf(what, sizeof(what), "cache total: %s %s", steps[i].op, steps[i].path);
+    fh_advance(&clock, steps[i].wait);
+    FhOpSpec o = op_load_path(steps[i].path);
+    o.op = steps[i].op;
+    fh_op(&h, o);
+    CHECK_INT_EQ(fh_track_int(f, "size"), steps[i].total, what);
+  }
 }
 
 static voxgig_value* rep_audio(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
@@ -1180,6 +1478,30 @@ static void test_telemetry_injected_idgen_and_clock(void) {
   voxgig_value* span = voxgig_getelem(exported, v_int(0), v_undef());
   CHECK_STR_EQ(get_str(span, "traceId"), "trace-X", "telemetry idgen: traceId");
   CHECK_INT_EQ(to_int(getp(span, "durationMs")), 0, "telemetry clock: 0ms");
+}
+
+static void test_telemetry_keeps_the_last_max_spans(void) {
+  if (!fh_present("telemetry")) return;
+  for (size_t i = 0; i < N_MAX_CASES; i++) {
+    MaxCase c = MAX_CASES[i];
+    voxgig_value* exported = v_list();
+    Feature* f = feature_telemetry_new();
+    FhFeat feats[] = {{f, with_max(c, cmap(1, "exporter", vfn(collect_fn, exported)))}};
+    FhHarness h = fh_make(NULL, feats, 1);
+    for (int n = 1; n <= c.records; n++) {
+      char entity[16];
+      snprintf(entity, sizeof(entity), "w%d", n);
+      FhOpSpec o = op_load();
+      o.entity = entity;
+      fh_op(&h, o);
+    }
+    CHECK_INT_EQ(voxgig_list_len(voxgig_as_list(exported)), c.records, "telemetry max: every span is exported");
+    CHECK_INT_EQ(fh_track_int(f, "spans"), c.kept, "telemetry max: the spans kept");
+    CHECK_INT_EQ(fh_track_int(f, "active"), 0, "telemetry max: no span is open");
+    if (0 < c.kept) {
+      CHECK(v_str_eq(oldest(f, "name"), "w2.load"), "telemetry max: the oldest span went first");
+    }
+  }
 }
 
 static void test_telemetry_inactive_records_nothing(void) {
@@ -2408,6 +2730,7 @@ int main(void) {
   RUN(test_netsim_error_times_connection_error);
   RUN(test_netsim_offline_fails_every_call);
   RUN(test_netsim_rate_limit_times_429_retry_after);
+  RUN(test_netsim_keeps_the_last_max_records);
   RUN(test_netsim_inactive_does_not_wrap);
   RUN(test_netsim_body_cut);
   RUN(test_netsim_body_corrupt);
@@ -2421,6 +2744,7 @@ int main(void) {
   RUN(test_retry_retries_transport_error_then_returns_it);
   RUN(test_retry_retries_nil_transport_result);
   RUN(test_retry_honours_server_retry_after);
+  RUN(test_retry_keeps_the_last_max_records);
   RUN(test_retry_inactive_does_not_wrap);
   // timeout
   RUN(test_timeout_slow_request_times_out);
@@ -2442,6 +2766,12 @@ int main(void) {
   RUN(test_cache_serves_repeated_read_from_cache);
   RUN(test_cache_does_not_cache_non_get);
   RUN(test_cache_does_not_cache_non_2xx);
+  RUN(test_cache_each_answer_has_a_body_of_its_own);
+  RUN(test_cache_values_come_back_as_the_transport_gave_them);
+  RUN(test_cache_keeps_what_a_wrapper_beneath_it_changed);
+  RUN(test_cache_hands_on_unread_what_it_will_not_store);
+  RUN(test_cache_bounds_the_text_of_the_store);
+  RUN(test_cache_an_entry_gives_its_text_back);
   RUN(test_cache_passes_other_than_json_by_unread);
   RUN(test_cache_refetches_after_ttl);
   RUN(test_cache_evicts_oldest_past_max);
@@ -2475,6 +2805,7 @@ int main(void) {
   RUN(test_telemetry_opens_spans_and_propagates_headers);
   RUN(test_telemetry_records_failed_span);
   RUN(test_telemetry_injected_idgen_and_clock);
+  RUN(test_telemetry_keeps_the_last_max_spans);
   RUN(test_telemetry_inactive_records_nothing);
   // debug
   RUN(test_debug_redacts_and_honours_onentry_max);

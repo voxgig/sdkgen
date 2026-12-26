@@ -1020,6 +1020,17 @@ pub fn fh_response(status: i64, data: Value, headers: Value) Value {
     });
 }
 
+// fh_texted is fh_response as a transport that reads text answers: the text,
+// and the values it parsed from it.
+pub fn fh_texted(text: []const u8, headers: Value) Value {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, h.A(), text, .{}) catch unreachable;
+    const data = sdk.vs.fromStdJson(h.A(), parsed) catch unreachable;
+    const res = fh_response(200, data, headers);
+    h.setp(res, "body", h.vstr(text));
+    h.setp(res, "unreadable", h.vbool(false));
+    return res;
+}
+
 // ---- mock transports -----------------------------------------------------
 
 // Optional reply hook: (call-count, opctx, fetchdef) -> response|error.

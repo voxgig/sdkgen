@@ -126,7 +126,12 @@ function TelemetryFeature:_close(ctx, ok)
 
   local client = self.client
   client._telemetry.active = client._telemetry.active - 1
-  table.insert(client._telemetry.spans, out)
+  local spans = client._telemetry.spans
+  table.insert(spans, out)
+  local max = self.options["max"] == nil and 1000 or self.options["max"]
+  while #spans > 0 and #spans > max do
+    table.remove(spans, 1)
+  end
 
   local exporter = self.options["exporter"]
   if type(exporter) == "function" then

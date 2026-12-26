@@ -198,7 +198,7 @@ defmodule ProjectName.Feature.Retry do
     F.locked(f, fn ->
       track = F.track_node(client, "_retry", S.jm(["attempts", 0, "retries", S.jt([])]))
       S.setprop(track, "attempts", S.getprop(track, "attempts") + 1)
-      F.list_push(S.getprop(track, "retries"), entry)
+      F.push_record(f, S.getprop(track, "retries"), entry)
     end)
   end
 

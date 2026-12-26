@@ -36,6 +36,14 @@
     (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR") "body" "not-used"
            "json" (fn [] data) "headers" h)))
 
+;; make-response as the SDK's own transport answers: the text it read, and the
+;; values it parsed from it.
+(defn make-texted
+  ([text] (make-texted text nil))
+  ([text headers]
+   (doto ^java.util.Map (make-response 200 (core/json-parse text) headers)
+     (.put "body" text) (.put "unreadable" false))))
+
 (defn default-server []
   (fn [_fctx _url fetchdef]
     (let [method (core/upper (str (or (vs/getprop fetchdef "method") "GET")))]
@@ -181,6 +189,22 @@
     (while (and (= true (mget paging "hasMore")) (< (count @calls) 4))
       (h-op h :opname "list" :path "/w" :ctrl ctrl))
     [(mapv #(str (vs/getprop % "url")) @calls) paging]))
+
+;; What a feature that lists its records on the client keeps of them: the
+;; records made, those kept, and its options. The default keeps a thousand.
+(def ^:private max-cases [[3 2 ["max" 2]] [3 0 ["max" 0]] [1001 1000 []]])
+
+;; What the oldest record the feature still has says under a key.
+(defn- oldest [records k] (mget (first records) k))
+
+(defn- shown [data] (vs/jsonify data (vs/jm "indent" 0)))
+
+;; Changes an answer where a later one would show it: at its top and below it.
+(defn- change! [data]
+  (.put ^java.util.Map (nth (mget data "list") 1) "deep" "changed")
+  (.put ^java.util.Map data "id" "changed"))
+
+(defn- quoted [size] (str "\"" (apply str (repeat (- size 2) "x")) "\""))
 
 (defn- rstatus [res] (core/oget (get res "result") :status))
 (defn- rcode [res] (:code (get res "error")))
@@ -469,6 +493,13 @@
     (check "feature-test-present" nil (fn [] (t/is-true (feature-present? "test") "test feature present")))
 
     ;; ---- netsim ----
+    (check "netsim-keeps-the-last-max-records" "netsim"
+           (fn [] (doseq [[records kept options] max-cases]
+                    (let [h (make-harness [(apply fspec "netsim" "errorTimes" 1 "failTimes" 2 options)])]
+                      (dotimes [_ records] (h-op h))
+                      (let [track (h-track h "_netsim") applied (mget track "applied")]
+                        (t/is-eq [(mget track "calls") (count applied)] [records kept] "calls and records")
+                        (t/is-eq (oldest applied "failStatus") (when (pos? kept) 503) "the oldest record"))))))
     (check "netsim-fixed-latency-then-delegate" "netsim"
            (fn [] (let [c (make-clock)
                         h (make-harness [(fspec "netsim" "latency" 250 "sleep" (clock-sleeper c))])
@@ -514,6 +545,17 @@
                     (t/is-nil (h-track h "_netsim") "no track"))))
 
     ;; ---- retry ----
+    (check "retry-keeps-the-last-max-records" "retry"
+           (fn [] (doseq [[records kept options] max-cases]
+                    (let [c (make-clock)
+                          [server _] (recording-server
+                                      (fn [n _fd] [(make-response (if (<= n records) 503 200) (vs/jm) nil) nil]))
+                          h (make-harness [(apply fspec "retry" "retries" records "minDelay" 1 "factor" 1
+                                                  "jitter" false "sleep" (clock-sleeper c) options)] :server server)]
+                      (t/is-eq (get (h-op h) "ok") true "ok")
+                      (let [track (h-track h "_retry") retries (mget track "retries")]
+                        (t/is-eq [(mget track "attempts") (count retries)] [records kept] "attempts and records")
+                        (t/is-eq (oldest retries "attempt") (when (pos? kept) 2) "the oldest record"))))))
     (check "retry-retries-then-succeeds" "retry"
            (fn [] (when (present? "netsim")
                     (let [c (make-clock)
@@ -708,6 +750,120 @@
                         h (make-harness [(fspec "cache" "active" false)] :server server)]
                     (h-op h :path "/x") (h-op h :path "/x")
                     (t/is-eq (count @calls) 2 "two calls"))))
+    (check "cache-evicts-in-the-order-stored" "cache"
+           (fn [] (let [[server calls] (recording-server nil)
+                        h (make-harness [(fspec "cache" "ttl" 10000 "max" 20)] :server server)]
+                    (dotimes [n 21] (h-op h :path (str "/" n)))
+                    (doseq [n (range 1 21)] (h-op h :path (str "/" n)))
+                    (t/is-eq (count @calls) 21 "each but the oldest stayed"))))
+    (check "cache-each-answer-has-a-body-of-its-own" "cache"
+           (fn [] (let [text (str "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5,"
+                                  "\"none\":null,\"empty\":[],\"bare\":{}}")
+                        [server calls] (recording-server (fn [_n _fd] [(make-texted text) nil]))
+                        h (make-harness [(fspec "cache" "ttl" 10000)] :server server)
+                        miss (h-op h :path "/w/1") hit (h-op h :path "/w/1")]
+                    (doseq [answer [miss hit]]
+                      (t/is-eq (shown (get answer "data")) text "the values of the text")
+                      (change! (get answer "data"))
+                      (t/is-eq (shown (get (h-op h :path "/w/1") "data")) text
+                               "a change to one answer reached a later one"))
+                    (t/is-eq (count @calls) 1 "one call")
+                    (t/is-eq (core/oget (core/oget (get hit "ctx") :response) :body) text "the hit's text")
+                    ;; An entry counts the values it holds beside its text.
+                    (t/is-eq (:size @(h-feature h "cache")) (count text) "the text alone"))))
+    ;; Read from its text, the double would be a long.
+    (check "cache-values-come-back-as-the-transport-gave-them" "cache"
+           (fn [] (doseq [text ["not-used" "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"]]
+                    (let [seed (vs/jm "id" "w1" "moons" 3.0 "list" (vs/jt 1 (vs/jm "deep" true)))
+                          want (shown seed)
+                          [server calls] (recording-server
+                                          (fn [_n _fd]
+                                            [(doto ^java.util.Map (make-response 200 seed nil) (.put "body" text)) nil]))
+                          h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                      (dotimes [_ 2]
+                        (let [seen (get (h-op h :path "/w/1") "data")]
+                          (t/is-eq (shown seen) want "the values given")
+                          (t/is-eq (class (mget seen "moons")) Double "a double stays one")
+                          (change! seen)
+                          (t/is-eq (shown seed) want "a change reached the transport's own value")))
+                      (.put ^java.util.Map seed "id" "theirs")
+                      (t/is-eq (shown (get (h-op h :path "/w/1") "data")) want "a later change of the seed was seen")
+                      (t/is-eq (count @calls) 1 "one call")))))
+    ;; It is equal to what its text gives, and not the same: a caller may assoc on it.
+    (check "cache-hands-on-a-persistent-body-as-it-is" "cache"
+           (fn [] (let [seed {"id" "w1"}
+                        [server calls] (recording-server
+                                        (fn [_n _fd]
+                                          [(doto ^java.util.Map (make-response 200 seed nil) (.put "body" "{\"id\":\"w1\"}"))
+                                           nil]))
+                        h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                    (dotimes [_ 2]
+                      (t/is-true (identical? seed (get (h-op h :path "/w/1") "data")) "the transport's own map"))
+                    (t/is-eq (count @calls) 1 "one call"))))
+    (check "cache-keeps-what-a-wrapper-beneath-it-changed" "cache"
+           (fn [] (doseq [[how wrap] {"in place" (fn [res] (.put ^java.util.Map ((mget res "json")) "name" "ours"))
+                                      "its own json" (fn [res]
+                                                       (.put ^java.util.Map res "json"
+                                                             (fn [] (vs/jm "id" "w1" "name" "ours"))))}]
+                    (let [[server calls] (recording-server
+                                          (fn [_n _fd]
+                                            (let [res (make-texted "{\"id\":\"w1\",\"name\":\"theirs\"}")]
+                                              (wrap res)
+                                              [res nil])))
+                          h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
+                      (dotimes [_ 2]
+                        (t/is-eq (shown (get (h-op h :path "/w/1") "data")) "{\"id\":\"w1\",\"name\":\"ours\"}" how))
+                      (t/is-eq (count @calls) 1 how)))))
+    (check "cache-hands-on-unread-what-it-will-not-store" "cache"
+           (fn [] (doseq [[what res reads] [["a text over the bound" (make-texted (quoted 101)) 0]
+                                            ["no lifetime" (make-texted "\"x\"" (vs/jm "cache-control" "no-store")) 0]
+                                            ;; How long values are shows only once they are read.
+                                            ["values over the bound" (make-response 200 (quoted 101) nil) 1]]]
+                    (let [want ((mget res "json"))
+                          seen (atom 0)
+                          _ (.put ^java.util.Map res "json" (fn [] (swap! seen inc) want))
+                          h (make-harness [(fspec "cache" "ttl" 10000 "maxBytes" 100)] :server (fn [_ _ _] [res nil]))
+                          root (:rootctx h)
+                          [out err] ((core/uget root :fetcher) root "http://api.test/w/1" (vs/jm "method" "GET"))]
+                      (t/is-nil err what)
+                      (t/is-eq @seen reads what)
+                      (t/is-eq ((vs/getprop out "json")) want what)
+                      (t/is-eq (mget (h-track h "_cache") "bypass") 1 what)
+                      (t/is-eq (:size @(h-feature h "cache")) 0 what)))))
+    (check "cache-bounds-the-text-of-the-store" "cache"
+           (fn [] (let [sizes {"/a" 40 "/b" 40 "/c" 40 "/large" 90 "/over" 101}
+                        [server calls] (recording-server
+                                        (fn [_n fd]
+                                          [(make-texted (quoted (sizes (str/replace (vs/getprop fd "url") "http://api.test" ""))))
+                                           nil]))
+                        h (make-harness [(fspec "cache" "ttl" 10000 "maxBytes" 100)] :server server)]
+                    (doseq [[path wanted total] [["/a" 1 40] ["/b" 2 80]
+                                                 ;; The oldest goes, and the two newest stay.
+                                                 ["/c" 3 80] ["/b" 3 80] ["/c" 3 80]
+                                                 ;; Longer than the bound by itself: handed on whole, and nothing goes.
+                                                 ["/over" 4 80] ["/b" 4 80]
+                                                 ["/large" 5 90] ["/large" 5 90] ["/b" 6 40]]]
+                      (t/is-eq (count (get (h-op h :path path) "data")) (- (sizes path) 2) path)
+                      (t/is-eq [(count @calls) (:size @(h-feature h "cache"))] [wanted total] path))
+                    (t/is-eq (mget (h-track h "_cache") "bypass") 1 "bypass"))))
+    (check "cache-an-entry-gives-its-text-back" "cache"
+           (fn [] (let [c (make-clock)
+                        [server _] (recording-server
+                                    (fn [n _fd]
+                                      [(if (= 9 n) (make-response 500 nil nil) (make-texted (str "\"" n "\""))) nil]))
+                        h (make-harness [(fspec "cache" "ttl" 10000 "max" 2 "now" (clock-now c))] :server server)]
+                    (doseq [[opname path wait total] [["load" "/a" 0 3]
+                                                      ["load" "/a" 20000 3] ; replaces the expired one
+                                                      ["load" "/b" 0 6]
+                                                      ["load" "/c" 0 6] ; evicts /a
+                                                      ["update" "/b" 0 3]
+                                                      ["update" "/c" 0 0]
+                                                      ["load" "/d" 0 3]
+                                                      ["load" "/e" 20000 6]
+                                                      ["load" "/d" 0 3]]] ; expired, and the read then failed
+                      (clock-advance c wait)
+                      (h-op h :opname opname :path path)
+                      (t/is-eq (:size @(h-feature h "cache")) total (str opname " " path))))))
     (check "cache-keys-on-request-headers" "cache"
            (fn [] (let [[server calls] (recording-server nil)
                         h (make-harness [(fspec "cache" "ttl" 10000)] :server server)]
@@ -965,6 +1121,14 @@
                       (t/is-eq (mget (mget (mget cost "actors") "token-bot") "amount") 1 "actor amount")))))
 
     ;; ---- telemetry ----
+    (check "telemetry-keeps-the-last-max-spans" "telemetry"
+           (fn [] (doseq [[records kept options] max-cases]
+                    (let [exported (atom 0)
+                          h (make-harness [(apply fspec "telemetry" "exporter" (fn [_] (swap! exported inc)) options)])]
+                      (dotimes [n records] (h-op h :entity (str "w" (inc n))))
+                      (let [track (h-track h "_telemetry") spans (mget track "spans")]
+                        (t/is-eq [@exported (count spans) (mget track "active")] [records kept 0] "exported, kept and open")
+                        (t/is-eq (oldest spans "name") (when (pos? kept) "w2.load") "the oldest span"))))))
     (check "telemetry-spans-and-headers" "telemetry"
            (fn [] (let [[server calls] (recording-server nil)
                         spans (atom [])

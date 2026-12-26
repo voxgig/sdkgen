@@ -197,5 +197,9 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
                 : (is_string($err) ? $err : null),
             'wait' => $wait,
         ];
+        $max = is_numeric($this->options['max'] ?? null) ? max(0, (int)$this->options['max']) : 1000;
+        while (count($client->_retry['retries']) > $max) {
+            array_shift($client->_retry['retries']);
+        }
     }
 }

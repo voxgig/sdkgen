@@ -29,11 +29,13 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.fhMakeWith;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhOp;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhTexted;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -70,6 +72,8 @@ import JAVAPACKAGE.feature.StreamingFeature;
 import JAVAPACKAGE.feature.TelemetryFeature;
 import JAVAPACKAGE.feature.TimeoutFeature;
 import JAVAPACKAGE.feature.ValidateFeature;
+import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
 public class FeatureTest {
@@ -79,6 +83,35 @@ public class FeatureTest {
       Assumptions.assumeTrue(fhHasFeature(name),
           "feature not present in this SDK: " + name);
     }
+  }
+
+  // What a feature that lists its records on the client keeps of them. The
+  // default keeps a thousand.
+  record MaxCase(int records, int kept, Object... options) {
+    Map<String, Object> with(Object... kv) {
+      Map<String, Object> out = fhMap(kv);
+      out.putAll(fhMap(options));
+      return out;
+    }
+  }
+
+  static final List<MaxCase> MAX_CASES = List.of(
+      new MaxCase(3, 2, "max", 2), new MaxCase(3, 0, "max", 0), new MaxCase(1001, 1000));
+
+  // A private field of a feature, or of what one holds.
+  static Object held(Object of, String name) {
+    try {
+      java.lang.reflect.Field field = of.getClass().getDeclaredField(name);
+      field.setAccessible(true);
+      return field.get(of);
+    }
+    catch (ReflectiveOperationException err) {
+      throw new AssertionError(err);
+    }
+  }
+
+  static Map<String, Object> dataOf(FhOpResult res) {
+    return (Map<String, Object>) res.data;
   }
 
   // --- netsim -----------------------------------------------------------------
@@ -219,6 +252,21 @@ public class FeatureTest {
   }
 
   @Test
+  public void netsim_keepsTheLastMaxRecords() {
+    assumeFeatures("netsim");
+    for (MaxCase c : MAX_CASES) {
+      NetsimFeature f = new NetsimFeature();
+      FhHarness h = fhMake(null, fhF(f, c.with("errorTimes", 1, "failTimes", 2)));
+      for (int n = 0; n < c.records(); n++) {
+        h.op(fhOp("load"));
+      }
+      assertEquals(List.of(c.records(), c.kept()), List.of(f.calls, f.applied.size()));
+      assertEquals(c.kept() == 0 ? null : (Object) 503,
+          c.kept() == 0 ? null : f.applied.get(0).get("failStatus"), "the oldest record went first");
+    }
+  }
+
+  @Test
   public void netsim_inactiveDoesNotWrap() {
     assumeFeatures("netsim");
     NetsimFeature f = new NetsimFeature();
@@ -255,6 +303,23 @@ public class FeatureTest {
             "sleep", (IntConsumer) clock::sleep)));
     FhOpResult res = h.op(fhOp("load"));
     assertEquals(500, res.result.status, "expected final 500");
+  }
+
+  @Test
+  public void retry_keepsTheLastMaxRecords() {
+    assumeFeatures("retry");
+    for (MaxCase c : MAX_CASES) {
+      FhClock clock = new FhClock();
+      FhRecorder rec = new FhRecorder();
+      rec.reply = (n, fetchdef) -> fhResponse(n <= c.records() ? 503 : 200, fhMap(), null);
+      RetryFeature f = new RetryFeature();
+      FhHarness h = fhMake(rec::fetch, fhF(f, c.with("retries", c.records(), "minDelay", 1,
+          "factor", 1, "jitter", false, "sleep", (IntConsumer) clock::sleep)));
+      assertTrue(h.op(fhOp("load")).ok, "expected success after " + c.records() + " retries");
+      assertEquals(List.of(c.records(), c.kept()), List.of(f.attempts, f.retries.size()));
+      assertEquals(c.kept() == 0 ? null : (Object) 2,
+          c.kept() == 0 ? null : f.retries.get(0).get("attempt"), "the oldest record went first");
+    }
   }
 
   @Test
@@ -550,6 +615,169 @@ public class FeatureTest {
     h.op(fhOp("load").path("/w"));
     assertEquals(2, rec.calls.size(), "expected 2 calls");
     assertEquals(2, f.bypass, "expected 2 bypasses");
+  }
+
+  @Test
+  public void cache_eachAnswerHasABodyOfItsOwn() {
+    assumeFeatures("cache");
+    String text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5,"
+        + "\"none\":null,\"empty\":[],\"bare\":{}}";
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> fhTexted(text, null);
+    CacheFeature f = new CacheFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)));
+    FhOpResult miss = h.op(fhOp("load").path("/w/1"));
+    FhOpResult hit = h.op(fhOp("load").path("/w/1"));
+    for (FhOpResult answer : List.of(miss, hit)) {
+      Map<String, Object> seen = dataOf(answer);
+      assertEquals(Json.parse(text), seen);
+      ((Map<String, Object>) ((List<Object>) seen.get("list")).get(1)).put("deep", "changed");
+      seen.put("id", "changed");
+      assertEquals(text, Struct.jsonify(h.op(fhOp("load").path("/w/1")).data, fhMap("indent", 0)),
+          "a change to one answer reached a later one");
+    }
+    assertEquals(1, rec.calls.size());
+    assertEquals(text, hit.ctx.response.body);
+    for (Object entry : ((Map<?, ?>) held(f, "store")).values()) {
+      assertNull(held(held(entry, "snapshot"), "data"),
+          "the entry holds a parsed body beside the text");
+      assertEquals((long) text.length(), held(entry, "size"));
+    }
+  }
+
+  // Read from its text, each number would be a Long.
+  @Test
+  public void cache_valuesComeBackAsTheTransportGaveThem() {
+    assumeFeatures("cache");
+    Supplier<Map<String, Object>> made = () -> fhMap("id", "w1", "moons", 3,
+        "list", new ArrayList<>(Arrays.asList(1, fhMap("deep", true))));
+    for (String text : List.of("not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}")) {
+      Map<String, Object> seed = made.get();
+      FhRecorder rec = new FhRecorder();
+      rec.reply = (n, fetchdef) -> {
+        Map<String, Object> res = fhResponse(200, seed, null);
+        res.put("body", text);
+        return res;
+      };
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)));
+      for (int n = 0; n < 2; n++) {
+        Map<String, Object> seen = dataOf(h.op(fhOp("load").path("/w/1")));
+        assertEquals(made.get(), seen, "answer " + n);
+        ((Map<String, Object>) ((List<Object>) seen.get("list")).get(1)).put("deep", "changed");
+        seen.put("id", "changed");
+        assertEquals(made.get(), seed, "a change reached the transport's own value");
+      }
+      seed.put("id", "theirs");
+      assertEquals(made.get(), h.op(fhOp("load").path("/w/1")).data);
+      assertEquals(1, rec.calls.size());
+    }
+  }
+
+  @Test
+  public void cache_keepsWhatAWrapperBeneathItChanged() {
+    assumeFeatures("cache");
+    Map<String, Consumer<Map<String, Object>>> changes = new LinkedHashMap<>();
+    changes.put("in place", (res) ->
+        ((Supplier<Map<String, Object>>) res.get("json")).get().put("name", "ours"));
+    changes.put("its own json", (res) ->
+        res.put("json", (Supplier<Object>) () -> fhMap("id", "w1", "name", "ours")));
+    changes.forEach((how, change) -> {
+      FhRecorder rec = new FhRecorder();
+      rec.reply = (n, fetchdef) -> {
+        Map<String, Object> res = fhTexted("{\"id\":\"w1\",\"name\":\"theirs\"}", null);
+        change.accept(res);
+        return res;
+      };
+      FhHarness h = fhMake(rec::fetch, fhF(new CacheFeature(), fhMap("ttl", 10000)));
+      for (int n = 0; n < 2; n++) {
+        assertEquals(fhMap("id", "w1", "name", "ours"), h.op(fhOp("load").path("/w/1")).data,
+            how + ": answer " + n);
+      }
+      assertEquals(1, rec.calls.size(), how);
+    });
+  }
+
+  @Test
+  public void cache_handsOnUnreadWhatItWillNotStore() {
+    assumeFeatures("cache");
+    String over = "x".repeat(99);
+    Map<Map<String, Object>, Integer> cases = new LinkedHashMap<>();
+    cases.put(fhTexted("\"" + over + "\"", null), 0);
+    cases.put(fhTexted("\"x\"", fhMap("cache-control", "no-store")), 0);
+    // How long values are shows only once they are read.
+    cases.put(fhResponse(200, over, null), 1);
+    cases.forEach((res, reads) -> {
+      Object want = ((Supplier<Object>) res.get("json")).get();
+      AtomicInteger seen = new AtomicInteger();
+      Map<String, Object> answer = new LinkedHashMap<>(res);
+      answer.put("json", (Supplier<Object>) () -> {
+        seen.incrementAndGet();
+        return want;
+      });
+      CacheFeature f = new CacheFeature();
+      FhHarness h = fhMake((ctx, url, fetchdef) -> answer,
+          fhF(f, fhMap("ttl", 10000, "maxBytes", 100)));
+      Object out = h.utility.fetcher.fetch(h.rootctx, "http://api.test/w/1", fhMap("method", "GET"));
+      assertEquals(reads, seen.get(), "times the json was read, of " + res.get("body"));
+      assertEquals(want, ((Supplier<Object>) ((Map<String, Object>) out).get("json")).get());
+      assertEquals(1, f.bypass);
+      assertEquals(0, ((Map<?, ?>) held(f, "store")).size());
+    });
+  }
+
+  @Test
+  public void cache_boundsTheTextOfTheStore() {
+    assumeFeatures("cache");
+    Map<String, Integer> sizes = Map.of("/a", 40, "/b", 40, "/c", 40, "/large", 90, "/over", 101);
+    AtomicInteger calls = new AtomicInteger();
+    CacheFeature f = new CacheFeature();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> {
+      calls.incrementAndGet();
+      return fhTexted("\"" + "x".repeat(sizes.get(url.replace("http://api.test", "")) - 2) + "\"", null);
+    }, fhF(f, fhMap("ttl", 10000, "maxBytes", 100)));
+    Object[][] steps = {
+      {"/a", 1, 40L}, {"/b", 2, 80L},
+      // The oldest goes, and the two newest stay.
+      {"/c", 3, 80L}, {"/b", 3, 80L}, {"/c", 3, 80L},
+      // Longer than the bound by itself: handed on whole, and nothing goes.
+      {"/over", 4, 80L}, {"/b", 4, 80L},
+      {"/large", 5, 90L}, {"/large", 5, 90L}, {"/b", 6, 40L},
+    };
+    for (int n = 0; n < steps.length; n++) {
+      String path = (String) steps[n][0];
+      Object data = h.op(fhOp("load").path(path)).data;
+      assertEquals(sizes.get(path) - 2, String.valueOf(data).length(), "read " + n);
+      assertEquals(List.of(steps[n][1], steps[n][2]), List.of(calls.get(), held(f, "size")),
+          "calls and total after read " + n + ", " + path);
+    }
+    assertEquals(1, f.bypass);
+  }
+
+  @Test
+  public void cache_anEntryGivesItsTextBack() {
+    assumeFeatures("cache");
+    FhClock clock = new FhClock();
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> 9 == n ? fhResponse(500, null, null) : fhTexted("\"" + n + "\"", null);
+    CacheFeature f = new CacheFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000, "max", 2,
+        "now", (LongSupplier) clock::now)));
+    Object[][] steps = {
+      {"load", "/a", 0, 3L},
+      {"load", "/a", 20000, 3L}, // replaces the expired one
+      {"load", "/b", 0, 6L},
+      {"load", "/c", 0, 6L}, // evicts /a
+      {"update", "/b", 0, 3L},
+      {"update", "/c", 0, 0L},
+      {"load", "/d", 0, 3L},
+      {"load", "/e", 20000, 6L},
+      {"load", "/d", 0, 3L}, // expired, and the read then failed
+    };
+    for (Object[] step : steps) {
+      clock.advance((Integer) step[2]);
+      h.op(fhOp((String) step[0]).path((String) step[1]));
+      assertEquals(step[3], held(f, "size"), step[0] + " " + step[1]);
+    }
   }
 
   @Test
@@ -1152,6 +1380,24 @@ public class FeatureTest {
     assertEquals("trace-X", f.spans.get(0).get("traceId"), "expected injected trace id");
     assertEquals(0L, f.spans.get(0).get("durationMs"),
         "expected 0ms span with frozen clock");
+  }
+
+  @Test
+  public void telemetry_keepsTheLastMaxSpans() {
+    assumeFeatures("telemetry");
+    for (MaxCase c : MAX_CASES) {
+      AtomicInteger exported = new AtomicInteger();
+      TelemetryFeature f = new TelemetryFeature();
+      FhHarness h = fhMake(null, fhF(f, c.with(
+          "exporter", (Consumer<Map<String, Object>>) (span) -> exported.incrementAndGet())));
+      for (int n = 1; n <= c.records(); n++) {
+        h.op(fhOp("load").entity("w" + n));
+      }
+      assertEquals(List.of(c.records(), c.kept(), 0),
+          List.of(exported.get(), f.spans.size(), f.activeSpans));
+      assertEquals(c.kept() == 0 ? null : "w2.load",
+          c.kept() == 0 ? null : f.spans.get(0).get("name"), "the oldest span went first");
+    }
   }
 
   @Test
