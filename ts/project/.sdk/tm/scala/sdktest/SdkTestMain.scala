@@ -1207,8 +1207,9 @@ object SdkTestMain {
         if ("held as both" == shape) res.put("stream", body)
         res
       }
-      val res = new ProjectNameSDK(om("auth" -> null, "base" -> "http://direct.test/api",
-        "allow" -> om("op" -> "direct"), "system" -> om("fetch" -> fetch))).direct(om("path" -> "/thing"))
+      val res = new ProjectNameSDK(SdkTestSupport.atPath(om("auth" -> om("active" -> B(false)),
+        "base" -> "http://direct.test/api", "allow" -> om("op" -> jl("direct")),
+        "system" -> om("fetch" -> fetch)))).direct(om("path" -> "/thing"))
       eq("direct.letGo." + shape + ".ok", B(true), res.get("ok"))
       eqI("direct.letGo." + shape, 1, body.count)
     }

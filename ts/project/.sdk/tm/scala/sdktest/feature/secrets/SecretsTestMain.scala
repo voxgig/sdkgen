@@ -1479,9 +1479,9 @@ object SecretsTestMain {
       }
     withSecrets { extend =>
       val opts = keyed(jmap("base" -> BASE, "system" -> jmap("fetch" -> counting),
-        "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts(exchange*)))
+        "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts(exchange*)))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      new ProjectNameSDK(opts)
+      SdkTestSupport.extendedClient(opts)
     }.direct(jmap("path" -> "/thing"))
     held.map { case (name, body) => name + ": " + body.count }.mkString(", ")
   }
