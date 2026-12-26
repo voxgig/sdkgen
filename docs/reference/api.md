@@ -895,6 +895,9 @@ The typed-model subsystem (full picture:
   session's dialect sends itself. **`liveArgs(point) → object`** — the ones a
   live call of the point passes: it leaves the client's own credential to the
   client, unless that is what chooses the route.
+  **`pointCredentials(ctx$, point) → { in, name, scheme? }[][]`** — where such
+  a call may carry that credential: the alternatives the operation's own
+  security names, and last the place the client puts its key in.
   **`entitySession(entity)`** — the upload session an entity is, by its model
   fact (`dialect`, the `append` operation and the `offset` one), or
   `undefined` when it is none the bundled plugins speak.
