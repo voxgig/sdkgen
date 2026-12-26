@@ -144,7 +144,7 @@
 ;; test — installs the in-memory mock transport (optionally net-simulated).
 ;; ---------------------------------------------------------------------------
 
-(declare test-build-args make-netsim)
+(declare test-build-args make-netsim pick-point point-terminal?)
 
 ;; The key a list's response transform
 ;; ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under.
@@ -162,6 +162,36 @@
   (when (string? entname)
     (let [field (vs/getpath config (vs/jt "entity" entname "id" "field"))]
       (when (and (string? field) (not= field "") (not= field "id")) field))))
+
+(defn- items-of [node] (if (vs/islist node) (vec node) []))
+
+;; The names of a route's path parameters, in order.
+(defn- path-params [point]
+  (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %))) (items-of (vs/getprop point "parts"))))
+
+;; The parameter the entity's own route ends in, else the one query parameter
+;; it requires. A route that ends in a literal gives its last parameter, where
+;; no operation has a better answer.
+(defn- route-id-field [config entname]
+  (let [routes (for [opname ["load" "remove" "update" "patch"]
+                     :let [points (items-of (vs/getpath config (vs/jt "entity" entname "op" opname "points")))
+                           canonical (filter #(nil? (vs/getprop (vs/getprop % "select") "$action")) points)]
+                     :when (seq points)]
+                 (pick-point (apply vs/jt (if (seq canonical) canonical points))))
+        own (fn [point]
+              (let [reqd (filter #(true? (vs/getprop % "reqd"))
+                                 (items-of (vs/getprop (vs/getprop point "args") "query")))]
+                (cond
+                  (and (point-terminal? point) (seq (path-params point))) (last (path-params point))
+                  (= 1 (count reqd)) (vs/getprop (first reqd) "name"))))]
+    (or (some own routes) (some #(last (path-params %)) routes) "id")))
+
+;; The keys besides `id` a record is found by: declared field, then route
+;; parameter.
+(defn- own-id-fields [config entname]
+  (when (string? entname)
+    (distinct (remove #(contains? #{nil "id"} %)
+                      [(declared-id-field config entname) (route-id-field config entname)]))))
 
 ;; ---- the byte store --------------------------------------------------------
 ;;
@@ -315,8 +345,7 @@
 ;; The record a slot point names by its path parameters. A point with none
 ;; names the entity's one record: the first by key, where more are held.
 (defn- slot-record [fctx op entmap]
-  (let [names (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %)))
-                    (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))
+  (let [names (path-params (core/oget fctx :point))
         ent (if (seq names)
               (let [args (vs/jm)]
                 (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
@@ -424,8 +453,12 @@
                (vs/walk entity (fn [key val _parent path]
                                  (when (and (= (vs/size path) 2) (vs/ismap val) key)
                                    (.put ^java.util.Map val "id" key)
-                                   (when-let [id-field (declared-id-field (core/oget ctx :config) (vs/getelem path 0))]
-                                     (.put ^java.util.Map val id-field key)))
+                                   (let [config (core/oget ctx :config)
+                                         declared (declared-id-field config (vs/getelem path 0))]
+                                     (doseq [id-field (own-id-fields config (vs/getelem path 0))]
+                                       ;; A seed that says what its route's parameter holds keeps it.
+                                       (when (or (= id-field declared) (nil? (vs/getprop val id-field)))
+                                         (.put ^java.util.Map val id-field key)))))
                                  val))
                (swap! fa assoc :bytes (seed-slots (vs/getprop options "binary")))
                (swap! fa assoc
@@ -521,7 +554,7 @@
                                  (if (vs/ismap ent)
                                    (do (vs/delprop ent "$body")
                                        (.put ^java.util.Map ent "id" id)
-                                       (when-let [id-field (declared-id-field (core/oget fctx :config) (core/op-entity op))]
+                                       (doseq [id-field (own-id-fields (core/oget fctx :config) (core/op-entity op))]
                                          (when (nil? (vs/getprop ent id-field))
                                            (.put ^java.util.Map ent id-field id)))
                                        (when (string? id) (.put ^java.util.Map entmap (str id) ent))

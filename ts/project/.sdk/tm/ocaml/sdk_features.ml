@@ -2368,6 +2368,32 @@ let test_feature () : feature =
     match getpath_s config ("entity." ^ entname ^ ".id.field") with
     | Str f when f <> "" && f <> "id" -> Some f
     | _ -> None in
+  (* The parameter the entity's own route ends in, else the one query parameter
+     it requires. A route that ends in a literal gives its last parameter, where
+     no operation has a better answer. *)
+  let route_id_field config entname =
+    let rec last = function [] -> None | [x] -> Some x | _ :: rest -> last rest in
+    let rec find fallback = function
+      | [] -> Option.value fallback ~default:"id"
+      | opname :: rest ->
+        let points = match getpath_s config ("entity." ^ entname ^ ".op." ^ opname ^ ".points") with
+          | List r -> !r | _ -> [] in
+        let canonical = List.filter (fun p -> is_nullish (getp (getp p "select") "$action")) points in
+        let best = pick_point (ja (if canonical = [] then points else canonical)) in
+        let own = last (path_params best) in
+        let reqd = match getp (getp best "args") "query" with
+          | List r -> List.filter (fun arg -> getp arg "reqd" = Bool true) !r | _ -> [] in
+        (match own, reqd with
+         | Some name, _ when point_terminal best -> name
+         | _, [arg] -> vstr_of (getp arg "name")
+         | _ -> find (if fallback = None then own else fallback) rest) in
+    find None ["load"; "remove"; "update"; "patch"] in
+  (* The keys besides `id` a record is found by: declared field, then route
+     parameter. *)
+  let own_id_fields config entname =
+    let declared = Option.to_list (declared_id_field config entname) in
+    let route = route_id_field config entname in
+    declared @ (if route = "id" || List.mem route declared then [] else [route]) in
   let build_args ctx (op : operation) args =
     let opname = op.op_name in
     let entname = match ctx.c_entity with Some e -> e.e_name | None -> "_" in
@@ -2594,9 +2620,8 @@ let test_feature () : feature =
           | Map _ ->
             ignore (delprop ent (Str "$body"));
             setp ent "id" eid;
-            (match declared_id_field fctx.c_config op.op_entity with
-             | Some f when is_nullish (getp ent f) -> setp ent f eid
-             | _ -> ());
+            List.iter (fun f -> if is_nullish (getp ent f) then setp ent f eid)
+              (own_id_fields fctx.c_config op.op_entity);
             (match eid with Str s -> setp entmap s ent | _ -> ());
             ignore (delprop ent (Str "$KEY"));
             parts ent (fun () -> respond fctx 200 (clone ent) None)
@@ -2646,9 +2671,11 @@ let test_feature () : feature =
              ignore (setprop v (Str "id") key);
              match getelem path (Num 0.0) with
              | Str entname ->
-               (match declared_id_field ctx.c_config entname with
-                | Some f -> ignore (setprop v (Str f) key)
-                | None -> ())
+               let declared = declared_id_field ctx.c_config entname in
+               (* A seed that says what its route's parameter holds keeps it. *)
+               List.iter (fun f ->
+                   if declared = Some f || is_nullish (getp v f) then ignore (setprop v (Str f) key))
+                 (own_id_fields ctx.c_config entname)
              | _ -> ()
            end);
           v) entity);

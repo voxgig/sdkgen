@@ -31,7 +31,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 
 import {
-  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ASKED_MODEL, ROUTING_MODEL, entityTestData, ownIdRoutes,
+  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ASKED_MODEL, ROUTING_MODEL, entityTestData, ownIdEntities, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
@@ -65,7 +65,7 @@ import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
 import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
-import { NUMID_EXPECT, NUMID_PROBES, numidLoaded } from './numidprobes'
+import { NUMID_EXPECT, NUMID_PROBES, OWNID_EXPECT, numidLoaded, ownidFound } from './numidprobes'
 import { exampleProbes, exampleRecords } from './exampleprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
@@ -15393,16 +15393,19 @@ int main() {
 
 // The fixture's planet flow patches the record it created, marking a field,
 // so every target whose entity test runs a flow calls patch, takes the data
-// hop and checks the record it gets back.
+// hop and checks the record it gets back. The compiled targets run the flow of
+// `nova` too, which its routes find by `nova_id`; the lanes of a remove that
+// removes nothing run it for the others.
 describe('a basic flow calls patch where the entity has it', () => {
 
   let tmp = ''
   const LONG = 30 * 60 * 1000
+  const NOVA = ownIdEntities(['nova'])
 
   // Every entity's data, since scala runs every entity's test in one main.
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-patchflow-'))
-    for (const entity of Object.values(makeModel(['ts']).main.kit.entity) as any[]) {
+    for (const entity of Object.values(makeModel(['ts'], undefined, NOVA).main.kit.entity) as any[]) {
       const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
       const dir = Path.join(tmp, '.sdk', 'test', 'entity', entity.name)
       Fs.mkdirSync(dir, { recursive: true })
@@ -15417,7 +15420,7 @@ describe('a basic flow calls patch where the entity has it', () => {
   // The flow's patch step, whatever the target names its variables.
   async function generatePatching(target: string, test: string, top?: boolean): Promise<string> {
     const root = Path.join(tmp, target)
-    await generateTo(target, root, undefined, undefined, { top })
+    await generateTo(target, root, NOVA, undefined, { top })
     const src = Fs.readFileSync(Path.join(root, test), 'utf8')
     ok(/(\.|->|:)[Pp]atch\(/.test(src) && /planet_?[Rr]ef01_?[Dd]ata_?[Pp]t0/.test(src),
       target + ': the planet flow test makes no patch call:\n' + src.slice(0, 2000))
@@ -15512,25 +15515,29 @@ describe('a basic flow calls patch where the entity has it', () => {
 
   test('rust: the planet flow patches its record', async (t) => {
     const root = await generatePatching('rust', Path.join('tests', 'entity', 'planet_entity_test.rs'))
-    const cmd = cargoTest(['--test', 'entity', 'planet_entity_test::'])
-    if (null == cmd) return t.skip('needs cargo')
-    const res = run(cmd.bin, cmd.args, root, cmd.env, LONG)
-    if (res.timedOut) return t.skip('rust: ' + res.out)
-    ok(res.ok && /^test planet_entity_test::planet_entity_basic \.\.\. ok$/m.test(res.out),
-      'rust: the planet flow failed:\n' + tail(res.out))
-    ok(!/^test (?!planet_entity_test::)\S+ \.\.\. /m.test(res.out),
-      'rust: the filter ran another entity\'s tests:\n' + tail(res.out))
+    for (const name of ['planet', 'nova']) {
+      const cmd = cargoTest(['--test', 'entity', name + '_entity_test::'])
+      if (null == cmd) return t.skip('needs cargo')
+      const res = run(cmd.bin, cmd.args, root, cmd.env, LONG)
+      if (res.timedOut) return t.skip('rust: ' + res.out)
+      ok(res.ok && res.out.includes(`\ntest ${name}_entity_test::${name}_entity_basic ... ok`),
+        'rust: the ' + name + ' flow failed:\n' + tail(res.out))
+      ok(!new RegExp('^test (?!' + name + '_entity_test::)\\S+ \\.\\.\\. ', 'm').test(res.out),
+        'rust: the filter ran another entity\'s tests:\n' + tail(res.out))
+    }
   })
 
 
   test('java: the planet flow patches its record', async (t) => {
     const root = await generatePatching('java', Path.join('test', 'PlanetEntityTest.java'))
-    const cmd = maven(['-Dtest=PlanetEntityTest'])
+    const cmd = maven(['-Dtest=PlanetEntityTest,NovaEntityTest'])
     if (null == cmd) return t.skip('needs java and maven')
     const res = run(cmd.bin, cmd.args, root, undefined, LONG)
     if (res.timedOut) return t.skip('java: ' + res.out)
-    ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, Skipped: \d+, .* in [\w.]*PlanetEntityTest/.test(res.out),
-      'java: the planet flow failed:\n' + tail(res.out, 80))
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+      ok(res.ok && new RegExp('Tests run: [1-9]\\d*, Failures: 0, Errors: 0, Skipped: \\d+, .* in [\\w.]*' + suite).test(res.out),
+        'java: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
+    }
   })
 
 
@@ -15538,10 +15545,12 @@ describe('a basic flow calls patch where the entity has it', () => {
     const root = await generatePatching('kotlin', Path.join('test', 'PlanetEntityTest.kt'))
     const cmd = gradleTest('*PlanetEntityTest*')
     if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
-    const res = run(cmd.bin, cmd.args, root, undefined, LONG)
+    const res = run(cmd.bin, [...cmd.args, '--tests', '*NovaEntityTest*'], root, undefined, LONG)
     if (res.timedOut) return t.skip('kotlin: ' + res.out)
-    ok(res.ok && /tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/.test(junitReport(root, 'PlanetEntityTest')),
-      'kotlin: the planet flow failed:\n' + tail(res.out, 80))
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+      ok(res.ok && /tests="[1-9]\d*" skipped="\d+" failures="0" errors="0"/.test(junitReport(root, suite)),
+        'kotlin: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
+    }
   })
 
 
@@ -15551,17 +15560,21 @@ describe('a basic flow calls patch where the entity has it', () => {
     if (null == dotnet) return t.skip('needs dotnet')
     const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'], root, undefined, LONG)
     ok(built.ok, 'csharp: the generated test project does not build:\n' + tail(built.out))
-    const cmd = dotnetTest('PlanetEntityTest')!
-    const res = run(cmd.bin, cmd.args, root, undefined, LONG)
-    if (res.timedOut) return t.skip('csharp: ' + res.out)
-    ok(res.ok && /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*/.test(res.out),
-      'csharp: the planet flow failed:\n' + tail(res.out, 80))
+    for (const suite of ['PlanetEntityTest', 'NovaEntityTest']) {
+      const cmd = dotnetTest(suite)!
+      const res = run(cmd.bin, cmd.args, root, undefined, LONG)
+      if (res.timedOut) return t.skip('csharp: ' + res.out)
+      ok(res.ok && /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*/.test(res.out),
+        'csharp: the flow of ' + suite + ' failed:\n' + tail(res.out, 80))
+    }
   })
 
 
   test('scala: the planet flow patches its record', async (t) => {
     // Its one main also reads the root README.
     const root = await generatePatching('scala', Path.join('sdktest', 'PlanetEntityTest.scala'), true)
+    const main = Fs.readFileSync(Path.join(root, 'sdktest', 'SdkEntityTestMain.scala'), 'utf8')
+    ok(main.includes('NovaEntityTest.run(rep)'), 'scala: the main runs no nova flow:\n' + main)
     const scalacli = toolchain('scala-cli')
     if (null == scalacli) return t.skip('needs scala-cli (which resolves the Scala compiler from the network)')
     const res = run(scalacli, ['run', '.', '--main-class', 'SdkEntityTestMain'], root, undefined, LONG)
@@ -15577,13 +15590,16 @@ describe('a basic flow calls patch where the entity has it', () => {
     if (null == make || null == cxx) {
       return t.skip('needs make and a C++ compiler (make: ' + make + ', cxx: ' + cxx + ')')
     }
-    const out = 'test/planet_entity_test.out'
-    const built = run(make, ['-j2', 'CXX=' + cxx, out], root, undefined, LONG)
+    const suites = ['planet_entity_test', 'nova_entity_test']
+    const built = run(make, ['-j2', 'CXX=' + cxx, ...suites.map((suite) => 'test/' + suite + '.out')],
+      root, undefined, LONG)
     if (built.timedOut) return t.skip('cpp: ' + built.out)
-    ok(built.ok, 'cpp: planet_entity_test did not build:\n' + tail(built.out))
-    const res = run(Path.join(root, out), [], root)
-    ok(res.ok && /^planet_entity_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m.test(res.out),
-      'cpp: the planet flow failed:\n' + tail(res.out))
+    ok(built.ok, 'cpp: the entity tests did not build:\n' + tail(built.out))
+    for (const suite of suites) {
+      const res = run(Path.join(root, 'test', suite + '.out'), [], root)
+      ok(res.ok && new RegExp('^' + suite + ': [1-9]\\d* tests, [1-9]\\d* checks, 0 failures$', 'm').test(res.out),
+        'cpp: the flow of ' + suite + ' failed:\n' + tail(res.out))
+    }
   })
 })
 
@@ -15595,10 +15611,7 @@ describe('a flow remove that leaves its record fails the generated entity test',
 
   let tmp = ''
   const LONG = 30 * 60 * 1000
-  // A record's own route parameter other than `id` keys it only in the ts
-  // and js mocks, so the other targets take the forms apidef writes.
   const ALL = ['nova', 'meteor', 'nebula', 'pulsar', 'asteroid', 'quasar']
-  const namesFor = (target: string) => ['ts', 'js'].includes(target) ? ALL : ALL.slice(3)
   const cap = (name: string) => name[0].toUpperCase() + name.slice(1)
 
   // Where each target's entity remove starts, and a body that removes nothing.
@@ -15643,17 +15656,16 @@ describe('a flow remove that leaves its record fails the generated entity test',
   async function removeLane(target: string, prepare: (root: string) => void,
     runOne: (root: string, name: string) => { ok: boolean, out: string, timedOut?: boolean }) {
     const root = Path.join(tmp, target)
-    const names = namesFor(target)
-    await generateTo(target, root, ownIdRoutes(names))
+    await generateTo(target, root, ownIdRoutes(ALL))
     prepare(root)
-    for (const name of names) {
+    for (const name of ALL) {
       const res = runOne(root, name)
       if (res.timedOut) return 'timed out: ' + res.out
       ok(res.ok, target + ': the ' + name + ' flow failed as generated:\n' + tail(res.out))
     }
-    strictEqual(noopRemove(target, root, names), names.length, target + ': not every remove was found to change')
+    strictEqual(noopRemove(target, root, ALL), ALL.length, target + ': not every remove was found to change')
     prepare(root)
-    for (const name of names) {
+    for (const name of ALL) {
       const res = runOne(root, name)
       if (res.timedOut) return 'timed out: ' + res.out
       ok(!res.ok, target + ': the ' + name + ' flow passed with a remove that removes nothing:\n' + tail(res.out))
@@ -19548,6 +19560,9 @@ describe('probes driven through a generated SDK', () => {
 
       ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
       strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
+      // The ts and js mocks write a seed's key over what it says its route's parameter holds.
+      strictEqual(ownidFound(ran.out), ['ts', 'js'].includes(lane.target) ?
+        OWNID_EXPECT.replace('second', 'missed') : OWNID_EXPECT, name + ' probe output:\n' + tail(ran.out))
     })
 
     if (null == lane.label) {

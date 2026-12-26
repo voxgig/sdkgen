@@ -295,6 +295,78 @@ static const char* declared_id_field(voxgig_value* config, const char* entname) 
   return ('\0' == f[0] || 0 == strcmp(f, "id")) ? NULL : f;
 }
 
+// The names of a route's path parameters, in order.
+static voxgig_value* path_params(voxgig_value* point) {
+  voxgig_value* names = v_list();
+  voxgig_value* parts = getp(point, "parts");
+  if (!voxgig_is_list(parts)) return names;
+  voxgig_list* pl = voxgig_as_list(parts);
+  for (size_t i = 0; i < pl->len; i++) {
+    if (!voxgig_is_string(pl->items[i])) continue;
+    const char* part = voxgig_as_string(pl->items[i]);
+    size_t n = strlen(part);
+    if (n < 3 || '{' != part[0] || '}' != part[n - 1]) continue;
+    char* name = strdup(part + 1);
+    name[n - 2] = '\0';
+    voxgig_list_push(voxgig_as_list(names), v_str(name));
+    free(name);
+  }
+  return names;
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+static voxgig_value* route_id_field(voxgig_value* config, const char* entname) {
+  static const char* const ops[4] = {"load", "remove", "update", "patch"};
+  voxgig_value* fallback = NULL;
+  for (size_t oi = 0; oi < 4; oi++) {
+    const char* keys[6] = {"entity", entname, "op", ops[oi], "points", NULL};
+    voxgig_value* points = getpath_c(config, keys);
+    if (!voxgig_is_list(points)) continue;
+    voxgig_value* canonical = v_list();
+    voxgig_list* pl = voxgig_as_list(points);
+    for (size_t i = 0; i < pl->len; i++) {
+      voxgig_value* action = getp(getp(pl->items[i], "select"), "$action");
+      if (v_is_noval(action) || v_is_null(action)) {
+        voxgig_list_push(voxgig_as_list(canonical), v_share(pl->items[i]));
+      }
+    }
+    voxgig_value* best = pick_point(0 < voxgig_as_list(canonical)->len ? canonical : points);
+    voxgig_value* names = path_params(best);
+    size_t count = voxgig_as_list(names)->len;
+    voxgig_value* last = 0 < count ? voxgig_as_list(names)->items[count - 1] : NULL;
+    if (NULL != last && point_terminal(best)) return last;
+
+    voxgig_value* query = getpath2(best, "args", "query");
+    voxgig_value* asked = NULL;
+    size_t reqd = 0;
+    for (size_t i = 0; voxgig_is_list(query) && i < voxgig_as_list(query)->len; i++) {
+      voxgig_value* arg = voxgig_as_list(query)->items[i];
+      bool on = false;
+      if (!get_bool(arg, "reqd", &on) || !on) continue;
+      asked = getp(arg, "name");
+      reqd++;
+    }
+    if (1 == reqd && voxgig_is_string(asked)) return asked;
+    if (NULL == fallback) fallback = last;
+  }
+  return NULL == fallback ? v_str("id") : fallback;
+}
+
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+static voxgig_value* own_id_fields(voxgig_value* config, const char* entname) {
+  voxgig_value* out = v_list();
+  const char* declared = declared_id_field(config, entname);
+  if (NULL != declared) voxgig_list_push(voxgig_as_list(out), v_str(declared));
+  const char* route = NULL == entname ? "id" : voxgig_as_string(route_id_field(config, entname));
+  if (0 != strcmp(route, "id") && !names_has(out, route)) {
+    voxgig_list_push(voxgig_as_list(out), v_str(route));
+  }
+  return out;
+}
+
 
 // ---- the byte store ---------------------------------------------------------
 //
@@ -695,24 +767,14 @@ static const char* id_text(voxgig_value* id, char* buf, size_t cap) {
 // The record a slot point names by its path parameters. A point with none
 // names the entity's one record: the first by key, where more are held.
 static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
-  voxgig_value* parts = getp(ctx->point, "parts");
+  voxgig_list* names = voxgig_as_list(path_params(ctx->point));
   voxgig_value* args = v_map();
-  bool any = false;
-  if (voxgig_is_list(parts)) {
-    voxgig_list* pl = voxgig_as_list(parts);
-    for (size_t i = 0; i < pl->len; i++) {
-      if (!voxgig_is_string(pl->items[i])) continue;
-      const char* part = voxgig_as_string(pl->items[i]);
-      size_t n = strlen(part);
-      if (n < 3 || '{' != part[0] || '}' != part[n - 1]) continue;
-      char* name = dup_n(part + 1, n - 2);
-      setp(args, name, param_value(ctx, ctx->point, name));
-      free(name);
-      any = true;
-    }
+  for (size_t i = 0; i < names->len; i++) {
+    const char* name = voxgig_as_string(names->items[i]);
+    setp(args, name, param_value(ctx, ctx->point, name));
   }
   voxgig_value* ent = NULL;
-  if (!any) {
+  if (0 == names->len) {
     voxgig_strvec keys = voxgig_keysof(entmap);
     ent = 0 < keys.len ? getp(entmap, keys.data[0]) : NULL;
     voxgig_strvec_free(&keys);
@@ -993,10 +1055,11 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
     if (voxgig_is_map(ent)) {
       voxgig_delprop(ent, v_str("$body"));
       setp(ent, "id", id);
-      const char* id_field = declared_id_field(ctx->config, op->entity);
-      if (id_field != NULL) {
+      voxgig_list* own = voxgig_as_list(own_id_fields(ctx->config, op->entity));
+      for (size_t i = 0; i < own->len; i++) {
+        const char* id_field = voxgig_as_string(own->items[i]);
         voxgig_value* had = getp(ent, id_field);
-        if (v_is_noval(had) || v_is_null(had)) setp(ent, id_field, id);
+        if (v_is_noval(had) || v_is_null(had)) setp(ent, id_field, v_share(id));
       }
       if (voxgig_is_string(id)) {
         setp(entmap, voxgig_as_string(id), ent);
@@ -1104,10 +1167,17 @@ static voxgig_value* fix_ids(voxgig_value* key, voxgig_value* val, voxgig_value*
     if (voxgig_is_map(val) && voxgig_is_string(key)) {
       setp(val, "id", v_str(voxgig_as_string(key)));
       voxgig_value* entname = voxgig_getelem(path, v_int(0), NULL);
-      const char* id_field = voxgig_is_string(entname)
-                               ? declared_id_field((voxgig_value*)ud, voxgig_as_string(entname))
-                               : NULL;
-      if (id_field != NULL) setp(val, id_field, v_str(voxgig_as_string(key)));
+      if (!voxgig_is_string(entname)) return voxgig_retain(val);
+      const char* declared = declared_id_field((voxgig_value*)ud, voxgig_as_string(entname));
+      voxgig_list* own = voxgig_as_list(own_id_fields((voxgig_value*)ud, voxgig_as_string(entname)));
+      for (size_t i = 0; i < own->len; i++) {
+        const char* id_field = voxgig_as_string(own->items[i]);
+        voxgig_value* had = getp(val, id_field);
+        // A seed that says what its route's parameter holds keeps it.
+        bool given = !v_is_noval(had) && !v_is_null(had);
+        if (given && (NULL == declared || 0 != strcmp(declared, id_field))) continue;
+        setp(val, id_field, v_str(voxgig_as_string(key)));
+      }
     }
   }
   return voxgig_retain(val);

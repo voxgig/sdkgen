@@ -6733,6 +6733,18 @@ for their accessors, and Python kept the record's alone. The table's is now
 The README and the notebook start with an entity whose list needs no argument,
 where there is one, and otherwise show the arguments the API requires.
 
+### Expect test mode to find a record by the name its endpoint uses
+
+An endpoint can name the record's own id otherwise than `id`, as
+`/nova/{nova_id}` does. In test mode, a record that you seed without a
+`nova_id`, or that a call creates without one, now holds its key there in every
+target, as it already did in `ts` and `js`. In the other targets a call such as
+`load({ nova_id: 'n1' })` ended in a `404` before, and the entity's own
+generated test failed.
+
+If a test of yours compares a whole mock record of such an entity, add the name
+to what it expects.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

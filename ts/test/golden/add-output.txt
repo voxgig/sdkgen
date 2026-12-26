@@ -64,7 +64,7 @@ tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
 tm/c/feature/support.c 95edaa63ff9c
-tm/c/feature/test.c 8e35a51eb5b8
+tm/c/feature/test.c a637fae082ad
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
@@ -266,7 +266,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj a23767b1e9c9
-tm/clojure/src/sdk/features.clj 140c1d778750
+tm/clojure/src/sdk/features.clj 281f686966d7
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -344,7 +344,7 @@ tm/cpp/core/struct.hpp cc40427fe657
 tm/cpp/core/types.hpp bf93949d0c46
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp 38d1bf5ffbd3
-tm/cpp/feature/test.hpp 4d6074027e66
+tm/cpp/feature/test.hpp 7d8aec359f5f
 tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
@@ -515,7 +515,7 @@ tm/csharp/core/Types.cs 18d4d14b9a2c
 tm/csharp/core/Utility.cs 48a508756053
 tm/csharp/feature/BaseFeature.cs 2f5da25c6dea
 tm/csharp/feature/FeatureOptions.cs 3fa678843bfa
-tm/csharp/feature/TestFeature.cs 722316ab2228
+tm/csharp/feature/TestFeature.cs cc97525b672c
 tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
@@ -641,7 +641,7 @@ tm/elixir/lib/projectname/done.ex 451b91db6015
 tm/elixir/lib/projectname/entity_base.ex e97c26ab5824
 tm/elixir/lib/projectname/error.ex 6f324c40cce6
 tm/elixir/lib/projectname/feature.ex a174d741c819
-tm/elixir/lib/projectname/feature/test.ex a093d0e66501
+tm/elixir/lib/projectname/feature/test.ex 403227ce4968
 tm/elixir/lib/projectname/feature_add.ex 5bba88fe2cee
 tm/elixir/lib/projectname/feature_hook.ex b18c4beead0c
 tm/elixir/lib/projectname/feature_init.ex 746826cceb1a
@@ -765,7 +765,7 @@ tm/go/core/types.go a26e93241f14
 tm/go/core/utility_type.go 09786abcdd3a
 tm/go/feature/base_feature.go e32000612074
 tm/go/feature/feature_options.go 875c33598851
-tm/go/feature/test_feature.go 76c2cb9c29bf
+tm/go/feature/test_feature.go 98fc6595ede5
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
@@ -933,7 +933,7 @@ tm/java/core/Spec.java aa38d8ef29d8
 tm/java/core/Utility.java 6259d2e4f0fc
 tm/java/feature/BaseFeature.java de43ff62c7d8
 tm/java/feature/FeatureOptions.java 2a82d956ec09
-tm/java/feature/TestFeature.java adf22a0e37c3
+tm/java/feature/TestFeature.java d2a94c3e049d
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
@@ -1211,7 +1211,7 @@ tm/kotlin/core/Spec.kt 5bb5d4dd55f3
 tm/kotlin/core/Utility.kt 546cdd8f8f74
 tm/kotlin/feature/BaseFeature.kt 7c6e6ca6dbb1
 tm/kotlin/feature/FeatureOptions.kt 5395c5f02a7c
-tm/kotlin/feature/TestFeature.kt 4b39564e5206
+tm/kotlin/feature/TestFeature.kt 3b9fc5053de5
 tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
@@ -1338,7 +1338,7 @@ tm/lua/core/result.lua bd744baa768a
 tm/lua/core/spec.lua 792de9f01fc9
 tm/lua/core/utility_type.lua b262cb0be428
 tm/lua/feature/base_feature.lua 6765a25652f4
-tm/lua/feature/test_feature.lua a1537f47d5c5
+tm/lua/feature/test_feature.lua 0e197c5728a9
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
@@ -1458,7 +1458,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml c559b591f9e2
+tm/ocaml/sdk_features.ml 361e57acfa2c
 tm/ocaml/sdk_fetcher.ml fe674f71b94d
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml f4f3d28ea49b
@@ -1572,7 +1572,7 @@ tm/perl/core/result.pm e2b4b324246e
 tm/perl/core/spec.pm 403e27f37a85
 tm/perl/core/utility_type.pm ae99fdaaf3fb
 tm/perl/feature/base_feature.pm af88f71c0bd9
-tm/perl/feature/test_feature.pm 0b223bcc0f8c
+tm/perl/feature/test_feature.pm f1af073feb0a
 tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
@@ -1694,7 +1694,7 @@ tm/php/core/Result.php 6ab290d44d40
 tm/php/core/Spec.php 9f301a1f11fd
 tm/php/core/UtilityType.php 1c7a7c322a4e
 tm/php/feature/BaseFeature.php 99c2018327b3
-tm/php/feature/TestFeature.php 799af29bc201
+tm/php/feature/TestFeature.php 310a2b246217
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
@@ -1818,7 +1818,7 @@ tm/py/pkg/core/utility_type.py fe5bc9fa9f75
 tm/py/pkg/entity/__init__.py e3b0c44298fc
 tm/py/pkg/feature/__init__.py e3b0c44298fc
 tm/py/pkg/feature/base_feature.py e53eb3f3dde6
-tm/py/pkg/feature/test_feature.py 64892bb68a46
+tm/py/pkg/feature/test_feature.py e7c9565fde0a
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py c40e42848c95
 tm/py/pkg/utility/clean.py 3dee2cbcc728
@@ -1970,7 +1970,7 @@ tm/rb/core/result.rb a17c1f687e0f
 tm/rb/core/spec.rb df9face9d29b
 tm/rb/core/utility_type.rb 9f9b14e9e3b7
 tm/rb/feature/base_feature.rb 52177ab1325f
-tm/rb/feature/test_feature.rb bd7455322d36
+tm/rb/feature/test_feature.rb c8c5faa0d620
 tm/rb/src/feature/README.md 74fc01b8a34f
 tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
@@ -2097,7 +2097,7 @@ tm/rust/core/types.rs 91e83464b89c
 tm/rust/core/utility_type.rs 27628dbdc01b
 tm/rust/feature/base.rs 8f5e41de2dc6
 tm/rust/feature/support.rs 713da9ca37bc
-tm/rust/feature/test.rs d1b3d86a1e98
+tm/rust/feature/test.rs c779e270248f
 tm/rust/feature/test/store.rs 2eb2f4d95ac0
 tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
@@ -2254,7 +2254,7 @@ tm/scala/feature/RetryFeature.scala 528fdbfa12c7
 tm/scala/feature/SecretsFeature.scala 81c3e7876bab
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
-tm/scala/feature/TestFeature.scala 4e655f966258
+tm/scala/feature/TestFeature.scala 40975956280a
 tm/scala/feature/TimeoutFeature.scala f64584a82e70
 tm/scala/feature/ValidateFeature.scala 58e5dc3be671
 tm/scala/feature/binary/BinarySession.scala bbc9264f86be
@@ -2443,7 +2443,7 @@ tm/swift/Sources/ProjectNameSDK/core/Types.swift 65128fbe2220
 tm/swift/Sources/ProjectNameSDK/core/Utility.swift f7e28424ae8d
 tm/swift/Sources/ProjectNameSDK/feature/BaseFeature.swift 37dd198da054
 tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
-tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 27d50883cef6
+tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 0cea3763ccf5
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d4a3919b3f31
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 3664528dac69
@@ -2753,7 +2753,7 @@ tm/zig/feature/secrets/sekreto/sekreto.zig 4b4e8d933722
 tm/zig/feature/streaming.zig ff5a0dad2c8f
 tm/zig/feature/support.zig 47290d3ae9d6
 tm/zig/feature/telemetry.zig f23332b10dce
-tm/zig/feature/test.zig 2ce7b72c268c
+tm/zig/feature/test.zig 699a4646bd01
 tm/zig/feature/test/store.zig ccd0edc42969
 tm/zig/feature/timeout.zig 27f878be340b
 tm/zig/feature/validate.zig 2c8f64534f75

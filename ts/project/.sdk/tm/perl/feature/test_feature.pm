@@ -39,6 +39,44 @@ sub declared_id_field {
   return (defined $field && !ref($field) && '' ne $field && 'id' ne $field) ? $field : undef;
 }
 
+# The keys besides `id` a record is found by: declared field, then route
+# parameter.
+sub own_id_fields {
+  my ($config, $entity_name) = @_;
+  my %seen;
+  return grep { defined $_ && 'id' ne $_ && !$seen{$_}++ }
+    (declared_id_field($config, $entity_name), route_id_field($config, $entity_name));
+}
+
+# The parameter the entity's own route ends in, else the one query parameter
+# it requires. A route that ends in a literal gives its last parameter, where
+# no operation has a better answer.
+sub route_id_field {
+  my ($config, $entity_name) = @_;
+  my $list = sub { Voxgig::Struct::islist($_[0]) ? @{ $_[0] } : () };
+  my $parts = sub { $list->(ProjectNameHelpers::gp($_[0], 'parts')) };
+  my $terminal = sub { my @parts = $parts->($_[0]); (@parts && $parts[-1] =~ /\A\{/) ? 1 : 0 };
+  my $fallback;
+  for my $opname (qw(load remove update patch)) {
+    my @points = $list->(ProjectNameHelpers::gpath($config, ['entity', "$entity_name", 'op', $opname, 'points']));
+    my @canonical = grep { !defined ProjectNameHelpers::gpath($_, ['select', '$action']) } @points;
+    my $best;
+    for my $pt (@canonical ? @canonical : @points) {
+      my $better = !defined $best || ($terminal->($pt) != $terminal->($best) ? $terminal->($pt) :
+        scalar(my @a = $parts->($pt)) < scalar(my @b = $parts->($best)));
+      $best = $pt if $better;
+    }
+    next unless defined $best;
+    my @names = _path_params($best);
+    return $names[-1] if $terminal->($best) && @names;
+    my @reqd = grep { ProjectNameHelpers::is_true(ProjectNameHelpers::gp($_, 'reqd')) }
+      $list->(ProjectNameHelpers::gpath($best, ['args', 'query']));
+    return ProjectNameHelpers::gp($reqd[0], 'name') if 1 == @reqd;
+    $fallback //= $names[-1] if @names;
+  }
+  return $fallback // 'id';
+}
+
 our @ISA = ('ProjectNameBaseFeature');
 
 my $SLOT_CHUNK = 65536;
@@ -254,8 +292,11 @@ sub init {
     if (Voxgig::Struct::islist($path) && 2 == @$path
       && Voxgig::Struct::ismap($val) && defined $key) {
       $val->{id} = $key;
-      my $id_field = declared_id_field($ctx->{config}, $path->[0]);
-      $val->{$id_field} = $key if defined $id_field;
+      my $declared = declared_id_field($ctx->{config}, $path->[0]) // '';
+      for my $id_field (own_id_fields($ctx->{config}, $path->[0])) {
+        # A seed that says what its route's parameter holds keeps it.
+        $val->{$id_field} = $key if $id_field eq $declared || !defined $val->{$id_field};
+      }
     }
     return $val;
   });
@@ -378,8 +419,9 @@ sub init {
       my $ent = Voxgig::Struct::clone(_record($fctx->{reqdata}));
       if (Voxgig::Struct::ismap($ent)) {
         $ent->{id} = $id;
-        my $id_field = declared_id_field($fctx->{config}, $op->{entity});
-        $ent->{$id_field} = $id if defined $id_field && !defined $ent->{$id_field};
+        for my $id_field (own_id_fields($fctx->{config}, $op->{entity})) {
+          $ent->{$id_field} = $id unless defined $ent->{$id_field};
+        }
         $entmap->{"$id"} = $ent if defined $id && !ref $id;
         Voxgig::Struct::delprop($ent, '$KEY');
         my $out = Voxgig::Struct::clone($ent);

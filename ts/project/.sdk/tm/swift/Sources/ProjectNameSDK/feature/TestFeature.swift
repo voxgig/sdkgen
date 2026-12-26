@@ -79,6 +79,45 @@ private func testDeclaredIdField(_ config: VMap?, _ entityName: String) -> Strin
   return field
 }
 
+// The keys besides `id` a record is found by: declared field, then route
+// parameter.
+private func testOwnIdFields(_ config: VMap?, _ entityName: String) -> [String] {
+  let declared = testDeclaredIdField(config, entityName)
+  let route = testRouteIdField(config, entityName)
+  return (declared.map { [$0] } ?? []) + ("id" == route || route == declared ? [] : [route])
+}
+
+// The parameter the entity's own route ends in, else the one query parameter
+// it requires. A route that ends in a literal gives its last parameter, where
+// no operation has a better answer.
+private func testRouteIdField(_ config: VMap?, _ entityName: String) -> String {
+  func terminal(_ point: Value) -> Bool {
+    return (gp(point, "parts").asList?.items.last?.asString ?? "").hasPrefix("{")
+  }
+  func depth(_ point: Value) -> Int {
+    return gp(point, "parts").asList?.items.count ?? 0
+  }
+
+  var fallback: String? = nil
+  for opname in ["load", "remove", "update", "patch"] {
+    let points = gpath(config, "entity", entityName, "op", opname, "points").asList?.items ?? []
+    let canonical = points.filter { isNil(gpath($0, "select", "$action")) }
+    let routes = canonical.isEmpty ? points : canonical
+    guard var best = routes.first else { continue }
+    for point in routes {
+      if terminal(point) != terminal(best) ? terminal(point) : depth(point) < depth(best) {
+        best = point
+      }
+    }
+    let names = testPathParams(best.asMap)
+    if terminal(best), let last = names.last { return last }
+    let reqd = (gpath(best, "args", "query").asList?.items ?? []).filter { gp($0, "reqd").asBool == true }
+    if 1 == reqd.count, let name = gp(reqd[0], "name").asString { return name }
+    fallback = fallback ?? names.last
+  }
+  return fallback ?? "id"
+}
+
 // The record the mock keeps: the request data without `$body`, which only the
 // wire carries.
 private func testRecord(_ reqdata: VMap) -> VMap {
@@ -480,9 +519,12 @@ public final class TestFeature: BaseFeature {
     // Ensure entity ids are correct.
     _ = walk(.map(entity), { key, val, _, path in
       if path.count == 2, val.isMap, key.asString != nil {
-        val.asMap!.entries["id"] = .string(strkey(key))
-        if let idField = testDeclaredIdField(ctx.config, path[0]) {
-          val.asMap!.entries[idField] = .string(strkey(key))
+        let rec = val.asMap!
+        rec.entries["id"] = .string(strkey(key))
+        let declared = testDeclaredIdField(ctx.config, path[0])
+        // A seed that says what its route's parameter holds keeps it.
+        for idField in testOwnIdFields(ctx.config, path[0]) where idField == declared || isNil(gp(rec, idField)) {
+          rec.entries[idField] = .string(strkey(key))
         }
       }
       return val
@@ -571,7 +613,7 @@ public final class TestFeature: BaseFeature {
         let ent = clone(.map(testRecord(ctx2.reqdata)))
         if let entm = ent.asMap {
           entm.entries["id"] = id
-          if let idField = testDeclaredIdField(ctx2.config, op.entity), isNil(entm.entries[idField] ?? .noval) {
+          for idField in testOwnIdFields(ctx2.config, op.entity) where isNil(gp(entm, idField)) {
             entm.entries[idField] = id
           }
           if let idStr = id.asString { entmap.entries[idStr] = .map(entm) }

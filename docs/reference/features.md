@@ -944,7 +944,9 @@ as a bare entity. A list whose response transform is
 out of an item of its own, so the mock answers it with each record wrapped
 as `{ customer: {...} }`. It also seeds each record under the entity's real
 identifier as the API names it, not a hardcoded `id`, so an API keyed on
-`record_id` behaves like itself.
+`record_id` behaves like itself. Where the entity's own endpoint names its
+parameter otherwise, as `/nova/{nova_id}` does, a record that is seeded or
+created without `nova_id` holds its key there as well.
 
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
