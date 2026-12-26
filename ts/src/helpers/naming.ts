@@ -110,6 +110,23 @@ function constructorNames(entityColl: any, key: string, form: (cls: string) => s
 }
 
 
+// The member a type declares for each of `names`, as `form` writes it: a name
+// that is its own form keeps it, and one that meets it is numbered from 2.
+function memberNames(names: string[], form: (name: string) => string): string[] {
+  const taken = new Set(names.filter((name) => name === form(name)))
+  return names.map((name) => {
+    const base = form(name)
+    if (name === base) return name
+    let member = base
+    for (let n = 2; taken.has(member); n++) {
+      member = base + n
+    }
+    taken.add(member)
+    return member
+  })
+}
+
+
 type MatchTypeRule = {
   // Other names the language declares beside each entity's types.
   held?: (entityColl: any) => string[]
@@ -248,6 +265,7 @@ export {
   entityNames,
   constructorNames,
   matchTypeNames,
+  memberNames,
   prefixLeadingDigit,
   safeNames,
   typeNames,

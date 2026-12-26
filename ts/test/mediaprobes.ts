@@ -108,6 +108,15 @@ const ROUTED_ARGS = `
 
 const ROUTED_BODY = 'bf: ["lang", "locale", "theme", "title", "version"]'
 
+// Arguments whose declared names are no identifiers, a keyword, or one word
+// spelled in several ways, or open as the runtime's own keys do.
+const NAMED_ARGS = `
+        header: [${arg('header', 'X-Request-Id', 'X-Request-Id')}]
+        cookie: [${arg('cookie', 'session-id', 'session-id')}]
+        query: [${['$top', 'class', 'filter.name', 'pageSize', 'page[size]', 'page_size']
+    .map((name) => arg('query', name, name)).join(' ')}]`
+
+
 function cardPoint(method: string, path: string, param: string, segs: string, args: string) {
   return `{
         g: { params: [${param}] ${args} }
@@ -135,7 +144,7 @@ const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: 
 const MEDIA_MODEL =
   entity('cat', {
     load: point('GET', '/cat/{id}', CATAAS_RS),
-    list: point('GET', '/cat', JSON_RS),
+    list: point('GET', '/cat', JSON_RS, undefined, NAMED_ARGS),
     create: point('POST', '/cat', `rb: { kind: "raw", media: "application/pdf", binary: true,
           alternatives: [ { kind: "raw", media: "image/png", binary: true } ] }
         ${JSON_RS}`),
@@ -199,6 +208,21 @@ const MEDIA_CASES: MediaCase[] = [
     name: 'a JSON-only response asks for JSON',
     entity: 'cat', op: 'list', input: {},
     expect: { method: 'GET', path: '/cat', accept: 'application/json' },
+  },
+  {
+    name: 'an argument goes out under the name its parameter declares, whatever characters it has',
+    entity: 'cat', op: 'list',
+    input: {
+      $top: '5', class: 'c', 'filter.name': 'n', pageSize: '4', 'page[size]': '2', page_size: '3',
+      'X-Request-Id': 'r1', 'session-id': 's1',
+    },
+    expect: {
+      method: 'GET', path: '/cat', accept: 'application/json',
+      headers: { 'x-request-id': 'r1' },
+      cookies: ['session-id=s1'],
+      query: { $top: '5', class: 'c', 'filter.name': 'n', pageSize: '4', 'page[size]': '2', page_size: '3' },
+      queryAbsent: ['X-Request-Id', 'session-id'],
+    },
   },
   {
     name: 'no JSON asks for every declared type, in order',

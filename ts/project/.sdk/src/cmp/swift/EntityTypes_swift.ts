@@ -5,7 +5,7 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -17,14 +17,13 @@ import { swiftVarName , swiftTargetDir, swiftTestDir } from './utility_swift'
 import { LANG, swiftTypeName } from './Language_swift'
 
 
-// One Swift struct property line. `optional` -> `T?`. Property names are
-// keyword-safe + lowerCamelCase via swiftVarName; duplicates are dropped by the
-// caller so a struct never declares the same property twice.
-function propLine(name: string, sentinel: any, optional: boolean): string {
-  const st = canonToType(sentinel, LANG)
-  const typ = optional ? `${st}?` : st
-  const sent = /^\w+$/.test(name) ? '' : '  // ' + JSON.stringify(name)
-  return `  public var ${swiftVarName(name)}: ${typ}${sent}\n`
+// One Swift struct property line. `optional` -> `T?`, and the name on the wire
+// where the property's is another.
+function propLine(prop: string, it: any): string {
+  const st = canonToType(it.type, LANG)
+  const typ = it.optional ? `${st}?` : st
+  const sent = it.name === prop ? '' : '  // ' + JSON.stringify(it.name)
+  return `  public var ${prop}: ${typ}${sent}\n`
 }
 
 
@@ -32,14 +31,9 @@ function emitStruct(comment: string, typeName: string, items: any[]): void {
   Content(`${comment}
 public struct ${typeName} {
 `)
-  const seen = new Set<string>()
-  items.forEach((it: any) => {
-    if (null == it || null == it.name) return
-    const ident = swiftVarName(it.name)
-    if ('' === ident || seen.has(ident)) return
-    seen.add(ident)
-    Content(propLine(it.name, it.type, !!it.optional))
-  })
+  const named = items.filter((it: any) => null != it?.name)
+  memberNames(named.map((it: any) => it.name), (name) => swiftVarName(name) || 'f')
+    .forEach((prop, i) => Content(propLine(prop, named[i])))
   Content(`}
 
 `)

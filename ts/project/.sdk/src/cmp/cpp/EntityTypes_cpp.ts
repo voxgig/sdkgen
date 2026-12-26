@@ -4,7 +4,7 @@
 import {
   cmp, each, names,
   File, Content,
-  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions,
+  canonToType, memberNames, opTypeName, opTypeShape, warnEntityTypeCollisions,
   deriveEntityNames,
 } from '@voxgig/sdkgen'
 
@@ -39,14 +39,8 @@ function otherNames(items: any[]): string {
 
 
 function emitStruct(typeName: string, items: any[], log?: any): void {
-  const seen = new Set<string>()
-  const usable = items.filter((it: any) => {
-    if (!it || null == it.name || !cppIdent(it.name) || seen.has(cppMember(it.name))) {
-      return false
-    }
-    seen.add(cppMember(it.name))
-    return true
-  })
+  const usable = items.filter((it: any) => null != it?.name && cppIdent(it.name))
+  const members = memberNames(usable.map((it: any) => it.name), cppMember)
 
   items.forEach((it: any) => {
     if (it && null != it.name && !cppIdent(it.name) && log && log.warn) {
@@ -70,10 +64,11 @@ function emitStruct(typeName: string, items: any[], log?: any): void {
 
   Content(`struct ${typeName} {
 `)
-  usable.forEach((it: any) => {
-    const opt = !it.optional ? '' : '  // optional' +
-      (null == it.requiredBy ? '' : '; required by ' + it.requiredBy.join(', '))
-    Content(`  ${canonToType(it.type, LANG)} ${cppMember(it.name)};${opt}
+  usable.forEach((it: any, i: number) => {
+    const by = null == it.requiredBy ? '' : '; required by ' + it.requiredBy.join(', ')
+    const notes = [it.optional ? 'optional' + by : '',
+      it.name === members[i] ? '' : JSON.stringify(it.name)].filter((note) => '' !== note).join('; ')
+    Content(`  ${canonToType(it.type, LANG)} ${members[i]};${'' === notes ? '' : '  // ' + notes}
 `)
   })
   Content(`};

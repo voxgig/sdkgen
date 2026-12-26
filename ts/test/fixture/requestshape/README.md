@@ -9,6 +9,7 @@ generation, as a project's build does.
 | Operation | What its request holds |
 | --- | --- |
 | `Item` create | A multipart body, answered by another shape |
+| `Item` list | Arguments whose declared names are no identifiers, a word a language reserves, or one word in two spellings |
 | `Transcript` create | Multipart parts whose names are not identifiers, two of them files |
 | `Order` create | A form body beside an answer that requires more |
 | `Snapshot` create, `Session` create | A raw body, and no body: neither has a name to type |

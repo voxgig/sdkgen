@@ -23,6 +23,8 @@ function tsc(root: string, ...args: string[]): { status: number | null, out: str
 // out. A body no definition names holds the record's fields, all optional.
 const REQUESTS: Record<string, string[]> = {
   ItemCreateData: ['box_id', 'files', 'extraTag?', 'note?'],
+  ItemListMatch: ['box_id', '$top', 'class', 'page[size]', 'X-Request-Id', 'filter.name?', 'pageSize?',
+    'page_size?', 'session-id?'],
   OrderCreateData: ['currency', 'expand[]?', 'line-count?'],
   SessionCreateData: ['id?', 'note?', 'token?'],
   PosterCreateData: ['title', 'art?', 'team_id?'],
@@ -53,7 +55,7 @@ const CONTENT_PY = 'bytes | bytearray | memoryview | BinarySourceBase'
 // body of a snapshot, where the target's member can have that name.
 const ART: Record<string, string[]> = {
   c: ['BinarySource art;  // optional', 'voxgig_value*art;  // optional', 'char*art;',
-    'BinarySource _body;  // optional; "$body"'],
+    'BinarySource body;  // optional; "$body"'],
   cpp: ['std::string art;  // optional', 'Value art;  // optional', 'std::string art;', ''],
   csharp: ['public byte[]? art { get; init; }', 'public object? art { get; init; }',
     'public string art { get; init; }', ''],
@@ -73,7 +75,7 @@ const ART: Record<string, string[]> = {
   rb: ['# @!attribute [rw] art @return [String, nil]', '# @!attribute [rw] art @return [Object, nil]',
     '# @!attribute [rw] art @return [String]', '# @!attribute [rw] $body @return [String, nil]'],
   rust: ['pub art: Option<Vec<u8>>,', 'pub art: Option<Value>,', 'pub art: String,',
-    'pub _body: Option<Vec<u8>>,  // "$body"'],
+    'pub body: Option<Vec<u8>>,  // "$body"'],
   scala: ['art: Array[Byte]', 'art: Object', 'art: String', ''],
   swift: ['public var art: Data?', 'public var art: Value?', 'public var art: String',
     'public var body: Data?  // "$body"'],
@@ -85,6 +87,10 @@ const ART: Record<string, string[]> = {
 // one that carries the client's own credential has none, nor has a read of
 // bytes, whose handle takes no argument.
 const CARRIED: Record<string, string[]> = {
+  Item: [
+    '| `X-Request-Id` | header `X-Request-Id` | `list` | Yes |',
+    '| `session-id` | cookie `session-id` | `list` | No |',
+  ],
   Job: ['| `Idempotency-Key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
   Photo: ['| `X-Tenant` | header `X-Tenant` | `update` | Yes |'],
   Thing: [
@@ -222,6 +228,8 @@ describe('a request is typed by its own definition, not by the record it answers
 
 const TYPEDEFS = `// @ts-check
 const { binary } = require('./utility/BinaryUtility')
+/** @type {import('./RequestsTypes').ItemListMatch} */
+exports.items = { box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, pageSize: 4, 'X-Request-Id': 'r1' }
 /** @type {import('./RequestsTypes').ItemCreateData} */
 exports.item = { box_id: 'b1', files: ['a'], note: 'n' }
 /** @type {import('./RequestsTypes').TranscriptCreateData} */
@@ -291,6 +299,17 @@ export async function content(client: RequestsSDK, bytes: Uint8Array, blob: Blob
   await client.Poster().update({ id: 'p1', art: { id: 'b1' } })
   // @ts-expect-error a raw body takes no number
   await client.Snapshot().create({ $body: 1 })
+}
+
+// An argument has the name the definition declares, in whatever characters.
+export async function named(client: RequestsSDK) {
+  await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, 'X-Request-Id': 'r1',
+    pageSize: 4, page_size: 3, 'filter.name': 'n', 'session-id': 's1' })
+  // @ts-expect-error the definition requires page[size]
+  await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', pageSize: 2, 'X-Request-Id': 'r1' })
+  await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', 'page[size]': 2, 'X-Request-Id': 'r1',
+    // @ts-expect-error and declares no filter_name
+    filter_name: 'n' })
 }
 
 // The definition names no member of these.
@@ -432,8 +451,11 @@ describe('ts: the calls of a request typed by its own definition', () => {
       const names = [...body.matchAll(/ name="([^"]+)"/g)].map((part) => part[1])
         .concat(body.startsWith('{') ? Object.keys(JSON.parse(body)) : [])
       const held = body.split(Buffer.from(FILE).toString('latin1')).length - 1
-      sent.push([req.method, req.url, ...['Idempotency-Key', 'X-Session-Affinity', 'Cookie'].flatMap((name) =>
-        null == req.headers[name.toLowerCase()] ? [] : [name + '=' + req.headers[name.toLowerCase()]]),
+      const url = new URL(req.url!, 'http://requests.test')
+      const query = [...url.searchParams].map(([name, value]) => name + '=' + value).sort().join('&')
+      sent.push([req.method, url.pathname + ('' === query ? '' : '?' + query),
+        ...['Idempotency-Key', 'X-Session-Affinity', 'X-Request-Id', 'Cookie'].flatMap((name) =>
+          null == req.headers[name.toLowerCase()] ? [] : [name + '=' + req.headers[name.toLowerCase()]]),
         [...new Set(names)].filter((name) => !['id', 'box_id'].includes(name)).sort().join(',')]
         .filter((text) => '' !== text).join(' ') + (0 < held ? ` with ${held} files` : ''))
       res.setHeader('content-type', 'application/json')
@@ -447,6 +469,8 @@ describe('ts: the calls of a request typed by its own definition', () => {
           apikey: 'K', base: 'http://127.0.0.1:' + (server.address() as any).port, feature: { validate: { active } },
         })
         const file = Uint8Array.from(FILE)
+        await client.Item().list({ box_id: 'b1', $top: 5, class: 'a', 'filter.name': 'n', pageSize: 4,
+          'page[size]': 2, page_size: 3, 'X-Request-Id': 'r1', 'session-id': 's1' })
         await client.Item().create({ box_id: 'b1', files: ['a'], note: 'n' })
         await client.Transcript().create({ file, 'photo-file': new Blob([file]), 'granularities[]': ['word'],
           'image[]': [client.binary.bytes(file), file] })

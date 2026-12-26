@@ -6140,8 +6140,10 @@ does. Several targets removed it.
 ## Upgrade to 5.6.0
 
 5.6.0 reads a model built by apidef 11 as well as one built by apidef 9 or 10.
-A project that stays on apidef 9 or 10 needs do nothing beyond
-[the safe path](#the-safe-path).
+A project that stays on apidef 9 or 10 follows
+[the safe path](#the-safe-path), and its requests stay as they are. Only
+[members of some type modules](#expect-other-members-in-the-type-modules-of-c-rust-swift-c-and-java)
+change for it.
 
 ### Move apidef to 11 with this release, not before
 
@@ -6150,25 +6152,114 @@ excludes. Each release from 5.4.0 to 5.5.0 accepts versions below 11.0.0 alone,
 so a project that installs one of them beside apidef 11 fails at `npm install`
 with a peer conflict. Move the generator first, by the safe path.
 
-Then move apidef, with a new install rather than an update of the old one:
+Then read which `@tabnas/jsonic` the project holds:
+
+```bash
+node -p "require('./node_modules/@tabnas/jsonic/package.json').version"
+```
+
+From 0.7.12, which a project first installed with apidef 10.1.0 holds, an
+ordinary install moves apidef:
 
 ```bash
 npm pkg set 'devDependencies.@voxgig/apidef=~11.1.0'
-rm -rf node_modules package-lock.json
 npm install
 npx voxgig-sdkgen doctor
 npm run generate
 ```
 
-apidef 11 needs a newer `@tabnas/parser` than the one that `aontu` pins. An
-update keeps the version of each package that the lockfile or `node_modules`
-holds, so `aontu` can be left with a grammar of one version on a parser of
-another. Every command that reads the model then stops with this error, and a
-new install repairs it:
+An older version, which a lockfile or a `node_modules` from apidef 10.0.0 or
+before holds, needs a new install. Delete both before `npm install`:
+
+```bash
+rm -rf node_modules package-lock.json
+```
+
+apidef needs a newer `@tabnas/parser` than the one that `aontu` pins, and an
+ordinary install keeps the version of each package that the project holds. The
+older `@tabnas/jsonic` is then left on the newer parser, and every command that
+reads the model stops with this error, which a new install repairs:
 
 ```text
 [jsonic/unexpected]: unexpected character(s):
 ```
+
+### Pass arguments under the names the API declares
+
+From apidef 11, a query, header or cookie argument has the name that its
+parameter declares. Earlier versions write the name in snake case and in the
+singular:
+
+| The definition declares | apidef 9 and 10 | apidef 11 |
+|---|---|---|
+| the query parameter `include_sources` | `include_source` | `include_sources` |
+| the query parameter `pageSize` | `page_size` | `pageSize` |
+| the query parameter `filter[name]` | `filter_name` | `filter[name]` |
+| the header `X-Request-Id` | `x_request_id` | `X-Request-Id` |
+| the cookie `session-id` | `session_id` | `session-id` |
+
+The URL and the headers of a request stay the same, for each argument was
+always sent under its declared name. A path parameter keeps its argument's
+name too. So once apidef has moved, change every call that passes one of these
+arguments:
+
+```ts
+// before
+await client.Item().list({ box_id: 'b1', page_size: 10, x_request_id: 'r1' })
+
+// after
+await client.Item().list({ box_id: 'b1', pageSize: 10, 'X-Request-Id': 'r1' })
+```
+
+Change the entries of the client's `params` option that give a query argument a
+default as well, unless they have the declared name already, and the project's
+own tests and documents. The diff of `.sdk/model/entity` after `generate` lists
+the names that changed, each on an `n:` line. The `or:` line that follows it
+holds the declared name.
+
+**No client refuses an earlier name.** A list, load or remove sends it as a
+query parameter that the API does not declare, and a create, update or patch
+sends it in the body. The types of `ts` report one that a call writes out in
+its argument.
+
+To keep an earlier name, rename the argument in the project's guide,
+`.sdk/model/guide/guide.aontu`, under the path and by the kind of parameter it
+is:
+
+```aontu
+guide: entity: item: path: "/boxes/{box_id}/items": rename: {
+  query: { include_sources: include_source }
+  header: { "X-Request-Id": x_request_id }
+  cookie: { "session-id": session_id }
+}
+```
+
+The request still sends the declared name. A rename that the guide already has
+for such an argument keeps working, whether its key is the declared name or the
+name that apidef 10 gave.
+
+A declared name need not be an identifier. A call passes it as a string key,
+`'page[size]'` in `ts`, and the typed structs of `go` hold it in a field's
+`json` tag. [Typed models](../reference/typed-models.md#names-in-a-type-module)
+lists what each type module declares for such a name.
+
+### Expect other members in the type modules of C, Rust, Swift, C++ and Java
+
+This part concerns a project on any version of apidef. The types of `c` and
+`rust` write a member's words in snake case, where they ran them together:
+
+| The model's name | Earlier member | 5.6.0 |
+|---|---|---|
+| `createdAt` | `createdat` | `created_at` |
+| `pageSize` | `pagesize` | `page_size` |
+| `expand[]` | `expand__` | `expand` |
+| `$body` | `_body` | `body` |
+
+Where two names met in one member, as `page[size]` and `page_size` did, a type
+of `c`, `rust`, `swift`, `cpp` or `java` left the second out. It now numbers one
+of the two, `page_size2`, and a comment gives the name on the wire. No operation
+takes one of these types, so only code of the project's own that builds or reads
+one has to change.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

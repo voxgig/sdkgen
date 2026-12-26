@@ -109,8 +109,10 @@ the result.
      `$body`, always optional. `opRequestShape` gives neither: an example
      shows the text, which every target sends as the part's content.
    - **Headers and cookies are arguments** — the header and cookie params of
-     a point follow every other member, each under its snake-cased name and
-     required as the definition says. Each such item of `opTypeShape` names
+     a point follow every other member, each under its name in the model and
+     required as the definition says. From apidef 11 that is the name the
+     definition declares, as `X-Request-Id`, and earlier versions write it in
+     snake case. Each such item of `opTypeShape` names
      where it goes (`in`) and what it is called there (`wire`), which the
      REFERENCE lists. The fact pass marks the ones that a client sends by
      itself, as the `fact.sent` of the param. One marked `credential` carries
@@ -166,18 +168,44 @@ the result.
    from create-sdkgen 0.31.1, but one scaffolded earlier generates it for
    every entity, and a project keeps its `Root.ts` until it re-scaffolds:
    without a type for each inactive entity, such a project does not
-   compile. Fields whose names have no legal identifier form in
-   the language are omitted **with a warning**
-   (`point: entity-types-skip-field`); ts/js quote such keys instead. A
-   form's part often has such a name, as `expand[]` has. Where a language
-   omits it, the comment of the request type names it and says whether it is
-   required. Where a language writes another form of it, as `c`, `rust` and
-   `swift` do, the member's comment gives the name on the wire.
+   compile. [Names in a type module](#names-in-a-type-module) says what an
+   emitter does with a name that is no identifier in its language.
    `ts/test/entitytypes.test.ts` renders each emitter against a fixture
    model (inactive entity, fieldless entity, non-identifier field, `$NULL`
    field, `$ONE` union) and asserts on the output. It also runs one fixture
    through all of them and fails when an entity's data type lacks a field
    of its model, or when a load with no `id` route requires `id`.
+
+## Names in a type module
+
+A field or an argument has the name the API gives it, and many are no
+identifier in any language: a form's part `expand[]`, a query parameter
+`page[size]` or `$top`, a header `X-Request-Id`. A call passes such a name as
+it is, as a key of the map it sends. What the type declares depends on the
+language:
+
+| Targets | A name that is no identifier | A reserved word |
+| --- | --- | --- |
+| ts, js, rb, lua, elixir | quoted, `"page[size]"` | kept |
+| py | quoted | quoted |
+| go | its words in camel case, `PageSize`, beside the name in the `json` tag | the same, `For` |
+| c, rust | its words in snake case, `page_size`, and a comment with the name | `for_`, and a comment with the name |
+| swift | its words in camel case, `pageSize`, and a comment with the name | `for_`, and a comment with the name |
+| cpp, java | left out, and named in the type's comment | `for_`, and a comment with the name |
+| csharp | left out, and named in the type's comment | `@for` |
+| kotlin, scala | left out, and named in the type's comment | backquoted |
+| php | left out, and named in the type's comment | kept |
+
+The type's comment also says which of the names it leaves out are required.
+Each of those targets but `php` logs a warning for each name too
+(`point: entity-types-skip-field`), as `go` does for a name that a `json` tag
+cannot hold, such as one with a comma.
+
+Names that meet in one form are told apart by a number. In `c`, `pageSize`,
+`page[size]` and `page_size` give `page_size2`, `page_size3` and `page_size`,
+since a name that is its own form keeps it.
+[`memberNames`](./api.md) decides this for `c`, `rust`, `swift`, `cpp` and
+`java`, and `go` numbers its fields in the order of the type.
 
 ## File content
 
