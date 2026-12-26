@@ -5,7 +5,7 @@ import {
 } from '@voxgig/struct'
 
 import {
-  sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption, credentialIds,
+  sdkName, canonScalarKey, requiredItems, envName, fact, clientPairs, serverVariableOption, credentialIds,
   exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
@@ -187,11 +187,12 @@ function cOptions(pairs: OptionPairs, nested: boolean = false): string {
 
 
 // The quick start's client: the constructor refuses a templated URL it has
-// no value for.
-function quickClient(model: any, ident: string, showKey: boolean, showSecret: boolean): string {
+// no value for, and a client without an option the model requires.
+function quickClient(model: any, target: any, ident: string, showKey: boolean,
+  showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ? [[credId, `v_str(getenv("${envName(model)}_APIKEY"))`] as [string, any]] : []),
     ...(showSecret && null != secretId ? [[secretId, `v_str(getenv("${envName(model)}_SECRET"))`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),

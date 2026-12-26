@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -296,12 +296,12 @@ local result, err = client:${ent.Name}():create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `  ${luaKey(it.name)} = ${luaLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '  -- ')
 
             Content(`\`\`\`lua
 local result, err = client:${ent.Name}():${opname}({
-${updateLines}  -- ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-})
+${updateLines}})
 \`\`\`
 
 `)

@@ -8,7 +8,6 @@
 #ifndef SDK_FEATURE_IDEMPOTENCY_HPP
 #define SDK_FEATURE_IDEMPOTENCY_HPP
 
-#include <cctype>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -65,7 +64,7 @@ private:
   std::mutex lock;
 
   static std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper((unsigned char)c));
+    for (auto& c : s) c = ascii::upper(c);
     return s;
   }
 

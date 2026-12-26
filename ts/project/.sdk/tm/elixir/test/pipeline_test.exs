@@ -79,13 +79,15 @@ defmodule ProjectName.PipelineTest do
   # make_options resolves the feature add-order into the table's featureorder
   # slot: a map defaults test-first (so the test mock is the base transport),
   # an explicit array preserves the developer order, and a map without test is
-  # deterministic (names sorted). The config declares each feature named here:
-  # make_options refuses any other.
+  # deterministic (names sorted). The config declares each feature named here,
+  # and the server the options name: make_options refuses any other.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
-    S.setprop(ctx, "options", Omni.at_path(S.jm(["feature", feature])))
+    options = Omni.at_path(S.jm(["feature", feature]))
+    server = S.jm(["name", O.walk(options, Omni.path_of("server.name")), "url", "https://order.example.test"])
+    S.setprop(ctx, "options", options)
     generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
-    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
+    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "servers", S.jt([server]), "feature", generated]))
     {Omni.at_home(Utility.make_options(ctx)), H.or_(O.option(ctx, O.derived("featureorder")), [])}
   end
 
@@ -734,6 +736,58 @@ defmodule ProjectName.PipelineTest do
   test "the JSON reader joins an escaped surrogate pair and reads a lone half as U+FFFD" do
     text = ~S("\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603")
     assert ProjectName.Json.parse(text) == "\u{1F600} \uFFFD \uFFFD \uFFFDA \u00E9\u2603"
+  end
+
+  # === prepare_body ===
+
+  # The point is what the generated config holds for an update whose definition
+  # declares no body.
+  defp undeclared_body(data, call \\ nil) do
+    ctx = make_ctx(client(), "update")
+    arg = fn kind, name, orig -> [%{"name" => name, "orig" => orig, "kind" => kind}] end
+
+    S.setprop(ctx, "op", H.deep(%{"name" => "update", "input" => "data"}))
+
+    S.setprop(
+      ctx,
+      "point",
+      H.deep(%{
+        "method" => "PUT",
+        "parts" => ["thing", "{id}", "seen"],
+        "params" => ["id"],
+        "args" => %{
+          "params" => arg.("param", "id", "id"),
+          "header" => arg.("header", "trace", "X-Trace"),
+          "query" => arg.("query", "full", "full"),
+          "path" => [%{"name" => "id"}]
+        },
+        "transform" => %{"req" => "`reqdata`", "res" => "`body`"},
+        "body" => %{"kind" => "none"}
+      })
+    )
+
+    S.setprop(ctx, "reqdata", H.deep(data))
+    if call != nil, do: S.setprop(S.getprop(ctx, "ctrl"), "headers", H.deep(call))
+
+    S.setprop(ctx, "spec", spec_of(%{"headers" => call || %{"content-type" => "application/json"}}))
+
+    {Utility.prepare_body(ctx), Map.new(H.entries(S.getprop(S.getprop(ctx, "spec"), "headers"))),
+     S.getprop(Utility.prepare_params(ctx), "id")}
+  end
+
+  test "prepare_body an operation that declares no body sends its arguments without one" do
+    assert undeclared_body(%{"id" => "t1", "trace" => "a1", "full" => true}) == {nil, %{}, "t1"}
+  end
+
+  test "prepare_body without a body, the content type a call passes itself stays" do
+    own = %{"Content-Type" => "text/plain"}
+    assert undeclared_body(%{"id" => "t1"}, own) == {nil, own, "t1"}
+  end
+
+  test "prepare_body a name beyond the arguments is sent as the body" do
+    {body, headers, "t1"} = undeclared_body(%{"id" => "t1", "trace" => "a1", "note" => "n"})
+    assert H.entries(body) == [{"note", "n"}]
+    assert headers == %{"content-type" => "application/json"}
   end
 
   # === make_url ===

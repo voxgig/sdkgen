@@ -31,6 +31,7 @@ local ProjectNameError = require("core.error")
 local base64 = require("utility.clean").base64
 
 local CONFIG = require("config_shared")()
+local ascii = require("utility.ascii")
 
 
 local ALLOW = {
@@ -44,7 +45,7 @@ local ALLOW = {
 local function transport_resp(status, data, headers)
   local h = {}
   for k, v in pairs(headers or {}) do
-    h[string.lower(k)] = v
+    h[ascii.lower(k)] = v
   end
   return {
     status = status,
@@ -78,12 +79,15 @@ describe("pipeline", function()
     -- or a map (defaults test-first); make_options records the resolved order
     -- in the option table.
 
-    -- The config declares each feature named here: make_options refuses any other.
+    -- The config declares each feature named here, and the server the options
+    -- name: make_options refuses any other.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
       ctx.options = runner.at_path({ feature = feature })
-      ctx.config = { options = {}, feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
+      local named = runner.walk(ctx.options, runner.path_of("server.name"))
+      ctx.config = { options = {}, servers = { { name = named, url = "https://order.example.test" } },
+        feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
       ctx.utility.make_options(ctx)
       return table.concat(optionmod.option(ctx, optionmod.DERIVED.featureorder), ",")
     end
@@ -345,9 +349,9 @@ describe("pipeline", function()
       for name in pairs(client:get_root_ctx().config.entity or {}) do
         table.insert(names, name)
       end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do
-        local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+        local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
         local ok, ent = pcall(function() return client[accessor](client) end)
         if ok and type(ent) == "table" and type(ent.make) == "function" then
           return ent
@@ -553,6 +557,61 @@ describe("pipeline", function()
   end)
 
 
+  describe("prepareBody", function()
+
+    -- The point is what the generated config holds for an update whose
+    -- definition declares no body.
+    local function undeclared_body_spec(data, call)
+      local ctx = base_ctx({
+        opname = "update",
+        op = Operation.new({ name = "update", entity = "x", input = "data" }),
+      })
+      ctx.point = {
+        method = "PUT", parts = { "thing", "{id}", "seen" }, params = { "id" },
+        args = {
+          params = { { name = "id", orig = "id", kind = "param" } },
+          header = { { name = "trace", orig = "X-Trace", kind = "header" } },
+          query = { { name = "full", orig = "full", kind = "query" } },
+          path = { { name = "id" } },
+        },
+        transform = { req = "`reqdata`", res = "`body`" },
+        body = { kind = "none" },
+      }
+      ctx.reqdata = data
+      ctx.ctrl.headers = call
+      local headers = {}
+      for k, v in pairs(call or { ["content-type"] = "application/json" }) do
+        headers[k] = v
+      end
+      ctx.spec = Spec.new({ headers = headers })
+      ctx.spec.params = ctx.utility.prepare_params(ctx)
+      ctx.spec.body = ctx.utility.prepare_body(ctx)
+      return ctx.spec
+    end
+
+    it("an operation that declares no body sends its arguments without one", function()
+      local spec = undeclared_body_spec({ id = "t1", trace = "a1", full = true })
+      assert.is_nil(spec.body)
+      assert.are.same({}, spec.headers)
+      assert.are.equal("t1", spec.params["id"])
+    end)
+
+    it("without a body, the content type a call passes itself stays", function()
+      local spec = undeclared_body_spec({ id = "t1" }, { ["Content-Type"] = "text/plain" })
+      assert.is_nil(spec.body)
+      assert.are.same({ ["Content-Type"] = "text/plain" }, spec.headers)
+    end)
+
+    it("a name beyond the arguments is sent as the body", function()
+      local spec = undeclared_body_spec({ id = "t1", trace = "a1", note = "n" })
+      assert.are.equal("n", spec.body["note"])
+      assert.is_nil(spec.body["id"])
+      assert.is_nil(spec.body["trace"])
+      assert.are.same({ ["content-type"] = "application/json" }, spec.headers)
+    end)
+  end)
+
+
   describe("makeFetchDef", function()
 
     it("guards a missing spec", function()
@@ -607,6 +666,12 @@ describe("pipeline", function()
       assert.are.equal("https://api.test/v1?name=michael", url_for("https://api.test/v1", "", { name = "michael" }))
       assert.are.equal("https://api.test/pets", url_for("https://api.test", "pets"))
       assert.are.equal("base-/p", url_for("base-", "p"))
+    end)
+
+    -- Many locales write 2.5 as 2,5.
+    it("writes a fraction with a point, whatever the locale", function()
+      assert.are.equal("https://api.test/?rate=2.5", url_for("https://api.test", "", { rate = 2.5 }))
+      assert.are.equal("https://api.test/?rate=0.1", url_for("https://api.test", "", { rate = 0.1 }))
     end)
 
     -- With no origin in the base, a path that starts with // names a host.
@@ -941,7 +1006,7 @@ describe("pipeline", function()
       if nil == cred then return end
       local kind = "" ~= cred.pair and "cookie" or ("query" == cred.where and "query" or "header")
       local name = "cookie" == kind and cred.pair:sub(1, -2) or cred.name
-      local upper = name:upper() == name and name:lower() or name:upper()
+      local upper = ascii.upper(name) == name and ascii.lower(name) or ascii.upper(name)
       local seeded = ({
         header = { ["x-other"] = "1", [upper] = "stale" },
         cookie = { Cookie = "other=1; " .. upper .. "=2; " .. name .. "=stale" },

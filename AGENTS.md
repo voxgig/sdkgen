@@ -539,11 +539,15 @@ Rules:
   Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
-  the client — no case may name an entity. Where the feature's generated
-  config names the operations it acts on (`ops`, as `paging` and `streaming`
-  do), the two are found among those, and the section is inert, by name, on an
-  SDK with none. `#READ`/`#WRITE` are a read and a
-  write of one entity, found the same way; a case using them skips, by name,
+  the client — no case may name an entity. Each is one that every feature of
+  the case acts on, by the lists in its generated config: `ops` names
+  operations, as `paging` and `streaming` do, and `methods` request methods, as
+  `cache` does, which keeps the answer to a GET alone. The runner reads the
+  method off the request the call sends, since a `list` may be a POST. A
+  section is inert, by name, on an SDK with no operation its feature acts on,
+  and a case skips, by name, where there are fewer than it drives.
+  `#READ`/`#WRITE` are a read sent as a GET and a write sent as anything else,
+  of one entity; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`
@@ -1266,6 +1270,24 @@ emitted broken source reached the fleet unchallenged.
   (`elixirTypeNames`, which the op fragments' comments read too).
   `test/elixir-types.test.ts` re-derives the Erlang table from
   `erl_internal` and compiles every name where a toolchain exists.
+- **A program may hold two generated SDKs, so what a program holds once
+  carries the SDK's name (#911).** A lua module, a php class, a ruby constant
+  and a cpp symbol are each one per program, and two SDKs that shared one sent
+  a key to the other API's server (lua, cpp) or stopped the program (php).
+  Generation puts the name in as it copies a template, so a template keeps the
+  short one: `ownModules` (lua), `phpNamespace` with `ownLibraries` (php),
+  `ownLibraries` (rb) and `ownNames` (cpp, an inline namespace), each in its
+  target's `utility_<t>.ts`. A COMPONENT writes the name itself, with
+  `luaPackage`, `phpNamespace` or `ownNamespace`, or, in cpp, by giving its
+  `Content` `{ replace: ownNames(model) }`, but never where the text holds JSON
+  data. A cpp file closes a shared namespace with its `// namespace` comment,
+  which the rule reads. The tests `<t>: two SDKs declare no name both`
+  (`generate.test.ts`) compare what two SDKs with every feature declare, and
+  the lanes `<t>: two generated SDKs in one program each send their own key`
+  run a pair. ocaml, elixir, swift and clojure still share names, and perl the
+  packages of its struct library: another library, station's port among them,
+  looks some of those up in the SDK, so a rename there is a change it must
+  follow.
 - **`ts/test/fixture/**` has its OWN compile lane.** `check-scaffold` covers
   `ts/project/.sdk/src/cmp/**` and nothing else, so the fixture PACKAGE's
   components — which are what an external author's components look like — had
@@ -1405,6 +1427,18 @@ emitted broken source reached the fleet unchallenged.
   `stream()` once attached a caller's `body` to the request under `body$`
   with a marker, and documented an upload that nothing sent;
   `ts/test/streamclaim.test.ts` fails on any line that names either again.
+- **An operation that declares no body sends none, and a write without a body
+  states its length.** `withPointParts` gives a point with `nb` the body kind
+  `none`, and each target's body step then drops a body that holds nothing
+  beyond the operation's arguments, and the client's `content-type` with it. A
+  name beyond them still goes out as JSON: a definition can have left its body
+  out, and an SDK does not drop in silence what a call passed. Only `nb` says
+  that a body is undeclared; a point without it says nothing. A transport sends
+  a `POST`, `PUT` or `PATCH` without a body under `Content-Length: 0`, since
+  some servers answer `411` to one that states no length, and adds no type,
+  where Ruby's `Net::HTTP` would declare a form. The media probe's server
+  (`ts/test/mediaprobes.ts`) refuses a write without a length, and one whose
+  empty body is declared as JSON, as Fastify does.
 - **The HTTP status is on the error, not just in `err.result`.** `err.status`
   (-1 when there was no response) plus a `notFound` predicate, so a consumer
   never couples itself to the internal shape of `result`.
@@ -1568,6 +1602,31 @@ emitted broken source reached the fleet unchallenged.
   prints `timeout: N abandoned attempt(s), 0 write(s) seen by the caller` and
   `cost: N timed out request(s) charged N attempt(s) to their operation, 0 to
   _.direct`, which its lane requires.
+- **A package installs every module its SDK holds, and only a lane that installs
+  it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
+  files `Makefile.PL` names, so a module neither names is missing from an
+  installed SDK alone, where no suite of a checkout looks: both packages once
+  installed a tenth of their files (#909). The rockspec lists what
+  `copiedFiles` (`helpers/copied.ts`) says the template `Copy` writes, and what
+  `generatedModules` in `Package_lua.ts` says the components do; a new generated
+  lua file goes there, and `test/generate.test.ts` compares the list with the
+  files. `Makefile.PL` looks for its files when it runs. The lanes under "an
+  installed package holds every module of its SDK" install each package and load
+  the SDK from there. The other targets' packages name whole folders.
+- **No template follows the machine's language.** Letter case, the text of a
+  number, a number read from text and the order of strings follow the locale:
+  in clojure, java, scala, kotlin and csharp from the start, in c, cpp and lua
+  once a program takes the system's. In Turkish the small letter of `I` is
+  `ı`, so a value under `AUTHORIZATION` went unmasked; in German 2.5 is `2,5`,
+  so a header number went out so and a price of 0.25 was read as 0 (#907). c,
+  cpp and lua have one helper each (`core/ascii.h`, `core/ascii.hpp`,
+  `utility/ascii.lua`); the JVM targets pass `Locale.ROOT`, and csharp the
+  invariant culture or an ordinal comparison. `test/localefree.test.ts` fails
+  on a call that follows the locale, in a template or in generated text, and
+  the `passes with every feature` lanes of c, cpp and lua run their suite again
+  in German, those of java, scala and csharp in Turkish. The vendored struct
+  folds a type's name by the locale until the next shared tag, so no client of
+  c, lua or clojure is built in Turkish before it.
 - **An elixir call runs in a struct scope, and what the scope made is freed
   when it ends.** The elixir struct port keeps a node as a row in an ETS
   table that nothing collects, so each entity operation, `direct`,
@@ -1630,6 +1689,8 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       ancestors.ts     `relations.ancestors` as its readers mean it: the
                        links by path parameter or every link, from either
                        form of a link
+      copied.ts        the files a `Copy` of a template tree writes, for a
+                       package that lists them
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate

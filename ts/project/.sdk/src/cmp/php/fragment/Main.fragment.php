@@ -20,6 +20,18 @@ require_once __DIR__ . '/features.php';
 
 use Voxgig\Struct\Struct;
 
+// An earlier SDK declared its typed models at the top level, and its struct library in a
+// namespace every SDK shared. Those names still answer where nothing else in the program does.
+spl_autoload_register(static function (string $name): void {
+    $bare = str_starts_with($name, 'Voxgig\\Struct\\') ? substr($name, 7) : $name;
+    if ($bare === $name && str_contains($name, '\\')) {
+        return;
+    }
+    if (class_exists('ProjectNameSDK\\' . $bare) && !class_exists($name, false)) {
+        class_alias('ProjectNameSDK\\' . $bare, $name);
+    }
+});
+
 // Features record diagnostic state on the client as dynamic properties
 // (_retry, _cache, _metrics, ...); allow them explicitly (PHP 8.2+
 // deprecates implicit dynamic properties).

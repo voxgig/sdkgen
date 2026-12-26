@@ -5,12 +5,15 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_bool, get_str, getp, setp};
 use crate::utility::binary::{bytes_body, lift_sources, BodyPlan, Lifted, PlanPart};
 use crate::utility::media::{is_raw_request, RAW_BODY};
+use crate::utility::prepare_headers::{drop_headers, own_names, placed};
+use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let op = ctx.op.borrow().clone();
+    let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
 
-    if op.input == "data" {
+    let body = if op.input == "data" {
         lift_sources(ctx)?;
 
         if is_raw_request(&ctx.point.borrow()) {
@@ -19,18 +22,36 @@ pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
 
         let body = crate::utility::transform_request::transform_request_util(ctx);
 
-        let kind = get_str(&getp(&ctx.point.borrow(), "body"), "kind").unwrap_or_default();
         if "form" == kind || "multipart" == kind {
             return encode_body(ctx, &kind, &body);
         }
-        return Ok(body);
-    }
+        body
+    } else if !point_fields(&ctx.point.borrow()).is_empty() {
+        match_body(ctx)
+    } else {
+        Value::Noval
+    };
 
-    if !point_fields(&ctx.point.borrow()).is_empty() {
-        return Ok(match_body(ctx));
-    }
+    Ok(if "none" == kind {
+        undeclared_body(ctx, body)
+    } else {
+        body
+    })
+}
 
-    Ok(Value::Noval)
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments. Without one, no content type is left to
+// declare it.
+fn undeclared_body(ctx: &Rc<Context>, body: Value) -> Value {
+    if !vs::is_empty(&body) {
+        return body;
+    }
+    if !own_names(ctx).contains(&placed("header", "content-type")) {
+        if let Some(spec) = ctx.spec.borrow().clone() {
+            drop_headers(&spec.borrow().headers, &["content-type".to_string()]);
+        }
+    }
+    Value::Noval
 }
 
 // A source is sent as its bytes, or streamed when a plugin's; the data's own

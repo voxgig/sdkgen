@@ -9,6 +9,7 @@
 local sdk = require("project-name-_sdk")
 local json = require("dkjson")
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
@@ -94,7 +95,7 @@ local function listing(dir)
     out[#out + 1] = line
   end
   p:close()
-  table.sort(out)
+  table.sort(out, ascii.less)
   return out
 end
 
@@ -123,7 +124,7 @@ local CTL = tmpdir()
 local LISTENER = [==[
 local socket = require("socket")
 local CTL, SIZE, ETAG = arg[1], tonumber(arg[2]), arg[3]
-local ok, digest = pcall(dofile, "feature/binary/plugin/digest/digest_plugin.lua")
+local ok, digest = pcall(dofile, "project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local function file_for(url)
   local out = {}
@@ -281,7 +282,7 @@ end
 
 
 local function sha(alg, body)
-  local digest = dofile("feature/binary/plugin/digest/digest_plugin.lua")
+  local digest = dofile("project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
   local h = digest.binaryDigest.hasher(alg)
   h.update(body)
   return alg .. "=:" .. h.digest() .. ":"
@@ -291,7 +292,7 @@ end
 local function accessors(client)
   local out = {}
   for name in pairs(CONFIG.entity) do
-    local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+    local accessor = name:gsub("_(%l)", ascii.upper):gsub("^%l", ascii.upper)
     local ok, ent = pcall(function() return client[accessor](client) end)
     if ok and type(ent) == "table" and ent.get_name ~= nil and ent:get_name() == name then
       out[name] = accessor
@@ -336,7 +337,7 @@ end
 local function sorted(tbl)
   local keys = {}
   for k in pairs(tbl) do keys[#keys + 1] = k end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   return keys
 end
 
@@ -504,7 +505,7 @@ local function short_fetch()
     local once = all:sub(1, #all - 1)
     local h = {}
     for k, v in pairs(rheaders or {}) do
-      h[k:lower()] = v
+      h[ascii.lower(k)] = v
     end
     return { status = code, statusText = "OK", headers = h, json = function() return nil end,
       stream = function() local c = once once = nil return c end }, nil
@@ -879,7 +880,7 @@ local function write_cases(slot)
     end)
 
     add("SHA-256 and SHA-512 match the published vectors", function()
-      local digest = dofile("feature/binary/plugin/digest/digest_plugin.lua")
+      local digest = dofile("project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
       local vectors = {
         { "sha-256", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
         { "sha-256", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
@@ -2105,7 +2106,7 @@ local function hardening_cases(listener)
         local _, fetch = scripted(function(_, def, n)
           if n == 1 then return cut(7000) end
           local ranged = false
-          for name in pairs(def.headers or {}) do ranged = ranged or string.lower(name) == "range" end
+          for name in pairs(def.headers or {}) do ranged = ranged or ascii.lower(name) == "range" end
           if ranged then return rest(7000) end
           return reply(200, typed({ etag = '"k1"', ["content-length"] = RSIZE }), FULL)
         end)
@@ -2969,7 +2970,7 @@ end)
 local RESUME_LISTENER = [==[
 local socket = require("socket")
 local CTL, SIZE, MEDIA = arg[1], tonumber(arg[2]), arg[3]
-local ok, digest = pcall(dofile, "feature/binary/plugin/digest/digest_plugin.lua")
+local ok, digest = pcall(dofile, "project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local files, digests = {}, {}
 local function version(v)
@@ -3584,7 +3585,7 @@ end
 
 local function header_of(headers, name)
   for k, v in pairs(headers or {}) do
-    if string.lower(tostring(k)) == name then return tostring(v) end
+    if ascii.lower(tostring(k)) == name then return tostring(v) end
   end
   return ""
 end
@@ -3824,7 +3825,7 @@ describe("binary: session", function()
         json = function() return data end }
     end
     s.fetch = function(url, def)
-      local method = string.upper(def.method or "GET")
+      local method = ascii.upper(def.method or "GET")
       local ok, body = pcall(body_of, def.body)
       if not ok then return nil, body end
       if method == "POST" then

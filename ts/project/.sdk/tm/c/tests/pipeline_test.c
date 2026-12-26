@@ -7,6 +7,8 @@
 
 #include "feature_harness.h" // fh_response + Fetcher helpers + ctest.h
 
+#include "ascii.h"
+
 #include <stdio.h>
 
 static int TESTS = 0;
@@ -303,6 +305,58 @@ static void test_make_request_records_fetchdef_to_ctrl_explain(void) {
   PNError* err = NULL;
   make_request_util(ctx, &err);
   CHECK(!v_is_noval(getp(ctx->ctrl->explain, "fetchdef")), "make_request: explain.fetchdef recorded");
+}
+
+static voxgig_value* ub_arg(const char* kind, const char* name, const char* orig) {
+  return clist(1, cmap(3, "name", v_str(name), "orig", v_str(orig), "kind", v_str(kind)));
+}
+
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+static Spec* undeclared_body_spec(voxgig_value* data, voxgig_value* call, voxgig_value* headers) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->op = operation_new(cmap(2, "name", v_str("update"), "input", v_str("data")));
+  ctx->point = cmap(6,
+    "method", v_str("PUT"),
+    "parts", clist(3, v_str("thing"), v_str("{id}"), v_str("seen")),
+    "params", clist(1, v_str("id")),
+    "args", cmap(4, "params", ub_arg("param", "id", "id"), "header", ub_arg("header", "trace", "X-Trace"),
+                 "query", ub_arg("query", "full", "full"), "path", clist(1, cmap(1, "name", v_str("id")))),
+    "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body`")),
+    "body", cmap(1, "kind", v_str("none")));
+  ctx->reqdata = data;
+  ctx->ctrl->headers = call;
+  ctx->spec = spec_new(cmap(1, "headers", headers));
+  PNError* err = NULL;
+  ctx->spec->params = prepare_params_util(ctx);
+  ctx->spec->body = prepare_body_util(ctx, &err);
+  CHECK(NULL == err, "prepare_body: no refusal");
+  return ctx->spec;
+}
+
+static void test_prepare_body_undeclared_sends_the_arguments_without_one(void) {
+  Spec* spec = undeclared_body_spec(cmap(3, "id", v_str("t1"), "trace", v_str("a1"), "full", v_bool(true)),
+    v_undef(), cmap(1, "content-type", v_str("application/json")));
+  CHECK(v_is_noval(spec->body), "prepare_body: no body for the arguments alone");
+  CHECK(v_eq(spec->headers, v_map()), "prepare_body: no content type without a body");
+  CHECK(v_eq(spec->params, cmap(1, "id", v_str("t1"))), "prepare_body: the path is filled all the same");
+}
+
+static void test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays(void) {
+  Spec* spec = undeclared_body_spec(cmap(1, "id", v_str("t1")),
+    cmap(1, "Content-Type", v_str("text/plain")), cmap(1, "Content-Type", v_str("text/plain")));
+  CHECK(v_is_noval(spec->body), "prepare_body: no body for a content type alone");
+  CHECK(v_eq(spec->headers, cmap(1, "Content-Type", v_str("text/plain"))),
+        "prepare_body: the call's own content type stays");
+}
+
+static void test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments(void) {
+  Spec* spec = undeclared_body_spec(cmap(3, "id", v_str("t1"), "trace", v_str("a1"), "note", v_str("n")),
+    v_undef(), cmap(1, "content-type", v_str("application/json")));
+  CHECK(v_eq(spec->body, cmap(1, "note", v_str("n"))), "prepare_body: a name beyond the arguments is sent");
+  CHECK(v_eq(spec->headers, cmap(1, "content-type", v_str("application/json"))),
+        "prepare_body: a body keeps its content type");
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -708,9 +762,9 @@ static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(
   snprintf(name, sizeof(name), "%.*s", cookie ? (int)strlen(cred.pair) - 1 : (int)sizeof(name) - 1,
     cookie ? cred.pair : cred.name);
   bool low = false;
-  for (const char* c = name; '\0' != *c; c++) low = low || islower((unsigned char)*c);
+  for (const char* c = name; '\0' != *c; c++) low = low || ('a' <= *c && *c <= 'z');
   for (size_t i = 0; i <= strlen(name); i++) {
-    upper[i] = (char)(low ? toupper((unsigned char)name[i]) : tolower((unsigned char)name[i]));
+    upper[i] = (char)(low ? ascii_upper((unsigned char)name[i]) : ascii_lower((unsigned char)name[i]));
   }
   const char* where = cred.query ? "query" : cookie ? "cookie" : "header";
   char* sent = pl_sent("K", "");
@@ -766,15 +820,21 @@ static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
 
 // ---- feature order (array form + test-first default) -----------------------
 
-// The config declares each feature named here: make_options refuses any other.
-// The context make_options ran on, which carries the table it built.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other. The context make_options ran on, which
+// carries the table it built.
 static Context* make_opts_feature(voxgig_value* feature) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.client = PL_CLIENT;
   cs.utility = PL_UTIL;
   cs.options = at_path(cmap(1, "feature", feature));
-  cs.config = cmap(2, "options", v_map(), "feature", cmap(4,
+  char* path = path_of("server.name");
+  voxgig_value* named = NULL;
+  voxgig_value* server = cmap(1, "url", v_str("https://order.example.test"));
+  if (option_lookup(cs.options, path, &named)) setp(server, "name", voxgig_retain(named));
+  free(path);
+  cs.config = cmap(3, "options", v_map(), "servers", clist(1, server), "feature", cmap(4,
     "cache", v_map(), "metrics", v_map(), "retry", v_map(), "test", v_map()));
   Context* ctx = make_context_util(cs, NULL);
   make_options_util(ctx, NULL);
@@ -902,6 +962,9 @@ int main(void) {
   RUN(test_make_request_nil_transport_result_becomes_response_error);
   RUN(test_make_request_normal_transport_response_wrapped);
   RUN(test_make_request_records_fetchdef_to_ctrl_explain);
+  RUN(test_prepare_body_undeclared_sends_the_arguments_without_one);
+  RUN(test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays);
+  RUN(test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);

@@ -523,7 +523,7 @@ function fieldOptional(field, opname, op) {
 // The names a point's request body sends: what it declares (`bf`), every
 // active field where no `bf` is recorded, and never a read-only field.
 function bodyFieldNames(pt, fields) {
-    if (false === pt.bf) {
+    if (false === pt.bf || (0, media_1.declaresNoBody)(pt)) {
         return [];
     }
     const readOnly = fields.filter((f) => true === f.ro).map((f) => f.n);
@@ -533,6 +533,9 @@ function bodyFieldNames(pt, fields) {
 }
 // The record's field for each name a body declares: `bf`, or a form's wire names.
 function declaredFields(pt, fields) {
+    if ((0, media_1.declaresNoBody)(pt)) {
+        return new Map();
+    }
     const own = new Map(fields.map((f) => [f.n, f]));
     if (null != pt?.bf) {
         return new Map((pt.bf || []).map((name) => [name, own.get(name)]));

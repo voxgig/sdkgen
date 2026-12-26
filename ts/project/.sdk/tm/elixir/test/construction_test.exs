@@ -260,9 +260,9 @@ defmodule ProjectName.ConstructionTest do
     refute String.contains?(ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "CALLTOKEN01"), "CALLTOKEN01")
   end
 
-  # Each option the model moved, retired, finds unused or requires: set where it
-  # was, set at all, or left unset, construction is refused, naming where it is
-  # set now or why it is not used.
+  # Each option the model moved, retired or finds unused: set where it was, or
+  # set at all, construction is refused, naming where it is set now or why it is
+  # not used.
   test "an option where it was is refused" do
     off = fn -> Omni.at_path(S.jm(["auth", Omni.auth_off()])) end
     moves = for entry <- O.entries(), entry["active"] == true, at <- entry["was"] || [], do: at
@@ -301,15 +301,118 @@ defmodule ProjectName.ConstructionTest do
       refused_with(given, "option_unused", said)
     end
 
+    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(unused)} unused")
+    assert moved > 0 and retired > 0
+  end
+
+  defp active_path(name), do: Omni.path_of("feature." <> name <> ".active")
+
+  # Options for a live client that turns each of these features on.
+  defp turning_on(names, testmode \\ false) do
+    opts = Omni.as_given(S.jm(["base", "https://required.example.test", "auth", Omni.auth_off()]))
+    Enum.each(names, &S.setpath(opts, active_path(&1), true))
+    if testmode, do: S.setpath(opts, Omni.path_of("test.active"), true)
+    opts
+  end
+
+  defp turning_off(name) do
+    opts = turning_on([])
+    S.setpath(opts, active_path(name), false)
+    opts
+  end
+
+  # The config as a model that turns the feature on leaves it.
+  defp switched_on(name) do
+    config = ProjectName.Config.make_config()
+    path = active_path(name)
+    inside = Omni.path_of("feature") <> "." <> name <> "."
+
+    at =
+      if String.starts_with?(path, inside),
+        do: "feature." <> name <> ".options." <> String.replace_prefix(path, inside, ""),
+        else: "options." <> path
+
+    S.setpath(config, at, true)
+    config
+  end
+
+  # The options a client makes of these, each at its path, under a config, or
+  # the refusal.
+  defp made_under(options, config) do
+    ctx = ProjectName.Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(ProjectName.test()))
+    S.setprop(ctx, "options", options)
+    S.setprop(ctx, "config", config)
+    {:ok, ProjectName.Utility.make_options(ctx)}
+  rescue
+    err in ProjectName.Error -> {:error, err}
+  end
+
+  # A client outside test mode has to set a required option, and one of a
+  # feature's only where it turns the feature on, however it does.
+  test "a required option" do
     required = Enum.filter(O.entries(), &(&1["required"] == true))
 
-    case required do
-      [first | _] -> refused_with(off.(), "option_required", "the #{first["path"]} option is required")
-      [] -> nil
-    end
+    if required == [] do
+      IO.puts("required: skipped, this SDK requires no option")
+    else
+      config = &ProjectName.Config.make_config/0
+      names = required |> Enum.map(& &1["feature"]) |> Enum.reject(&(&1 in [nil, "test"])) |> Enum.uniq()
 
-    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(unused)} unused, #{length(required)} required")
-    assert moved > 0 and retired > 0
+      # A test client is refused for none, and shows which start with no value.
+      assert {:ok, held} = made_under(turning_on(names, true), config.())
+      assert {:ok, starts} = made_under(turning_on([], true), config.())
+      unset = Enum.filter(required, &(O.walk(held, &1["path"]) in [nil, ""]))
+      own = Enum.filter(names, &(true == O.walk(starts, active_path(&1))))
+
+      judge = fn options, config, on ->
+        want = Enum.find(unset, &(&1["feature"] == nil or &1["feature"] in on))
+
+        case {made_under(options, config), want} do
+          {{:ok, _}, nil} ->
+            :created
+
+          {{:ok, _}, entry} ->
+            flunk("a client without #{entry["path"]} was created")
+
+          {{:error, err}, nil} ->
+            flunk("a client that needs no required option: #{err.msg}")
+
+          {{:error, err}, entry} ->
+            assert "option_required" == err.code, err.msg
+            assert String.ends_with?(err.msg, ": the #{entry["path"]} option is required"), err.msg
+            :refused
+        end
+      end
+
+      judged =
+        Enum.flat_map(names, fn name ->
+          others = List.delete(own, name)
+          on = [name | others]
+
+          listed =
+            if active_path(name) == Omni.path_of("feature") <> "." <> name <> ".active" do
+              opts = turning_on([])
+              S.setpath(opts, Omni.path_of("feature"), S.jt([S.jm(["name", name, "active", true])]))
+              [judge.(opts, config.(), on)]
+            else
+              []
+            end
+
+          [
+            judge.(turning_on([name]), config.(), on),
+            judge.(turning_on([]), switched_on(name), on),
+            judge.(turning_off(name), config.(), others),
+            judge.(turning_off(name), switched_on(name), others)
+          ] ++ listed
+        end)
+
+      seen = [judge.(turning_on([]), config.(), own) | judged]
+
+      IO.puts(
+        "required: refused #{Enum.count(seen, &(&1 == :refused))} client(s), " <>
+          "created #{Enum.count(seen, &(&1 == :created))} with its feature off"
+      )
+    end
   end
 
   # Of several keys a caller may not set, construction names the deepest, and
@@ -519,7 +622,7 @@ defmodule ProjectName.ConstructionTest do
       S.setpath(given, Omni.path_of("base"), @keyless_base)
       S.setpath(given, path, S.jm([]))
       S.setpath(given, Omni.path_of("auth.active"), false)
-      held = ProjectName.options(ProjectName.new(given))
+      held = ProjectName.options(ProjectName.new(Omni.filled(given)))
 
       for entry <- typed, String.starts_with?(entry["path"], path <> ".") do
         got = S.getpath(held, entry["path"])

@@ -276,6 +276,68 @@ test "pipeline make_request: records fetchdef to ctrl explain" {
     try testing.expect(!h.is_noval(h.getp(ctx.ctrl.explain, "fetchdef")));
 }
 
+fn oneArg(kind: []const u8, wire: []const u8, orig: []const u8) Value {
+    return h.ja(&.{h.jo(&.{ .{ "name", h.vstr(wire) }, .{ "orig", h.vstr(orig) }, .{ "kind", h.vstr(kind) } })});
+}
+
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+fn undeclaredBodySpec(data: Value, call: Value) !*sdk.Spec {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.op = sdk.Operation.make(h.jo(&.{ .{ "name", h.vstr("update") }, .{ "input", h.vstr("data") } }));
+    ctx.point = h.jo(&.{
+        .{ "method", h.vstr("PUT") },
+        .{ "parts", h.ja(&.{ h.vstr("thing"), h.vstr("{id}"), h.vstr("seen") }) },
+        .{ "params", h.ja(&.{h.vstr("id")}) },
+        .{ "args", h.jo(&.{
+            .{ "params", oneArg("param", "id", "id") },
+            .{ "header", oneArg("header", "trace", "X-Trace") },
+            .{ "query", oneArg("query", "full", "full") },
+            .{ "path", h.ja(&.{h.jo(&.{.{ "name", h.vstr("id") }})}) },
+        }) },
+        .{ "transform", h.jo(&.{ .{ "req", h.vstr("`reqdata`") }, .{ "res", h.vstr("`body`") } }) },
+        .{ "body", h.jo(&.{.{ "kind", h.vstr("none") }}) },
+    });
+    ctx.reqdata = data;
+    ctx.ctrl.headers = call;
+    const headers = h.omap();
+    if (call == .object) {
+        for (h.keysof_vec(call)) |key| h.setp(headers, key, h.getp(call, key));
+    } else {
+        h.setp(headers, "content-type", h.vstr("application/json"));
+    }
+    const spec = sdk.Spec.make(h.jo(&.{.{ "headers", headers }}));
+    ctx.spec = spec;
+    spec.params = sdk.utilmod.prepare_params_util(ctx);
+    spec.body = try sdk.utilmod.prepare_body_util(ctx);
+    return spec;
+}
+
+test "pipeline prepare_body: undeclared, the arguments go out without one" {
+    const spec = try undeclaredBodySpec(h.jo(&.{
+        .{ "id", h.vstr("t1") }, .{ "trace", h.vstr("a1") }, .{ "full", h.vbool(true) },
+    }), vnull());
+    try testing.expect(h.is_noval(spec.body));
+    try testing.expectEqualStrings("{}", h.jsonify_compact(spec.headers));
+    try testing.expectEqualStrings("{\"id\":\"t1\"}", h.jsonify_compact(spec.params));
+}
+
+test "pipeline prepare_body: without one, the content type a call passes itself stays" {
+    const own = h.jo(&.{.{ "Content-Type", h.vstr("text/plain") }});
+    const spec = try undeclaredBodySpec(h.jo(&.{.{ "id", h.vstr("t1") }}), own);
+    try testing.expect(h.is_noval(spec.body));
+    try testing.expectEqualStrings("{\"Content-Type\":\"text/plain\"}", h.jsonify_compact(spec.headers));
+}
+
+test "pipeline prepare_body: undeclared, one is sent for a name beyond the arguments" {
+    const spec = try undeclaredBodySpec(h.jo(&.{
+        .{ "id", h.vstr("t1") }, .{ "trace", h.vstr("a1") }, .{ "note", h.vstr("n") },
+    }), vnull());
+    try testing.expectEqualStrings("{\"note\":\"n\"}", h.jsonify_compact(spec.body));
+    try testing.expectEqualStrings("{\"content-type\":\"application/json\"}", h.jsonify_compact(spec.headers));
+}
+
 // With no origin in the base, a path that starts with // names a host.
 test "pipeline make_url: a followed link is sent as written, and names no host" {
     const client = sdk.test_sdk(vnull(), vnull());
@@ -778,15 +840,22 @@ test "pipeline prepare_auth: each scheme sends the options its slots bind" {
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn makeOptsFeature(feature: Value) *sdk.Context {
+    const opts = fh.at_path(h.jo(&.{.{ "feature", feature }}));
+    const server_name = sdk.option.walk(opts, fh.path_of("server.name"));
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
-        .options = fh.at_path(h.jo(&.{.{ "feature", feature }})),
+        .options = opts,
         .config = h.jo(&.{
             .{ "options", h.omap() },
+            .{ "servers", h.ja(&.{h.jo(&.{
+                .{ "name", server_name },
+                .{ "url", h.vstr("https://order.example.test") },
+            })}) },
             .{ "feature", h.jo(&.{
                 .{ "cache", h.omap() },
                 .{ "metrics", h.omap() },
@@ -1297,8 +1366,8 @@ test "construction keyless 401" {
     // and the refusal names no option. A set of several schemes has no one name.
     const first = firstSet();
     const scheme = if (first == .object) fh.schemes_of(first)[0] else h.jo(&.{.{ "auth", h.getp(options, "auth") }});
-    const unnamed = 0 == (h.get_str(h.getp(scheme, "auth"), "name") orelse "").len;
-    if (1 < fh.schemes_of(first).len or (unnamed and 0 == needs.len)) {
+    const sent_name: []const u8 = h.get_str(h.getp(scheme, "auth"), "name") orelse "";
+    if (1 < fh.schemes_of(first).len or (0 == sent_name.len and 0 == needs.len)) {
         std.debug.print("keyless: 401 with the caller's own credential: none, the first set has no one name\n", .{});
         return;
     }
@@ -1865,14 +1934,13 @@ test "construction sets: a 401 names the feature a set needs that is off" {
     std.debug.print("features: {d} set(s) constructed with a feature off and a 401 named it, {d} refused, the caller's credential sent for one on {d} request(s)\n", .{ answered, refused, stood });
 }
 
-// Each option the model moved, retired, finds unused or requires: set where
-// it was, set at all, or left unset, construction is refused, naming where it
-// is set now or why it is not used.
+// Each option the model moved, retired or finds unused: set where it was, or
+// set at all, construction is refused, naming where it is set now or why it is
+// not used.
 test "construction: an option set where it was is refused" {
     var moved: usize = 0;
     var retired: usize = 0;
     var unused: usize = 0;
-    var required: usize = 0;
     for (sdk.option.OPTION) |*entry| {
         if (entry.active) for (entry.was) |was| {
             const given = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
@@ -1917,15 +1985,160 @@ test "construction: an option set where it was is refused" {
         try constructionRefused(given, key.code, key.said);
         unused += 1;
     }
+    std.debug.print("options: refused {d} moved, {d} retired, {d} unused\n", .{ moved, retired, unused });
+}
+
+fn activePath(name: []const u8) ![]const u8 {
+    return fh.path_of(try std.fmt.allocPrint(h.A(), "feature.{s}.active", .{name}));
+}
+
+// Options for a live client that turns each of these features on.
+fn turningOn(features: []const []const u8, testmode: bool) !Value {
+    const opts = fh.as_given(h.jo(&.{
+        .{ "base", h.vstr("https://required.example.test") },
+        .{ "auth", fh.auth_off() },
+    }));
+    for (features) |name| fh.place(opts, try activePath(name), h.vbool(true), false);
+    if (testmode) fh.place(opts, fh.path_of("test.active"), h.vbool(true), false);
+    return opts;
+}
+
+fn turningOff(name: []const u8) !Value {
+    const opts = try turningOn(&.{}, false);
+    fh.place(opts, try activePath(name), h.vbool(false), false);
+    return opts;
+}
+
+// The config as a model that turns the feature on leaves it.
+fn switchedOn(name: []const u8) !Value {
+    const config = sdk.make_config();
+    const path = try activePath(name);
+    const inside = try std.fmt.allocPrint(h.A(), "{s}.{s}.", .{ fh.path_of("feature"), name });
+    const at = if (std.mem.startsWith(u8, path, inside))
+        try std.fmt.allocPrint(h.A(), "feature.{s}.options.{s}", .{ name, path[inside.len..] })
+    else
+        try std.fmt.allocPrint(h.A(), "options.{s}", .{path});
+    fh.place(config, at, h.vbool(true), false);
+    return config;
+}
+
+const Made = union(enum) { ok: Value, err: *sdk.ProjectNameError };
+
+// The options a client makes of these, each at its path, under a config.
+fn madeUnder(options: Value, config: Value) Made {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .client = client,
+        .utility = utility,
+        .options = options,
+        .config = config,
+    }, null);
+    const opts = utility.make_options(ctx) catch return .{ .err = ctx.take_err().? };
+    return .{ .ok = opts };
+}
+
+// A test client is refused for no option, and shows which start with no value.
+fn testModeOptions(features: []const []const u8) !Value {
+    switch (madeUnder(try turningOn(features, true), sdk.make_config())) {
+        .ok => |opts| return opts,
+        .err => |e| {
+            std.debug.print("a test client was refused: {s}\n", .{e.msg});
+            return error.ClientRefused;
+        },
+    }
+}
+
+const RequiredCases = struct {
+    held: Value,
+    refused: usize = 0,
+    created: usize = 0,
+
+    // The first option a client with these features on has to set and starts without.
+    fn wanted(self: *const RequiredCases, on: []const []const u8) ?*const sdk.option.OptionEntry {
+        for (sdk.option.OPTION) |*entry| {
+            const unset = switch (sdk.option.walk(self.held, entry.path)) {
+                .null => true,
+                .string => |s| 0 == s.len,
+                else => false,
+            };
+            if (!entry.required or !unset) continue;
+            const name = entry.feature orelse return entry;
+            if (among(name, on)) return entry;
+        }
+        return null;
+    }
+
+    fn judge(self: *RequiredCases, options: Value, config: Value, on: []const []const u8) !void {
+        const want = self.wanted(on);
+        switch (madeUnder(options, config)) {
+            .ok => {
+                if (want) |entry| {
+                    std.debug.print("a client without {s} was created\n", .{entry.path});
+                    return error.ClientCreated;
+                }
+                self.created += 1;
+            },
+            .err => |e| {
+                const entry = want orelse {
+                    std.debug.print("a client that needs no required option: {s}\n", .{e.msg});
+                    return error.ClientRefused;
+                };
+                const said = try std.fmt.allocPrint(h.A(), ": the {s} option is required", .{entry.path});
+                try testing.expectEqualStrings("option_required", e.code);
+                if (!std.mem.endsWith(u8, e.msg, said)) std.debug.print("{s}: {s}\n", .{ said, e.msg });
+                try testing.expect(std.mem.endsWith(u8, e.msg, said));
+                self.refused += 1;
+            },
+        }
+    }
+};
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+test "construction: a required option" {
+    var features: std.ArrayList([]const u8) = .empty;
+    var any = false;
     for (sdk.option.OPTION) |*entry| {
         if (!entry.required) continue;
-        if (0 == required) {
-            const said = try std.fmt.allocPrint(h.A(), "the {s} option is required", .{entry.path});
-            try constructionRefused(fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }})), "option_required", said);
-        }
-        required += 1;
+        any = true;
+        const name = entry.feature orelse continue;
+        if (!std.mem.eql(u8, name, "test") and !among(name, features.items)) try features.append(h.A(), name);
     }
-    std.debug.print("options: refused {d} moved, {d} retired, {d} unused, {d} required\n", .{ moved, retired, unused, required });
+    if (!any) {
+        std.debug.print("required: skipped, this SDK requires no option\n", .{});
+        return;
+    }
+
+    var cases = RequiredCases{ .held = try testModeOptions(features.items) };
+    const starts = try testModeOptions(&.{});
+    var own: std.ArrayList([]const u8) = .empty;
+    for (features.items) |name| {
+        if (h.veq(sdk.option.walk(starts, try activePath(name)), h.vbool(true))) try own.append(h.A(), name);
+    }
+
+    try cases.judge(try turningOn(&.{}, false), sdk.make_config(), own.items);
+    for (features.items) |name| {
+        var with: std.ArrayList([]const u8) = .empty;
+        for (own.items) |one| {
+            if (!std.mem.eql(u8, one, name)) try with.append(h.A(), one);
+        }
+        try with.append(h.A(), name);
+        const on = with.items;
+        const others = on[0 .. on.len - 1];
+        try cases.judge(try turningOn(on[on.len - 1 ..], false), sdk.make_config(), on);
+        try cases.judge(try turningOn(&.{}, false), try switchedOn(name), on);
+        try cases.judge(try turningOff(name), sdk.make_config(), others);
+        try cases.judge(try turningOff(name), try switchedOn(name), others);
+        const beneath = try std.fmt.allocPrint(h.A(), "{s}.{s}.active", .{ fh.path_of("feature"), name });
+        if (std.mem.eql(u8, try activePath(name), beneath)) {
+            const listed = try turningOn(&.{}, false);
+            const one = h.jo(&.{ .{ "name", h.vstr(name) }, .{ "active", h.vbool(true) } });
+            fh.place(listed, fh.path_of("feature"), h.ja(&.{one}), true);
+            try cases.judge(listed, sdk.make_config(), on);
+        }
+    }
+    std.debug.print("required: refused {d} client(s), created {d} with its feature off\n", .{ cases.refused, cases.created });
 }
 
 // A key a caller may not set, and the words its refusal carries.
@@ -2139,7 +2352,7 @@ test "construction: refuses a value given where an option takes a map" {
         sdk.option.place(given, sdk.option.path("base"), h.vstr(KEYLESS_BASE));
         sdk.option.place(given, at, h.omap());
         sdk.option.place(given, sdk.option.path("auth.active"), h.vbool(false));
-        const client = switch (sdk.SDK.new(given)) {
+        const client = switch (sdk.SDK.new(fh.filled(given))) {
             .ok => |c| c,
             .err => |e| {
                 std.debug.print("an empty {s}: {s}\n", .{ at, e.msg });

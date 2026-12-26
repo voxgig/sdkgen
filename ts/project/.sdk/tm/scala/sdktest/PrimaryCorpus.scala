@@ -145,7 +145,7 @@ object PrimaryCorpus {
         vget(m, "headers") match {
           case VMap(hm) =>
             val low = new LinkedHashMap[String, Object]()
-            hm.foreach { case (k, x) => low.put(k.toLowerCase, toJava(x)) }
+            hm.foreach { case (k, x) => low.put(k.toLowerCase(java.util.Locale.ROOT), toJava(x)) }
             resp.headers = low
           case _ =>
         }
@@ -540,7 +540,9 @@ object PrimaryCorpus {
       val in = argAt(args, 0)
       val c = corpusCtx(sdk, VMap(MLinkedHashMap.empty[String, Value]))
       vget(in, "config") match { case Noval => (); case v => c.config = jmap(v) }
-      vget(in, "options") match { case Noval => (); case v => c.options = jmap(v) }
+      // Test mode, so a case may leave out an option this SDK requires.
+      c.options = jmap(vget(in, "options"))
+      SdkTestSupport.place(c.options, SdkTestSupport.pathOf("test.active"), java.lang.Boolean.TRUE)
       toValue(u.makeOptions(c))
     }
     runsetArgs("operator") { args =>

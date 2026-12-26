@@ -1,14 +1,14 @@
 import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { configOff } from '../utility'
+import { configFeatures, configOff, configOptions } from '../utility'
 import { fact } from './facts'
 import { targetFeatures } from './applicability'
 import { entitySpecs } from './canonSpec'
 import { EXCHANGE_FEATURE, optionRead } from './credential'
 import {
-  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, legacyRoot, schemeBound,
-  schemeSlots, tableEntries,
+  assembleOptionSpec, checkedSpec, exampleOf, featureRecords, featureSpec, legacyRoot, memberAt,
+  modelText, schemeBound, schemeSlots, startingOptions, tableEntries, unset,
 } from './option'
 import type { OptionEntry, OptionRecord } from './option'
 
@@ -79,6 +79,106 @@ function heldOff(model: any, target: any): Set<string> {
 }
 
 
+// A default a project's record gives a feature's option, which the client
+// starts from the feature's own config instead.
+function warnFeatureDefaults(model: any, log: any): void {
+  const kit = model.main[KIT]
+  const records = Object.values(fact(kit, 'option')) as OptionRecord[]
+  for (const rec of records.filter((r) => null != r.feature)) {
+    const given = kit.option?.[rec.name]?.default
+    if (undefined === given || JSON.stringify(given) === JSON.stringify(rec.default)) {
+      continue
+    }
+    const write = modelText(['main', KIT, 'feature', rec.feature as string, 'config', 'options',
+      ...configKeys(kit.feature[rec.feature as string], rec.key as string)]) +
+      (rec.secret ? '...' : JSON.stringify(given))
+    log.warn({
+      point: 'option-default', option: rec.name, write,
+      note: 'the default of option `' + rec.name + '` changes nothing: a client starts the option ' +
+        "from its feature's own config. Set it there: " + write,
+    })
+  }
+}
+
+
+// A dotted key is a member of a map option, unless the feature declares the
+// key itself.
+function configKeys(feature: any, key: string): string[] {
+  const own = [feature?.config?.options, feature?.config?.optspec]
+    .some((at) => null != at && Object.prototype.hasOwnProperty.call(at, key))
+  return own ? [key] : key.split('.')
+}
+
+
+// Each required option, with what a client starts it from before its caller sets one.
+function requiredStarts(model: any): [OptionRecord, any][] {
+  const records = Object.values(fact(model.main[KIT], 'option')) as OptionRecord[]
+  const required = records.filter((rec) => rec.active && rec.required)
+  if (0 === required.length) {
+    return []
+  }
+  const held = startingOptions(records, configOptions(model), configFeatures(model),
+    assembledOptionSpec(model))
+  return required.map((rec) => [rec, null != rec.feature ? rec.default : memberAt(held, rec.path)])
+}
+
+
+function warnIdleRequired(model: any, log: any): void {
+  for (const [rec, start] of requiredStarts(model)) {
+    if (unset(start)) {
+      continue
+    }
+    log.warn({
+      point: 'option-required', option: rec.name,
+      note: 'option `' + rec.name + '` is marked required, which refuses no client that leaves it ' +
+        'out: each starts from ' + (rec.secret ? 'a default' : JSON.stringify(start)) + '.',
+    })
+  }
+}
+
+
+// Leaves an example on the records of the required options alone, and lists those a live
+// client is refused without.
+function placeExamples(model: any): void {
+  const kit = model.main[KIT]
+  const auth = fact(kit, 'auth')
+  const named: Record<string, any> = {
+    'auth.name': auth.name,
+    'auth.scheme': fact(kit, 'sets')[0]?.name || auth.kind,
+    'server.name': fact(kit, 'servers')[0]?.name,
+  }
+  // Given again, one of these would replace the server, the mode or the scheme a test chooses.
+  const chosen = ['base', 'test.active',
+    ...(1 < fact(kit, 'schemes').length ? ['auth.name', 'auth.prefix'] : [])]
+  const starts = requiredStarts(model).filter(([rec, start]) => 'test' !== rec.feature &&
+    (unset(start) || !chosen.includes(rec.name)))
+  const examples = new Map(starts.map(([rec, start]) =>
+    [rec, unset(start) ? exampleOf(rec, named[rec.name]) : start]))
+  for (const rec of Object.values(fact(kit, 'option')) as OptionRecord[]) {
+    delete rec.example
+    if (undefined !== examples.get(rec)) {
+      rec.example = examples.get(rec)
+    }
+  }
+  const bound = schemeBound(kit)
+  kit.fact.required = starts.filter(([rec, start]) => unset(start) && !bound.has(rec.path))
+    .map(([rec]) => rec.name)
+}
+
+
+// What an example of a live client has to set, by id; `on` names the features it turns on.
+function requiredOptions(model: any, target: any, on: string[] = []): [string, any][] {
+  const name = 'string' === typeof target ? target : target.name
+  const asked = fact(model.main[KIT], 'required') as string[]
+  const active = (feature: string) => on.includes(feature) ||
+    true === model.main[KIT].feature?.[feature]?.fact?.on
+  return optionTable(model, name)
+    .filter((entry) => asked.includes(entry.id) && undefined !== entry.example &&
+      (null == entry.feature || active(entry.feature)))
+    .map((entry) => [entry.id, entry.example])
+}
+
+
 function entitySpecMap(model: any, targetname?: string): Record<string, any> | null {
   const feats = targetFeatures(model, null == targetname ? undefined : targetname)
   const validate = (feats as any).validate
@@ -108,4 +208,8 @@ export {
   assembledOptionSpec,
   featureOptionSpec,
   entitySpecMap,
+  placeExamples,
+  requiredOptions,
+  warnFeatureDefaults,
+  warnIdleRequired,
 }

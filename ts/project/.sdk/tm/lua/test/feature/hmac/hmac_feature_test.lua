@@ -16,6 +16,7 @@ local crypto = require("feature.hmac.crypto")
 local sign_digest = require("utility.sign_digest")
 local base64 = require("utility.clean").base64
 local runner = require("test.runner")
+local ascii = require("utility.ascii")
 
 
 -- The vendor's published example request, and the same request as a POST.
@@ -119,7 +120,7 @@ local function make_wire(statuses)
   w.fetch = function(_url, fetchdef)
     local headers = {}
     for k, v in pairs(type(fetchdef.headers) == "table" and fetchdef.headers or {}) do
-      headers[string.lower(k)] = v
+      headers[ascii.lower(k)] = v
     end
     w.sent[#w.sent + 1] = { headers = headers, body = fetchdef.body }
     local status = w.statuses[math.min(#w.sent, #w.statuses)]
@@ -375,7 +376,7 @@ describe("hmac", function()
       c._utility.fetcher = function(ctx, url, fetchdef)
         local headers = {}
         for k, v in pairs(fetchdef.headers or {}) do
-          if string.lower(k) ~= "content-type" then headers[k] = v end
+          if ascii.lower(k) ~= "content-type" then headers[k] = v end
         end
         return signing(ctx, url, with(fetchdef, { headers = headers }))
       end

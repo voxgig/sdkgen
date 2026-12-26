@@ -78,14 +78,20 @@ public class PipelineTest {
   }
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   static Resolved resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("feature", feature);
+    options = RunnerSupport.atPath(options);
+    Map<String, Object> server = new LinkedHashMap<>();
+    server.put("name", RunnerSupport.walk(options, RunnerSupport.pathOf("server.name")));
+    server.put("url", "https://order.example.test");
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    cfg.put("servers", List.of(server));
     Map<String, Object> generated = new LinkedHashMap<>();
     for (String name : List.of("cache", "metrics", "retry", "test")) {
       generated.put(name, new LinkedHashMap<>());
@@ -94,7 +100,7 @@ public class PipelineTest {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", RunnerSupport.atPath(options));
+    ctxmap.put("options", options);
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
     return new Resolved(utility.makeOptions.apply(ctx), ctx);
@@ -560,6 +566,53 @@ public class PipelineTest {
     ctx.spec = reqSpec();
     utility.makeRequest.apply(ctx);
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
+  }
+
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  static Spec undeclaredBodySpec(Map<String, Object> data, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("name", "update", "input", "data"));
+    ctx.point = fhMap("method", "PUT", "parts", List.of("thing", "{id}", "seen"),
+        "params", List.of("id"),
+        "args", fhMap(
+            "params", List.of(fhMap("name", "id", "orig", "id", "kind", "param")),
+            "header", List.of(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+            "query", List.of(fhMap("name", "full", "orig", "full", "kind", "query")),
+            "path", List.of(fhMap("name", "id"))),
+        "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+        "body", fhMap("kind", "none"));
+    ctx.reqdata = data;
+    ctx.ctrl.headers = call;
+    ctx.spec = new Spec(fhMap("headers",
+        call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call)));
+    ctx.spec.params = utility.prepareParams.apply(ctx);
+    ctx.spec.body = utility.prepareBody.apply(ctx);
+    return ctx.spec;
+  }
+
+  @Test
+  public void prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true), null);
+    assertEquals(null, spec.body);
+    assertEquals(fhMap(), spec.headers);
+    assertEquals(fhMap("id", "t1"), spec.params);
+  }
+
+  @Test
+  public void prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"));
+    assertEquals(null, spec.body);
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers);
+  }
+
+  @Test
+  public void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    Spec spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"), null);
+    assertEquals(fhMap("note", "n"), spec.body);
+    assertEquals(fhMap("content-type", "application/json"), spec.headers);
   }
 
   // With no origin in the base, a path that starts with // names a host.

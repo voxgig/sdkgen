@@ -143,7 +143,7 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
           name,
           id: rec?.name,
           group: rec?.group ?? '',
-          type: optionType(spec[key]),
+          type: optionType(true === rec?.required ? rec.type ?? spec[key] : spec[key]),
           value: credential ? undefined : shown(startValue(spec[key],
             valueAt(configured, at) ?? typedDefault(rec)), name),
           desc: rec?.desc ?? '',

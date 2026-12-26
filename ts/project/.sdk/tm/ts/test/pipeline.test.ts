@@ -495,11 +495,14 @@ describe('pipeline:featureAdd ordering', () => {
 
 describe('pipeline:feature order', () => {
 
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   function resolve(feature: any) {
-    const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
-    const ctx = { utility: stdutil, options: { feature }, config } as any
-    const o = (stdutil as any).makeOptions(ctx)
+    const options = atPath({ feature })
+    const servers = [{ name: walk(options, pathOf('server.name')), url: 'https://order.example.test' }]
+    const config = { options: {}, servers, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
+    const ctx = { utility: stdutil, options, config } as any
+    const o = atHome((stdutil as any).makeOptions(ctx))
     return { o, order: option(ctx, DERIVED.featureorder).join(',') }
   }
 
@@ -543,13 +546,14 @@ describe('pipeline:makeOptions', () => {
   })
 
   test('a config option does not reach the caller\'s maps', () => {
-    const options: any = atPath({ headers: { a: '1' } })
+    const given = { headers: { a: '1' }, test: { active: true } }
+    const options: any = atPath(given)
     const ctx = { utility: stdutil, options,
       config: { options: atPath({ headers: { b: '5' } }) } } as any
     const o = atHome((stdutil as any).makeOptions(ctx))
     strictEqual(o.headers.a, '1')
     strictEqual(o.headers.b, '5')
-    deepStrictEqual(options, atPath({ headers: { a: '1' } }))
+    deepStrictEqual(options, atPath(given))
   })
 })
 
@@ -737,6 +741,47 @@ describe('pipeline:prepareQuery', () => {
     const point = { args: { query: [{ name: 'item_id', orig: 'itemIds', kind: 'query' }] } }
     const ctx = base({ point, reqmatch: { item_id: ['i1'], q: 'x' } })
     deepStrictEqual((stdutil as any).prepareQuery(ctx), { itemIds: ['i1'], q: 'x' })
+  })
+})
+
+
+describe('pipeline:prepareBody', () => {
+
+  // What the generated config holds for an update whose definition declares no body.
+  const POINT = {
+    method: 'PUT', parts: ['thing', '{id}', 'seen'], params: ['id'],
+    args: {
+      params: [{ name: 'id', orig: 'id', kind: 'param' }],
+      header: [{ name: 'trace', orig: 'X-Trace', kind: 'header' }],
+      query: [{ name: 'full', orig: 'full', kind: 'query' }],
+      path: [{ name: 'id' }],
+    },
+    transform: { req: '`reqdata`', res: '`body`' },
+    body: { kind: 'none' },
+  }
+
+  const spec = (data: any, call?: any) => {
+    const ctx = base({
+      op: { name: 'update', entity: 'x', input: 'data' }, point: POINT, reqdata: data,
+      ctrl: { headers: call }, spec: { headers: { ...(call || { 'content-type': 'application/json' }) } },
+    })
+    const params = (stdutil as any).prepareParams(ctx)
+    return { params, body: (stdutil as any).prepareBody(ctx), headers: ctx.spec.headers }
+  }
+
+  test('an operation that declares no body sends its arguments without one', () => {
+    deepStrictEqual(spec({ id: 't1', trace: 'a1', full: true }),
+      { params: { id: 't1' }, body: undefined, headers: {} })
+  })
+
+  test('without a body, the content type a call passes itself stays', () => {
+    deepStrictEqual(spec({ id: 't1' }, { 'Content-Type': 'text/plain' }),
+      { params: { id: 't1' }, body: undefined, headers: { 'Content-Type': 'text/plain' } })
+  })
+
+  test('a name beyond the arguments is sent as the body', () => {
+    deepStrictEqual(spec({ id: 't1', trace: 'a1', note: 'n' }),
+      { params: { id: 't1' }, body: { note: 'n' }, headers: { 'content-type': 'application/json' } })
   })
 })
 

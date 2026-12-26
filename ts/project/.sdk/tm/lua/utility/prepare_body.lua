@@ -4,6 +4,8 @@ local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local optionmod = require("utility.option")
+local helpers = require("core.helpers")
+local ascii = require("utility.ascii")
 
 -- A list, load or remove routed to a method with a body sends the match
 -- fields that body declares, never a path parameter, and never a header,
@@ -58,7 +60,7 @@ local function encode_body(ctx, kind, data)
   if type(headers) == "table" then
     local drop = {}
     for key in pairs(headers) do
-      if type(key) == "string" and string.lower(key) == "content-type" then
+      if type(key) == "string" and ascii.lower(key) == "content-type" then
         drop[#drop + 1] = key
       end
     end
@@ -70,11 +72,25 @@ local function encode_body(ctx, kind, data)
   return encoded.body, nil
 end
 
+-- The definition declares no body, so one goes out only where the call gives more
+-- than the operation's arguments. Without one, no content type is left to declare it.
+local function undeclared_body(ctx, body)
+  if not vs.isempty(body) then
+    return body
+  end
+  if ctx.spec ~= nil and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
+    helpers.drop_headers(ctx.spec.headers, { "content-type" })
+  end
+  return nil
+end
+
 -- Answers the body, or nil and an error for make_spec to raise.
 ---@param ctx ProjectNameContext
 ---@return any
 local function prepare_body_util(ctx)
   local op = ctx.op
+  local kind = vs.getpath(ctx.point, "body.kind")
+  local body
 
   if op.input == "data" then
     local refused = binary.lift_sources(ctx)
@@ -104,20 +120,21 @@ local function prepare_body_util(ctx)
       end
       return raw
     end
-    local body = ctx.utility.transform_request(ctx)
-    local kind = vs.getpath(ctx.point, "body.kind")
+    body = ctx.utility.transform_request(ctx)
     if kind == "form" or kind == "multipart" then
       return encode_body(ctx, kind, body)
     end
-    return body
+  else
+    local fields = ctx.point ~= nil and vs.getprop(ctx.point, "fields") or nil
+    if type(fields) == "table" and 0 < #fields then
+      body = match_body(ctx, fields)
+    end
   end
 
-  local fields = ctx.point ~= nil and vs.getprop(ctx.point, "fields") or nil
-  if type(fields) == "table" and 0 < #fields then
-    return match_body(ctx, fields)
+  if kind == "none" then
+    return undeclared_body(ctx, body)
   end
-
-  return nil
+  return body
 end
 
 return prepare_body_util

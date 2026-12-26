@@ -1,6 +1,6 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileMethods,
-  entitySession, fileExampleVarName, optionPairs, optionPath,
+  entitySession, fileExampleVarName, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -57,7 +57,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const opened = feature ?
     'PNError* err = NULL;\n' +
     Name + 'SDK* client = ' + ident + '_sdk_new(' +
-    cOptions(optionPairs(model, [['feature.binary.active', 'v_bool(true)']])) + ', &err);\n' : ''
+    cOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'v_bool(true)']], ['binary'])) + ', &err);\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = 'Entity* ' + evar + ' = ' + ident + '_' + fn + '(client, NULL);\n'

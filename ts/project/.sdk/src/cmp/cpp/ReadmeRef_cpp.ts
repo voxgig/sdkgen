@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -295,12 +295,12 @@ SdkEntityPtr result = client->${acc}()->create(vmap({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    {"${cppEscape(it.name)}", ${cppLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)}},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)}},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`cpp
 SdkEntityPtr result = client->${acc}()->${opname}(vmap({
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-}), Value::undef());
+${updateLines}}), Value::undef());
 \`\`\`
 
 `)

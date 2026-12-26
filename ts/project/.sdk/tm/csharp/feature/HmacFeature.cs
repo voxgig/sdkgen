@@ -190,7 +190,7 @@ public class HmacFeature : BaseFeature
         {
             null => Array.Empty<byte>(),
             byte[] bytes => bytes,
-            _ => Encoding.UTF8.GetBytes(body.ToString() ?? ""),
+            _ => Encoding.UTF8.GetBytes(Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture) ?? ""),
         };
     }
 
@@ -265,7 +265,7 @@ public class HmacFeature : BaseFeature
             {
                 if (name == e.Key.ToString()?.ToLowerInvariant())
                 {
-                    return e.Value?.ToString() ?? "";
+                    return Convert.ToString(e.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 }
             }
         }

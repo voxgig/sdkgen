@@ -1811,7 +1811,7 @@ public partial class BinaryTest
                         {
                             var stream = conn.GetStream();
                             var head = new StringBuilder();
-                            while (!head.ToString().EndsWith("\r\n\r\n"))
+                            while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
                             {
                                 var b = stream.ReadByte();
                                 if (b < 0)
@@ -1820,7 +1820,7 @@ public partial class BinaryTest
                                 }
                                 head.Append((char)b);
                             }
-                            var range = Regex.Match(head.ToString(), "\r\nrange: *bytes=(\\d+)-", RegexOptions.IgnoreCase);
+                            var range = Regex.Match(head.ToString(), "\r\nrange: *bytes=(\\d+)-", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                             lock (Asked)
                             {
                                 Asked.Add(range.Success ? range.Groups[1].Value : "");
@@ -1887,7 +1887,7 @@ public partial class BinaryTest
                             {
                                 var stream = conn.GetStream();
                                 var head = new StringBuilder();
-                                while (!head.ToString().EndsWith("\r\n\r\n"))
+                                while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
                                 {
                                     var b = stream.ReadByte();
                                     if (b < 0)
@@ -1993,7 +1993,7 @@ public partial class BinaryTest
             {
                 Add("H38: a simulated body fault touches a transfer and nothing else", () =>
                 {
-                    var s = new Script((url, _, _) => url.EndsWith("/json")
+                    var s = new Script((url, _, _) => url.EndsWith("/json", StringComparison.Ordinal)
                         ? Map(("status", 200), ("statusText", "OK"),
                             ("headers", Map(("content-type", "application/json"))),
                             ("json", (Func<object?>)(() => Map(("name", "whole")))),
@@ -2130,7 +2130,7 @@ public partial class BinaryTest
                         Drain = true,
                     };
                     RunOp(Via(s), posted, Map(((string)field["name"]!, BinarySource.Bytes(part, "p.bin"))));
-                    Check(2 == s.Count && s.Calls[1].Url.EndsWith("/moved") && 0 < s.Calls[1].Size &&
+                    Check(2 == s.Count && s.Calls[1].Url.EndsWith("/moved", StringComparison.Ordinal) && 0 < s.Calls[1].Size &&
                         s.Calls[0].Size == s.Calls[1].Size, status + ": " + s.Count + " request(s)");
                     foreach (var location in new string?[] { "https://elsewhere.test/moved", null })
                     {

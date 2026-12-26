@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -395,6 +396,27 @@ public class FeatureTest {
     FhHarness h = fhMake(null, fhF(new TimeoutFeature(), fhMap("ms", 0)));
     FhOpResult res = h.op(fhOp("load"));
     assertTrue(res.ok, "expected success: " + res.err);
+  }
+
+  // Many locales write 1.25 as 1,25.
+  @Test
+  public void cost_fractionsHaveAPoint() {
+    assumeFeatures("cost");
+    FhHarness h = fhMake((ctx, url, fetchdef) -> fhResponse(200, fhMap("ok", true), fhMap("x-cost", "1.25")),
+        fhF(new CostFeature(), fhMap("header", "x-cost", "perUnit", 1, "budget", 2.5, "onBudget", "deny")));
+    Locale was = Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.GERMANY);
+      h.op(fhOp("load"));
+      h.op(fhOp("load"));
+      FhOpResult res = h.op(fhOp("load"));
+      assertEquals("cost_budget", fhErrCode(res.err));
+      assertTrue(res.err.getMessage().contains("Cost budget of 2.5 USD is spent (2.5 USD used)"),
+          res.err.getMessage());
+    }
+    finally {
+      Locale.setDefault(was);
+    }
   }
 
   // The attempt the deadline gave up on is priced with no answer to read.

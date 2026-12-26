@@ -7,7 +7,9 @@ const { deepStrictEqual, ok, strictEqual, throws } = require('node:assert')
 
 const { ProjectNameSDK, config } = require('..')
 const { OPTION, OPTSPEC } = require('../src/Schema')
-const { atHome, atPath, credential, pathOf, place, setIds, slotIds, walk } = require('./utility/index')
+const {
+  asGiven, atHome, atPath, credential, filled, pathOf, place, setIds, slotIds, walk,
+} = require('./utility/index')
 
 
 // A base of its own, so the client takes the first scheme, not a server's.
@@ -36,6 +38,10 @@ const FIRST_NEEDS = null != FIRST ? FIRST.option.map(idPath) :
 const FIRST_SIGNS = (FIRST?.scheme ?? config.schemes?.slice(0, 1) ?? [])
   .some((s) => 'hmac' === s.kind)
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+const NAMED = OPTION['server.name'].example ?? 'production'
+
 const CONFIG = {
   main: { name: 'Probe' },
   feature: { secrets: {}, test: {} },
@@ -44,7 +50,7 @@ const CONFIG = {
     server: { variable: { region: 'eu' } },
   }),
   servers: [
-    { name: 'production', url: 'https://{region}.api.example.test', variables: { region: 'eu' } },
+    { name: NAMED, url: 'https://{region}.api.example.test', variables: { region: 'eu' } },
     { name: 'sandbox', url: 'https://sandbox.example.test' },
   ],
   credential: BOUND.map((id) => OPTION[id].path),
@@ -97,9 +103,10 @@ function made(options, config = CONFIG) {
   return utility.makeOptions(utility.makeContext({ client, utility, options, config }))
 }
 
-// The same, given and answered where the generator sets each option.
+// The same, given and answered where the generator sets each option. A base or
+// a scheme filled in here would replace the config's.
 function construct(options) {
-  return atHome(made(atPath(options)))
+  return atHome(made(filled(asGiven(options), pathOf('base'), pathOf('auth.scheme'))))
 }
 
 function refused(options, code, ...words) {
@@ -213,7 +220,7 @@ test('construction: an active station exempts it', (t) => {
 test('construction: names a server', () => {
   const named = [
     [{ server: { name: 'sandbox' } }, 'https://sandbox.example.test'],
-    [{ server: { name: 'production' } }, 'https://eu.api.example.test'],
+    [{ server: { name: NAMED } }, 'https://eu.api.example.test'],
     [{ server: { name: 'sandbox' }, base: 'http://localhost:9000' }, 'http://localhost:9000'],
     [{}, 'https://eu.api.example.test'],
     [{ server: { variable: { region: 'us' } } }, 'https://us.api.example.test'],
@@ -221,7 +228,7 @@ test('construction: names a server', () => {
   for (const [options, base] of named) {
     strictEqual(construct({ ...options, auth: OFF }).base, base, JSON.stringify(options))
   }
-  refused({ auth: OFF, server: { name: 'prod' } }, 'server_unknown', "'prod'", 'production, sandbox')
+  refused({ auth: OFF, server: { name: 'prod' } }, 'server_unknown', "'prod'", NAMED + ', sandbox')
   refused({ auth: OFF, server: { name: 'prod' }, test: { active: true } }, 'server_unknown')
 })
 
@@ -456,9 +463,9 @@ test('construction: a write into the options changes no request', async () => {
 
 
 // What makeOptions refuses these with: its code and message.
-function refusal(options) {
+function refusal(options, config = CONFIG) {
   try {
-    made(options)
+    made(options, config)
   }
   catch (err) {
     return [err.code, err.message]
@@ -554,6 +561,70 @@ test('construction: refuses a retired option', () => {
   ok(0 < cases.length, "this SDK's table retires no option")
   check(cases)
   console.log('retired: refused ' + cases.length + ' option(s)')
+})
+
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+test('construction: a required option', (t) => {
+  const required = ENTRIES.filter((e) => e.required)
+  if (0 === required.length) {
+    return t.skip('this SDK requires no option')
+  }
+  const at = (name) => pathOf('feature.' + name + '.active')
+  const given = (on, testmode = false) => {
+    const opts = asGiven({ base: BASE, auth: OFF })
+    const paths = [...on.map(at), ...(testmode ? [OPTION['test.active'].path] : [])]
+    paths.forEach((path) => place(opts, path, true))
+    return opts
+  }
+  // The config as a model that turns the feature on leaves it.
+  const switched = (name) => {
+    const cfg = JSON.parse(JSON.stringify(config))
+    const inside = pathOf('feature') + '.' + name + '.'
+    const path = at(name)
+    place(cfg, path.startsWith(inside) ? 'feature.' + name + '.options.' + path.slice(inside.length) :
+      'options.' + path, true)
+    return cfg
+  }
+
+  // A test client is refused for none, and shows which start with no value.
+  const names = [...new Set(required.flatMap((e) => e.feature ?? []))].filter((name) => 'test' !== name)
+  const held = made(given(names, true), config)
+  const unset = required.filter((e) => [undefined, null, ''].includes(walk(held, e.path)))
+  const own = names.filter((name) => true === walk(made(given([], true), config), at(name)))
+
+  let refused = 0
+  let created = 0
+  const judge = (options, on, cfg = config) => {
+    const want = unset.find((e) => null == e.feature || on.includes(e.feature))
+    const [code, message] = refusal(options, cfg)
+    if (null == want) {
+      strictEqual(code, '', message)
+      created++
+      return
+    }
+    strictEqual(code, 'option_required', message)
+    ok(message.endsWith(': the ' + want.path + ' option is required'), message)
+    refused++
+  }
+
+  judge(given([]), own)
+  for (const name of names) {
+    const others = own.filter((n) => n !== name)
+    const off = given([])
+    place(off, at(name), false)
+    judge(given([name]), [...others, name])
+    judge(given([]), [...others, name], switched(name))
+    judge(off, others)
+    judge(off, others, switched(name))
+    if (at(name) === pathOf('feature') + '.' + name + '.active') {
+      const listed = given([])
+      place(listed, pathOf('feature'), [{ name, active: true }], true)
+      judge(listed, [...others, name])
+    }
+  }
+  console.log('required: refused ' + refused + ' client(s), created ' + created + ' with its feature off')
 })
 
 

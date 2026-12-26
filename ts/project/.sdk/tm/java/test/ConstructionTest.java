@@ -71,6 +71,11 @@ public class ConstructionTest {
     return required;
   }
 
+  // The first of the servers the tests declare, by the name this SDK's own has
+  // where it requires one.
+  static final String NAMED = Option.OPTION.get("server.name").example() instanceof String name
+      ? name : "production";
+
   // The probe's config, each key of `over` replacing the config's own.
   static Map<String, Object> config(Map<String, Object> over) {
     Map<String, Object> config = fhMap(
@@ -80,7 +85,7 @@ public class ConstructionTest {
             "base", "https://{region}.api.example.test",
             "server", fhMap("variable", fhMap("region", "eu")))),
         "servers", List.of(
-            fhMap("name", "production", "url", "https://{region}.api.example.test",
+            fhMap("name", NAMED, "url", "https://{region}.api.example.test",
                 "variables", fhMap("region", "eu")),
             fhMap("name", "sandbox", "url", "https://sandbox.example.test")));
     if (null != PROBE_SCHEME) {
@@ -96,8 +101,10 @@ public class ConstructionTest {
     return constructWith(options, null);
   }
 
+  // A base or a scheme filled in here would replace the config's.
   static Map<String, Object> constructWith(Map<String, Object> options, Map<String, Object> over) {
-    return constructAt(RunnerSupport.atPath(options), over);
+    return constructAt(RunnerSupport.filled(RunnerSupport.asGiven(options),
+        RunnerSupport.pathOf("base"), RunnerSupport.pathOf("auth.scheme")), over);
   }
 
   // Options already at this SDK's paths.
@@ -257,7 +264,7 @@ public class ConstructionTest {
     assertEquals("https://sandbox.example.test",
         constructed(merged(fhMap("server", fhMap("name", "sandbox")), authOff())).get("base"));
     assertEquals("https://eu.api.example.test",
-        constructed(merged(fhMap("server", fhMap("name", "production")), authOff())).get("base"));
+        constructed(merged(fhMap("server", fhMap("name", NAMED)), authOff())).get("base"));
     assertEquals("http://localhost:9000", constructed(merged(fhMap("server", fhMap("name", "sandbox"),
         "base", "http://localhost:9000"), authOff())).get("base"));
     assertEquals("https://eu.api.example.test", constructed(authOff()).get("base"));
@@ -267,7 +274,7 @@ public class ConstructionTest {
         constructed(merged(fhMap("server", fhMap("name", "sandbox")), authOff())), "server.name"));
     for (Map<String, Object> extra : List.of(fhMap(), fhMap("test", fhMap("active", true)))) {
       refused(merged(fhMap("server", fhMap("name", "prod")), extra, authOff()),
-          "server_unknown", "'prod'", "production, sandbox");
+          "server_unknown", "'prod'", NAMED + ", sandbox");
     }
     refused(merged(fhMap("server", fhMap("name", 5)), authOff()), "options_invalid",
         RunnerSupport.pathOf("server.name"));
@@ -331,6 +338,99 @@ public class ConstructionTest {
       constructed(merged(fhMap("feature", fhMap("nosuch", fhMap("active", true)),
           "extend", List.of(new BaseFeature("nosuch", "0.0.1", false))), authOff()));
     }
+  }
+
+  // Options for a live client that turns each of these features on.
+  static Map<String, Object> turningOn(List<String> names) {
+    Map<String, Object> opts = RunnerSupport.asGiven(merged(fhMap("base", "https://required.example.test"),
+        authOff()));
+    for (String name : names) {
+      RunnerSupport.place(opts, activePath(name), true);
+    }
+    return opts;
+  }
+
+  static String activePath(String name) {
+    return RunnerSupport.pathOf("feature." + name + ".active");
+  }
+
+  // The config as a model that turns the feature on leaves it.
+  static Map<String, Object> switchedOn(String name) {
+    Map<String, Object> config = Config.makeConfig();
+    String inside = RunnerSupport.pathOf("feature") + "." + name + ".";
+    String path = activePath(name);
+    RunnerSupport.place(config, path.startsWith(inside)
+        ? "feature." + name + ".options." + path.substring(inside.length()) : "options." + path, true);
+    return config;
+  }
+
+  static List<String> without(List<String> names, String name) {
+    return names.stream().filter(each -> !each.equals(name)).toList();
+  }
+
+  // A client outside test mode has to set a required option, and one of a
+  // feature's only where it turns the feature on, however it does.
+  @Test
+  public void aRequiredOption() {
+    List<OptionEntry> required = Option.OPTION.values().stream().filter(OptionEntry::required)
+        .sorted((a, b) -> Integer.compare(a.slot(), b.slot())).toList();
+    Assumptions.assumeFalse(required.isEmpty(), "this SDK requires no option");
+
+    // A test client is refused for none, and shows which start with no value.
+    List<String> names = required.stream().map(OptionEntry::feature)
+        .filter(name -> null != name && !"test".equals(name)).distinct().toList();
+    Map<String, Object> testmode = turningOn(names);
+    RunnerSupport.place(testmode, Option.OPTION.get("test.active").path(), true);
+    Map<String, Object> held = constructAt(testmode, Config.makeConfig());
+    List<OptionEntry> unset = required.stream().filter(entry -> {
+      Object val = RunnerSupport.walk(held, entry.path());
+      return null == val || "".equals(val);
+    }).toList();
+    Map<String, Object> plain = turningOn(List.of());
+    RunnerSupport.place(plain, Option.OPTION.get("test.active").path(), true);
+    Map<String, Object> starts = constructAt(plain, Config.makeConfig());
+    List<String> own = names.stream()
+        .filter(name -> Boolean.TRUE.equals(RunnerSupport.walk(starts, activePath(name)))).toList();
+
+    int[] count = new int[2];
+    Judge judge = (options, config, on) -> {
+      OptionEntry want = unset.stream()
+          .filter(entry -> null == entry.feature() || on.contains(entry.feature())).findFirst().orElse(null);
+      if (null == want) {
+        constructAt(options, config);
+        count[1]++;
+        return;
+      }
+      refusedAs(() -> constructAt(options, config), options, "option_required",
+          new String[] {": the " + want.path() + " option is required"});
+      count[0]++;
+    };
+
+    judge.of(turningOn(List.of()), Config.makeConfig(), own);
+    for (String name : names) {
+      List<String> others = without(own, name);
+      List<String> with = new ArrayList<>(others);
+      with.add(name);
+      Map<String, Object> off = turningOn(List.of());
+      RunnerSupport.place(off, activePath(name), false);
+      judge.of(turningOn(List.of(name)), Config.makeConfig(), with);
+      judge.of(turningOn(List.of()), switchedOn(name), with);
+      judge.of(off, Config.makeConfig(), others);
+      judge.of(off, switchedOn(name), others);
+      if (activePath(name).equals(RunnerSupport.pathOf("feature") + "." + name + ".active")) {
+        Map<String, Object> listed = turningOn(List.of());
+        RunnerSupport.place(listed, RunnerSupport.pathOf("feature"),
+            List.of(fhMap("name", name, "active", true)), true);
+        judge.of(listed, Config.makeConfig(), with);
+      }
+    }
+    System.out.println("required: refused " + count[0] + " client(s), created " + count[1]
+        + " with its feature off");
+  }
+
+  // What a client of these options is refused for under a config, by the features it has on.
+  private interface Judge {
+    void of(Map<String, Object> options, Map<String, Object> config, List<String> on);
   }
 
   // The struct port's message, cleaned: the credential it quotes is masked.

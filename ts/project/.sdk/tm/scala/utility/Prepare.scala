@@ -366,21 +366,37 @@ object PrepareHeaders {
 }
 
 object PrepareBody {
-  def prepareBody(ctx: Context): Object =
-    if ("data" == ctx.op.input) {
+  def prepareBody(ctx: Context): Object = {
+    val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
+    val body: Object = if ("data" == ctx.op.input) {
       Binary.liftSources(ctx)
       if (Media.isRawRequest(ctx.point)) Media.rawBody(ctx, ctx.sources)
       else {
-        val body = ctx.utility.transformRequest(ctx)
-        Struct.getprop(Struct.getprop(ctx.point, "body"), "kind") match {
-          case kind: String if "form" == kind || "multipart" == kind => encodeBody(ctx, kind, body)
-          case _ => body
+        val data = ctx.utility.transformRequest(ctx)
+        kind match {
+          case kind: String if "form" == kind || "multipart" == kind => encodeBody(ctx, kind, data)
+          case _ => data
         }
       }
     }
     else Struct.getprop(ctx.point, "fields") match {
       case fields: JList[_] if !fields.isEmpty => matchBody(ctx, fields)
       case _ => null
+    }
+    if ("none" == kind) undeclaredBody(ctx, body) else body
+  }
+
+  // The definition declares no body, so one goes out only where the call gives
+  // more than the operation's arguments. Without one, no content type is left to
+  // declare it.
+  private def undeclaredBody(ctx: Context, body: Object): Object =
+    if (!Struct.isempty(body)) body
+    else {
+      val headers = if (ctx.spec == null) null else ctx.spec.headers
+      if (headers != null && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
+        PrepareHeaders.dropHeaders(headers, Seq("content-type"))
+      }
+      null
     }
 
   // The encoded body, with its content type replacing any the headers carry:

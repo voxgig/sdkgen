@@ -6,7 +6,6 @@
 // alone.
 
 #include <algorithm>
-#include <cctype>
 #include <memory>
 #include <set>
 #include <type_traits>
@@ -17,7 +16,7 @@ using namespace sdk;
 
 static std::string lower(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                 [](unsigned char c) { return ascii::lower(c); });
   return text;
 }
 
@@ -36,6 +35,13 @@ static std::vector<std::string> probeIds() {
   return ids;
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+static std::string probeServer() {
+  std::string name = as_str(util::OPTION("server.name")->example);
+  return name.empty() ? "production" : name;
+}
+
 static Value configWith(const std::string& base, const Value& variables, const Value& servers) {
   Value creds = vlist();
   for (const std::string& id : probeIds()) creds.as_list()->push_back(Value(sdktest::pathOf(id)));
@@ -50,7 +56,7 @@ static Value configWith(const std::string& base, const Value& variables, const V
 
 static Value constructConfig() {
   return configWith("https://{region}.api.example.test", vmap({{"region", Value("eu")}}), vlist({
-    vmap({{"name", Value("production")}, {"url", Value("https://{region}.api.example.test")},
+    vmap({{"name", Value(probeServer())}, {"url", Value("https://{region}.api.example.test")},
           {"variables", vmap({{"region", Value("eu")}})}}),
     vmap({{"name", Value("sandbox")}, {"url", Value("https://sandbox.example.test")}})}));
 }
@@ -69,8 +75,10 @@ static Value constructRawIn(const Value& config, const Value& options) {
 }
 
 
+// A base or a scheme filled in here would replace the config's.
 static Value constructIn(const Value& config, const Value& options) {
-  return sdktest::atHome(constructRawIn(config, sdktest::atPath(options)));
+  return sdktest::atHome(constructRawIn(config, sdktest::filled(sdktest::asGiven(options),
+    {sdktest::pathOf("base"), sdktest::pathOf("auth.scheme")})));
 }
 
 static Value construct(const Value& options) { return constructIn(constructConfig(), options); }
@@ -236,18 +244,18 @@ static void server_names() {
   };
   ASSERT_EQ_VAL(base(vmap({{"server", named("sandbox")}})), Value("https://sandbox.example.test"),
                 "a name gives that server's URL");
-  ASSERT_EQ_VAL(base(vmap({{"server", named("production")}})), Value("https://eu.api.example.test"),
+  ASSERT_EQ_VAL(base(vmap({{"server", named(probeServer())}})), Value("https://eu.api.example.test"),
                 "a named server's own variables fill its URL");
   ASSERT_EQ_VAL(base(vmap({{"server", named("sandbox")}, {"base", Value("http://localhost:9000")}})),
                 Value("http://localhost:9000"), "a literal base wins");
   ASSERT_EQ_VAL(base(vmap()), Value("https://eu.api.example.test"), "no server gives the first");
   ASSERT_EQ_VAL(base(vmap({{"server", vmap({{"variable", vmap({{"region", Value("us")}})}})}})),
                 Value("https://us.api.example.test"), "a variable fills the URL");
-  Value made = construct(vmap({{"auth", off()}, {"server", named("production")}}));
+  Value made = construct(vmap({{"auth", off()}, {"server", named(probeServer())}}));
   ASSERT_EQ_VAL(at(made, "server.variable"), vmap({{"region", Value("eu")}}),
                 "the named server's variables are the client's");
   refusedWith(vmap({{"auth", off()}, {"server", named("prod")}}), "server_unknown", "'prod'", false,
-              "production, sandbox");
+              probeServer() + ", sandbox");
   refusedWith(vmap({{"auth", off()}, {"server", named("prod")}, {"test", active(true)}}),
               "server_unknown", "'prod'");
 }
@@ -258,7 +266,7 @@ static const char* TENANTED_URL = "https://{tenant}.example.test/{region}";
 static Value tenanted() {
   Value variables = vmap({{"tenant", Value("")}, {"region", Value("eu")}});
   return configWith(TENANTED_URL, variables, vlist({
-    vmap({{"name", Value("tenanted")}, {"url", Value(TENANTED_URL)}, {"variables", Struct::clone(variables)}})}));
+    vmap({{"name", Value(probeServer())}, {"url", Value(TENANTED_URL)}, {"variables", Struct::clone(variables)}})}));
 }
 
 static Value variable(const Value& pairs) { return vmap({{"variable", pairs}}); }
@@ -375,7 +383,7 @@ static bool prefixed(const std::string& value) {
   for (const std::string word : {"basic", "bearer"}) {
     std::string head = lower(value.substr(0, word.size()));
     char next = value.size() > word.size() ? value[word.size()] : '\0';
-    if (head == word && !(std::isalnum(static_cast<unsigned char>(next)) || '_' == next)) return true;
+    if (head == word && !(ascii::alnum(next) || '_' == next)) return true;
   }
   return false;
 }
@@ -909,12 +917,12 @@ static void refusedRaw(const Value& options, const std::string& code, const std:
   ASSERT_TRUE(err && code == err->code && endsWith(err->msg, want), want + ": " + (err ? err->msg : "no refusal"));
 }
 
-// Each option the model moved, retyped, retired or requires: set where it
-// was, set as it was, set at all, or left unset, construction is refused,
-// naming where it is set now or what to pass.
+// Each option the model moved, retyped or retired: set where it was, set as it
+// was, or set at all, construction is refused, naming where it is set now or
+// what to pass.
 static void option_refusals() {
   int fails = sdktest::fails();
-  int moved = 0, earlier = 0, retired = 0, unused = 0, required = 0;
+  int moved = 0, earlier = 0, retired = 0, unused = 0;
   for (const OptionEntry* e : util::optionEntries()) {
     for (const std::string& was : e->active ? e->was : std::vector<std::string>{}) {
       // The deepest key set is the one refused, though a map beneath another
@@ -944,24 +952,106 @@ static void option_refusals() {
       }
     }
   }
-  for (const OptionEntry* e : util::optionEntries()) {
-    if (!e->required) continue;
-    if (0 == required) {
-      refusedRaw(sdktest::atPath(vmap({{"auth", off()}})), "option_required",
-                 "the " + e->path + " option is required");
-      bool built = true;
-      try {
-        ProjectNameSDK::testSDK(Value::undef(), Value::undef());
-      } catch (const SdkErrorPtr&) {
-        built = false;
-      }
-      ASSERT_TRUE(built, "a required option unset refuses no test client");
-    }
-    required++;
-  }
   if (fails == sdktest::fails()) {
     std::cout << "options: refused " << moved << " moved, " << earlier << " in an earlier form, " << retired
-              << " retired, " << unused << " unused, " << required << " required\n";
+              << " retired, " << unused << " unused\n";
+  }
+}
+
+static std::string activePath(const std::string& name) { return sdktest::pathOf("feature." + name + ".active"); }
+
+// Options for a live client that turns each of these features on.
+static Value turningOn(const std::vector<std::string>& names, bool testmode = false) {
+  Value opts = sdktest::asGiven(vmap({{"base", Value("https://required.example.test")}, {"auth", off()}}));
+  for (const std::string& name : names) sdktest::placeAt(opts, activePath(name), Value(true));
+  if (testmode) sdktest::placeAt(opts, sdktest::pathOf("test.active"), Value(true));
+  return opts;
+}
+
+static Value turningOff(const std::string& name) {
+  Value opts = turningOn({});
+  sdktest::placeAt(opts, activePath(name), Value(false));
+  return opts;
+}
+
+// The config as a model that turns the feature on leaves it.
+static Value switchedOn(const std::string& name) {
+  Value config = makeConfig();
+  const std::string inside = sdktest::pathOf("feature") + "." + name + ".";
+  const std::string path = activePath(name);
+  sdktest::placeAt(config, 0 == path.rfind(inside, 0) ? "feature." + name + ".options." + path.substr(inside.size())
+                                                      : "options." + path, Value(true));
+  return config;
+}
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+static void a_required_option() {
+  int fails = sdktest::fails();
+  std::vector<const OptionEntry*> required;
+  std::vector<std::string> names;
+  for (const OptionEntry* e : util::optionEntries()) {
+    if (!e->required) continue;
+    required.push_back(e);
+    if (!e->feature.empty() && "test" != e->feature &&
+        names.end() == std::find(names.begin(), names.end(), e->feature)) names.push_back(e->feature);
+  }
+  if (required.empty()) {
+    std::cout << "required: skipped, this SDK requires no option\n";
+    return;
+  }
+
+  // A test client is refused for none, and shows which start with no value.
+  const Value held = constructRawIn(makeConfig(), turningOn(names, true));
+  const Value starts = constructRawIn(makeConfig(), turningOn({}, true));
+  std::vector<std::string> own;
+  for (const std::string& name : names) {
+    if (is_true(util::optionWalk(starts, activePath(name)))) own.push_back(name);
+  }
+  auto wanted = [&](const std::vector<std::string>& on) -> const OptionEntry* {
+    for (const OptionEntry* e : required) {
+      Value val = util::optionWalk(held, e->path);
+      if (!is_nullish(val) && !(val.is_string() && val.as_string().empty())) continue;
+      if (e->feature.empty() || on.end() != std::find(on.begin(), on.end(), e->feature)) return e;
+    }
+    return nullptr;
+  };
+  int refused = 0, created = 0;
+  auto judge = [&](const Value& config, const Value& options, const std::vector<std::string>& on) {
+    const OptionEntry* want = wanted(on);
+    SdkErrorPtr err = refusalIn(config, options, true);
+    if (nullptr == want) {
+      ASSERT_FALSE((bool)err, "a client that needs no required option: " + (err ? err->msg : std::string()));
+      created++;
+      return;
+    }
+    const std::string says = ": the " + want->path + " option is required";
+    ASSERT_TRUE(err && "option_required" == err->code && endsWith(err->msg, says),
+                says + ": " + (err ? err->msg : "no refusal"));
+    refused++;
+  };
+
+  judge(makeConfig(), turningOn({}), own);
+  for (const std::string& name : names) {
+    std::vector<std::string> others;
+    for (const std::string& one : own) {
+      if (one != name) others.push_back(one);
+    }
+    std::vector<std::string> with = others;
+    with.push_back(name);
+    judge(makeConfig(), turningOn({name}), with);
+    judge(switchedOn(name), turningOn({}), with);
+    judge(makeConfig(), turningOff(name), others);
+    judge(switchedOn(name), turningOff(name), others);
+    if (activePath(name) == sdktest::pathOf("feature") + "." + name + ".active") {
+      Value listed = turningOn({});
+      sdktest::placeAt(listed, sdktest::pathOf("feature"),
+                       vlist({vmap({{"name", Value(name)}, {"active", Value(true)}})}), true);
+      judge(makeConfig(), listed, with);
+    }
+  }
+  if (fails == sdktest::fails()) {
+    std::cout << "required: refused " << refused << " client(s), created " << created << " with its feature off\n";
   }
 }
 
@@ -1796,6 +1886,7 @@ int main() {
   T_RUN(keyless);
   T_RUN(keyless_401);
   T_RUN(option_refusals);
+  T_RUN(a_required_option);
   T_RUN(earlier_forms);
   T_RUN(deepest_key);
   T_RUN(a_write_into_the_options_changes_no_request);

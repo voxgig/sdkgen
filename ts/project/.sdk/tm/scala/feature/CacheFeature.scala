@@ -66,7 +66,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     var method = "GET"
     val m = fetchdef.get("method")
     m match {
-      case s: String if s != "" => method = s.toUpperCase()
+      case s: String if s != "" => method = s.toUpperCase(java.util.Locale.ROOT)
       case _ =>
     }
 
@@ -78,7 +78,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     val mit = methods.iterator()
     while (!cacheable && mit.hasNext) {
       val cm = mit.next()
-      if (cm.toUpperCase().equals(method)) {
+      if (cm.toUpperCase(java.util.Locale.ROOT).equals(method)) {
         cacheable = true
       }
     }
@@ -161,7 +161,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
         while (it.hasNext) {
           val h = it.next()
           if (h.getValue != null) {
-            pairs.add((String.valueOf(h.getKey).toLowerCase(), String.valueOf(h.getValue)))
+            pairs.add((String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue)))
           }
         }
       case _ =>
@@ -241,7 +241,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
           val it = hm.entrySet().iterator()
           while (it.hasNext) {
             val h = it.next()
-            snap.headers.put(h.getKey.toLowerCase(), h.getValue)
+            snap.headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), h.getValue)
           }
         case _ =>
       }
@@ -289,8 +289,8 @@ object CacheFeature {
     val it = headers.entrySet().iterator()
     while (it.hasNext) {
       val h = it.next()
-      if (h.getKey.toLowerCase() == "cache-control") {
-        control = String.valueOf(h.getValue).toLowerCase()
+      if (h.getKey.toLowerCase(java.util.Locale.ROOT) == "cache-control") {
+        control = String.valueOf(h.getValue).toLowerCase(java.util.Locale.ROOT)
       }
     }
     val directives = control.split(",").map(_.trim)

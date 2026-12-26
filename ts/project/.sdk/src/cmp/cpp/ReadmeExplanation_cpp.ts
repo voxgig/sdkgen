@@ -1,6 +1,8 @@
 
 import { cmp, Content } from '@voxgig/sdkgen'
 
+import { ownNamespace } from './utility_cpp'
+
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
   const { target, ctx$: { model } } = props
@@ -38,7 +40,11 @@ runtime types, the pipeline utilities, the vendored struct, the generated
 config, the per-entity clients and the generated \`${model.const.Name}SDK\`
 client class, and link \`libsdk.a\`, which holds the pipeline utilities' code
 and the generated config's JSON.
-Everything lives in the \`sdk\` namespace.
+Everything lives in the \`sdk\` namespace. Within it, and within those of the
+libraries the SDK carries, the names are in an inline namespace of the SDK's
+own, \`${ownNamespace(model)}\`, so one program can hold more than one
+generated SDK. A file that includes two of them says which one's name it means
+where both have it: \`sdk::${ownNamespace(model)}::Value\`.
 
 `)
 

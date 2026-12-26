@@ -10,10 +10,10 @@
 #endif
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include "tls/tls.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,7 +122,7 @@ static void buf_str(HttpBuf* b, const char* s) { buf_add(b, s, strlen(s)); }
 static int ieqn(const char* a, size_t n, const char* b) {
   if (strlen(b) != n) return 0;
   for (size_t i = 0; i < n; i++) {
-    if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
+    if (ascii_lower((unsigned char)a[i]) != ascii_lower((unsigned char)b[i])) return 0;
   }
   return 1;
 }
@@ -133,7 +133,7 @@ static int is_token(const char* s) {
   if ('\0' == *s) return 0;
   for (; *s; s++) {
     unsigned char ch = (unsigned char)*s;
-    if (!isalnum(ch) && NULL == strchr("!#$%&'*+-.^_`|~", ch)) return 0;
+    if (!ascii_alnum(ch) && NULL == strchr("!#$%&'*+-.^_`|~", ch)) return 0;
   }
   return 1;
 }
@@ -146,15 +146,15 @@ static int is_field_value(const char* s, size_t n) {
 }
 
 static int hexval(char ch) {
-  return isdigit((unsigned char)ch) ? ch - '0' : tolower((unsigned char)ch) - 'a' + 10;
+  return ascii_digit((unsigned char)ch) ? ch - '0' : ascii_lower((unsigned char)ch) - 'a' + 10;
 }
 
 static int percent_decode(char* out, size_t cap, const char* s, size_t n) {
   size_t o = 0;
   for (size_t i = 0; i < n; i++) {
     char ch = s[i];
-    if ('%' == ch && i + 2 < n && isxdigit((unsigned char)s[i + 1]) &&
-        isxdigit((unsigned char)s[i + 2])) {
+    if ('%' == ch && i + 2 < n && ascii_xdigit((unsigned char)s[i + 1]) &&
+        ascii_xdigit((unsigned char)s[i + 2])) {
       ch = (char)(hexval(s[i + 1]) * 16 + hexval(s[i + 2]));
       i += 2;
     }
@@ -245,7 +245,7 @@ static const char* parse_url(const char* url, HttpUrl* u, int userinfo) {
     long n = 0;
     if (port == end) return "the URL's port is malformed";
     for (const char* p = port; p < end; p++) {
-      if (!isdigit((unsigned char)*p) || 65535 < (n = n * 10 + (*p - '0'))) {
+      if (!ascii_digit((unsigned char)*p) || 65535 < (n = n * 10 + (*p - '0'))) {
         return "the URL's port is malformed";
       }
     }
@@ -273,7 +273,7 @@ static int parse_pin(const char* text, unsigned char pin[32]) {
   if (0 == strncmp(text, "sha256:", 7) || 0 == strncmp(text, "SHA256:", 7)) text += 7;
   for (const char* p = text; *p; p++) {
     if (':' == *p) continue;
-    if (!isxdigit((unsigned char)*p) || 64 <= n) return 0;
+    if (!ascii_xdigit((unsigned char)*p) || 64 <= n) return 0;
     if (0 == n % 2) pin[n / 2] = (unsigned char)(hexval(*p) << 4);
     else pin[n / 2] |= (unsigned char)hexval(*p);
     n++;
@@ -556,7 +556,7 @@ static long fill(HttpConn* c, HttpResp* r, const char** why) {
 static void add_header(voxgig_value* headers, const char* name, size_t nlen, const char* value,
                        size_t vlen) {
   char* key = (char*)malloc(nlen + 1);
-  for (size_t i = 0; i < nlen; i++) key[i] = (char)tolower((unsigned char)name[i]);
+  for (size_t i = 0; i < nlen; i++) key[i] = (char)ascii_lower((unsigned char)name[i]);
   key[nlen] = '\0';
   voxgig_value* prior = getp(headers, key);
   HttpBuf joined = { NULL, 0, 0 };
@@ -577,8 +577,8 @@ static const char* parse_head(HttpResp* r, size_t from, size_t n) {
   while (eol < n && '\n' != s[eol]) eol++;
   size_t line = 0 < eol && '\r' == s[eol - 1] ? eol - 1 : eol;
   if (line < 12 || 0 != strncmp(s, "HTTP/1.", 7) || ' ' != s[8] ||
-      !isdigit((unsigned char)s[9]) || !isdigit((unsigned char)s[10]) ||
-      !isdigit((unsigned char)s[11]) || (12 < line && ' ' != s[12])) {
+      !ascii_digit((unsigned char)s[9]) || !ascii_digit((unsigned char)s[10]) ||
+      !ascii_digit((unsigned char)s[11]) || (12 < line && ' ' != s[12])) {
     return "its status line is malformed";
   }
   r->status = (s[9] - '0') * 100 + (s[10] - '0') * 10 + (s[11] - '0');
@@ -647,9 +647,9 @@ static long long content_length(const char* s) {
   while (*s) {
     while (' ' == *s || '\t' == *s || ',' == *s) s++;
     if ('\0' == *s) break;
-    if (!isdigit((unsigned char)*s)) return -1;
+    if (!ascii_digit((unsigned char)*s)) return -1;
     long long v = 0;
-    for (; isdigit((unsigned char)*s); s++) {
+    for (; ascii_digit((unsigned char)*s); s++) {
       if (v > (long long)HTTP_MAX_BYTES) return (long long)HTTP_MAX_BYTES + 1;
       v = v * 10 + (*s - '0');
     }
@@ -677,7 +677,7 @@ static int dechunk(HttpResp* r, size_t* at, int* trailer) {
     }
     size_t size = 0;
     size_t i = 0;
-    for (; i < line && isxdigit((unsigned char)s[i]); i++) {
+    for (; i < line && ascii_xdigit((unsigned char)s[i]); i++) {
       if (size > (size_t)HTTP_MAX_BYTES) return -2;
       size = size * 16 + (size_t)hexval(s[i]);
     }
@@ -1000,9 +1000,9 @@ static const char* inflate_raw(const unsigned char* in, size_t len, HttpBuf* out
 static const char* decode_body(HttpResp* r) {
   const char* enc = get_str(r->headers, "content-encoding");
   if (NULL == enc || 0 == r->body.len) return NULL;
-  while (isspace((unsigned char)*enc)) enc++;
+  while (ascii_space((unsigned char)*enc)) enc++;
   size_t elen = strlen(enc);
-  while (0 < elen && isspace((unsigned char)enc[elen - 1])) elen--;
+  while (0 < elen && ascii_space((unsigned char)enc[elen - 1])) elen--;
   int gzip = ieqn(enc, elen, "gzip") || ieqn(enc, elen, "x-gzip");
   if (!gzip && !ieqn(enc, elen, "deflate")) return NULL;
 
@@ -1056,7 +1056,7 @@ static void js_space(JsonScan* j) {
 
 static int js_digits(JsonScan* j) {
   size_t from = j->i;
-  while (j->i < j->n && isdigit((unsigned char)j->s[j->i])) j->i++;
+  while (j->i < j->n && ascii_digit((unsigned char)j->s[j->i])) j->i++;
   return j->i > from;
 }
 
@@ -1072,7 +1072,7 @@ static int js_string(JsonScan* j) {
     char e = j->s[j->i++];
     if ('u' == e) {
       for (int k = 0; k < 4; k++, j->i++) {
-        if (j->i >= j->n || !isxdigit((unsigned char)j->s[j->i])) return 0;
+        if (j->i >= j->n || !ascii_xdigit((unsigned char)j->s[j->i])) return 0;
       }
     } else if ('\0' == e || NULL == strchr("\"\\/bfnrt", e)) {
       return 0;
@@ -1216,7 +1216,9 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
       } else if (voxgig_is_int(val)) {
         tlen = (size_t)snprintf(num, sizeof(num), "%lld", (long long)voxgig_as_int(val));
       } else if (voxgig_is_double(val)) {
-        tlen = (size_t)snprintf(num, sizeof(num), "%.17g", voxgig_as_double(val));
+        char* shown = voxgig_stringify(val, -1);
+        tlen = (size_t)snprintf(num, sizeof(num), "%s", shown);
+        free(shown);
       } else if (voxgig_is_bool(val)) {
         tlen = (size_t)snprintf(num, sizeof(num), "%s", voxgig_as_bool(val) ? "true" : "false");
       } else {
@@ -1450,7 +1452,7 @@ static voxgig_value* stream_next(void* ud, voxgig_value* arg) {
     }
     long long size = 0;
     size_t i = 0;
-    for (; line + i < lf && isxdigit((unsigned char)line[i]) && i < 15; i++) {
+    for (; line + i < lf && ascii_xdigit((unsigned char)line[i]) && i < 15; i++) {
       size = size * 16 + hexval(line[i]);
     }
     if (0 == i) return stream_failed(st, "its chunked framing is malformed");
@@ -1619,7 +1621,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   // A byte order mark is not part of the document, as fetch reads one.
   size_t bom = 3 <= len && 0 == memcmp(text, "\xEF\xBB\xBF", 3) ? 3 : 0;
   int blank = 1;
-  for (size_t i = bom; i < len && blank; i++) blank = isspace((unsigned char)text[i]);
+  for (size_t i = bom; i < len && blank; i++) blank = ascii_space((unsigned char)text[i]);
   int valid = !blank && json_valid(text + bom, len - bom);
   voxgig_value* parsed = valid ? voxgig_parse_json(text + bom, len - bom) : voxgig_new_undef();
 

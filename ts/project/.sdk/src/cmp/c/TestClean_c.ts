@@ -153,13 +153,12 @@ static void capability_sweep(void) {
 // is switched off.
 
 #include "ctest.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 static const bool AUTH_SUPPRESSED = ${auth.suppressed};
@@ -210,7 +209,7 @@ static char* pct(const char* in) {
   size_t o = 0;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)in[i];
-    if (isalnum(c) || strchr("-_.!~*'()", c)) {
+    if (ascii_alnum(c) || strchr("-_.!~*'()", c)) {
       out[o++] = (char)c;
     } else {
       o += (size_t)sprintf(out + o, "%%%02X", c);
@@ -235,7 +234,7 @@ static void build_records(void) {
     char bare[128];
     size_t n = 0;
     for (const char* c = e->id; '\\0' != *c && n + 1 < sizeof(bare); c++) {
-      if (isalnum((unsigned char)*c)) bare[n++] = *c;
+      if (ascii_alnum((unsigned char)*c)) bare[n++] = *c;
     }
     bare[n] = '\\0';
     char* canary = (char*)malloc(n + 40);
@@ -745,7 +744,7 @@ static const char* header(voxgig_value* map, const char* name) {
   if (!voxgig_is_map(map)) return NULL;
   voxgig_map* m = voxgig_as_map(map);
   for (size_t i = 0; i < m->len; i++) {
-    if (0 == strcasecmp(m->entries[i].key, name)) {
+    if (0 == ascii_casecmp(m->entries[i].key, name)) {
       voxgig_value* v = m->entries[i].value;
       return voxgig_is_string(v) ? voxgig_as_string(v) : voxgig_stringify(v, -1);
     }
@@ -778,7 +777,7 @@ static size_t content_leaks(const Marker* m, const char* text, char* found, size
   char* flat = (char*)malloc(strlen(text) + 1);
   size_t o = 0;
   for (const char* p = text; *p; p++) {
-    if (!isspace((unsigned char)*p)) flat[o++] = *p;
+    if (!ascii_space((unsigned char)*p)) flat[o++] = *p;
   }
   flat[o] = '\\0';
   const char* names[4] = { "text", "byte values", "hex", "base64" };
@@ -1162,13 +1161,15 @@ ${capability}int main(void) {
     CHECK_STR_EQ(rm->entries[2].key, "plain", "an ordinary name is kept");
   }
 
-  // The generated config's own clean block is honoured, and left unchanged.
+  // The generated config's own clean block is honoured, and left unchanged. In
+  // test mode, where a required option is not asked for.
   {
     voxgig_value* config = cmap(1, "options", at_path(cmap(1, "clean", cmap(2,
       "keys", clist(1, v_str("zzsens")), "values", clist(1, v_str("CONFIG-SEEDED-1"))))));
     CtxSpec cs;
     memset(&cs, 0, sizeof(cs));
-    cs.options = at_path(cmap(1, "clean", cmap(1, "values", clist(1, v_str("CALLER-SEEDED-2")))));
+    cs.options = at_path(cmap(2, "clean", cmap(1, "values", clist(1, v_str("CALLER-SEEDED-2"))),
+      "test", cmap(1, "active", v_bool(true))));
     cs.config = config;
     Context* cctx = make_context_util(cs, NULL);
     cctx->options = make_options_util(cctx, NULL);
@@ -1362,7 +1363,7 @@ static voxgig_value* capability_fn(void* ud, voxgig_value* args) {
   if (0 == strcmp(url, CAPABILITY)) CAP_REACHED = true;
   if (0 != strncmp(url, "https://" CAP_HOST "/", strlen("https://" CAP_HOST "/"))) {
     const char* method = get_str(al->items[1], "method");
-    bool get = NULL == method || 0 == strcasecmp(method, "GET");
+    bool get = NULL == method || 0 == ascii_casecmp(method, "GET");
     return cmap(4,
       "status", v_num(get ? 302 : 307),
       "statusText", v_str("Found"),

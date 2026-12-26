@@ -2,7 +2,7 @@ import { Content } from 'jostraca'
 import { cmp } from '../helpers/component'
 
 import { optionalComponent } from '../helpers/optional'
-import { featureDocs, codeList, dottedNote, honoursActivationOrder, outsideNote } from './FeatureDocs'
+import { featureDocs, codeList, dottedNote, honoursActivationOrder, outsideNote, requiredNote } from './FeatureDocs'
 import { ReadmeFeatureFiles } from './ReadmeFiles'
 import type { FeatureDoc } from './FeatureDocs'
 
@@ -95,7 +95,7 @@ ${f.title}.
     }
 
     const above = 0 < f.options.length || 0 < f.extras.length
-    Content(`${outsideNote(f)}${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
+    Content(`${requiredNote(f)}${outsideNote(f)}${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
 switch it off${above ? ', or override any of the options above' : ''}.` :
       `Set \`feature.${f.name}.active\` to enable it${
         above ? ', then override any of the options above' : ''}.`}

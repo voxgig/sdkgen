@@ -1,7 +1,6 @@
 #include "prepare_headers.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <utility>
 
 #include "clean.hpp"
@@ -51,7 +50,7 @@ std::vector<std::string> cookieKeep(const std::string& header, const std::vector
 
 std::string unescaped(const std::string& text) {
   auto coded = [&text](size_t at) {
-    return at < text.size() && 0 != std::isxdigit(static_cast<unsigned char>(text[at]));
+    return at < text.size() && 0 != ascii::xdigit(text[at]);
   };
   std::string out;
   for (size_t i = 0; i < text.size(); i++) {
@@ -114,9 +113,8 @@ std::vector<Value> listOf(const Value& val, const std::string& key) {
 
 }  // namespace
 
-// ASCII rules, as a field name is ASCII: std::tolower follows the C locale.
 std::string headerLower(std::string name) {
-  for (auto& c : name) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  for (auto& c : name) c = ascii::lower(c);
   return name;
 }
 

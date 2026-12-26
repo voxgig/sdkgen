@@ -2,6 +2,7 @@
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local runner = {}
 
@@ -239,7 +240,7 @@ function runner.live_list(data)
   for k, _ in pairs(data) do
     keys[#keys + 1] = tostring(k)
   end
-  table.sort(keys)
+  table.sort(keys, ascii.less)
   for _, k in ipairs(keys) do
     if type(data[k]) == "table" and is_list(data[k]) then
       return data[k]
@@ -263,7 +264,7 @@ function runner.live_describe(result, err)
   end
   local ctype = nil
   for k, v in pairs(result["headers"] or {}) do
-    if string.lower(tostring(k)) == "content-type" then
+    if ascii.lower(tostring(k)) == "content-type" then
       ctype = (tostring(v):match("^[^;]*"):gsub("%s+$", ""))
     end
   end
@@ -451,9 +452,9 @@ local function named(item)
   return plain(item) and type(item.name) == "string"
 end
 
--- A feature list is moved as the map it names.
-local function moved(opts, moves)
-  if #moves == 0 or not plain(opts) then return opts end
+-- A copy of options, changed while a feature list is the map it names.
+local function changed(opts, change)
+  if not plain(opts) then return opts end
   local out = copy(opts)
   local list = (plain(out.feature) and vs.islist(out.feature)) and out.feature or nil
   if list ~= nil then
@@ -467,10 +468,7 @@ local function moved(opts, moves)
     end
     out.feature = fmap
   end
-  for _, move in ipairs(moves) do
-    local found, val = take(out, keys_of(move[1]))
-    if found then put(out, keys_of(move[2]), val) end
-  end
+  change(out)
   if list ~= nil then
     local fmap = plain(out.feature) and out.feature or {}
     local rebuilt, listed = {}, {}
@@ -488,7 +486,7 @@ local function moved(opts, moves)
     for name in pairs(fmap) do
       if not listed[name] then rest[#rest + 1] = name end
     end
-    table.sort(rest)
+    table.sort(rest, ascii.less)
     for _, name in ipairs(rest) do
       local entry = { name = name }
       for k, v in pairs(fmap[name]) do entry[k] = v end
@@ -499,8 +497,24 @@ local function moved(opts, moves)
   return out
 end
 
--- Options a test writes at the generator's paths, at this SDK's model paths.
+local function moved(opts, moves)
+  if #moves == 0 then return opts end
+  return changed(opts, function(out)
+    for _, move in ipairs(moves) do
+      local found, val = take(out, keys_of(move[1]))
+      if found then put(out, keys_of(move[2]), val) end
+    end
+  end)
+end
+
+-- Options a test writes at the generator's paths, at this SDK's model paths,
+-- with each one this SDK requires that the test leaves out.
 function runner.at_path(opts)
+  return runner.filled(runner.as_given(opts))
+end
+
+-- The same with nothing added: for a test whose subject is an option left out.
+function runner.as_given(opts)
   return moved(opts, TO_PATH)
 end
 
@@ -559,7 +573,7 @@ function runner.slot_ids(scheme)
   for name in pairs(slot) do names[#names + 1] = name end
   table.sort(names, function(a, b)
     if rank(a) ~= rank(b) then return rank(a) < rank(b) end
-    return a < b
+    return ascii.less(a, b)
   end)
   local ids = {}
   for _, name in ipairs(names) do ids[#ids + 1] = slot[name] end
@@ -617,7 +631,7 @@ local function index()
     end
   end
   for name in pairs(BYNAME) do NAMES[#NAMES + 1] = name end
-  table.sort(NAMES)
+  table.sort(NAMES, ascii.less)
   -- The earlier names a message can quote: camel-cased or dotted, never a word.
   for _, name in ipairs(NAMES) do
     if name ~= BYNAME[name].id and string.find(name, "[%u.]") ~= nil then
@@ -626,7 +640,7 @@ local function index()
   end
   table.sort(QUOTED, function(a, b)
     if #a ~= #b then return #a > #b end
-    return a < b
+    return ascii.less(a, b)
   end)
   -- A feature's option by the key its source reads, where no id or earlier
   -- path names it.
@@ -687,6 +701,51 @@ function runner.place(node, path, value, replace)
     value = out
   end
   node[last] = value
+end
+
+-- Whether a value put at a path would replace none.
+local function vacant(node, path)
+  for _, key in ipairs(keys_of(path)) do
+    if not plainmap(node) then return false end
+    node = node[key]
+    if node == nil then return true end
+  end
+  return false
+end
+
+local function turned_on(opts, name)
+  local path = runner.path_of("feature." .. name .. ".active")
+  local on = runner.walk(opts, path)
+  if on == nil then
+    on = runner.walk(require("project-name-_sdk").test(nil, nil):options(), path)
+  end
+  return on == true
+end
+
+-- Options at their paths, with the example of each required one a live client
+-- lacks but those at `left`: a feature's only where they, or the model, turn
+-- the feature on, and for the scheme the set their own credential chooses.
+function runner.filled(opts, ...)
+  index()
+  local asked, left = {}, {}
+  for _, entry in ipairs(ENTRIES) do
+    if entry.example ~= nil then asked[#asked + 1] = entry end
+  end
+  if #asked == 0 then return opts end
+  for _, path in ipairs({ ... }) do left[path] = true end
+  return changed(opts == nil and {} or opts, function(out)
+    for _, id in ipairs({ "test.active", "feature.test.active" }) do
+      if runner.walk(out, runner.path_of(id)) == true then return end
+    end
+    for _, entry in ipairs(asked) do
+      if not left[entry.path] and vacant(out, entry.path)
+        and (entry.feature == nil or turned_on(out, entry.feature)) then
+        local set = entry.id == "auth.scheme" and runner.set_of(out) or nil
+        local name = set ~= nil and set.name ~= "" and set.name or nil
+        put(out, keys_of(entry.path), copy(name or entry.example))
+      end
+    end
+  end)
 end
 
 -- The options that give a scheme, the first set's by default, a credential:
@@ -778,7 +837,7 @@ function runner.translated(opts)
   local function visit(node, prefix, into)
     local keys = {}
     for key in pairs(node) do keys[#keys + 1] = key end
-    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    table.sort(keys, function(a, b) return ascii.less(tostring(a), tostring(b)) end)
     for _, key in ipairs(keys) do
       local name = prefix == "" and tostring(key) or prefix .. "." .. tostring(key)
       local value = node[key]

@@ -13,7 +13,7 @@ import {
   listMatchArg,
   litFor,
   mockExample,
-  optionPairs,
+  clientPairs,
   serverVariableOption,
   stringLiteral,
 } from '@voxgig/sdkgen'
@@ -147,12 +147,12 @@ function rbObject(pairs: OptionPairs, indent?: string, step: string = '  '): str
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `ENV["${envName(model)}_APIKEY"]`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
@@ -179,10 +179,19 @@ function testExample(model: any, ent: any, op: string | null):
 }
 
 
+// Ruby reopens a module of the same name, so a second SDK's copy of a library needs a name of its own.
+function ownLibraries(model: any): Record<string, any> {
+  return {
+    '/\\bVoxgig(?=(Plugin|Sekreto)\\b)/': () => model.const.Name,
+  }
+}
+
+
 export {
   clean,
   formatRubyHash,
   formatRubyValue,
+  ownLibraries,
   projectPath,
   quickClient,
   rbListArgs,

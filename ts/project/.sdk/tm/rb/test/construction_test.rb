@@ -50,6 +50,10 @@ class ConstructionTest < Minitest::Test
   FIRST_SIGNS = (FIRST.nil? ? (ProjectNameConfig.shared_config["schemes"] || []).first(1) : (FIRST["scheme"] || []))
     .any? { |s| "hmac" == s["kind"] }
 
+  # The first of the servers the tests declare, by the name this SDK's own has
+  # where it requires one.
+  NAMED = ProjectNameUtilities::OPTION["server.name"]["example"] || "production"
+
   CONFIG = {
     "main" => { "name" => "Probe" },
     "feature" => { "secrets" => {}, "test" => {} },
@@ -58,7 +62,7 @@ class ConstructionTest < Minitest::Test
       "server" => { "variable" => { "region" => "eu" } },
     }),
     "servers" => [
-      { "name" => "production", "url" => "https://{region}.api.example.test",
+      { "name" => NAMED, "url" => "https://{region}.api.example.test",
         "variables" => { "region" => "eu" } },
       { "name" => "sandbox", "url" => "https://sandbox.example.test" },
     ],
@@ -140,9 +144,11 @@ class ConstructionTest < Minitest::Test
     utility.make_options.call(ctx)
   end
 
-  # The same, given and answered where the generator sets each option.
+  # The same, given and answered where the generator sets each option. A base or
+  # a scheme filled in here would replace the config's.
   def construct(options)
-    RUNNER.at_home(made(RUNNER.at_path(options)))
+    left = [RUNNER.path_of("base"), RUNNER.path_of("auth.scheme")]
+    RUNNER.at_home(made(RUNNER.filled(RUNNER.as_given(options), *left)))
   end
 
   def refused(options, code, *words)
@@ -204,14 +210,14 @@ class ConstructionTest < Minitest::Test
   def test_construction_names_a_server
     [
       [{ "server" => { "name" => "sandbox" } }, "https://sandbox.example.test"],
-      [{ "server" => { "name" => "production" } }, "https://eu.api.example.test"],
+      [{ "server" => { "name" => NAMED } }, "https://eu.api.example.test"],
       [{ "server" => { "name" => "sandbox" }, "base" => "http://localhost:9000" }, "http://localhost:9000"],
       [{}, "https://eu.api.example.test"],
       [{ "server" => { "variable" => { "region" => "us" } } }, "https://us.api.example.test"],
     ].each do |options, base|
       assert_equal base, construct(options.merge("auth" => OFF))["base"], options.inspect
     end
-    refused({ "auth" => OFF, "server" => { "name" => "prod" } }, "server_unknown", "'prod'", "production, sandbox")
+    refused({ "auth" => OFF, "server" => { "name" => "prod" } }, "server_unknown", "'prod'", "#{NAMED}, sandbox")
     refused({ "auth" => OFF, "server" => { "name" => "prod" }, "test" => { "active" => true } }, "server_unknown")
   end
 
@@ -458,8 +464,8 @@ class ConstructionTest < Minitest::Test
   end
 
   # What make_options refuses these with: its code and message.
-  def refusal(options)
-    made(options)
+  def refusal(options, config = CONFIG)
+    made(options, config)
     ["", "nothing was refused: #{options.inspect}"]
   rescue ProjectNameError => err
     [err.code, err.message]
@@ -557,6 +563,65 @@ class ConstructionTest < Minitest::Test
     refute_empty cases, "this SDK's table retires no option"
     check(cases)
     puts "retired: refused #{cases.length} option(s)"
+  end
+
+  # A client outside test mode has to set a required option, and one of a
+  # feature's only where it turns the feature on, however it does.
+  def test_construction_a_required_option
+    required = ENTRIES.select { |entry| true == entry["required"] }
+    skip "this SDK requires no option" if required.empty?
+    config = ProjectNameConfig.shared_config
+    at = ->(name) { RUNNER.path_of("feature.#{name}.active") }
+    given = lambda do |on, testmode = false|
+      opts = RUNNER.as_given({ "base" => KEYLESS_BASE, "auth" => OFF })
+      paths = on.map(&at) + (testmode ? [ProjectNameUtilities::OPTION["test.active"]["path"]] : [])
+      paths.each { |path| RUNNER.place(opts, path, true) }
+      opts
+    end
+    # The config as a model that turns the feature on leaves it.
+    switched = lambda do |name|
+      cfg = ProjectNameConfig.make_config
+      inside = "#{RUNNER.path_of("feature")}.#{name}."
+      path = at.call(name)
+      RUNNER.place(cfg, path.start_with?(inside) ? "feature.#{name}.options.#{path[inside.length..]}" :
+        "options.#{path}", true)
+      cfg
+    end
+
+    # A test client is refused for none, and shows which start with no value.
+    names = required.filter_map { |entry| entry["feature"] }.uniq - ["test"]
+    held = made(given.call(names, true), config)
+    unset = required.select { |entry| [nil, ""].include?(RUNNER.walk(held, entry["path"])) }
+    own = names.select { |name| true == RUNNER.walk(made(given.call([], true), config), at.call(name)) }
+    refused = created = 0
+    judge = lambda do |options, on, cfg = config|
+      want = unset.find { |entry| entry["feature"].nil? || on.include?(entry["feature"]) }
+      code, message = refusal(options, cfg)
+      if want.nil?
+        assert_equal "", code, message
+        created += 1
+      else
+        assert_equal "option_required", code, message
+        assert message.end_with?(": the #{want["path"]} option is required"), message
+        refused += 1
+      end
+    end
+
+    judge.call(given.call([]), own)
+    names.each do |name|
+      others = own - [name]
+      off = given.call([])
+      RUNNER.place(off, at.call(name), false)
+      judge.call(given.call([name]), others + [name])
+      judge.call(given.call([]), others + [name], switched.call(name))
+      judge.call(off, others)
+      judge.call(off, others, switched.call(name))
+      next unless at.call(name) == "#{RUNNER.path_of("feature")}.#{name}.active"
+      listed = given.call([])
+      RUNNER.place(listed, RUNNER.path_of("feature"), [{ "name" => name, "active" => true }], true)
+      judge.call(listed, others + [name])
+    end
+    puts "required: refused #{refused} client(s), created #{created} with its feature off"
   end
 
   def test_construction_refuses_a_credential_no_scheme_reads

@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -67,7 +67,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   const opened = feature ? 'client, err := sdk.New' + Name + 'SDK(' +
-    goObject(optionPairs(model, [['feature.binary.active', 'true']]), '', '    ', 1) + ')\n' + CHECK : ''
+    goObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']), '', '    ', 1) + ')\n' + CHECK : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = eVar + ' := client.' + ent.Name + '(nil).(*entity.' + cls + ')\n'

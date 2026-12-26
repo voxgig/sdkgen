@@ -1479,7 +1479,7 @@ class ProjectNameSecretsTest extends TestCase
                 // The scheme the stub reads, which a refresh value alone would not
                 // choose where a scheme of its own holds it.
                 $scheme = ProjectNameSecretsWire::scheme();
-                if (null !== $scheme) {
+                if ('' !== ($scheme['name'] ?? '')) {
                     $opts['auth'] = ['scheme' => $scheme['name']];
                 }
                 if ($adopt) {

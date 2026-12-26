@@ -54,14 +54,26 @@ func placingKind(kind any) bool {
 	return false
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+var probeServer = namedServer()
+
+func namedServer() string {
+	if name, _ := core.OPTION["server.name"].Example.(string); "" != name {
+		return name
+	}
+	return "production"
+}
+
 func constructOptions(options map[string]any) (map[string]any, error) {
 	return constructWith(options, nil)
 }
 
 // constructWith builds the options over the probe's config, each key of
-// `over` replacing the config's own.
+// `over` replacing the config's own. A base or a scheme filled in here would
+// replace that config's.
 func constructWith(options map[string]any, over map[string]any) (map[string]any, error) {
-	return constructAt(atPath(options), over)
+	return constructAt(filled(asGiven(options), pathOf("base"), pathOf("auth.scheme")), over)
 }
 
 // constructAt builds options already at this SDK's paths.
@@ -76,7 +88,7 @@ func constructAt(options map[string]any, over map[string]any) (map[string]any, e
 			"server": map[string]any{"variable": map[string]any{"region": "eu"}},
 		}),
 		"servers": []any{
-			map[string]any{"name": "production", "url": "https://{region}.api.example.test",
+			map[string]any{"name": probeServer, "url": "https://{region}.api.example.test",
 				"variables": map[string]any{"region": "eu"}},
 			map[string]any{"name": "sandbox", "url": "https://sandbox.example.test"},
 		},
@@ -260,7 +272,7 @@ func TestConstructionNamesAServer(t *testing.T) {
 		base    string
 	}{
 		{map[string]any{"server": map[string]any{"name": "sandbox"}}, "https://sandbox.example.test"},
-		{map[string]any{"server": map[string]any{"name": "production"}}, "https://eu.api.example.test"},
+		{map[string]any{"server": map[string]any{"name": probeServer}}, "https://eu.api.example.test"},
 		{map[string]any{"server": map[string]any{"name": "sandbox"}, "base": "http://localhost:9000"},
 			"http://localhost:9000"},
 		{map[string]any{}, "https://eu.api.example.test"},
@@ -278,7 +290,7 @@ func TestConstructionNamesAServer(t *testing.T) {
 	}
 	for _, extra := range []map[string]any{{}, {"test": map[string]any{"active": true}}} {
 		constructRefused(t, merged(map[string]any{"server": map[string]any{"name": "prod"}}, extra, authOff()),
-			"server_unknown", "'prod'", "production, sandbox")
+			"server_unknown", "'prod'", probeServer+", sandbox")
 	}
 	constructRefused(t, merged(map[string]any{"server": map[string]any{"name": 5}}, authOff()),
 		"options_invalid", pathOf("server.name"))
@@ -324,6 +336,102 @@ func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 	for _, options := range cases {
 		constructed(t, options)
 	}
+}
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+func TestConstructionARequiredOption(t *testing.T) {
+	required := []*core.OptionEntry{}
+	for _, entry := range core.OPTION {
+		if entry.Required {
+			required = append(required, entry)
+		}
+	}
+	if 0 == len(required) {
+		t.Skip("this SDK requires no option")
+	}
+	sort.Slice(required, func(i, j int) bool { return required[i].Slot < required[j].Slot })
+	at := func(name string) string { return pathOf("feature." + name + ".active") }
+	given := func(testmode bool, on ...string) map[string]any {
+		opts := asGiven(merged(map[string]any{"base": "https://required.example.test"}, authOff()))
+		for _, name := range on {
+			place(opts, at(name), true)
+		}
+		if testmode {
+			place(opts, core.OPTION["test.active"].Path, true)
+		}
+		return opts
+	}
+	// The config as a model that turns the feature on leaves it.
+	switched := func(name string) map[string]any {
+		config := sdk.MakeConfig()
+		if inside, ok := strings.CutPrefix(at(name), pathOf("feature")+"."+name+"."); ok {
+			place(config, "feature."+name+".options."+inside, true)
+		} else {
+			place(config, "options."+at(name), true)
+		}
+		return config
+	}
+
+	// A test client is refused for none, and shows which start with no value.
+	names := []string{}
+	for _, entry := range required {
+		if "" != entry.Feature && "test" != entry.Feature && !slices.Contains(names, entry.Feature) {
+			names = append(names, entry.Feature)
+		}
+	}
+	held, err := constructAt(given(true, names...), sdk.MakeConfig())
+	if nil != err {
+		t.Fatalf("a test client should construct, got %v", err)
+	}
+	starts, err := constructAt(given(true), sdk.MakeConfig())
+	if nil != err {
+		t.Fatalf("a test client should construct, got %v", err)
+	}
+	unset := slices.DeleteFunc(required, func(entry *core.OptionEntry) bool {
+		val := walk(held, entry.Path)
+		return nil != val && "" != val
+	})
+	own := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return true != walk(starts, at(name)) })
+
+	refused, created := 0, 0
+	judge := func(options map[string]any, config map[string]any, on ...string) {
+		t.Helper()
+		i := slices.IndexFunc(unset, func(entry *core.OptionEntry) bool {
+			return "" == entry.Feature || slices.Contains(on, entry.Feature)
+		})
+		_, err := constructAt(options, config)
+		if i < 0 {
+			if nil != err {
+				t.Errorf("%v: expected a client, got %v", options, err)
+			}
+			created++
+			return
+		}
+		refusedAs(t, options, err, "option_required", ": the "+unset[i].Path+" option is required")
+		refused++
+	}
+
+	judge(given(false), sdk.MakeConfig(), own...)
+	for _, name := range names {
+		others := slices.DeleteFunc(slices.Clone(own), func(one string) bool { return name == one })
+		with := append(slices.Clone(others), name)
+		off := func() map[string]any {
+			opts := given(false)
+			place(opts, at(name), false)
+			return opts
+		}
+		judge(given(false, name), sdk.MakeConfig(), with...)
+		judge(given(false), switched(name), with...)
+		judge(off(), sdk.MakeConfig(), others...)
+		judge(off(), switched(name), others...)
+		if at(name) == pathOf("feature")+"."+name+".active" {
+			listed := given(false)
+			place(listed, pathOf("feature"), []any{map[string]any{"name": name, "active": true}}, true)
+			judge(listed, sdk.MakeConfig(), with...)
+		}
+	}
+	fmt.Printf("required: refused %d client(s), created %d with its feature off\n", refused, created)
 }
 
 // Every option a caller set as sdkgen 4 set it is refused before validation,

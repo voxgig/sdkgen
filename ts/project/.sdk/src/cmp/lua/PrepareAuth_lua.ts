@@ -10,6 +10,8 @@ import {
   KIT,
 } from '@voxgig/apidef'
 
+import { luaPackage } from './utility_lua'
+
 
 const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
@@ -27,6 +29,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
     File({ name: 'prepare_auth.' + target.ext }, () => {
       Content(render({
         project: model.const.Name,
+        own: luaPackage(model),
         suppressed: authFact.suppressed,
         wheres,
         basic,
@@ -37,7 +40,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 
 function render(spec: {
-  project: string, suppressed: boolean, wheres: string[], basic: boolean
+  project: string, own: string, suppressed: boolean, wheres: string[], basic: boolean
 }): string {
   const head = `-- ${spec.project} SDK utility: prepare_auth\n`
 
@@ -67,8 +70,8 @@ return prepare_auth_util
   const cookie = spec.wheres.includes('cookie')
 
   return head + `
-local helpers = require("core.helpers")
-local optionmod = require("utility.option")
+local helpers = require("${spec.own}.core.helpers")
+local optionmod = require("${spec.own}.utility.option")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION

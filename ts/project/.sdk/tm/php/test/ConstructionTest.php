@@ -100,6 +100,13 @@ class ConstructionTest extends TestCase
         return false;
     }
 
+    // The first of the servers the tests declare, by the name this SDK's own has
+    // where it requires one.
+    private static function named(): string
+    {
+        return ProjectNameSchema::option()['server.name']['example'] ?? 'production';
+    }
+
     private static function config(): array
     {
         return [
@@ -110,7 +117,7 @@ class ConstructionTest extends TestCase
                 'server' => ['variable' => ['region' => 'eu']],
             ]),
             'servers' => [
-                ['name' => 'production', 'url' => 'https://{region}.api.example.test',
+                ['name' => self::named(), 'url' => 'https://{region}.api.example.test',
                     'variables' => ['region' => 'eu']],
                 ['name' => 'sandbox', 'url' => 'https://sandbox.example.test'],
             ],
@@ -255,10 +262,12 @@ class ConstructionTest extends TestCase
         return ($utility->make_options)($ctx);
     }
 
-    // The same, given and answered where the generator sets each option.
+    // The same, given and answered where the generator sets each option. A base
+    // or a scheme filled in here would replace the config's.
     private static function construct(array $options): array
     {
-        return Runner::atHome(self::made(Runner::atPath($options)));
+        return Runner::atHome(self::made(Runner::filled(Runner::asGiven($options),
+            Runner::pathOf('base'), Runner::pathOf('auth.scheme'))));
     }
 
     private function refused(array $options, string $code, string ...$words): void
@@ -346,7 +355,7 @@ class ConstructionTest extends TestCase
     {
         foreach ([
             [['server' => ['name' => 'sandbox']], 'https://sandbox.example.test'],
-            [['server' => ['name' => 'production']], 'https://eu.api.example.test'],
+            [['server' => ['name' => self::named()]], 'https://eu.api.example.test'],
             [['server' => ['name' => 'sandbox'], 'base' => 'http://localhost:9000'], 'http://localhost:9000'],
             [[], 'https://eu.api.example.test'],
             [['server' => ['variable' => ['region' => 'us']]], 'https://us.api.example.test'],
@@ -355,7 +364,7 @@ class ConstructionTest extends TestCase
             $this->assertSame($base, self::construct($options)['base'], json_encode($options));
         }
         $this->refused(['auth' => self::OFF, 'server' => ['name' => 'prod']], 'server_unknown',
-            "'prod'", 'production, sandbox');
+            "'prod'", self::named() . ', sandbox');
         $this->refused(['auth' => self::OFF, 'server' => ['name' => 'prod'], 'test' => ['active' => true]],
             'server_unknown');
     }
@@ -646,10 +655,10 @@ class ConstructionTest extends TestCase
     }
 
     // What make_options refuses these with: its code and message.
-    private function refusal(array $options): array
+    private function refusal(array $options, ?array $config = null): array
     {
         try {
-            self::made($options);
+            self::made($options, $config);
         } catch (ProjectNameError $err) {
             return [$err->sdk_code, $err->getMessage()];
         }
@@ -795,6 +804,78 @@ class ConstructionTest extends TestCase
         $this->assertNotEmpty($cases, "this SDK's table retires no option");
         $this->check($cases);
         fwrite(STDERR, 'retired: refused ' . count($cases) . " option(s)\n");
+    }
+
+    // A client outside test mode has to set a required option, and one of a
+    // feature's only where it turns the feature on, however it does.
+    public function test_construction_a_required_option(): void
+    {
+        $required = array_values(array_filter(self::entries(),
+            fn (array $entry): bool => true === ($entry['required'] ?? null)));
+        if ([] === $required) {
+            $this->markTestSkipped('this SDK requires no option');
+        }
+        $config = ProjectNameConfig::shared_config();
+        $at = fn (string $name): string => Runner::pathOf('feature.' . $name . '.active');
+        $given = function (array $on, bool $testmode = false) use ($at): array {
+            $opts = Runner::asGiven(['base' => self::KEYLESS_BASE, 'auth' => self::OFF]);
+            $paths = array_map($at, $on);
+            foreach ($testmode ? [...$paths, ProjectNameSchema::option()['test.active']['path']] : $paths as $path) {
+                Runner::place($opts, $path, true);
+            }
+            return $opts;
+        };
+        // The config as a model that turns the feature on leaves it.
+        $switched = function (string $name) use ($at, $config): array {
+            $inside = Runner::pathOf('feature') . '.' . $name . '.';
+            $path = $at($name);
+            Runner::place($config, str_starts_with($path, $inside)
+                ? 'feature.' . $name . '.options.' . substr($path, strlen($inside)) : 'options.' . $path, true);
+            return $config;
+        };
+
+        // A test client is refused for none, and shows which start with no value.
+        $names = array_values(array_diff(array_unique(array_filter(array_column($required, 'feature'))), ['test']));
+        $held = self::made($given($names, true), $config);
+        $unset = array_filter($required, fn (array $entry): bool => in_array(
+            Runner::walk($held, $entry['path']), [null, ''], true));
+        $starts = self::made($given([], true), $config);
+        $own = array_values(array_filter($names, fn (string $name): bool => true === Runner::walk($starts, $at($name))));
+        $refused = $created = 0;
+        $judge = function (array $options, array $on, ?array $cfg = null)
+            use ($config, $unset, &$refused, &$created): void {
+            $want = null;
+            foreach ($unset as $entry) {
+                $want ??= !isset($entry['feature']) || in_array($entry['feature'], $on, true) ? $entry : null;
+            }
+            [$code, $message] = $this->refusal($options, $cfg ?? $config);
+            if (null === $want) {
+                $this->assertSame('', $code, $message);
+                $created++;
+                return;
+            }
+            $this->assertSame('option_required', $code, $message);
+            $this->assertStringEndsWith(': the ' . $want['path'] . ' option is required', $message);
+            $refused++;
+        };
+
+        $judge($given([]), $own);
+        foreach ($names as $name) {
+            $others = array_values(array_diff($own, [$name]));
+            $off = $given([]);
+            Runner::place($off, $at($name), false);
+            $judge($given([$name]), [...$others, $name]);
+            $judge($given([]), [...$others, $name], $switched($name));
+            $judge($off, $others);
+            $judge($off, $others, $switched($name));
+            if ($at($name) === Runner::pathOf('feature') . '.' . $name . '.active') {
+                $listed = $given([]);
+                Runner::place($listed, Runner::pathOf('feature'), [['name' => $name, 'active' => true]], true);
+                $judge($listed, [...$others, $name]);
+            }
+        }
+        fwrite(STDERR, 'required: refused ' . $refused . ' client(s), created ' . $created
+            . " with its feature off\n");
     }
 
     public function test_construction_refuses_a_credential_no_scheme_reads(): void

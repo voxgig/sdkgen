@@ -38,6 +38,7 @@ interface OptionEntry {
   unused?: string
   earlier?: OptionEarlier
   default?: any
+  example?: any
   feature?: string
   key?: string
 }

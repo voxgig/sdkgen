@@ -58,6 +58,7 @@
 local u = require("test.vendor.omni.util")
 local Runner = require("test.vendor.omni.runner")
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local _test_dir = debug.getinfo(1, "S").source:match("^@(.+/)") or "./"
 
@@ -311,7 +312,7 @@ end
 --- the SDK utility is snake_case.
 local function snake(name)
   return (name:gsub("%u", function(c)
-    return "_" .. c:lower()
+    return "_" .. ascii.lower(c)
   end))
 end
 

@@ -92,7 +92,7 @@ public class Response
             {
                 if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
                 {
-                    return kv.Value?.ToString() ?? "";
+                    return Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
                 }
             }
         }

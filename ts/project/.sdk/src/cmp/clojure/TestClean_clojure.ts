@@ -153,13 +153,13 @@ function render(model: any, entity: any[], auth: {
      (cond-> []
        (str/includes? text needle) (conj "text")
        (str/includes? values (str/join "," marker)) (conj "byte values")
-       (str/includes? (str/lower-case flat) (apply str (map #(format "%02x" %) marker))) (conj "hex")
+       (str/includes? (core/lower flat) (apply str (map #(format "%02x" %) marker))) (conj "hex")
        (str/includes? flat (b64 needle)) (conj "base64")))))
 
 ;; Header maps keep the caller's spelling; the assertion should not care.
 (defn- header [m name]
   (when (instance? java.util.Map m)
-    (some (fn [k] (when (= (str/lower-case (str k)) (str/lower-case (str name)))
+    (some (fn [k] (when (= (core/lower (str k)) (core/lower (str name)))
                     (.get ^java.util.Map m k)))
           (vec (.keySet ^java.util.Map m)))))
 
@@ -492,7 +492,7 @@ ${candidates(entity)}
 (defn- scripted-fetch [far slot hops]
   (fn [url fetchdef]
     (swap! hops conj url)
-    (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))]
+    (let [method (core/upper (str (or (vs/getprop fetchdef "method") "GET")))]
       (if (str/starts-with? url (str "https://" CAP-HOST "/"))
         (let [transfer (vs/getprop fetchdef "transfer")]
           ((:answer far) url slot (and (= "GET" method) (vs/ismap transfer)
@@ -605,9 +605,11 @@ ${candidates(entity)}
               (swap! errors assoc (str "direct/" (:name scenario)) (vs/getprop raw "err"))
               (swap! sinks into (forms "direct" (vs/getprop raw "err")))))
           ;; The generated config's own clean block is read beside the
-          ;; caller's, and is not changed by it.
+          ;; caller's, and is not changed by it. In test mode, where a required
+          ;; option is not asked for.
           (let [config (vs/jm "options" (t/at-path (vs/jm "clean" (vs/jm "keys" (vs/jt "zzsens") "values" (vs/jt (:config CANARY))))))
-                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (vs/jt (:value CANARY)))))})
+                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (vs/jt (:value CANARY)))
+                                                                        "test" (vs/jm "active" true)))})
                 _ (core/oset! cfgctx :options (core/u-make-options cfgctx))
                 seeded (core/u-clean cfgctx (str "config " (:config CANARY) " caller " (:value CANARY)))]
             (swap! sinks conj {:name "config-clean" :text (str seeded)})

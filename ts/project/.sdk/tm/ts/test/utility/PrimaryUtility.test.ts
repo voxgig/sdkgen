@@ -14,6 +14,8 @@ import {
   atHome,
   atPath,
   keyed,
+  pathOf,
+  place,
   RAW,
   renamedText,
   translated,
@@ -254,7 +256,10 @@ describe('PrimaryUtility', async () => {
 
   test('options-basic', async () => {
     await runsection('makeOptions', (vin: any) => {
-      const ctx = utility.makeContext({ options: vin.options, config: vin.config })
+      // Test mode, so a case may leave out an option this SDK requires.
+      const options = { ...vin.options }
+      place(options, pathOf('test.active'), true)
+      const ctx = utility.makeContext({ options, config: vin.config })
       ctx.client = client
       ctx.utility = utility
       return utility.makeOptions(ctx)

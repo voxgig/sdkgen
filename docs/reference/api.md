@@ -282,6 +282,23 @@ out. `jsObject(pairs, indent?)` prints the pairs as a JavaScript object
 literal: on one line, or, given an `indent`, one key per line, each note a
 comment on the line before its key.
 
+### `clientPairs(model, target, language, values, on?, write?) → OptionPairs`
+
+What a client that a document builds outside test mode passes: `values`, as
+`optionPairs` takes them, then each option that
+[`requiredOptions`](#requiredoptionsmodel-target-on--id-value) lists and
+`values` leaves out, its value written in the `language`. `on` names the
+features the example switches on. `write` wraps the text of each value added, as
+`(code) => ({ code })` does for `optionMap`.
+
+### `requiredOptions(model, target, on?) → [id, value][]`
+
+The options a live client of `target` is refused without, by id, each with the
+value [an example gives it](./model.md#what-an-example-gives-a-required-option).
+An option of a feature is among them where the model starts the feature or `on`
+names it. One with no value to write is left out; the `required` fact lists
+those too.
+
 ### `credentialIds(model) → string[]`
 
 The ids of the options the primary security scheme reads, its credential's
@@ -577,10 +594,15 @@ What a target's language and wording modules build an example from:
   for a `create`, which reads no record, and `call` is `null` where the call
   takes no argument. `more` adds that many of the fields a create requires to
   the record.
+- **`fieldsComment(op, opname, open, close?) → string`** — the comment line
+  that ends the example of an `update`, `Fields to update`, or of a `patch`,
+  `Only the fields to change`, between `open` and `close`. It is `''` where
+  the operation declares no request body, so has no field to name.
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and
-  `str` that write a key and a string value. It is `''` for no pairs.
+  `str` that write a key and a string value. A value given as `{ code }` is
+  printed as it is. The result is `''` for no pairs.
 
 ### Wording helpers
 
@@ -668,8 +690,9 @@ order: one per record the target carries, active or not, each with its
 `active`, `required` and `secret` flags. An entry the model moves also holds
 the generator's path for it, as `home`. An entry whose option is off also
 holds the value read in its place, as `default`, and `retired`, the record's
-`reason`, where the generator has the option on. A feature's option names
-the feature and the key its source reads. The
+`reason`, where the generator has the option on. A required entry holds the
+value the generated tests give it, as `example`, where there is one. A
+feature's option names the feature and the key its source reads. The
 [model reference](./model.md#targets-that-read-options-through-the-table)
 says what construction does with each.
 
@@ -688,6 +711,15 @@ that names the switch when the model has one but switches it off.
   share none.
 - `away`: whether the target is generated into a repository of its own, and
   `url`, that repository's address when the model names one.
+
+### `copiedFiles(ctx$, from, exclude?) → string[]`
+
+The files that a `Copy` of the folder `from` writes, in sorted order, each by
+its path inside that folder. Pass the `exclude` list the `Copy` gets. A name
+that ends in `-jostraca-off` is left out, as are the build and editor leftovers
+that no copy carries. The `lua` target's `Main` calls it to list the copied
+modules in the rockspec, and a target of your own can use it for any manifest
+that names each file.
 
 ### Body codec helpers
 
@@ -804,6 +836,10 @@ The typed-model subsystem (full picture:
   `reserved` marks a name the language or the SDK already has: such a type
   is `<Name>Type`, numbered when another entity's data or request type has
   that name.
+  **`memberNames(names, form) → string[]`** — the member a type declares for
+  each of `names`, in their order, as `form` writes a name in the language: a
+  name that is its own form keeps it, and any other takes its form, or the
+  form with the lowest number from 2 that no other member has.
 - **`entityTypeCollisions(entityColl) → string[]`** /
   **`warnEntityTypeCollisions(entityColl, log, lang)`** — detect (and
   warn about) duplicate generated type names across entities.
@@ -1072,7 +1108,8 @@ case: `option(ctx, OPTION.base)` or `option(ctx, OPTION["auth.prefix"])`,
 `feature_option`, `feature_options`, `option_at`, `config_option` and
 `secrets_active`, with the derived entries in `DERIVED`:
 `option(ctx, DERIVED.testmode)` says whether the client is in test mode. A
-template takes them with `require("utility.option")`. An entry's `path` is
+template takes them with `require("utility.option")`, which generation writes
+as the SDK's own `require("<name>_sdk.utility.option")`. An entry's `path` is
 where a caller sets the option, and `feature_path(name, key)` gives the same
 for a feature's option, which a message that names the option prints.
 

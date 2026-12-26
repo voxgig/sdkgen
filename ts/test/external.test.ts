@@ -183,7 +183,7 @@ describe('external target', () => {
 
   test('a relocated rockspec builds from the root of its own repository', async () => {
     const { outside } = await generate(['lua'], 'lua', "main: kit: target: lua: output: repo: 'acme/demo-lua'")
-    const spec = outside['demo.rockspec']
+    const spec = outside[Object.keys(outside).find((path) => path.endsWith('.rockspec'))!]
     ok(spec.includes('url = "git+https://github.com/acme/demo-lua.git"'), spec)
     ok(/^  dir = "demo-lua"$/m.test(spec), spec)
   })

@@ -883,12 +883,13 @@ class TestClean:
         assert CANARY["value"] not in vars(err) and vars(err).get(MASK) == "x", vars(err)
 
         # The generated config's own clean block is read beside the caller's,
-        # and is not changed by it.
+        # and is not changed by it. In test mode, where a required option is not
+        # asked for.
         cfgclean = {"keys": ["zzsens"], "values": [CANARY["config"]]}
         cfgctx = util.make_context({
             "utility": util,
             "config": {"options": at_path({"clean": cfgclean})},
-            "options": at_path({"clean": {"values": [CANARY["value"]]}}),
+            "options": at_path({"clean": {"values": [CANARY["value"]]}, "test": {"active": True}}),
         }, None)
         cfgctx.options = util.make_options(cfgctx)
         seeded = util.clean(cfgctx, "config " + CANARY["config"] + " caller " + CANARY["value"])

@@ -17,6 +17,7 @@ local optionmod = require("utility.option")
 local sha = require("utility.sha")
 local config = require("config_shared")()
 local BaseFeature = require("feature.base_feature")
+local ascii = require("utility.ascii")
 
 local SCHEMES = type(config.schemes) == "table" and config.schemes or {}
 
@@ -129,8 +130,8 @@ end
 
 -- A header name in lower case, and with its first letter upper case.
 local function spellings(name)
-  local lower = string.lower(name)
-  return { lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }
+  local lower = ascii.lower(name)
+  return { lower, ascii.upper(lower:sub(1, 1)) .. lower:sub(2) }
 end
 
 -- What a request carries: its URL and each header by lower-cased name, a name
@@ -138,7 +139,7 @@ end
 local function lowered(fullurl, fetchdef)
   local headers = {}
   for k, v in pairs((fetchdef or {}).headers or {}) do
-    local name = string.lower(tostring(k))
+    local name = ascii.lower(tostring(k))
     headers[name] = (headers[name] ~= nil and headers[name] .. ", " or "") .. tostring(v)
   end
   return { url = tostring(fullurl), headers = headers }
@@ -187,8 +188,8 @@ local function carried(wire, scheme)
       local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
       if name == key then found[#found + 1] = val end
     end
-  elseif wire.headers[string.lower(name)] ~= nil then
-    found[#found + 1] = wire.headers[string.lower(name)]
+  elseif wire.headers[ascii.lower(name)] ~= nil then
+    found[#found + 1] = wire.headers[ascii.lower(name)]
   end
   if #found == 0 then return nil end
   return table.concat(found, ", ")
@@ -248,6 +249,10 @@ local function directly(options, args)
 end
 
 
+-- The first of the servers the tests declare, by the name this SDK's own has
+-- where it requires one.
+local NAMED = schema.OPTION["server.name"].example or "production"
+
 local CONFIG = {
   main = { name = "Probe" },
   feature = { secrets = {}, test = {} },
@@ -256,7 +261,7 @@ local CONFIG = {
     server = { variable = { region = "eu" } },
   }),
   servers = {
-    { name = "production", url = "https://{region}.api.example.test", variables = { region = "eu" } },
+    { name = NAMED, url = "https://{region}.api.example.test", variables = { region = "eu" } },
     { name = "sandbox", url = "https://sandbox.example.test" },
   },
   credential = BOUNDPATHS,
@@ -282,9 +287,11 @@ local function made(options, cfg)
   return utility.make_options(ctx), ctx
 end
 
--- Set where the test writes them, as the generator places them, unless given as they stand.
+-- Set where the test writes them, as the generator places them, unless given as
+-- they stand. A base or a scheme filled in here would replace the config's.
 local function construct(options, cfg, given)
-  local opts, ctx = made(given and options or runner.at_path(options), cfg)
+  local opts, ctx = made(given and options
+    or runner.filled(runner.as_given(options), runner.path_of("base"), runner.path_of("auth.scheme")), cfg)
   return runner.at_home(opts), ctx
 end
 
@@ -364,7 +371,7 @@ describe("construction", function()
   it("server", function()
     for _, case in ipairs({
       { { server = { name = "sandbox" } }, "https://sandbox.example.test", "a name" },
-      { { server = { name = "production" } }, "https://eu.api.example.test", "a templated name" },
+      { { server = { name = NAMED } }, "https://eu.api.example.test", "a templated name" },
       { { server = { name = "sandbox" }, base = "http://localhost:9000" }, "http://localhost:9000",
         "base wins" },
       { {}, "https://eu.api.example.test", "no server" },
@@ -374,7 +381,7 @@ describe("construction", function()
     end
 
     refused(with(off(), { server = { name = "prod" } }), "server_unknown", "an unknown server",
-      { "'prod'", "production, sandbox" })
+      { "'prod'", NAMED .. ", sandbox" })
     refused(with(off(), { server = { name = "prod" }, test = { active = true } }), "server_unknown",
       "an unknown server in test mode")
     refused(with(off(), { server = { name = 5 } }), "options_invalid", "a server name of another type",
@@ -404,7 +411,7 @@ describe("construction", function()
       for k, v in pairs(entry) do own[k] = v end
       entries[#entries + 1] = own
     end
-    table.sort(entries, function(a, b) return a.id < b.id end)
+    table.sort(entries, function(a, b) return ascii.less(a.id, b.id) end)
     -- The paths are this SDK's own, so the options go as given.
     local function says(options, code, at, text, label)
       refused(options, code, label, { "Probe: the " .. at .. " option " .. text }, nil, true)
@@ -423,10 +430,10 @@ describe("construction", function()
         end
       end
     end
-    table.sort(wases)
+    table.sort(wases, ascii.less)
     local shared = nil
     for _, was in ipairs(wases) do
-      table.sort(moved[was])
+      table.sort(moved[was], ascii.less)
       says(holding({ was }, "x1"), "option_moved", was,
         "has moved: set " .. table.concat(moved[was], " or ") .. " instead", "moved: " .. was)
       if shared == nil and #moved[was] > 1 then shared = was end
@@ -456,7 +463,7 @@ describe("construction", function()
         end
       end
     end
-    table.sort(unread)
+    table.sort(unread, ascii.less)
     for _, at in ipairs(unread) do
       says(holding({ at }, "x1"), "option_unused", at, "is not used: " .. unused[at], "unused: " .. at)
     end
@@ -506,7 +513,7 @@ describe("construction", function()
     assert.are.same({ "get" }, construct(with(off(), { allow = { method = { "get" } } })).allow.method)
     assert.are.same({ "k" }, construct(with(off(), { clean = { keys = { "k" } } })).clean.keys)
     local cfg = with(CONFIG, { options = with(CONFIG.options,
-      runner.at_path({ allow = { method = { "GET", "POST", "PUT" } } })) })
+      runner.as_given({ allow = { method = { "GET", "POST", "PUT" } } })) })
     assert.are.same({ "DELETE" },
       construct(with(off(), { allow = { method = { "DELETE" } } }), cfg).allow.method)
     assert.are.same({ "GET", "POST", "PUT" }, construct(off(), cfg).allow.method)
@@ -532,7 +539,7 @@ describe("construction", function()
         end
       end
     end
-    table.sort(maps)
+    table.sort(maps, ascii.less)
     assert.is_true(#maps > 0, "this SDK's table has no option with a default inside a map")
 
     for _, path in ipairs(maps) do
@@ -582,7 +589,7 @@ describe("construction", function()
           fetcher = function(_ctx, fullurl, fetchdef)
             local headers = {}
             for k, v in pairs((fetchdef or {}).headers or {}) do
-              headers[string.lower(tostring(k))] = tostring(v)
+              headers[ascii.lower(tostring(k))] = tostring(v)
             end
             req = { url = tostring(fullurl), headers = headers }
             return { status = 200, statusText = "OK", headers = {},
@@ -597,7 +604,7 @@ describe("construction", function()
       local parts = { req.url }
       local names = {}
       for name in pairs(req.headers) do names[#names + 1] = name end
-      table.sort(names)
+      table.sort(names, ascii.less)
       for _, name in ipairs(names) do parts[#parts + 1] = name .. "=" .. req.headers[name] end
       return table.concat(parts, " ")
     end
@@ -659,7 +666,7 @@ describe("construction", function()
         fetcher = function(_ctx, fullurl, fetchdef)
           local headers = {}
           for k, v in pairs((fetchdef or {}).headers or {}) do
-            headers[string.lower(tostring(k))] = tostring(v)
+            headers[ascii.lower(tostring(k))] = tostring(v)
           end
           table.insert(sent, { url = tostring(fullurl), headers = headers })
           return { status = 200, statusText = "OK", headers = {},
@@ -696,7 +703,7 @@ describe("construction", function()
       local auth = type(scheme.auth) == "table" and scheme.auth or {}
       local name = type(auth.name) == "string" and auth.name or ""
       local where = type(auth["in"]) == "string" and auth["in"] ~= "" and auth["in"] or "header"
-      for _, header in ipairs({ "authorization", "cookie", where == "header" and string.lower(name) or "" }) do
+      for _, header in ipairs({ "authorization", "cookie", where == "header" and ascii.lower(name) or "" }) do
         if header ~= "" then
           assert.is_nil(req.headers[header], header .. " was sent: " .. seen)
         end
@@ -712,7 +719,7 @@ describe("construction", function()
       end
     end
     for _, value in pairs(req.headers) do
-      local lower = string.lower(value)
+      local lower = ascii.lower(value)
       assert.is_falsy(lower:find("^basic%f[^%w_]") or lower:find("^bearer%f[^%w_]"),
         "a credential header was sent: " .. seen)
     end
@@ -809,6 +816,99 @@ describe("construction", function()
   end)
 
 
+  -- A client outside test mode has to set a required option, and one of a
+  -- feature's only where it turns the feature on, however it does.
+  it("a required option", function()
+    local required, names, seen = {}, {}, { test = true }
+    for _, entry in ipairs(optionmod.ENTRIES) do
+      if entry.required == true then
+        required[#required + 1] = entry
+        if entry.feature ~= nil and not seen[entry.feature] then
+          seen[entry.feature] = true
+          names[#names + 1] = entry.feature
+        end
+      end
+    end
+    if #required == 0 then
+      print("required: skipped, this SDK requires no option")
+      return
+    end
+    local make_config = require("config")
+    local function at(name) return runner.path_of("feature." .. name .. ".active") end
+    local function given(on, testmode)
+      local opts = runner.as_given(with(off(), { base = "https://required.example.test" }))
+      for _, name in ipairs(on) do runner.place(opts, at(name), true) end
+      if testmode then runner.place(opts, optionmod.OPTION["test.active"].path, true) end
+      return opts
+    end
+    -- The config as a model that turns the feature on leaves it.
+    local function switched(name)
+      local cfg = make_config()
+      local inside = runner.path_of("feature") .. "." .. name .. "."
+      local path = at(name)
+      runner.place(cfg, string.sub(path, 1, #inside) == inside
+        and "feature." .. name .. ".options." .. string.sub(path, #inside + 1) or "options." .. path, true)
+      return cfg
+    end
+
+    -- A test client is refused for none, and shows which start with no value.
+    local held, starts = made(given(names, true), make_config()), made(given({}, true), make_config())
+    local unset, own = {}, {}
+    for _, entry in ipairs(required) do
+      local val = runner.walk(held, entry.path)
+      if val == nil or val == "" then unset[#unset + 1] = entry end
+    end
+    for _, name in ipairs(names) do
+      if runner.walk(starts, at(name)) == true then own[#own + 1] = name end
+    end
+
+    local count = { refused = 0, created = 0 }
+    local function judge(options, cfg, on)
+      local want = nil
+      for _, entry in ipairs(unset) do
+        local needed = entry.feature == nil
+        for _, name in ipairs(on) do needed = needed or name == entry.feature end
+        if want == nil and needed then want = entry end
+      end
+      local ok, err = pcall(made, options, cfg)
+      if want == nil then
+        assert.is_true(ok, "a client that needs no required option: " .. message(err))
+        count.created = count.created + 1
+        return
+      end
+      assert.is_false(ok, "a client without " .. want.path .. " was created")
+      assert.are.equal("option_required", type(err) == "table" and err.code or nil, message(err))
+      local says = ": the " .. want.path .. " option is required"
+      assert.are.equal(says, string.sub(err.msg, -#says), err.msg)
+      count.refused = count.refused + 1
+    end
+
+    judge(given({}), make_config(), own)
+    for _, name in ipairs(names) do
+      local others = {}
+      for _, each in ipairs(own) do
+        if each ~= name then others[#others + 1] = each end
+      end
+      local on = { name, table.unpack(others) }
+      local function without()
+        local opts = given({})
+        runner.place(opts, at(name), false)
+        return opts
+      end
+      judge(given({ name }), make_config(), on)
+      judge(given({}), switched(name), on)
+      judge(without(), make_config(), others)
+      judge(without(), switched(name), others)
+      if at(name) == runner.path_of("feature") .. "." .. name .. ".active" then
+        local opts = given({})
+        runner.place(opts, runner.path_of("feature"), { { name = name, active = true } }, true)
+        judge(opts, make_config(), on)
+      end
+    end
+    print("required: refused " .. count.refused .. " client(s), created " .. count.created
+      .. " with its feature off")
+  end)
+
   -- A required option is unset when it is nil or empty, as in ts: false is
   -- a value.
   it("a required option given false is set", function()
@@ -864,12 +964,12 @@ describe("construction", function()
     local fetcher = function(_ctx, fullurl, fetchdef)
       local probes = {}
       for k in pairs((fetchdef or {}).headers or {}) do
-        local name = string.lower(tostring(k))
+        local name = ascii.lower(tostring(k))
         if name:sub(1, 8) == "x-probe-" then
           probes[#probes + 1] = name
         end
       end
-      table.sort(probes)
+      table.sort(probes, ascii.less)
       local url = tostring(fullurl)
       sent[#sent + 1] = (url:sub(1, #KEYLESS_BASE) == KEYLESS_BASE and "base" or url) ..
         " " .. table.concat(probes, ",")
@@ -1219,7 +1319,7 @@ describe("construction", function()
   local function alike(one, two)
     local where, name = place_of(one)
     local there, named = place_of(two)
-    if where == "header" then name, named = string.lower(name), string.lower(named) end
+    if where == "header" then name, named = ascii.lower(name), ascii.lower(named) end
     return where == there and name == named
   end
 
@@ -1287,7 +1387,7 @@ describe("construction", function()
     for _, name in ipairs(names) do
       for _, own in ipairs(spellings(name)) do
         local _, wire = directly(with(off(), { headers = { [own] = "CLIENT01" } }))
-        assert.are.equal("CLIENT01", wire.headers[string.lower(name)], "the client's " .. own)
+        assert.are.equal("CLIENT01", wire.headers[ascii.lower(name)], "the client's " .. own)
       end
     end
   end)

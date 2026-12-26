@@ -671,11 +671,12 @@ describe('clean', () => {
     }
 
     // The generated config's own clean block is read beside the caller's,
-    // and is not changed by it.
+    // and is not changed by it. In test mode, where a required option is not
+    // asked for.
     const util: any = makeSdk(SCENARIOS[0], sinks).utility()
     const cfgclean = { keys: ['zzsens'], values: [CANARY.config] }
     const built: any = { utility: util, config: { options: atPath({ clean: cfgclean }) },
-      options: atPath({ clean: { values: [CANARY.value] } }) }
+      options: atPath({ clean: { values: [CANARY.value] }, test: { active: true } }) }
     built.options = util.makeOptions(built)
     const seeded = util.clean(built, 'config ' + CANARY.config + ' caller ' + CANARY.value)
     sinks.push({ name: 'config-clean', text: seeded })

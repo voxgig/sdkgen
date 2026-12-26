@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
@@ -860,7 +861,13 @@ public class PrimaryUtilityTest {
       Map<String, Object> in = Helpers.toMapAny(args[0]);
       Map<String, Object> ctxmap = new LinkedHashMap<>();
       if (in != null) {
-        ctxmap.put("options", in.get("options"));
+        // Test mode, so a case may leave out an option this SDK requires.
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (in.get("options") instanceof Map) {
+          options.putAll(Helpers.toMapAny(in.get("options")));
+        }
+        RunnerSupport.place(options, RunnerSupport.pathOf("test.active"), true);
+        ctxmap.put("options", options);
         ctxmap.put("config", in.get("config"));
       }
       Context ctx = utility().makeContext.apply(ctxmap, null);

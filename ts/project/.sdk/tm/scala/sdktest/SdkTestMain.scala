@@ -67,7 +67,7 @@ object SdkTestMain {
     val h = new LinkedHashMap[String, Object]()
     if (headers != null) {
       val it = headers.entrySet().iterator()
-      while (it.hasNext) { val e = it.next(); h.put(e.getKey.toLowerCase, e.getValue) }
+      while (it.hasNext) { val e = it.next(); h.put(e.getKey.toLowerCase(java.util.Locale.ROOT), e.getValue) }
     }
     val js: Supplier[Object] = () => data
     val out = new LinkedHashMap[String, Object]()
@@ -1231,8 +1231,8 @@ object SdkTestMain {
       ctx.result = new Result(om())
       eq("makeUrl.pathQuery " + want, want,
         try utility.makeUrl(ctx) catch { case e: RuntimeException => fhErrCode(e) })
-      eq("makeUrl.pathQuery.match " + want, false,
-        null != ctx.result.resmatch && ctx.result.resmatch.containsKey("api_key"))
+      eq("makeUrl.pathQuery.match " + want, B(false),
+        B(null != ctx.result.resmatch && ctx.result.resmatch.containsKey("api_key")))
     }
   }
 
@@ -1287,12 +1287,15 @@ object SdkTestMain {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
 
-    // The config declares each feature named here: makeOptions refuses any other.
-    // The order makeOptions resolves is in the table it leaves on the context.
+    // The config declares each feature named here, and the server the options
+    // name: makeOptions refuses any other. The order makeOptions resolves is in
+    // the table it leaves on the context.
     var resolved: Context = null
     def resolve(feature: Object): JMap[String, Object] = {
       val options = SdkTestSupport.atPath(om("feature" -> feature))
-      val cfg = om("options" -> new LinkedHashMap[String, Object](),
+      val server = om("name" -> OptionUtility.walk(options, SdkTestSupport.pathOf("server.name")),
+        "url" -> "https://order.example.test")
+      val cfg = om("options" -> new LinkedHashMap[String, Object](), "servers" -> jl(server),
         "feature" -> om("cache" -> om(), "metrics" -> om(), "retry" -> om(), "test" -> om()))
       val ctxmap = new LinkedHashMap[String, Object]()
       ctxmap.put("client", client); ctxmap.put("utility", utility)
@@ -1767,6 +1770,45 @@ object SdkTestMain {
       taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private def undeclaredBodySpec(data: JMap[String, Object], call: JMap[String, Object] = null): Spec = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "update"), client.getRootCtx())
+    ctx.op = new Operation(om("name" -> "update", "input" -> "data"))
+    ctx.point = om("method" -> "PUT", "parts" -> jl("thing", "{id}", "seen"), "params" -> jl("id"),
+      "args" -> om(
+        "params" -> jl(om("name" -> "id", "orig" -> "id", "kind" -> "param")),
+        "header" -> jl(om("name" -> "trace", "orig" -> "X-Trace", "kind" -> "header")),
+        "query" -> jl(om("name" -> "full", "orig" -> "full", "kind" -> "query")),
+        "path" -> jl(om("name" -> "id"))),
+      "transform" -> om("req" -> "`reqdata`", "res" -> "`body`"),
+      "body" -> om("kind" -> "none"))
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    ctx.spec = new Spec(om("headers" ->
+      (if (null == call) om("content-type" -> "application/json") else new LinkedHashMap[String, Object](call))))
+    ctx.spec.params = utility.prepareParams(ctx)
+    ctx.spec.body = utility.prepareBody(ctx)
+    ctx.spec
+  }
+
+  private def testUndeclaredBody(): Unit = {
+    val bare = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "full" -> B(true)))
+    check("undeclaredBody.arguments.body", null == bare.body, "expected no body, got " + bare.body)
+    eq("undeclaredBody.arguments.headers", om(), bare.headers)
+    eq("undeclaredBody.arguments.params", om("id" -> "t1"), bare.params)
+
+    val own = undeclaredBodySpec(om("id" -> "t1"), om("Content-Type" -> "text/plain"))
+    check("undeclaredBody.ownContentType.body", null == own.body, "expected no body, got " + own.body)
+    eq("undeclaredBody.ownContentType.headers", om("Content-Type" -> "text/plain"), own.headers)
+
+    val beyond = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "note" -> "n"))
+    eq("undeclaredBody.beyond.body", om("note" -> "n"), beyond.body)
+    eq("undeclaredBody.beyond.headers", om("content-type" -> "application/json"), beyond.headers)
+  }
+
   // A buffer limit that is not a whole number of bytes is no limit: a stream
   // given as a raw body is read within the default.
   private def testStreamBodyFractionalMaxBuffer(): Unit = {
@@ -1808,7 +1850,8 @@ object SdkTestMain {
       "makeUrlPathQuery" -> testMakeUrlPathQuery,
       "prepareAuthCaller" -> testPrepareAuthCaller,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
-      "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
+      "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
+      "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
     suites.foreach { case (name, fn) =>
       try fn()

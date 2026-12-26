@@ -340,7 +340,7 @@
                       (handle [_ ex]
                         (let [^HttpExchange ex ex
                               sent (.readAllBytes (.getRequestBody ex))
-                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(core/lower k) (first hv)]))
                               {:keys [type ^bytes body] :or {type "application/json" body (byte-array 0)}} @(:answer net)]
                           (swap! (:arrivals net) conj {:method (.getRequestMethod ex) :headers headers :body sent})
                           (.add (.getResponseHeaders ex) "Content-Type" type)
@@ -407,7 +407,7 @@
                       (handle [_ ex]
                         (let [^HttpExchange ex ex
                               sent (.readAllBytes (.getRequestBody ex))
-                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(core/lower k) (first hv)]))
                               method (.getRequestMethod ex)
                               path (.getPath (.getRequestURI ex))
                               url (str (.getRequestURI ex))

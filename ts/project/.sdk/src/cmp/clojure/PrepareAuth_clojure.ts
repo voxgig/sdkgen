@@ -87,7 +87,7 @@ function render(spec: AuthSpec): string {
         name (or asked (let [n (vs/getprop auth "name")] (if (nil? n) "" (str n))))
         prefix (if lone (option ctx (OPTION "auth.prefix")) (vs/getprop auth "prefix"))]
     {:where where
-     :name (if (= "header" where) (fold-name name) name)
+     :name (if (= "header" where) (lower name) name)
      :prefix (if (string? prefix) prefix "")}))
 
 ;; Sets the credential where its scheme places it.

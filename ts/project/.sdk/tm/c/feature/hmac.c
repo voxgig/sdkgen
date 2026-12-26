@@ -9,6 +9,7 @@
 #endif
 
 #include "hmac.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -57,12 +58,7 @@ static const char* text(voxgig_value* val, const char* key) {
 }
 
 static bool ascii_same(const char* a, const char* b) {
-  for (; *a && *b; a++, b++) {
-    char x = ('A' <= *a && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
-    char y = ('A' <= *b && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
-    if (x != y) return false;
-  }
-  return *a == *b;
+  return 0 == ascii_casecmp(a, b);
 }
 
 static const char* header_value(voxgig_value* headers, const char* name) {

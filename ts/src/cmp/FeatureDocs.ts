@@ -28,6 +28,8 @@ type FeatureDoc = {
   extras: Array<{ name: string, type: string }>
   // The names set outside the feature's entry, as client options of their own.
   outside: string[]
+  // The names a live client with the feature on is refused without.
+  required: string[]
 }
 
 
@@ -38,6 +40,7 @@ function isWrapping(feat: any): boolean {
 
 function featureDocs(model: any, target?: any): FeatureDoc[] {
   const feature = getModelPath(model, `main.${KIT}.feature`)
+  const asked: string[] = fact(model.main[KIT], 'required')
 
   return each(feature)
     .filter((f: any) => false !== f.active && 'base' !== f.name)
@@ -51,6 +54,7 @@ function featureDocs(model: any, target?: any): FeatureDoc[] {
       const extras = own.filter(([name]) => null == texts[name].value)
         .map(([name]) => ({ name, type: texts[name].type.cell }))
       const outside = own.filter(([name, rec]) => name === rec.path).map(([name]) => name)
+      const required = own.filter(([, rec]) => asked.includes(rec.name)).map(([name]) => name)
       return {
         name: f.name,
         Name: f.Name || camelify(f.name),
@@ -65,6 +69,7 @@ function featureDocs(model: any, target?: any): FeatureDoc[] {
         options,
         extras,
         outside,
+        required,
       }
     })
     .sort((a: FeatureDoc, b: FeatureDoc) => a.name.localeCompare(b.name))
@@ -104,6 +109,14 @@ function outsideNote(f: FeatureDoc): string {
 }
 
 
+function requiredNote(f: FeatureDoc): string {
+  return 0 === f.required.length ? '' :
+    `With \`${f.name}\` on, a client made without ${codeList(f.required)} is refused, except in test mode.
+
+`
+}
+
+
 // Whether a target's features run in the order they were added.
 function honoursActivationOrder(model: any, name: string): boolean {
   return false !== languageFor(model, name).sdk?.ordered
@@ -115,6 +128,7 @@ export {
   codeList,
   dottedNote,
   outsideNote,
+  requiredNote,
   honoursActivationOrder,
 }
 

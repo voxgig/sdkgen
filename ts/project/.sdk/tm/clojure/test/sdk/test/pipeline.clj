@@ -26,7 +26,7 @@
 
 (defn- resp [status data headers]
   (let [h (vs/jm)]
-    (when (vs/ismap headers) (doseq [item (vs/items headers)] (.put ^java.util.Map h (clojure.string/lower-case (str (vs/getprop item 0))) (vs/getprop item 1))))
+    (when (vs/ismap headers) (doseq [item (vs/items headers)] (.put ^java.util.Map h (core/lower (str (vs/getprop item 0))) (vs/getprop item 1))))
     (core/make-response (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
                                "body" "body" "json" (fn [] data) "headers" h))))
 
@@ -99,7 +99,7 @@
                           (.add seen {:path path
                                       :body sent
                                       :headers (into {} (for [[k v] (.getRequestHeaders ex)]
-                                                          [(clojure.string/lower-case k) (first v)]))})
+                                                          [(core/lower k) (first v)]))})
                           (when to (.set (.getResponseHeaders ex) "Location" to))
                           (.set (.getResponseHeaders ex) "Content-Type" "application/json")
                           (.sendResponseHeaders ex (int code) (long (if (pos? size) size -1)))
@@ -457,6 +457,44 @@
                       (t/is-true (string? (vs/getprop fetchdef "body")) "body string")
                       (t/is-some (core/oget ctx :result) "result created")))))
 
+      ;; ---- prepare-body ----
+      ;; The point is what the generated config holds for an update whose
+      ;; definition declares no body.
+      (let [arg (fn [kind name orig] (vs/jt (vs/jm "name" name "orig" orig "kind" kind)))
+            spec-for (fn [data call]
+                       (let [ctx (make-ctx sdk "update")]
+                         (core/oset! ctx :op (core/make-operation (vs/jm "name" "update" "input" "data")))
+                         (core/oset! ctx :point
+                                     (vs/jm "method" "PUT" "parts" (vs/jt "thing" "{id}" "seen") "params" (vs/jt "id")
+                                            "args" (vs/jm "params" (arg "param" "id" "id")
+                                                          "header" (arg "header" "trace" "X-Trace")
+                                                          "query" (arg "query" "full" "full")
+                                                          "path" (vs/jt (vs/jm "name" "id")))
+                                            "transform" (vs/jm "req" "`reqdata`" "res" "`body`")
+                                            "body" (vs/jm "kind" "none")))
+                         (core/oset! ctx :reqdata data)
+                         (core/oset! (core/oget ctx :ctrl) :headers call)
+                         (core/oset! ctx :spec (spec-of "headers" (if (nil? call)
+                                                                    (vs/jm "content-type" "application/json")
+                                                                    (vs/clone call))))
+                         {:params ((core/uget ctx :prepare-params) ctx)
+                          :body ((core/uget ctx :prepare-body) ctx)
+                          :headers (core/oget (core/oget ctx :spec) :headers)}))]
+        (chk "body-undeclared-sends-the-arguments-without-one"
+             (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "full" true) nil)]
+                      (t/is-nil (:body spec) "body")
+                      (t/is-eq (:headers spec) (vs/jm) "headers")
+                      (t/is-eq (:params spec) (vs/jm "id" "t1") "params"))))
+        (chk "body-without-one-the-content-type-a-call-passes-itself-stays"
+             (fn [] (let [own (vs/jm "Content-Type" "text/plain")
+                          spec (spec-for (vs/jm "id" "t1") own)]
+                      (t/is-nil (:body spec) "body")
+                      (t/is-eq (:headers spec) own "headers"))))
+        (chk "body-undeclared-is-sent-for-a-name-beyond-the-arguments"
+             (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
+                      (t/is-eq (:body spec) (vs/jm "note" "n") "body")
+                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers")))))
+
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.
       (chk "url-followed-link-is-sent-as-written-and-names-no-host"
@@ -544,12 +582,17 @@
       ;; map defaults test-first (so the test mock is the base transport), an
       ;; explicit array preserves the developer order, and a map without test
       ;; is deterministic (names sorted). The config declares each feature
-      ;; named here: make-options refuses any other.
+      ;; named here, and the server the options name: make-options refuses any
+      ;; other.
       (let [resolve-order
             (fn [feature]
-              (let [ctx (make-ctx sdk "load")]
-                (core/oset! ctx :options (t/at-path (vs/jm "feature" feature)))
+              (let [ctx (make-ctx sdk "load")
+                    options (t/at-path (vs/jm "feature" feature))
+                    server (vs/jm "name" (t/walk options (t/path-of "server.name"))
+                                  "url" "https://order.example.test")]
+                (core/oset! ctx :options options)
                 (core/oset! ctx :config (vs/jm "options" (vs/jm)
+                                               "servers" (vs/jt server)
                                                "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
                                                                 "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
@@ -564,7 +607,8 @@
                       (t/is-eq (vs/getpath o "feature.metrics.active") true "metrics normalized")
                       (t/is-eq (vs/getpath o "feature.test.active") true "test normalized"))))
         (chk "feature-order-no-test-deterministic"
-             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true) "cache" (vs/jm "active" true)))]
+             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true)
+                                                                 "cache" (vs/jm "active" true)))]
                       (t/is-deep order ["cache" "retry"] "sorted")))))
 
       ;; ---- prepare-auth ----
@@ -657,7 +701,7 @@
                          where (cond (not= "" pair) "cookie" (= "query" (:where cred)) "query" :else "header")
                          own (if (= "cookie" where) (subs pair 0 (dec (count pair))) (:name cred))
                          upper (.toUpperCase ^String own java.util.Locale/ROOT)
-                         other (if (= upper own) (core/fold-name own) upper)
+                         other (if (= upper own) (core/lower own) upper)
                          sends (fn [k value]
                                  (case where
                                    "query" (vs/jm "other" "1" other "2" own value)

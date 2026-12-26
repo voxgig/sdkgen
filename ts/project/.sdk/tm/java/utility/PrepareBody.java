@@ -17,6 +17,9 @@ final class PrepareBody {
   private PrepareBody() {}
 
   static Object prepareBody(Context ctx) {
+    Object kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind");
+    Object body = null;
+
     if ("data".equals(ctx.op.input)) {
       Binary.liftSources(ctx);
 
@@ -31,20 +34,33 @@ final class PrepareBody {
         return Media.rawBody(ctx, raw);
       }
 
-      Object body = ctx.utility.transformRequest.apply(ctx);
+      body = ctx.utility.transformRequest.apply(ctx);
 
-      Object kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind");
       if ("form".equals(kind) || "multipart".equals(kind)) {
         return encodeBody(ctx, (String) kind, body);
       }
+    }
+    else {
+      Object fields = Struct.getprop(ctx.point, "fields");
+      if (fields instanceof List && !((List<?>) fields).isEmpty()) {
+        body = matchBody(ctx, (List<?>) fields);
+      }
+    }
+
+    return "none".equals(kind) ? undeclaredBody(ctx, body) : body;
+  }
+
+  // The definition declares no body, so one goes out only where the call gives
+  // more than the operation's arguments. Without one, no content type is left to
+  // declare it.
+  private static Object undeclaredBody(Context ctx, Object body) {
+    if (!Struct.isempty(body)) {
       return body;
     }
-
-    Object fields = Struct.getprop(ctx.point, "fields");
-    if (fields instanceof List && !((List<?>) fields).isEmpty()) {
-      return matchBody(ctx, (List<?>) fields);
+    if (ctx.spec != null && ctx.spec.headers != null
+        && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
+      PrepareHeaders.dropHeaders(ctx.spec.headers, List.of("content-type"));
     }
-
     return null;
   }
 

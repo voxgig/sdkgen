@@ -7,7 +7,7 @@ import {
   credentialIds,
   litFor,
   mockExample,
-  optionPairs,
+  clientPairs,
   serverVariableOption,
   stringLiteral,
 } from '@voxgig/sdkgen'
@@ -26,6 +26,20 @@ import { LANG } from './Language_php'
 
 function projectPath(suffix?: string): string {
   return Path.normalize(Path.join(__dirname, '../../..', suffix ?? ''))
+}
+
+
+// The namespace of the entity classes, the typed models and the SDK's copies of its libraries.
+function phpNamespace(model: any): string {
+  return model.const.Name + 'SDK'
+}
+
+
+// PHP has one table of classes, so a second SDK's copy of a library needs a name of its own.
+function ownLibraries(model: any): Record<string, any> {
+  return {
+    '/Voxgig\\\\(?=(Plugin|Sekreto|Struct)\\b)/': () => phpNamespace(model) + '\\',
+  }
 }
 
 
@@ -150,12 +164,12 @@ function phpPair(path: string, value: string): string {
 
 
 // The client a quick start creates: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, every option at its path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, every option at its path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
     ...(showSecret && null != secretId ?
@@ -186,6 +200,8 @@ export {
   clean,
   formatPhpArray,
   formatPhpValue,
+  ownLibraries,
+  phpNamespace,
   phpOptionArray,
   phpPair,
   projectPath,

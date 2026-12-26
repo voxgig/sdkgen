@@ -25,10 +25,17 @@ object MakeOptions {
 
   // The secrets and station features supply the credential at the transport,
   // after the construction check and the auth step.
-  def secretsActive(options: JMap[String, Object]): Boolean = {
+  def secretsActive(options: JMap[String, Object]): Boolean =
+    OptionUtility.secretsActive(untabled(options))
+
+  // Whether the constructor turns a feature on, asked before there is a table.
+  private def featureActive(options: JMap[String, Object], name: String): Boolean =
+    java.lang.Boolean.TRUE == OptionUtility.featureOption(untabled(options), name, "active")
+
+  private def untabled(options: JMap[String, Object]): Context = {
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("options", options)
-    OptionUtility.secretsActive(new Context(ctxmap, null))
+    new Context(ctxmap, null)
   }
 
   // A {name} placeholder in a templated server URL (an OpenAPI server variable).
@@ -274,10 +281,11 @@ object MakeOptions {
     val testmode = java.lang.Boolean.TRUE == read(opts, "test.active") ||
       java.lang.Boolean.TRUE == read(opts, "feature.test.active")
 
+    // A feature's option is required only where that feature is active.
     val unset = if (testmode) None else ENTRIES.find(entry => entry.required && {
       val value = walk(opts, entry.path)
       value == null || "" == value
-    })
+    } && (entry.feature == null || featureActive(opts, entry.feature)))
     unset.foreach(entry =>
       throw refuse("option_required", sdkname + ": the " + entry.path + " option is required"))
 

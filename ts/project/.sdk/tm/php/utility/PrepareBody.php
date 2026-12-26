@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/PrepareHeaders.php';
 
 class ProjectNamePrepareBody
 {
@@ -16,6 +17,8 @@ class ProjectNamePrepareBody
      */
     public static function call(ProjectNameContext $ctx): mixed
     {
+        $kind = \Voxgig\Struct\Struct::getpath($ctx->point, 'body.kind');
+        $body = null;
         if ($ctx->op->input === 'data') {
             $refused = ProjectNameBinaryUtility::liftSources($ctx);
             if (null !== $refused) {
@@ -25,7 +28,6 @@ class ProjectNamePrepareBody
                 return self::rawSource($ctx);
             }
             $body = ($ctx->utility->transform_request)($ctx);
-            $kind = \Voxgig\Struct\Struct::getpath($ctx->point, 'body.kind');
             if ('form' === $kind || 'multipart' === $kind) {
                 return self::encode($ctx, $kind, \Voxgig\Struct\Struct::undef() === $body ? null : $body);
             }
@@ -33,14 +35,29 @@ class ProjectNamePrepareBody
             // no-value sentinel, and an empty array is no body either: php
             // cannot tell an empty map from an empty list. The shared corpus
             // pins the missing-reference case to null.
-            if (\Voxgig\Struct\Struct::undef() === $body) {
-                return null;
+            if (\Voxgig\Struct\Struct::undef() === $body || (is_array($body) && 0 === count($body))) {
+                $body = null;
             }
-            return (is_array($body) && 0 === count($body)) ? null : $body;
+        } else {
+            $fields = \Voxgig\Struct\Struct::getprop($ctx->point, 'fields');
+            if (is_array($fields) && 0 < count($fields)) {
+                $body = self::matchBody($ctx, $fields);
+            }
         }
-        $fields = \Voxgig\Struct\Struct::getprop($ctx->point, 'fields');
-        if (is_array($fields) && 0 < count($fields)) {
-            return self::matchBody($ctx, $fields);
+        return 'none' === $kind ? self::undeclaredBody($ctx, $body) : $body;
+    }
+
+    // The definition declares no body, so one goes out only where the call
+    // gives more than the operation's arguments. Without one, no content type
+    // is left to declare it.
+    private static function undeclaredBody(ProjectNameContext $ctx, mixed $body): mixed
+    {
+        if (!\Voxgig\Struct\Struct::isempty($body)) {
+            return $body;
+        }
+        $type = ProjectNamePrepareHeaders::placed('header', 'content-type');
+        if (null !== $ctx->spec && !in_array($type, ProjectNamePrepareHeaders::ownNames($ctx), true)) {
+            ProjectNamePrepareHeaders::dropHeaders($ctx->spec->headers, ['content-type']);
         }
         return null;
     }

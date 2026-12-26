@@ -1197,6 +1197,7 @@ test "clean: a registered value used as a property name is masked, collisions ke
     try testing.expectEqualStrings("plain", keys.items[2]);
 }
 
+// In test mode, where a required option is not asked for.
 test "clean: the generated config's own clean block is honoured" {
     const utility = sdk.test_sdk(vnull(), vnull()).get_utility();
     const config = h.jo(&.{.{ "options", fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{
@@ -1205,7 +1206,10 @@ test "clean: the generated config's own clean block is honoured" {
     }) }})) }});
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
-        .options = fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("CALLER-SEEDED-2")}) }}) }})),
+        .options = fh.at_path(h.jo(&.{
+            .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("CALLER-SEEDED-2")}) }}) },
+            .{ "test", h.jo(&.{.{ "active", h.vbool(true) }}) },
+        })),
         .config = config,
     }, null);
     ctx.options = try utility.make_options(ctx);

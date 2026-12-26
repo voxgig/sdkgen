@@ -9,7 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{
-    at_home, at_path, bound, credential, fh_has_feature, path_of, place, schemes, set_ids, sets, slot_ids, PLACING,
+    as_given, at_home, at_path, bound, credential, fh_has_feature, filled, path_of, place, schemes, set_ids, sets,
+    slot_ids, PLACING,
 };
 use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::core::schema::OPTION;
@@ -34,13 +35,20 @@ fn probe_ids() -> Vec<String> {
     ids
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+fn probe_server() -> String {
+    let example = OPTION.iter().find(|entry| "server.name" == entry.id).and_then(|entry| entry.example);
+    example.map_or("production".to_string(), |text| text.trim_matches('"').to_string())
+}
+
 fn config() -> Value {
     config_with(
         "https://{region}.api.example.test",
         jo(vec![("region", Value::str("eu"))]),
         ja(vec![
             jo(vec![
-                ("name", Value::str("production")),
+                ("name", Value::str(probe_server())),
                 ("url", Value::str("https://{region}.api.example.test")),
                 ("variables", jo(vec![("region", Value::str("eu"))])),
             ]),
@@ -70,12 +78,14 @@ fn construct(options: Value) -> Result<Value, ProjectNameError> {
     construct_in(config(), options)
 }
 
+// A base or a scheme filled in here would replace the config's.
 fn construct_in(config: Value, options: Value) -> Result<Value, ProjectNameError> {
+    let options = filled(&as_given(&options), &[path_of("base"), path_of("auth.scheme")]);
     let client = test_sdk(Value::Noval, Value::Noval);
     let utility = client.get_utility();
     let ctx = utility.make_context(
         CtxSpec {
-            options: Some(at_path(&options)),
+            options: Some(options),
             config: Some(config),
             client: Some(client.clone()),
             utility: Some(utility.clone()),
@@ -200,7 +210,7 @@ fn construction_names_a_server() {
         get_str(&construct(jo(all)).expect("a client"), "base").unwrap_or_default()
     };
     assert_eq!(base(vec![("server", server("sandbox"))]), "https://sandbox.example.test");
-    assert_eq!(base(vec![("server", server("production"))]), "https://eu.api.example.test");
+    assert_eq!(base(vec![("server", server(&probe_server()))]), "https://eu.api.example.test");
     assert_eq!(
         base(vec![("server", server("sandbox")), ("base", Value::str("http://localhost:9000"))]),
         "http://localhost:9000"
@@ -208,14 +218,14 @@ fn construction_names_a_server() {
     assert_eq!(base(vec![]), "https://eu.api.example.test");
     let variable = |region: &str| jo(vec![("variable", jo(vec![("region", Value::str(region))]))]);
     assert_eq!(base(vec![("server", variable("us"))]), "https://us.api.example.test");
-    let named = construct(jo(vec![("auth", off()), ("server", server("production"))])).expect("a client");
+    let named = construct(jo(vec![("auth", off()), ("server", server(&probe_server()))])).expect("a client");
     assert_eq!(
         walk(&named, "server.variable"),
         jo(vec![("region", Value::str("eu"))]),
         "the named server's variables are the client's"
     );
     refused(jo(vec![("auth", off()), ("server", server("prod"))]),
-        "server_unknown", &["'prod'", "production, sandbox"]);
+        "server_unknown", &["'prod'", &format!("{}, sandbox", probe_server())]);
     refused(jo(vec![("auth", off()), ("server", server("prod")), ("test", active(true))]),
         "server_unknown", &[]);
 }
@@ -225,7 +235,7 @@ fn tenanted() -> Value {
     let url = "https://{tenant}.example.test/{region}";
     let variables = || jo(vec![("tenant", Value::str("")), ("region", Value::str("eu"))]);
     config_with(url, variables(), ja(vec![jo(vec![
-        ("name", Value::str("tenanted")),
+        ("name", Value::str(probe_server())),
         ("url", Value::str(url)),
         ("variables", variables()),
     ])]))
@@ -431,7 +441,7 @@ fn construction_refuses_a_value_given_where_an_option_takes_a_map() {
         place(&given, &path_of("base"), Value::str(KEYLESS_BASE), false);
         place(&given, path, jo(vec![]), false);
         place(&given, &path_of("auth.active"), Value::Bool(false), false);
-        let client = ProjectNameSDK::new(given).unwrap_or_else(|err| panic!("an empty {}: {}", path, err.msg));
+        let client = ProjectNameSDK::new(filled(&given, &[])).unwrap_or_else(|err| panic!("an empty {}: {}", path, err.msg));
         for entry in typed.iter().filter(|entry| entry.path.starts_with(&format!("{}.", path))) {
             assert_eq!(walk(&client.options(), entry.path), entry.default_value(), "{}", entry.path);
         }
@@ -853,13 +863,13 @@ fn earlier_value(from: &str) -> Value {
     }
 }
 
-// Each option the model moved, retyped, retired or requires: set where it
-// was, set as it was, set at all, or left unset, construction is refused,
-// naming where it is set now or what to pass.
+// Each option the model moved, retyped or retired: set where it was, set as it
+// was, or set at all, construction is refused, naming where it is set now or
+// what to pass.
 #[test]
 fn construction_refuses_an_option_where_it_was() {
     let off = || at_path(&jo(vec![("auth", off())]));
-    let (mut moved, mut earlier, mut retired, mut unused, mut required) = (0, 0, 0, 0, 0);
+    let (mut moved, mut earlier, mut retired, mut unused) = (0, 0, 0, 0);
     for entry in OPTION.iter() {
         for was in entry.was.iter().filter(|_| entry.active) {
             let given = off();
@@ -909,13 +919,101 @@ fn construction_refuses_an_option_where_it_was() {
             }
         }
     }
-    if let Some(first) = OPTION.iter().find(|entry| entry.required) {
-        let said = format!("the {} option is required", first.path);
-        refused_raw(off(), "option_required", &[said.as_str()]);
-        required += OPTION.iter().filter(|entry| entry.required).count();
+    println!("options: refused {} moved, {} in an earlier form, {} retired, {} unused",
+        moved, earlier, retired, unused);
+}
+
+fn active_path(name: &str) -> String {
+    path_of(&format!("feature.{}.active", name))
+}
+
+// Options for a live client that turns each of these features on.
+fn turning_on(names: &[&str], testmode: bool) -> Value {
+    let opts = as_given(&jo(vec![("base", Value::str("https://required.example.test")), ("auth", off())]));
+    for name in names {
+        place(&opts, &active_path(name), Value::Bool(true), false);
     }
-    println!("options: refused {} moved, {} in an earlier form, {} retired, {} unused, {} required",
-        moved, earlier, retired, unused, required);
+    if testmode {
+        place(&opts, &path_of("test.active"), Value::Bool(true), false);
+    }
+    opts
+}
+
+// The config as a model that turns the feature on leaves it.
+fn switched_on(name: &str) -> Value {
+    let config = make_config();
+    let path = active_path(name);
+    let at = match path.strip_prefix(&format!("{}.{}.", path_of("feature"), name)) {
+        Some(inside) => format!("feature.{}.options.{}", name, inside),
+        None => format!("options.{}", path),
+    };
+    place(&config, &at, Value::Bool(true), false);
+    config
+}
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+#[test]
+fn construction_a_required_option() {
+    let required: Vec<_> = OPTION.iter().filter(|entry| entry.required).collect();
+    if required.is_empty() {
+        println!("required: skipped, this SDK requires no option");
+        return;
+    }
+
+    // A test client is refused for none, and shows which start with no value.
+    let mut names: Vec<&str> = vec![];
+    for name in required.iter().filter_map(|entry| entry.feature) {
+        if "test" != name && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let held = made_raw(make_config(), turning_on(&names, true)).unwrap_or_else(|err| panic!("{}", err.msg));
+    let starts = made_raw(make_config(), turning_on(&[], true)).unwrap_or_else(|err| panic!("{}", err.msg));
+    let unset: Vec<_> = required.into_iter().filter(|entry| match walk(&held, entry.path) {
+        Value::Noval | Value::Null => true,
+        Value::Str(s) => s.is_empty(),
+        _ => false,
+    }).collect();
+    let own: Vec<&str> =
+        names.iter().copied().filter(|name| Value::Bool(true) == walk(&starts, &active_path(name))).collect();
+
+    let (mut refused, mut created) = (0, 0);
+    let mut judge = |config: Value, options: Value, on: &[&str]| {
+        let want = unset.iter().find(|entry| entry.feature.map_or(true, |name| on.contains(&name)));
+        match (made_raw(config, options), want) {
+            (Ok(_), None) => created += 1,
+            (Err(err), None) => panic!("a client that needs none of them was refused: {}", err.msg),
+            (Ok(_), Some(entry)) => panic!("a client without {} was created", entry.path),
+            (Err(err), Some(entry)) => {
+                assert_eq!(err.code, "option_required", "{}", err.msg);
+                assert!(err.msg.ends_with(&format!(": the {} option is required", entry.path)), "{}", err.msg);
+                refused += 1;
+            }
+        }
+    };
+
+    judge(make_config(), turning_on(&[], false), &own);
+    for name in &names {
+        let others: Vec<&str> = own.iter().copied().filter(|one| one != name).collect();
+        let with = [others.as_slice(), &[*name]].concat();
+        let off = || {
+            let opts = turning_on(&[], false);
+            place(&opts, &active_path(name), Value::Bool(false), false);
+            opts
+        };
+        judge(make_config(), turning_on(&[*name], false), &with);
+        judge(switched_on(name), turning_on(&[], false), &with);
+        judge(make_config(), off(), &others);
+        judge(switched_on(name), off(), &others);
+        if active_path(name) == format!("{}.{}.active", path_of("feature"), name) {
+            let listed = turning_on(&[], false);
+            place(&listed, &path_of("feature"),
+                ja(vec![jo(vec![("name", Value::str(*name)), ("active", Value::Bool(true))])]), true);
+            judge(make_config(), listed, &with);
+        }
+    }
+    println!("required: refused {} client(s), created {} with its feature off", refused, created);
 }
 
 // Where an option set at a former path is set now: each option that names it.
@@ -1036,12 +1134,16 @@ fn construction_refuses_the_deepest_key_given() {
 
 // As construct, with the options as given, wherever the model sets them.
 fn construct_raw(options: Value) -> Result<Value, ProjectNameError> {
+    made_raw(config(), options)
+}
+
+fn made_raw(config: Value, options: Value) -> Result<Value, ProjectNameError> {
     let client = test_sdk(Value::Noval, Value::Noval);
     let utility = client.get_utility();
     let ctx = utility.make_context(
         CtxSpec {
             options: Some(options),
-            config: Some(config()),
+            config: Some(config),
             client: Some(client.clone()),
             utility: Some(utility.clone()),
             ..Default::default()

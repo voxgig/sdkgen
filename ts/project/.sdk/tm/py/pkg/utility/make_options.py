@@ -10,8 +10,8 @@ from projectname_sdk.utility.clean import (
     clean_util, clean_add_util, clean_add_sensitive, clean_defaults, clean_values, make_clean_config)
 from projectname_sdk.utility.prepare_headers import drop_headers
 from projectname_sdk.utility.option import (
-    OPTION, allow_set, feature_path, is_map, kind_of, make_option_table, present, refused_option,
-    secrets_active as secrets_place)
+    OPTION, allow_set, feature_option, feature_path, is_map, kind_of, make_option_table, present,
+    refused_option, secrets_active as secrets_place)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -238,9 +238,11 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
 
     testmode = _read(opts, "test.active") is True or _read(opts, "feature.test.active") is True
 
+    # A feature's option is required only where that feature is active.
     unset = None if testmode else next(
         (entry for entry in OPTION.values() if entry["required"] is True
-         and _walk(opts, entry["path"]) in (None, "")), None)
+         and _walk(opts, entry["path"]) in (None, "")
+         and (entry.get("feature") is None or _feature_active(opts, entry["feature"]))), None)
     if unset is not None:
         err = ctx.make_error(
             "option_required", sdkname + ": the " + unset["path"] + " option is required")
@@ -401,6 +403,11 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
 # after the construction check and the auth step.
 def secrets_active(options: Any) -> bool:
     return secrets_place(SimpleNamespace(options=options))
+
+
+# Whether the constructor turns a feature on, asked before there is a table.
+def _feature_active(options: Any, name: str) -> bool:
+    return feature_option(SimpleNamespace(options=options), name, "active") is True
 
 
 # A copy of the config's options with the primary's auth options replaced by

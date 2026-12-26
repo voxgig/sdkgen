@@ -9,6 +9,8 @@ public static partial class SdkUtility
     internal static object? PrepareBodyUtil(Context ctx)
     {
         var op = ctx.Op!;
+        var kind = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "body"), "kind") as string;
+        object? body = null;
 
         if (op.Input == "data")
         {
@@ -18,21 +20,34 @@ public static partial class SdkUtility
             {
                 return RawBodyOf(ctx, ctx.Sources);
             }
-            var body = ctx.Utility!.TransformRequest(ctx);
+            body = ctx.Utility!.TransformRequest(ctx);
 
-            var kind = StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "body"), "kind") as string;
             if ("form" == kind || "multipart" == kind)
             {
                 return EncodeBody(ctx, kind, body);
             }
+        }
+        else if (StructUtils.GetProp(ctx.Point, "fields") is List<object?> fields && 0 < fields.Count)
+        {
+            body = MatchBody(ctx, fields);
+        }
+
+        return "none" == kind ? UndeclaredBody(ctx, body) : body;
+    }
+
+    // The definition declares no body, so one goes out only where the call gives
+    // more than the operation's arguments. Without one, no content type is left to
+    // declare it.
+    private static object? UndeclaredBody(Context ctx, object? body)
+    {
+        if (!StructUtils.IsEmpty(body))
+        {
             return body;
         }
-
-        if (StructUtils.GetProp(ctx.Point, "fields") is List<object?> fields && 0 < fields.Count)
+        if (ctx.Spec?.Headers is { } headers && !OwnNames(ctx).Contains(Placed("header", "content-type")))
         {
-            return MatchBody(ctx, fields);
+            DropHeaders(headers, new[] { "content-type" });
         }
-
         return null;
     }
 

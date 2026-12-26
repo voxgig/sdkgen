@@ -13,7 +13,7 @@ import { LANG, elixirAccessor } from './Language_elixir'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
-  const { ctx$: { model } } = props
+  const { target, ctx$: { model } } = props
 
   const Name = model.const.Name
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -23,7 +23,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`elixir
 alias ${Name}.Helpers, as: H

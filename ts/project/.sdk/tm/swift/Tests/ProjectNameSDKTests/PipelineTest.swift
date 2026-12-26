@@ -91,19 +91,22 @@ final class PipelineTest: XCTestCase {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list),
   // returning the options and the context whose table holds the order it
-  // derives. The config declares each feature named here: makeOptions
-  // refuses any other.
+  // derives. The config declares each feature named here, and the server the
+  // options name: makeOptions refuses any other.
   private func resolveOpts(_ feature: Value) throws -> (opts: VMap, ctx: Context) {
     let (client, utility) = plClient(nil)
-    let options = VMap()
-    options.entries["feature"] = feature
+    let options = SdkRunner.atPath(vm(("feature", feature)))
+    let server = vm(
+      ("name", optionWalk(.map(options), SdkRunner.pathOf("server.name"))),
+      ("url", .string("https://order.example.test")))
     let cfg = VMap()
     cfg.entries["options"] = .map(VMap())
+    cfg.entries["servers"] = .list(VList([.map(server)]))
     let generated = VMap()
     for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
     cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
-      "client": client, "utility": utility, "options": SdkRunner.atPath(options), "config": cfg,
+      "client": client, "utility": utility, "options": options, "config": cfg,
     ]
     let ctx = utility.makeContext(ctxmap, client.getRootCtx())
     let made = try utility.makeOptions(ctx)
@@ -378,6 +381,65 @@ final class PipelineTest: XCTestCase {
     ctx.spec = reqSpec()
     _ = try! utility.makeRequest(ctx)
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
+  }
+
+  // --- prepareBody --------------------------------------------------------
+
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private func undeclaredBodySpec(_ data: VMap, _ call: VMap? = nil) throws -> Spec {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    func arg(_ kind: String, _ name: String, _ orig: String) -> Value {
+      return .list([.map(vm(("name", .string(name)), ("orig", .string(orig)), ("kind", .string(kind))))])
+    }
+    let args = vm(
+      ("params", arg("param", "id", "id")),
+      ("header", arg("header", "trace", "X-Trace")),
+      ("query", arg("query", "full", "full")),
+      ("path", .list([.map(vm(("name", .string("id"))))])))
+    ctx.op = Operation(vm(("name", .string("update")), ("input", .string("data"))))
+    ctx.point = vm(
+      ("method", .string("PUT")),
+      ("parts", .list([.string("thing"), .string("{id}"), .string("seen")])),
+      ("params", .list([.string("id")])),
+      ("args", .map(args)),
+      ("transform", .map(vm(("req", .string("`reqdata`")), ("res", .string("`body`"))))),
+      ("body", .map(vm(("kind", .string("none"))))))
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    let headers = VMap()
+    for (key, val) in (call ?? vm(("content-type", .string("application/json")))).entries {
+      headers.entries[key] = val
+    }
+    let spec = Spec(vm(("headers", .map(headers))))
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = try utility.prepareBody(ctx)
+    return spec
+  }
+
+  func testPrepareBodyUndeclaredSendsTheArgumentsWithoutOne() throws {
+    let spec = try undeclaredBodySpec(
+      vm(("id", .string("t1")), ("trace", .string("a1")), ("full", .bool(true))))
+    XCTAssertTrue(spec.body.isNoval)
+    XCTAssertTrue(SdkRunner.deepEqual(.map(spec.headers), .map(VMap())))
+    XCTAssertTrue(SdkRunner.deepEqual(.map(spec.params), .map(vm(("id", .string("t1"))))))
+  }
+
+  func testPrepareBodyWithoutOneTheContentTypeACallPassesItselfStays() throws {
+    let own = vm(("Content-Type", .string("text/plain")))
+    let spec = try undeclaredBodySpec(vm(("id", .string("t1"))), own)
+    XCTAssertTrue(spec.body.isNoval)
+    XCTAssertTrue(SdkRunner.deepEqual(.map(spec.headers), .map(own)))
+  }
+
+  func testPrepareBodyUndeclaredIsSentForANameBeyondTheArguments() throws {
+    let spec = try undeclaredBodySpec(
+      vm(("id", .string("t1")), ("trace", .string("a1")), ("note", .string("n"))))
+    XCTAssertTrue(SdkRunner.deepEqual(spec.body, .map(vm(("note", .string("n"))))))
+    XCTAssertTrue(SdkRunner.deepEqual(
+      .map(spec.headers), .map(vm(("content-type", .string("application/json"))))))
   }
 
   // With no origin in the base, a path that starts with // names a host.

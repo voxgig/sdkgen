@@ -272,6 +272,53 @@ static void makeRequest_recordsFetchdefToCtrlExplain() {
   ASSERT_NOVAL(getp(ctx->ctrl->explain, "fetchdef"), "expected explain.fetchdef recorded");
 }
 
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& call = Value::undef()) {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  auto arg = [](const char* kind, const char* name, const char* orig) {
+    return vlist({vmap({{"name", Value(name)}, {"orig", Value(orig)}, {"kind", Value(kind)}})});
+  };
+  ctx->op = std::make_shared<Operation>(vmap({{"name", Value("update")}, {"input", Value("data")}}));
+  ctx->point = vmap({
+    {"method", Value("PUT")}, {"parts", vlist({Value("thing"), Value("{id}"), Value("seen")})},
+    {"params", vlist({Value("id")})},
+    {"args", vmap({{"params", arg("param", "id", "id")}, {"header", arg("header", "trace", "X-Trace")},
+                   {"query", arg("query", "full", "full")}, {"path", vlist({vmap({{"name", Value("id")}})})}})},
+    {"transform", vmap({{"req", Value("`reqdata`")}, {"res", Value("`body`")}})},
+    {"body", vmap({{"kind", Value("none")}})}});
+  ctx->reqdata = data;
+  ctx->ctrl->headers = call;
+  Value headers = call.is_map() ? Struct::clone(call) : vmap({{"content-type", Value("application/json")}});
+  ctx->spec = std::make_shared<Spec>(vmap({{"headers", headers}}));
+  ctx->spec->params = utility->prepareParams(ctx);
+  ctx->spec->body = utility->prepareBody(ctx);
+  return ctx->spec;
+}
+
+static void prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+  auto spec = undeclaredBodySpec(vmap({{"id", Value("t1")}, {"trace", Value("a1")}, {"full", Value(true)}}));
+  ASSERT_TRUE(spec->body.is_undef(), "no body for the arguments alone");
+  ASSERT_EQ_VAL(spec->headers, vmap(), "no content type without a body");
+  ASSERT_EQ_VAL(spec->params, vmap({{"id", Value("t1")}}), "the path is filled all the same");
+}
+
+static void prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+  Value own = vmap({{"Content-Type", Value("text/plain")}});
+  auto spec = undeclaredBodySpec(vmap({{"id", Value("t1")}}), own);
+  ASSERT_TRUE(spec->body.is_undef(), "no body for a content type alone");
+  ASSERT_EQ_VAL(spec->headers, own, "the call's own content type stays");
+}
+
+static void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+  auto spec = undeclaredBodySpec(vmap({{"id", Value("t1")}, {"trace", Value("a1")}, {"note", Value("n")}}));
+  ASSERT_EQ_VAL(spec->body, vmap({{"note", Value("n")}}), "a name beyond the arguments is sent");
+  ASSERT_EQ_VAL(spec->headers, vmap({{"content-type", Value("application/json")}}),
+                "a body keeps its content type");
+}
+
 // With no origin in the base, a path that starts with // names a host.
 static void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
   auto client = plClient(Value::undef());
@@ -565,7 +612,7 @@ static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
   const bool query = "query" == cred.bag, cookie = !cred.pair.empty();
   const std::string name = cookie ? cred.pair.substr(0, cred.pair.size() - 1) : cred.name;
   std::string other = name;
-  for (auto& c : other) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  for (auto& c : other) c = ascii::upper(c);
   if (other == name) other = sdktest::spellings(name)[0];
   auto bag = [&](const std::string& key, const std::string& own) {
     if (query) return vmap({{"other", Value("1")}, {other, Value("2")}, {name, Value(own)}});
@@ -610,15 +657,18 @@ static void prepareAuth_basicSendsTheUserWithABlankPassword() {
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: makeOptions refuses any other.
+// The config declares each feature named here, and the server the options
+// name: makeOptions refuses any other.
 static CtxPtr featureOrderCtx(const Value& feature, Value* validated = nullptr) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(fhMap({{"feature", feature}}));
-  cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
-    {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
+  cs.options = sdktest::atPath(vmap({{"feature", feature}}));
+  Value server = fhMap({{"name", util::optionWalk(cs.options, sdktest::pathOf("server.name"))},
+    {"url", Value("https://order.example.test")}});
+  cs.config = fhMap({{"options", vmap()}, {"servers", vlist({server})},
+    {"feature", fhMap({{"cache", vmap()}, {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   Value options = utility->makeOptions(ctx);
   if (nullptr != validated) *validated = options;
@@ -727,6 +777,9 @@ int main() {
   T_RUN(makeRequest_nilTransportResultBecomesResponseError);
   T_RUN(makeRequest_normalTransportResponseWrapped);
   T_RUN(makeRequest_recordsFetchdefToCtrlExplain);
+  T_RUN(prepareBody_undeclaredSendsTheArgumentsWithoutOne);
+  T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
+  T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);

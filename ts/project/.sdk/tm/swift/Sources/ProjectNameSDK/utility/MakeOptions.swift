@@ -177,9 +177,11 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   let testmode = optionRead(opts, "test.active") == .bool(true)
     || optionWalk(.map(opts), featurePath("test", "active")) == .bool(true)
 
+  // A feature's option is required only where that feature is active.
   if !testmode, let unset = OPTION_ENTRIES.first(where: { entry in
     let val = optionWalk(.map(opts), entry.path)
     return entry.required && (isNil(val) || val == .string(""))
+      && (nil == entry.feature || featureActive(opts, entry.feature ?? ""))
   }) {
     throw refusal(cleanctx, ctx, "option_required",
       sdkname + ": the " + unset.path + " option is required")
@@ -699,4 +701,9 @@ private func without(_ map: Value, _ path: String) -> Value {
 // after the construction check and the auth step.
 func secretsActive(_ options: VMap) -> Bool {
   secretsActive(Context(["options": options], nil))
+}
+
+// Whether the constructor turns a feature on, asked before there is a table.
+private func featureActive(_ options: VMap, _ name: String) -> Bool {
+  featureOption(Context(["options": options], nil), name, "active") == .bool(true)
 }

@@ -337,8 +337,8 @@ final class ConstructionTest: XCTestCase {
 
   // Where the model moves or retires an option, a caller setting it at its
   // earlier path is refused, naming where to set it now: every option that
-  // path moved to. One the model requires is refused unset.
-  func testRefusesAMovedOrRetiredOption() throws {
+  // path moved to.
+  func testRefusesAMovedOrRetiredOption() {
     let name = sdkName()
     var paths: [String] = []
     for was in OPTION_ENTRIES.filter({ $0.active }).flatMap({ $0.was }) where !paths.contains(was) {
@@ -353,18 +353,105 @@ final class ConstructionTest: XCTestCase {
       refused(placed(entry.path, .string("x")), "option_retired",
               name + ": the " + entry.path + " option is retired: " + (entry.retired ?? ""))
     }
-    var required = 0
-    if let first = OPTION_ENTRIES.first(where: { $0.required }) {
-      let err = try XCTUnwrap(refusal(SdkRunner.atPath(vm(("auth", off)))) as? ProjectNameError,
-                              "a required option unset was not refused")
-      XCTAssertEqual("option_required", err.code, err.message)
-      XCTAssertTrue(err.message.contains("the " + first.path + " option is required"), err.message)
-      let test = SdkRunner.atPath(vm(("auth", off), ("test", .map(vm(("active", .bool(true)))))))
-      XCTAssertNil(refusal(test), "a required option unset refuses no test client")
-      required = OPTION_ENTRIES.filter { $0.required }.count
+    print("construction: refused \(paths.count) moved and \(retired.count) retired option(s)")
+  }
+
+  private func activePath(_ name: String) -> String {
+    SdkRunner.pathOf("feature." + name + ".active")
+  }
+
+  // Options for a live client that turns each of these features on.
+  private func turningOn(_ names: [String], testmode: Bool = false) -> VMap {
+    let opts = SdkRunner.asGiven(vm(("base", .string(base)), ("auth", off)))
+    for name in names {
+      SdkRunner.place(opts, activePath(name), .bool(true))
     }
-    print("construction: refused \(paths.count) moved and \(retired.count) retired option(s)"
-      + (0 < required ? ", and \(required) required" : ""))
+    if testmode {
+      SdkRunner.place(opts, SdkRunner.pathOf("test.active"), .bool(true))
+    }
+    return opts
+  }
+
+  // The config as a model that turns the feature on leaves it.
+  private func switchedOn(_ name: String) -> VMap {
+    let config = SdkConfig.makeConfig()
+    let inside = SdkRunner.pathOf("feature") + "." + name + "."
+    let path = activePath(name)
+    var at = "options." + path
+    if path.hasPrefix(inside) {
+      at = "feature." + name + ".options." + String(path.dropFirst(inside.count))
+    }
+    SdkRunner.place(config, at, .bool(true))
+    return config
+  }
+
+  // The options a client makes of these, each at its path, under a config.
+  private func madeUnder(_ options: VMap, _ config: VMap) throws -> VMap {
+    let client = try ProjectNameSDK.testSDK(nil, nil)
+    let utility = client.getUtility()
+    let ctx = utility.makeContext(["client": client, "utility": utility, "options": options,
+      "config": config], client.getRootCtx())
+    return try utility.makeOptions(ctx)
+  }
+
+  // A client outside test mode has to set a required option, and one of a
+  // feature's only where it turns the feature on, however it does.
+  func testARequiredOption() throws {
+    let required = OPTION_ENTRIES.filter { $0.required }
+    if required.isEmpty { throw XCTSkip("this SDK requires no option") }
+
+    // A test client is refused for none, and shows which start with no value.
+    var names: [String] = []
+    for entry in required {
+      if let name = entry.feature, "test" != name, !names.contains(name) { names.append(name) }
+    }
+    let held = try madeUnder(turningOn(names, testmode: true), SdkConfig.makeConfig())
+    let unset = required.filter { entry in
+      let value = optionWalk(.map(held), entry.path)
+      return isNil(value) || value == .string("")
+    }
+    let starts = try madeUnder(turningOn([], testmode: true), SdkConfig.makeConfig())
+    let own = names.filter { optionWalk(.map(starts), activePath($0)) == .bool(true) }
+
+    var refused = 0
+    var created = 0
+    func judge(_ options: VMap, _ config: VMap, _ on: [String]) {
+      let want = unset.first { nil == $0.feature || on.contains($0.feature ?? "") }
+      var err: ProjectNameError? = nil
+      do {
+        _ = try madeUnder(options, config)
+      } catch {
+        err = error as? ProjectNameError
+        XCTAssertNotNil(err, "not the SDK's own error: \(error)")
+      }
+      guard let entry = want else {
+        XCTAssertNil(err, "a client that needs no required option: " + (err?.message ?? ""))
+        created += 1
+        return
+      }
+      XCTAssertEqual("option_required", err?.code, err?.message ?? "a client was created")
+      XCTAssertTrue((err?.message ?? "").hasSuffix(": the " + entry.path + " option is required"),
+                    err?.message ?? "a client was created")
+      refused += 1
+    }
+
+    judge(turningOn([]), SdkConfig.makeConfig(), own)
+    for name in names {
+      let others = own.filter { $0 != name }
+      let off = turningOn([])
+      SdkRunner.place(off, activePath(name), .bool(false))
+      judge(turningOn([name]), SdkConfig.makeConfig(), others + [name])
+      judge(turningOn([]), switchedOn(name), others + [name])
+      judge(off, SdkConfig.makeConfig(), others)
+      judge(off, switchedOn(name), others)
+      if activePath(name) == SdkRunner.pathOf("feature") + "." + name + ".active" {
+        let listed = turningOn([])
+        let one = Value.map(vm(("name", .string(name)), ("active", .bool(true))))
+        SdkRunner.place(listed, SdkRunner.pathOf("feature"), .list(VList([one])), true)
+        judge(listed, SdkConfig.makeConfig(), others + [name])
+      }
+    }
+    print("required: refused \(refused) client(s), created \(created) with its feature off")
   }
 
   // An option set in a form it no longer takes is refused, naming the form now:
@@ -563,7 +650,7 @@ final class ConstructionTest: XCTestCase {
       let given = placed(SdkRunner.pathOf("base"), .string(base))
       SdkRunner.place(given, path, .map(VMap()))
       SdkRunner.place(given, SdkRunner.pathOf("auth.active"), .bool(false))
-      let made = try ProjectNameSDK(given).options()
+      let made = try ProjectNameSDK(SdkRunner.filled(given)).options()
       for entry in typed where entry.path.hasPrefix(path + ".") {
         XCTAssertEqual(entry.dflt, optionWalk(.map(made), entry.path), entry.path)
       }

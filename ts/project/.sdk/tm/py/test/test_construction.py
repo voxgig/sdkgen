@@ -13,11 +13,12 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from projectname_sdk import ProjectNameSDK
-from projectname_sdk.config import shared_config
+from projectname_sdk.config import make_config, shared_config
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION, OPTSPEC
 
-from test.runner import at_home, at_path, credential, path_of, place, set_ids, slot_ids, walk
+from test.runner import (
+    as_given, at_home, at_path, credential, filled, path_of, place, set_ids, slot_ids, walk)
 
 
 # A base of its own, so the client takes the first scheme, not a server's.
@@ -59,6 +60,10 @@ FIRST_NEEDS = [id_path(id) for id in FIRST.get("option") or []] if FIRST is not 
 FIRST_SIGNS = any("hmac" == s.get("kind") for s in (
     FIRST.get("scheme") or [] if FIRST is not None else (shared_config().get("schemes") or [])[:1]))
 
+# The first of the servers the tests declare, by the name this SDK's own has
+# where it requires one.
+NAMED = OPTION["server.name"].get("example") or "production"
+
 CONFIG = {
     "main": {"name": "Probe"},
     "feature": {"secrets": {}, "test": {}},
@@ -67,7 +72,7 @@ CONFIG = {
         "server": {"variable": {"region": "eu"}},
     }),
     "servers": [
-        {"name": "production", "url": "https://{region}.api.example.test",
+        {"name": NAMED, "url": "https://{region}.api.example.test",
          "variables": {"region": "eu"}},
         {"name": "sandbox", "url": "https://sandbox.example.test"},
     ],
@@ -162,8 +167,9 @@ def made(options, config=None):
 
 
 def construct(options):
-    """The same, given and answered where the generator sets each option."""
-    return at_home(made(at_path(options)))
+    """The same, given and answered where the generator sets each option. A
+    base or a scheme filled in here would replace the config's."""
+    return at_home(made(filled(as_given(options), path_of("base"), path_of("auth.scheme"))))
 
 
 def refused(options, code, *words):
@@ -231,14 +237,14 @@ def test_construction_an_active_station_exempts_it():
 def test_construction_names_a_server():
     for options, base in [
         ({"server": {"name": "sandbox"}}, "https://sandbox.example.test"),
-        ({"server": {"name": "production"}}, "https://eu.api.example.test"),
+        ({"server": {"name": NAMED}}, "https://eu.api.example.test"),
         ({"server": {"name": "sandbox"}, "base": "http://localhost:9000"}, "http://localhost:9000"),
         ({}, "https://eu.api.example.test"),
         ({"server": {"variable": {"region": "us"}}}, "https://us.api.example.test"),
     ]:
         assert base == construct(dict(options, auth=OFF))["base"], options
     refused({"auth": OFF, "server": {"name": "prod"}}, "server_unknown", "'prod'",
-            "production, sandbox")
+            NAMED + ", sandbox")
     refused({"auth": OFF, "server": {"name": "prod"}, "test": {"active": True}}, "server_unknown")
 
 
@@ -462,10 +468,10 @@ def test_construction_a_write_into_the_options_changes_no_request():
                              if str(k).startswith("x-probe-")]
 
 
-def refusal(options):
+def refusal(options, config=None):
     """What make_options refuses these with: its code and message."""
     try:
-        made(options)
+        made(options, config)
     except Exception as err:
         return getattr(err, "code", None), str(err)
     return "", "nothing was refused: %r" % (options,)
@@ -568,6 +574,66 @@ def test_construction_refuses_a_retired_option():
     assert cases, "this SDK's table retires no option"
     _check(cases)
     print("retired: refused %d option(s)" % len(cases))
+
+
+# A client outside test mode has to set a required option, and one of a
+# feature's only where it turns the feature on, however it does.
+def test_construction_a_required_option():
+    required = [entry for entry in ENTRIES if entry["required"] is True]
+    if not required:
+        pytest.skip("this SDK requires no option")
+
+    def at(name):
+        return path_of("feature." + name + ".active")
+
+    def given(on, testmode=False):
+        opts = as_given({"base": KEYLESS_BASE, "auth": OFF})
+        for path in [at(name) for name in on] + ([OPTION["test.active"]["path"]] if testmode else []):
+            place(opts, path, True)
+        return opts
+
+    def switched(name):
+        """The config as a model that turns the feature on leaves it."""
+        cfg = make_config()
+        inside = path_of("feature") + "." + name + "."
+        path = at(name)
+        place(cfg, "feature." + name + ".options." + path[len(inside):] if path.startswith(inside)
+              else "options." + path, True)
+        return cfg
+
+    # A test client is refused for none, and shows which start with no value.
+    names = [name for name in dict.fromkeys(entry.get("feature") for entry in required)
+             if name is not None and "test" != name]
+    held = made(given(names, True), shared_config())
+    unset = [entry for entry in required if walk(held, entry["path"]) in (None, "")]
+    own = [name for name in names if walk(made(given([], True), shared_config()), at(name)) is True]
+    counts = {"refused": 0, "created": 0}
+
+    def judge(options, on, cfg=None):
+        want = next((e for e in unset if e.get("feature") is None or e["feature"] in on), None)
+        code, message = refusal(options, shared_config() if cfg is None else cfg)
+        if want is None:
+            assert "" == code, message
+        else:
+            assert "option_required" == code, message
+            assert message.endswith(": the " + want["path"] + " option is required"), message
+        counts["created" if want is None else "refused"] += 1
+
+    judge(given([]), own)
+    for name in names:
+        others = [n for n in own if n != name]
+        off = given([])
+        place(off, at(name), False)
+        judge(given([name]), others + [name])
+        judge(given([]), others + [name], switched(name))
+        judge(off, others)
+        judge(off, others, switched(name))
+        if at(name) == path_of("feature") + "." + name + ".active":
+            listed = given([])
+            place(listed, path_of("feature"), [{"name": name, "active": True}], True)
+            judge(listed, others + [name])
+    print("required: refused %d client(s), created %d with its feature off" %
+          (counts["refused"], counts["created"]))
 
 
 def test_construction_refuses_a_credential_no_scheme_reads():

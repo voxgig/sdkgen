@@ -3,8 +3,8 @@
 // Retain-heavy, never-free: results are owned but never released here.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>   // snprintf
 #include <stdlib.h>

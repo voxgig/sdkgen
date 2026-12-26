@@ -4,24 +4,38 @@ require_relative 'media'
 require_relative 'binary'
 require_relative 'transfer'
 require_relative 'option'
+require_relative 'prepare_headers'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
   # @param ctx [ProjectNameContext]
   # @return [Object]
   PrepareBody = ->(ctx) {
+    kind = ProjectNameStruct.getpath(ctx.point, "body.kind")
+    body = nil
     if ctx.op.input == "data"
       refused = ProjectNameUtilities.lift_sources(ctx)
       return refused unless refused.nil?
       return ProjectNameUtilities.raw_source(ctx) if ProjectNameUtilities.raw_request?(ctx.point)
       body = ctx.utility.transform_request.call(ctx)
-      kind = ProjectNameStruct.getpath(ctx.point, "body.kind")
       return ProjectNameUtilities.encode_body(ctx, kind, body) if kind == "form" || kind == "multipart"
-      return body
+    else
+      fields = ctx.point ? ProjectNameStruct.getprop(ctx.point, "fields") : nil
+      body = ProjectNameUtilities.match_body(ctx, fields) if fields.is_a?(Array) && !fields.empty?
     end
-    fields = ctx.point ? ProjectNameStruct.getprop(ctx.point, "fields") : nil
-    return nil unless fields.is_a?(Array) && !fields.empty?
-    ProjectNameUtilities.match_body(ctx, fields)
+    kind == "none" ? ProjectNameUtilities.undeclared_body(ctx, body) : body
   }
+
+  # The definition declares no body, so one goes out only where the call gives more
+  # than the operation's arguments. Without one, no content type is left to declare it.
+  # @param ctx [ProjectNameContext]
+  # @param body [Object]
+  # @return [Object]
+  def self.undeclared_body(ctx, body)
+    return body unless ProjectNameStruct.isempty(body)
+    own = ctx.spec && own_names(ctx).include?(placed("header", "content-type"))
+    drop_headers(ctx.spec.headers, ["content-type"]) if ctx.spec && !own
+    nil
+  end
 
   # A source is sent as its bytes. An IO can be read once, so it is read
   # here, before the first attempt, and a retry sends the same bytes again.

@@ -32,7 +32,7 @@ import ${scalaPackage(model)}.core.${SDK}
 ${shown ? `import ${scalaPackage(model)}.core.SdkEntity\n` : ''}
 `)
 
-  const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
+  const ctor = quickClient(model, quickOptions(model, target, showKey, showSecret))
 
   Content(`${ctor}
 

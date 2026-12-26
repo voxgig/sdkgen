@@ -56,12 +56,16 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
 (* make_options resolves the feature add-order into the option table: a map
    defaults test-first (so the test mock is the base transport), an explicit
    array preserves the developer order, and a map without test is
-   deterministic (names sorted). The config declares each feature named here:
-   make_options refuses any other. Answers the order and the options. *)
+   deterministic (names sorted). The config declares each feature named here,
+   and the server the options name: make_options refuses any other. Answers the
+   order and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
-  let ctx = { (mk_ctx cl "load") with c_options = at_path (jo [("feature", feature)]) } in
-  ctx.c_config <- jo [("options", empty_map ());
+  let options = at_path (jo [("feature", feature)]) in
+  let server = jo [("name", Sdk_option.walk options (String.split_on_char '.' (path_of "server.name")));
+                   ("url", Str "https://order.example.test")] in
+  let ctx = { (mk_ctx cl "load") with c_options = options } in
+  ctx.c_config <- jo [("options", empty_map ()); ("servers", ja [server]);
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
   let opts = cl.cl_utility.u_make_options ctx in
@@ -364,6 +368,47 @@ let () =
          | Str s -> check_str "every digit" s "{\"n\":[1234567.89,0.1234567890123456]}"
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
+
+  (* The point is what the generated config holds for an update whose
+     definition declares no body. *)
+  let undeclared_body ?(call = Noval) (data : value) : spec =
+    let cl = client () in
+    let ctx = mk_ctx cl "update" in
+    let arg kind name orig = ja [jo [("name", Str name); ("orig", Str orig); ("kind", Str kind)]] in
+    ctx.c_op <- new_operation (jo [("name", Str "update"); ("input", Str "data")]);
+    ctx.c_point <-
+      jo [("method", Str "PUT"); ("parts", ja [Str "thing"; Str "{id}"; Str "seen"]); ("params", ja [Str "id"]);
+          ("args", jo [("params", arg "param" "id" "id"); ("header", arg "header" "trace" "X-Trace");
+                       ("query", arg "query" "full" "full"); ("path", ja [jo [("name", Str "id")]])]);
+          ("transform", jo [("req", Str "`reqdata`"); ("res", Str "`body`")]);
+          ("body", jo [("kind", Str "none")])];
+    ctx.c_reqdata <- data;
+    ctx.c_ctrl.ctrl_headers <- call;
+    let headers = match call with
+      | Noval -> jo [("content-type", Str "application/json")]
+      | given -> clone given in
+    let sp = new_spec (jo [("headers", headers)]) in
+    ctx.c_spec <- Some sp;
+    sp.sp_params <- cl.cl_utility.u_prepare_params ctx;
+    sp.sp_body <- cl.cl_utility.u_prepare_body ctx;
+    sp in
+
+  test "prepare_body.undeclared_sends_the_arguments_without_one" (fun () ->
+      let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("full", Bool true)]) in
+      check "body none" (is_noval sp.sp_body);
+      check "no content type" (veq sp.sp_headers (empty_map ()));
+      check "params" (veq sp.sp_params (jo [("id", Str "t1")])));
+
+  test "prepare_body.without_one_the_content_type_a_call_passes_itself_stays" (fun () ->
+      let own = jo [("Content-Type", Str "text/plain")] in
+      let sp = undeclared_body ~call:own (jo [("id", Str "t1")]) in
+      check "body none" (is_noval sp.sp_body);
+      check "own content type" (veq sp.sp_headers own));
+
+  test "prepare_body.undeclared_is_sent_for_a_name_beyond_the_arguments" (fun () ->
+      let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("note", Str "n")]) in
+      check "body" (veq sp.sp_body (jo [("note", Str "n")]));
+      check "content type" (veq sp.sp_headers (jo [("content-type", Str "application/json")])));
 
   (* With no origin in the base, a path that starts with // names a host. *)
   test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->

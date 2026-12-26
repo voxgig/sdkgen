@@ -139,7 +139,7 @@ internal class Wire
 
             Calls.Add(call);
 
-            if (url.EndsWith("/" + TokenPath))
+            if (url.EndsWith("/" + TokenPath, StringComparison.Ordinal))
             {
                 if (_issued >= TokenOk)
                 {
@@ -179,7 +179,7 @@ internal class Wire
     {
         lock (_mu)
         {
-            return Calls.FindAll(c => !c.Url.EndsWith("/" + TokenPath));
+            return Calls.FindAll(c => !c.Url.EndsWith("/" + TokenPath, StringComparison.Ordinal));
         }
     }
 
@@ -187,7 +187,7 @@ internal class Wire
     {
         lock (_mu)
         {
-            return Calls.FindAll(c => c.Url.EndsWith("/" + TokenPath));
+            return Calls.FindAll(c => c.Url.EndsWith("/" + TokenPath, StringComparison.Ordinal));
         }
     }
 
@@ -1862,7 +1862,7 @@ public class SecretsFeatureTest
             client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
 
             Assert.True(2 == w.Api().Count, "403 was declared an expiry");
-            Assert.True(w.Token()[0].Url.EndsWith("/oauth/grant"),
+            Assert.True(w.Token()[0].Url.EndsWith("/oauth/grant", StringComparison.Ordinal),
                 "the token endpoint is relative to base: " + w.Token()[0].Url);
             Assert.Contains("\"grant\"", w.Token()[0].Body);
             CredentialIs(w.Api()[1].Auth, "ACCESS02");
@@ -2044,7 +2044,7 @@ public class SecretsFeatureTest
                         .ReadToEnd();
 
                     string payload;
-                    if (ctx.Request.Url!.AbsolutePath.EndsWith("/auth/token"))
+                    if (ctx.Request.Url!.AbsolutePath.EndsWith("/auth/token", StringComparison.Ordinal))
                     {
                         var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(body);
                         gotrefresh = parsed != null && parsed.TryGetValue("refresh_token", out var r)
@@ -2799,7 +2799,7 @@ public class SecretsFeatureTest
 
                 sent.AddRange(w.Api());
                 bought += w.Token().Count;
-                if (what.StartsWith("an unnamed"))
+                if (what.StartsWith("an unnamed", StringComparison.Ordinal))
                 {
                     unnamed++;
                 }
@@ -2952,7 +2952,7 @@ public class SecretsFeatureTest
     // The values a request carries under a header name, however it is spelled.
     private static List<string> ValuesOf(WireCall call, string name) =>
         call.Headers.Where(h => name.Equals(h.Key, StringComparison.OrdinalIgnoreCase))
-            .Select(h => Convert.ToString(h.Value) ?? "").ToList();
+            .Select(h => Convert.ToString(h.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "").ToList();
 
     private static string Shown(WireCall call) =>
         call.Url + " " + string.Join(", ", call.Headers.Select(h => h.Key + "=" + h.Value));
@@ -3401,7 +3401,7 @@ public class SecretsFeatureTest
             Assert.True(givenSig == exchanged, "with the exchange on, the signing set did not sign as without it");
             var beside = signed.SelectMany(headers => headers.Where(h => header != h.Key.ToLowerInvariant() &&
                 ("authorization" == h.Key.ToLowerInvariant() || new[] { "SIGNID01", "SIGNSECRET01", "ACCESS" }
-                    .Any(part => (Convert.ToString(h.Value) ?? "").Contains(part))))).Select(h => h.Key).ToList();
+                    .Any(part => (Convert.ToString(h.Value, System.Globalization.CultureInfo.InvariantCulture) ?? "").Contains(part))))).Select(h => h.Key).ToList();
             Assert.True(3 == signed.Count, "expected one request of each client, got " + signed.Count);
             Assert.True(0 == beside.Count,
                 "a header beside the signature carried a credential: " + string.Join(", ", beside));

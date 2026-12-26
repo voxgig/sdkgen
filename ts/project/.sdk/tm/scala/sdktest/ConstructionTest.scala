@@ -35,6 +35,7 @@ object SdkConstructionTestMain {
     defaultHeaders(rep)
     callPasses(rep)
     refusals(rep)
+    requiredOption(rep)
     earlierForms(rep)
     deepest(rep)
     testSwitch(rep)
@@ -493,7 +494,7 @@ object SdkConstructionTestMain {
 
   // Where the model moves or retires an option, a caller setting it at its
   // earlier path is refused, naming where to set it now: every option that
-  // path moved to. One the model requires is refused unset.
+  // path moved to.
   private def refusals(rep: SdkTestReport): Unit = {
     val fails = rep.failures.size()
     val name = sdkName()
@@ -505,7 +506,6 @@ object SdkConstructionTestMain {
     val paths = ENTRIES.filter(_.active).flatMap(_.was).distinct
     val retired = ENTRIES.filter(_.retired != null)
     val unused = unusedAt()
-    var required = 0
     rep.scope("refusals") {
       for (was <- paths) {
         refused("refusals.moved", placed(was, "x"), "option_moved",
@@ -521,18 +521,98 @@ object SdkConstructionTestMain {
         refused("refusals.unused", placed(at, "x"), "option_unused",
           name + ": the " + at + " option is not used: " + why)
       }
-      ENTRIES.find(_.required).foreach { first =>
-        val err = refusal(SdkTestSupport.atPath(om("auth" -> authOff())))
-        rep.check("refusals.required", err != null && "option_required" == err.code &&
-          err.msg.contains("the " + first.path + " option is required"),
-          "expected option_required, got " + (if (err == null) "a client" else err.code + ": " + err.msg))
-        required = ENTRIES.count(_.required)
+    }
+    if (fails == rep.failures.size()) {
+      println("construction: refused " + paths.size + " moved and " + retired.size + " retired option(s)")
+      if (unused.nonEmpty) println("construction: refused " + unused.size + " option(s) no scheme reads")
+    }
+  }
+
+  private def activePath(name: String): String = SdkTestSupport.pathOf("feature." + name + ".active")
+
+  // Options for a live client that turns each of these features on.
+  private def turningOn(names: List[String], testmode: Boolean = false): JMap[String, Object] = {
+    val opts = SdkTestSupport.asGiven(om("base" -> BASE, "auth" -> authOff()))
+    names.foreach(name => SdkTestSupport.place(opts, activePath(name), java.lang.Boolean.TRUE))
+    if (testmode) SdkTestSupport.place(opts, SdkTestSupport.pathOf("test.active"), java.lang.Boolean.TRUE)
+    opts
+  }
+
+  // The config as a model that turns the feature on leaves it.
+  private def switchedOn(name: String): JMap[String, Object] = {
+    val config = Config.makeConfig()
+    val inside = SdkTestSupport.pathOf("feature") + "." + name + "."
+    val path = activePath(name)
+    SdkTestSupport.place(config, if (path.startsWith(inside)) "feature." + name + ".options." + path.stripPrefix(inside)
+      else "options." + path, java.lang.Boolean.TRUE)
+    config
+  }
+
+  // The options a client makes of these, each at its path, under a config.
+  private def madeUnder(options: JMap[String, Object], config: JMap[String, Object]): JMap[String, Object] = {
+    val sdk = ProjectNameSDK.testSDK()
+    val utility = sdk.getUtility()
+    utility.makeOptions(utility.makeContext(om("client" -> sdk, "utility" -> utility,
+      "options" -> options, "config" -> config), sdk.getRootCtx()))
+  }
+
+  // A client outside test mode has to set a required option, and one of a
+  // feature's only where it turns the feature on, however it does.
+  private def requiredOption(rep: SdkTestReport): Unit = {
+    val required = ENTRIES.filter(_.required)
+    if (required.isEmpty) {
+      println("required: skipped, this SDK requires no option")
+      return
+    }
+    val fails = rep.failures.size()
+    var refused = 0
+    var created = 0
+    rep.scope("required") {
+      // A test client is refused for none, and shows which start with no value.
+      val names = required.map(_.feature).filter(name => name != null && "test" != name).distinct
+      val held = madeUnder(turningOn(names, testmode = true), Config.makeConfig())
+      val unset = required.filter(entry => OptionUtility.walk(held, entry.path) match {
+        case null => true
+        case value: String => value.isEmpty
+        case _ => false
+      })
+      val starts = madeUnder(turningOn(Nil, testmode = true), Config.makeConfig())
+      val own = names.filter(name => java.lang.Boolean.TRUE == OptionUtility.walk(starts, activePath(name)))
+
+      def judge(options: JMap[String, Object], config: JMap[String, Object], on: List[String]): Unit = {
+        val err = try { madeUnder(options, config); null } catch { case e: SdkError => e }
+        val got = if (err == null) "a client" else err.code + ": " + err.msg
+        unset.find(entry => entry.feature == null || on.contains(entry.feature)) match {
+          case None =>
+            rep.check("required.created", err == null, "expected a client, got " + got)
+            created += 1
+          case Some(want) =>
+            rep.check("required.refused", err != null && "option_required" == err.code &&
+              err.msg.endsWith(": the " + want.path + " option is required"),
+              "expected option_required for " + want.path + ", got " + got)
+            refused += 1
+        }
+      }
+
+      judge(turningOn(Nil), Config.makeConfig(), own)
+      for (name <- names) {
+        val others = own.filter(_ != name)
+        val off = turningOn(Nil)
+        SdkTestSupport.place(off, activePath(name), java.lang.Boolean.FALSE)
+        judge(turningOn(List(name)), Config.makeConfig(), name :: others)
+        judge(turningOn(Nil), switchedOn(name), name :: others)
+        judge(off, Config.makeConfig(), others)
+        judge(off, switchedOn(name), others)
+        if (activePath(name) == SdkTestSupport.pathOf("feature") + "." + name + ".active") {
+          val listed = turningOn(Nil)
+          SdkTestSupport.place(listed, SdkTestSupport.pathOf("feature"),
+            SdkTestSupport.jl(om("name" -> name, "active" -> java.lang.Boolean.TRUE)), replace = true)
+          judge(listed, Config.makeConfig(), name :: others)
+        }
       }
     }
     if (fails == rep.failures.size()) {
-      println("construction: refused " + paths.size + " moved and " + retired.size + " retired option(s)" +
-        (if (0 < required) ", and " + required + " required" else ""))
-      if (unused.nonEmpty) println("construction: refused " + unused.size + " option(s) no scheme reads")
+      println("required: refused " + refused + " client(s), created " + created + " with its feature off")
     }
   }
 
@@ -717,7 +797,7 @@ object SdkConstructionTestMain {
         val empty = placed(SdkTestSupport.pathOf("base"), BASE)
         SdkTestSupport.place(empty, path, om())
         SdkTestSupport.place(empty, SdkTestSupport.pathOf("auth.active"), java.lang.Boolean.FALSE)
-        val out = new ProjectNameSDK(empty).options()
+        val out = new ProjectNameSDK(SdkTestSupport.filled(empty)).options()
         for (e <- typed if e.path.startsWith(path + ".")) {
           rep.eq("maps.default." + e.path, e.default, OptionUtility.walk(out, e.path))
         }

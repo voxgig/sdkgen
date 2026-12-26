@@ -408,7 +408,7 @@ public static partial class SdkUtility
                 var out_ = new Dictionary<string, object?>();
                 foreach (DictionaryEntry kv in dict)
                 {
-                    var k = Convert.ToString(kv.Key) ?? "";
+                    var k = Convert.ToString(kv.Key, CultureInfo.InvariantCulture) ?? "";
                     var v = CleanSnapshot(cfg, bin, kv.Value, k, depth + 1, seen);
                     if (!ReferenceEquals(v, CleanDrop))
                     {
@@ -460,7 +460,7 @@ public static partial class SdkUtility
             var fields = val.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
             if (0 == fields.Length)
             {
-                return CleanString(cfg, Convert.ToString(val) ?? "");
+                return CleanString(cfg, Convert.ToString(val, CultureInfo.InvariantCulture) ?? "");
             }
             var rec = new Dictionary<string, object?>();
             foreach (var f in fields)
@@ -564,7 +564,7 @@ public static partial class SdkUtility
             foreach (DictionaryEntry kv in dict)
             {
                 CleanAddSensitiveIn(cfg, kv.Value,
-                    under || CleanSensitiveKey(cfg, Convert.ToString(kv.Key)), depth + 1, seen);
+                    under || CleanSensitiveKey(cfg, Convert.ToString(kv.Key, CultureInfo.InvariantCulture)), depth + 1, seen);
             }
         }
         else if (val is IList list)

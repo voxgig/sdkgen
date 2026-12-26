@@ -228,7 +228,7 @@ public class ConcurrencyTest
                     var res = client.Direct(new Dictionary<string, object?> { ["path"] = "p" + n });
                     if (!Equals(true, res.GetValueOrDefault("ok")))
                     {
-                        failed.Enqueue(Convert.ToString(res.GetValueOrDefault("err")) ?? "no error");
+                        failed.Enqueue(Convert.ToString(res.GetValueOrDefault("err"), System.Globalization.CultureInfo.InvariantCulture) ?? "no error");
                         return;
                     }
                 }

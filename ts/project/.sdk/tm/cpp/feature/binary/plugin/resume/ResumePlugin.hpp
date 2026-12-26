@@ -9,7 +9,6 @@
 #define SDK_FEATURE_BINARY_RESUME_PLUGIN_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <memory>
 #include <optional>
 #include <string>
@@ -66,7 +65,7 @@ inline bool sha256Form(const std::string& text) {
   if (44 != text.size() || '=' != text[43]) return false;
   for (std::size_t i = 0; i < 43; i++) {
     char c = text[i];
-    if (!std::isalnum(static_cast<unsigned char>(c)) && '+' != c && '/' != c) return false;
+    if (!ascii::alnum(c) && '+' != c && '/' != c) return false;
   }
   return true;
 }

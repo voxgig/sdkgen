@@ -46,7 +46,7 @@ object Clean {
   }
 
   private def normkey(key: Object): String =
-    String.valueOf(key).toLowerCase.replace("-", "").replace("_", "")
+    String.valueOf(key).toLowerCase(java.util.Locale.ROOT).replace("-", "").replace("_", "")
 
   // The names a list of keys gives, each as a key is compared.
   private def cleanKeys(keys: Object): List[String] =

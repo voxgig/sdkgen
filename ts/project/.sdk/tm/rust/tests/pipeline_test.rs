@@ -375,6 +375,86 @@ fn pipeline_make_request_records_fetchdef_to_ctrl_explain() {
     );
 }
 
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+fn undeclared_body_spec(data: Vec<(&str, Value)>, call: Option<Value>) -> Rc<RefCell<Spec>> {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let arg = |kind: &str, name: &str, orig: &str| {
+        ja(vec![jo(vec![
+            ("name", Value::str(name)),
+            ("orig", Value::str(orig)),
+            ("kind", Value::str(kind)),
+        ])])
+    };
+    let args = jo(vec![
+        ("params", arg("param", "id", "id")),
+        ("header", arg("header", "trace", "X-Trace")),
+        ("query", arg("query", "full", "full")),
+        ("path", ja(vec![jo(vec![("name", Value::str("id"))])])),
+    ]);
+    let transform = jo(vec![("req", Value::str("`reqdata`")), ("res", Value::str("`body`"))]);
+    *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+        ("name", Value::str("update")),
+        ("input", Value::str("data")),
+    ])));
+    *ctx.point.borrow_mut() = jo(vec![
+        ("method", Value::str("PUT")),
+        ("parts", ja(vec![Value::str("thing"), Value::str("{id}"), Value::str("seen")])),
+        ("params", ja(vec![Value::str("id")])),
+        ("args", args),
+        ("transform", transform),
+        ("body", jo(vec![("kind", Value::str("none"))])),
+    ]);
+    *ctx.reqdata.borrow_mut() = jo(data);
+    let headers = match &call {
+        Some(given) => vs::clone(given),
+        None => jo(vec![("content-type", Value::str("application/json"))]),
+    };
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    let spec = Rc::new(RefCell::new(Spec::new(&jo(vec![("headers", headers)]))));
+    *ctx.spec.borrow_mut() = Some(spec.clone());
+    let params = utility.prepare_params(&ctx);
+    let body = utility.prepare_body(&ctx).ok().expect("no refusal");
+    spec.borrow_mut().params = params;
+    spec.borrow_mut().body = body;
+    spec
+}
+
+#[test]
+fn pipeline_prepare_body_undeclared_sends_the_arguments_without_one() {
+    let data = vec![
+        ("id", Value::str("t1")),
+        ("trace", Value::str("a1")),
+        ("full", Value::Bool(true)),
+    ];
+    let spec = undeclared_body_spec(data, None);
+    assert!(spec.borrow().body.is_noval());
+    assert_eq!(spec.borrow().headers, jo(vec![]));
+    assert_eq!(spec.borrow().params, jo(vec![("id", Value::str("t1"))]));
+}
+
+#[test]
+fn pipeline_prepare_body_without_one_the_content_type_a_call_passes_itself_stays() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    let spec = undeclared_body_spec(vec![("id", Value::str("t1"))], Some(own()));
+    assert!(spec.borrow().body.is_noval());
+    assert_eq!(spec.borrow().headers, own());
+}
+
+#[test]
+fn pipeline_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments() {
+    let data = vec![
+        ("id", Value::str("t1")),
+        ("trace", Value::str("a1")),
+        ("note", Value::str("n")),
+    ];
+    let spec = undeclared_body_spec(data, None);
+    assert_eq!(spec.borrow().body, jo(vec![("note", Value::str("n"))]));
+    assert_eq!(spec.borrow().headers, jo(vec![("content-type", Value::str("application/json"))]));
+}
+
 // With no origin in the base, a path that starts with // names a host.
 #[test]
 fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
@@ -612,8 +692,14 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 
 // --- feature order (array form + test-first default) --------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> {
+    let options = at_path(&jo(vec![("feature", feature)]));
+    let server = jo(vec![
+        ("name", walk(&options, &path_of("server.name"))),
+        ("url", Value::str("https://order.example.test")),
+    ]);
     let generated = ["cache", "metrics", "retry", "test"]
         .iter()
         .map(|name| (*name, Value::empty_map()))
@@ -621,9 +707,10 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
-            options: Some(at_path(&jo(vec![("feature", feature)]))),
+            options: Some(options),
             config: Some(jo(vec![
                 ("options", Value::empty_map()),
+                ("servers", ja(vec![server])),
                 ("feature", jo(generated)),
             ])),
             ..Default::default()

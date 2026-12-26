@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -74,7 +74,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const handle = (slot: string) => eVar + '.binary(' + JSON.stringify(slot) + ')'
   const opened = feature ?
     'const client = switch (sdk.' + Name + 'SDK.new(' +
-    zigOptions(optionPairs(model, [['feature.binary.active', 'h.vbool(true)']]), '', true) + ')) {\n' +
+    zigOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'h.vbool(true)']], ['binary']), '', true) + ')) {\n' +
     '    .ok => |c| c,\n' +
     '    ' + PANIC +
     '};\n' : ''

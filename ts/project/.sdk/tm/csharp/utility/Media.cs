@@ -15,7 +15,7 @@ public static partial class SdkUtility
     internal static bool IsJsonMedia(object? media)
     {
         var m = (media as string ?? "").Split(';', 2)[0].Trim().ToLowerInvariant();
-        return m == "application/json" || m == "text/json" || m.EndsWith("+json");
+        return m == "application/json" || m == "text/json" || m.EndsWith("+json", StringComparison.Ordinal);
     }
 
     // Every response type a point declares, in model order.

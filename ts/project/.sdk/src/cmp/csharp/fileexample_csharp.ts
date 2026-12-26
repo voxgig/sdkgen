@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -56,7 +56,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const digest = plugins.includes('digest')
 
   const imports = 'using ' + Name + 'Sdk;\nusing ' + Name + 'Sdk.Entity;\n\n'
-  const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
   const opened = feature ? 'var client = new ' + Name + 'SDK(' + (0 === switched.length ? '' :
     csOptionMap(switched, 0, (block) => block.every(([, v]) => !Array.isArray(v)))) + ');\n' : ''
   const buffer = optionPath(model, 'limit.buffer')

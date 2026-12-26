@@ -4,10 +4,9 @@
 // refused, and only a generated feature can be switched on.
 
 #include "ctest.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
-#include <strings.h>
 
 static ProjectNameSDK* CLIENT = NULL;
 
@@ -24,6 +23,13 @@ static size_t probe_ids(const char* ids[3]) {
   }
   ids[k] = NULL;
   return k;
+}
+
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+static voxgig_value* probe_server(void) {
+  const char* example = option_entry("server.name")->example;
+  return NULL == example ? v_str("production") : json_parse(example);
 }
 
 static voxgig_value* config_with(const char* base, voxgig_value* variables, voxgig_value* servers) {
@@ -46,7 +52,7 @@ static voxgig_value* config_with(const char* base, voxgig_value* variables, voxg
 static voxgig_value* construct_config(void) {
   return config_with("https://{region}.api.example.test", cmap(1, "region", v_str("eu")),
     clist(2,
-      cmap(3, "name", v_str("production"), "url", v_str("https://{region}.api.example.test"),
+      cmap(3, "name", probe_server(), "url", v_str("https://{region}.api.example.test"),
         "variables", cmap(1, "region", v_str("eu"))),
       cmap(2, "name", v_str("sandbox"), "url", v_str("https://sandbox.example.test"))));
 }
@@ -63,8 +69,10 @@ static voxgig_value* construct_raw_in(voxgig_value* config, voxgig_value* option
   return make_options_util(ctx, err);
 }
 
+// A base or a scheme filled in here would replace the config's.
 static voxgig_value* construct_in(voxgig_value* config, voxgig_value* options, PNError** err) {
-  voxgig_value* opts = construct_raw_in(config, at_path(options), err);
+  const char* left[] = { "base", "auth.scheme", NULL };
+  voxgig_value* opts = construct_raw_in(config, filled(as_given(options), left), err);
   return NULL == opts ? NULL : at_home(opts);
 }
 
@@ -264,18 +272,21 @@ static voxgig_value* named(const char* name) {
 static void server_names(void) {
   CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", named("sandbox"))),
     "https://sandbox.example.test", "a name gives that server's URL");
-  CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", named("production"))),
+  const char* first = voxgig_as_string(probe_server());
+  char list[256];
+  snprintf(list, sizeof(list), "%s, sandbox", first);
+  CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", named(first))),
     "https://eu.api.example.test", "a named server's own variables fill its URL");
   CHECK_STR_EQ(base_of(cmap(3, "auth", off(), "server", named("sandbox"),
     "base", v_str("http://localhost:9000"))), "http://localhost:9000", "a literal base wins");
   CHECK_STR_EQ(base_of(cmap(1, "auth", off())), "https://eu.api.example.test", "no server gives the first");
   CHECK_STR_EQ(base_of(cmap(2, "auth", off(), "server", cmap(1, "variable", cmap(1, "region", v_str("us"))))),
     "https://us.api.example.test", "a variable fills the URL");
-  voxgig_value* made = construct(cmap(2, "auth", off(), "server", named("production")), NULL);
+  voxgig_value* made = construct(cmap(2, "auth", off(), "server", named(first)), NULL);
   voxgig_value* variables = at(made, "server.variable");
   CHECK(NULL != variables && voxgig_equals(variables, cmap(1, "region", v_str("eu"))),
     "the named server's variables are the client's");
-  refused(cmap(2, "auth", off(), "server", named("prod")), "server_unknown", "'prod'", "production, sandbox",
+  refused(cmap(2, "auth", off(), "server", named("prod")), "server_unknown", "'prod'", list,
     "an unknown name is refused, listing the names");
   refused(cmap(3, "auth", off(), "server", named("prod"), "test", active(true)), "server_unknown", NULL, NULL,
     "an unknown name is refused in test mode too");
@@ -286,7 +297,7 @@ static void server_names(void) {
 // A server whose URL names a variable the default leaves empty.
 static voxgig_value* tenanted(void) {
   return config_with(TENANTED_URL, cmap(2, "tenant", v_str(""), "region", v_str("eu")),
-    clist(1, cmap(3, "name", v_str("tenanted"), "url", v_str(TENANTED_URL),
+    clist(1, cmap(3, "name", probe_server(), "url", v_str(TENANTED_URL),
       "variables", cmap(2, "tenant", v_str(""), "region", v_str("eu")))));
 }
 
@@ -687,8 +698,8 @@ static bool keyless_prefixed(const char* value) {
   const char* words[] = {"basic", "bearer"};
   for (int w = 0; w < 2; w++) {
     size_t n = strlen(words[w]);
-    char next = 0 == strncasecmp(value, words[w], n) ? value[n] : 'x';
-    if ('\0' == next || !(isalnum((unsigned char)next) || '_' == next)) return true;
+    char next = 0 == ascii_ncasecmp(value, words[w], n) ? value[n] : 'x';
+    if ('\0' == next || !(ascii_alnum((unsigned char)next) || '_' == next)) return true;
   }
   return false;
 }
@@ -840,8 +851,8 @@ static void keyless(void) {
     for (size_t i = 0; NULL != hm && i < hm->len; i++) {
       const char* header = hm->entries[i].key;
       snprintf(msg, sizeof(msg), "keyless: the header %s was sent", header);
-      CHECK(!(0 == strcasecmp(header, "authorization") || 0 == strcasecmp(header, "cookie") ||
-        (0 == strcmp(where, "header") && named && 0 == strcasecmp(header, name))), msg);
+      CHECK(!(0 == ascii_casecmp(header, "authorization") || 0 == ascii_casecmp(header, "cookie") ||
+        (0 == strcmp(where, "header") && named && 0 == ascii_casecmp(header, name))), msg);
     }
     if (0 == strcmp(where, "query") && named) {
       CHECK(!keyless_query_has(KEYLESS_URL, name), "keyless: the credential parameter was sent");
@@ -859,7 +870,7 @@ static const char* header_of(voxgig_value* headers, const char* name) {
   const char* value = NULL;
   voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
   for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
+    if (0 == ascii_casecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
       value = voxgig_as_string(hm->entries[i].value);
     }
   }
@@ -870,7 +881,7 @@ static const char* header_of(voxgig_value* headers, const char* name) {
 static size_t header_count(voxgig_value* headers, const char* name) {
   size_t n = 0;
   voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
-  for (size_t i = 0; NULL != hm && i < hm->len; i++) n += 0 == strcasecmp(hm->entries[i].key, name) ? 1 : 0;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) n += 0 == ascii_casecmp(hm->entries[i].key, name) ? 1 : 0;
   return n;
 }
 
@@ -1147,12 +1158,12 @@ static voxgig_value* off_with(const char* path, voxgig_value* value) {
   return given;
 }
 
-// Each option the model moved, retyped, retired or requires: set where it
-// was, set as it was, set at all, or left unset, construction is refused,
-// naming where it is set now or what to pass.
+// Each option the model moved, retyped or retired: set where it was, set as it
+// was, or set at all, construction is refused, naming where it is set now or
+// what to pass.
 static void option_refusals(void) {
   int fails = CT_FAILS;
-  int moved = 0, earlier = 0, retired = 0, unused = 0, required = 0;
+  int moved = 0, earlier = 0, retired = 0, unused = 0;
   char want[1024];
   char msg[1024];
   for (size_t i = 0; i < OPTION_COUNT; i++) {
@@ -1196,18 +1207,162 @@ static void option_refusals(void) {
       free(to);
     }
   }
+  if (fails == CT_FAILS) {
+    printf("options: refused %d moved, %d in an earlier form, %d retired, %d unused\n",
+           moved, earlier, retired, unused);
+  }
+}
+
+#define CT_FEATURES 64
+
+static bool holds(const char* const* names, size_t n, const char* name) {
+  for (size_t i = 0; i < n; i++) {
+    if (0 == strcmp(names[i], name)) return true;
+  }
+  return false;
+}
+
+static void switch_feature(voxgig_value* opts, const char* name, bool on) {
+  char id[256];
+  snprintf(id, sizeof(id), "feature.%s.active", name);
+  char* path = path_of(id);
+  place(opts, path, v_bool(on), false);
+  free(path);
+}
+
+// Options for a live client that turns each of these features on.
+static voxgig_value* turning_on(const char* const* names, size_t n, bool testmode) {
+  voxgig_value* opts = as_given(cmap(2, "base", v_str("https://required.example.test"), "auth", off()));
+  for (size_t i = 0; i < n; i++) switch_feature(opts, names[i], true);
+  if (testmode) {
+    char* path = path_of("test.active");
+    place(opts, path, v_bool(true), false);
+    free(path);
+  }
+  return opts;
+}
+
+static voxgig_value* turning_off(const char* name) {
+  voxgig_value* opts = turning_on(NULL, 0, false);
+  switch_feature(opts, name, false);
+  return opts;
+}
+
+// Where a feature is switched on beneath its own block; NULL where the option sits elsewhere.
+static const char* inside_block(const char* name, const char* path) {
+  char block[320];
+  char* feature = path_of("feature");
+  snprintf(block, sizeof(block), "%s.%s.", feature, name);
+  free(feature);
+  return 0 == strncmp(path, block, strlen(block)) ? path + strlen(block) : NULL;
+}
+
+// The config as a model that turns the feature on leaves it.
+static voxgig_value* switched_on(const char* name) {
+  voxgig_value* config = make_config();
+  char id[256], where[512];
+  snprintf(id, sizeof(id), "feature.%s.active", name);
+  char* path = path_of(id);
+  const char* inside = inside_block(name, path);
+  if (NULL == inside) snprintf(where, sizeof(where), "options.%s", path);
+  else snprintf(where, sizeof(where), "feature.%s.options.%s", name, inside);
+  place(config, where, v_bool(true), false);
+  free(path);
+  return config;
+}
+
+// The first option a client with these features on has to set and starts without.
+static const OptionEntry* wanted(voxgig_value* held, const char* const* on, size_t n) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
-    if (!e->required) continue;
-    if (0 == required) {
-      snprintf(want, sizeof(want), "the %s option is required", e->path);
-      refused_raw(at_path(cmap(1, "auth", off())), "option_required", want, want);
+    voxgig_value* val = NULL;
+    bool unset = !option_lookup(held, e->path, &val) || voxgig_is_null(val) || v_str_eq(val, "");
+    if (e->required && unset && (NULL == e->feature || holds(on, n, e->feature))) return e;
+  }
+  return NULL;
+}
+
+static void judge_required(voxgig_value* config, voxgig_value* options, const OptionEntry* want, int* count) {
+  PNError* err = NULL;
+  voxgig_value* opts = construct_raw_in(config, options, &err);
+  if (NULL == want) {
+    CHECK(NULL != opts && NULL == err, NULL == err ? "a client that needs no required option" : err->msg);
+    count[1]++;
+    return;
+  }
+  char says[512];
+  snprintf(says, sizeof(says), ": the %s option is required", want->path);
+  refused_err(err, NULL != opts, "option_required", says, NULL, says);
+  count[0]++;
+}
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+static void a_required_option(void) {
+  int fails = CT_FAILS;
+  bool any = false;
+  const char* names[CT_FEATURES];
+  size_t n = 0;
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    any = any || e->required;
+    if (e->required && NULL != e->feature && 0 != strcmp("test", e->feature) && n < CT_FEATURES - 1 &&
+        !holds(names, n, e->feature)) names[n++] = e->feature;
+  }
+  if (!any) {
+    printf("required: skipped, this SDK requires no option\n");
+    return;
+  }
+
+  // A test client is refused for none, and shows which start with no value.
+  PNError* err = NULL;
+  voxgig_value* held = construct_raw_in(make_config(), turning_on(names, n, true), &err);
+  CHECK(NULL != held && NULL == err, NULL == err ? "a test client" : err->msg);
+  voxgig_value* starts = construct_raw_in(make_config(), turning_on(NULL, 0, true), &err);
+  CHECK(NULL != starts && NULL == err, NULL == err ? "a test client" : err->msg);
+  if (NULL == held || NULL == starts) return;
+  const char* own[CT_FEATURES];
+  size_t nown = 0;
+  for (size_t i = 0; i < n; i++) {
+    char id[256];
+    snprintf(id, sizeof(id), "feature.%s.active", names[i]);
+    char* path = path_of(id);
+    voxgig_value* on = NULL;
+    if (option_lookup(starts, path, &on) && voxgig_is_bool(on) && voxgig_as_bool(on)) own[nown++] = names[i];
+    free(path);
+  }
+
+  int count[2] = { 0, 0 };
+  judge_required(make_config(), turning_on(NULL, 0, false), wanted(held, own, nown), count);
+  for (size_t i = 0; i < n; i++) {
+    const char* with[CT_FEATURES];
+    size_t others = 0;
+    for (size_t o = 0; o < nown; o++) {
+      if (0 != strcmp(own[o], names[i])) with[others++] = own[o];
     }
-    required++;
+    with[others] = names[i];
+    const OptionEntry* on = wanted(held, with, others + 1);
+    const OptionEntry* off_ = wanted(held, with, others);
+    judge_required(make_config(), turning_on(&names[i], 1, false), on, count);
+    judge_required(switched_on(names[i]), turning_on(NULL, 0, false), on, count);
+    judge_required(make_config(), turning_off(names[i]), off_, count);
+    judge_required(switched_on(names[i]), turning_off(names[i]), off_, count);
+
+    char id[256];
+    snprintf(id, sizeof(id), "feature.%s.active", names[i]);
+    char* path = path_of(id);
+    const char* inside = inside_block(names[i], path);
+    if (NULL != inside && 0 == strcmp("active", inside)) {
+      voxgig_value* listed = turning_on(NULL, 0, false);
+      char* block = path_of("feature");
+      place(listed, block, clist(1, cmap(2, "name", v_str(names[i]), "active", v_bool(true))), true);
+      judge_required(make_config(), listed, on, count);
+      free(block);
+    }
+    free(path);
   }
   if (fails == CT_FAILS) {
-    printf("options: refused %d moved, %d in an earlier form, %d retired, %d unused, %d required\n",
-           moved, earlier, retired, unused, required);
+    printf("required: refused %d client(s), created %d with its feature off\n", count[0], count[1]);
   }
 }
 
@@ -1345,7 +1500,7 @@ static voxgig_value* written_fetch(void* ud, voxgig_value* args) {
   voxgig_value* given = NULL != al && 2 <= al->len ? getp(al->items[1], "headers") : NULL;
   for (size_t i = 0; v_is_map(given) && i < voxgig_as_map(given)->len; i++) {
     char* name = strdup(voxgig_as_map(given)->entries[i].key);
-    for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (char* c = name; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
     setp(headers, name, voxgig_as_map(given)->entries[i].value);
     free(name);
   }
@@ -1433,7 +1588,7 @@ static voxgig_value* call_fetch(void* ud, voxgig_value* args) {
   voxgig_value* names = v_list();
   for (size_t i = 0; v_is_map(given) && i < voxgig_as_map(given)->len; i++) {
     char* name = strdup(voxgig_as_map(given)->entries[i].key);
-    for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+    for (char* c = name; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
     voxgig_list_push(voxgig_as_list(names), v_str(name));
     free(name);
   }
@@ -2160,6 +2315,7 @@ int main(void) {
   keyless();
   keyless_401();
   option_refusals();
+  a_required_option();
   earlier_forms();
   deepest_key();
   written();

@@ -309,7 +309,7 @@ public static class SdkOption
         var keys = ENTRIES.Where(entry => entry.Active && entry.Path.StartsWith(at + ".", StringComparison.Ordinal))
             .Select(entry => entry.Path.Substring(at.Length + 1).Split('.')[0]).ToHashSet();
         return 0 == keys.Count || ((IDictionary)value!).Keys.Cast<object?>()
-            .Any(key => !keys.Contains(Convert.ToString(key) ?? ""));
+            .Any(key => !keys.Contains(Convert.ToString(key, System.Globalization.CultureInfo.InvariantCulture) ?? ""));
     }
 
     // Where an option set at a former path is set now: each option that names it.
@@ -398,8 +398,8 @@ public static class SdkOption
 
     // An allow list as a refusal names it: its entries joined by commas.
     public static string ListText(object? value) =>
-        value is IList list ? string.Join(",", list.Cast<object?>().Select(item => Convert.ToString(item) ?? ""))
-            : Convert.ToString(value) ?? "";
+        value is IList list ? string.Join(",", list.Cast<object?>().Select(item => Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture) ?? ""))
+            : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
 
     public static bool Allows(object? set, object? item)
     {
@@ -441,7 +441,7 @@ public static class SdkOption
         var out_ = new Dictionary<string, object?>();
         foreach (DictionaryEntry kv in dict)
         {
-            out_[Convert.ToString(kv.Key) ?? ""] = kv.Value;
+            out_[Convert.ToString(kv.Key, System.Globalization.CultureInfo.InvariantCulture) ?? ""] = kv.Value;
         }
         return out_;
     }

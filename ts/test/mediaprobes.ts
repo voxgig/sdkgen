@@ -23,6 +23,8 @@ type MediaCase = {
     accept: string | null
     contentType?: string
     bodyHex?: string
+    // No body, no content type but `contentType`, and an answer the server gave.
+    noBody?: true
     json?: Record<string, any>
     // The whole body as JSON, whatever its type.
     jsonValue?: any
@@ -108,6 +110,15 @@ const ROUTED_ARGS = `
 
 const ROUTED_BODY = 'bf: ["lang", "locale", "theme", "title", "version"]'
 
+// Arguments whose declared names are no identifiers, a keyword, or one word
+// spelled in several ways, or open as the runtime's own keys do.
+const NAMED_ARGS = `
+        header: [${arg('header', 'X-Request-Id', 'X-Request-Id')}]
+        cookie: [${arg('cookie', 'session-id', 'session-id')}]
+        query: [${['$top', 'class', 'filter.name', 'pageSize', 'page[size]', 'page_size']
+    .map((name) => arg('query', name, name)).join(' ')}]`
+
+
 function cardPoint(method: string, path: string, param: string, segs: string, args: string) {
   return `{
         g: { params: [${param}] ${args} }
@@ -135,7 +146,7 @@ const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: 
 const MEDIA_MODEL =
   entity('cat', {
     load: point('GET', '/cat/{id}', CATAAS_RS),
-    list: point('GET', '/cat', JSON_RS),
+    list: point('GET', '/cat', JSON_RS, undefined, NAMED_ARGS),
     create: point('POST', '/cat', `rb: { kind: "raw", media: "application/pdf", binary: true,
           alternatives: [ { kind: "raw", media: "image/png", binary: true } ] }
         ${JSON_RS}`),
@@ -162,12 +173,20 @@ const MEDIA_MODEL =
     load: point('GET', '/badge/{id}', JSON_RS),
   }) +
   // A list, a load and a remove routed to POST, each sending the fields its
-  // request body declares as JSON, as a search or a delete by body does.
+  // request body declares as JSON, as a search or a delete by body does. The
+  // writes declare no request body, as ones that only change a state do.
   entity('finding', {
     list: point('POST', '/finding/search', `bf: ["range", "limit"]
         ${JSON_RS}`, '`reqdata`', `query: [${arg('query', 'page', 'page')}]`),
     load: point('POST', '/finding/{id}/read', 'bf: ["id", "detail"]'),
     remove: point('POST', '/finding/delete', 'bf: ["id"]'),
+    create: point('POST', '/finding', 'nb: true'),
+    update: point('PUT', '/finding/{id}/seen', 'nb: true', undefined, `
+        header: [${arg('header', 'trace', 'X-Trace')}]
+        cookie: [${arg('cookie', 'session_id', 'SESSIONID')}]
+        query: [${arg('query', 'verbose', 'verbose')}]`) +
+      ' ' + point('PUT', '/finding/{id}/close', 'nb: true, q: { "$action": "close", exist: ["id"] }'),
+    patch: point('PATCH', '/finding/{id}', 'nb: true'),
   }) +
   // Bodies that send each field under the API's own name, as a closed request
   // body does, routed by path parameters whose API names differ from the SDK's.
@@ -199,6 +218,21 @@ const MEDIA_CASES: MediaCase[] = [
     name: 'a JSON-only response asks for JSON',
     entity: 'cat', op: 'list', input: {},
     expect: { method: 'GET', path: '/cat', accept: 'application/json' },
+  },
+  {
+    name: 'an argument goes out under the name its parameter declares, whatever characters it has',
+    entity: 'cat', op: 'list',
+    input: {
+      $top: '5', class: 'c', 'filter.name': 'n', pageSize: '4', 'page[size]': '2', page_size: '3',
+      'X-Request-Id': 'r1', 'session-id': 's1',
+    },
+    expect: {
+      method: 'GET', path: '/cat', accept: 'application/json',
+      headers: { 'x-request-id': 'r1' },
+      cookies: ['session-id=s1'],
+      query: { $top: '5', class: 'c', 'filter.name': 'n', pageSize: '4', 'page[size]': '2', page_size: '3' },
+      queryAbsent: ['X-Request-Id', 'session-id'],
+    },
   },
   {
     name: 'no JSON asks for every declared type, in order',
@@ -412,6 +446,39 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a write that declares no body sends its arguments, no body and no content type',
+    entity: 'finding', op: 'update',
+    input: { id: 'f01', trace: 't1', session_id: 's1', verbose: 'yes' },
+    expect: {
+      method: 'PUT', path: '/finding/f01/seen', accept: null, noBody: true,
+      headers: { 'x-trace': 't1' }, cookies: ['SESSIONID=s1'], query: { verbose: 'yes' },
+    },
+  },
+  {
+    name: 'a write that declares no body and is given nothing sends none',
+    entity: 'finding', op: 'create', input: {},
+    expect: { method: 'POST', path: '/finding', accept: null, noBody: true },
+  },
+  {
+    name: 'an action that declares no body sends none',
+    entity: 'finding', op: 'update', input: { id: 'f01', $action: 'close' },
+    expect: { method: 'PUT', path: '/finding/f01/close', accept: null, noBody: true, queryAbsent: ['$action'] },
+  },
+  {
+    name: 'a call without a body keeps the content type it gives itself',
+    entity: 'finding', op: 'patch', input: { id: 'f01' }, ctrl: { headers: { 'Content-Type': 'text/plain' } },
+    expect: { method: 'PATCH', path: '/finding/f01', accept: null, noBody: true, contentType: 'text/plain' },
+  },
+  {
+    name: 'a name beyond the arguments goes out as JSON where no body is declared',
+    entity: 'finding', op: 'update', input: { id: 'f01', trace: 't1', title: 'Cracked', note: 'n' },
+    expect: {
+      method: 'PUT', path: '/finding/f01/seen', accept: null,
+      contentType: 'application/json', json: { title: 'Cracked', note: 'n' }, absent: ['id', 'trace'],
+      headers: { 'x-trace': 't1' },
+    },
+  },
+  {
     name: 'a body with no declared type is JSON, as before',
     entity: 'planet', op: 'create', input: { title: 'Mars' },
     expect: {
@@ -453,13 +520,16 @@ function mediaRaised(cases: MediaCase[], out: string): (string | null)[] {
 }
 
 
-// A case that must raise, against the error line its operation printed.
+// A case that must raise, against the error line its operation printed, and
+// one without a body, which must return.
 function mediaRaises(cases: MediaCase[], out: string): string[] {
   const raised = mediaRaised(cases, out)
-  return cases.flatMap((c, i) => (c.expect.raises || [])
-    .filter((text) => !String(raised[i] ?? '').includes(text))
-    .map((text) => i + ' ' + c.name + ': the error ' + JSON.stringify(raised[i]) +
-      ' does not name ' + JSON.stringify(text)))
+  return cases.flatMap((c, i) => c.expect.noBody && null != raised[i] ?
+    [i + ' ' + c.name + ': the call raised ' + JSON.stringify(raised[i])] :
+    (c.expect.raises || [])
+      .filter((text) => !String(raised[i] ?? '').includes(text))
+      .map((text) => i + ' ' + c.name + ': the error ' + JSON.stringify(raised[i]) +
+        ' does not name ' + JSON.stringify(text)))
 }
 
 
@@ -511,6 +581,13 @@ function mediaFailures(cases: MediaCase[], records: MediaRecord[]): string[] {
 
     if (null != c.expect.bodyHex && c.expect.bodyHex !== r.bodyHex) {
       fail('body', r.bodyHex, c.expect.bodyHex)
+    }
+
+    if (c.expect.noBody) {
+      if ('' !== r.bodyHex) fail('body', Buffer.from(r.bodyHex, 'hex').toString('utf8'), '')
+      if (null == c.expect.contentType && null != r.headers['content-type']) {
+        fail('content-type', r.headers['content-type'], null)
+      }
     }
 
     if (undefined !== c.expect.jsonValue) {
@@ -592,7 +669,9 @@ function mediaPrinted(out: string): MediaRecord[] {
 
 
 // Records every request it is sent, and answers JSON: a list for a
-// collection route, else a record.
+// collection route, else a record. A write is refused where servers refuse
+// one: it states no length, its empty body is declared as JSON or as a type
+// Fastify has no parser for, or its body is declared as nothing.
 const MEDIA_SERVER = `
 const http = require('node:http')
 const fs = require('node:fs')
@@ -601,13 +680,21 @@ const server = http.createServer((req, res) => {
   const chunks = []
   req.on('data', (c) => chunks.push(c))
   req.on('end', () => {
+    const sent = Buffer.concat(chunks)
     fs.appendFileSync(log, JSON.stringify({
       method: req.method, url: req.url, headers: req.headers,
-      bodyHex: Buffer.concat(chunks).toString('hex'),
+      bodyHex: sent.toString('hex'),
     }) + '\\n')
+    const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase()
+    const chunked = null != req.headers['transfer-encoding']
+    const length = req.headers['content-length']
+    const refused = !['POST', 'PUT', 'PATCH'].includes(req.method) ? 0 :
+      !chunked && null == length ? 411 :
+        null == type ? (chunked || 0 < Number(length) ? 415 : 0) :
+          0 < sent.length || 'text/plain' === type ? 0 : 'application/json' === type ? 400 : 415
     const list = 'GET' === req.method && /^\\/c\\d+\\/[^/]+$/.test(req.url.split('?')[0])
-    const body = JSON.stringify(list ? [] : { id: 'x01', title: 'x' })
-    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
+    const body = JSON.stringify(0 < refused ? { statusCode: refused } : list ? [] : { id: 'x01', title: 'x' })
+    res.writeHead(refused || 200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
     res.end(body)
   })
 })
@@ -1265,6 +1352,9 @@ const CLOJURE_PROBE = String.raw`
                 ["finding" "list"] e-finding/list
                 ["finding" "load"] e-finding/load
                 ["finding" "remove"] e-finding/remove
+                ["finding" "create"] e-finding/create
+                ["finding" "update"] e-finding/update
+                ["finding" "patch"] e-finding/patch
                 ["card" "create"] e-card/create
                 ["card" "update"] e-card/update
                 e-planet/create)]
@@ -1329,6 +1419,9 @@ fn media_probe() {
             ("finding", "list") => call!(client.finding(Value::Noval), list, data, getp(&c, "ctrl")),
             ("finding", "load") => call!(client.finding(Value::Noval), load, data, getp(&c, "ctrl")),
             ("finding", "remove") => call!(client.finding(Value::Noval), remove, data, getp(&c, "ctrl")),
+            ("finding", "create") => call!(client.finding(Value::Noval), create, data, getp(&c, "ctrl")),
+            ("finding", "update") => call!(client.finding(Value::Noval), update, data, getp(&c, "ctrl")),
+            ("finding", "patch") => call!(client.finding(Value::Noval), patch, data, getp(&c, "ctrl")),
             ("card", "create") => call!(client.card(Value::Noval), create, data, getp(&c, "ctrl")),
             ("card", "update") => call!(client.card(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
@@ -1604,6 +1697,9 @@ test "media probe" {
         if (is(u8, entity, "finding") and is(u8, op, "list")) report(i, client.finding(vnull()).list(data, ctrl));
         if (is(u8, entity, "finding") and is(u8, op, "load")) report(i, client.finding(vnull()).load(data, ctrl));
         if (is(u8, entity, "finding") and is(u8, op, "remove")) report(i, client.finding(vnull()).remove(data, ctrl));
+        if (is(u8, entity, "finding") and is(u8, op, "create")) report(i, client.finding(vnull()).create(data, ctrl));
+        if (is(u8, entity, "finding") and is(u8, op, "update")) report(i, client.finding(vnull()).update(data, ctrl));
+        if (is(u8, entity, "finding") and is(u8, op, "patch")) report(i, client.finding(vnull()).patch(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "create")) report(i, client.card(vnull()).create(data, ctrl));
         if (is(u8, entity, "card") and is(u8, op, "update")) report(i, client.card(vnull()).update(data, ctrl));
         if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));

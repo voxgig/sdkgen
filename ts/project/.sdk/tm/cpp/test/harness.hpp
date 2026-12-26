@@ -59,7 +59,7 @@ inline Value fhResponse(int status, const Value& data, const Value& headers) {
   if (headers.is_map()) {
     for (const auto& kv : *headers.as_map()) {
       std::string lk = kv.first;
-      for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
+      for (auto& c : lk) c = ascii::lower(c);
       map_put(h, lk, kv.second);
     }
   }
@@ -162,7 +162,7 @@ inline std::string urlencode(const std::string& s) {
   static const char* hex = "0123456789ABCDEF";
   std::string out;
   for (unsigned char c : s) {
-    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out.push_back((char)c);
+    if (ascii::alnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out.push_back((char)c);
     else { out.push_back('%'); out.push_back(hex[c >> 4]); out.push_back(hex[c & 15]); }
   }
   return out;

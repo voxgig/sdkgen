@@ -970,10 +970,13 @@ public class PrimaryUtilityTest
         runsection("makeOptions", args =>
         {
             var inMap = args[0] as Dictionary<string, object?>;
-            var ctxmap = new Dictionary<string, object?>();
+            // Test mode, so a case may leave out an option this SDK requires.
+            var options = new Dictionary<string, object?>(
+                inMap?.GetValueOrDefault("options") as Dictionary<string, object?> ?? new());
+            TestRunner.Place(options, TestRunner.PathOf("test.active"), true);
+            var ctxmap = new Dictionary<string, object?> { ["options"] = options };
             if (inMap != null)
             {
-                ctxmap["options"] = inMap.GetValueOrDefault("options");
                 ctxmap["config"] = inMap.GetValueOrDefault("config");
             }
             var ctx = GetUtil().MakeContext(ctxmap, null);

@@ -57,18 +57,24 @@ class PipelineTest {
   private data class Resolved(val opts: MutableMap<String, Any?>, val ctx: Context)
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   private fun resolveOpts(feature: Any?): Resolved {
     val client = plClient(null)
     val utility = client.getUtility()
-    val options = linkedMapOf<String, Any?>("feature" to feature)
+    val options = RunnerSupport.atPath(linkedMapOf("feature" to feature))
+    val server = linkedMapOf<String, Any?>(
+      "name" to Option.walk(options, RunnerSupport.pathOf("server.name")),
+      "url" to "https://order.example.test",
+    )
     val generated = linkedMapOf<String, Any?>()
     for (name in listOf("cache", "metrics", "retry", "test")) generated[name] = linkedMapOf<String, Any?>()
-    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(), "feature" to generated)
+    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(),
+      "servers" to listOf(server), "feature" to generated)
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["client"] = client
     ctxmap["utility"] = utility
-    ctxmap["options"] = RunnerSupport.atPath(options)
+    ctxmap["options"] = options
     ctxmap["config"] = cfg
     val ctx = utility.makeContext(ctxmap, client.getRootCtx())
     return Resolved(utility.makeOptions(ctx), ctx)
@@ -483,6 +489,56 @@ class PipelineTest {
     ctx.spec = reqSpec()
     utility.makeRequest(ctx)
     assertNotNull(ctx.ctrl.explain!!["fetchdef"], "expected explain.fetchdef recorded")
+  }
+
+  // The point is what the generated config holds for an update whose definition
+  // declares no body.
+  private fun undeclaredBodySpec(data: MutableMap<String, Any?>, call: MutableMap<String, Any?>? = null): Spec {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.op = Operation(fhMap("name", "update", "input", "data"))
+    ctx.point = fhMap(
+      "method", "PUT", "parts", listOf("thing", "{id}", "seen"), "params", listOf("id"),
+      "args", fhMap(
+        "params", listOf(fhMap("name", "id", "orig", "id", "kind", "param")),
+        "header", listOf(fhMap("name", "trace", "orig", "X-Trace", "kind", "header")),
+        "query", listOf(fhMap("name", "full", "orig", "full", "kind", "query")),
+        "path", listOf(fhMap("name", "id")),
+      ),
+      "transform", fhMap("req", "`reqdata`", "res", "`body`"),
+      "body", fhMap("kind", "none"),
+    )
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    val headers = LinkedHashMap(call ?: fhMap("content-type", "application/json"))
+    val spec = Spec(fhMap("headers", headers))
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = utility.prepareBody(ctx)
+    return spec
+  }
+
+  @Test
+  fun prepareBody_undeclaredSendsTheArgumentsWithoutOne() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "full", true))
+    assertEquals(null, spec.body)
+    assertEquals(fhMap(), spec.headers)
+    assertEquals(fhMap("id", "t1"), spec.params)
+  }
+
+  @Test
+  fun prepareBody_withoutOneTheContentTypeACallPassesItselfStays() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1"), fhMap("Content-Type", "text/plain"))
+    assertEquals(null, spec.body)
+    assertEquals(fhMap("Content-Type", "text/plain"), spec.headers)
+  }
+
+  @Test
+  fun prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
+    val spec = undeclaredBodySpec(fhMap("id", "t1", "trace", "a1", "note", "n"))
+    assertEquals(fhMap("note", "n"), spec.body)
+    assertEquals(fhMap("content-type", "application/json"), spec.headers)
   }
 
   // With no origin in the base, a path that starts with // names a host.

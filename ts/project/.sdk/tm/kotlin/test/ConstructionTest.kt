@@ -413,6 +413,83 @@ class ConstructionTest {
     println("construction: refused ${seen.size} option(s) in an earlier form")
   }
 
+  private fun activePath(name: String): String = RunnerSupport.pathOf("feature.$name.active")
+
+  // Options for a live client that turns each of these features on.
+  private fun turningOn(names: List<String>, testmode: Boolean = false): MutableMap<String, Any?> {
+    val opts = RunnerSupport.asGiven(quiet(mapOf()))
+    for (name in names) RunnerSupport.place(opts, activePath(name), true)
+    if (testmode) RunnerSupport.place(opts, Option.OPTION["test.active"]!!.path, true)
+    return opts
+  }
+
+  // The config as a model that turns the feature on leaves it.
+  private fun switchedOn(name: String): Map<String, Any?> {
+    val config = Config.makeConfig()
+    val inside = RunnerSupport.pathOf("feature") + ".$name."
+    val path = activePath(name)
+    RunnerSupport.place(config, if (path.startsWith(inside)) "feature.$name.options." + path.removePrefix(inside)
+      else "options.$path", true)
+    return config
+  }
+
+  // The options a client makes of these, each at its path, under a config.
+  private fun madeUnder(options: Map<String, Any?>, config: Map<String, Any?>): MutableMap<String, Any?> {
+    val client = ProjectNameSDK.testSDK(null, null)
+    val utility = client.getUtility()
+    val ctxmap = linkedMapOf<String, Any?>("client" to client, "utility" to utility,
+      "options" to options, "config" to config)
+    return utility.makeOptions(utility.makeContext(ctxmap, client.getRootCtx()))
+  }
+
+  // A client outside test mode has to set a required option, and one of a
+  // feature's only where it turns the feature on, however it does.
+  @Test
+  fun aRequiredOption() {
+    val required = Option.OPTION.values.filter { it.required }.sortedBy { it.slot }
+    assumeTrue(required.isNotEmpty(), "this SDK requires no option")
+
+    // A test client is refused for none, and shows which start with no value.
+    val names = required.mapNotNull { it.feature }.filter { "test" != it }.distinct()
+    val held = madeUnder(turningOn(names, true), Config.makeConfig())
+    val unset = required.filter { entry -> Option.walk(held, entry.path).let { null == it || "" == it } }
+    val starts = madeUnder(turningOn(listOf(), true), Config.makeConfig())
+    val own = names.filter { true == Option.walk(starts, activePath(it)) }
+
+    var refused = 0
+    var created = 0
+    val judge = { options: Map<String, Any?>, config: Map<String, Any?>, on: List<String> ->
+      val want = unset.firstOrNull { null == it.feature || it.feature in on }
+      if (null == want) {
+        madeUnder(options, config)
+        created++
+      } else {
+        val err = assertThrows(SdkError::class.java, { madeUnder(options, config) }, options.toString())
+        assertEquals("option_required", err.code, err.msg)
+        assertTrue(err.msg.endsWith(": the ${want.path} option is required"), err.msg)
+        refused++
+      }
+    }
+
+    judge(turningOn(listOf()), Config.makeConfig(), own)
+    for (name in names) {
+      val others = own - name
+      val off = turningOn(listOf())
+      RunnerSupport.place(off, activePath(name), false)
+      judge(turningOn(listOf(name)), Config.makeConfig(), others + name)
+      judge(turningOn(listOf()), switchedOn(name), others + name)
+      judge(off, Config.makeConfig(), others)
+      judge(off, switchedOn(name), others)
+      if (activePath(name) == RunnerSupport.pathOf("feature") + ".$name.active") {
+        val listed = turningOn(listOf())
+        RunnerSupport.place(listed, RunnerSupport.pathOf("feature"),
+          listOf(linkedMapOf<String, Any?>("name" to name, "active" to true)), true)
+        judge(listed, Config.makeConfig(), others + name)
+      }
+    }
+    println("required: refused $refused client(s), created $created with its feature off")
+  }
+
   // Given several keys it refuses, a client names the deepest, and of keys as
   // deep, the first in its option table.
   @Test
@@ -531,7 +608,7 @@ class ConstructionTest {
       val given = placed(RunnerSupport.pathOf("base"), base)
       RunnerSupport.place(given, path, linkedMapOf<String, Any?>())
       RunnerSupport.place(given, RunnerSupport.pathOf("auth.active"), false)
-      val out = ProjectNameSDK(given).options()
+      val out = ProjectNameSDK(RunnerSupport.filled(given)).options()
       for (entry in typed.filter { it.path.startsWith("$path.") }) {
         assertEquals(entry.default, Option.walk(out, entry.path), entry.path)
       }

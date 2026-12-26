@@ -197,6 +197,54 @@ sub is_sdk_error {
 }
 
 
+# === prepare_body ===
+
+# The point is what the generated config holds for an update whose definition
+# declares no body.
+sub undeclared_body_spec {
+  my ($data, $call) = @_;
+  my $ctx = make_ctx(opname => 'update');
+  $ctx->{op} = ProjectNameOperation->new({ 'name' => 'update', 'entity' => 'x', 'input' => 'data' });
+  $ctx->{point} = {
+    'method' => 'PUT', 'parts' => ['thing', '{id}', 'seen'], 'params' => ['id'],
+    'args' => {
+      'params' => [{ 'name' => 'id', 'orig' => 'id', 'kind' => 'param' }],
+      'header' => [{ 'name' => 'trace', 'orig' => 'X-Trace', 'kind' => 'header' }],
+      'query' => [{ 'name' => 'full', 'orig' => 'full', 'kind' => 'query' }],
+      'path' => [{ 'name' => 'id' }],
+    },
+    'transform' => { 'req' => '`reqdata`', 'res' => '`body`' },
+    'body' => { 'kind' => 'none' },
+  };
+  $ctx->{reqdata} = $data;
+  $ctx->{ctrl}{headers} = $call;
+  $ctx->{spec} = spec_of('headers' => { %{ $call || { 'content-type' => 'application/json' } } });
+  $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
+  $ctx->{spec}{body} = $utility->{prepare_body}->($ctx);
+  return $ctx->{spec};
+}
+
+{
+  my $spec = undeclared_body_spec({ 'id' => 't1', 'trace' => 'a1', 'full' => 1 });
+  ok(!defined $spec->{body}, 'an operation that declares no body sends its arguments without one');
+  is_deeply($spec->{headers}, {}, 'and no content type for one');
+  is_deeply($spec->{params}, { 'id' => 't1' }, 'its path is filled all the same');
+}
+
+{
+  my $spec = undeclared_body_spec({ 'id' => 't1' }, { 'Content-Type' => 'text/plain' });
+  ok(!defined $spec->{body}, 'a call that passes a content type sends no body for it');
+  is_deeply($spec->{headers}, { 'Content-Type' => 'text/plain' },
+    'without a body, the content type a call passes itself stays');
+}
+
+{
+  my $spec = undeclared_body_spec({ 'id' => 't1', 'trace' => 'a1', 'note' => 'n' });
+  is_deeply($spec->{body}, { 'note' => 'n' }, 'a name beyond the arguments is sent as the body');
+  is_deeply($spec->{headers}, { 'content-type' => 'application/json' }, 'with the client\'s content type');
+}
+
+
 # === make_response ===
 
 {
@@ -676,14 +724,17 @@ sub named_feature {
   # featureorder: a map defaults test-first (so the test mock is
   # the base transport), an explicit array preserves the developer order, and
   # a map without test is deterministic (names sorted). The config declares
-  # each feature named here: make_options refuses any other.
+  # each feature named here, and the server the options name: make_options
+  # refuses any other.
   my $resolve = sub {
     my ($feature) = @_;
     my $ctx = $utility->{make_context}->({
       'client' => $client, 'utility' => $utility,
     }, undef);
     $ctx->{options} = ProjectNameTestRunner::at_path({ 'feature' => $feature });
+    my $named = ProjectNameTestRunner::walk($ctx->{options}, ProjectNameTestRunner::path_of('server.name'));
     $ctx->{config} = { 'options' => {},
+      'servers' => [{ 'name' => $named, 'url' => 'https://order.example.test' }],
       'feature' => { 'cache' => {}, 'metrics' => {}, 'retry' => {}, 'test' => {} } };
     $utility->{make_options}->($ctx);
     return $ctx;

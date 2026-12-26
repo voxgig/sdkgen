@@ -7,7 +7,6 @@
 #define SDK_TEST_TESTLIB_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
@@ -149,10 +148,9 @@ inline void putAt(const sdk::Value& root, const std::vector<std::string>& keys, 
   node.as_map()->set(keys.back(), merged);
 }
 
-// Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
-inline sdk::Value movedOptions(const sdk::Value& opts, const OptionMoves& moves) {
-  if (moves.empty() || !opts.is_map()) return opts;
+// A copy of options, changed while a feature list is the map it names.
+inline sdk::Value changedOptions(const sdk::Value& opts, const std::function<void(const sdk::Value&)>& change) {
+  if (!opts.is_map()) return opts;
   sdk::Value out = copyMaps(opts);
   sdk::Value list = sdk::mapget(out, "feature");
   auto nameOf = [](const sdk::Value& item) {
@@ -168,10 +166,7 @@ inline sdk::Value movedOptions(const sdk::Value& opts, const OptionMoves& moves)
     }
     out.as_map()->set("feature", fmap);
   }
-  for (const auto& move : moves) {
-    sdk::Value val = takeAt(out, pathKeys(move.first));
-    if (!val.is_undef()) putAt(out, pathKeys(move.second), val);
-  }
+  change(out);
   if (list.is_list()) {
     sdk::Value fmap = sdk::mapget(out, "feature");
     if (!fmap.is_map()) fmap = sdk::vmap();
@@ -200,6 +195,18 @@ inline sdk::Value movedOptions(const sdk::Value& opts, const OptionMoves& moves)
   return out;
 }
 
+// Deepest first, each value leaves the maps it emptied and merges into a map
+// already at its new path.
+inline sdk::Value movedOptions(const sdk::Value& opts, const OptionMoves& moves) {
+  if (moves.empty()) return opts;
+  return changedOptions(opts, [&](const sdk::Value& out) {
+    for (const auto& move : moves) {
+      sdk::Value val = takeAt(out, pathKeys(move.first));
+      if (!val.is_undef()) putAt(out, pathKeys(move.second), val);
+    }
+  });
+}
+
 inline std::string renamed(const std::string& path, const OptionMoves& moves) {
   const std::pair<std::string, std::string>* best = nullptr;
   for (const auto& move : moves) {
@@ -209,8 +216,17 @@ inline std::string renamed(const std::string& path, const OptionMoves& moves) {
   return nullptr == best ? path : best->second + path.substr(best->first.size());
 }
 
-// Options a test writes at the generator's paths, at this SDK's model paths.
-inline sdk::Value atPath(const sdk::Value& opts) { return movedOptions(opts, optionMoves(true)); }
+// Options at their paths, with the example of each required one a live client
+// lacks but those at `left`: a feature's only where they, or the model, turn
+// the feature on, and for the scheme the set their own credential chooses.
+inline sdk::Value filled(const sdk::Value& opts, const std::vector<std::string>& left = {});
+
+// Options a test writes at the generator's paths, at this SDK's model paths,
+// with nothing added: for a test whose subject is an option left out.
+inline sdk::Value asGiven(const sdk::Value& opts) { return movedOptions(opts, optionMoves(true)); }
+
+// The same, with each option this SDK requires that the test leaves out.
+inline sdk::Value atPath(const sdk::Value& opts) { return filled(asGiven(opts)); }
 
 // Options this SDK hands back, where the generator sets them.
 inline sdk::Value atHome(const sdk::Value& opts) { return movedOptions(opts, optionMoves(false)); }
@@ -405,6 +421,49 @@ inline std::string pathOf(const std::string& name) {
   return joined(head->second->path, rest.empty() ? rest : rest.substr(1));
 }
 
+// Whether a value put at a path would replace none.
+inline bool vacantAt(const sdk::Value& opts, const std::string& path) {
+  sdk::Value node = opts;
+  for (const std::string& key : pathKeys(path)) {
+    if (!node.is_map()) return false;
+    if (!node.as_map()->contains(key)) return true;
+    node = sdk::mapget(node, key);
+  }
+  return false;
+}
+
+inline bool turnedOn(const sdk::Value& opts, const std::string& name) {
+  std::string path = pathOf("feature." + name + ".active");
+  sdk::Value given = sdk::util::optionWalk(opts, path);
+  return sdk::is_true(sdk::is_nullish(given)
+    ? sdk::util::optionWalk(sdk::ProjectNameSDK::testSDK(sdk::Value::undef(), sdk::Value::undef())->options(), path)
+    : given);
+}
+
+inline sdk::Value setOf(const sdk::Value& opts);
+
+inline sdk::Value filled(const sdk::Value& opts, const std::vector<std::string>& left) {
+  // The options the model requires, each with the value a test that leaves it out gives.
+  std::vector<const sdk::OptionEntry*> asked;
+  for (const sdk::OptionEntry* entry : sdk::util::optionEntries()) {
+    if (!sdk::is_nullish(entry->example)) asked.push_back(entry);
+  }
+  if (asked.empty()) return opts;
+  return changedOptions(opts.is_undef() ? sdk::vmap() : opts, [&](const sdk::Value& out) {
+    for (const char* id : {"test.active", "feature.test.active"}) {
+      if (sdk::is_true(sdk::util::optionWalk(out, pathOf(id)))) return;
+    }
+    for (const sdk::OptionEntry* entry : asked) {
+      if (left.end() != std::find(left.begin(), left.end(), entry->path) || !vacantAt(out, entry->path) ||
+          !(entry->feature.empty() || turnedOn(out, entry->feature))) {
+        continue;
+      }
+      std::string name = "auth.scheme" == entry->id ? sdk::as_str(sdk::getp(setOf(out), "name")) : "";
+      putAt(out, pathKeys(entry->path), name.empty() ? copyMaps(entry->example) : sdk::Value(name));
+    }
+  });
+}
+
 // A feature's option by the key its source reads, where no id or former path names it.
 inline std::string byKey(const std::string& name) {
   const auto& entries = sdk::util::optionEntries();
@@ -472,8 +531,8 @@ inline bool former(const std::string& name, const sdk::Value& value, const Into&
       }
       into(found->id, parts);
     } else {
-      char* end = nullptr;
-      double num = value.is_number() ? value.as_double() : std::strtod(text.c_str(), &end);
+      const char* end = nullptr;
+      double num = value.is_number() ? value.as_double() : sdk::vs::_strtod_c(text.c_str(), &end);
       if (!value.is_number() && (text.empty() || nullptr == end || '\0' != *end)) num = NAN;
       into(found->id, std::isfinite(num) && num == std::floor(num)
         ? sdk::Value(static_cast<int64_t>(num)) : sdk::Value(num));
@@ -543,7 +602,7 @@ inline sdk::Value translated(const sdk::Value& opts) {
 }
 
 inline bool wordChar(char c) {
-  return std::isalnum(static_cast<unsigned char>(c)) || '_' == c || '$' == c;
+  return sdk::ascii::alnum(c) || '_' == c || '$' == c;
 }
 
 // Each match of name standing as a whole name replaced: no word character or
@@ -608,9 +667,9 @@ inline std::string placed(const sdk::Value& scheme) {
 // A header name in lower case, and with its first letter upper case.
 inline std::vector<std::string> spellings(const std::string& name) {
   std::string low = name;
-  for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : low) c = sdk::ascii::lower(c);
   std::string up = low;
-  up[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(up[0])));
+  up[0] = sdk::ascii::upper(up[0]);
   return {low, up};
 }
 

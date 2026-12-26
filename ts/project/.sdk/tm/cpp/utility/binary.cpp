@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 
 #include "media.hpp"
 #include "option.hpp"
@@ -33,21 +31,6 @@ std::vector<std::string> binaryNames(const Value& point) {
     }
   }
   return names;
-}
-
-// A number as JavaScript writes it: no fraction on an integer, else the
-// shortest digits that read back the same.
-std::string numberText(double d) {
-  char buf[40];
-  if (d == std::floor(d) && std::fabs(d) < 1e21) {
-    std::snprintf(buf, sizeof(buf), "%.0f", d);
-  } else {
-    for (int p = 1; p <= 17; p++) {
-      std::snprintf(buf, sizeof(buf), "%.*g", p, d);
-      if (std::strtod(buf, nullptr) == d) break;
-    }
-  }
-  return buf;
 }
 
 }  // namespace
@@ -132,7 +115,7 @@ std::string itemText(const Value& v) {
   if (v.is_string()) return v.as_string();
   if (v.is_bool()) return v.as_bool() ? "true" : "false";
   if (v.is_int()) return std::to_string(v.as_int());
-  if (v.is_double()) return numberText(v.as_double());
+  if (v.is_double()) return Struct::stringify(v);
   return Struct::jsonify(v);
 }
 

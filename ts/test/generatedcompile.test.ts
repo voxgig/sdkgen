@@ -34,7 +34,7 @@ import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
-  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
+  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
@@ -1281,6 +1281,243 @@ exit(fail.empty? ? 0 : 1)
     ok(result.out.includes('two SDKs: isolated'), result.out)
     ok(!/already initialized constant|previous definition of/.test(result.out), result.out)
   })
+
+
+  // Each SDK of a program has the `secrets` feature: its client asks its own chain for its key and
+  // sends that to its own API's server, and nothing else is printed. The rest of a program checks
+  // what else a name decides: an old name still answers, and one of the program's own stays the
+  // program's.
+  const TWO_KEYS = [
+    'https://api.alpha.example/x Bearer KEY-OF-ALPHA',
+    'https://api.beta.example/x Bearer KEY-OF-BETA',
+  ]
+
+  type TwoSdks = {
+    tool: () => string | null
+    file: string
+    source: string
+    says?: string[]
+    beside?: Record<string, string>
+    run: (tool: string, file: string, roots: string[]) => Run
+  }
+
+  const TWO_SDKS: Record<string, TwoSdks> = {
+
+    cpp: {
+      tool: () => null == toolchain('make') ? null : cleanCxx(),
+      file: 'two.cpp',
+      source: `#include "alpha/core/sdk.hpp"
+#include "beta/core/sdk.hpp"
+#include <iostream>
+
+#define ASK(ask, SDK, own, key) \\
+  static void ask() { \\
+    using namespace sdk::own; \\
+    vs::Injector fetch = [](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value { \\
+      std::cout << as_str(vs::getelem(args, Value(int64_t(0)))) << " " \\
+        << as_str(getp(getp(vs::getelem(args, Value(int64_t(1))), "headers"), "authorization")) << std::endl; \\
+      return vmap({{"status", Value(int64_t(200))}, {"headers", vmap()}, {"body", Value("{}")}}); \\
+    }; \\
+    Value chain = vlist({vmap({{"kind", Value("memory")}, {"values", vmap({{"TOKEN", Value(key)}})}})}); \\
+    auto client = std::make_shared<SDK>(vmap({{"system", vmap({{"fetch", Value(fetch)}})}, \\
+      {"feature", vmap({{"secrets", vmap({{"active", Value(true)}, {"providers", chain}})}})}})); \\
+    client->direct(vmap({{"path", Value("/x")}})); \\
+  }
+
+ASK(ask_alpha, AlphaSDK, alpha_sdk, "KEY-OF-ALPHA")
+ASK(ask_beta, BetaSDK, beta_sdk, "KEY-OF-BETA")
+
+int main() {
+  ask_alpha();
+  ask_beta();
+}
+`,
+      run: (cxx, file, roots) => {
+        const make = toolchain('make')!
+        for (const root of roots) {
+          const built = run(make, ['-j2', 'CXX=' + cxx, 'lib'], root, undefined, 10 * 60 * 1000)
+          if (!built.ok) return built
+        }
+        const libs = run(make, ['-s', '--no-print-directory', 'CXX=' + cxx, 'ldlibs'], roots[0]).out.trim()
+        const out = file.replace(/cpp$/, 'out')
+        const linked = run(cxx, ['-std=c++17', '-I' + Path.dirname(file), file,
+          ...roots.map((root) => Path.join(root, 'libsdk.a')), ...libs.split(/\s+/), '-pthread', '-o', out],
+        roots[0], undefined, 10 * 60 * 1000)
+        return linked.ok ? run(out, [], roots[0]) : linked
+      },
+    },
+
+    js: {
+      tool: () => process.execPath,
+      file: 'two.cjs',
+      source: `const { AlphaSDK } = require('./alpha')
+const { BetaSDK } = require('./beta')
+const fetch = async (url, init) => {
+  console.log(url + ' ' + init.headers.authorization)
+  return { status: 200, headers: new Headers(), text: async () => '{}', json: async () => ({}) }
+}
+;(async () => {
+  for (const [sdk, key] of [[AlphaSDK, 'KEY-OF-ALPHA'], [BetaSDK, 'KEY-OF-BETA']]) {
+    const providers = [{ kind: 'memory', values: { TOKEN: key } }]
+    await new sdk({ system: { fetch }, feature: { secrets: { active: true, providers } } }).direct({ path: '/x' })
+  }
+})()
+`,
+      run: (node, file, roots) => {
+        roots.forEach(linkDeps)
+        return run(node, [file], roots[0])
+      },
+    },
+
+    lua: {
+      tool: () => {
+        const lua = toolchain('lua5.4') || toolchain('lua')
+        return null != lua && probeOk(lua, ['-e', 'require "dkjson"']) ? lua : null
+      },
+      file: 'two.lua',
+      beside: { 'config.lua': 'return "the config module of the program"\n' },
+      source: `local here = arg[0]:match("^(.*)[/\\\\]")
+package.path = here .. "/?.lua;" .. here .. "/alpha/?.lua;" .. here .. "/beta/?.lua;" .. package.path
+local function fetch(url, init)
+  print(url .. " " .. init.headers["authorization"])
+  return { status = 200, headers = {}, json = function() return {} end }, nil
+end
+for _, one in ipairs({ { "alpha_sdk", "KEY-OF-ALPHA" }, { "beta_sdk", "KEY-OF-BETA" } }) do
+  local providers = { { kind = "memory", values = { TOKEN = one[2] } } }
+  require(one[1]).new({ system = { fetch = fetch }, feature = { secrets = { active = true, providers = providers } } })
+    :direct({ path = "/x" })
+end
+print((require("config")))
+print(require("utility.struct.struct") == require("alpha_sdk.utility.struct.struct"))
+print(require("core.context") == require("alpha_sdk.core.context"))
+`,
+      says: ['the config module of the program', 'true', 'true'],
+      run: (lua, file, roots) => run(lua, [file], roots[0]),
+    },
+
+    perl: {
+      tool: () => toolchain('perl'),
+      file: 'two.pl',
+      source: `use strict;
+use warnings;
+use FindBin;
+require "$FindBin::Bin/alpha/lib/AlphaSDK.pm";
+require "$FindBin::Bin/beta/lib/BetaSDK.pm";
+my $fetch = sub {
+  my ($url, $init) = @_;
+  print "$url $init->{headers}{authorization}\\n";
+  return ({ 'status' => 200, 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' }, undef);
+};
+for my $one (['AlphaSDK', 'KEY-OF-ALPHA'], ['BetaSDK', 'KEY-OF-BETA']) {
+  my $providers = [{ 'kind' => 'memory', 'values' => { 'TOKEN' => $one->[1] } }];
+  $one->[0]->new({ 'system' => { 'fetch' => $fetch },
+    'feature' => { 'secrets' => { 'active' => 1, 'providers' => $providers } } })->direct({ 'path' => '/x' });
+}
+`,
+      run: (perl, file, roots) => run(perl, [file], roots[0]),
+    },
+
+    php: {
+      tool: () => toolchain('php'),
+      file: 'two.php',
+      source: `<?php
+class Moon { public string $says = "the program's own Moon"; }
+require __DIR__ . '/alpha/alpha_sdk.php';
+require __DIR__ . '/beta/beta_sdk.php';
+$fetch = function (string $url, array $init): array {
+  echo $url, ' ', $init['headers']['authorization'], "\\n";
+  return [['status' => 200, 'headers' => [], 'json' => fn() => []], null];
+};
+foreach (['AlphaSDK' => 'KEY-OF-ALPHA', 'BetaSDK' => 'KEY-OF-BETA'] as $sdk => $key) {
+  $providers = [['kind' => 'memory', 'values' => ['TOKEN' => $key]]];
+  (new $sdk(['system' => ['fetch' => $fetch], 'feature' => ['secrets' => ['active' => true, 'providers' => $providers]]]))
+    ->direct(['path' => '/x']);
+}
+require __DIR__ . '/alpha/types/AlphaTypes.php';
+require __DIR__ . '/beta/types/BetaTypes.php';
+echo (new Moon())->says, "\\n";
+echo get_class(AlphaSDK::test()->Planet()), ' ', get_class(BetaSDK::test()->Planet()), "\\n";
+echo (new ReflectionClass('PlanetEntity'))->getName(), ' ', (new ReflectionClass('Planet'))->getName(), "\\n";
+echo \\Voxgig\\Struct\\Struct::getpath(['a' => 'the struct library'], 'a'), "\\n";
+`,
+      says: [
+        "the program's own Moon",
+        'AlphaSDK\\PlanetEntity BetaSDK\\PlanetEntity',
+        'AlphaSDK\\PlanetEntity AlphaSDK\\Planet',
+        'the struct library',
+      ],
+      run: (php, file, roots) => run(php, [file], roots[0]),
+    },
+
+    py: {
+      tool: () => toolchain('python3') || toolchain('python'),
+      file: 'two.py',
+      source: `import os
+import sys
+
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(here, "alpha"), os.path.join(here, "beta")]
+
+from alpha_sdk import AlphaSDK
+from beta_sdk import BetaSDK
+
+
+def fetch(url, init):
+    print(url + " " + init["headers"]["authorization"])
+    return {"status": 200, "headers": {}, "json": lambda: {}}, None
+
+
+for sdk, key in ((AlphaSDK, "KEY-OF-ALPHA"), (BetaSDK, "KEY-OF-BETA")):
+    providers = [{"kind": "memory", "values": {"TOKEN": key}}]
+    sdk({"system": {"fetch": fetch}, "feature": {"secrets": {"active": True, "providers": providers}}}).direct({"path": "/x"})
+`,
+      run: (py, file, roots) => run(py, ['-B', file], roots[0]),
+    },
+
+    rb: {
+      tool: () => toolchain('ruby'),
+      file: 'two.rb',
+      source: `module VoxgigSekreto
+  def self.says = "the program's own VoxgigSekreto"
+end
+require_relative "alpha/Alpha_sdk"
+require_relative "beta/Beta_sdk"
+fetch = lambda do |url, init|
+  puts "#{url} #{init["headers"]["authorization"]}"
+  [{ "status" => 200, "headers" => {}, "json" => -> { {} } }, nil]
+end
+{ AlphaSDK => "KEY-OF-ALPHA", BetaSDK => "KEY-OF-BETA" }.each do |sdk, key|
+  providers = [{ "kind" => "memory", "values" => { "TOKEN" => key } }]
+  sdk.new({ "system" => { "fetch" => fetch }, "feature" => { "secrets" => { "active" => true, "providers" => providers } } })
+    .direct({ "path" => "/x" })
+end
+puts VoxgigSekreto.says, VoxgigSekreto.constants.length
+`,
+      says: ["the program's own VoxgigSekreto", '0'],
+      run: (rb, file, roots) => run(rb, ['-W1', file], roots[0]),
+    },
+  }
+
+  for (const [target, two] of Object.entries(TWO_SDKS)) {
+    test(target + ': two generated SDKs in one program each send their own key', async (t) => {
+      const dir = Path.join(tmp, target + '-two-keys')
+      const names = ['alpha', 'beta']
+      const roots = names.map((name) => Path.join(dir, name))
+      for (const [i, name] of names.entries()) {
+        await generateTo(target, roots[i], `
+main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }
+main: kit: info: servers: [{ url: 'https://api.${name}.example' }]
+main: kit: feature: secrets: { active: true plugin: vault: active: true }`, ['test', 'log', 'secrets'], { name })
+      }
+      const tool = two.tool()
+      if (null == tool) return t.skip('needs ' + target + "'s toolchain")
+      materialise({ [two.file]: two.source, ...two.beside }, dir)
+      const ran = two.run(tool, Path.join(dir, two.file), roots)
+      if (ran.timedOut) return t.skip(target + ': ' + ran.out)
+      ok(ran.ok, target + ': a program with two generated SDKs fails:\n' + tail(ran.out))
+      deepStrictEqual(ran.out.trim().split(/\r?\n/), [...TWO_KEYS, ...(two.says ?? [])], tail(ran.out))
+    })
+  }
 
 
   // A body cut short was rethrown raw, so a live report could only call it a
@@ -2791,9 +3028,9 @@ describe('auth off', () => {
     const suite = Path.join(sdkroot, 'test', 'feature', 'secrets',
       'secrets_feature_test.lua')
     ok(Fs.existsSync(suite), 'lua: the gated secrets suite was not generated')
-    ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekretonet.c')),
+    ok(Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native', 'sekretonet.c')),
       'lua: the transport helper source was not generated')
-    ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk')),
+    ok(Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native.mk')),
       'lua: the native build fragment was not generated for an active group')
 
     // Parse-check every lua file of the feature first. It cannot catch a
@@ -2801,7 +3038,7 @@ describe('auth off', () => {
     // moment the chain loads it, which is one kind that one test drives.
     const luac = toolchain('luac5.4')
     if (null != luac) {
-      const files = listFiles(Path.join(sdkroot, 'feature'), '.lua')
+      const files = listFiles(Path.join(luaModules(sdkroot), 'feature'), '.lua')
       ok(0 < files.length, 'lua: no feature source was generated')
       for (const file of files) {
         const syn = run(luac, ['-p', file], sdkroot)
@@ -2812,7 +3049,7 @@ describe('auth off', () => {
 
     const unbuilt = luaNativeUnbuilt(sdkroot)
     if (null != unbuilt) return t.skip(unbuilt)
-    ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekreto-net')),
+    ok(Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native', 'sekreto-net')),
       'lua: make build did not produce feature/secrets/native/sekreto-net')
 
     const probe = run(busted,
@@ -3972,7 +4209,7 @@ echo get_class($client->ContactsField(null)), ' ',
 `)
     const loaded = run(php, ['fold.php'], sdkroot)
     ok(loaded.ok, 'the generated php SDK does not load:\n' + tail(loaded.out))
-    ok(loaded.out.includes('ContactsFieldEntity Contactsfield2Entity'),
+    ok(loaded.out.includes('DemoSDK\\ContactsFieldEntity DemoSDK\\Contactsfield2Entity'),
       'the pair is not both reachable:\n' + loaded.out)
   })
 
@@ -6377,29 +6614,38 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// An SDK whose every operation is a load, of the whole route or of one record.
-const loadOnlyModel = (byId: boolean) => ['gauge', 'meter'].map((name) => {
+// An entity whose operations are each sent as given: { load: 'GET /gauge/{id}' }.
+function routedEntity(name: string, routes: Record<string, string>): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
-  const args = !byId ? '{}' :
-    '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
-  const route = '{ lit: "' + name + '" }' + (byId ? ', { var: "id" }' : '')
+  const op = Object.entries(routes).map(([opname, sent]) => {
+    const [method, path] = sent.split(' ')
+    const parts = path.split('/').slice(1)
+    const args = !parts.includes('{id}') ? '{}' :
+      '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+    const route = parts.map((part) => '{id}' === part ? '{ var: "id" }' : `{ lit: "${part}" }`)
+    return `
+  op: ${opname}: { name: "${opname}", points: [ {
+    g: ${args}, m: "${method}", o: "${path}", s: [${route.join(', ')}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }`
+  }).join('')
   return `
 main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
   id: { field: "id", name: "id" }
   field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
-  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
-  op: load: { name: "load", points: [ {
-    g: ${args}, m: "GET", o: "/${name}${byId ? '/{id}' : ''}", s: [${route}]
-    t: { req: "\`reqdata\`", res: "\`body\`" }
-    rs: { kind: "json", media: "application/json" }
-  } ] }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }${op}
 }
 
 main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
 `
-}).join('')
+}
+
+// An SDK whose every operation is a load, of the whole route or of one record.
+const loadOnlyModel = (byId: boolean) => ['gauge', 'meter']
+  .map((name) => routedEntity(name, { load: 'GET /' + name + (byId ? '/{id}' : '') })).join('')
 
 // A feature that acts on a list alone has nothing to act on there. The project
 // switched these options off, so each case that sets one is skipped, by name, under
@@ -6479,6 +6725,74 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
               lane.target + ': the runner did not skip "' + kase.name + '", which sets an option ' +
               'that is off:\n' + tail(out))
           }
+        }
+      })
+  }
+})
+
+
+// A cache keeps the answer to a GET alone. All a call without an argument
+// reaches may be writes, or a list sent as a POST may come before one a cache
+// keeps: no case drives an operation that one of its features does not act on.
+const WRITES_MODEL = ['gauge', 'meter'].map((name) =>
+  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('')
+const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search' }) +
+  routedEntity('beacon', { create: 'POST /beacon' }) +
+  routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
+  routedEntity('dune', { list: 'GET /dune' })
+
+describe('the feature corpus drives operations the features of a case act on', () => {
+
+  let tmp = ''
+  const composes = (kase: any, name: string) => kase.feature.some((f: any) => name === f.name)
+  const undriven = (kase: any) => /#(ACTION|ALT)\b/.test(JSON.stringify(kase))
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
+    const feature = Object.fromEntries(['cache', 'cost'].map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    for (const model of ['writes', 'mixed']) {
+      const testdir = Path.join(tmp, model, '.sdk', 'test')
+      Fs.mkdirSync(testdir, { recursive: true })
+      Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const ranOf = (t: any, target: string, out: string, name: string, cases: any[]) => {
+    const counted: RegExpMatchArray | null = out.match(ranLine(name))
+    t.diagnostic(target + ': ' + (counted?.[0] ?? 'feature.' + name + ': not run'))
+    strictEqual(Number(counted?.[1]), cases.length,
+      target + ': the runner did not run every feature.' + name + ' case it can drive:\n' + tail(out))
+  }
+
+  for (const lane of CORPUS_LANES) {
+    test(lane.target + ': where a call without an argument is a write, no case drives one through the cache',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'writes', lane.target), WRITES_MODEL)
+        if (null == out) return
+
+        ok(noOpLine('cache', 'GET').test(out) && !ranLine('cache').test(out),
+          lane.target + ': the runner did not say that feature.cache is inert:\n' + tail(out))
+        const cases = CORPUS_FIXTURE.feature.cost.basic.set.filter((c: any) => !undriven(c))
+        ranOf(t, lane.target, out, 'cost', cases.filter((c: any) => !composes(c, 'cache')))
+        for (const kase of cases.filter((c: any) => composes(c, 'cache'))) {
+          ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name +
+            '": needs 1 operation(s) its features act on, this SDK offers 0'),
+            lane.target + ': the runner did not skip "' + kase.name + '":\n' + tail(out))
+        }
+      })
+
+    test(lane.target + ': where a list is sent as a POST, a cache case drives one sent as a GET',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'mixed', lane.target), MIXED_MODEL)
+        if (null == out) return
+
+        for (const name of ['cache', 'cost']) {
+          ranOf(t, lane.target, out, name,
+            CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
       })
   }
@@ -7284,10 +7598,18 @@ main: kit: option: {
 }
 `
 
-// The moved corpus lane's one required option. A credential a declared scheme
-// takes is the auth switch's to require, so it is not one; the hmac case's live
-// client sets this option, and the whole suite's live clients do not.
-const MOVED_REQUIRED = `main: kit: option: 'auth.scheme': required: true\n`
+// What the project of the moved lanes requires as well: an option of the project
+// or the base model for each kind of value, the choice of a scheme, and options
+// of features. A credential a declared scheme takes is the auth switch's to
+// require, so it is not one.
+const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: option: {
+  'auth.scheme': required: true
+  'feature.clienttrack.headers': required: true
+  'feature.log.level': required: true
+  'feature.retry.jitter': required: true
+}
+`
 
 // The moved-options lane runs every option case.
 const OPTION_MOVED: Record<string, number | string[]> = { rename: 2, was: 2, required: 2 }
@@ -7323,7 +7645,7 @@ describe('the corpus runs from an SDK whose options moved', () => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
           lane.target, sdkroot, corpusModel(lane.target) + MOVED_OPTIONS + MOVED_REQUIRED,
-          CORPUS_FEATURES)
+          [...CORPUS_FEATURES, 'clienttrack'])
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files, OPTION_MOVED)
@@ -10051,23 +10373,34 @@ main: kit: feature: secrets: config: options: { active: true, providers: [{ kind
 
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
+// `refuses` counts the clients the construction suite refuses for want of a
+// required option, and those it creates with the option's feature off: one for
+// each way to turn the feature on, the list form where its entry has the switch.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: [number, number],
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
+main: kit: option: {
+  'feature.retry.jitter': required: true
+  'feature.test.net.offline': required: true
+}
 `,
     names: 'apikey',
+    features: ['test', 'log', 'retry'],
+    refuses: [3, 3],
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
+main: kit: option: 'limit.buffer': required: true
 `,
     names: 'username and password',
+    refuses: [1, 0],
   },
   {
     name: 'a credential carried as a cookie',
@@ -10111,9 +10444,15 @@ main: kit: config: auth: { active: false }
     name: CREDNAME_REQUIRED,
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
+main: kit: option: {
+  'feature.retry.active': path: 'retry.on'
+  'feature.retry.jitter': { path: 'retry.wobble', required: true }
+}
 `,
     names: 'username and password',
     required: true,
+    features: ['test', 'log', 'retry'],
+    refuses: [2, 3],
   },
   {
     name: CREDNAME_SIGNING,
@@ -10852,7 +11191,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the keyless construction test',
         keyless: true,
         cmd: () => zigTest('construction keyless', 'construction: refuses a value given where',
-          'construction sets'),
+          'construction: a required option', 'construction sets'),
         ran: KEYLESS_SENT,
       },
     ],
@@ -11231,6 +11570,11 @@ describe('generated auth tests discover the credential name', () => {
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
+            const [refused, created] = model.refuses ?? []
+            const option = `required: refused ${refused} client(s), created ${created} with its feature off`
+            ok(null == model.refuses || seen.includes(option), lane.target + ': ' + step.name +
+              " did not report refusing a client without a required option, a feature's only where the " +
+              'feature is on (' + option + '):\n' + tail(ran.out))
             ok(!STATION_KEYLESS.includes(lane.target) || STATION_BARE.test(seen), lane.target + ': ' +
               step.name + ' did not report a 401 with station active (' + STATION_BARE.source + '):\n' +
               tail(ran.out))
@@ -11288,10 +11632,10 @@ describe('the primary corpus passes where the credential is named by the API', (
 
     const project = Path.join(tmp, 'scala')
     const sdkroot = Path.join(project, 'scala')
-    const model = CREDNAME_MODELS[0].extra
+    const { extra, features } = CREDNAME_MODELS[0]
     try {
-      await generateTo('scala', sdkroot, model)
-      materialise(projectTestFiles(makeModel(['scala'], undefined, model), corpus), project)
+      await generateTo('scala', sdkroot, extra, features)
+      materialise(projectTestFiles(makeModel(['scala'], undefined, extra, features), corpus), project)
       const ran = run(scalacli, ['run', '.', '--main-class', 'PrimaryCorpusMain', '--',
         Path.join('..', '.sdk', 'test', 'test.json')], sdkroot)
       t.diagnostic('scala:\n' + tail(ran.out, 4))
@@ -11423,6 +11767,11 @@ function dataExempt(model: { public?: boolean }): RegExp[] {
 
 describe('data() without a credential, as the SDK it wraps', () => {
 
+  // A project that requires options, one of them of a feature its model turns on.
+  const ASKED = REQUIRED_OPTIONS + `
+main: kit: option: 'feature.log.level': required: true
+main: kit: feature: log: config: options: active: true
+`
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
@@ -11436,7 +11785,8 @@ describe('data() without a credential, as the SDK it wraps', () => {
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
       const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
-      await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
+      await generateBeside(['py', 'py-data'], root, model.extra + ASKED,
+        [...new Set([...(model.features ?? ['test', 'log']), 'secrets'])])
       const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
         : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
       ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
@@ -13831,6 +14181,22 @@ type FeatureSuiteLane = {
   // Whether the output shows a test of the feature running, where it names tests.
   ran?: (out: string, feature: string) => boolean,
   report?: (sdkroot: string) => string,
+  abroad?: Abroad,
+}
+
+// The same suite in a process that has taken another language. German and
+// Turkish both write a decimal comma, and Turkish pairs `I` with a letter other
+// than `i`. c, cpp and lua run in German: their vendored struct still folds a
+// type's name by the locale, so no client of theirs is built in Turkish.
+type Abroad = {
+  language: 'German' | 'Turkish',
+  needs: string,
+  // Files the run needs beside the suite, written before the build.
+  files?: Record<string, string>,
+  // `dir` outlives the lane, for what a run builds of its own.
+  command: (suite: string, dir: string) => ReturnType<FeatureSuiteLane['command']>,
+  // What the output or the report holds once the process has taken it.
+  took: RegExp,
 }
 
 const FULLSET_FEATURES = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
@@ -13867,6 +14233,73 @@ function tapPassed(out: string): number | null {
   return (out.match(/^ok \d+ /gm) || []).length === plan ? plan : null
 }
 
+const NATIVE_NEEDS = 'Linux with a C compiler, and localedef with the de_DE definition'
+
+const WRITES_COMMA = /^locale: writes 2,5$/m
+
+const TAKES_LOCALE = `#include <locale.h>
+#include <stdio.h>
+__attribute__((constructor)) static void take(void) {
+  if (setlocale(LC_ALL, "")) fprintf(stderr, "locale: writes %.1f\\n", 2.5);
+}
+`
+
+// glibc's own German, built into `dir`: few machines have it installed.
+function germanEnv(dir: string): NodeJS.ProcessEnv | null {
+  const localedef = 'linux' === process.platform ? toolchain('localedef') : null
+  if (null == localedef) return null
+  const made = Path.join(dir, 'locale', 'de_DE.UTF-8')
+  if (!Fs.existsSync(made)) {
+    Fs.mkdirSync(Path.dirname(made), { recursive: true })
+    run(localedef, ['-c', '-i', 'de_DE', '-f', 'UTF-8', made], dir)
+  }
+  return !Fs.existsSync(Path.join(made, 'LC_NUMERIC')) ? null
+    : { ...process.env, LOCPATH: Path.dirname(made), LC_ALL: 'de_DE.UTF-8' }
+}
+
+// Programs that never call setlocale, preloaded with a library that does, as
+// an application with a user interface would.
+function nativeGerman(dir: string, cc: string | null, programs: string[]) {
+  const env = germanEnv(dir)
+  const sh = toolchain('sh')
+  if (null == env || null == cc || null == sh) return null
+  const lib = Path.join(dir, 'locale', 'take.so')
+  if (!Fs.existsSync(lib)) {
+    const source = Path.join(dir, 'locale', 'take.c')
+    Fs.writeFileSync(source, TAKES_LOCALE)
+    if (!run(cc, ['-shared', '-fPIC', '-o', lib, source], dir).ok) return null
+  }
+  return { bin: sh, args: ['-c', 'export LD_PRELOAD="$0"; ' + programs.join(' && '), lib], env }
+}
+
+// A test of the lane's own, since nothing the suite prints names its culture.
+const CULTURE_PROBE = `using Xunit;
+
+public class CultureProbe
+{
+    [Fact]
+    public void WritesAComma() => Assert.Equal("2,5", 2.5.ToString());
+}
+`
+
+// The detailed console logger shows what a passing test printed.
+function csharpClasses(names: string[], env?: NodeJS.ProcessEnv) {
+  const dotnet = toolchain('dotnet')
+  return null == dotnet ? null : {
+    bin: dotnet,
+    args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+      '--logger', 'console;verbosity=detailed', '--filter',
+      names.map((name) => 'FullyQualifiedName~' + name + '.').join('|'), 'test'],
+    ...(null == env ? {} : { env }),
+  }
+}
+
+function scalaMain(opts: string[] = []) {
+  const scalacli = toolchain('scala-cli')
+  return null == scalacli ? null : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkTestMain',
+    ...opts.flatMap((opt) => ['--java-opt', opt])] }
+}
+
 const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
   {
     target: 'go',
@@ -13898,8 +14331,10 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     runner: 'tests/feature_test.c',
     needs: 'make, sh and a C compiler',
     prepare: (sdkroot) => {
+      const sockets = cHasHeaders(cCompiler()!, ['sys/socket.h'])
       const built = run(toolchain('make')!, ['-j', '2', 'CC=' + cCompiler(),
-        'tests/feature_test.out', 'tests/sdk_pipeline_test.out'], sdkroot)
+        'tests/feature_test.out', 'tests/sdk_pipeline_test.out',
+        ...(sockets ? ['tests/transport_test.out'] : [])], sdkroot)
       return built.ok ? null : 'the generated feature suite does not build:\n' + tail(built.out)
     },
     command: () => {
@@ -13910,6 +14345,13 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     passed: (out) => /^feature: \d+ checks, 0 failed$/m.test(out) &&
       /^sdk_pipeline: [1-9]\d* checks, 0 failed$/m.test(out)
       ? counted(out, /^feature: (\d+) behaviors run$/m) : null,
+    abroad: {
+      language: 'German',
+      needs: NATIVE_NEEDS,
+      command: (_suite, dir) => nativeGerman(dir, cCompiler(),
+        ['./tests/feature_test.out', './tests/sdk_pipeline_test.out', './tests/transport_test.out']),
+      took: WRITES_COMMA,
+    },
   },
   {
     target: 'cpp',
@@ -13923,26 +14365,31 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     command: () => null == toolchain('make') || null == cleanCxx() ? null
       : { bin: Path.join('test', 'feature_test.out'), args: [] },
     passed: (out) => counted(out, /^feature_test: (\d+) tests, \d+ checks, 0 failures$/m),
+    abroad: {
+      language: 'German',
+      needs: NATIVE_NEEDS,
+      command: (_suite, dir) => nativeGerman(dir, cleanCxx(), ['./test/feature_test.out']),
+      took: WRITES_COMMA,
+    },
   },
   {
     target: 'csharp',
     runner: 'test/FeatureTest.cs',
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
-    // The detailed console logger shows what a passing test printed.
-    command: (suite) => {
-      const dotnet = toolchain('dotnet')
-      return null == dotnet ? null : {
-        bin: dotnet,
-        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
-          '--logger', 'console;verbosity=detailed', '--filter',
-          declared(suite, /^public class (\w+)/gm).map((c) => 'FullyQualifiedName~.' + c + '.')
-            .join('|'),
-          'test'],
-      }
-    },
+    command: (suite) => csharpClasses(
+      declared(suite, /^public class (\w+)/gm).map((name) => '.' + name)),
     passed: (out) => counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
     ran: (out, name) => new RegExp('Passed \\S+\\.Feature' + capital(name) + 'Test\\.').test(out),
+    abroad: {
+      language: 'Turkish',
+      needs: 'Linux, where .NET takes its culture from LC_ALL',
+      files: { 'test/CultureProbe.cs': CULTURE_PROBE },
+      command: (suite) => 'linux' !== process.platform ? null : csharpClasses(
+        ['CultureProbe', ...declared(suite, /^public class (\w+)/gm).map((name) => '.' + name)],
+        { ...process.env, LC_ALL: 'tr_TR.UTF-8', DOTNET_CLI_UI_LANGUAGE: 'en' }),
+      took: /Passed CultureProbe\.WritesAComma /,
+    },
   },
   {
     target: 'java',
@@ -13953,6 +14400,13 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
       /^\[INFO\] Tests run: (\d+), Failures: 0, Errors: 0, Skipped: 0$/m),
     ran: (out, name) => new RegExp('<testcase name="' + name + '_').test(out),
     report: (sdkroot) => surefireReport(sdkroot, 'FeatureTest'),
+    abroad: {
+      language: 'Turkish',
+      needs: 'java and maven',
+      command: () => maven(['-Dtest=FeatureTest',
+        '-DargLine=-Xmx1g -XX:+UseSerialGC -Duser.language=tr -Duser.country=TR']),
+      took: /<property name="user\.language" value="tr"\/>/,
+    },
   },
   {
     target: 'kotlin',
@@ -14012,6 +14466,17 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     },
     passed: tapPassed,
     ran: (out, name) => new RegExp('^ok \\d+ - feature ' + name + ' ', 'm').test(out),
+    abroad: {
+      language: 'German',
+      needs: 'Linux with localedef and the de_DE definition',
+      command: (_suite, dir) => {
+        const env = germanEnv(dir)
+        const suites = busted(['-o', 'TAP', 'test/feature_test.lua', 'test/pipeline_test.lua'])
+        return null == env || null == suites ? null : { ...suites, env: { ...env,
+          LUA_INIT: 'os.setlocale("") io.stderr:write(string.format("locale: writes %.1f\\n", 2.5))' } }
+      },
+      took: WRITES_COMMA,
+    },
   },
   {
     target: 'perl',
@@ -14063,12 +14528,15 @@ const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
     target: 'scala',
     runner: 'sdktest/SdkTestMain.scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    command: () => {
-      const scalacli = toolchain('scala-cli')
-      return null == scalacli ? null
-        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkTestMain'] }
-    },
+    command: () => scalaMain(),
     passed: (out) => counted(out, /^RUNTIME PASS (\d+) {2}FAIL 0$/m),
+    abroad: {
+      language: 'Turkish',
+      needs: 'scala-cli',
+      command: () => scalaMain(
+        ['-Duser.language=tr', '-Duser.country=TR', '-XshowSettings:properties']),
+      took: /^\s+user\.language = tr$/m,
+    },
   },
   {
     target: 'clojure',
@@ -14161,6 +14629,9 @@ describe('the feature suite runs from a generated SDK', () => {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
 
+      for (const [name, text] of Object.entries(lane.abroad?.files ?? {})) {
+        Fs.writeFileSync(Path.join(sdkroot, name), text)
+      }
       const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
       ok(null == notready, lane.target + ': ' + notready)
 
@@ -14194,6 +14665,22 @@ describe('the feature suite runs from a generated SDK', () => {
             ' test ran in the generated feature suite:\n' + tail(seen))
         }
       }
+
+      const abroad = lane.abroad
+      if (null == abroad) return
+      await t.test('and in ' + abroad.language, (st) => {
+        const again = abroad.command(files[lane.runner], tmp)
+        if (null == again) return st.skip('no ' + abroad.language + ' here (' + abroad.needs + ')')
+        const reran = run(again.bin, again.args, sdkroot, again.env, 30 * 60 * 1000)
+        ok(reran.ok, 'the generated ' + lane.target + ' feature suite FAILED in ' + abroad.language +
+          ':\n' + failedTail(reran.out))
+        const said = reran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+          (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+        ok(abroad.took.test(said), lane.target + ': the suite did not run in ' + abroad.language +
+          ':\n' + tail(said))
+        ok(passed <= (lane.passed(said) ?? 0), lane.target + ': fewer tests ran in ' + abroad.language +
+          ' than the ' + passed + ' before:\n' + tail(said))
+      })
     })
   }
 })
@@ -16571,8 +17058,8 @@ describe('the README examples run for a slug carrying the word client', () => {
     test(lane.target + ': the README examples run where a list posts a body and a create requires a header',
       async (t) => {
         await readmeLane(t, lane, lane.target + '-requests', undefined, undefined,
-          'list with its body or create with its header',
-          /^(?=[\s\S]*project_id)(?=[\s\S]*idempotency_key)/, await requestSource())
+          'list with its body, create with its header or argument whose name is no identifier',
+          /^(?=[\s\S]*project_id)(?=[\s\S]*Idempotency-Key)(?=[\s\S]*page\[size\])/, await requestSource())
       })
 
     test(lane.target + ': the README examples fail for a load the runtime refuses', async (t) => {
@@ -17926,6 +18413,9 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     if ('basic-open' === shape) {
       ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
         lane.target + ': the examples build the client with a key no call they make needs')
+      const unset = ['0.5', 'buffer', 'count', 'eu-west-1', 'ratio', 'sandbox', 'shard', 'span', 'tags', 'weight']
+        .filter((word) => !code.includes(word))
+      deepStrictEqual(unset, [], lane.target + ': no example sets these of the options the project requires')
     }
 
     check?.(blocks)
@@ -17946,9 +18436,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
   }
 
   // The last two: a load parameter and a create field named a"b\c, and Basic
-  // with every call open, whose quick starts make the client without the key.
+  // with every call open, whose quick starts make the client without the key, in
+  // a project that requires an option of each kind.
   const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
-    ['basic-open', BASIC_OPEN]]
+    ['basic-open', BASIC_OPEN + REQUIRED_OPTIONS]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
       await docLane(t, lane, shape, extra)
@@ -17979,8 +18470,9 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     test(lane.target + ': every documented example compiles, where a list posts a body and a create ' +
       'requires a header', async (t) => {
       await docLane(t, lane, 'requests', undefined, undefined, (blocks) =>
-        ok(['project_id', 'idempotency_key'].every((name) => blocks.some((b) => b.code.includes(name))),
-          lane.target + ': no compiled block lists with a body or creates with a header'), await requestSource())
+        ok(['project_id', 'Idempotency-Key', 'page[size]'].every((name) => blocks.some((b) => b.code.includes(name))),
+          lane.target + ': no compiled block lists with a body, creates with a header or passes page[size]'),
+      await requestSource())
     })
   }
 
@@ -18120,7 +18612,7 @@ const PROBE_LANES: ProbeLane[] = [
       write(probe.name + '_probe.lua', probe.source.lua)
       // The secrets feature sends through a compiled helper the generated
       // Makefile builds, so an SDK carrying the feature is built first.
-      const native = Path.join(sdkroot, 'feature', 'secrets', 'native')
+      const native = Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native')
       const make = toolchain('make')
       if (null != make && Fs.existsSync(native + '.mk') &&
         !Fs.existsSync(Path.join(native, 'sekreto-net'))) {
@@ -18291,12 +18783,18 @@ function mediaLua(): string | null {
 }
 
 
+// The folder of the SDK's own modules, which bears the SDK's name.
+function luaModules(sdkroot: string): string {
+  return Path.join(sdkroot, Fs.readdirSync(sdkroot).find((name) => name.endsWith('_sdk'))!)
+}
+
+
 // The native build: the generated Makefile compiles the sekreto helper where
 // a plugin group is active, and a provider that reaches the network runs it.
 // A machine with no C compiler or OpenSSL headers is an environment gap and
 // skips; a compiler that is here and fails is a defect.
 function luaNativeUnbuilt(sdkroot: string): string | null {
-  if (!Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk'))) return null
+  if (!Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native.mk'))) return null
   const make = toolchain('make')
   if (null == make) return 'lua: no make here to build the sekreto helper'
   const built = run(make, ['build'], sdkroot)
@@ -21202,7 +21700,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'lua',
     runner: 'test/feature/binary/binary_test.lua',
     needs: 'lua with busted, dkjson and luasocket',
-    core: /^utility\/binary\.lua$/,
+    core: /^[^/]+\/utility\/binary\.lua$/,
     prepare: () => null,
     command: () => {
       const lua = mediaLua()
@@ -22276,12 +22774,13 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     const nofs = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-nofs'),
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'data')
-    const files = await generateFiles(['py', 'py-data'], root, FILES_MODEL)
+    const files = await generateFiles(['py', 'py-data'], root,
+      FILES_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
     const dir = Path.join(root, 'py-data')
     const DRIVER = `import json, os, sys
 sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
 from demo_data import data
-ad = data(base_url=os.environ["DEMO_BASE"])
+ad = data(base_url=os.environ["DEMO_BASE"], limit={"buffer": 1048576})
 if "methods" == sys.argv[1]:
     print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
     sys.exit(0)
@@ -23786,7 +24285,7 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
     test(lane.target + ': make test passes against a client whose options moved', async (t) => {
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
-      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS)
+      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS + MOVED_REQUIRED)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))
@@ -23963,6 +24462,169 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
       strictEqual(caller.leaked, false)
     })
   }
+})
+
+
+// The program an installed lua package is loaded by: every module it lists,
+// each from the tree it was installed into, then one operation.
+const LUA_INSTALLED = `local tree = arg[1]
+package.path = tree .. "/?.lua;" .. package.path
+local bad = {}
+for i = 2, #arg do
+  local from = package.searchpath(arg[i], package.path)
+  local ok, err = pcall(require, arg[i])
+  if not ok then bad[#bad + 1] = arg[i] .. ": " .. tostring(err)
+  elseif from:sub(1, #tree) ~= tree then bad[#bad + 1] = arg[i] .. " came from " .. from end
+end
+print("installed: " .. (#arg - 1) .. " module(s), " .. #bad .. " not loaded")
+print(table.concat(bad, "\\n"))
+local client = require("demo_sdk").test({ entity = { planet = { p1 = { id = "p1", name = "Mars" } } } })
+local planet, err = client:Planet():load({ id = "p1" })
+print("loaded: " .. (err and tostring(err) or planet:data_get().name))
+`
+
+
+const PERL_INSTALLED = `use strict; use warnings;
+use DemoSDK;
+my $tree = shift;
+my $client = DemoSDK->test({ entity => { planet => { p1 => { id => 'p1', name => 'Mars' } } } });
+my $planet = $client->Planet->load({ id => 'p1' });
+my @from = grep { m{/DemoSDK[/.]} } values %INC;
+print 'installed: ', scalar(@from), ' module(s), ', scalar(grep { !m{^\\Q$tree\\E/} } @from), " from elsewhere\\n";
+print 'loaded: ', $planet->data_get->{name}, "\\n";
+`
+
+
+// LuaRocks installs the modules a rockspec lists and MakeMaker the files
+// Makefile.PL names, so a file neither names is missing from the package alone.
+describe('an installed package holds every module of its SDK', () => {
+
+  const MODEL = CODEC_MODEL + '\n' + SESSION_MODEL
+  const FILLER = 'BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET'
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-installed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const modules = (root: string, ext: string, tests: string) => listFiles(root, ext)
+    .map((path) => Path.relative(root, path).split(Path.sep).join('/'))
+    .filter((path) => !path.startsWith(tests)).sort()
+
+
+  test('lua: a rock installs every module, and the SDK loads from it', async (t) => {
+    const lua = mediaLua()
+    const luarocks = toolchain('luarocks')
+    const make = toolchain('make')
+    if (null == lua || null == luarocks || null == make) {
+      return t.skip('needs lua5.4 with the dkjson rock, luarocks and make')
+    }
+
+    const sdkroot = Path.join(tmp, 'lua')
+    const files = await generateTo('lua', sdkroot, MODEL, EVERY_FEATURE)
+    const built = run(make, ['build'], sdkroot)
+    ok(built.ok && /no compile step/.test(built.out), 'lua: make build failed:\n' + tail(built.out))
+
+    const tree = Path.join(tmp, 'rocks')
+    const made = run(luarocks, ['--tree', tree, 'make', '--deps-mode', 'none',
+      Object.keys(files).find((file) => file.endsWith('.rockspec'))!], sdkroot)
+    ok(made.ok, 'lua: luarocks make failed:\n' + tail(made.out))
+
+    const share = Path.join(tree, 'share', 'lua', '5.4')
+    // A file outside this folder only forwards a name, and stays with the checkout.
+    const held = modules(sdkroot, '.lua', 'test/').filter((path) => path.startsWith('demo_'))
+    deepStrictEqual(modules(share, '.lua', 'test/'), held)
+
+    const apart = Path.join(tmp, 'lua-apart')
+    Fs.mkdirSync(apart)
+    Fs.writeFileSync(Path.join(apart, 'probe.lua'), LUA_INSTALLED)
+    const ran = run(lua, ['probe.lua', share,
+      ...held.map((path) => path.replace(/\.lua$/, '').split('/').join('.'))], apart)
+    ok(ran.ok && ran.out.includes('installed: ' + held.length + ' module(s), 0 not loaded') &&
+      /^loaded: Mars$/m.test(ran.out), 'lua: the installed SDK did not load:\n' + tail(ran.out))
+
+    await t.test('and the suite of a checkout tests the checkout', (st) => {
+      const bin = toolchain('busted')
+      if (null == bin) return st.skip('needs busted')
+      Fs.writeFileSync(Path.join(share, 'demo_sdk', 'features.lua'), 'error("the installed copy was loaded")\n')
+      const env = { ...process.env, LUA_PATH: [share + '/?.lua', share + '/?/init.lua',
+        process.env.LUA_PATH || ';'].join(';') }
+      const suite = () => run(bin, ['test/construction_test.lua'], sdkroot, env)
+
+      const ours = suite()
+      ok(ours.ok && /[1-9]\d* success(es)? \/ 0 failures \/ 0 errors/.test(ours.out), 'lua: the suite did not pass:\n' + tail(ours.out))
+      Fs.rmSync(Path.join(sdkroot, '.busted'))
+      const theirs = suite()
+      ok(!theirs.ok && theirs.out.includes('the installed copy was loaded'),
+        'lua: the copy was not found without .busted, so the check above proves nothing:\n' + tail(theirs.out))
+    })
+  })
+
+
+  test('lua: publish uploads the rockspec the SDK holds', async (t) => {
+    const make = toolchain('make')
+    if (null == make || 'win32' === process.platform) return t.skip('needs make and a Unix shell')
+
+    const sdkroot = Path.join(tmp, 'lua-publish')
+    const files = await generateTo('lua', sdkroot)
+    const bin = Path.join(tmp, 'lua-publish-bin')
+    Fs.mkdirSync(bin)
+    Fs.writeFileSync(Path.join(bin, 'luarocks'), '#!/bin/sh\necho "luarocks $*"\n', { mode: 0o755 })
+    Fs.writeFileSync(Path.join(sdkroot, 'demo.rockspec'), 'package = "left by an earlier release"\n')
+    const publish = (key: string) => run(make, ['-o', 'test', 'publish', 'TAG='], sdkroot, {
+      ...process.env, PATH: bin + Path.delimiter + process.env.PATH, LUAROCKS_API_KEY: key, GITHUB_TOKEN: '',
+    })
+
+    const sent = publish('a-key')
+    const rockspec = Object.keys(files).find((file) => file.endsWith('.rockspec'))
+    ok(sent.ok && sent.out.includes('luarocks upload --skip-pack ' + rockspec + ' --temp-key=a-key\n'),
+      'lua: publish did not upload ' + rockspec + ':\n' + tail(sent.out))
+    const rehearsed = publish(FILLER)
+    ok(rehearsed.ok && /nothing pushed/.test(rehearsed.out) && !/luarocks upload/.test(rehearsed.out),
+      'lua: a rehearsal reached LuaRocks:\n' + tail(rehearsed.out))
+  })
+
+
+  test('perl: Makefile.PL installs every module, and the SDK loads from there', async (t) => {
+    const perl = toolchain('perl')
+    const make = toolchain('make')
+    if (null == perl || null == make || !probeOk(perl, ['-MExtUtils::MakeMaker', '-e', '1'])) {
+      return t.skip('needs perl with ExtUtils::MakeMaker, and make')
+    }
+
+    const sdkroot = Path.join(tmp, 'perl')
+    await generateTo('perl', sdkroot, MODEL, EVERY_FEATURE)
+    const held = modules(sdkroot, '.pm', 't/').filter((path) => 'lib/DemoSDK.pm' !== path)
+    ok(50 < held.length, 'perl: the SDK holds ' + held.length + ' modules')
+
+    // Makefile.PL writes a Makefile over the SDK's own.
+    const work = Path.join(tmp, 'perl-build')
+    const tree = Path.join(tmp, 'perl-tree')
+    Fs.cpSync(sdkroot, work, { recursive: true })
+    for (const [bin, ...args] of [[perl, 'Makefile.PL', 'INSTALL_BASE=' + tree], [make], [make, 'install']]) {
+      const step = run(bin, args, work)
+      ok(step.ok, 'perl: ' + [Path.basename(bin), ...args].join(' ') + ' failed:\n' + tail(step.out))
+    }
+    const lib = Path.join(tree, 'lib', 'perl5')
+    deepStrictEqual(modules(lib, '.pm', 't/'), ['DemoSDK.pm', ...held.map((path) => 'DemoSDK/' + path)].sort())
+
+    const apart = Path.join(tmp, 'perl-apart')
+    Fs.mkdirSync(apart)
+    Fs.writeFileSync(Path.join(apart, 'probe.pl'), PERL_INSTALLED)
+    const ran = run(perl, ['-I' + lib, 'probe.pl', tree], apart)
+    ok(ran.ok && /^installed: [1-9]\d+ module\(s\), 0 from elsewhere$/m.test(ran.out) &&
+      /^loaded: Mars$/m.test(ran.out), 'perl: the installed SDK did not load:\n' + tail(ran.out))
+
+    if ('win32' === process.platform) return
+    const rehearsed = run(make, ['-o', 'test', 'publish'], sdkroot, { ...process.env, GITHUB_TOKEN: FILLER })
+    ok(rehearsed.ok && /^dist builds and loads$/m.test(rehearsed.out) && /nothing pushed/.test(rehearsed.out),
+      'perl: publish did not rehearse:\n' + tail(rehearsed.out))
+  })
 })
 
 

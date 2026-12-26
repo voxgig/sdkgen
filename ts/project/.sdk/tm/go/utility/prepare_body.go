@@ -1,6 +1,7 @@
 package utility
 
 import (
+	"slices"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -10,7 +11,9 @@ import (
 
 func prepareBodyUtil(ctx *core.Context) any {
 	op := ctx.Op
+	kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
 
+	var body any
 	if op.Input == "data" {
 		if err := liftSources(ctx); err != nil {
 			return err
@@ -24,21 +27,33 @@ func prepareBodyUtil(ctx *core.Context) any {
 			}
 			return rawBody(ctx, ctx.Sources)
 		}
-		body := ctx.Utility.TransformRequest(ctx)
+		body = ctx.Utility.TransformRequest(ctx)
 		if _, failed := body.(error); failed {
 			return body
 		}
-		kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
 		if "form" == kind || "multipart" == kind {
 			return encodeBody(ctx, kind, body)
 		}
+	} else if fields, ok := vs.GetProp(ctx.Point, "fields").([]any); ok && 0 < len(fields) {
+		body = matchBody(ctx, fields)
+	}
+
+	if "none" == kind {
+		return undeclaredBody(ctx, body)
+	}
+	return body
+}
+
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments. Without one, no content type is left to
+// declare it.
+func undeclaredBody(ctx *core.Context, body any) any {
+	if !vs.IsEmpty(body) {
 		return body
 	}
-
-	if fields, ok := vs.GetProp(ctx.Point, "fields").([]any); ok && 0 < len(fields) {
-		return matchBody(ctx, fields)
+	if ctx.Spec != nil && !slices.Contains(OwnNames(ctx), placed("header", "content-type")) {
+		core.DropHeaders(ctx.Spec.Headers, "content-type")
 	}
-
 	return nil
 }
 

@@ -54,7 +54,7 @@
 
 (defn- set-header [^java.util.Map headers nm value]
   (doseq [k (vec (.keySet headers))]
-    (when (= nm (str/lower-case (str k))) (.remove headers k)))
+    (when (= nm (core/lower (str k))) (.remove headers k)))
   (.put headers nm (str value)))
 
 (defn- mine? [t] (and (instance? java.util.Map t) (= "binary" (get t "owner"))))

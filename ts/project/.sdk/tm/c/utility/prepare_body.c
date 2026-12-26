@@ -1,11 +1,11 @@
 // prepare_body utility (mirrors utility/prepare_body.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 static const char* ROUTED_KINDS[] = { "header", "cookie", "query" };
 
@@ -85,7 +85,7 @@ static voxgig_value* encode_body(Context* ctx, const char* kind, voxgig_value* d
   if (voxgig_is_map(headers)) {
     voxgig_map* hm = voxgig_as_map(headers);
     for (size_t j = hm->len; j > 0; j--) {
-      if (0 == strcasecmp(hm->entries[j - 1].key, "content-type")) {
+      if (0 == ascii_casecmp(hm->entries[j - 1].key, "content-type")) {
         voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
         voxgig_delprop(headers, dk);
         voxgig_release(dk);
@@ -111,23 +111,47 @@ static voxgig_value* raw_body(Context* ctx) {
   return getp(ctx->lifted, "$body");
 }
 
+// The definition declares no body, so one goes out only where the call gives
+// more than the operation's arguments. Without one, no content type is left to
+// declare it.
+static voxgig_value* undeclared_body(Context* ctx, voxgig_value* body) {
+  if (!voxgig_isempty(body)) return body;
+  voxgig_release(body);
+  voxgig_strvec own = own_names(ctx);
+  if (NULL != ctx->spec && !names_hold(&own, "header", "content-type")) {
+    drop_header(ctx->spec->headers, "content-type");
+  }
+  voxgig_strvec_free(&own);
+  return voxgig_new_undef();
+}
+
+// The kind of body the point declares, a string the point holds.
+static const char* body_kind(voxgig_value* point) {
+  voxgig_value* body = getp(point, "body");
+  voxgig_value* kind = getp(body, "kind");
+  const char* name = voxgig_is_string(kind) ? voxgig_as_string(kind) : NULL;
+  voxgig_release(kind);
+  voxgig_release(body);
+  return name;
+}
+
 voxgig_value* prepare_body_util(Context* ctx, PNError** err) {
   *err = NULL;
+  const char* kind = body_kind(ctx->point);
+  voxgig_value* body;
   if (strcmp(ctx->op->input, "data") == 0) {
     *err = binary_lift_sources(ctx);
     if (NULL != *err) return NULL;
     if (media_is_raw_request(ctx->point)) return raw_body(ctx);
-    voxgig_value* body = transform_request_util(ctx);
-    const char* kind = get_str(getp(ctx->point, "body"), "kind");
+    body = transform_request_util(ctx);
     if (NULL != kind && (0 == strcmp(kind, "form") || 0 == strcmp(kind, "multipart"))) {
       return encode_body(ctx, kind, body, err);
     }
-    return body;
+  } else {
+    voxgig_value* fields = getp(ctx->point, "fields");
+    body = voxgig_is_list(fields) && 0 < voxgig_as_list(fields)->len ? match_body(ctx, fields)
+                                                                     : voxgig_new_undef();
+    voxgig_release(fields);
   }
-  voxgig_value* fields = getp(ctx->point, "fields");
-  voxgig_value* body = voxgig_is_list(fields) && 0 < voxgig_as_list(fields)->len
-                           ? match_body(ctx, fields)
-                           : voxgig_new_undef();
-  voxgig_release(fields);
-  return body;
+  return NULL != kind && 0 == strcmp(kind, "none") ? undeclared_body(ctx, body) : body;
 }

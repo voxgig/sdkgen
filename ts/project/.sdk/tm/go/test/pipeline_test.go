@@ -533,6 +533,63 @@ func TestPipelinePrepareBody(t *testing.T) {
 			t.Fatalf("expected the whole stream, got %v", body)
 		}
 	})
+
+	// The point is what the generated config holds for an update whose
+	// definition declares no body.
+	for name, c := range map[string]struct {
+		data, call, headers map[string]any
+		body                any
+	}{
+		"an-operation-that-declares-no-body-sends-its-arguments-without-one": {
+			data:    map[string]any{"id": "t1", "trace": "a1", "full": true},
+			headers: map[string]any{},
+		},
+		"without-a-body-the-content-type-a-call-passes-itself-stays": {
+			data:    map[string]any{"id": "t1"},
+			call:    map[string]any{"Content-Type": "text/plain"},
+			headers: map[string]any{"Content-Type": "text/plain"},
+		},
+		"a-name-beyond-the-arguments-is-sent-as-the-body": {
+			data:    map[string]any{"id": "t1", "trace": "a1", "note": "n"},
+			headers: map[string]any{"content-type": "application/json"},
+			body:    map[string]any{"note": "n"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, utility := plClient(t, nil)
+			ctx := plCtx(client, utility, map[string]any{"headers": c.call})
+			ctx.Op = sdk.NewOperation(map[string]any{"name": "update", "input": "data"})
+			ctx.Point = map[string]any{
+				"method": "PUT", "parts": []any{"thing", "{id}", "seen"}, "params": []any{"id"},
+				"args": map[string]any{
+					"params": []any{map[string]any{"name": "id", "orig": "id", "kind": "param"}},
+					"header": []any{map[string]any{"name": "trace", "orig": "X-Trace", "kind": "header"}},
+					"query":  []any{map[string]any{"name": "full", "orig": "full", "kind": "query"}},
+					"path":   []any{map[string]any{"name": "id"}},
+				},
+				"transform": map[string]any{"req": "`reqdata`", "res": "`body`"},
+				"body":      map[string]any{"kind": "none"},
+			}
+			ctx.Reqdata = c.data
+			headers := map[string]any{}
+			for key, val := range c.call {
+				headers[key] = val
+			}
+			if nil == c.call {
+				headers["content-type"] = "application/json"
+			}
+			ctx.Spec = sdk.NewSpec(map[string]any{"headers": headers})
+			if body := utility.PrepareBody(ctx); !reflect.DeepEqual(c.body, body) {
+				t.Errorf("body: got %v, want %v", body, c.body)
+			}
+			if !reflect.DeepEqual(c.headers, ctx.Spec.Headers) {
+				t.Errorf("headers: got %v, want %v", ctx.Spec.Headers, c.headers)
+			}
+			if params := utility.PrepareParams(ctx); !reflect.DeepEqual(map[string]any{"id": "t1"}, params) {
+				t.Errorf("params: got %v", params)
+			}
+		})
+	}
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -853,7 +910,8 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
-	// The config declares each feature named here: makeOptions refuses any other.
+	// The config declares each feature named here, and the server the options
+	// name: makeOptions refuses any other.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -861,9 +919,12 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"utility": utility,
 		}, client.GetRootCtx())
 		ctx.Options = atPath(map[string]any{"feature": feature})
-		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
-			"cache": map[string]any{}, "metrics": map[string]any{},
-			"retry": map[string]any{}, "test": map[string]any{}}}
+		server := map[string]any{
+			"name": walk(ctx.Options, pathOf("server.name")), "url": "https://order.example.test"}
+		ctx.Config = map[string]any{"options": map[string]any{}, "servers": []any{server},
+			"feature": map[string]any{
+				"cache": map[string]any{}, "metrics": map[string]any{},
+				"retry": map[string]any{}, "test": map[string]any{}}}
 		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}

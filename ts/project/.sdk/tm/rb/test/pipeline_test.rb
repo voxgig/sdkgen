@@ -81,14 +81,17 @@ class PipelineTest < Minitest::Test
   # (defaults test-first); make_options records the resolved order in the
   # option table.
 
-  # The config declares each feature named here: make_options refuses any other.
+  # The config declares each feature named here, and the server the options
+  # name: make_options refuses any other.
   def resolve_order(feature)
     ctx = @utility.make_context.call({
       "client" => @client,
       "utility" => @utility,
     }, nil)
     ctx.options = ProjectNameTestRunner.at_path({ "feature" => feature })
+    named = ProjectNameTestRunner.walk(ctx.options, ProjectNameTestRunner.path_of("server.name"))
     ctx.config = { "options" => {},
+                   "servers" => [{ "name" => named, "url" => "https://order.example.test" }],
                    "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
     @utility.make_options.call(ctx)
     (ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []).join(",")
@@ -557,6 +560,53 @@ class PipelineTest < Minitest::Test
     out, err = @utility.make_request.call(ctx)
     assert_nil err
     assert_equal preset, out
+  end
+
+
+  # === prepare_body ===
+
+  # What the generated config holds for an update whose definition declares no body.
+  UNDECLARED_BODY = {
+    "method" => "PUT", "parts" => ["thing", "{id}", "seen"], "params" => ["id"],
+    "args" => {
+      "params" => [{ "name" => "id", "orig" => "id", "kind" => "param" }],
+      "header" => [{ "name" => "trace", "orig" => "X-Trace", "kind" => "header" }],
+      "query" => [{ "name" => "full", "orig" => "full", "kind" => "query" }],
+      "path" => [{ "name" => "id" }],
+    },
+    "transform" => { "req" => "`reqdata`", "res" => "`body`" },
+    "body" => { "kind" => "none" },
+  }.freeze
+
+  def undeclared_body_spec(data, call = nil)
+    ctx = make_ctx(opname: "update")
+    ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
+    ctx.point = UNDECLARED_BODY
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    ctx.spec = spec_of("headers" => (call || { "content-type" => "application/json" }).dup)
+    ctx.spec.params = @utility.prepare_params.call(ctx)
+    ctx.spec.body = @utility.prepare_body.call(ctx)
+    ctx.spec
+  end
+
+  def test_prepare_body_an_operation_that_declares_no_body_sends_its_arguments_without_one
+    spec = undeclared_body_spec({ "id" => "t1", "trace" => "a1", "full" => true })
+    assert_nil spec.body
+    assert_equal({}, spec.headers)
+    assert_equal({ "id" => "t1" }, spec.params)
+  end
+
+  def test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays
+    spec = undeclared_body_spec({ "id" => "t1" }, { "Content-Type" => "text/plain" })
+    assert_nil spec.body
+    assert_equal({ "Content-Type" => "text/plain" }, spec.headers)
+  end
+
+  def test_prepare_body_a_name_beyond_the_arguments_is_sent_as_the_body
+    spec = undeclared_body_spec({ "id" => "t1", "trace" => "a1", "note" => "n" })
+    assert_equal({ "note" => "n" }, spec.body)
+    assert_equal({ "content-type" => "application/json" }, spec.headers)
   end
 
 

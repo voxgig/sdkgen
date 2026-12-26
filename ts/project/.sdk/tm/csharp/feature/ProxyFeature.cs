@@ -27,7 +27,7 @@ public class ProxyFeature : BaseFeature
     public int Routed;
     public string Url = "";
 
-    private static readonly Regex HostRe = new(@"^[a-z]+://([^/:]+)", RegexOptions.IgnoreCase);
+    private static readonly Regex HostRe = new(@"^[a-z]+://([^/:]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public ProxyFeature()
     {
@@ -136,7 +136,7 @@ public class ProxyFeature : BaseFeature
             {
                 return true;
             }
-            if (host == np || host.EndsWith("." + np.TrimStart('.')))
+            if (host == np || host.EndsWith("." + np.TrimStart('.'), StringComparison.Ordinal))
             {
                 return true;
             }

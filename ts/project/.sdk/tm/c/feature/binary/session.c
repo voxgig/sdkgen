@@ -7,13 +7,12 @@
 // session_state): C has no weak map, and an entity is never freed.
 
 #include "BinaryFeature.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #define CHUNK 8388608
 #define ATTEMPTS 5
@@ -119,7 +118,7 @@ static bool reachable(Context* ctx, const char* origin, const char* url) {
 
 static bool http_url(const char* url) {
   char origin[300];
-  return (0 == strncasecmp(url, "http://", 7) || 0 == strncasecmp(url, "https://", 8)) &&
+  return (0 == ascii_ncasecmp(url, "http://", 7) || 0 == ascii_ncasecmp(url, "https://", 8)) &&
     transfer_origin(url, origin, sizeof(origin));
 }
 
@@ -791,7 +790,7 @@ BinarySessionToken* binary_session_token(const BinarySessionHost* host, Entity* 
 static bool sha256_form(const char* text) {
   if (44 != strlen(text) || '=' != text[43]) return false;
   for (int i = 0; i < 43; i++) {
-    if (!isalnum((unsigned char)text[i]) && '+' != text[i] && '/' != text[i]) return false;
+    if (!ascii_alnum((unsigned char)text[i]) && '+' != text[i] && '/' != text[i]) return false;
   }
   return true;
 }

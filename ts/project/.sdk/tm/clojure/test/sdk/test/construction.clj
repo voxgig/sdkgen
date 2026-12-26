@@ -71,7 +71,7 @@
 
 ;; The values a request carries under a header name, however it is spelled.
 (defn- values-of [wire name]
-  (vec (for [[k v] (:headers wire) :when (= (core/fold-name k) (core/fold-name name))] v)))
+  (vec (for [[k v] (:headers wire) :when (= (core/lower k) (core/lower name))] v)))
 
 (defn- fetching [fetch] (vs/jm "fetcher" (fn [_ctx url fetchdef] (fetch url fetchdef))))
 
@@ -94,12 +94,16 @@
   (when-let [feature (resolver (client/options (client/make-sdk (t/at-path (with-off (vs/jm "base" keyless-base))))))]
     (str "keyless: skipped, the " feature " feature resolves the credential")))
 
+;; The first of the servers the tests declare, by the name this SDK's own has
+;; where it requires one.
+(def ^:private NAMED (or (:example (core/OPTION "server.name")) "production"))
+
 (defn- probe-config []
   (vs/jm "main" (vs/jm "name" "Probe")
          "feature" (vs/jm "secrets" (vs/jm) "test" (vs/jm))
          "options" (t/at-path (vs/jm "base" "https://{region}.api.example.test"
                                      "server" (vs/jm "variable" (vs/jm "region" "eu"))))
-         "servers" (vs/jt (vs/jm "name" "production" "url" "https://{region}.api.example.test"
+         "servers" (vs/jt (vs/jm "name" NAMED "url" "https://{region}.api.example.test"
                                  "variables" (vs/jm "region" "eu"))
                           (vs/jm "name" "sandbox" "url" "https://sandbox.example.test"))
          "credential" (apply vs/jt (scheme-bound))))
@@ -115,18 +119,25 @@
 
 (defn- extend-retired? [] (some? (:retired (core/OPTION "extend"))))
 
+;; What make-options makes of options under a config, each at its path. Returns [options ctx].
+(defn- made [options cfg]
+  (let [c (client/test-sdk nil nil)
+        ctx (core/make-context (vs/jm "options" options "config" cfg
+                                      "client" c "utility" (client/get-utility c))
+                               nil)]
+    [(core/u-make-options ctx) ctx]))
+
 ;; make-options over a config of the test's own, the options placed where this
-;; SDK sets them, unless given as they stand. Returns [options ctx].
+;; SDK sets them, unless given as they stand. A base or a scheme filled in here
+;; would replace the config's. Returns [options ctx].
 (defn- construct
   ([options] (construct options nil false))
   ([options cfg] (construct options cfg false))
   ([options cfg given]
-   (let [c (client/test-sdk nil nil)
-         ctx (core/make-context (vs/jm "options" (if given options (t/at-path options))
-                                       "config" (or cfg (probe-config))
-                                       "client" c "utility" (client/get-utility c))
-                                nil)]
-     [(t/at-home (core/u-make-options ctx)) ctx])))
+   (let [[opts ctx] (made (if given options
+                            (t/filled (t/as-given options) (t/path-of "base") (t/path-of "auth.scheme")))
+                          (or cfg (probe-config)))]
+     [(t/at-home opts) ctx])))
 
 (defn- refusal
   ([options code label words] (refusal options code label words nil false))
@@ -471,7 +482,7 @@
   (t/run-check rec "construction-chooses-a-server"
     (fn []
       (doseq [[opts base label] [[(vs/jm "server" (vs/jm "name" "sandbox")) "https://sandbox.example.test" "a name"]
-                                 [(vs/jm "server" (vs/jm "name" "production")) "https://eu.api.example.test" "a templated name"]
+                                 [(vs/jm "server" (vs/jm "name" NAMED)) "https://eu.api.example.test" "a templated name"]
                                  [(vs/jm "server" (vs/jm "name" "sandbox") "base" "http://localhost:9000")
                                   "http://localhost:9000" "base wins"]
                                  [(vs/jm) "https://eu.api.example.test" "no server"]
@@ -479,7 +490,7 @@
                                   "https://us.api.example.test" "its variables"]]]
         (t/is-eq (vs/getprop (first (construct (with-off opts))) "base") base (str "server: " label)))
       (refusal (with-off (vs/jm "server" (vs/jm "name" "prod"))) "server_unknown" "an unknown server"
-               ["'prod'" "production, sandbox"])
+               ["'prod'" (str NAMED ", sandbox")])
       (refusal (with-off (vs/jm "server" (vs/jm "name" 5))) "options_invalid" "a server name of another type"
                [(t/path-of "server.name")])))
 
@@ -565,6 +576,62 @@
           (says (t/place (vs/jm) (:at earlier) (former-of (:from earlier))) (:code earlier) (:at earlier)
                 (:text earlier) (str "earlier: " (:at earlier) " as a " (:from earlier)))))))
 
+  ;; A client outside test mode has to set a required option, and one of a
+  ;; feature's only where it turns the feature on, however it does.
+  (t/run-check rec "construction-a-required-option"
+    (fn []
+      (let [required (filterv :required (sort-by :slot (vals core/OPTION)))
+            names (vec (remove #{"test"} (distinct (keep :feature required))))
+            at (fn [name] (t/path-of (str "feature." name ".active")))
+            given (fn [on testmode]
+                    (let [opts (t/as-given (with-off (vs/jm "base" "https://required.example.test")))]
+                      (doseq [name on] (t/place opts (at name) true))
+                      (when testmode (t/place opts (:path (core/OPTION "test.active")) true))
+                      opts))
+            ;; The config as a model that turns the feature on leaves it.
+            switched (fn [name]
+                       (let [inside (str (t/path-of "feature") "." name ".")
+                             path (at name)]
+                         (t/place (config/make-config)
+                                  (if (str/starts-with? path inside)
+                                    (str "feature." name ".options." (subs path (count inside)))
+                                    (str "options." path))
+                                  true)))]
+        (if (empty? required)
+          (do (println "required: skipped, this SDK requires no option") :skipped)
+          ;; A test client is refused for none, and shows which start with no value.
+          (let [held (first (made (given names true) (config/make-config)))
+                starts (first (made (given [] true) (config/make-config)))
+                unset (filterv #(contains? #{nil ""} (t/walk held (:path %))) required)
+                own (filterv #(true? (t/walk starts (at %))) names)
+                counts (atom {:refused 0 :created 0})
+                judge (fn [opts cfg on]
+                        (let [want (first (filter #(or (nil? (:feature %)) (some #{(:feature %)} on)) unset))
+                              thrown (try (made opts cfg) nil (catch Throwable e e))
+                              e (when (some? thrown) (core/ex->sdk thrown))
+                              msg (str (or (:msg e) thrown))]
+                          (if (nil? want)
+                            (t/is-true (nil? thrown) (str "a client that needs no required option: " msg))
+                            (do (t/is-true (some? thrown) (str "a client without " (:path want) " is refused"))
+                                (t/is-eq (:code e) "option_required" msg)
+                                (t/is-true (str/ends-with? msg (str ": the " (:path want) " option is required"))
+                                           msg)))
+                          (swap! counts update (if (nil? want) :created :refused) inc)))]
+            (judge (given [] false) (config/make-config) own)
+            (doseq [name names]
+              (let [others (filterv #(not= name %) own)
+                    on (conj others name)
+                    without (fn [] (t/place (given [] false) (at name) false))]
+                (judge (given [name] false) (config/make-config) on)
+                (judge (given [] false) (switched name) on)
+                (judge (without) (config/make-config) others)
+                (judge (without) (switched name) others)
+                (when (= (at name) (str (t/path-of "feature") "." name ".active"))
+                  (judge (t/place (given [] false) (t/path-of "feature") (vs/jt (vs/jm "name" name "active" true)))
+                         (config/make-config) on))))
+            (println (str "required: refused " (:refused @counts) " client(s), created " (:created @counts)
+                          " with its feature off")))))))
+
   ;; Either switch puts the client in test mode, the mock transport included
   ;; unless the caller switched it off.
   (t/run-check rec "construction-test-active"
@@ -590,7 +657,7 @@
         (t/is-eq (listed-at (first (construct (with-off (vs/jm "clean" (vs/jm "keys" (vs/jt "k")))))) "clean.keys")
                  ["k"] "a clean list replaces its default")
         (.putAll ^java.util.Map (vs/getprop cfg "options")
-                 ^java.util.Map (t/at-path (vs/jm "allow" (vs/jm "method" (vs/jt "GET" "POST" "PUT")))))
+                 ^java.util.Map (t/as-given (vs/jm "allow" (vs/jm "method" (vs/jt "GET" "POST" "PUT")))))
         (t/is-eq (listed-at (first (construct (with-off (vs/jm "allow" (vs/jm "method" (vs/jt "DELETE")))) cfg))
                             "allow.method")
                  ["DELETE"] "a list replaces the project's own")
@@ -616,7 +683,7 @@
                           (t/place (t/path-of "base") keyless-base)
                           (t/place path (vs/jm))
                           (t/place (t/path-of "auth.active") false))
-                opts (client/options (client/make-sdk given))]
+                opts (client/options (client/make-sdk (t/filled given)))]
             (doseq [e typed :when (str/starts-with? (:path e) (str path "."))]
               (t/is-deep (t/walk opts (:path e)) (:default e) (str "an empty " path ": " (:path e))))))
         (doseq [opts cases]
@@ -637,7 +704,7 @@
                          fetcher (fn [_ctx url fetchdef]
                                    (let [h (vs/getprop fetchdef "headers")]
                                      (reset! req (str url " " (str/join " " (for [k (if (vs/ismap h) (vs/keysof h) [])]
-                                                                              (str (str/lower-case (str k)) "="
+                                                                              (str (core/lower (str k)) "="
                                                                                    (vs/getprop h k)))))))
                                    [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
                                            "json" (fn [] (vs/jm)))
@@ -682,7 +749,7 @@
                       (let [given (vs/getprop fetchdef "headers")
                             probes (if (vs/ismap given)
                                      (vec (sort (filter #(str/starts-with? % "x-probe-")
-                                                        (map #(str/lower-case (str %)) (vs/keysof given)))))
+                                                        (map #(core/lower (str %)) (vs/keysof given)))))
                                      [])]
                         (swap! sent conj [(str/starts-with? (str url) keyless-base) probes])
                         [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"

@@ -322,7 +322,7 @@ public static partial class SdkUtility
         var keys = new List<string>();
         foreach (var key in map.Keys)
         {
-            keys.Add(Convert.ToString(key) ?? "");
+            keys.Add(Convert.ToString(key, System.Globalization.CultureInfo.InvariantCulture) ?? "");
         }
         keys.Sort(StringComparer.Ordinal);
         return keys;

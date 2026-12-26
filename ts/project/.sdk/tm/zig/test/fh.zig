@@ -98,7 +98,7 @@ pub fn set_of(opts: Value) Value {
         const at = id_home(id);
         if (sdk.option.lookup(opts, at)) |val| place(scope, at, h.clone(val), false);
     }
-    const chosen = sdk.option.declared_set(sdk.test_sdk(vnull(), at_path(scope)).get_root_ctx());
+    const chosen = sdk.option.declared_set(sdk.test_sdk(vnull(), as_given(scope)).get_root_ctx());
     for (sets()) |set| {
         if (h.veq(h.getp(set, "name"), h.getp(chosen, "name"))) return set;
     }
@@ -166,8 +166,14 @@ fn moves(to_path: bool) []const Move {
     return out.items;
 }
 
-/// Options a test writes at the generator's paths, at this SDK's model paths.
+/// Options a test writes at the generator's paths, at this SDK's model paths,
+/// with each one this SDK requires that the test leaves out.
 pub fn at_path(opts: Value) Value {
+    return filled(as_given(opts));
+}
+
+/// The same with nothing added: for a test whose subject is an option left out.
+pub fn as_given(opts: Value) Value {
     return moved(opts, moves(true));
 }
 
@@ -221,9 +227,71 @@ fn str_less(_: void, a: []const u8, b: []const u8) bool {
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 fn moved(opts: Value, list: []const Move) Value {
     if (list.len == 0 or opts != .object) return opts;
+    return changed(opts, list, move_each);
+}
+
+fn move_each(list: []const Move, out: Value) void {
+    for (list) |m| {
+        if (take(out, m.from)) |val| put(out, m.to, val);
+    }
+}
+
+// The options the model requires, each with the value a test that leaves it out gives.
+fn asked() []const *const Entry {
+    var out: std.ArrayList(*const Entry) = .empty;
+    for (sdk.option.OPTION) |*entry| {
+        if (null != entry.example) out.append(h.A(), entry) catch {};
+    }
+    return out.items;
+}
+
+/// Options at their paths, with the example of each required one a live client
+/// lacks: a feature's only where they, or the model, turn the feature on, and
+/// for the scheme the set their own credential chooses.
+pub fn filled(opts: Value) Value {
+    const entries = asked();
+    if (0 == entries.len) return opts;
+    return changed(if (opts == .object) opts else h.omap(), entries, fill);
+}
+
+fn fill(entries: []const *const Entry, out: Value) void {
+    for ([_][]const u8{ "test.active", "feature.test.active" }) |id| {
+        if (h.veq(sdk.option.walk(out, path_of(id)), h.vbool(true))) return;
+    }
+    for (entries) |entry| {
+        if (!vacant(out, entry.path)) continue;
+        if (entry.feature) |feature| {
+            if (!turned_on(out, feature)) continue;
+        }
+        const set = if (std.mem.eql(u8, entry.id, "auth.scheme")) set_of(at_home(out)) else vnull();
+        const name = h.getp(set, "name");
+        put(out, entry.path, if (name == .string and 0 < name.string.len) name else entry.example_value());
+    }
+}
+
+// Whether a value put at a path would replace none.
+fn vacant(opts: Value, path: []const u8) bool {
+    var node = opts;
+    var keys = std.mem.splitScalar(u8, path, '.');
+    while (keys.next()) |key| {
+        if (node != .object) return false;
+        node = node.object.get(key) orelse return true;
+    }
+    return false;
+}
+
+fn turned_on(opts: Value, feature: []const u8) bool {
+    const at = path_of(std.mem.concat(h.A(), u8, &.{ "feature.", feature, ".active" }) catch return false);
+    const own = sdk.option.walk(opts, at);
+    const on = if (own == .null) sdk.option.walk(sdk.test_sdk(vnull(), vnull()).options(), at) else own;
+    return h.veq(on, h.vbool(true));
+}
+
+// A copy of options, changed while a feature list is the map it names.
+fn changed(opts: Value, context: anytype, comptime change: fn (@TypeOf(context), Value) void) Value {
     const out = h.clone(opts);
     const flist = h.getp(out, "feature");
     if (flist == .array) {
@@ -236,9 +304,7 @@ fn moved(opts: Value, list: []const Move) Value {
         }
         h.setp(out, "feature", fmap);
     }
-    for (list) |m| {
-        if (take(out, m.from)) |val| put(out, m.to, val);
-    }
+    change(context, out);
     if (flist == .array) {
         const fmap = h.to_map(h.getp(out, "feature"));
         const items = h.olist();
