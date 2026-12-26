@@ -6137,6 +6137,32 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
+## Upgrade to 5.6.0
+
+5.6.0 changes the URL of a request whose path holds a query. Most projects need
+do nothing beyond [the safe path](#the-safe-path).
+
+### Expect a path to keep the query it holds
+
+The `path` of a `direct()` or `prepare()` call can hold a query, and so can a
+route in your API definition. Earlier releases took that query for a part of
+the route. The parameters of the request then started a second query, and a `//`
+inside the path's own query lost a slash. The parameters now follow the query
+that the path holds, and a fragment ends the URL:
+
+| The call | The URL before | The URL now |
+| --- | --- | --- |
+| `path: '/x?page=2'` | `/x?page=2` | `/x?page=2` |
+| `path: '/x?page=2', query: { size: 5 }` | `/x?page=2?size=5` | `/x?page=2&size=5` |
+| `path: '/x?page=2'`, where the API takes a credential in the query | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?page=2#top', query: { size: 5 }` | `/x?page=2#top?size=5` | `/x?page=2&size=5#top` |
+| `path: '/x?next=https://a/b'` | `/x?next=https:/a/b` | `/x?next=https://a/b` |
+
+A `{param}` placeholder in the path's own query is still filled, and one that no
+parameter fills is still refused. A path without a `?` or a `#` makes the URL
+it made before. If your code worked around the second `?`, by writing every
+parameter into `path`, it can stay as it is.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

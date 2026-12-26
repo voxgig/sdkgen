@@ -553,6 +553,43 @@ func TestPipelineMakeUrlFollowedLink(t *testing.T) {
 	}
 }
 
+// The parameters follow the query a path holds, and its fragment ends the URL.
+func TestPipelineMakeUrlPathWithAQuery(t *testing.T) {
+	client, utility := plClient(t, nil)
+	asked := func(path string, query map[string]any) (string, error) {
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": path,
+			"params": map[string]any{"id": "u1"}, "query": query})
+		ctx.Spec.AuthQuery = []string{"api_key"}
+		ctx.Result = sdk.NewResult(map[string]any{})
+		url, err := utility.MakeUrl(ctx)
+		if _, held := ctx.Result.Resmatch["api_key"]; held {
+			t.Errorf("path %q: the credential is recorded as the match", path)
+		}
+		return url, err
+	}
+	for _, c := range []struct {
+		path  string
+		query map[string]any
+		url   string
+	}{
+		{"/x?page=2", nil, "http://h/x?page=2"},
+		{"/x?page=2", map[string]any{"size": 5}, "http://h/x?page=2&size=5"},
+		{"/x?page=2", map[string]any{"api_key": "KEY01"}, "http://h/x?page=2&api_key=KEY01"},
+		{"/x?page=2#top", map[string]any{"size": 5}, "http://h/x?page=2&size=5#top"},
+		{"/x?", map[string]any{"size": 5}, "http://h/x?size=5"},
+		{"/x/?next=https://a/b", nil, "http://h/x/?next=https://a/b"},
+		{"/x/{id}?user={id}", nil, "http://h/x/u1?user=u1"},
+	} {
+		if url, err := asked(c.path, c.query); err != nil || c.url != url {
+			t.Errorf("path %q: got %q (%v), want %q", c.path, url, err, c.url)
+		}
+	}
+	if _, err := asked("/x?user={name}", nil); err == nil || !strings.Contains(err.Error(), "{name}") {
+		t.Errorf("expected the placeholder left in the query to be refused, got %v", err)
+	}
+}
+
 func TestPipelineDoneMakeError(t *testing.T) {
 	client, utility := plClient(t, nil)
 

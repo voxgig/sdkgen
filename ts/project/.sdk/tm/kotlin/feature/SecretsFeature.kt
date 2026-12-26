@@ -32,6 +32,7 @@ import KOTLINPACKAGE.utility.ownHeaders
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.schemeHeaders
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.partUrl
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
 // access-token exchange some APIs require on top of it. The kotlin port of
@@ -109,15 +110,14 @@ private fun formPart(value: String): String = java.net.URLEncoder.encode(value, 
 // the URL with no such pair.
 private fun requery(url: String, name: String, token: String?): String {
   val key = Struct.escurl(name)
-  val at = url.indexOf('?')
-  val pairs = if (at < 0) listOf<String>() else url.substring(at + 1).split("&")
+  val (base, query, fragment) = partUrl(url)
+  val pairs = if (query.length < 2) listOf() else query.substring(1).split("&")
   val first = pairs.indexOfFirst { key == it.substringBefore("=") }
   val kept = pairs.filter { key != it.substringBefore("=") }.toMutableList()
   if (null != token) {
     kept.add(if (first < 0) kept.size else first, key + "=" + Struct.escurl(token))
   }
-  val bare = if (at < 0) url else url.substring(0, at)
-  return if (kept.isEmpty()) bare else bare + "?" + kept.joinToString("&")
+  return base + (if (kept.isEmpty()) "" else "?" + kept.joinToString("&")) + fragment
 }
 
 // The cookie header as prepareAuth's cookie helper writes it: the other

@@ -503,6 +503,29 @@ class PipelineTest {
   }
 
   @Test
+  fun makeUrl_theParametersFollowTheQueryAPathHolds() {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    fun asked(path: String, query: MutableMap<String, Any?> = linkedMapOf()): String {
+      val ctx = plCtx(client, utility, null)
+      ctx.spec = Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query))
+        .also { it.authquery.add("api_key") }
+      ctx.result = Result(linkedMapOf())
+      val url = utility.makeUrl(ctx)
+      assertFalse(ctx.result!!.resmatch!!.containsKey("api_key"))
+      return url
+    }
+    assertEquals("http://h/x?page=2", asked("/x?page=2"))
+    assertEquals("http://h/x?page=2&size=5", asked("/x?page=2", fhMap("size", 5)))
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked("/x?page=2", fhMap("api_key", "KEY01")))
+    assertEquals("http://h/x?page=2&size=5#top", asked("/x?page=2#top", fhMap("size", 5)))
+    assertEquals("http://h/x?size=5", asked("/x?", fhMap("size", 5)))
+    assertEquals("http://h/x/?next=https://a/b", asked("/x/?next=https://a/b"))
+    assertEquals("http://h/x/u1?user=u1", asked("/x/{id}?user={id}"))
+    assertEquals("url_param_missing", errCodeOf { asked("/x?user={name}") })
+  }
+
+  @Test
   fun done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     val field = "CANARY-PW-j4k8m2n6p0"
     var sent: Any? = null

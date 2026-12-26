@@ -410,17 +410,18 @@ static char* secrets_requery(const char* url, const char* name, const char* toke
   char* key = secrets_escurl(name);
   char* value = NULL == token ? NULL : secrets_escurl(token);
   size_t klen = strlen(key);
-  const char* query = strchr(url, '?');
-  size_t len = NULL == query ? strlen(url) : (size_t)(query - url);
+  size_t len, qlen;
+  part_url(url, &len, &qlen);
+  const char* query = url + len;
   char* out = (char*)malloc(strlen(url) + klen + (NULL == value ? 0 : strlen(value)) + 3);
   if (NULL != out) {
     memcpy(out, url, len);
     out[len] = '\0';
     const char* sep = "?";
     bool held = false;
-    for (const char* pair = NULL == query ? NULL : query + 1; NULL != pair;) {
-      size_t plen = strcspn(pair, "&");
-      bool mine = klen == strcspn(pair, "=&") && 0 == strncmp(pair, key, klen);
+    for (const char* pair = qlen < 2 ? NULL : query + 1; NULL != pair;) {
+      size_t plen = strcspn(pair, "&#");
+      bool mine = klen == strcspn(pair, "=&#") && 0 == strncmp(pair, key, klen);
       if (!mine) {
         len += (size_t)sprintf(out + len, "%s%.*s", sep, (int)plen, pair);
         sep = "&";
@@ -429,9 +430,10 @@ static char* secrets_requery(const char* url, const char* name, const char* toke
         sep = "&";
         held = true;
       }
-      pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+      pair = '&' == pair[plen] ? pair + plen + 1 : NULL;
     }
-    if (NULL != value && !held) sprintf(out + len, "%s%s=%s", sep, key, value);
+    if (NULL != value && !held) len += (size_t)sprintf(out + len, "%s%s=%s", sep, key, value);
+    strcpy(out + len, query + qlen);
   }
   free(key);
   free(value);

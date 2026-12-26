@@ -10,6 +10,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
+from projectname_sdk.utility.make_url import part_url
 from projectname_sdk.utility.option import (
     OPTION, config_option, declared_set, feature_path, held_option, option, slot_id)
 from projectname_sdk.utility.prepare_headers import (
@@ -693,14 +694,14 @@ def _requery(url, name, token):
     one, holding the token in place of the one the API refused; with no
     token the pair is taken out."""
     key = vs.escurl(name)
-    base, sep, query = url.partition("?")
-    pairs = query.split("&") if sep else []
+    base, query, fragment = part_url(url)
+    pairs = query[1:].split("&") if 1 < len(query) else []
     kept = [pair for pair in pairs if key != pair.split("=", 1)[0]]
     if token is not None:
         first = next((at for at, pair in enumerate(pairs) if key == pair.split("=", 1)[0]),
                      len(kept))
         kept.insert(first, key + "=" + vs.escurl(token))
-    return base + "?" + "&".join(kept) if kept else base
+    return base + ("?" + "&".join(kept) if kept else "") + fragment
 
 
 def _expiry(expires):

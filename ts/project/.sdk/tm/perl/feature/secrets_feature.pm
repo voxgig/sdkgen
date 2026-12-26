@@ -78,6 +78,7 @@ BEGIN {
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/make_url.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
 require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 
@@ -765,9 +766,9 @@ sub _reauth {
 sub _requery {
   my ($url, $name, $token) = @_;
   my $key = Voxgig::Struct::escurl("$name");
-  my ($base, $query) = split /\?/, "$url", 2;
+  my ($base, $query, $fragment) = ProjectNameUtilities::part_url("$url");
   my ($first, @kept);
-  for my $pair (defined $query ? split(/&/, $query) : ()) {
+  for my $pair (split /&/, substr($query, '' eq $query ? 0 : 1)) {
     my ($k) = split /=/, $pair, 2;
     if ($key eq ($k // '')) {
       $first //= scalar @kept;
@@ -778,7 +779,7 @@ sub _requery {
   }
   splice @kept, $first // scalar(@kept), 0, "$key=" . Voxgig::Struct::escurl("$token")
     if defined $token;
-  return @kept ? "$base?" . join('&', @kept) : $base;
+  return $base . (@kept ? '?' . join('&', @kept) : '') . $fragment;
 }
 
 

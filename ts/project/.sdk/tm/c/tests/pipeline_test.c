@@ -326,6 +326,34 @@ static void test_make_url_followed_link_is_sent_as_written_and_names_no_host(voi
   }
 }
 
+// The parameters follow the query a path holds, and its fragment ends the URL.
+static void test_make_url_the_parameters_follow_the_query_a_path_holds(void) {
+  static const char* CASES[][4] = {
+    {"/x?page=2", NULL, NULL, "http://h/x?page=2"},
+    {"/x?page=2", "size", "5", "http://h/x?page=2&size=5"},
+    {"/x?page=2", "api_key", "KEY01", "http://h/x?page=2&api_key=KEY01"},
+    {"/x?page=2#top", "size", "5", "http://h/x?page=2&size=5#top"},
+    {"/x?", "size", "5", "http://h/x?size=5"},
+    {"/x/?next=https://a/b", NULL, NULL, "http://h/x/?next=https://a/b"},
+    {"/x/{id}?user={id}", NULL, NULL, "http://h/x/u1?user=u1"},
+    {"/x?user={name}", NULL, NULL, "url_param_missing"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    voxgig_value* query = NULL == CASES[i][1] ? v_map() : cmap(1, CASES[i][1], v_str(CASES[i][2]));
+    ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str(CASES[i][0]),
+                              "params", cmap(1, "id", v_str("u1")), "query", query));
+    voxgig_list_push(voxgig_as_list(ctx->spec->authquery), v_str("api_key"));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK_STR_EQ(err ? err->code : url, CASES[i][3], CASES[i][0]);
+    CHECK(v_is_noval(getp(ctx->result->resmatch, "api_key")), "make_url: no credential in the match");
+    if (NULL == err) free(url);
+  }
+}
+
 static voxgig_value* FX_SENT = NULL;
 static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; *e = NULL;
@@ -823,6 +851,7 @@ int main(void) {
   RUN(test_make_request_normal_transport_response_wrapped);
   RUN(test_make_request_records_fetchdef_to_ctrl_explain);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
+  RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);

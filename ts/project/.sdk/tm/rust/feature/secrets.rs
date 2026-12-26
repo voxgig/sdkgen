@@ -16,6 +16,7 @@ use crate::core::helpers::{
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
+use crate::utility::make_url::part_url;
 use crate::utility::option::{
     config_option, declared_set, entry, feature_option, feature_path, held_option, option, path,
     slot_id,
@@ -1019,13 +1020,10 @@ fn replace(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, schem
 // before nothing.
 fn requery(url: &str, name: &str, token: Option<&str>) -> String {
     let key = vs::esc_url(&Value::str(name));
-    let (base, query) = match url.split_once('?') {
-        Some((base, query)) => (base, Some(query)),
-        None => (url, None),
-    };
+    let (base, query, fragment) = part_url(url);
     let mut fresh = token.map(|t| format!("{}={}", key, vs::esc_url(&Value::str(t))));
     let mut kept: Vec<String> = Vec::new();
-    for pair in query.into_iter().flat_map(|q| q.split('&')) {
+    for pair in query.strip_prefix('?').filter(|q| !q.is_empty()).into_iter().flat_map(|q| q.split('&')) {
         if key != pair.split('=').next().unwrap_or("") {
             kept.push(pair.to_string());
         } else if let Some(fresh) = fresh.take() {
@@ -1033,11 +1031,7 @@ fn requery(url: &str, name: &str, token: Option<&str>) -> String {
         }
     }
     kept.extend(fresh);
-    if kept.is_empty() {
-        base.to_string()
-    } else {
-        format!("{}?{}", base, kept.join("&"))
-    }
+    format!("{}{}{}{}", base, if kept.is_empty() { "" } else { "?" }, kept.join("&"), fragment)
 }
 
 // The cookie header with the credential's cookie holding the token, every

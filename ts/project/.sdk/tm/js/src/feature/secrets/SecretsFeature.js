@@ -1,6 +1,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
+const { partUrl } = require('../../utility/MakeUrlUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
@@ -113,12 +114,12 @@ function moved(url, at, res) {
 // holding the token in place of the one the API refused.
 function requery(url, name, token) {
   const key = escurl(name)
-  const at = url.indexOf('?')
-  const pairs = at < 0 ? [] : url.slice(at + 1).split('&')
+  const [base, query, fragment] = partUrl(url)
+  const pairs = query.length < 2 ? [] : query.slice(1).split('&')
   const first = pairs.findIndex((pair) => key === pair.split('=')[0])
   const kept = pairs.filter((pair) => key !== pair.split('=')[0])
   kept.splice(first < 0 ? kept.length : first, 0, key + '=' + escurl(token))
-  return (at < 0 ? url : url.slice(0, at)) + '?' + kept.join('&')
+  return base + '?' + kept.join('&') + fragment
 }
 
 

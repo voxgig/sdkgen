@@ -128,10 +128,10 @@ hatch never raises — branch on \`Voxgig.Struct.getprop(result, "ok")\`.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| \`path\` | \`String.t()\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`String.t()\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`String.t()\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map()\` | Path parameter values. |
-| \`query\` | \`map()\` | Query string parameters. |
+| \`query\` | \`map()\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map()\` | Request headers (merged with defaults). |
 | \`body\` | \`any()\` | Request body (maps are JSON-serialized). |
 

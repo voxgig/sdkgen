@@ -164,10 +164,10 @@ Make a direct HTTP request to any API endpoint.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs.path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs.path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs.method\` | \`string\` | HTTP method (default: \`GET\`). |
 | \`fetchargs.params\` | \`object\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs.query\` | \`object\` | Query string parameters. |
+| \`fetchargs.query\` | \`object\` | Query string parameters, added after a query in the path. |
 | \`fetchargs.headers\` | \`object\` | Request headers (merged with defaults). |
 | \`fetchargs.body\` | \`any\` | Request body (objects are JSON-serialized). |
 | \`fetchargs.ctrl\` | \`object\` | Control options (e.g. \`{ explain: true }\`). |

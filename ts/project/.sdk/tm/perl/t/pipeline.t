@@ -534,6 +534,28 @@ for my $case (
   is($got, $url, "make_url: the followed link $path is sent as written, and names no host");
 }
 
+# The parameters follow the query a path holds, and its fragment ends the URL.
+for my $case (
+  ['/x?page=2', {}, 'http://h/x?page=2'],
+  ['/x?page=2', { 'size' => 5 }, 'http://h/x?page=2&size=5'],
+  ['/x?page=2', { 'api_key' => 'KEY01' }, 'http://h/x?page=2&api_key=KEY01'],
+  ['/x?page=2#top', { 'size' => 5 }, 'http://h/x?page=2&size=5#top'],
+  ['/x?', { 'size' => 5 }, 'http://h/x?size=5'],
+  ['/x/?next=https://a/b', {}, 'http://h/x/?next=https://a/b'],
+  ['/x/{id}?user={id}', {}, 'http://h/x/u1?user=u1'],
+  ['/x?user={name}', {}, 'url_param_missing'],
+) {
+  my ($path, $query, $url) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => $path, 'params' => { 'id' => 'u1' },
+    'query' => $query, 'authquery' => ['api_key']);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  is(defined $err ? $err->{code} : $got, $url, "make_url: the path $path makes $url");
+  ok(!exists(($ctx->{result}{resmatch} || {})->{api_key}),
+    "make_url: no credential in the match of $path");
+}
+
 
 # === make_error + done ===
 

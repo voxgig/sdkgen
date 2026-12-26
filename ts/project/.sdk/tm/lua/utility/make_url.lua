@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: make_url
 
 local vs = require("utility.struct.struct")
+local helpers = require("core.helpers")
 
 
 local QUERY_DELIMITER = {
@@ -58,6 +59,16 @@ local function query_pairs(ctx, key, val)
   return pairs_
 end
 
+-- Plain string replacement (not pattern-based)
+local function replace_all(text, from, to)
+  local i, j = text:find(from, 1, true)
+  while i do
+    text = text:sub(1, i - 1) .. to .. text:sub(j + 1)
+    i, j = text:find(from, i + #to, true)
+  end
+  return text
+end
+
 ---@param ctx ProjectNameContext
 ---@return string
 ---@return ProjectNameError?
@@ -74,10 +85,13 @@ local function make_url_util(ctx)
       "Expected context result property to be defined.")
   end
 
-  local url = vs.join({ spec.base, spec.prefix, spec.path, spec.suffix }, "/", true)
-  -- join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  -- join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  local path = type(spec.path) == "string" and spec.path or ""
+  local route = helpers.part_url(path)
+  local tail = path:sub(#route + 1)
+  local url = vs.join({ spec.base, spec.prefix, route, spec.suffix }, "/", true)
   if spec.followed then
-    url = spec.base .. "/" .. string.gsub(spec.path, spec.base == "" and "^/+" or "^/", "")
+    url = spec.base .. "/" .. string.gsub(route, spec.base == "" and "^/+" or "^/", "")
   end
   local resmatch = {}
 
@@ -91,8 +105,7 @@ local function make_url_util(ctx)
   -- Django, and a host with no path takes /, or luasocket reads a query as the host.
   -- A followed link keeps its own ending, whatever the route's.
   local orig = not spec.followed and ctx.point ~= nil and vs.getprop(ctx.point, "orig") or nil
-  local slashed = (type(orig) == "string" and orig:sub(-1) == "/")
-    or (type(spec.path) == "string" and spec.path:sub(-1) == "/")
+  local slashed = (type(orig) == "string" and helpers.part_url(orig):sub(-1) == "/") or route:sub(-1) == "/"
   if slashed and (spec.suffix == nil or spec.suffix == "") and url:sub(-1) ~= "/" then
     url = url .. "/"
   end
@@ -115,12 +128,8 @@ local function make_url_util(ctx)
             "URL path parameter " .. key .. " cannot be \"" .. val_str .. "\".")
         end
         local encoded = vs.escurl(val_str)
-        -- Plain string replacement (not pattern-based)
-        local i, j = url:find(placeholder, 1, true)
-        while i do
-          url = url:sub(1, i - 1) .. encoded .. url:sub(j + 1)
-          i, j = url:find(placeholder, i + #encoded, true)
-        end
+        url = replace_all(url, placeholder, encoded)
+        tail = replace_all(tail, placeholder, encoded)
         resmatch[key] = val
       end
     end
@@ -129,9 +138,9 @@ local function make_url_util(ctx)
   -- A placeholder left in the route would send the request to the wrong route.
   -- The base's own placeholders are server variables, resolved with the options.
   local base = type(spec.base) == "string" and (spec.base:gsub("/+$", "")) or ""
-  local route = url:sub(1, #base) == base and url:sub(#base + 1) or url
+  local filled = (url:sub(1, #base) == base and url:sub(#base + 1) or url) .. tail
   local unfilled = {}
-  for found in route:gmatch("{[^{}/]+}") do
+  for found in filled:gmatch("{[^{}/]+}") do
     unfilled[#unfilled + 1] = found
   end
   if #unfilled > 0 then
@@ -140,7 +149,9 @@ local function make_url_util(ctx)
   end
 
   -- Append query string from spec.query.
-  local qsep = "?"
+  local _, own, fragment = helpers.part_url(tail)
+  url = url .. own
+  local qsep = own == "" and "?" or own:find("[?&]$") and "" or "&"
   local query_items = vs.items(spec.query)
   if query_items ~= nil then
     for _, item in ipairs(query_items) do
@@ -160,7 +171,7 @@ local function make_url_util(ctx)
 
   result.resmatch = resmatch
 
-  return url, nil
+  return url .. fragment, nil
 end
 
 return make_url_util

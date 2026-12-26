@@ -9,7 +9,7 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, Helpers, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, OptionUtility, PrepareHeaders}
+import SCALAPACKAGE.utility.{Fetcher, MakeUrl, OptionUtility, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -875,13 +875,12 @@ object SecretsFeature {
   // the URL with no such pair.
   private def requery(url: String, name: String, token: String): String = {
     val key = Struct.escurl(name)
-    val at = url.indexOf('?')
-    val pairs = if (at < 0) Array.empty[String] else url.substring(at + 1).split("&", -1)
+    val (bare, query, fragment) = MakeUrl.partUrl(url)
+    val pairs = if (query.length < 2) Array.empty[String] else query.substring(1).split("&", -1)
     val first = pairs.indexWhere(pair => key == pair.split("=", 2)(0))
     val kept = ListBuffer.from(pairs.filter(pair => key != pair.split("=", 2)(0)))
     if (token != null) kept.insert(if (first < 0) kept.length else first, key + "=" + Struct.escurl(token))
-    val bare = if (at < 0) url else url.substring(0, at)
-    if (kept.isEmpty) bare else bare + "?" + kept.mkString("&")
+    bare + (if (kept.isEmpty) "" else "?" + kept.mkString("&")) + fragment
   }
 
   // The cookie header as prepareAuth's cookie helper writes it: the other

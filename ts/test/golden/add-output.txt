@@ -27,7 +27,7 @@ src/cmp/c/ReadmeInstall_c.ts 6a883fc7dd3d
 src/cmp/c/ReadmeIntro_c.ts 9e75545fd683
 src/cmp/c/ReadmeModel_c.ts 031fb0dacaba
 src/cmp/c/ReadmeQuick_c.ts cb19af49d4d7
-src/cmp/c/ReadmeRef_c.ts 3f923903cb57
+src/cmp/c/ReadmeRef_c.ts 1700ba3589be
 src/cmp/c/ReadmeTopHowto_c.ts 29dab568ebe0
 src/cmp/c/ReadmeTopQuick_c.ts 8174fc1e9458
 src/cmp/c/ReadmeTopTest_c.ts 1f7c12717193
@@ -58,7 +58,7 @@ tm/c/core/point.c 4506270208a4
 tm/c/core/response.c 13e05c0aa59c
 tm/c/core/result.c f5dab9470adb
 tm/c/core/resume_token.c d9e47a4be7c8
-tm/c/core/sdk.h d26c7bc6df04
+tm/c/core/sdk.h 88e4eae53f13
 tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
@@ -75,7 +75,7 @@ tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
 tm/c/tests/omni_resolver.h d02058fb3bc4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
-tm/c/tests/pipeline_test.c bb267c8e97b4
+tm/c/tests/pipeline_test.c 3e11a67858e6
 tm/c/tests/primary_corpus_test.c 5cd8abf1af90
 tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
@@ -109,7 +109,7 @@ tm/c/utility/make_request.c 30553848dfb9
 tm/c/utility/make_response.c 5cb2535aec54
 tm/c/utility/make_result.c 1b5dc5d90c09
 tm/c/utility/make_spec.c 21484dab8a8b
-tm/c/utility/make_url.c f9374d907834
+tm/c/utility/make_url.c e88035b3a6a5
 tm/c/utility/media.c 2369731e2cd7
 tm/c/utility/op_key.c 281039ba86c7
 tm/c/utility/option.c 98b41923e50b
@@ -166,7 +166,7 @@ src/cmp/clojure/ReadmeInstall_clojure.ts da6a5d9e6b11
 src/cmp/clojure/ReadmeIntro_clojure.ts ee0a40226981
 src/cmp/clojure/ReadmeModel_clojure.ts dda54dc18207
 src/cmp/clojure/ReadmeQuick_clojure.ts 5b8a71dbc6f3
-src/cmp/clojure/ReadmeRef_clojure.ts ae76f8e8e5fd
+src/cmp/clojure/ReadmeRef_clojure.ts aadf68d9ee7b
 src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts b0a75f6c5d6c
 src/cmp/clojure/ReadmeTopTest_clojure.ts 7ff51108fc73
@@ -197,7 +197,7 @@ tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 7926285c47
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
-tm/clojure/feature/secrets/sdk/feature/secrets.clj b72592147e32
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 34306156d047
 tm/clojure/feature/secrets/voxgig/plugin.clj 07ea8e3913b1
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj 06a10247c21a
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 6e3950bfab13
@@ -264,7 +264,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
-tm/clojure/src/sdk/core.clj a1235243a015
+tm/clojure/src/sdk/core.clj 667a702ff000
 tm/clojure/src/sdk/features.clj 95eeade30c8e
 tm/clojure/src/sdk/make_options.clj d34b9577df1f
 tm/clojure/src/sdk/option.clj 720b503d9424
@@ -280,7 +280,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj d85a1a06110b
 tm/clojure/test/sdk/test/netsim.clj 4c939263e8ff
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj 3badd24148b2
+tm/clojure/test/sdk/test/pipeline.clj aa20bf678e2c
 tm/clojure/test/sdk/test/primary.clj 6b9c8633a6b1
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
@@ -315,7 +315,7 @@ src/cmp/cpp/ReadmeInstall_cpp.ts b38e0b6a85c3
 src/cmp/cpp/ReadmeIntro_cpp.ts 251227014275
 src/cmp/cpp/ReadmeModel_cpp.ts db1983f6064d
 src/cmp/cpp/ReadmeQuick_cpp.ts 3f859ca6053d
-src/cmp/cpp/ReadmeRef_cpp.ts fdfd75666185
+src/cmp/cpp/ReadmeRef_cpp.ts 9bc3ab901c99
 src/cmp/cpp/ReadmeTopHowto_cpp.ts 8c2b80557967
 src/cmp/cpp/ReadmeTopQuick_cpp.ts eda9343b80ff
 src/cmp/cpp/ReadmeTopTest_cpp.ts 233a589fd0ad
@@ -358,7 +358,7 @@ tm/cpp/test/harness.hpp 86e81e0b665e
 tm/cpp/test/netsim_test.cpp b5a5a6598a44
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
-tm/cpp/test/pipeline_test.cpp 9c0e2257ba80
+tm/cpp/test/pipeline_test.cpp 3d8dab772f34
 tm/cpp/test/primary_utility_test.cpp c4e90c01b27e
 tm/cpp/test/runner_support.hpp 424ed56d1100
 tm/cpp/test/sdk-test-control.json acadc87764f6
@@ -407,8 +407,8 @@ tm/cpp/utility/make_result.cpp 74d308b192cd
 tm/cpp/utility/make_result.hpp 899697e6c23c
 tm/cpp/utility/make_spec.cpp 325a562a2099
 tm/cpp/utility/make_spec.hpp 73610106c7b8
-tm/cpp/utility/make_url.cpp c412514d01b9
-tm/cpp/utility/make_url.hpp 68d2bf1361ce
+tm/cpp/utility/make_url.cpp e87ee4103ca0
+tm/cpp/utility/make_url.hpp bb1dca957c80
 tm/cpp/utility/media.cpp 01ebc55c29e0
 tm/cpp/utility/media.hpp 9e846edf898e
 tm/cpp/utility/op_key.cpp cabb35e261a4
@@ -474,7 +474,7 @@ src/cmp/csharp/ReadmeInstall_csharp.ts a1a5bb46916b
 src/cmp/csharp/ReadmeIntro_csharp.ts dbd688d23107
 src/cmp/csharp/ReadmeModel_csharp.ts 0c43be543fff
 src/cmp/csharp/ReadmeQuick_csharp.ts c31795978652
-src/cmp/csharp/ReadmeRef_csharp.ts 19abc43c91f7
+src/cmp/csharp/ReadmeRef_csharp.ts c8b429643fbf
 src/cmp/csharp/ReadmeTopHowto_csharp.ts cbadb79492a4
 src/cmp/csharp/ReadmeTopQuick_csharp.ts 00ba54c7df53
 src/cmp/csharp/ReadmeTopTest_csharp.ts 921f3ec68fe6
@@ -528,7 +528,7 @@ tm/csharp/test/FileContentTest.cs 42ac51579409
 tm/csharp/test/NetsimTest.cs f42f02d86a0d
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
-tm/csharp/test/PipelineTest.cs 4d2d80c0602d
+tm/csharp/test/PipelineTest.cs dfafd53b79ee
 tm/csharp/test/PrimaryUtilityTest.cs 0a2a5de73353
 tm/csharp/test/Runner.cs d9ef0e240768
 tm/csharp/test/SharedConfigTest.cs 679dba883350
@@ -553,7 +553,7 @@ tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
 tm/csharp/utility/MakeResult.cs 0b5b57e3d2c3
 tm/csharp/utility/MakeSpec.cs 0d5a366587a9
-tm/csharp/utility/MakeUrl.cs 2bdefe83bb63
+tm/csharp/utility/MakeUrl.cs 862dc0dbc068
 tm/csharp/utility/Media.cs 2cbb1017a424
 tm/csharp/utility/OpKey.cs aa72b764ae2f
 tm/csharp/utility/Option.cs 7933c8f8b9a2
@@ -602,7 +602,7 @@ src/cmp/elixir/ReadmeInstall_elixir.ts f898187539d6
 src/cmp/elixir/ReadmeIntro_elixir.ts 8489b5a31612
 src/cmp/elixir/ReadmeModel_elixir.ts 055e85c41f1a
 src/cmp/elixir/ReadmeQuick_elixir.ts 3df8b588c55f
-src/cmp/elixir/ReadmeRef_elixir.ts ef867216b9a5
+src/cmp/elixir/ReadmeRef_elixir.ts 41ff5f7858bb
 src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts ce198f3a77b8
 src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
@@ -656,7 +656,7 @@ tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
 tm/elixir/lib/projectname/make_result.ex 27340f4268e5
 tm/elixir/lib/projectname/make_spec.ex e43f446793f7
-tm/elixir/lib/projectname/make_url.ex d61f8e98dbb4
+tm/elixir/lib/projectname/make_url.ex 307c52c520e6
 tm/elixir/lib/projectname/media.ex 758685533c0c
 tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
 tm/elixir/lib/projectname/option.ex e75a85cd3b61
@@ -685,7 +685,7 @@ tm/elixir/test/feature_test.exs 9587a5d8206f
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs ab3a855bc1ea
+tm/elixir/test/pipeline_test.exs 2a6c04f2999d
 tm/elixir/test/primary_utility_test.exs b917f2c48c7c
 tm/elixir/test/shared_config_test.exs ad16355f3374
 tm/elixir/test/stream_test.exs 183af550a895
@@ -723,7 +723,7 @@ src/cmp/go/ReadmeInstall_go.ts eebf5bfe33ae
 src/cmp/go/ReadmeIntro_go.ts 112d11b8d069
 src/cmp/go/ReadmeModel_go.ts b393f31b3d69
 src/cmp/go/ReadmeQuick_go.ts a83b942f3694
-src/cmp/go/ReadmeRef_go.ts d6a44b681735
+src/cmp/go/ReadmeRef_go.ts 082995270fdc
 src/cmp/go/ReadmeTopHowto_go.ts 8f7abd744473
 src/cmp/go/ReadmeTopQuick_go.ts 2287d935224c
 src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
@@ -779,7 +779,7 @@ tm/go/test/omni/omni.go e352bc323de5
 tm/go/test/omni/util.go 7f827091a81f
 tm/go/test/omniresolver_test.go 0c1b7e54211c
 tm/go/test/omnismoke_test.go fb76d8db5060
-tm/go/test/pipeline_test.go 067f83e7fc1c
+tm/go/test/pipeline_test.go f64a2edcdcc8
 tm/go/test/primary_utility_test.go 6b5fdd7c9df5
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
@@ -808,7 +808,7 @@ tm/go/utility/make_request.go 947548c634f6
 tm/go/utility/make_response.go 57ad84a7b3be
 tm/go/utility/make_result.go 14a9ef2f5b73
 tm/go/utility/make_spec.go f0dac6b3172c
-tm/go/utility/make_url.go bbd80df89a55
+tm/go/utility/make_url.go 2d1c4625217b
 tm/go/utility/media.go 1e884c812dd6
 tm/go/utility/op_key.go 71546d09b817
 tm/go/utility/param.go 675549de1813
@@ -884,7 +884,7 @@ src/cmp/java/ReadmeInstall_java.ts 32d67da3dcad
 src/cmp/java/ReadmeIntro_java.ts cea3b801e5ee
 src/cmp/java/ReadmeModel_java.ts 77481b90932b
 src/cmp/java/ReadmeQuick_java.ts d01e65b0bf44
-src/cmp/java/ReadmeRef_java.ts fb104aac9e54
+src/cmp/java/ReadmeRef_java.ts 96f190942742
 src/cmp/java/ReadmeTopHowto_java.ts ce806084c8cc
 src/cmp/java/ReadmeTopQuick_java.ts 66ff576db16c
 src/cmp/java/ReadmeTopTest_java.ts 2c0e193ea35f
@@ -946,7 +946,7 @@ tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java 935fa1b0c06a
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
-tm/java/test/PipelineTest.java 6683ad70a646
+tm/java/test/PipelineTest.java 460d7dc43555
 tm/java/test/PrimaryUtilityTest.java 45ee713490c3
 tm/java/test/RunnerSupport.java daba54bfa5df
 tm/java/test/SharedConfigTest.java 5413f07a9079
@@ -976,7 +976,7 @@ tm/java/utility/MakeRequest.java 4ccf68ba305d
 tm/java/utility/MakeResponse.java bce6807c2f70
 tm/java/utility/MakeResult.java 4dd36dacaeb1
 tm/java/utility/MakeSpec.java d7f1001d2f54
-tm/java/utility/MakeUrl.java a8b1efea6a1b
+tm/java/utility/MakeUrl.java 723df78ef347
 tm/java/utility/Media.java dd79494f69f1
 tm/java/utility/OpKey.java cd57df2c68eb
 tm/java/utility/Option.java 06df10333a2a
@@ -1025,7 +1025,7 @@ src/cmp/js/ReadmeInstall_js.ts 9518bc782f84
 src/cmp/js/ReadmeIntro_js.ts ccdd0aa4c33c
 src/cmp/js/ReadmeModel_js.ts 8230b7600134
 src/cmp/js/ReadmeQuick_js.ts bce3798f997f
-src/cmp/js/ReadmeRef_js.ts 2ba2bb8fab9a
+src/cmp/js/ReadmeRef_js.ts 6f2faade5b9d
 src/cmp/js/ReadmeTopHowto_js.ts 800abe409875
 src/cmp/js/ReadmeTopQuick_js.ts 0e1f2fb2d1e8
 src/cmp/js/ReadmeTopTest_js.ts 139a9060e17e
@@ -1087,7 +1087,7 @@ tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
 tm/js/src/utility/MakeResponseUtility.js 643560d88b96
 tm/js/src/utility/MakeResultUtility.js b0df1fbc1b9e
 tm/js/src/utility/MakeSpecUtility.js a850a16a5d72
-tm/js/src/utility/MakeUrlUtility.js 4c1f26a66972
+tm/js/src/utility/MakeUrlUtility.js 73b1fabbc404
 tm/js/src/utility/MediaUtility.js bb72366c3cbc
 tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 0c8727ae125d
@@ -1127,7 +1127,7 @@ tm/js/test/live-scenarios.js 9999deb4ef68
 tm/js/test/netsim.test.js bca95157cae2
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
-tm/js/test/pipeline.test.js 7d64743a275f
+tm/js/test/pipeline.test.js 5637d07d0402
 tm/js/test/sdk-test-control.json 91aad509f363
 tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b5c8d83ad502
@@ -1165,7 +1165,7 @@ src/cmp/kotlin/ReadmeInstall_kotlin.ts 31dbcf1c575f
 src/cmp/kotlin/ReadmeIntro_kotlin.ts 841279e630ae
 src/cmp/kotlin/ReadmeModel_kotlin.ts c1221ff09467
 src/cmp/kotlin/ReadmeQuick_kotlin.ts c6423a7789b6
-src/cmp/kotlin/ReadmeRef_kotlin.ts a712012c6285
+src/cmp/kotlin/ReadmeRef_kotlin.ts 06b702e5552a
 src/cmp/kotlin/ReadmeTopHowto_kotlin.ts 46b47967af6c
 src/cmp/kotlin/ReadmeTopQuick_kotlin.ts 6aa4a158d9f7
 src/cmp/kotlin/ReadmeTopTest_kotlin.ts 839f838bdadc
@@ -1224,7 +1224,7 @@ tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 3aa713430616
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
-tm/kotlin/test/PipelineTest.kt a043d5ccb842
+tm/kotlin/test/PipelineTest.kt d7833f82d97f
 tm/kotlin/test/PrimaryUtilityTest.kt 4de348d8fd5e
 tm/kotlin/test/RunnerSupport.kt 4bf935fbe35a
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
@@ -1254,7 +1254,7 @@ tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
 tm/kotlin/utility/MakeResponse.kt 4dedf6097917
 tm/kotlin/utility/MakeResult.kt d4bf0c60b53f
 tm/kotlin/utility/MakeSpec.kt f4c4bdd2906e
-tm/kotlin/utility/MakeUrl.kt 2d21c5f986f5
+tm/kotlin/utility/MakeUrl.kt 0ffb9e78fc96
 tm/kotlin/utility/Media.kt d0d02f3d6738
 tm/kotlin/utility/OpKey.kt c0f8da588e2b
 tm/kotlin/utility/Option.kt cfbfc52ebee7
@@ -1303,7 +1303,7 @@ src/cmp/lua/ReadmeInstall_lua.ts 7b73e18637c2
 src/cmp/lua/ReadmeIntro_lua.ts 6250ea8bb229
 src/cmp/lua/ReadmeModel_lua.ts 1d048cf790e8
 src/cmp/lua/ReadmeQuick_lua.ts 0da380ed92c2
-src/cmp/lua/ReadmeRef_lua.ts dda752420c53
+src/cmp/lua/ReadmeRef_lua.ts 1e8609500808
 src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts 36e12474a084
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
@@ -1328,7 +1328,7 @@ tm/lua/Makefile 402b61d3c82b
 tm/lua/core/context.lua 49e42019447c
 tm/lua/core/control.lua 1e28b645526f
 tm/lua/core/error.lua a1db54a98cf4
-tm/lua/core/helpers.lua 72864b757688
+tm/lua/core/helpers.lua 82b7e38d5a64
 tm/lua/core/operation.lua dc1ee0de0695
 tm/lua/core/response.lua 3c38c6e124a4
 tm/lua/core/result.lua bd744baa768a
@@ -1346,7 +1346,7 @@ tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua 9261de9bd775
 tm/lua/test/omni.lua 751451c0685f
 tm/lua/test/omni_smoke_test.lua f889b585f462
-tm/lua/test/pipeline_test.lua ce84a2cd272d
+tm/lua/test/pipeline_test.lua 931fb823d23b
 tm/lua/test/primary_utility_test.lua 8b674fe67c1b
 tm/lua/test/runner.lua edeb98c3967e
 tm/lua/test/sdk-test-control.json da0a617f04f6
@@ -1379,7 +1379,7 @@ tm/lua/utility/make_request.lua 6a5ecd7b5c1d
 tm/lua/utility/make_response.lua 3da76d967ae6
 tm/lua/utility/make_result.lua 4bf6d8ddab3b
 tm/lua/utility/make_spec.lua 8b0ec1726304
-tm/lua/utility/make_url.lua f3515747c5d4
+tm/lua/utility/make_url.lua d980ea0e900d
 tm/lua/utility/media.lua c7935d0e650e
 tm/lua/utility/op_key.lua 04ceb0af3295
 tm/lua/utility/option.lua 093853e0ec94
@@ -1428,7 +1428,7 @@ src/cmp/ocaml/ReadmeInstall_ocaml.ts a561e1168966
 src/cmp/ocaml/ReadmeIntro_ocaml.ts b40648301e69
 src/cmp/ocaml/ReadmeModel_ocaml.ts e0b560ce0f4f
 src/cmp/ocaml/ReadmeQuick_ocaml.ts ecffbdc28586
-src/cmp/ocaml/ReadmeRef_ocaml.ts e676dfc62881
+src/cmp/ocaml/ReadmeRef_ocaml.ts b659bcaea7b6
 src/cmp/ocaml/ReadmeTopHowto_ocaml.ts 3cfbbf32a4f2
 src/cmp/ocaml/ReadmeTopQuick_ocaml.ts 61e022ec4b71
 src/cmp/ocaml/ReadmeTopTest_ocaml.ts d9115bcc007b
@@ -1468,7 +1468,7 @@ tm/ocaml/sdk_make_request.ml 0bed85964488
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
 tm/ocaml/sdk_make_result.ml e30e6af27dc5
 tm/ocaml/sdk_make_spec.ml eadd8ba074a2
-tm/ocaml/sdk_make_url.ml c0f89c02e14c
+tm/ocaml/sdk_make_url.ml 8645443236e6
 tm/ocaml/sdk_media.ml 15bb762f2ff1
 tm/ocaml/sdk_op_key.ml 28f3bb8b58c6
 tm/ocaml/sdk_option.ml 6cb58b4eb713
@@ -1504,7 +1504,7 @@ tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml f8271ec93ccf
 tm/ocaml/test/t_feature.ml 9523a2b9f6aa
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
-tm/ocaml/test/t_pipeline.ml ccf86725065b
+tm/ocaml/test/t_pipeline.ml ff5db49d93ad
 tm/ocaml/test/t_transfer.ml 91271c05b668
 tm/ocaml/test/testutil.ml bc9315c780c0
 tm/ocaml/test/vendor/omni/omni.ml bc2aeb8746ab
@@ -1535,7 +1535,7 @@ src/cmp/perl/ReadmeInstall_perl.ts 911456ae0bbe
 src/cmp/perl/ReadmeIntro_perl.ts 8b560d2f0d6a
 src/cmp/perl/ReadmeModel_perl.ts 346aeff51284
 src/cmp/perl/ReadmeQuick_perl.ts d0c90a2e3ea8
-src/cmp/perl/ReadmeRef_perl.ts 52da1acb6c97
+src/cmp/perl/ReadmeRef_perl.ts 1abd6050dc5c
 src/cmp/perl/ReadmeTopHowto_perl.ts 002c5075e649
 src/cmp/perl/ReadmeTopQuick_perl.ts a944ff106107
 src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
@@ -1581,7 +1581,7 @@ tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t f037bc9ef11b
 tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
-tm/perl/t/pipeline.t d657ecfc5ff6
+tm/perl/t/pipeline.t f1468b015aa8
 tm/perl/t/primary_utility.t df5e7b48194e
 tm/perl/t/runner.pm c83499ea33ee
 tm/perl/t/sdk-test-control.json b75ea700c514
@@ -1613,7 +1613,7 @@ tm/perl/utility/make_request.pm c5ea1cf67b49
 tm/perl/utility/make_response.pm 59d1ebd61353
 tm/perl/utility/make_result.pm 95cf45b704eb
 tm/perl/utility/make_spec.pm c51d55d57357
-tm/perl/utility/make_url.pm 807185085a71
+tm/perl/utility/make_url.pm b17a8fe9142f
 tm/perl/utility/media.pm 102dbc6a1b64
 tm/perl/utility/op_key.pm 3f511ddd2ebe
 tm/perl/utility/option.pm fdf0082a508d
@@ -1657,7 +1657,7 @@ src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519
 src/cmp/php/ReadmeIntro_php.ts 4cd5ed8ba72c
 src/cmp/php/ReadmeModel_php.ts bca36da0c9ba
 src/cmp/php/ReadmeQuick_php.ts 3359179cc8d0
-src/cmp/php/ReadmeRef_php.ts ffc3fef3180a
+src/cmp/php/ReadmeRef_php.ts 8a9cb053fb8c
 src/cmp/php/ReadmeTopHowto_php.ts b17c19be0fd3
 src/cmp/php/ReadmeTopQuick_php.ts 4e22707e54da
 src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
@@ -1702,7 +1702,7 @@ tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php 5fac5c3737cc
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php 68a060aab2b2
+tm/php/test/PipelineTest.php 78679fb0589e
 tm/php/test/PrimaryUtilityTest.php 24bdbea08e14
 tm/php/test/Runner.php c5076d8a1a0c
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1727,7 +1727,7 @@ tm/php/utility/MakeRequest.php a333a36010d4
 tm/php/utility/MakeResponse.php df7020149617
 tm/php/utility/MakeResult.php 4ff27145e096
 tm/php/utility/MakeSpec.php 24306747b9d3
-tm/php/utility/MakeUrl.php 16982b3bc456
+tm/php/utility/MakeUrl.php efd23490c173
 tm/php/utility/Media.php 759876b5c44c
 tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php deb28989a429
@@ -1776,7 +1776,7 @@ src/cmp/py/ReadmeInstall_py.ts b627488fce3b
 src/cmp/py/ReadmeIntro_py.ts 5d2c4866fc6b
 src/cmp/py/ReadmeModel_py.ts e2c828c12305
 src/cmp/py/ReadmeQuick_py.ts 10f3fe423a84
-src/cmp/py/ReadmeRef_py.ts 8e4352044d9f
+src/cmp/py/ReadmeRef_py.ts 2eee92861515
 src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts ef6512b544aa
 src/cmp/py/ReadmeTopTest_py.ts bf520de01d1b
@@ -1837,7 +1837,7 @@ tm/py/pkg/utility/make_request.py 8d81f448f806
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
 tm/py/pkg/utility/make_result.py ee675e7690df
 tm/py/pkg/utility/make_spec.py 3757be092d12
-tm/py/pkg/utility/make_url.py 24fb8d14a072
+tm/py/pkg/utility/make_url.py 70a55b51fba0
 tm/py/pkg/utility/media.py 14758c943303
 tm/py/pkg/utility/op_key.py eeecd3d2136d
 tm/py/pkg/utility/option.py c943cceb8e0e
@@ -1875,7 +1875,7 @@ tm/py/test/test_feature_corpus.py 16993db365d4
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py eec1f6242928
 tm/py/test/test_omni_smoke.py abeaa5fc717b
-tm/py/test/test_pipeline.py 99976524e287
+tm/py/test/test_pipeline.py 223314442b0f
 tm/py/test/test_primary_utility.py 74294a9d5c9a
 tm/py/test/test_shared_config.py a27f4d032620
 tm/py/test/test_struct_utility.py d4f26a920054
@@ -1932,7 +1932,7 @@ src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9
 src/cmp/rb/ReadmeIntro_rb.ts 59680795d9a7
 src/cmp/rb/ReadmeModel_rb.ts 975f13c890dc
 src/cmp/rb/ReadmeQuick_rb.ts c99675ed39ca
-src/cmp/rb/ReadmeRef_rb.ts 349ac3af05a9
+src/cmp/rb/ReadmeRef_rb.ts b87bd50c1577
 src/cmp/rb/ReadmeTopHowto_rb.ts 950f3f66a875
 src/cmp/rb/ReadmeTopQuick_rb.ts 5dae227d66b9
 src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
@@ -1979,7 +1979,7 @@ tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb 120f49b89dab
 tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
-tm/rb/test/pipeline_test.rb 9a0c6b89bc1e
+tm/rb/test/pipeline_test.rb 05d9c9aaf279
 tm/rb/test/primary_utility_test.rb 8adad01ede0e
 tm/rb/test/runner.rb 884db6eb205c
 tm/rb/test/sdk-test-control.json 9b96054952f6
@@ -2009,7 +2009,7 @@ tm/rb/utility/make_request.rb 36e6a0488bc5
 tm/rb/utility/make_response.rb 76b03558312e
 tm/rb/utility/make_result.rb 4f658827795e
 tm/rb/utility/make_spec.rb 9e0c31b5eaf0
-tm/rb/utility/make_url.rb 4c4e2bfa2628
+tm/rb/utility/make_url.rb eba5000b0863
 tm/rb/utility/media.rb 25011c16de6d
 tm/rb/utility/op_key.rb 7e33c0851930
 tm/rb/utility/option.rb 6a06c0b2fffc
@@ -2055,7 +2055,7 @@ src/cmp/rust/ReadmeInstall_rust.ts 562fe858e901
 src/cmp/rust/ReadmeIntro_rust.ts 0ebf4a05a9f9
 src/cmp/rust/ReadmeModel_rust.ts 1a672712577d
 src/cmp/rust/ReadmeQuick_rust.ts a6a3969dd9e3
-src/cmp/rust/ReadmeRef_rust.ts 7319bdfaf474
+src/cmp/rust/ReadmeRef_rust.ts 8bddfbd4ecc7
 src/cmp/rust/ReadmeTopHowto_rust.ts 40be6d4377fa
 src/cmp/rust/ReadmeTopQuick_rust.ts 67defee60a06
 src/cmp/rust/ReadmeTopTest_rust.ts 5daa066ec687
@@ -2107,7 +2107,7 @@ tm/rust/tests/filecontent_test.rs d752c753e45d
 tm/rust/tests/netsim_test.rs ca68833c1e8e
 tm/rust/tests/omni_resolver/mod.rs 354288b5a769
 tm/rust/tests/omni_smoke_test.rs f412dbc766e8
-tm/rust/tests/pipeline_test.rs fc682c5cb65b
+tm/rust/tests/pipeline_test.rs 5aa5f99fabca
 tm/rust/tests/primary_utility_test.rs 84b6fd6e1bed
 tm/rust/tests/sdk-test-control.json 8e1530378d2f
 tm/rust/tests/server_variable_test.rs 05f7851346b9
@@ -2139,7 +2139,7 @@ tm/rust/utility/make_request.rs 0419f2145e0a
 tm/rust/utility/make_response.rs 87ae886eda3b
 tm/rust/utility/make_result.rs 003c1e3d34fe
 tm/rust/utility/make_spec.rs 99c79800f6a1
-tm/rust/utility/make_url.rs 02eee0ca129c
+tm/rust/utility/make_url.rs 642c9c809b32
 tm/rust/utility/media.rs 9630fd6c16b9
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
@@ -2191,7 +2191,7 @@ src/cmp/scala/ReadmeInstall_scala.ts 38f2b5e44f44
 src/cmp/scala/ReadmeIntro_scala.ts 865653864754
 src/cmp/scala/ReadmeModel_scala.ts 49c4a3fe6cb2
 src/cmp/scala/ReadmeQuick_scala.ts 3ca606f83aa5
-src/cmp/scala/ReadmeRef_scala.ts ceb34bb24829
+src/cmp/scala/ReadmeRef_scala.ts 65ca909d73d3
 src/cmp/scala/ReadmeTopHowto_scala.ts 8b1654aa31bf
 src/cmp/scala/ReadmeTopQuick_scala.ts be84f4b26940
 src/cmp/scala/ReadmeTopTest_scala.ts f91663f957bf
@@ -2247,7 +2247,7 @@ tm/scala/feature/ProxyFeature.scala 3e0ecaff7d19
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 205d9053fb22
 tm/scala/feature/RetryFeature.scala 528fdbfa12c7
-tm/scala/feature/SecretsFeature.scala 107c83b617ee
+tm/scala/feature/SecretsFeature.scala a9f905b3b771
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
 tm/scala/feature/TestFeature.scala 4e655f966258
@@ -2301,7 +2301,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala 5ca4fe3172c0
-tm/scala/sdktest/SdkTestMain.scala 9e4d8587fa78
+tm/scala/sdktest/SdkTestMain.scala 5f63342249b7
 tm/scala/sdktest/SdkTestSupport.scala 0c3571782ee5
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2341,7 +2341,7 @@ tm/scala/utility/FeatureUtils.scala a0bcdd4c33c4
 tm/scala/utility/Fetcher.scala d925923b2842
 tm/scala/utility/Graphql.scala 42b7689276a6
 tm/scala/utility/Json.java dd5c2c0f42a2
-tm/scala/utility/Make.scala 81b097f84789
+tm/scala/utility/Make.scala dc244c3f329b
 tm/scala/utility/MakeOptions.scala db711a4a6c40
 tm/scala/utility/MakeSpec.scala f3df59c392e0
 tm/scala/utility/Media.scala 1e2ea6ac5780
@@ -2387,7 +2387,7 @@ src/cmp/swift/ReadmeInstall_swift.ts 223bf968b092
 src/cmp/swift/ReadmeIntro_swift.ts 628ba2c46e9b
 src/cmp/swift/ReadmeModel_swift.ts 1a87a3da623c
 src/cmp/swift/ReadmeQuick_swift.ts e609730d9054
-src/cmp/swift/ReadmeRef_swift.ts 0fd2879b65d9
+src/cmp/swift/ReadmeRef_swift.ts 90825d93951c
 src/cmp/swift/ReadmeTopHowto_swift.ts 39c66e3cd281
 src/cmp/swift/ReadmeTopQuick_swift.ts a01c5b123abd
 src/cmp/swift/ReadmeTopTest_swift.ts 0e1eabe8a4f4
@@ -2445,7 +2445,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 3664528dac69
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
-tm/swift/Sources/ProjectNameSDK/utility/Make.swift e7c9cd18e3fc
+tm/swift/Sources/ProjectNameSDK/utility/Make.swift e38005641d04
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
 tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 1f33c7f4dfbe
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift a5758f96c39c
@@ -2468,7 +2468,7 @@ tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift 1358a4214686
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift aabd21ee46a5
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
-tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 9963813fc4b3
+tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 9d1952365e65
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift fb6e6d2d9ca1
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift 56d0f57c15a8
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift f2f84cddb309
@@ -2508,7 +2508,7 @@ src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
 src/cmp/ts/ReadmeIntro_ts.ts 9082218f835e
 src/cmp/ts/ReadmeModel_ts.ts c99055ecbb01
 src/cmp/ts/ReadmeQuick_ts.ts 30e029af1c0f
-src/cmp/ts/ReadmeRef_ts.ts 27fb74851540
+src/cmp/ts/ReadmeRef_ts.ts 0dee872f4340
 src/cmp/ts/ReadmeTopHowto_ts.ts 504fcf3e6c38
 src/cmp/ts/ReadmeTopQuick_ts.ts 2b1003f1af57
 src/cmp/ts/ReadmeTopTest_ts.ts d840695f4646
@@ -2571,7 +2571,7 @@ tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
 tm/ts/src/utility/MakeResultUtility.ts 12ba4647d7b9
 tm/ts/src/utility/MakeSpecUtility.ts 22c66d8e8c73
-tm/ts/src/utility/MakeUrlUtility.ts bb1226d73f64
+tm/ts/src/utility/MakeUrlUtility.ts f8838c67cc44
 tm/ts/src/utility/MediaUtility.ts 161c5bc23d16
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts c5722d7b803a
@@ -2611,7 +2611,7 @@ tm/ts/test/live-scenarios.ts 8c7a37b55e79
 tm/ts/test/netsim.test.ts 6b1f21b2417f
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
-tm/ts/test/pipeline.test.ts c9916d514e7f
+tm/ts/test/pipeline.test.ts bc237de22ac0
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
 tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b
@@ -2649,7 +2649,7 @@ src/cmp/zig/ReadmeInstall_zig.ts d6076d2aff35
 src/cmp/zig/ReadmeIntro_zig.ts e0660a89aaea
 src/cmp/zig/ReadmeModel_zig.ts 781b5a2e1a2e
 src/cmp/zig/ReadmeQuick_zig.ts 8f4a57730427
-src/cmp/zig/ReadmeRef_zig.ts 0ce36e50701e
+src/cmp/zig/ReadmeRef_zig.ts 63e2c30e78f1
 src/cmp/zig/ReadmeTopHowto_zig.ts 82b80f7a5795
 src/cmp/zig/ReadmeTopQuick_zig.ts 3b3ee511faf7
 src/cmp/zig/ReadmeTopTest_zig.ts 6fbb997e505a
@@ -2687,7 +2687,7 @@ tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 0f2f8f5db8a9
 tm/zig/core/transfer.zig 0325dc936278
 tm/zig/core/types.zig 1fcfc70b4645
-tm/zig/core/utility.zig 0e1f1175f2cd
+tm/zig/core/utility.zig ec4ffc3dce84
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/binary.zig 919de5e110f9
@@ -2712,7 +2712,7 @@ tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
 tm/zig/feature/retry.zig 7dd81b2597d2
-tm/zig/feature/secrets.zig 9360357b8594
+tm/zig/feature/secrets.zig 45a0d512c15c
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
 tm/zig/feature/secrets/plugin/config.zig 17285009af10
@@ -2786,7 +2786,7 @@ tm/zig/test/fh.zig cdfafc09e238
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig 8ec930cb1afa
+tm/zig/test/pipeline_test.zig bc2d7a24ef09
 tm/zig/test/primary_utility_test.zig f9653b699adc
 tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f

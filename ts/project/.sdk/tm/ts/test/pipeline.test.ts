@@ -411,6 +411,24 @@ describe('pipeline:makeUrl', () => {
       strictEqual((stdutil as any).makeUrl(base({ result: {}, spec })), url)
     }
   })
+
+  test('the parameters follow the query a path holds, and its fragment ends the URL', () => {
+    const asked = (path: string, query?: any): any => {
+      const result: any = {}
+      const spec = { base: 'http://h', path, params: { id: 'u1' }, query: query || {}, authquery: ['api_key'] }
+      const url = (stdutil as any).makeUrl(base({ result, spec }))
+      ok(!('api_key' in (result.resmatch || {})))
+      return url
+    }
+    strictEqual(asked('/x?page=2'), 'http://h/x?page=2')
+    strictEqual(asked('/x?page=2', { size: 5 }), 'http://h/x?page=2&size=5')
+    strictEqual(asked('/x?page=2', { api_key: 'KEY01' }), 'http://h/x?page=2&api_key=KEY01')
+    strictEqual(asked('/x?page=2#top', { size: 5 }), 'http://h/x?page=2&size=5#top')
+    strictEqual(asked('/x?', { size: 5 }), 'http://h/x?size=5')
+    strictEqual(asked('/x/?next=https://a/b'), 'http://h/x/?next=https://a/b')
+    strictEqual(asked('/x/{id}?user={id}'), 'http://h/x/u1?user=u1')
+    strictEqual(asked('/x?user={name}').code, 'url_param_missing')
+  })
 })
 
 

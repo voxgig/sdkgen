@@ -162,10 +162,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with 
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`std::string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`std::string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`std::string\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Value\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`Value\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Value\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Value\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`Value\` | Request body (maps are JSON-serialized). |
 

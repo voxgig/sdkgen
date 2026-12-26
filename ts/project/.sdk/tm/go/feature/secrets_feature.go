@@ -720,11 +720,11 @@ func (f *SecretsFeature) reauthAt(url string, fetchdef map[string]any,
 // no token the pair is taken out.
 func requery(url string, name string, token string) string {
 	key := vs.EscUrl(name)
-	base, query, found := strings.Cut(url, "?")
+	base, query, fragment := utility.PartUrl(url)
 	kept := []string{}
 	at := -1
-	if found {
-		for _, pair := range strings.Split(query, "&") {
+	if 1 < len(query) {
+		for _, pair := range strings.Split(query[1:], "&") {
 			if key != strings.SplitN(pair, "=", 2)[0] {
 				kept = append(kept, pair)
 			} else if at < 0 {
@@ -739,9 +739,9 @@ func requery(url string, name string, token string) string {
 		kept = slices.Insert(kept, at, key+"="+vs.EscUrl(token))
 	}
 	if 0 == len(kept) {
-		return base
+		return base + fragment
 	}
-	return base + "?" + strings.Join(kept, "&")
+	return base + "?" + strings.Join(kept, "&") + fragment
 }
 
 // recookie rewrites the cookie header as prepareAuth's cookieSet does: the

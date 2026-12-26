@@ -1112,29 +1112,40 @@ fn placeholders(text: []const u8) [][]const u8 {
     return out.toOwnedSlice(h.A()) catch &.{};
 }
 
+pub const UrlParts = struct { route: []const u8, query: []const u8, fragment: []const u8 };
+
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+pub fn part_url(url: []const u8) UrlParts {
+    const hash = std.mem.indexOfScalar(u8, url, '#') orelse url.len;
+    const mark = std.mem.indexOfScalar(u8, url[0..hash], '?') orelse hash;
+    return .{ .route = url[0..mark], .query = url[mark..hash], .fragment = url[hash..] };
+}
+
 pub fn make_url_util(ctx: *Context) E![]const u8 {
     const spec = ctx.spec orelse return ctx.fail("url_no_spec", "Expected context spec property to be defined.");
     const result = ctx.result orelse return ctx.fail("url_no_result", "Expected context result property to be defined.");
 
+    // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    const route = part_url(spec.path).route;
+    var tail = spec.path[route.len..];
     var url = vs.join(h.A(), h.ja(&.{
         h.vstr(spec.base),
         h.vstr(spec.prefix),
-        h.vstr(spec.path),
+        h.vstr(route),
         h.vstr(spec.suffix),
     }), "/", true) catch "";
-    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
     if (spec.followed) {
-        const lead: usize = if (std.mem.startsWith(u8, spec.path, "/")) 1 else 0;
-        const path = if (spec.base.len == 0) std.mem.trimStart(u8, spec.path, "/") else spec.path[lead..];
-        url = std.mem.concat(h.A(), u8, &.{ spec.base, "/", path }) catch url;
+        const lead: usize = if (std.mem.startsWith(u8, route, "/")) 1 else 0;
+        const rest = if (spec.base.len == 0) std.mem.trimStart(u8, route, "/") else route[lead..];
+        url = std.mem.concat(h.A(), u8, &.{ spec.base, "/", rest }) catch url;
     }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
     // A followed link keeps its own ending, whatever the route's.
     const orig = h.getp(ctx.point, "orig");
-    const slashed = (!spec.followed and orig == .string and std.mem.endsWith(u8, orig.string, "/")) or
-        std.mem.endsWith(u8, spec.path, "/");
+    const slashed = (!spec.followed and orig == .string and std.mem.endsWith(u8, part_url(orig.string).route, "/")) or
+        std.mem.endsWith(u8, route, "/");
     if (slashed and spec.suffix.len == 0 and !std.mem.endsWith(u8, url, "/")) {
         url = std.mem.concat(h.A(), u8, &.{ url, "/" }) catch url;
     }
@@ -1160,6 +1171,7 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
                 const needle = fmt("{{{s}}}", .{key});
                 const sub = h.esc_url(text);
                 url = std.mem.replaceOwned(u8, h.A(), url, needle, sub) catch url;
+                tail = std.mem.replaceOwned(u8, h.A(), tail, needle, sub) catch tail;
                 h.setp(resmatch, key, val);
             }
         }
@@ -1169,13 +1181,16 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
     // The base's own placeholders are server variables, resolved with the options.
     var blen = spec.base.len;
     while (0 < blen and '/' == spec.base[blen - 1]) blen -= 1;
-    const route = if (std.mem.startsWith(u8, url, spec.base[0..blen])) url[blen..] else url;
-    const unfilled = placeholders(route);
+    const filled = if (std.mem.startsWith(u8, url, spec.base[0..blen])) url[blen..] else url;
+    const unfilled = placeholders(std.mem.concat(h.A(), u8, &.{ filled, tail }) catch filled);
     if (0 < unfilled.len) {
         return ctx.fail("url_param_missing", fmt("URL path has no value for {s}.", .{std.mem.join(h.A(), ", ", unfilled) catch ""}));
     }
 
-    var qsep: []const u8 = "?";
+    const parts = part_url(tail);
+    url = std.mem.concat(h.A(), u8, &.{ url, parts.query }) catch url;
+    const open = std.mem.endsWith(u8, parts.query, "?") or std.mem.endsWith(u8, parts.query, "&");
+    var qsep: []const u8 = if (0 == parts.query.len) "?" else if (open) "" else "&";
     if (spec.query == .object) {
         var it = spec.query.object.iterator();
         while (it.next()) |kv| {
@@ -1193,7 +1208,7 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
     }
 
     result.resmatch = resmatch;
-    return url;
+    return std.mem.concat(h.A(), u8, &.{ url, parts.fragment }) catch url;
 }
 
 fn query_delimiter(style: []const u8) []const u8 {

@@ -682,6 +682,34 @@ public class PipelineTest
         Assert.Equal(url, utility.MakeUrl(ctx));
     }
 
+    [Theory]
+    [InlineData("/x?page=2", null, null, "http://h/x?page=2")]
+    [InlineData("/x?page=2", "size", 5, "http://h/x?page=2&size=5")]
+    [InlineData("/x?page=2", "api_key", "KEY01", "http://h/x?page=2&api_key=KEY01")]
+    [InlineData("/x?page=2#top", "size", 5, "http://h/x?page=2&size=5#top")]
+    [InlineData("/x?", "size", 5, "http://h/x?size=5")]
+    [InlineData("/x/?next=https://a/b", null, null, "http://h/x/?next=https://a/b")]
+    [InlineData("/x/{id}?user={id}", null, null, "http://h/x/u1?user=u1")]
+    [InlineData("/x?user={name}", null, null, "url_param_missing")]
+    public void MakeUrlTheParametersFollowTheQueryAPathHolds(string path, string? name, object? value, string want)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        var query = new Dictionary<string, object?>();
+        if (null != name) query[name] = value;
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["base"] = "http://h", ["path"] = path, ["query"] = query,
+            ["params"] = new Dictionary<string, object?> { ["id"] = "u1" },
+        });
+        ctx.Spec.AuthQuery.Add("api_key");
+        ctx.Result = new Result(new Dictionary<string, object?>());
+        var url = "";
+        var code = ErrCode(() => url = utility.MakeUrl(ctx));
+        Assert.Equal(want, "" == code ? url : code);
+        Assert.False(ctx.Result.Resmatch?.ContainsKey("api_key") ?? false);
+    }
+
     // --- Done / MakeError -------------------------------------------------------
 
     [Fact]

@@ -229,6 +229,15 @@ function helpers.call_args(ctx, kind)
 end
 
 
+-- A URL's or a path's route, its query with the ?, and its fragment with the #.
+---@param url string
+---@return string, string, string
+function helpers.part_url(url)
+  local route, query, fragment = string.match(url, "^([^?#]*)(%??[^#]*)(.*)$")
+  return route, query, fragment
+end
+
+
 -- The caller's cookie pieces with the named cookies removed: a cookie is one
 -- ;-delimited piece, whatever its value holds.
 ---@param header string

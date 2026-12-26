@@ -290,6 +290,32 @@ static void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
   }
 }
 
+static void makeUrl_theParametersFollowTheQueryAPathHolds() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const std::string& path, const Value& query) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value(path)},
+      {"params", fhMap({{"id", Value("u1")}})}, {"query", query}}));
+    ctx->spec->authquery.push_back("api_key");
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    ASSERT_TRUE(getp(ctx->result->resmatch, "api_key").is_undef(), "no credential in the match of " + path);
+    return code.empty() ? url : code;
+  };
+  Value size = fhMap({{"size", Value(static_cast<int64_t>(5))}});
+  ASSERT_EQ(asked("/x?page=2", vmap()), "http://h/x?page=2", "the path's own query");
+  ASSERT_EQ(asked("/x?page=2", size), "http://h/x?page=2&size=5", "a parameter follows it");
+  ASSERT_EQ(asked("/x?page=2", fhMap({{"api_key", Value("KEY01")}})), "http://h/x?page=2&api_key=KEY01",
+    "a credential follows it");
+  ASSERT_EQ(asked("/x?page=2#top", size), "http://h/x?page=2&size=5#top", "the fragment ends the URL");
+  ASSERT_EQ(asked("/x?", size), "http://h/x?size=5", "an empty query");
+  ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
+  ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
+  ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+}
+
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
   const std::string field = "CANARY-PW-j4k8m2n6p0";
   auto client = plClient(Value::undef());
@@ -671,6 +697,7 @@ int main() {
   T_RUN(makeRequest_normalTransportResponseWrapped);
   T_RUN(makeRequest_recordsFetchdefToCtrlExplain);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
+  T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);

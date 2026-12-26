@@ -1096,10 +1096,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private static function requery(string $url, string $name, ?string $token): string
     {
         $key = \Voxgig\Struct\Struct::escurl($name);
-        $at = strpos($url, '?');
+        [$base, $query, $fragment] = ProjectNameMakeUrl::partUrl($url);
         $first = null;
         $kept = [];
-        foreach (false === $at ? [] : explode('&', substr($url, $at + 1)) as $pair) {
+        foreach (strlen($query) < 2 ? [] : explode('&', substr($query, 1)) as $pair) {
             if ($key === explode('=', $pair, 2)[0]) {
                 $first ??= count($kept);
             } else {
@@ -1109,8 +1109,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         if (null !== $token) {
             array_splice($kept, $first ?? count($kept), 0, [$key . '=' . \Voxgig\Struct\Struct::escurl($token)]);
         }
-        $base = false === $at ? $url : substr($url, 0, $at);
-        return [] === $kept ? $base : $base . '?' . implode('&', $kept);
+        return $base . ([] === $kept ? '' : '?' . implode('&', $kept)) . $fragment;
     }
 
     private static function str(mixed $value, string $dflt): string

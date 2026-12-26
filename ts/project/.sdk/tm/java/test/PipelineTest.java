@@ -579,6 +579,29 @@ public class PipelineTest {
   }
 
   @Test
+  public void makeUrl_theParametersFollowTheQueryAPathHolds() {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    java.util.function.BiFunction<String, Map<String, Object>, String> asked = (path, query) -> {
+      Context ctx = plCtx(client, utility, null);
+      ctx.spec = new Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query));
+      ctx.spec.authquery.add("api_key");
+      ctx.result = new Result(new LinkedHashMap<>());
+      String url = utility.makeUrl.apply(ctx);
+      assertFalse(ctx.result.resmatch.containsKey("api_key"));
+      return url;
+    };
+    assertEquals("http://h/x?page=2", asked.apply("/x?page=2", fhMap()));
+    assertEquals("http://h/x?page=2&size=5", asked.apply("/x?page=2", fhMap("size", 5)));
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked.apply("/x?page=2", fhMap("api_key", "KEY01")));
+    assertEquals("http://h/x?page=2&size=5#top", asked.apply("/x?page=2#top", fhMap("size", 5)));
+    assertEquals("http://h/x?size=5", asked.apply("/x?", fhMap("size", 5)));
+    assertEquals("http://h/x/?next=https://a/b", asked.apply("/x/?next=https://a/b", fhMap()));
+    assertEquals("http://h/x/u1?user=u1", asked.apply("/x/{id}?user={id}", fhMap()));
+    assertEquals("url_param_missing", errCodeOf(() -> asked.apply("/x?user={name}", fhMap())));
+  }
+
+  @Test
   public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     String field = "CANARY-PW-j4k8m2n6p0";
     ProjectNameSDK client = plClient(null);

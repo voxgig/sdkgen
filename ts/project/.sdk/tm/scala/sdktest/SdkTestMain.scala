@@ -1210,6 +1210,32 @@ object SdkTestMain {
     }
   }
 
+  // The parameters follow the query a path holds, and its fragment ends the URL.
+  private def testMakeUrlPathQuery(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    for ((path, query, want) <- Seq(
+      ("/x?page=2", om(), "http://h/x?page=2"),
+      ("/x?page=2", om("size" -> "5"), "http://h/x?page=2&size=5"),
+      ("/x?page=2", om("api_key" -> "KEY01"), "http://h/x?page=2&api_key=KEY01"),
+      ("/x?page=2#top", om("size" -> "5"), "http://h/x?page=2&size=5#top"),
+      ("/x?", om("size" -> "5"), "http://h/x?size=5"),
+      ("/x/?next=https://a/b", om(), "http://h/x/?next=https://a/b"),
+      ("/x/{id}?user={id}", om(), "http://h/x/u1?user=u1"),
+      ("/x?user={name}", om(), "url_param_missing"))) {
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+      ctx.spec = new Spec(om("base" -> "http://h", "path" -> path, "params" -> om("id" -> "u1"), "query" -> query))
+      ctx.spec.authquery.add("api_key")
+      ctx.result = new Result(om())
+      eq("makeUrl.pathQuery " + want, want,
+        try utility.makeUrl(ctx) catch { case e: RuntimeException => fhErrCode(e) })
+      eq("makeUrl.pathQuery.match " + want, false,
+        null != ctx.result.resmatch && ctx.result.resmatch.containsKey("api_key"))
+    }
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1744,6 +1770,7 @@ object SdkTestMain {
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
+      "makeUrlPathQuery" -> testMakeUrlPathQuery,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 

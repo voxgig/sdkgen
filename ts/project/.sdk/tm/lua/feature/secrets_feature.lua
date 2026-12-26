@@ -173,10 +173,10 @@ end
 -- pair is taken out.
 local function requery(url, name, token)
   local key = vs.escurl(name)
-  local at = string.find(url, "?", 1, true)
+  local base, query, fragment = helpers.part_url(url)
   local kept, first = {}, nil
-  if at ~= nil then
-    for pair in string.gmatch(string.sub(url, at + 1) .. "&", "([^&]*)&") do
+  if #query > 1 then
+    for pair in string.gmatch(string.sub(query, 2) .. "&", "([^&]*)&") do
       if string.match(pair, "^[^=]*") == key then
         first = first or #kept + 1
       else
@@ -187,8 +187,7 @@ local function requery(url, name, token)
   if token ~= nil then
     table.insert(kept, first or #kept + 1, key .. "=" .. vs.escurl(token))
   end
-  local base = at ~= nil and string.sub(url, 1, at - 1) or url
-  return #kept == 0 and base or base .. "?" .. table.concat(kept, "&")
+  return base .. (#kept == 0 and "" or "?" .. table.concat(kept, "&")) .. fragment
 end
 
 

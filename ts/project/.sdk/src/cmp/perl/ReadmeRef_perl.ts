@@ -166,10 +166,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`hashref\` wit
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`$fetchargs->{path}\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`$fetchargs->{path}\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`$fetchargs->{method}\` | \`string\` | HTTP method (default: \`'GET'\`). |
 | \`$fetchargs->{params}\` | \`hashref\` | Path parameter values. |
-| \`$fetchargs->{query}\` | \`hashref\` | Query string parameters. |
+| \`$fetchargs->{query}\` | \`hashref\` | Query string parameters, added after a query in the path. |
 | \`$fetchargs->{headers}\` | \`hashref\` | Request headers (merged with defaults). |
 | \`$fetchargs->{body}\` | \`any\` | Request body (hashrefs are JSON-serialized). |
 

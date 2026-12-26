@@ -563,6 +563,35 @@ describe('makeUrl', () => {
       deepStrictEqual(followed('', '/v1//items'), '/v1//items?page=2')
     })
 
+    // struct's join merges the // a query may hold, so that join builds these URLs.
+    test(lang + ': the parameters follow the query a path holds, and its fragment ends the URL', () => {
+      const direct = (path: string, spec: any = {}) => makeUrl({
+        ...uctx('', { path, params: { id: 'u 1' }, ...spec }), point: undefined,
+        utility: { struct: { ...urlStruct, join: realJoin } },
+      })
+      deepStrictEqual(direct('/x?page=2'), 'https://api.test/x?page=2')
+      deepStrictEqual(direct('/x?page=2', { query: { size: 5 } }), 'https://api.test/x?page=2&size=5')
+      deepStrictEqual(direct('/x?page=2#top', { query: { size: 5 } }), 'https://api.test/x?page=2&size=5#top')
+      deepStrictEqual(direct('/x#top', { query: { size: 5 } }), 'https://api.test/x?size=5#top')
+      deepStrictEqual(direct('/x?', { query: { size: 5 } }), 'https://api.test/x?size=5')
+      deepStrictEqual(direct('/x?page=2&', { query: { size: 5 } }), 'https://api.test/x?page=2&size=5')
+      deepStrictEqual(direct('/x?next=https://a/b'), 'https://api.test/x?next=https://a/b')
+      deepStrictEqual(direct('/x/?page=2', { prefix: '/v1/' }), 'https://api.test/v1/x/?page=2')
+      deepStrictEqual(direct('?page=2', { base: 'https://api.test/v1' }), 'https://api.test/v1?page=2')
+      deepStrictEqual(direct('/x/{id}?user={id}'), 'https://api.test/x/u%201?user=u%201')
+      for (const path of ['/x?user={name}', '/x#{name}']) {
+        const url = direct(path)
+        ok(url instanceof Error, lang + ': ' + path + ' made ' + url)
+        deepStrictEqual(url.message, 'url_param_missing')
+      }
+    })
+
+    test(lang + ': a credential the query holds is not recorded as the match', () => {
+      const c = uctx('/x', { path: 'x?page=2', query: { api_key: 'KEY01', size: 5 }, authquery: ['api_key'] })
+      deepStrictEqual(makeUrl(c), 'https://api.test/x?page=2&api_key=KEY01&size=5')
+      deepStrictEqual(c.result, { resmatch: { size: 5 } })
+    })
+
     // A URL resolver removes a dot segment, and `..` the segment before it too.
     test(lang + ': a path parameter that is a dot segment is refused', () => {
       for (const id of ['.', '..']) {
@@ -626,11 +655,26 @@ describe('makeUrl', () => {
       const body = src.slice(src.indexOf(def), src.indexOf(def) + 2500)
       const from = body.indexOf('query as the host.')
       const rule = -1 === from ? '' : body.slice(from, body.indexOf('://', from))
-      if (!/\borig\b/.test(rule) || !/path/i.test(rule)) {
+      if (!/\borig\b/.test(rule) || !/route/i.test(rule)) {
         missing.push(lang)
       }
     }
     deepStrictEqual(missing, [], 'targets whose makeUrl drops the slash a direct() path ends with')
+  })
+
+  // The join merges the // a query may hold, and the slash rule reads the
+  // route: both come after the path is parted. The pipeline suites run it.
+  test('every target parts a path at its query before it joins the route', () => {
+    const missing: string[] = []
+    for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
+      const src = readFileSync(Path.join(TM, rel), 'utf8')
+      const body = src.slice(src.indexOf(def), src.indexOf(def) + 2500)
+      const part = body.search(/part[-_]?url/i)
+      if (-1 === part || body.search(/["']:\/\/["']/) < part) {
+        missing.push(lang)
+      }
+    }
+    deepStrictEqual(missing, [], 'targets whose makeUrl takes a query for part of the route')
   })
 
   // One fleet SDK sent DELETE /permission/{id} for a call that never named an
@@ -641,7 +685,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      if (!src.slice(at, at + 4500).includes('url_param_missing')) {
+      if (!src.slice(at, at + 5000).includes('url_param_missing')) {
         missing.push(lang)
       }
     }
@@ -655,7 +699,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      if (!src.slice(at, at + 4500).includes('url_param_invalid')) {
+      if (!src.slice(at, at + 5000).includes('url_param_invalid')) {
         missing.push(lang)
       }
     }
@@ -669,7 +713,7 @@ describe('makeUrl', () => {
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
-      const body = src.slice(src.indexOf(def), src.indexOf(def) + 4500)
+      const body = src.slice(src.indexOf(def), src.indexOf(def) + 5000)
       const from = body.indexOf('left in the route')
       const guard = -1 === from ? '' : body.slice(from, body.indexOf('url_param_missing', from))
       if (!/base/i.test(guard) || !TRIM.test(guard)) {
@@ -686,7 +730,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      const body = src.slice(at, at + 4500)
+      const body = src.slice(at, at + 5000)
       if (!/query/i.test(body) || !/["']\?["']/.test(body)) {
         missing.push(lang)
       }

@@ -397,6 +397,31 @@ final class PipelineTest: XCTestCase {
     }
   }
 
+  func testMakeUrlTheParametersFollowTheQueryAPathHolds() {
+    let (client, utility) = plClient(nil)
+    func asked(_ path: String, _ query: VMap) -> String {
+      let ctx = plCtx(client, utility, nil)
+      let spec = Spec(vm(("base", .string("http://h")), ("path", .string(path)),
+        ("params", .map(vm(("id", .string("u1"))))), ("query", .map(query))))
+      spec.authquery = ["api_key"]
+      ctx.spec = spec
+      let result = Result(nil)
+      ctx.result = result
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      XCTAssertNil(result.resmatch?.entries["api_key"])
+      return "" == code ? url : code
+    }
+    XCTAssertEqual(asked("/x?page=2", VMap()), "http://h/x?page=2")
+    XCTAssertEqual(asked("/x?page=2", vm(("size", .string("5")))), "http://h/x?page=2&size=5")
+    XCTAssertEqual(asked("/x?page=2", vm(("api_key", .string("KEY01")))), "http://h/x?page=2&api_key=KEY01")
+    XCTAssertEqual(asked("/x?page=2#top", vm(("size", .string("5")))), "http://h/x?page=2&size=5#top")
+    XCTAssertEqual(asked("/x?", vm(("size", .string("5")))), "http://h/x?size=5")
+    XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
+    XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
+    XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
+  }
+
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     let field = "CANARY-PW-j4k8m2n6p0"
     var sent = ""

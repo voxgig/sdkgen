@@ -962,6 +962,28 @@ class PipelineTest extends TestCase
         }
     }
 
+    public function test_make_url_the_parameters_follow_the_query_a_path_holds(): void
+    {
+        $asked = function (string $path, array $query = []): string {
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => $path, 'params' => ['id' => 'u1'],
+                    'query' => $query, 'authquery' => ['api_key']]),
+                'result' => new ProjectNameResult([]),
+            ]);
+            [$url, $err] = ProjectNameMakeUrl::call($ctx);
+            $this->assertArrayNotHasKey('api_key', $ctx->result->resmatch ?? []);
+            return null === $err ? $url : $err->sdk_code;
+        };
+        $this->assertSame('http://h/x?page=2', $asked('/x?page=2'));
+        $this->assertSame('http://h/x?page=2&size=5', $asked('/x?page=2', ['size' => 5]));
+        $this->assertSame('http://h/x?page=2&api_key=KEY01', $asked('/x?page=2', ['api_key' => 'KEY01']));
+        $this->assertSame('http://h/x?page=2&size=5#top', $asked('/x?page=2#top', ['size' => 5]));
+        $this->assertSame('http://h/x?size=5', $asked('/x?', ['size' => 5]));
+        $this->assertSame('http://h/x/?next=https://a/b', $asked('/x/?next=https://a/b'));
+        $this->assertSame('http://h/x/u1?user=u1', $asked('/x/{id}?user={id}'));
+        $this->assertSame('url_param_missing', $asked('/x?user={name}'));
+    }
+
 
     // --- make_error + done ---------------------------------------------------------
 

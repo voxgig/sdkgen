@@ -588,6 +588,27 @@ class TestMakeUrl:
             ctx.spec = ProjectNameSpec({"base": base, "path": path, "followed": True})
             assert client._utility.make_url(ctx) == (url, None)
 
+    def test_the_parameters_follow_the_query_a_path_holds(self):
+        client = _client()
+
+        def asked(path, query=None):
+            ctx = _ctx(client)
+            ctx.result = ProjectNameResult({})
+            ctx.spec = ProjectNameSpec({"base": "http://h", "path": path, "params": {"id": "u1"},
+                                        "query": query or {}, "authquery": ["api_key"]})
+            url, err = client._utility.make_url(ctx)
+            assert "api_key" not in (ctx.result.resmatch or {})
+            return url if err is None else err.code
+
+        assert asked("/x?page=2") == "http://h/x?page=2"
+        assert asked("/x?page=2", {"size": 5}) == "http://h/x?page=2&size=5"
+        assert asked("/x?page=2", {"api_key": "KEY01"}) == "http://h/x?page=2&api_key=KEY01"
+        assert asked("/x?page=2#top", {"size": 5}) == "http://h/x?page=2&size=5#top"
+        assert asked("/x?", {"size": 5}) == "http://h/x?size=5"
+        assert asked("/x/?next=https://a/b") == "http://h/x/?next=https://a/b"
+        assert asked("/x/{id}?user={id}") == "http://h/x/u1?user=u1"
+        assert asked("/x?user={name}") == "url_param_missing"
+
 
 class TestMakeErrorAndDone:
 

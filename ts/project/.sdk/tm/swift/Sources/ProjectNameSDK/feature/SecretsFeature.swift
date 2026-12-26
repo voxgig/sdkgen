@@ -987,15 +987,14 @@ public final class SecretsFeature: BaseFeature {
   // the URL with no such pair.
   private static func requery(_ url: String, _ name: String, _ token: String?) -> String {
     let key = escurl(.string(name))
-    let at = url.firstIndex(of: "?")
-    let pairs = at.map { url[url.index(after: $0)...].components(separatedBy: "&") } ?? []
+    let (bare, query, fragment) = partUrl(url)
+    let pairs = query.count < 2 ? [] : query.dropFirst().components(separatedBy: "&")
     let named = { (pair: String) in key == pair.components(separatedBy: "=")[0] }
     var kept = pairs.filter { !named($0) }
     if let token = token {
       kept.insert(key + "=" + escurl(.string(token)), at: pairs.firstIndex(where: named) ?? kept.count)
     }
-    let bare = at.map { String(url[..<$0]) } ?? url
-    return kept.isEmpty ? bare : bare + "?" + kept.joined(separator: "&")
+    return bare + (kept.isEmpty ? "" : "?" + kept.joined(separator: "&")) + fragment
   }
 
   // The cookie header as prepareAuth's cookie helper writes it: the other

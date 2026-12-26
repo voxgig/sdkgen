@@ -894,16 +894,15 @@ public class SecretsFeature : BaseFeature
     private static string Requery(string url, string name, string? token)
     {
         var key = StructUtils.EscUrl(name);
-        var at = url.IndexOf('?');
-        var pairs = at < 0 ? new List<string>() : url.Substring(at + 1).Split('&').ToList();
+        var (bare, query, fragment) = SdkUtility.PartUrl(url);
+        var pairs = query.Length < 2 ? new List<string>() : query.Substring(1).Split('&').ToList();
         var first = pairs.FindIndex(pair => key == pair.Split('=')[0]);
         var kept = pairs.FindAll(pair => key != pair.Split('=')[0]);
         if (null != token)
         {
             kept.Insert(first < 0 ? kept.Count : first, key + "=" + StructUtils.EscUrl(token));
         }
-        var bare = at < 0 ? url : url.Substring(0, at);
-        return 0 == kept.Count ? bare : bare + "?" + string.Join("&", kept);
+        return bare + (0 == kept.Count ? "" : "?" + string.Join("&", kept)) + fragment;
     }
 
     // The cookie header as PrepareAuth's cookie helper writes it: the other

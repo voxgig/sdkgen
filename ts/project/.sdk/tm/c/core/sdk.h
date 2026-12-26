@@ -1188,6 +1188,8 @@ void op_keys_free(OpKeys* keys);
 char* op_file_key(Context* ctx);
 Spec* make_spec_util(Context* ctx, PNError** err);
 char* make_url_util(Context* ctx, PNError** err); // malloc'd
+// The lengths of a URL's or a path's route and of its query with the ?; a fragment is the rest.
+void part_url(const char* url, size_t* route, size_t* query);
 voxgig_value* param_util(Context* ctx, const ParamDef* paramdef);
 voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 const char* param_alias(voxgig_value* point, const char* key); // NULL when none

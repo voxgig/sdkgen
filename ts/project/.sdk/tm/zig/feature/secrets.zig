@@ -1032,13 +1032,12 @@ fn reauth(st: *State, scheme: Value, url: []const u8, fetchdef: Value, token: []
 // before nothing.
 fn requery(url: []const u8, name: []const u8, token: ?[]const u8) []const u8 {
     const key = h.esc_url(name);
-    const at = std.mem.indexOfScalar(u8, url, '?');
-    const base = url[0 .. at orelse url.len];
+    const parts = utility.part_url(url);
     var fresh: ?[]const u8 = null;
     if (token) |t| fresh = std.fmt.allocPrint(h.A(), "{s}={s}", .{ key, h.esc_url(t) }) catch return url;
     var kept: std.ArrayList([]const u8) = .empty;
-    if (at) |i| {
-        var pairs = std.mem.splitScalar(u8, url[i + 1 ..], '&');
+    if (1 < parts.query.len) {
+        var pairs = std.mem.splitScalar(u8, parts.query[1..], '&');
         while (pairs.next()) |piece| {
             const eq = std.mem.indexOfScalar(u8, piece, '=') orelse piece.len;
             if (!std.mem.eql(u8, piece[0..eq], key)) {
@@ -1050,9 +1049,9 @@ fn requery(url: []const u8, name: []const u8, token: ?[]const u8) []const u8 {
         }
     }
     if (fresh) |f| kept.append(h.A(), f) catch return url;
-    if (0 == kept.items.len) return base;
     const query = std.mem.join(h.A(), "&", kept.items) catch return url;
-    return std.fmt.allocPrint(h.A(), "{s}?{s}", .{ base, query }) catch url;
+    const sep: []const u8 = if (0 == kept.items.len) "" else "?";
+    return std.fmt.allocPrint(h.A(), "{s}{s}{s}{s}", .{ parts.route, sep, query, parts.fragment }) catch url;
 }
 
 // The cookie header with the credential's cookie holding the token, every

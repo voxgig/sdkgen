@@ -156,10 +156,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`dict\` with \
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`str\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`str\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`str\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`dict\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`dict\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`dict\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`dict\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`any\` | Request body (dicts are JSON-serialized). |
 

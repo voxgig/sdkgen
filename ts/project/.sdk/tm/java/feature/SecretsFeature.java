@@ -22,6 +22,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.MakeUrl;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -853,10 +854,10 @@ public class SecretsFeature extends BaseFeature {
   // the URL with no such pair.
   private static String requery(String url, String name, String token) {
     String key = Struct.escurl(name);
-    int at = url.indexOf('?');
+    String[] parts = MakeUrl.partUrl(url);
     int first = -1;
     List<String> kept = new ArrayList<>();
-    for (String pair : at < 0 ? new String[0] : url.substring(at + 1).split("&", -1)) {
+    for (String pair : parts[1].length() < 2 ? new String[0] : parts[1].substring(1).split("&", -1)) {
       if (!key.equals(pair.split("=", 2)[0])) {
         kept.add(pair);
       }
@@ -867,8 +868,7 @@ public class SecretsFeature extends BaseFeature {
     if (token != null) {
       kept.add(first < 0 ? kept.size() : first, key + "=" + Struct.escurl(token));
     }
-    String bare = at < 0 ? url : url.substring(0, at);
-    return kept.isEmpty() ? bare : bare + "?" + String.join("&", kept);
+    return parts[0] + (kept.isEmpty() ? "" : "?" + String.join("&", kept)) + parts[2];
   }
 
   // The cookie header as prepareAuth's cookie helper writes it: the other

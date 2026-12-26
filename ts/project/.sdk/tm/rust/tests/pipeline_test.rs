@@ -393,6 +393,40 @@ fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
     }
 }
 
+// The parameters follow the query a path holds, and its fragment ends the URL.
+#[test]
+fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |path: &str, query: Vec<(&str, Value)>| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        let mut spec = Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str(path)),
+            ("params", jo(vec![("id", Value::str("u1"))])),
+            ("query", jo(query)),
+        ]));
+        spec.authquery.push("api_key".to_string());
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(spec)));
+        let result = Rc::new(RefCell::new(SdkResult::new(&jo(vec![]))));
+        *ctx.result.borrow_mut() = Some(result.clone());
+        let url = utility.make_url(&ctx).unwrap_or_else(|e| e.code);
+        assert!(getp(&result.borrow().resmatch, "api_key").is_noval());
+        url
+    };
+    let size = || vec![("size", Value::Num(5.0))];
+    assert_eq!(asked("/x?page=2", vec![]), "http://h/x?page=2");
+    assert_eq!(asked("/x?page=2", size()), "http://h/x?page=2&size=5");
+    assert_eq!(
+        asked("/x?page=2", vec![("api_key", Value::str("KEY01"))]),
+        "http://h/x?page=2&api_key=KEY01"
+    );
+    assert_eq!(asked("/x?page=2#top", size()), "http://h/x?page=2&size=5#top");
+    assert_eq!(asked("/x?", size()), "http://h/x?size=5");
+    assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
+    assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
+    assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
+}
+
 #[test]
 fn pipeline_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field() {
     let field = "CANARY-PW-j4k8m2n6p0";

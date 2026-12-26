@@ -615,6 +615,26 @@ describe("pipeline", function()
       assert.are.equal("http://h//other.test/a", url_for("http://h", "//other.test/a", nil, true))
       assert.are.equal("/other.test/a", url_for("", "//other.test/a", nil, true))
     end)
+
+    it("puts the parameters after the query a path holds, and its fragment last", function()
+      local function asked(path, query)
+        local ctx = base_ctx({})
+        ctx.spec = Spec.new({ base = "http://h", path = path, params = { id = "u1" }, query = query,
+          authquery = { "api_key" } })
+        ctx.result = Result.new({})
+        local url, err = ctx.utility.make_url(ctx)
+        assert.is_nil((ctx.result.resmatch or {})["api_key"])
+        return err == nil and url or err.code
+      end
+      assert.are.equal("http://h/x?page=2", asked("/x?page=2"))
+      assert.are.equal("http://h/x?page=2&size=5", asked("/x?page=2", { size = 5 }))
+      assert.are.equal("http://h/x?page=2&api_key=KEY01", asked("/x?page=2", { api_key = "KEY01" }))
+      assert.are.equal("http://h/x?page=2&size=5#top", asked("/x?page=2#top", { size = 5 }))
+      assert.are.equal("http://h/x?size=5", asked("/x?", { size = 5 }))
+      assert.are.equal("http://h/x/?next=https://a/b", asked("/x/?next=https://a/b"))
+      assert.are.equal("http://h/x/u1?user=u1", asked("/x/{id}?user={id}"))
+      assert.are.equal("url_param_missing", asked("/x?user={name}"))
+    end)
   end)
 
 

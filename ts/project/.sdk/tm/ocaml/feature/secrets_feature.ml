@@ -239,17 +239,16 @@ let moved (url : string) (at : string) (res : value) : string option =
  * holding the token in place of the one the API refused, or no pair. *)
 let requery (url : string) (name : string) (token : string option) : string =
   let key = escurl_s name in
-  let (base, pairs) = match String.index_opt url '?' with
-    | Some at -> (String.sub url 0 at,
-                  String.split_on_char '&' (String.sub url (at + 1) (String.length url - at - 1)))
-    | None -> (url, []) in
+  let (base, query, fragment) = Sdk_make_url.part_url url in
+  let pairs = if String.length query < 2 then []
+    else String.split_on_char '&' (String.sub query 1 (String.length query - 1)) in
   let pair = Option.to_list (Option.map (fun t -> key ^ "=" ^ escurl_s t) token) in
   let (kept, seen) = List.fold_left (fun (kept, seen) p ->
       if key <> List.hd (String.split_on_char '=' p) then (kept @ [p], seen)
       else if seen then (kept, seen)
       else (kept @ pair, true)) ([], false) pairs in
   let kept = if seen then kept else kept @ pair in
-  if [] = kept then base else base ^ "?" ^ String.concat "&" kept
+  base ^ (if [] = kept then "" else "?" ^ String.concat "&" kept) ^ fragment
 
 (* The cookie header with the credential's cookie set or taken out, every
  * other cookie kept in order, as prepare_auth writes it. *)

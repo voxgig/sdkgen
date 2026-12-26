@@ -52,6 +52,7 @@ require 'uri'
 require_relative 'base_feature'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/fetcher'
+require_relative '../utility/make_url'
 require_relative '../utility/option'
 require_relative '../utility/prepare_headers'
 require_relative 'secrets/voxgig_sekreto'
@@ -123,14 +124,14 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # pair is taken out.
   def self.requery(url, name, token)
     key = ProjectNameStruct.escurl(name)
-    base, sep, query = url.to_s.partition("?")
-    pairs = sep.empty? ? [] : query.split("&")
+    base, query, fragment = ProjectNameUtilities::PartUrl.call(url.to_s)
+    pairs = query.delete_prefix("?").split("&")
     kept = pairs.reject { |pair| key == pair.split("=", 2)[0] }
     unless token.nil?
       first = pairs.index { |pair| key == pair.split("=", 2)[0] } || kept.length
       kept.insert(first, key + "=" + ProjectNameStruct.escurl(token))
     end
-    kept.empty? ? base : base + "?" + kept.join("&")
+    base + (kept.empty? ? "" : "?" + kept.join("&")) + fragment
   end
 
   def initialize

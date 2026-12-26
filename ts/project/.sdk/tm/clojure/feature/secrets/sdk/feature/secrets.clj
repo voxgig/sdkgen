@@ -516,16 +516,15 @@
 ;; the URL with no such pair.
 (defn- requery [url name token]
   (let [key (vs/escurl name)
-        at (str/index-of url "?")
-        pairs (if (nil? at) [] (str/split (subs url (inc at)) #"&" -1))
+        [bare query fragment] (core/part-url url)
+        pairs (if (< (count query) 2) [] (str/split (subs query 1) #"&" -1))
         named? (fn [pair] (= key (first (str/split pair #"=" 2))))
         kept (vec (remove named? pairs))
         place (or (first (keep-indexed (fn [i pair] (when (named? pair) i)) pairs)) (count kept))
         kept (if (nil? token)
                kept
-               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))
-        bare (if (nil? at) url (subs url 0 at))]
-    (if (empty? kept) bare (str bare "?" (str/join "&" kept)))))
+               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))]
+    (str bare (when (seq kept) (str "?" (str/join "&" kept))) fragment)))
 
 
 ;; The cookie header as u-prepare-auth's apply-cookie! writes it: the other

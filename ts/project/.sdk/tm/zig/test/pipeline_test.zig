@@ -295,6 +295,36 @@ test "pipeline make_url: a followed link is sent as written, and names no host" 
     }
 }
 
+test "pipeline make_url: the parameters follow the query a path holds" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { path: []const u8, query: Value, want: []const u8 }{
+        .{ .path = "/x?page=2", .query = h.omap(), .want = "http://h/x?page=2" },
+        .{ .path = "/x?page=2", .query = h.jo(&.{.{ "size", h.vnum(5) }}), .want = "http://h/x?page=2&size=5" },
+        .{ .path = "/x?page=2", .query = h.jo(&.{.{ "api_key", h.vstr("KEY01") }}), .want = "http://h/x?page=2&api_key=KEY01" },
+        .{ .path = "/x?page=2#top", .query = h.jo(&.{.{ "size", h.vnum(5) }}), .want = "http://h/x?page=2&size=5#top" },
+        .{ .path = "/x?", .query = h.jo(&.{.{ "size", h.vnum(5) }}), .want = "http://h/x?size=5" },
+        .{ .path = "/x/?next=https://a/b", .query = h.omap(), .want = "http://h/x/?next=https://a/b" },
+        .{ .path = "/x/{id}?user={id}", .query = h.omap(), .want = "http://h/x/u1?user=u1" },
+        .{ .path = "/x?user={name}", .query = h.omap(), .want = "url_param_missing" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        const spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr(case.path) },
+            .{ "params", h.jo(&.{.{ "id", h.vstr("u1") }}) },
+            .{ "query", case.query },
+        }));
+        spec.authquery = &.{"api_key"};
+        ctx.spec = spec;
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(case.want, url);
+        try testing.expect(h.is_noval(h.getp(ctx.result.?.resmatch, "api_key")));
+    }
+}
+
 test "pipeline done: the cleaned explain record keeps the body size, never a sensitive field" {
     const field = "CANARY-PW-j4k8m2n6p0";
     const client = sdk.test_sdk(vnull(), vnull());

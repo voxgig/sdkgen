@@ -599,6 +599,26 @@ class PipelineTest < Minitest::Test
     end
   end
 
+  def test_make_url_the_parameters_follow_the_query_a_path_holds
+    asked = lambda do |path, query = {}|
+      ctx = make_ctx
+      ctx.result = ProjectNameResult.new({})
+      ctx.spec = spec_of("base" => "http://h", "path" => path, "params" => { "id" => "u1" },
+                         "query" => query, "authquery" => ["api_key"])
+      url, err = @utility.make_url.call(ctx)
+      refute (ctx.result.resmatch || {}).key?("api_key")
+      err.nil? ? url : err.code
+    end
+    assert_equal "http://h/x?page=2", asked.call("/x?page=2")
+    assert_equal "http://h/x?page=2&size=5", asked.call("/x?page=2", { "size" => 5 })
+    assert_equal "http://h/x?page=2&api_key=KEY01", asked.call("/x?page=2", { "api_key" => "KEY01" })
+    assert_equal "http://h/x?page=2&size=5#top", asked.call("/x?page=2#top", { "size" => 5 })
+    assert_equal "http://h/x?size=5", asked.call("/x?", { "size" => 5 })
+    assert_equal "http://h/x/?next=https://a/b", asked.call("/x/?next=https://a/b")
+    assert_equal "http://h/x/u1?user=u1", asked.call("/x/{id}?user={id}")
+    assert_equal "url_param_missing", asked.call("/x?user={name}")
+  end
+
 
   # === make_error + done ===
 

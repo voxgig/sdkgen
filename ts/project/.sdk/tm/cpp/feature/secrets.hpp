@@ -114,6 +114,7 @@
 #include <vector>
 
 #include "../core/types.hpp"
+#include "../utility/make_url.hpp"
 #include "../utility/option.hpp"
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
@@ -737,13 +738,13 @@ private:
   static std::string requery(const std::string& url, const std::string& name,
                              const std::optional<std::string>& token) {
     std::string key = Struct::escurl(Value(name));
-    size_t at = url.find('?');
-    std::string out = url.substr(0, at);
+    const auto [base, query, fragment] = util::partUrl(url);
+    std::string out = base;
     std::string sep = "?";
     bool held = false;
-    for (size_t from = at; std::string::npos != from;) {
-      size_t end = url.find('&', from + 1);
-      std::string pair = url.substr(from + 1, std::string::npos == end ? end : end - from - 1);
+    for (size_t from = query.size() < 2 ? std::string::npos : 0; std::string::npos != from;) {
+      size_t end = query.find('&', from + 1);
+      std::string pair = query.substr(from + 1, std::string::npos == end ? end : end - from - 1);
       if (key != pair.substr(0, pair.find('='))) {
         out += sep + pair;
         sep = "&";
@@ -755,7 +756,7 @@ private:
       from = end;
     }
     if (token && !held) out += sep + key + "=" + Struct::escurl(Value(*token));
-    return out;
+    return out + fragment;
   }
 
   // The cookie header with the credential's cookie holding the token, every

@@ -333,11 +333,13 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     throw ctx.makeError("url_no_result", "Expected context result property to be defined.")
   }
 
-  var url = join(jtp(spec.base, spec.prefix, spec.path, spec.suffix), "/", true)
-  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+  let (route, asked, anchor) = partUrl(spec.path)
+  var tail = asked + anchor
+  var url = join(jtp(spec.base, spec.prefix, route, spec.suffix), "/", true)
   if spec.followed {
-    let path = spec.path.hasPrefix("/") ? spec.path.dropFirst() : Substring(spec.path)
-    url = spec.base + "/" + String(spec.base.isEmpty ? path.drop(while: { "/" == $0 }) : path)
+    let rest = route.hasPrefix("/") ? route.dropFirst() : Substring(route)
+    url = spec.base + "/" + String(spec.base.isEmpty ? rest.drop(while: { "/" == $0 }) : rest)
   }
   let resmatch = VMap()
 
@@ -347,8 +349,8 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
   // A followed link keeps its own ending, whatever the route's.
-  let slashed = (!spec.followed && (gp(ctx.point, "orig").asString?.hasSuffix("/") ?? false)) ||
-    spec.path.hasSuffix("/")
+  let orig = spec.followed ? "" : gp(ctx.point, "orig").asString ?? ""
+  let slashed = partUrl(orig).route.hasSuffix("/") || route.hasSuffix("/")
   if slashed, spec.suffix.isEmpty, !url.hasSuffix("/") {
     url += "/"
   }
@@ -368,6 +370,7 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
       }
       let pattern = "\\{" + escre(.string(key)) + "\\}"
       url = regexReplace(url, pattern, escurl(.string(text)))
+      tail = regexReplace(tail, pattern, escurl(.string(text)))
       resmatch.entries[key] = val
     }
   }
@@ -376,14 +379,16 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   // The base's own placeholders are server variables, resolved with the options.
   var base = spec.base
   while base.hasSuffix("/") { base.removeLast() }
-  let route = !base.isEmpty && url.hasPrefix(base) ? String(url.dropFirst(base.count)) : url
-  let unfilled = pathPlaceholders(route)
+  let filled = !base.isEmpty && url.hasPrefix(base) ? String(url.dropFirst(base.count)) : url
+  let unfilled = pathPlaceholders(filled + tail)
   if !unfilled.isEmpty {
     throw ctx.makeError("url_param_missing",
       "URL path has no value for " + unfilled.joined(separator: ", ") + ".")
   }
 
-  var qsep = "?"
+  let (_, own, fragment) = partUrl(tail)
+  url += own
+  var qsep = own.isEmpty ? "?" : own.hasSuffix("?") || own.hasSuffix("&") ? "" : "&"
   for item in items(.map(spec.query)) {
     let key = item[0].asString ?? ""
     let val = item[1]
@@ -399,7 +404,14 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   }
 
   result.resmatch = resmatch
-  return url
+  return url + fragment
+}
+
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+func partUrl(_ url: String) -> (route: String, query: String, fragment: String) {
+  let hash = url.firstIndex(of: "#") ?? url.endIndex
+  let mark = url[..<hash].firstIndex(of: "?") ?? hash
+  return (String(url[..<mark]), String(url[mark..<hash]), String(url[hash...]))
 }
 
 private let queryDelimiter: [String: String] = [

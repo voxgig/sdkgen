@@ -381,6 +381,29 @@ let () =
          ("http://h", "//other.test/a", "http://h//other.test/a");
          ("", "//other.test/a", "/other.test/a")]);
 
+  test "make_url.the_parameters_follow_the_query_a_path_holds" (fun () ->
+      let cl = client () in
+      List.iter (fun (path, query, want) ->
+          let ctx = mk_ctx cl "load" in
+          let sp = new_spec (jo [("base", Str "http://h"); ("path", Str path);
+                                 ("params", jo [("id", Str "u1")]); ("query", jo query)]) in
+          sp.sp_authquery <- ["api_key"];
+          let rt = new_result (empty_map ()) in
+          ctx.c_spec <- Some sp;
+          ctx.c_result <- Some rt;
+          (match cl.cl_utility.u_make_url ctx with
+           | (url, None) -> check_str path url want
+           | (_, Some e) -> check_str path e.err_code want);
+          if not (is_noval (getp rt.rt_resmatch "api_key")) then failwith "a credential in the match")
+        [("/x?page=2", [], "http://h/x?page=2");
+         ("/x?page=2", [("size", Str "5")], "http://h/x?page=2&size=5");
+         ("/x?page=2", [("api_key", Str "KEY01")], "http://h/x?page=2&api_key=KEY01");
+         ("/x?page=2#top", [("size", Str "5")], "http://h/x?page=2&size=5#top");
+         ("/x?", [("size", Str "5")], "http://h/x?size=5");
+         ("/x/?next=https://a/b", [], "http://h/x/?next=https://a/b");
+         ("/x/{id}?user={id}", [], "http://h/x/u1?user=u1");
+         ("/x?user={name}", [], "url_param_missing")]);
+
   test "json_read.surrogates" (fun () ->
       match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
       | Str s -> check_str "a pair is one character, a lone half U+FFFD" s
