@@ -11997,7 +11997,7 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     records: 12,
   },
   // An API whose one set sends a key beside another: no run-time name
-  // applies to it.
+  // applies to it, and the client refuses the secrets feature's own.
   {
     name: 'pair',
     server: 'two keys sent together',
@@ -12009,6 +12009,8 @@ main: kit: info: scheme: {
 main: kit: info: requirement: [ [ 'api_email', 'api_key' ] ]
 main: kit: config: auth: active: true
 `,
+    features: [...CLEAN_FEATURES, 'secrets'],
+    records: 3,
   },
   // A project that starts the secrets feature: what its chain resolved stays
   // on the feature, which a client of some targets holds by name.

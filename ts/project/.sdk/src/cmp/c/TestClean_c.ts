@@ -1207,12 +1207,11 @@ ${capability}int main(void) {
   {
     voxgig_value* providers = v_list();
     voxgig_list_push(voxgig_as_list(providers),
-                     cmap(2, "name", v_str("static"), "token", v_str("ZZTOKEN-feat456")));
+                     cmap(2, "name", v_str("ZZNAME-feat123"), "token", v_str("ZZTOKEN-feat456")));
     ${Name}SDK* featured = ${ident}_sdk_new(offline(canaried(false, cmap(1,
       "feature", cmap(3,
-        "secrets", cmap(3,
+        "secrets", cmap(2,
           "active", v_bool(false),
-          "name", v_str("ZZNAME-feat123"),
           "providers", providers),
         "rbac", cmap(2,
           "active", v_bool(false),
