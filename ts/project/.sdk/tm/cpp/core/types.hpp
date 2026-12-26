@@ -92,6 +92,7 @@ struct OptionEntry {
   Value unused = Value::undef();
   std::optional<OptionEarlier> earlier;
   Value dflt = Value::undef();
+  Value example = Value::undef();
   std::string feature;
   std::string key;
   Value (*derive)(const Value& options) = nullptr;

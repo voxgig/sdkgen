@@ -1775,7 +1775,7 @@ defmodule ProjectName.FeatureTest do
 
   # The validate feature's PreSpec, given what the lift left: a spec where
   # `audio` is a string, as the model types a binary field.
-  defp validate_lifted(sources, opts \\ %{}) do
+  defp validate_lifted(sources, opts \\ %{}, reqdata \\ ["title", "t"]) do
     seen = :counters.new(1, [])
     invalid = fn rec -> if S.jsonify(rec) =~ "SECRETAUDIO", do: :counters.add(seen, 1, 1) end
     h = harness([fspec("validate", Map.merge(%{"onInvalid" => invalid}, opts))])
@@ -1785,7 +1785,8 @@ defmodule ProjectName.FeatureTest do
     S.setprop(f, "spec", S.jm(["episode", S.jm(["op", S.jm(["create", S.jm([open, true, "title", str, "audio", str])])])]))
 
     ctx = S.jm(["op", S.jm(["name", "create", "entity", "episode"]), "entity", S.jm(["_name", "episode"]),
-      "reqdata", S.jm(["title", "t"]), "data", S.jm([]), "sources", sources, "out", S.jm([])])
+      "reqdata", S.jm(reqdata), "data", S.jm([]), "sources", sources,
+      "utility", h.utility, "out", S.jm([])])
 
     S.getprop(f, "PreSpec").(ctx)
     {S.getprop(S.getprop(ctx, "out"), "spec"), :counters.get(seen, 1)}
@@ -1806,6 +1807,23 @@ defmodule ProjectName.FeatureTest do
       {err, _} = validate_lifted(%{})
       assert err.code == "validate_failed"
       assert err.msg =~ "audio"
+    end
+  end
+
+  test "validate tells its callback of a wrong file, once and masked" do
+    if has?("validate") do
+      for mode <- ["throw", "report"], {title, count} <- [{"t", 1}, {5, 2}] do
+        me = self()
+        told = fn rec -> send(me, {:told, S.jsonify(rec), S.size(S.getprop(rec, "errs")),
+          S.getelem(S.getprop(rec, "errs"), 0), S.getprop(S.getprop(rec, "data"), "password")}) end
+        {err, _} = validate_lifted(%{"audio" => 7}, %{"mode" => mode, "onInvalid" => told},
+          ["title", title, "password", "hunter22"])
+        assert (mode == "report") == (err == nil)
+        assert_received {:told, text, ^count, first, "[redacted]"}
+        assert first =~ "audio to be file content"
+        refute text =~ "hunter22"
+        refute_received {:told, _, _, _, _}
+      end
     end
   end
 

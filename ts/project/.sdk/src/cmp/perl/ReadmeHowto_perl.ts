@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -27,7 +27,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `$ENV{'${env}'}`])
   // One option per line, a nested block on its key's line.
-  const fetchClient = `${model.const.Name}SDK->new({` + optionPairs(model, [...credential,
+  const fetchClient = `${model.const.Name}SDK->new({` + clientPairs(model, target, LANG, [...credential,
     ['base', "'http://localhost:8080'"], ['system.fetch', '$mock_fetch']])
     .map(([k, v]) => '\n    ' + perlStringLiteral(k) + ' => ' + (Array.isArray(v) ? perlObject(v) : v) + ',')
     .join('') + '\n})'

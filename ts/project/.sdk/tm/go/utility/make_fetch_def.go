@@ -2,8 +2,11 @@ package utility
 
 import (
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+
+	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
 )
@@ -27,6 +30,7 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	spec.Url = url
+	dropUnusedType(ctx, spec)
 
 	fetchdef := map[string]any{
 		"url":     url,
@@ -66,6 +70,16 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	return fetchdef, nil
+}
+
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+func dropUnusedType(ctx *core.Context, spec *core.Spec) {
+	kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
+	bare := nil == spec.Body && ("DELETE" == spec.Method || "none" == kind)
+	if bare && !slices.Contains(OwnNames(ctx), placed("header", "content-type")) {
+		core.DropHeaders(spec.Headers, "content-type")
+	}
 }
 
 // A body streamed from its sources: sized where every part is, and opened

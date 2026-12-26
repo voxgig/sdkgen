@@ -4,7 +4,6 @@ local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local optionmod = require("utility.option")
-local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
 
 -- A list, load or remove routed to a method with a body sends the match
@@ -73,15 +72,12 @@ local function encode_body(ctx, kind, data)
 end
 
 -- The definition declares no body, so one goes out only where the call gives more
--- than the operation's arguments. Without one, no content type is left to declare it.
-local function undeclared_body(ctx, body)
-  if not vs.isempty(body) then
-    return body
+-- than the operation's arguments.
+local function undeclared_body(body)
+  if vs.isempty(body) then
+    return nil
   end
-  if ctx.spec ~= nil and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
-    helpers.drop_headers(ctx.spec.headers, { "content-type" })
-  end
-  return nil
+  return body
 end
 
 -- Answers the body, or nil and an error for make_spec to raise.
@@ -132,7 +128,7 @@ local function prepare_body_util(ctx)
   end
 
   if kind == "none" then
-    return undeclared_body(ctx, body)
+    return undeclared_body(body)
   end
   return body
 end

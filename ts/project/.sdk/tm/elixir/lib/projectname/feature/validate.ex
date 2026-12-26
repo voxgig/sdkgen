@@ -81,7 +81,7 @@ defmodule ProjectName.Feature.Validate do
 
       if opspec != nil do
         {checked, data, contenterrs} = lifted_content(ctx, opspec, payload(ctx, opname))
-        errs = contenterrs ++ check(f, ctx, data, checked, "request")
+        errs = check(f, ctx, data, checked, "request", contenterrs)
 
         if errs != [] and S.getprop(f, "mode") != "report" do
           err =
@@ -284,7 +284,7 @@ defmodule ProjectName.Feature.Validate do
   # One validate call. Errors are COLLECTED, never raised: S.validate raises on
   # the first failure unless given an `errs` list, and a caller fixing a
   # payload wants every problem with it, not the first one.
-  defp check(f, ctx, data, spec, direction) do
+  defp check(f, ctx, data, spec, direction, prior \\ []) do
     errs = S.jt([])
 
     try do
@@ -300,7 +300,8 @@ defmodule ProjectName.Feature.Validate do
     end
 
     n = S.size(errs)
-    msgs = if n == 0, do: [], else: Enum.map(0..(n - 1), fn i -> to_string(S.getelem(errs, i)) end)
+    found = if n == 0, do: [], else: Enum.map(0..(n - 1), fn i -> to_string(S.getelem(errs, i)) end)
+    msgs = prior ++ found
 
     cb = S.getprop(Feature.opts(f), "onInvalid")
 
@@ -310,18 +311,21 @@ defmodule ProjectName.Feature.Validate do
       # returns.
       try do
         cb.(
-          S.jm([
-            "entity",
-            entity_of(ctx),
-            "op",
-            opname_of(ctx),
-            "direction",
-            direction,
-            "errs",
-            errs,
-            "data",
-            data
-          ])
+          Feature.clean(
+            ctx,
+            S.jm([
+              "entity",
+              entity_of(ctx),
+              "op",
+              opname_of(ctx),
+              "direction",
+              direction,
+              "errs",
+              S.jt(msgs),
+              "data",
+              data
+            ])
+          )
         )
       rescue
         _e -> nil

@@ -6151,8 +6151,10 @@ beyond [the safe path](#the-safe-path). Read the part that names your project:
 | publishes a `lua` or `perl` SDK, or names its rockspec | [Install a `lua` or `perl` SDK as a package](#install-a-lua-or-perl-sdk-as-a-package) |
 | marks an option `required`, or gives an option of a feature a `default` | [A feature's required option is asked for only where the feature is on](#a-features-required-option-is-asked-for-only-where-the-feature-is-on) |
 | sets a credential of its own in a cookie or in the query | [Expect a credential you set in a cookie or in the query to go out](#expect-a-credential-you-set-in-a-cookie-or-in-the-query-to-go-out) |
+| has an API definition that names the API's own key, or a header of `main.kit.config.headers`, as a parameter of its operations | [Leave out what the client sends by itself](#leave-out-what-the-client-sends-by-itself) |
 | passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
-| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
+| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK, or a `DELETE` without one from any SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
+| gives the `validate` feature a `sink` | [Expect a `validate` sink to be called for a wrong file, with masked values](#expect-a-validate-sink-to-be-called-for-a-wrong-file-with-masked-values) |
 | runs a `c`, `cpp`, `lua`, `java`, `scala`, `clojure` or `csharp` SDK in a language other than English | [Send the same request in every language](#send-the-same-request-in-every-language) |
 
 ### Move apidef to 11 with this release, not before
@@ -6421,6 +6423,33 @@ main: kit: option: region: { type: '`$STRING`', required: true }
 A client that leaves out such an option is now refused with `option_required`,
 naming it, and a client in test mode is made without it.
 
+### The generated tests and examples set each required option
+
+Marking an option `required` broke the tests that an SDK is generated with, and
+the examples in its README: both made clients without the option outside test
+mode, and each of those was refused. Every one now sets it, in all twenty
+languages and in `py-data`, so the suite of a project that requires an option
+passes.
+
+The value is one that the option's `type` takes, such as `1` for a number. If
+your API or your project needs a better one, write it as the record's `example`,
+a key that is new here:
+
+```aontu
+main: kit: option: region: {
+  type: '`$STRING`', required: true, example: 'eu-west-1'
+}
+```
+
+[The model reference](../reference/model.md#what-an-example-gives-a-required-option)
+lists the values the generator picks, and the options that get none. If you
+changed a test or a component under `.sdk/` to set the option yourself, you can
+take that change out.
+
+The documents also say what a client needs: the client options table marks each
+required option, and the section of a feature names those it asks for while the
+feature is on.
+
 ### Set the default of a feature's option in the feature's config
 
 A `default` on the record of a feature's option changed no client, because a
@@ -6450,12 +6479,16 @@ parameter, such as `api_key`. An application can set that cookie or parameter
 itself. It now follows the rule that 5.5.0 gave
 [a credential header](#expect-a-callers-credential-header-to-go-out-in-any-case):
 a request carries the client's own credential where the client holds one, and
-otherwise what the caller wrote. What a call passes itself goes out either way:
+otherwise what the caller wrote. What a call passes itself goes out either way,
+unless it is a query argument that the operation declares. Earlier versions
+asked for that argument on every call where the API definition requires it, so
+the client's own credential takes its place where the client holds one:
 
 | Where the application sets it | The client places no credential | The client places a credential |
 | --- | --- | --- |
 | For every request: a cookie in the client's `headers` option, or a parameter in its `params` option | Goes out as written. It was removed. | Gives way to the credential, as before. |
-| For one call: a cookie in the `headers` of the call's control or of `direct()`, a parameter in the `query` of `direct()`, or an argument that the operation declares | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
+| For one call: a query argument that the operation declares | Goes out as written. It was removed. | Gives way to the credential, as before. |
+| For one call: a cookie in the `headers` of the call's control or of `direct()`, a cookie argument that the operation declares, or a parameter in the `query` of `direct()` | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
 
 A client places no credential where it holds none, where `auth.active` is
 `false`, and where its scheme signs and the `hmac` feature is off. So a client
@@ -6482,6 +6515,64 @@ These follow from the rule, or go with it:
 [The model reference](../reference/model.md#sets-of-schemes) gives the rule for a
 set of several schemes.
 
+### Leave out what the client sends by itself
+
+An API definition can name its key twice: as the security scheme, and as a
+parameter that each operation requires. The client sends its own key by itself,
+in a header, a cookie or the query. It does the same with a header that the
+project sets for every request in `main.kit.config.headers`, such as
+`X-Version`. Yet a call that left such a parameter out could reach another
+route, because the parameter was among the names that choose one. Here each
+route of the operation requires the key:
+
+| The call | Before | Now |
+| --- | --- | --- |
+| `list({ author_id: 'a1' })` | `/books?author_id=a1` | `/authors/a1/books` |
+| `list({ author_id: 'a1', api_key: 'KEY01' })` | `/authors/a1/books` | the same |
+| `list()` | `/books` | the same |
+| `list({ $action: 'latest' })` | refused with `point_no_match` | `/books/latest` |
+
+An argument that the client sends by itself does not choose the route now, so a
+call goes where the same call with that argument went already. It still chooses
+where its route would otherwise take the calls of another. Where `/mine/books`
+requires the key and `/books` does not, `list({ api_key: 'KEY01' })` reaches the
+first, and `list()` the second.
+
+A key that the definition requires in the query was also a required member of
+the request's type, and each example passed one. Now it is an optional member,
+and no example, no README and no help of the command line or the MCP server asks
+for it. What an application can notice:
+
+- **A typed call in `go` that sets the member does not compile.** An optional
+  member is a pointer there, so leave the key to the client, or pass its
+  address:
+
+  ```go
+  // before
+  book.ListTyped(entity.BookListMatch{ApiKey: "KEY01"}, nil)
+
+  // after
+  key := "KEY01"
+  book.ListTyped(entity.BookListMatch{ApiKey: &key}, nil)
+  ```
+
+  The member of a `rust` or a `swift` type is optional as well. Code of your
+  own that reads it has to change, and in `rust` code that builds the type too.
+  In every other language a call that passes the key stays as it is.
+- With the `validate` feature on, a call without the key is not refused.
+- A client in test mode compares the key with no record. A seed that holds an
+  `api_key` for this reason alone can lose it.
+
+A component of your own under `.sdk` that reads the names in a point's `q.exist`
+calls [`pointSelect`](../reference/api.md#typing-helpers) instead, which leaves
+these arguments out.
+
+### The C++ SDK takes a kind for a scheme without a name
+
+`auth.scheme` chooses a scheme by its name, or by a kind that one scheme alone
+has. Where the model gives that scheme no name, the C++ SDK refused the kind with
+`scheme_unknown`. It now sends the scheme, as every other target does.
+
 ### Expect a path to keep the query it holds
 
 The `path` of a `direct()` or `prepare()` call can hold a query, and so can a
@@ -6494,7 +6585,8 @@ that the path holds, and a fragment ends the URL:
 | --- | --- | --- |
 | `path: '/x?page=2'` | `/x?page=2` | `/x?page=2` |
 | `path: '/x?page=2', query: { size: 5 }` | `/x?page=2?size=5` | `/x?page=2&size=5` |
-| `path: '/x?page=2'`, where the API takes a credential in the query | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?page=2'`, where the API takes its credential in `api_key` | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?api_key=OWN'`, where the API takes its credential in `api_key` | `/x?api_key=OWN?api_key=KEY01` | `/x?api_key=OWN` |
 | `path: '/x?page=2#top', query: { size: 5 }` | `/x?page=2#top?size=5` | `/x?page=2&size=5#top` |
 | `path: '/x?next=https://a/b'` | `/x?next=https:/a/b` | `/x?next=https://a/b` |
 
@@ -6516,6 +6608,26 @@ In `elixir`, whose HTTP client refuses a `POST` or a `PATCH` without a body, suc
 a request failed. It is now sent, with an empty one. In `rb`, such a request
 declared its empty body as a form where it had no `Content-Type`, and now
 declares none.
+
+In every target, a `DELETE` without a body no longer states the client's
+`Content-Type`, because Fastify 5 answers `400` to an empty body that is declared
+as JSON. A `Content-Type` that the call passes in its own `headers` still goes
+out.
+
+### Expect a `validate` sink to be called for a wrong file, with masked values
+
+The `sink` of the `validate` feature is now called for a file field that holds
+something other than file content. Before, the sink was not called: the
+operation failed without it, and with `mode: 'report'` the request was sent and
+nothing said so. `go` and `py` called theirs already. An operation with a wrong
+file and a wrong field calls the sink once, with both errors.
+
+The record the sink receives is now a masked copy, as the record of every other
+feature is. A value under a name such as `password` or `token` reads
+`[redacted]` there, and so does a value the client holds as a secret. If your
+sink reads such a value, read it from the data your code passed instead, or name
+the keys to mask in the client's [`clean.keys`](../explanation/secret-redaction.md)
+option.
 
 ### Send the same request in every language
 

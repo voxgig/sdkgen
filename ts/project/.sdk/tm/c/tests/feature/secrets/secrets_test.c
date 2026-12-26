@@ -1820,6 +1820,14 @@ static ProjectNameSDK* sdk_in(Rec* r, int state, voxgig_value* given) {
   return live(r, fopts, 0 == state ? with_cred(cred("HELDKEY01", "PASS01"), given) : given);
 }
 
+// A value that went out as a credential is one the cleaned copies mask.
+static bool registered(ProjectNameSDK* sdk, const char* value) {
+  char* cleaned = voxgig_jsonify(clean_util(sdk_get_root_ctx(sdk), cmap(1, "probe", v_str(value))), NULL);
+  bool masked = NULL == strstr(cleaned, value);
+  free(cleaned);
+  return masked;
+}
+
 // An operation that declares the scheme's name as an argument, which its match
 // gives or not, through the steps it takes to its request.
 static void operate(ProjectNameSDK* sdk, voxgig_value* scheme, voxgig_value* reqmatch) {
@@ -1857,10 +1865,11 @@ static void t_what_a_call_passes_itself_goes_out_as_passed(void) {
         sdk_direct(sdk, calls[c], &err);
         CHECK(NULL == err, which);
       }
-      operate(sdk, scheme, cmap(1, cred_name(), v_str("OWN01")));
+      // A query argument is not the call's own.
+      if (!query) operate(sdk, scheme, cmap(1, cred_name(), v_str("OWN01")));
 
       CHECK_INT_EQ(r->token, 0, which);
-      CHECK_INT_EQ(r->api, 3, which);
+      CHECK_INT_EQ(r->api, query ? 2 : 3, which);
       for (int i = 0; i < r->api; i++) {
         char* value = carried(r, api_call(r, i), scheme);
         CHECK_STR_EQ(value, "OWN01", which);
@@ -1877,15 +1886,19 @@ static void t_what_the_client_sets_gives_way_to_a_credential_alone(void) {
   int sent = 0, replaced = 0;
   char which[256];
   voxgig_value* scheme = owned();
+  // A query argument does as the client's own parameter.
+  bool query = 1 == way_count(scheme);
   for (int on = 1; 0 <= on; on--) {
     for (int state = 0; state < 4; state++) {
-      for (int w = 0; w < way_count(scheme); w++) {
+      for (int w = 0; w < way_count(scheme) + (query ? 1 : 0); w++) {
+        bool argued = w == way_count(scheme);
         snprintf(which, sizeof(which), "the client's %s: auth %s, %s, %d", cred_in(), on ? "on" : "off",
           STATES[state], w);
-        voxgig_value* given = with_way(v_map(), scheme, "OWN01", w);
+        voxgig_value* given = argued ? v_map() : with_way(v_map(), scheme, "OWN01", w);
         if (!on) place(given, "auth", cmap(1, "active", v_bool(false)), false);
         Rec* r = rec_new();
-        operate(sdk_in(r, state, given), scheme, NULL);
+        ProjectNameSDK* sdk = sdk_in(r, state, given);
+        operate(sdk, scheme, argued ? cmap(1, cred_name(), v_str("OWN01")) : NULL);
 
         bool bought = on && 3 == state;
         bool held = on && 1 != state;
@@ -1905,6 +1918,7 @@ static void t_what_the_client_sets_gives_way_to_a_credential_alone(void) {
           }
           free(value);
         }
+        CHECK(!argued || held != registered(sdk, "OWN01"), which);
       }
     }
   }

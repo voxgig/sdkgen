@@ -52,7 +52,8 @@ The `clean` utility applies both layers, and every egress calls it:
   the [`debug` trace](../reference/features.md#debug) counts it. The
   payload stays readable in `spec.body`, masked field by field.
 - The default serialisation of the context, the error and the client.
-- The record each diagnostic feature hands to its sink, buffer, or logger.
+- The record each diagnostic feature hands to its sink, buffer, or logger,
+  and the one `validate` hands to its sink.
 
 Inside the pipeline data stays raw. A hook must see the real header to add
 its own beside it, and a transport wrapper must send the real credential.

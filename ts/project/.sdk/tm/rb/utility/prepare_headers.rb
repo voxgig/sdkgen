@@ -163,20 +163,19 @@ module ProjectNameUtilities
       (given.call(query) + path_query(path).map(&:first)).map { |name| placed("query", name) }
   end
 
-  # The names a call passes itself: in its headers, in the arguments its
-  # operation declares, and in the query of a direct call or of the path.
+  # The names a call passes itself: in its headers, in the header and cookie
+  # arguments its operation declares, and in the query of a direct call or of
+  # the path. A query argument gives way to the client's credential: the types
+  # name it, so a call may pass a placeholder there.
   # @param ctx [ProjectNameContext]
   # @return [Array<String>]
   def self.own_names(ctx)
     given = ->(kind) { call_args(ctx, kind).reject { |arg| arg[2].nil? }.map { |arg| arg.drop(1) } }
     cookies = given.call("cookie").map { |wire, val| cookie_pair(wire, val) }
-    # The arguments of a GraphQL operation are variables of its body.
-    query = "graphql" == ProjectNameStruct.getprop(ctx.point, "kind") ? [] : given.call("query")
     direct = (ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["direct"] : nil) || {}
     call = ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil
     given.call("header").map { |wire, _val| placed("header", wire) } +
       cookie_names(cookie_keep(cookies.join(";"), [])) +
-      query.map { |wire, _val| placed("query", wire) } +
       names_in(call, direct["query"], direct["path"] || ProjectNameStruct.getprop(ctx.point, "orig"))
   end
 
@@ -251,28 +250,49 @@ module ProjectNameUtilities
     take_out(headers, credential_names(ctx, config_sets(ctx).first(1)) - own - scheme_names(ctx, lacking, lone))
   end
 
-  # A value the caller sends under a scheme's name is a credential: a redirect
-  # to another origin and a cleaned copy drop only what the registry knows.
   # @param ctx [ProjectNameContext]
-  def self.register_caller(ctx)
+  # @param names [Array<String>]
+  # @param where [String]
+  # @param name [String]
+  # @param values [Array<Object>]
+  def self.register_named(ctx, names, where, name, *values)
+    return unless names.include?(placed(where, name))
+    values.compact.each { |val| ctx.utility.clean_add.call(ctx, ProjectNameStruct.stringify(val)) }
+  end
+
+  # A value the caller sends under a scheme's name is a credential: a redirect
+  # to another origin and a cleaned copy drop only what the registry knows. A
+  # parameter the call does not pass itself may yet give way to what the
+  # secrets feature resolves, so that feature registers those it leaves.
+  # @param ctx [ProjectNameContext]
+  # @param own [Array<String>]
+  def self.register_caller(ctx, own)
     names = credential_names(ctx, config_sets(ctx))
-    add = lambda do |where, name, *values|
-      next unless names.include?(placed(where, name))
-      values.compact.each { |val| ctx.utility.clean_add.call(ctx, ProjectNameStruct.stringify(val)) }
-    end
     spec = ctx.spec
-    (spec.headers || {}).each { |name, val| add.call("header", name, val) }
+    (spec.headers || {}).each { |name, val| register_named(ctx, names, "header", name, val) }
     sent_cookies(spec.headers, []).each do |cookie|
       name, value = parted(cookie)
-      add.call("cookie", name, value, unescaped(value))
+      register_named(ctx, names, "cookie", name, value, unescaped(value))
     end
-    (spec.query || {}).each { |name, val| add.call("query", name, val) }
-    path_query(spec.path).each do |name, value|
+    resolves = true == feature_option(ctx, "secrets", "active")
+    (spec.query || {}).each do |name, val|
+      register_named(ctx, names, "query", name, val) if !resolves || own.include?(placed("query", name))
+    end
+    register_query(ctx, spec.path, spec.params)
+  end
+
+  # Registers what the query of a URL or a path carries under a scheme's name.
+  # @param ctx [ProjectNameContext]
+  # @param url [String]
+  # @param params [Hash, nil]
+  def self.register_query(ctx, url, params = nil)
+    names = credential_names(ctx, config_sets(ctx))
+    path_query(url).each do |name, value|
       param = value[/\A\{(.*)\}\z/, 1]
       if param.nil?
-        add.call("query", name, value, unescaped(value))
+        register_named(ctx, names, "query", name, value, unescaped(value))
       else
-        add.call("query", name, ProjectNameStruct.getprop(spec.params, param))
+        register_named(ctx, names, "query", name, ProjectNameStruct.getprop(params, param))
       end
     end
   end

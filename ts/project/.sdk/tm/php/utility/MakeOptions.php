@@ -68,8 +68,9 @@ class ProjectNameMakeOptions
     // list among them, replaces what is beneath it.
     private static function overlay(mixed $base, mixed $over): mixed
     {
-        // An empty array over a map is an empty map, which adds nothing.
-        if ([] === $over && self::is_map($base)) {
+        // An empty map adds nothing to a map, which has to stay one: an empty array
+        // reads as a list below.
+        if (self::is_map($base) && (is_array($over) || $over instanceof \stdClass) && [] === (array)$over) {
             return $base;
         }
         if (!self::is_map($base) || !self::is_map($over)) {

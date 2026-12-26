@@ -1193,7 +1193,7 @@ class SecretsFeatureTest < Minitest::Test
         }
         # The scheme the stub reads, which a refresh value alone would not choose
         # where a scheme of its own holds it.
-        opts["auth"] = { "scheme" => SCHEME["name"] } unless SCHEME.nil?
+        opts["auth"] = { "scheme" => SCHEME["name"] } unless SCHEME.nil? || SCHEME["name"].to_s.empty?
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
         ProjectNameTestRunner.extended_client(keyed(opts))
       end
@@ -1741,6 +1741,11 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # Whether a value that went out as a credential is one the cleaned copies mask.
+  def registered(client, value)
+    !client.get_utility.clean.call(client.get_root_ctx, { "probe" => value }).inspect.include?(value)
+  end
+
   # An operation that declares the scheme's name as an argument, which its match
   # gives or not, through the steps it takes to its response.
   def operate(client, scheme, match = nil)
@@ -1765,10 +1770,11 @@ class SecretsFeatureTest < Minitest::Test
         calls = "query" != CREDIN ? [{ "ctrl" => way }, way] :
           [{ "query" => { CREDNAME => "OWN01" } }, { "path" => "/thing?#{CREDNAME}=OWN01" }]
         calls.each { |call| client.direct({ "path" => "/thing" }.merge(call)) }
-        operate(client, OWNED, { CREDNAME => "OWN01" })
+        # A query argument is not the call's own.
+        operate(client, OWNED, { CREDNAME => "OWN01" }) if "query" != CREDIN
 
         assert_empty wire.token, "#{state}: a token was bought"
-        assert_equal 3, wire.api.length, "#{state}: a refusal was retried"
+        assert_equal "query" == CREDIN ? 2 : 3, wire.api.length, "#{state}: a refusal was retried"
         own += wire.api.length
         wire.api.each do |call|
           assert_equal "OWN01", SecretsFeatureTest.carried(call, OWNED), "#{state}: #{way}"
@@ -1781,14 +1787,16 @@ class SecretsFeatureTest < Minitest::Test
 
   def test_what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else
     seen = { true => 0, false => 0 }
-    ways = SecretsFeatureTest.ways(OWNED, "OWN01")
-    [{}, { "auth" => OFF }].product(%w[option empty key token], ways).each do |auth, state, way|
+    given = SecretsFeatureTest.ways(OWNED, "OWN01").map { |way| [way, {}] }
+    # A query argument does as the client's own parameter.
+    given << [{}, { CREDNAME => "OWN01" }] if "query" == CREDIN
+    [{}, { "auth" => OFF }].product(%w[option empty key token], given).each do |auth, state, (way, match)|
       with_chain(state, auth.merge(way)) do |wire, client|
-        operate(client, OWNED)
+        operate(client, OWNED, match)
 
         held = auth.empty? && "empty" != state
         refused = held && "token" == state
-        which = "#{auth} #{state}: #{way}"
+        which = "#{auth} #{state}: #{way} #{match}"
         assert_equal refused ? 2 : 0, wire.token.length, which
         assert_equal refused ? 2 : 1, wire.api.length, which
         pass = "option" == state ? "PASS01" : ""
@@ -1797,6 +1805,7 @@ class SecretsFeatureTest < Minitest::Test
           assert_equal value, SecretsFeatureTest.carried(call, OWNED), which
           seen[held] += 1
         end
+        assert_equal !held, registered(client, "OWN01"), which unless match.empty?
       end
     end
     puts "secrets: the client's #{CREDIN} sent on #{seen[false]} request(s), replaced on #{seen[true]}"
@@ -1817,6 +1826,7 @@ class SecretsFeatureTest < Minitest::Test
 
       assert_equal [credential("REVOCABLE01"), "OWN01", "OWN01"],
         wire.api.map { |call| SecretsFeatureTest.carried(call, OWNED) }, way.inspect
+      assert registered(client, "OWN01"), way.inspect
       next if "cookie" != CREDIN
       wire.api.each { |call| assert_includes SecretsFeatureTest.values_of(call, "cookie").join, "theme=dark", way.inspect }
     end

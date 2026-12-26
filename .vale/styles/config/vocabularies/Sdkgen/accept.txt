@@ -150,6 +150,7 @@ Gradle
 MSBuild
 accessor
 accessors
+[Nn]amespaces?
 backquoted
 codec
 codecs

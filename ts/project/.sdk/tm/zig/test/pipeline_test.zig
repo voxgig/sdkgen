@@ -301,17 +301,55 @@ fn undeclaredBodySpec(data: Value, call: Value) !*sdk.Spec {
     });
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
-    const headers = h.omap();
-    if (call == .object) {
-        for (h.keysof_vec(call)) |key| h.setp(headers, key, h.getp(call, key));
-    } else {
-        h.setp(headers, "content-type", h.vstr("application/json"));
-    }
-    const spec = sdk.Spec.make(h.jo(&.{.{ "headers", headers }}));
+    const spec = reqSpec();
+    spec.headers = ownHeaders(call);
     ctx.spec = spec;
     spec.params = sdk.utilmod.prepare_params_util(ctx);
     spec.body = try sdk.utilmod.prepare_body_util(ctx);
+    _ = try sdk.utilmod.make_fetch_def_util(ctx);
     return spec;
+}
+
+// The call's own headers, or else the client's.
+fn ownHeaders(call: Value) Value {
+    if (call != .object) return h.jo(&.{.{ "content-type", h.vstr("application/json") }});
+    const headers = h.omap();
+    for (h.keysof_vec(call)) |key| h.setp(headers, key, h.getp(call, key));
+    return headers;
+}
+
+fn sentHeaders(method: []const u8, body: Value, plan: ?*sdk.binary.BodyPlan, call: Value) ![]const u8 {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.ctrl.headers = call;
+    ctx.plan = plan;
+    const spec = reqSpec();
+    spec.method = method;
+    spec.body = body;
+    spec.headers = ownHeaders(call);
+    ctx.spec = spec;
+    return h.jsonify_compact(h.getp(try sdk.utilmod.make_fetch_def_util(ctx), "headers"));
+}
+
+test "pipeline make_fetch_def: a DELETE without a body states no content type" {
+    try testing.expectEqualStrings("{}", try sentHeaders("DELETE", vnull(), null, vnull()));
+}
+
+test "pipeline make_fetch_def: a DELETE without a body keeps the content type its call passes" {
+    const own = h.jo(&.{.{ "Content-Type", h.vstr("text/plain") }});
+    try testing.expectEqualStrings("{\"Content-Type\":\"text/plain\"}", try sentHeaders("DELETE", vnull(), null, own));
+}
+
+test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as a GET does without one" {
+    const kept = "{\"content-type\":\"application/json\"}";
+    const given = h.jo(&.{.{ "x", h.vnum(1) }});
+    try testing.expectEqualStrings(kept, try sentHeaders("DELETE", given, null, vnull()));
+    const plan = sdk.binary.BodyPlan.make(&.{.{ .bytes = "x" }}, null);
+    try testing.expectEqualStrings(
+        "{\"content-type\":\"application/json\",\"content-length\":\"1\"}",
+        try sentHeaders("DELETE", vnull(), plan, vnull()),
+    );
+    try testing.expectEqualStrings(kept, try sentHeaders("GET", vnull(), null, vnull()));
 }
 
 test "pipeline prepare_body: undeclared, the arguments go out without one" {
@@ -736,7 +774,7 @@ test "pipeline prepare_auth: auth switched off places no credential" {
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 test "pipeline prepare_auth: replaces the caller's credential, and what a call passes stays" {
     try plAuthKeyed();
     const opts = plKeyed("K", h.jo(&.{.{ "auth", plAuth("") }})) orelse return;
@@ -761,7 +799,7 @@ test "pipeline prepare_auth: replaces the caller's credential, and what a call p
     }
     const arg = h.jo(&.{ .{ "name", h.vstr("own") }, .{ "orig", h.vstr(name) } });
     const matches = [_]Value{ h.omap(), h.jo(&.{.{ "own", h.vstr("stale") }}) };
-    for (matches, [_]Value{ wanted, seeded }) |match, want| {
+    for (matches, [_]Value{ wanted, if (cred.query) wanted else seeded }) |match, want| {
         const client = sdk.test_sdk(vnull(), fh.at_path(opts));
         const utility = client.get_utility();
         const ctx = plCtx(client, utility, null);
@@ -840,15 +878,22 @@ test "pipeline prepare_auth: each scheme sends the options its slots bind" {
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn makeOptsFeature(feature: Value) *sdk.Context {
+    const opts = fh.at_path(h.jo(&.{.{ "feature", feature }}));
+    const server_name = sdk.option.walk(opts, fh.path_of("server.name"));
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
-        .options = fh.at_path(h.jo(&.{.{ "feature", feature }})),
+        .options = opts,
         .config = h.jo(&.{
             .{ "options", h.omap() },
+            .{ "servers", h.ja(&.{h.jo(&.{
+                .{ "name", server_name },
+                .{ "url", h.vstr("https://order.example.test") },
+            })}) },
             .{ "feature", h.jo(&.{
                 .{ "cache", h.omap() },
                 .{ "metrics", h.omap() },
@@ -861,13 +906,17 @@ fn makeOptsFeature(feature: Value) *sdk.Context {
     return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 fn orderJoin(ctx: *sdk.Context) []const u8 {
     const order = sdk.option.held(ctx, &sdk.option.DERIVED.featureorder);
     var out: std.ArrayList(u8) = .empty;
     if (order == .array) {
-        for (order.array.data.items, 0..) |v, i| {
-            if (i > 0) out.appendSlice(h.A(), ",") catch {};
-            if (v == .string) out.appendSlice(h.A(), v.string) catch {};
+        for (order.array.data.items) |v| {
+            if (v != .string) continue;
+            if (!h.veq(sdk.option.feature_option(ctx, v.string, "active"), h.vbool(true))) continue;
+            if (out.items.len > 0) out.appendSlice(h.A(), ",") catch {};
+            out.appendSlice(h.A(), v.string) catch {};
         }
     }
     return out.toOwnedSlice(h.A()) catch "";
@@ -894,7 +943,7 @@ test "pipeline feature order: array is explicit" {
 
 test "pipeline feature order: map without test is sorted" {
     const opts = makeOptsFeature(h.jo(&.{
-        .{ "retry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "jitter", h.vbool(false) } }) },
+        .{ "retry", h.jo(&.{.{ "active", h.vbool(true) }}) },
         .{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) },
     }));
     try testing.expect(std.mem.eql(u8, orderJoin(opts), "cache,retry"));
@@ -1431,7 +1480,8 @@ test "construction keyless: a client's header replaces a default whatever its ca
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 test "construction keyless: what a call passes replaces the client's whatever a header's case" {
     const placing = fh.placers(firstSet());
     const lone = 1 == fh.schemes_of(firstSet()).len;
@@ -1459,8 +1509,11 @@ test "construction keyless: what a call passes replaces the client's whatever a 
             try testing.expectEqualStrings(passed, h.stringify(call[1]));
             if (0 < at) try expectRegistered(out.client, "CALL01");
             const argued = try answer401(given, scheme, h.jo(&.{.{ name, h.vstr("CALL01") }}));
-            try expectCarried(argued.wire, scheme, "CALL01");
-            sent += 2;
+            const yields = 2 == at and std.mem.eql(u8, fh.sent_at(scheme).where, "query");
+            try expectCarried(argued.wire, scheme, if (yields) "KEYED01" else "CALL01");
+            const cleaned = sdk.utilmod.clean_str_util(argued.client.get_root_ctx(), "CALL01");
+            if (yields) try testing.expectEqualStrings("CALL01", cleaned);
+            sent += if (yields) @as(usize, 1) else 2;
         }
     }
     std.debug.print("call: what a call passed went out {d} time(s)\n", .{sent});
@@ -1983,7 +2036,7 @@ fn activePath(name: []const u8) ![]const u8 {
 
 // Options for a live client that turns each of these features on.
 fn turningOn(features: []const []const u8, testmode: bool) !Value {
-    const opts = fh.at_path(h.jo(&.{
+    const opts = fh.as_given(h.jo(&.{
         .{ "base", h.vstr("https://required.example.test") },
         .{ "auth", fh.auth_off() },
     }));
@@ -2341,7 +2394,7 @@ test "construction: refuses a value given where an option takes a map" {
         sdk.option.place(given, sdk.option.path("base"), h.vstr(KEYLESS_BASE));
         sdk.option.place(given, at, h.omap());
         sdk.option.place(given, sdk.option.path("auth.active"), h.vbool(false));
-        const client = switch (sdk.SDK.new(given)) {
+        const client = switch (sdk.SDK.new(fh.filled(given))) {
             .ok => |c| c,
             .err => |e| {
                 std.debug.print("an empty {s}: {s}\n", .{ at, e.msg });

@@ -22,7 +22,7 @@ use crate::utility::option::{
     slot_id,
 };
 use crate::utility::prepare_headers::{
-    drop_caller, drop_headers, own_names, scheme_names, sent_cookies, set_cookies,
+    drop_caller, drop_headers, own_names, register_query, scheme_names, sent_cookies, set_cookies,
 };
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
@@ -766,15 +766,22 @@ fn transport(
         let owned = s.target.map_or(false, |i| owns(&s, &own, &s.schemes[i]));
         (owned, owned && s.lone && s.initerr.is_none(), s.exchange.is_some())
     };
+    let register = |url: &str| {
+        if let Some(rootctx) = state.borrow().rootctx.upgrade() {
+            register_query(&rootctx, url, &Value::Noval);
+        }
+    };
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
     if alone {
+        register(url);
         return inner(ctx, url, fetchdef);
     }
     resolve(state)?;
     renew(state);
 
     let sent = place(state, &own, url, fetchdef);
+    register(&sent);
 
     // A refusal of the call's own credential is not one of an expired token.
     if !exchanging || owned {

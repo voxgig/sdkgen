@@ -5,7 +5,6 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_bool, get_str, getp, setp};
 use crate::utility::binary::{bytes_body, lift_sources, BodyPlan, Lifted, PlanPart};
 use crate::utility::media::{is_raw_request, RAW_BODY};
-use crate::utility::prepare_headers::{drop_headers, own_names, placed};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -33,25 +32,20 @@ pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     };
 
     Ok(if "none" == kind {
-        undeclared_body(ctx, body)
+        undeclared_body(body)
     } else {
         body
     })
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-fn undeclared_body(ctx: &Rc<Context>, body: Value) -> Value {
-    if !vs::is_empty(&body) {
-        return body;
+// more than the operation's arguments.
+fn undeclared_body(body: Value) -> Value {
+    if vs::is_empty(&body) {
+        Value::Noval
+    } else {
+        body
     }
-    if !own_names(ctx).contains(&placed("header", "content-type")) {
-        if let Some(spec) = ctx.spec.borrow().clone() {
-            drop_headers(&spec.borrow().headers, &["content-type".to_string()]);
-        }
-    }
-    Value::Noval
 }
 
 // A source is sent as its bytes, or streamed when a plugin's; the data's own

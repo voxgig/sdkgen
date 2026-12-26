@@ -4,7 +4,6 @@ require_relative 'media'
 require_relative 'binary'
 require_relative 'transfer'
 require_relative 'option'
-require_relative 'prepare_headers'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
   # @param ctx [ProjectNameContext]
@@ -22,19 +21,15 @@ module ProjectNameUtilities
       fields = ctx.point ? ProjectNameStruct.getprop(ctx.point, "fields") : nil
       body = ProjectNameUtilities.match_body(ctx, fields) if fields.is_a?(Array) && !fields.empty?
     end
-    kind == "none" ? ProjectNameUtilities.undeclared_body(ctx, body) : body
+    kind == "none" ? ProjectNameUtilities.undeclared_body(body) : body
   }
 
   # The definition declares no body, so one goes out only where the call gives more
-  # than the operation's arguments. Without one, no content type is left to declare it.
-  # @param ctx [ProjectNameContext]
+  # than the operation's arguments.
   # @param body [Object]
   # @return [Object]
-  def self.undeclared_body(ctx, body)
-    return body unless ProjectNameStruct.isempty(body)
-    own = ctx.spec && own_names(ctx).include?(placed("header", "content-type"))
-    drop_headers(ctx.spec.headers, ["content-type"]) if ctx.spec && !own
-    nil
+  def self.undeclared_body(body)
+    ProjectNameStruct.isempty(body) ? nil : body
   end
 
   # A source is sent as its bytes. An IO can be read once, so it is read

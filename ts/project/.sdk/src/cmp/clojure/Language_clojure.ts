@@ -14,9 +14,13 @@ const varName: LanguageCall['varName'] = (name) => name
 const factory: LanguageCall['factory'] = (x) => `(api/${x.ent.name} client nil)`
 
 
+const jm = (pairs: [string, string][]): string =>
+  `(${['vs/jm', ...pairs.map(([k, v]) => `${literal(k)} ${v}`)].join(' ')})`
+
+
 const grammar: Grammar = {
   str: literal, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '(vs/jt)', obj: '(vs/jm)',
-  map: (pairs) => `(vs/jm ${pairs.map(([k, v]) => `${literal(k)} ${v}`).join(' ')})`,
+  map: jm,
   none: () => 'nil',
 }
 
@@ -27,6 +31,12 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal,
+  },
+
+  value: {
+    nul: grammar.nul,
+    list: (items) => `(${['vs/jt', ...items].join(' ')})`,
+    map: jm,
   },
 
   words: 'kebab',

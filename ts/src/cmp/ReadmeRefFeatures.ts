@@ -1,7 +1,7 @@
 import { Content } from 'jostraca'
 import { cmp } from '../helpers/component'
 
-import { featureDocs, codeList, dottedNote, honoursActivationOrder, outsideNote } from './FeatureDocs'
+import { featureDocs, codeList, dottedNote, honoursActivationOrder, outsideNote, requiredNote } from './FeatureDocs'
 import type { FeatureDoc } from './FeatureDocs'
 
 
@@ -75,7 +75,7 @@ ${f.title}.
 
     ReadmeRefFeatureOptions({ feature: f })
 
-    Content(`${outsideNote(f)}**Usage**
+    Content(`${requiredNote(f)}${outsideNote(f)}**Usage**
 
 ${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to false in the client options
 to switch it off${0 < f.options.length ? ', or override any option above in the same entry' : ''}.` :
@@ -153,8 +153,11 @@ const ReadmeRefFeatureOptions = cmp(function ReadmeRefFeatureOptions(props: any)
       Content(`| \`${o.name}\` | ${o.type} |
 `)
     }
-    Content(`
-These take no default: the feature behaves one way when you supply them and
+    const free = f.extras.map((o) => o.name).filter((name) => !f.required.includes(name))
+    Content(0 === free.length ? '\n' : `
+${free.length === f.extras.length ? 'These take' : codeList(free) + (1 === free.length ? ' takes' : ' take')
+      } no default: the feature behaves one way when you supply ${
+        free.length < f.extras.length && 1 === free.length ? 'it' : 'them'} and
 another when you do not.
 
 `)

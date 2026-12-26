@@ -250,7 +250,6 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
   voxgig_value* active = option_value(ctx, option_entry("auth.active"));
   bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
   voxgig_strvec own = own_names(ctx);
-  register_caller(ctx);
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
@@ -307,6 +306,7 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
     voxgig_strvec_free(&gone);
   }
   // What the caller set carries, read before the credentials go in.
+  register_caller(ctx, &own);
   voxgig_strvec carried = sent_names(ctx);
 
   bool placed = true;

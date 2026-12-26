@@ -1871,13 +1871,15 @@ static void transfer_validateBinaryContent() {
   auto h = fhMake(nullptr, {FF(vf, fhMap({}))});
   Value seen = vlist();
   vf->onInvalid = [seen](const Value& report) { seen.as_list()->push_back(report); };
+  Value title = Value("t");
   auto check = [&](bool open, Value lifted, std::shared_ptr<BinarySources> given) -> SdkErrorPtr {
     Value fields = fhMap({{"title", Value("`$STRING`")}, {"audio", Value("`$STRING`")}});
     if (open) map_put(fields, "`$OPEN`", Value(true));
     vf->spec = fhMap({{"episode", fhMap({{"op", fhMap({{"create", fields}})}})}});
     CtxSpec cs;
     cs.setOpname("create");
-    cs.reqdata = fhMap({{"title", Value("t")}});
+    cs.reqdata = fhMap({{"title", title}});
+    if (open) map_put(cs.reqdata, "password", Value("hunter22"));
     CtxPtr ctx = h->utility->makeContext(cs, h->rootctx);
     ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("episode")}, {"name", Value("create")},
       {"input", Value("data")}}));
@@ -1897,6 +1899,22 @@ static void transfer_validateBinaryContent() {
     std::string::npos != f3->msg.find("audio to be file content"), "F3: a number is not content");
   ASSERT_NOTNULL(check(true, vmap(), nullptr), "F4: audio is required");
   ASSERT_TRUE(std::string::npos == vs::jsonify(seen, 0).find("SECRET-AUDIO"), "F5: onInvalid never sees content");
+
+  for (const char* mode : {"throw", "report"}) {
+    for (int count = 1; count <= 2; count++) {
+      vf->mode = mode;
+      title = 1 == count ? Value("t") : Value(5);
+      seen.as_list()->clear();
+      SdkErrorPtr err = check(true, fhMap({{"audio", Value(7)}}), nullptr);
+      ASSERT_TRUE((nullptr == err) == ("report" == vf->mode), "F6: the mode decides the call");
+      ASSERT_EQ((int) seen.as_list()->size(), 1, "F6: onInvalid hears of a wrong file once");
+      const Value report = (*seen.as_list())[0];
+      const List& errs = *getp(report, "errs").as_list();
+      ASSERT_EQ((int) errs.size(), count, "F6: with every error of the call");
+      ASSERT_TRUE(std::string::npos != as_str(errs[0]).find("audio to be file content"), "F6: the file's first");
+      ASSERT_TRUE("[redacted]" == as_str(getp(getp(report, "data"), "password")), "F6: and a masked record");
+    }
+  }
 }
 
 static void transfer_liftRefusesASourceInAPlainField() {

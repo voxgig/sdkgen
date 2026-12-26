@@ -107,9 +107,13 @@ const varName: LanguageCall['varName'] = (name) => exampleVarName(name, LANG)
 const factory: LanguageCall['factory'] = (x) => `${x.model.const.Name}.${elixirAccessor(x.ent, entityCollection(x.model))}(sdk)`
 
 
+const map = (pairs: [string, string][]): string =>
+  `%{${pairs.map(([k, v]) => `${literal(k)} => ${v}`).join(', ')}}`
+
+
 const grammar: Grammar = {
   str: literal, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '[]', obj: '%{}',
-  map: (pairs, x) => `${x.model.const.Name}.Helpers.deep(%{${pairs.map(([k, v]) => `${literal(k)} => ${v}`).join(', ')}})`,
+  map: (pairs, x) => `${x.model.const.Name}.Helpers.deep(${map(pairs)})`,
   // list takes no match at all; the other ops take an empty one.
   none: (op, x) => 'list' === op ? '' : `${x.model.const.Name}.Helpers.deep(%{})`,
 }
@@ -137,6 +141,11 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal,
+  },
+
+  value: {
+    nul: grammar.nul,
+    map,
   },
 
   reserved: RESERVED,

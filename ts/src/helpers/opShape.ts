@@ -5,6 +5,7 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
 import { canonKey, canonScalarKey } from './canonType'
 import { RAW_BODY, declaresNoBody, opRawBody } from './media'
+import { isCallerArg, isCredentialArg } from './sentArg'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -65,6 +66,7 @@ type OpShapeItem = {
   assumed?: boolean     // a record field the definition does not say the request takes
   in?: 'body' | 'header' | 'cookie'
   wire?: string         // a header's or cookie's own name
+  credential?: true     // the client's own, which no example asks a caller for
 }
 
 
@@ -326,7 +328,7 @@ function routePoint(op: any): any {
   const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
   const params: any[] = pt?.g?.params ? each(pt.g.params) : []
   const query: any[] = pt?.g?.query ? each(pt.g.query) : []
-  return null == pt || query.some((q: any) => false !== q?.r) ||
+  return null == pt || query.some((q: any) => mustGive(pt, q)) ||
     pointPlaceholders(pt).some((n: string) => !params.some((p: any) => n === p?.n)) ? null : pt
 }
 
@@ -439,11 +441,15 @@ function activeArgs(g: any): Record<string, any[]> {
 }
 
 
-// The route and query parameters a point requires.
+function mustGive(pt: any, p: any): boolean {
+  return false !== p?.r && isCallerArg(pt, p)
+}
+
+
 function pointRequires(pt: any): string[] {
   const g = activeArgs(pt?.g)
   const params = [...(g.params || []), ...(g.query || [])]
-  return params.filter((p: any) => p && null != p.n && false !== p.r).map((p: any) => p.n)
+  return params.filter((p: any) => p && null != p.n && mustGive(pt, p)).map((p: any) => p.n)
 }
 
 
@@ -465,8 +471,8 @@ function unionType(have: any, type: any): any {
 }
 
 
-// Each required only where every point requires it. Typed adds `requiredBy`
-// and a union of differing types.
+// Each required only where every point requires it, and never the client's own
+// credential. Typed adds `requiredBy` and a union of differing types.
 function mergeParams(points: any[], typed: boolean): any[] {
   // Keyed by parameter name, which may be `__proto__`.
   const seen: Record<string, any> = Object.create(null)
@@ -486,15 +492,16 @@ function mergeParams(points: any[], typed: boolean): any[] {
       if (p && null != p.n) {
         // A route parameter stays required beside an optional query
         // parameter of the same name: the URL cannot be built without it.
-        requiredHere[p.n] = true === requiredHere[p.n] || false !== p.r
+        requiredHere[p.n] = true === requiredHere[p.n] || mustGive(pt, p)
         if (!seen[p.n]) {
           seen[p.n] = { ...p }
           requiredOnAll[p.n] = 0 === pointIndex
           requiredAt[p.n] = []
           out.push(seen[p.n])
         }
-        else if (typed) {
-          seen[p.n].t = unionType(seen[p.n].t, p.t)
+        else {
+          seen[p.n].t = typed ? unionType(seen[p.n].t, p.t) : seen[p.n].t
+          seen[p.n].fact = isCredentialArg(p) ? seen[p.n].fact : undefined
         }
       }
     })
@@ -509,7 +516,7 @@ function mergeParams(points: any[], typed: boolean): any[] {
   })
 
   return out.map((p: any) => {
-    const r = true === requiredOnAll[p.n]
+    const r = true === requiredOnAll[p.n] && !isCredentialArg(p)
     const by = r || !typed ? [] : requiredAt[p.n]
     return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r }
   })
@@ -524,7 +531,7 @@ function carriedItems(points: any[]): OpShapeItem[] {
   const carriers = points.map((pt: any) => {
     const g = activeArgs(pt?.g)
     return { ...pt, g: { params: CARRIED.flatMap((kind) => (g[kind] || [])
-      .filter((arg: any) => 'credential' !== arg.fact?.sent)
+      .filter((arg: any) => !isCredentialArg(arg))
       .map((arg: any) => ({ ...arg, k: kind, r: true === arg.r && 'default' !== arg.fact?.sent }))) } }
   })
   return mergeParams(carriers, true)
@@ -817,7 +824,7 @@ function opTakes(ent: any, opname: string): string[] {
 function opTypeShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[] } {
   const typed = requestShape(ent, opname, true)
-  const shape = opRequestShape(ent, opname)
+  const shape = declaresCredential(ent?.op?.[opname]) ? typed : opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
   const body = matchBodyItems(ent, opname)
@@ -832,6 +839,15 @@ function opTypeShape(ent: any, opname: string):
     fromParams: shape.fromParams,
     actions: actionShapes(ent, opname),
   }
+}
+
+
+// Where every route requires the client's own credential in the query, the type keeps
+// the order it had when a call had to give that.
+function declaresCredential(op: any): boolean {
+  const points = selectablePoints(op)
+  return 0 < points.length && points.every((pt: any) =>
+    (activeArgs(pt?.g).query || []).some((q: any) => false !== q.r && isCredentialArg(q)))
 }
 
 
@@ -852,6 +868,9 @@ function paramItem(p: any): OpShapeItem {
   const item: OpShapeItem = { name: p.n, type: p.t, optional: false === p.r }
   if (null != p.requiredBy) {
     item.requiredBy = p.requiredBy
+  }
+  if (isCredentialArg(p)) {
+    item.credential = true
   }
   return item
 }
@@ -1043,7 +1062,7 @@ function invalidRequest(ent: any):
     const checked: Record<string, any> = Object.create(null)
     opTypeShape(ent, opname).items.forEach((it: OpShapeItem) => { checked[it.name] = it.type })
     const mistyped = (it: OpShapeItem) => mistypedValue(checked[it.name] ?? it.type)
-    const bad = items.find((it: OpShapeItem) => null != mistyped(it))
+    const bad = items.find((it: OpShapeItem) => true !== it.credential && null != mistyped(it))
     if (null == bad) {
       continue
     }

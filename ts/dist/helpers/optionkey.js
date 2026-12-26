@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.clientPairs = clientPairs;
 exports.credentialIds = credentialIds;
 exports.optionPairs = optionPairs;
 exports.optionMap = optionMap;
@@ -8,6 +9,8 @@ exports.serverVariableOption = serverVariableOption;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
 const option_1 = require("./option");
+const optspec_1 = require("./optspec");
+const sourcestring_1 = require("./sourcestring");
 function activeRecord(model, id) {
     const rec = (0, facts_1.fact)(model.main[apidef_1.KIT], 'option')[id];
     return null != rec && true === rec.active ? rec : undefined;
@@ -56,14 +59,25 @@ function optionPairs(model, values) {
     }
     return out;
 }
+// What a live client of a document passes: `values`, then each option the model
+// refuses one without that they leave out, its example as `write` gives it. A
+// feature's is asked for where `on` names it or the model starts it.
+function clientPairs(model, target, language, values, on = [], write = (code) => code) {
+    const given = values.map(([id]) => id);
+    const nested = (val) => null != val && 'object' === typeof val && !Array.isArray(val) && 0 < Object.keys(val).length ?
+        Object.entries(val).map(([k, v]) => [k, nested(v)]) : write((0, sourcestring_1.valueLiteral)(language, val));
+    return optionPairs(model, [...values, ...(0, optspec_1.requiredOptions)(model, target, on)
+            .filter(([id]) => !given.includes(id))
+            .map(([id, val]) => [id, nested(val)])]);
+}
 // A map literal of option pairs, nested as the pairs are and spelled as the
-// language says; '' for none.
+// language says, but for a value given as `{ code }`; '' for none.
 function optionMap(pairs, spell) {
     if (0 === pairs.length) {
         return '';
     }
     const map = (items) => spell.open + items.map(([k, v]) => spell.key(k) + spell.sep +
-        ('string' === typeof v ? spell.str(v) : map(v))).join(', ') + spell.close;
+        ('string' === typeof v ? spell.str(v) : Array.isArray(v) ? map(v) : v.code)).join(', ') + spell.close;
     return map(pairs);
 }
 //# sourceMappingURL=optionkey.js.map

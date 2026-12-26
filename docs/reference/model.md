@@ -81,6 +81,19 @@ less any that the point's request transform reads. Pinned by
 `ts/test/actionstrip.test.ts`, and through every target's own SDK by the media
 probe in `ts/test/generatedcompile.test.ts`.
 
+**An argument that the client sends by itself does not choose the route.** One
+kind carries the client's own credential, by any scheme the model declares, and
+the other has the name of a header in `main.kit.config.headers`. The definition
+can require either on an endpoint, and a call reaches that endpoint without it.
+An endpoint asks for such an argument only where it would otherwise take the
+calls of another, both without an action or both with the same one: an endpoint
+that asks for the same names, or a later one that asks for those and more. A
+call then reaches the first by passing the argument. The fact pass writes what
+is left of the names in `q.exist` on the point as `fact.exist`, and leaves `q`
+as apidef wrote it. [`pointSelect`](api.md#typing-helpers) reads the two
+together, and `configDefinition` gives the result to the runtime as the point's
+`select`. Pinned by `ts/test/sentarg.test.ts` and `ts/test/routing.test.ts`.
+
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
 The key is the API's original name and the reference holds the SDK's
@@ -1013,6 +1026,7 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. Moving it refuses nothing at the former path unless `was` lists that path. |
 | `type` | any | — | A `struct.validate` spec for the value. The options tables of the README and the REFERENCE print it. |
 | `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. A client option has a `type` or a `default`. An option of a feature starts from [the feature's own config](#feature-options-are-records-too), so there a `default` types the option and changes no client. |
+| `example` | any | — | What the documents and the generated tests give the option where the project requires it, as [below](#what-an-example-gives-a-required-option). `null` says that no value can be written, as for a function. |
 | `was` | list | `[]` | Paths the option was set at before. A constructor refuses a caller who sets one with `option_moved`, naming the path the option is set at now. A path that another of the client's options is set at stays that option's. A project's list replaces the base model's, so a project that moves an option lists each earlier path, the base model's included. |
 | `retyped` | map | — | A type the option had before: `from`, the kind of such a value (`string`, `number` or `null`), `was`, an example of it, and `form`, the same value in the option's type. A constructor refuses a value of that kind with `option_retyped`, quoting both examples. |
 | `required` | boolean | `false` | Whether a caller must set the option. A constructor refuses a client with no value for it, with `option_required`, unless the client is in test mode. An option of a feature is required only of a client that has the feature on. The flag refuses no client where [each starts with a value](#a-required-option-every-client-starts-with). Generation refuses the flag on a credential a security scheme reads, since [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) requires a credential. |
@@ -1224,6 +1238,39 @@ string with `default: ''`, or an option of any type with a `type` alone, such as
 no alternative for an option left out, as that one, makes validation refuse the
 client instead, with `options_invalid` and in test mode too.
 
+### What an example gives a required option
+
+A client that a document builds sets each option it is refused without, so the
+first call of a README runs as it is written. The generated tests give each live
+client the same value where they set none of their own. That value is the first
+of:
+
+- the record's `example`, unless it is an empty string,
+- for `server.name`, `auth.scheme` and `auth.name`, the first name the API
+  declares,
+- a `default` that is not empty,
+- the plainest value the `type` takes: the option's path in angle brackets for
+  text, `1` for a number, `false`, an empty list or an empty map, and the first
+  alternative of a union.
+
+Where every client already starts with a value for the option, no client is
+refused without it: the documents leave it out, and the tests give that value.
+
+Give a record an `example` where the plainest value is one your API refuses:
+
+```aontu
+main: kit: option: region: {
+  type: '`$STRING`', required: true, example: 'eu-west-1'
+  desc: 'The region the account is in.'
+}
+```
+
+An option with no value a model can hold, such as `system.fetch` or a `logger`,
+is left out of both, so a project that requires one passes it in documents and
+tests of its own. The client options table marks each option that a client is
+refused without as required, and a feature's section names what the feature asks
+for.
+
 ### What the fact pass refuses
 
 Generation stops with an error that starts `sdkgen options:` and names the
@@ -1235,8 +1282,8 @@ record, when:
 - a path runs through a record, or a part of a record's `type`, that is
   not a map, or lies under a feature that declares `strict: false`;
 - a record has neither a `type` nor a `default`;
-- a record's `default` does not validate against its `type`, checked with
-  the struct port the generator vendors;
+- a record's `default` or `example` does not validate against its `type`,
+  checked with the struct port the generator vendors;
 - a path lies under a record, or a part of a record's `type`, whose keys a
   caller chooses: a map that declares `` `$CHILD` `` or `` `$OPEN` ``, such
   as `headers`;
@@ -1356,7 +1403,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `base`, `path.prefix`, `path.suffix` | The API base URL and path affixes. |
 | `auth.active`, `auth.prefix` | Whether the client sends its credential, and the scheme word sent before it. |
 | `auth.scheme` | The set of schemes the client sends, as [Sets of schemes](#sets-of-schemes) describes: the name the API declares for a scheme it sends alone, the names of schemes sent together joined by `+` in any order, or a kind only one set has: `apikey`, `bearer`, `basic`, `hmac`, `client` or `refresh`. A name is matched before a kind. Without it, the chosen server's set decides, else the first set whose every credential option holds a value, else the API's first set. An unknown name is refused at construction with `scheme_unknown`, and a kind several sets share with `scheme_ambiguous`, each listing the sets. See [the `hmac` feature](features.md#hmac). |
-| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a credential sent under a different name is the only one, so nothing goes out under the declared one. An operation that declares that header, parameter or cookie as an argument of its own sends the value a call passes for it instead, under either name. |
+| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a credential sent under a different name is the only one, so nothing goes out under the declared one. An operation that declares that header or cookie as an argument of its own sends the value a call passes for it instead, under either name; a query parameter that it declares gives way to the credential. |
 | `headers` | Extra headers sent with every request. A header, or a cookie in its `cookie` header, that has the name of a scheme's goes out only where the client holds no credential for it, as [Sets of schemes](#sets-of-schemes) describes. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. A default for the parameter that carries a scheme's credential goes out only where the client holds none for it, as [Sets of schemes](#sets-of-schemes) describes. A default for a path parameter lets the call reach an endpoint that requires it, but among the endpoints a call can reach it does not decide which one. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
 | `allow.method`, `allow.op` | Allow-lists, each a list of names. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
@@ -1584,11 +1631,13 @@ that set or of the API's first set. What they set for a scheme that it holds
 no credential for stays, and goes out beside the credentials of the others. A
 client that sends no credential sends both options as written.
 
-What a call passes itself goes out whatever the client holds: an argument its
-operation declares, a header or a cookie in the `headers` of its control
-argument or of `direct()` and `prepare()`, and a parameter in the `query` or
-the path of either. A request has one `cookie` header, which holds the
-caller's cookies and the SDK's together.
+What a call passes itself goes out whatever the client holds: a header or
+cookie argument its operation declares, a header or a cookie in the `headers`
+of its control argument or of `direct()` and `prepare()`, and a parameter in
+the `query` or the path of either. A query argument that the operation
+declares does as the `params` option does, so the client's own credential
+takes its place where the client holds one. A request has one `cookie` header,
+which holds the caller's cookies and the SDK's together.
 
 Generation warns where the API's first set needs a feature the model leaves
 off: `hmac` for a scheme that signs, and `secrets` for one that buys its
@@ -1629,7 +1678,8 @@ main: kit: config: auth: required: true
 
 `config.headers` is the project's to set too: a map of header names to the
 values that every generated client sends with each request. The scaffold's
-`config.aontu` sets `content-type`, and a project adds its own:
+`config.aontu` sets `content-type`, which a `DELETE` without a body leaves out,
+and a project adds its own:
 
 ```aontu
 # .sdk/model/project.aontu

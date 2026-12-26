@@ -955,13 +955,14 @@ SKIP: {
   } };
 
   # The generated config's own clean block is read beside the caller's, and
-  # is not changed by it.
+  # is not changed by it. In test mode, where a required option is not asked for.
   my $util = $hooked->get_utility();
   my $cfgclean = { 'keys' => ['zzsens'], 'values' => [$CANARY{config}] };
   my $cfgctx = $util->{make_context}->({
     'utility' => $util,
     'config' => { 'options' => ${Name}TestRunner::at_path({ 'clean' => $cfgclean }) },
-    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'values' => [$CANARY{value}] } }),
+    'options' => ${Name}TestRunner::at_path({
+      'clean' => { 'values' => [$CANARY{value}] }, 'test' => { 'active' => Voxgig::Struct::JTRUE() } }),
   }, undef);
   $cfgctx->{options} = $util->{make_options}->($cfgctx);
   my $seeded = $util->{clean}->($cfgctx, "config $CANARY{config} caller $CANARY{value}");

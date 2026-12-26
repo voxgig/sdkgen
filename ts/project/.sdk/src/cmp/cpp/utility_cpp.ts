@@ -5,7 +5,7 @@ import {
 } from '@voxgig/struct'
 
 import {
-  canonScalarKey, envName, fact, optionPairs, requiredItems, serverVariableOption, credentialIds,
+  canonScalarKey, envName, fact, clientPairs, requiredItems, serverVariableOption, credentialIds,
   exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
@@ -172,15 +172,15 @@ function cppOptionValue(value: any): string {
 
 
 // The client a quick start makes: its credential read from the environment
-// where the start shows one, and each server variable the URL has no default
-// for, each at its record's path.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// where the start shows one, each server variable the URL has no default for,
+// and each option the model requires, each at its record's path.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const SDK = model.const.Name + 'SDK'
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
   const key = showKey && null != credId
   const secret = showSecret && null != secretId
-  const pairs: OptionPairs = optionPairs(model, [
+  const pairs: OptionPairs = clientPairs(model, target, LANG, [
     ...(key ? [[credId, 'Value(key ? key : "")'] as [string, any]] : []),
     ...(secret ? [[secretId, 'Value(secret ? secret : "")'] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),

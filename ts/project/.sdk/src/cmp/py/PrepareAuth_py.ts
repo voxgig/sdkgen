@@ -194,7 +194,6 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     lone = 1 == len(schemes)
     off = option(ctx, OPTION["auth.active"]) is False
     own = own_names(ctx)
-    register_caller(ctx)
 
     def own_carries(scheme: Any) -> bool:
         """What a call passes itself under the scheme's name is its credential."""
@@ -239,6 +238,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         for name in drop_caller(ctx, spec.headers, own, lacking):
             spec.query.pop(name, None)
     # What the caller set carries, read before the credentials go in.
+    register_caller(ctx)
     carried = sent_names(ctx)
     for at, value in sends:
         _place(ctx, at["where"], at["name"], value)

@@ -194,7 +194,6 @@ ${guard}
         $lone = 1 === count($schemes);
         $off = false === ${N}Option::option($ctx, ${N}Option::entry('auth.active'));
         $own = ${N}PrepareHeaders::ownNames($ctx);
-        ${N}PrepareHeaders::registerCaller($ctx);
 
         // What a call passes itself under the scheme's name is its credential.
         $ownCarries = fn (array $scheme): bool => self::carries($ctx, $scheme, $lone, $own);
@@ -243,6 +242,7 @@ ${guard}
             }
         }
         // What the caller set carries, read before the credentials go in.
+        ${N}PrepareHeaders::registerCaller($ctx, $own);
         $carried = ${N}PrepareHeaders::sentNames($ctx);
         foreach ($sends as [$at, $value]) {
             self::place($ctx, $at['where'], $at['name'], $value);

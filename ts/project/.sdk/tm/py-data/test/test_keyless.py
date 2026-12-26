@@ -14,7 +14,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from projectname_data import auth, data
-from projectname_data.options import OPTION, feature_path, option_at, with_option
+from projectname_data.options import OPTION, feature_path, option_at, with_default, with_option
+from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -31,12 +32,30 @@ def configured(options, id):
     return option_at(options, OPTION[id]["path"])
 
 
-# Keyword arguments for data(), each value at the path the SDK reads it from.
+# Keyword arguments for data(), each value at the path the SDK reads it from,
+# with the options the project requires that a live client leaves out.
 def placed(*pairs):
     out = {}
     for path, value in pairs:
         out = with_option(out, path, value)
+    if option_at(out, feature_path("test", "active")) is True:
+        return out
+    for entry in OPTION.values():
+        if entry.get("example") is not None and turned_on(out, entry.get("feature")):
+            out = with_default(out, entry["path"], entry["example"])
     return out
+
+
+# Whether a client has the feature an option is of, where it is of one: the
+# caller, the model or, for paging, data() itself turns it on.
+def turned_on(options, name):
+    if name is None:
+        return True
+    path = feature_path(name, "active")
+    given = option_at(options, path)
+    if given is None:
+        given = "paging" == name or option_at(ProjectNameSDK.test().options, path)
+    return given is True
 
 
 # The SDK's config as its keyless test reads it, or a skip where that test

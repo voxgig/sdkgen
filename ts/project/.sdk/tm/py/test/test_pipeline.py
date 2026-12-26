@@ -26,9 +26,9 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.option import DERIVED, option
+from projectname_sdk.utility.option import DERIVED, feature_option, option
 
-from test.runner import at_home, at_path, credential
+from test.runner import at_home, at_path, credential, path_of, walk
 
 
 def _client():
@@ -573,6 +573,8 @@ class TestPrepareBody:
         ctx.spec.headers = dict(call or {"content-type": "application/json"})
         ctx.spec.params = client._utility.prepare_params(ctx)
         ctx.spec.body = client._utility.prepare_body(ctx)
+        _, err = client._utility.make_fetch_def(ctx)
+        assert err is None
         return ctx.spec
 
     def test_an_operation_that_declares_no_body_sends_its_arguments_without_one(self):
@@ -615,6 +617,29 @@ class TestMakeFetchDef:
         assert '"x"' in fetchdef["body"]
         assert "http://h" in fetchdef["url"]
         assert ctx.result is not None  # result was lazily created
+
+    def _sent(self, method, body=None, call=None):
+        """The headers a request goes out with: the call's own, or else the client's."""
+        client = _client()
+        ctx = _ctx(client, ctrl={"headers": call})
+        ctx.spec = _full_spec()
+        ctx.spec.method = method
+        ctx.spec.body = body
+        ctx.spec.headers = dict(call or {"content-type": "application/json"})
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        assert err is None
+        return fetchdef["headers"]
+
+    def test_a_delete_without_a_body_states_no_content_type(self):
+        assert self._sent("DELETE") == {}
+
+    def test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(self):
+        own = {"Content-Type": "text/plain"}
+        assert self._sent("DELETE", call=own) == own
+
+    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(self):
+        assert self._sent("DELETE", {"x": 1}) == {"content-type": "application/json"}
+        assert self._sent("GET") == {"content-type": "application/json"}
 
 
 class TestMakeUrl:
@@ -927,7 +952,7 @@ class TestPrepareAuth:
         assert self._left(client) == self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale")
 
     # A header's name has no case, the header that holds the cookies included; a
-    # cookie's and a query parameter's name has one.
+    # cookie's and a query parameter's name has one. A query argument gives way.
     def test_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(self):
         client = _client()
         cred = self._credential(client)
@@ -946,7 +971,7 @@ class TestPrepareAuth:
             "cookie": {"cookie": "other=1; " + upper + "=2; " + name + "=K"},
             "query": {"other": "1", upper: "2", name: "K"},
         }[kind]
-        for given, want in (({}, wanted), ({"own": "stale"}, seeded)):
+        for given, want in (({}, wanted), ({"own": "stale"}, wanted if "query" == kind else seeded)):
             ctx = self._auth_ctx(client, {**credential("K"), "auth": {"prefix": ""}}, self._bags())
             ctx.point = {"args": {kind: [{"name": "own", "orig": name}]}}
             ctx.reqmatch = given
@@ -998,18 +1023,24 @@ class TestFeatureOrder:
     # add-order) or a map (defaults test-first); make_options records the
     # resolved order in the option table.
 
-    # The config declares each feature named here: make_options refuses any other.
+    # The config declares each feature named here, and the server the options
+    # name: make_options refuses any other. The order is of the active ones, as
+    # the constructor reads it: an option filled in names its feature too.
     def _resolve(self, feature):
         client = _client()
+        options = at_path({"feature": feature})
         ctx = client._utility.make_context({
             "client": client,
             "utility": client._utility,
-            "options": at_path({"feature": feature}),
+            "options": options,
             "config": {"options": {},
+                       "servers": [{"name": walk(options, path_of("server.name")),
+                                    "url": "https://order.example.test"}],
                        "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
         client._utility.make_options(ctx)
-        return ",".join(option(ctx, DERIVED["featureorder"]))
+        return ",".join(name for name in option(ctx, DERIVED["featureorder"])
+                        if feature_option(ctx, name, "active") is True)
 
     def test_map_form_is_test_first(self):
         assert self._resolve(
@@ -1022,4 +1053,4 @@ class TestFeatureOrder:
 
     def test_map_form_no_test_deterministic(self):
         assert self._resolve(
-            {"retry": {"active": True, "jitter": False}, "cache": {"active": True}}) == "cache,retry"
+            {"retry": {"active": True}, "cache": {"active": True}}) == "cache,retry"

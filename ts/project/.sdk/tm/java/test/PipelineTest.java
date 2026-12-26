@@ -78,14 +78,20 @@ public class PipelineTest {
   }
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   static Resolved resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("feature", feature);
+    options = RunnerSupport.atPath(options);
+    Map<String, Object> server = new LinkedHashMap<>();
+    server.put("name", RunnerSupport.walk(options, RunnerSupport.pathOf("server.name")));
+    server.put("url", "https://order.example.test");
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    cfg.put("servers", List.of(server));
     Map<String, Object> generated = new LinkedHashMap<>();
     for (String name : List.of("cache", "metrics", "retry", "test")) {
       generated.put(name, new LinkedHashMap<>());
@@ -94,18 +100,23 @@ public class PipelineTest {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", RunnerSupport.atPath(options));
+    ctxmap.put("options", options);
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
     return new Resolved(utility.makeOptions.apply(ctx), ctx);
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   static String featureOrder(Resolved resolved) {
     Object raw = Option.option(resolved.ctx(), Option.DERIVED.featureorder);
     List<String> names = new ArrayList<>();
     if (raw instanceof List) {
       for (Object o : (List<Object>) raw) {
-        names.add(o instanceof String ? (String) o : "");
+        String name = o instanceof String ? (String) o : "";
+        if (Boolean.TRUE.equals(Option.featureOption(resolved.ctx(), name, "active"))) {
+          names.add(name);
+        }
       }
     }
     return String.join(",", names);
@@ -147,7 +158,6 @@ public class PipelineTest {
   void featureOrderMapNoTestIsSorted() {
     Map<String, Object> retry = new LinkedHashMap<>();
     retry.put("active", true);
-    retry.put("jitter", false);
     Map<String, Object> cache = new LinkedHashMap<>();
     cache.put("active", true);
     Map<String, Object> feature = new LinkedHashMap<>();
@@ -581,11 +591,45 @@ public class PipelineTest {
         "body", fhMap("kind", "none"));
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
-    ctx.spec = new Spec(fhMap("headers",
-        call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call)));
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)));
     ctx.spec.params = utility.prepareParams.apply(ctx);
     ctx.spec.body = utility.prepareBody.apply(ctx);
+    utility.makeFetchDef.apply(ctx);
     return ctx.spec;
+  }
+
+  // The call's own headers, or else the client's.
+  static Map<String, Object> ownHeaders(Map<String, Object> call) {
+    return call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call);
+  }
+
+  static Object sentHeaders(String method, Object body, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.ctrl.headers = call;
+    ctx.spec = reqSpec();
+    ctx.spec.method = method;
+    ctx.spec.body = body;
+    ctx.spec.headers = ownHeaders(call);
+    return utility.makeFetchDef.apply(ctx).get("headers");
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+    assertEquals(fhMap(), sentHeaders("DELETE", null, null));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+    Map<String, Object> own = fhMap("Content-Type", "text/plain");
+    assertEquals(own, sentHeaders("DELETE", null, own));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+    assertEquals(ownHeaders(null), sentHeaders("DELETE", fhMap("x", 1), null));
+    assertEquals(ownHeaders(null), sentHeaders("GET", null, null));
   }
 
   @Test
@@ -1045,7 +1089,7 @@ public class PipelineTest {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   @Test
   public void prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
     authSingle();
@@ -1078,7 +1122,8 @@ public class PipelineTest {
       ctx.reqmatch = passed ? fhMap("own", "stale") : fhMap();
       authBag(ctx.spec, cred.where()).putAll(seeded);
       client.getUtility().prepareAuth.apply(ctx);
-      assertEquals(passed ? seeded : wanted, authBag(ctx.spec, cred.where()), "passed: " + passed);
+      assertEquals(passed && !"query".equals(kind) ? seeded : wanted, authBag(ctx.spec, cred.where()),
+          "passed: " + passed);
     }
   }
 

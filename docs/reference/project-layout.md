@@ -97,6 +97,7 @@ module leaves it out.
 | `type.fold` | `true` where type names compare without regard to case | names compare as written |
 | `string.dollar` | a `$` as the inside of a double-quoted string literal writes it | `sourceString` and `templateSafe` throw |
 | `string.literal` | a function from a text to its whole string literal, quotes included | `stringLiteral` throws |
+| `value` | how an option's value is written on one line where a document sets it | each kind of value reads as its neutral form |
 | `reserved` | the set of words the language reserves | no name is reserved |
 | `globals` | the names an example's variable must not take, beside `client` | none |
 | `words` | how a variable name of two words is joined: `camel`, `snake` or `kebab` | `camel` |
@@ -128,6 +129,18 @@ read them, and docgen reads `bind` for the examples on an entity's page:
 | `noArg` | the argument of an operation that takes none | no argument |
 | `args` | a function from the argument to the whole argument list | the argument alone |
 | `bind` | a function from a call, as `primaryOpCall` returns it, to the statement that makes the call and keeps its result in the call's `resultVar` | docgen shows no example in the language |
+
+The parts of `value`, which `clientPairs` reads for an option the project
+requires:
+
+| Part | Holds | When left out |
+| --- | --- | --- |
+| `str` | a function from a text to the value that holds it | `string.literal` |
+| `num` | a function from a number to its literal | the number |
+| `truth` | a function from a boolean to its literal | `true` and `false` |
+| `nul` | the null value | `null` |
+| `list` | a function from the items' code to a list | `[a, b]` |
+| `map` | a function from pairs of a key and its value's code to a map | `{ "key": value }` |
 
 The parts of `package`, which `packageName`, `installCommand` and the
 release files read. A function among them takes the name and a

@@ -6,7 +6,6 @@ declare(strict_types=1);
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Option.php';
-require_once __DIR__ . '/PrepareHeaders.php';
 
 class ProjectNamePrepareBody
 {
@@ -44,22 +43,14 @@ class ProjectNamePrepareBody
                 $body = self::matchBody($ctx, $fields);
             }
         }
-        return 'none' === $kind ? self::undeclaredBody($ctx, $body) : $body;
+        return 'none' === $kind ? self::undeclaredBody($body) : $body;
     }
 
     // The definition declares no body, so one goes out only where the call
-    // gives more than the operation's arguments. Without one, no content type
-    // is left to declare it.
-    private static function undeclaredBody(ProjectNameContext $ctx, mixed $body): mixed
+    // gives more than the operation's arguments.
+    private static function undeclaredBody(mixed $body): mixed
     {
-        if (!\Voxgig\Struct\Struct::isempty($body)) {
-            return $body;
-        }
-        $type = ProjectNamePrepareHeaders::placed('header', 'content-type');
-        if (null !== $ctx->spec && !in_array($type, ProjectNamePrepareHeaders::ownNames($ctx), true)) {
-            ProjectNamePrepareHeaders::dropHeaders($ctx->spec->headers, ['content-type']);
-        }
-        return null;
+        return \Voxgig\Struct\Struct::isempty($body) ? null : $body;
     }
 
     // A source is sent as its bytes. A bare stream can be read once, so it is

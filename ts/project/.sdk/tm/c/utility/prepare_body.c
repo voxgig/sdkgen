@@ -112,16 +112,10 @@ static voxgig_value* raw_body(Context* ctx) {
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-static voxgig_value* undeclared_body(Context* ctx, voxgig_value* body) {
+// more than the operation's arguments.
+static voxgig_value* undeclared_body(voxgig_value* body) {
   if (!voxgig_isempty(body)) return body;
   voxgig_release(body);
-  voxgig_strvec own = own_names(ctx);
-  if (NULL != ctx->spec && !names_hold(&own, "header", "content-type")) {
-    drop_header(ctx->spec->headers, "content-type");
-  }
-  voxgig_strvec_free(&own);
   return voxgig_new_undef();
 }
 
@@ -153,5 +147,5 @@ voxgig_value* prepare_body_util(Context* ctx, PNError** err) {
                                                                      : voxgig_new_undef();
     voxgig_release(fields);
   }
-  return NULL != kind && 0 == strcmp(kind, "none") ? undeclared_body(ctx, body) : body;
+  return NULL != kind && 0 == strcmp(kind, "none") ? undeclared_body(body) : body;
 }

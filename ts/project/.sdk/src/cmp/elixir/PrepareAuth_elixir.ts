@@ -97,7 +97,6 @@ end
       lone = length(schemes) == 1
       off = O.option(ctx, O.entry("auth.active")) == false
       own = P.own_names(ctx)
-      P.register_caller(ctx)
 
       # A client with auth switched off sends no credential, and is marked
       # before its set is read.
@@ -145,6 +144,7 @@ end
       end
 
       # What the caller set carries, read before the credentials go in.
+      P.register_caller(ctx, own)
       carried = P.sent_names(ctx)
       Enum.each(sends, fn {where, name, value} -> place(spec, where, name, value) end)
 

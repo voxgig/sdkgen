@@ -17,7 +17,8 @@ from projectname_sdk.config import make_config, shared_config
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION, OPTSPEC
 
-from test.runner import at_home, at_path, credential, path_of, place, set_ids, slot_ids, walk
+from test.runner import (
+    as_given, at_home, at_path, credential, filled, path_of, place, set_ids, slot_ids, walk)
 
 
 # A base of its own, so the client takes the first scheme, not a server's.
@@ -59,6 +60,10 @@ FIRST_NEEDS = [id_path(id) for id in FIRST.get("option") or []] if FIRST is not 
 FIRST_SIGNS = any("hmac" == s.get("kind") for s in (
     FIRST.get("scheme") or [] if FIRST is not None else (shared_config().get("schemes") or [])[:1]))
 
+# The first of the servers the tests declare, by the name this SDK's own has
+# where it requires one.
+NAMED = OPTION["server.name"].get("example") or "production"
+
 CONFIG = {
     "main": {"name": "Probe"},
     "feature": {"secrets": {}, "test": {}},
@@ -67,7 +72,7 @@ CONFIG = {
         "server": {"variable": {"region": "eu"}},
     }),
     "servers": [
-        {"name": "production", "url": "https://{region}.api.example.test",
+        {"name": NAMED, "url": "https://{region}.api.example.test",
          "variables": {"region": "eu"}},
         {"name": "sandbox", "url": "https://sandbox.example.test"},
     ],
@@ -162,8 +167,9 @@ def made(options, config=None):
 
 
 def construct(options):
-    """The same, given and answered where the generator sets each option."""
-    return at_home(made(at_path(options)))
+    """The same, given and answered where the generator sets each option. A
+    base or a scheme filled in here would replace the config's."""
+    return at_home(made(filled(as_given(options), path_of("base"), path_of("auth.scheme"))))
 
 
 def refused(options, code, *words):
@@ -231,14 +237,14 @@ def test_construction_an_active_station_exempts_it():
 def test_construction_names_a_server():
     for options, base in [
         ({"server": {"name": "sandbox"}}, "https://sandbox.example.test"),
-        ({"server": {"name": "production"}}, "https://eu.api.example.test"),
+        ({"server": {"name": NAMED}}, "https://eu.api.example.test"),
         ({"server": {"name": "sandbox"}, "base": "http://localhost:9000"}, "http://localhost:9000"),
         ({}, "https://eu.api.example.test"),
         ({"server": {"variable": {"region": "us"}}}, "https://us.api.example.test"),
     ]:
         assert base == construct(dict(options, auth=OFF))["base"], options
     refused({"auth": OFF, "server": {"name": "prod"}}, "server_unknown", "'prod'",
-            "production, sandbox")
+            NAMED + ", sandbox")
     refused({"auth": OFF, "server": {"name": "prod"}, "test": {"active": True}}, "server_unknown")
 
 
@@ -581,7 +587,7 @@ def test_construction_a_required_option():
         return path_of("feature." + name + ".active")
 
     def given(on, testmode=False):
-        opts = at_path({"base": KEYLESS_BASE, "auth": OFF})
+        opts = as_given({"base": KEYLESS_BASE, "auth": OFF})
         for path in [at(name) for name in on] + ([OPTION["test.active"]["path"]] if testmode else []):
             place(opts, path, True)
         return opts
@@ -1073,7 +1079,8 @@ def test_construction_a_clients_header_replaces_a_default_whatever_its_case():
 
 
 # What a call passes under a name, itself or as its operation's argument, goes
-# out in place of the client's and of the credential, and the call is not changed.
+# out in place of the client's and of the credential, and the call is not
+# changed. A query argument gives way to the credential, and is then no secret.
 def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case():
     cases = [(scheme_at("header", "x-probe-a"), {"auth": OFF})]
     first = placers(FIRST)
@@ -1094,9 +1101,12 @@ def test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers
             assert "CALL01" == carried(wire, scheme), repr([passed, given, wire])
             assert passed == call, "the call was changed"
             assert 0 == i or registered(client, "CALL01"), repr(passed) + " went out unregistered"
-            _, wire, _ = answer401(given, scheme, {name: "CALL01"})
-            assert "CALL01" == carried(wire, scheme), repr(["an argument", given, wire])
-            sent += 2
+            client, wire, _ = answer401(given, scheme, {name: "CALL01"})
+            yields = "query" == where_of(scheme) and 2 == i
+            assert ("KEYED01" if yields else "CALL01") == carried(wire, scheme), \
+                repr(["an argument", given, wire])
+            assert not yields or not registered(client, "CALL01"), "what gave way was registered"
+            sent += 1 if yields else 2
     print("call: what a call passed went out %d time(s)" % sent)
 
 

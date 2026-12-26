@@ -468,6 +468,7 @@ public class SecretsFeature extends BaseFeature {
     List<String> own = PrepareHeaders.ownNames(ctx);
     boolean owned = owns(own, target());
     if (this.lone && owned) {
+      PrepareHeaders.registerQuery(this.rootctx, url, null);
       return inner.fetch(ctx, url, fetchdef);
     }
     resolve();
@@ -479,6 +480,7 @@ public class SecretsFeature extends BaseFeature {
     // construction, same suppression rules - and the shared options map
     // stays untouched.
     url = place(own, url, fetchdef);
+    PrepareHeaders.registerQuery(this.rootctx, url, null);
 
     // A refusal of the call's own credential is not one of an expired token.
     if (this.exchange == null || owned) {

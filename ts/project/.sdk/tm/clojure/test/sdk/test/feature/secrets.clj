@@ -223,6 +223,11 @@
          (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {}))))))))
 
 
+;; A value that went out as a credential is one the cleaned copies mask.
+(defn- registered? [sdk value]
+  (not (str/includes? (str (core/u-clean (client/get-root-ctx sdk) value)) value)))
+
+
 ;; The feature switched off, whatever the project's model says.
 (def ^:private OFF (vs/jm "active" false))
 
@@ -624,7 +629,10 @@
     (t/run-check
      rec "secrets-what-a-call-passes-itself-goes-out-as-passed-and-its-refusal-buys-nothing"
      (fn []
-       (let [kept (atom 0)]
+       (let [kept (atom 0)
+             ;; A query argument is not the call's own.
+             argued (not= "query" CREDIN)
+             own (if argued 3 2)]
          (doseq [state states [at value :as way] ways]
            (let [stub (grant-fetch :api (constantly 401))
                  sdk (client-in stub state)]
@@ -632,28 +640,33 @@
                                 [["query" (vs/jm CREDNAME "OWN01")] ["path" (str "/thing?" CREDNAME "=OWN01")]]
                                 [["ctrl" (vs/jm at value)] [at value]])]
                (client/direct sdk (vs/jm "path" "/thing" k part)))
-             (operate sdk OWNED (vs/jm CREDNAME "OWN01"))
+             (when argued (operate sdk OWNED (vs/jm CREDNAME "OWN01")))
              (t/is-eq (count (token-calls stub)) 0 (str state ": a token was bought"))
-             (t/is-eq (count (api-calls stub)) 3 (str state ": a refusal was retried"))
+             (t/is-eq (count (api-calls stub)) own (str state ": a refusal was retried"))
              (doseq [call (api-calls stub)]
                (t/is-eq (carried call OWNED) "OWN01"
                         (str state ": " (t/shown-way way) ": " (:url call) " " (pr-str (:headers call))))
                (swap! kept inc))))
          (println (str "secrets: the call's own " CREDIN " kept on " @kept " of "
-                       (* 3 (count states) (count ways)) " request(s)")))))
+                       (* own (count states) (count ways)) " request(s)")))))
 
     (t/run-check
      rec "secrets-what-the-client-sets-gives-way-to-a-credential-the-client-holds-and-to-nothing-else"
      (fn []
-       (let [tally (atom {:sent 0 :replaced 0})]
-         (doseq [on [true false] state states [at value :as way] ways]
+       (let [tally (atom {:sent 0 :replaced 0})
+             ;; A query argument does as the client's own parameter.
+             cases (cond-> (mapv (fn [way] [way (vs/jm)]) ways)
+                     (= "query" CREDIN) (conj [nil (vs/jm CREDNAME "OWN01")]))]
+         (doseq [on [true false] state states [way match] cases]
            (let [stub (grant-fetch :api (constantly 401))
-                 which (str "auth " (if on "on" "off") ", " state ": " (t/shown-way way))
+                 sdk (client-in stub state :auth-off (not on) :extra (apply vs/jm way))
+                 which (str "auth " (if on "on" "off") ", " state ": " (when way (t/shown-way way)))
                  bought (and on (= "token" state))
                  held (and on (not= "empty" state))]
-             (operate (client-in stub state :auth-off (not on) :extra (vs/jm at value)) OWNED)
+             (operate sdk OWNED match)
              (t/is-eq (count (token-calls stub)) (if bought 2 0) which)
              (t/is-eq (count (api-calls stub)) (if bought 2 1) which)
+             (when-not way (t/is-eq (registered? sdk "OWN01") (not held) (str which "registered")))
              (doseq [[i call] (map-indexed vector (api-calls stub))
                      :let [seen (str which ": " (:url call) " " (pr-str (:headers call)))]]
                (if held

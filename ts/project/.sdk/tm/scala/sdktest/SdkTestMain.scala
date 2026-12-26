@@ -1237,7 +1237,7 @@ object SdkTestMain {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   private def testPrepareAuthCaller(): Unit = {
     val scheme = OptionUtility.setSchemes(SdkTestSupport.sets().headOption.orNull) match {
       case List(one) if Seq("apikey", "bearer", "basic").contains(one.get("kind")) => one
@@ -1258,7 +1258,7 @@ object SdkTestMain {
     }
     val opts = SdkTestSupport.credential("K", "P", scheme)
     SdkTestSupport.place(opts, "auth.prefix", "")
-    for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), seeded))) {
+    for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), if ("query" == where) wanted else seeded))) {
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
@@ -1287,12 +1287,16 @@ object SdkTestMain {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
 
-    // The config declares each feature named here: makeOptions refuses any other.
-    // The order makeOptions resolves is in the table it leaves on the context.
+    // The config declares each feature named here, and the server the options
+    // name: makeOptions refuses any other. The order makeOptions resolves is in
+    // the table it leaves on the context, and is read here of the active ones,
+    // as the constructor reads it: an option filled in names its feature too.
     var resolved: Context = null
     def resolve(feature: Object): JMap[String, Object] = {
       val options = SdkTestSupport.atPath(om("feature" -> feature))
-      val cfg = om("options" -> new LinkedHashMap[String, Object](),
+      val server = om("name" -> OptionUtility.walk(options, SdkTestSupport.pathOf("server.name")),
+        "url" -> "https://order.example.test")
+      val cfg = om("options" -> new LinkedHashMap[String, Object](), "servers" -> jl(server),
         "feature" -> om("cache" -> om(), "metrics" -> om(), "retry" -> om(), "test" -> om()))
       val ctxmap = new LinkedHashMap[String, Object]()
       ctxmap.put("client", client); ctxmap.put("utility", utility)
@@ -1306,8 +1310,13 @@ object SdkTestMain {
           val sb = new StringBuilder(); var i = 0
           val li = l.asInstanceOf[JList[Object]]
           while (i < li.size()) {
-            if (i > 0) sb.append(",")
-            sb.append(li.get(i) match { case s: String => s; case _ => "" }); i += 1
+            li.get(i) match {
+              case s: String if B(true) == OptionUtility.featureOption(resolved, s, "active") =>
+                if (sb.nonEmpty) sb.append(",")
+                sb.append(s)
+              case _ =>
+            }
+            i += 1
           }
           sb.toString
         case _ => ""
@@ -1331,7 +1340,7 @@ object SdkTestMain {
 
     // map form without test -> names ordered deterministically.
     eq("featureOrder.mapNoTest", "cache,retry",
-      order(resolve(om("retry" -> om("active" -> B(true), "jitter" -> B(false)), "cache" -> om("active" -> B(true))))))
+      order(resolve(om("retry" -> om("active" -> B(true)), "cache" -> om("active" -> B(true))))))
   }
 
   // ---- entity stream() through the mock transport --------------------------
@@ -1784,12 +1793,16 @@ object SdkTestMain {
       "body" -> om("kind" -> "none"))
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = new Spec(om("headers" ->
-      (if (null == call) om("content-type" -> "application/json") else new LinkedHashMap[String, Object](call))))
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "headers" -> ownHeaders(call)))
     ctx.spec.params = utility.prepareParams(ctx)
     ctx.spec.body = utility.prepareBody(ctx)
+    utility.makeFetchDef(ctx)
     ctx.spec
   }
+
+  // The call's own headers, or else the client's.
+  private def ownHeaders(call: JMap[String, Object] = null): JMap[String, Object] =
+    if (null == call) om("content-type" -> "application/json") else new LinkedHashMap[String, Object](call)
 
   private def testUndeclaredBody(): Unit = {
     val bare = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "full" -> B(true)))
@@ -1804,6 +1817,23 @@ object SdkTestMain {
     val beyond = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "note" -> "n"))
     eq("undeclaredBody.beyond.body", om("note" -> "n"), beyond.body)
     eq("undeclaredBody.beyond.headers", om("content-type" -> "application/json"), beyond.headers)
+  }
+
+  private def testUnusedContentType(): Unit = {
+    def sentHeaders(method: String, body: Object = null, call: JMap[String, Object] = null): Object = {
+      val client = ProjectNameSDK.testSDK()
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
+      ctx.ctrl.headers = call
+      ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> method, "headers" -> ownHeaders(call)))
+      ctx.spec.body = body
+      utility.makeFetchDef(ctx).get("headers")
+    }
+    val own = om("Content-Type" -> "text/plain")
+    eq("unusedContentType.delete", om(), sentHeaders("DELETE"))
+    eq("unusedContentType.deleteOwn", own, sentHeaders("DELETE", null, own))
+    eq("unusedContentType.deleteBody", ownHeaders(), sentHeaders("DELETE", om("x" -> I(1))))
+    eq("unusedContentType.get", ownHeaders(), sentHeaders("GET"))
   }
 
   // A buffer limit that is not a whole number of bytes is no limit: a stream
@@ -1848,6 +1878,7 @@ object SdkTestMain {
       "prepareAuthCaller" -> testPrepareAuthCaller,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
+      "unusedContentType" -> testUnusedContentType,
       "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
     suites.foreach { case (name, fn) =>

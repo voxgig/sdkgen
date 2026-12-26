@@ -417,7 +417,7 @@ class ConstructionTest {
 
   // Options for a live client that turns each of these features on.
   private fun turningOn(names: List<String>, testmode: Boolean = false): MutableMap<String, Any?> {
-    val opts = RunnerSupport.atPath(quiet(mapOf()))
+    val opts = RunnerSupport.asGiven(quiet(mapOf()))
     for (name in names) RunnerSupport.place(opts, activePath(name), true)
     if (testmode) RunnerSupport.place(opts, Option.OPTION["test.active"]!!.path, true)
     return opts
@@ -587,7 +587,6 @@ class ConstructionTest {
     if (null != Helpers.toMapAny(config["feature"])?.get("retry")) {
       val statuses = Option.featurePath("retry", "statuses")
       val opts = placed(Option.featurePath("retry", "active"), true)
-      RunnerSupport.place(opts, Option.featurePath("retry", "jitter"), false)
       RunnerSupport.place(opts, statuses, listOf(503))
       assertEquals(listOf(503), made(opts, statuses))
     }
@@ -609,7 +608,7 @@ class ConstructionTest {
       val given = placed(RunnerSupport.pathOf("base"), base)
       RunnerSupport.place(given, path, linkedMapOf<String, Any?>())
       RunnerSupport.place(given, RunnerSupport.pathOf("auth.active"), false)
-      val out = ProjectNameSDK(given).options()
+      val out = ProjectNameSDK(RunnerSupport.filled(given)).options()
       for (entry in typed.filter { it.path.startsWith("$path.") }) {
         assertEquals(entry.default, Option.walk(out, entry.path), entry.path)
       }
@@ -1044,7 +1043,8 @@ class ConstructionTest {
   }
 
   // What a call passes under a name, itself or as its operation's argument, goes
-  // out in place of the client's and of the credential, and the call is not changed.
+  // out in place of the client's and of the credential, and the call is not
+  // changed. A query argument gives way to the credential, and is then no secret.
   @Test
   fun whatACallPassesReplacesTheClientsWhateverAHeadersCase() {
     val switchedOff = mapOf<String, Any?>("auth" to off)
@@ -1066,9 +1066,12 @@ class ConstructionTest {
         assertEquals("CALL01", carried(wire, scheme), "$passed with $given: $wire")
         assertEquals(passed, call.toString(), "the call was changed")
         assertTrue(0 == i || registered(client, "CALL01"), "$passed went out unregistered")
-        val argued = answer401(given, scheme, mapOf(name to "CALL01")).wire
-        assertEquals("CALL01", carried(argued, scheme), "an argument with $given: $argued")
-        sent += 2
+        val argued = answer401(given, scheme, mapOf(name to "CALL01"))
+        val yields = "query" == whereOf(scheme) && 2 == i
+        assertEquals(if (yields) "KEYED01" else "CALL01", carried(argued.wire, scheme),
+          "an argument with $given: ${argued.wire}")
+        assertFalse(yields && registered(argued.client, "CALL01"), "what gave way was registered")
+        sent += if (yields) 1 else 2
       }
     }
     println("call: what a call passed went out $sent time(s)")

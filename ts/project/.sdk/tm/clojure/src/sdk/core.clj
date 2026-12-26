@@ -1177,19 +1177,17 @@
         (into (map #(placed "query" %)) (concat (given query) (map first (path-query path)))))))
 
 (defn own-names
-  "The names a call passes itself: in its headers, in the arguments its
-  operation declares, and in the query of a direct call or of the path, a set.
-  ctx: the context atom."
+  "The names a call passes itself: in its headers, in the header and cookie
+  arguments its operation declares, and in the query of a direct call or of the
+  path, a set. A query argument gives way to the client's credential: the types
+  name it, so a call may pass a placeholder there. ctx: the context atom."
   [ctx]
   (let [point (oget ctx :point)
         direct (mget (some-> (ctx-out ctx) deref) "direct")
-        given (fn [kind] (for [[_ wire v] (call-args ctx kind) :when (some? v)] [wire v]))
-        ;; The arguments of a GraphQL operation are variables of its body.
-        asked (when-not (= "graphql" (vs/getprop point "kind")) (given "query"))]
+        given (fn [kind] (for [[_ wire v] (call-args ctx kind) :when (some? v)] [wire v]))]
     (-> (names-in (some-> (oget ctx :ctrl) (oget :headers)) (vs/getprop direct "query")
                   (or (vs/getprop direct "path") (vs/getprop point "orig")))
         (into (map #(placed "header" (first %))) (given "header"))
-        (into (map #(placed "query" (first %))) asked)
         (into (comp (mapcat (fn [[wire v]] (cookie-keep (cookie-pair wire v) #{})))
                     (map #(placed "cookie" (first (parted %)))))
               (given "cookie")))))
@@ -1241,25 +1239,38 @@
       (when (< (count cookies) (count (sent-cookies headers []))) (set-cookies! headers cookies)))
     (sent-in "query:")))
 
+(defn- register-named! [ctx names where name & values]
+  (when (contains? names (placed where name))
+    (doseq [v values :when (some? v)] (ucall ctx :clean-add (vs/stringify v)))))
+
+(defn register-query!
+  "Registers what the query of a URL or a path carries under a scheme's name."
+  ([ctx url] (register-query! ctx url nil))
+  ([ctx url params]
+   (let [names (credential-names ctx (declared-sets ctx))]
+     (doseq [[name value] (path-query url)]
+       (if-let [[_ param] (re-matches #"\{(.*)\}" value)]
+         (register-named! ctx names "query" name (vs/getprop params param))
+         (register-named! ctx names "query" name value (unescaped value)))))))
+
 ;; A value the caller sends under a scheme's name is a credential: a redirect
-;; to another origin and a cleaned copy drop only what the registry knows.
-(defn- register-caller! [ctx]
+;; to another origin and a cleaned copy drop only what the registry knows. A
+;; parameter the call does not pass itself may yet give way to what the secrets
+;; feature resolves, so that feature registers those it leaves.
+(defn- register-caller! [ctx own]
   (let [spec (oget ctx :spec)
         headers (oget spec :headers)
+        query (oget spec :query)
         names (credential-names ctx (declared-sets ctx))
-        add (fn [where name & values]
-              (when (contains? names (placed where name))
-                (doseq [v values :when (some? v)] (ucall ctx :clean-add (vs/stringify v)))))]
-    (doseq [[where bag] [["header" headers] ["query" (oget spec :query)]]
-            :when (vs/ismap bag)
-            k (vs/keysof bag)]
-      (add where k (vs/getprop bag k)))
+        resolves (true? (feature-option ctx "secrets" "active"))]
+    (doseq [k (when (vs/ismap headers) (vs/keysof headers))]
+      (register-named! ctx names "header" k (vs/getprop headers k)))
     (doseq [[name value] (map parted (sent-cookies headers []))]
-      (add "cookie" name value (unescaped value)))
-    (doseq [[name value] (path-query (oget spec :path))]
-      (if-let [[_ param] (re-matches #"\{(.*)\}" value)]
-        (add "query" name (vs/getprop (oget spec :params) param))
-        (add "query" name value (unescaped value))))))
+      (register-named! ctx names "cookie" name value (unescaped value)))
+    (doseq [k (when (vs/ismap query) (vs/keysof query))
+            :when (or (not resolves) (contains? own (placed "query" k)))]
+      (register-named! ctx names "query" k (vs/getprop query k)))
+    (register-query! ctx (oget spec :path) (oget spec :params))))
 
 (defn u-prepare-headers
   "The request headers, a java.util.Map from name to string. ctx: the
@@ -1694,13 +1705,8 @@
           :else (do (.write out buf 0 n) (recur)))))))
 
 ;; The definition declares no body, so one goes out only where the call gives
-;; more than the operation's arguments. Without one, no content type is left to
-;; declare it.
-(defn- undeclared-body [ctx body]
-  (if-not (vs/isempty body)
-    body
-    (when-not (contains? (own-names ctx) (placed "header" "content-type"))
-      (drop-headers! (some-> (oget ctx :spec) (oget :headers)) ["content-type"]))))
+;; more than the operation's arguments.
+(defn- undeclared-body [body] (when-not (vs/isempty body) body))
 
 (defn u-prepare-body
   "The request body: the transformed data, or its encoded form for a form
@@ -1722,7 +1728,7 @@
                                       :else raw))
                    (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
                    :else (ucall ctx :transform-request))))]
-    (if (= "none" kind) (undeclared-body ctx body) body)))
+    (if (= "none" kind) (undeclared-body body) body)))
 
 ;; ---- graphql ---------------------------------------------------------------
 ;;
@@ -2234,6 +2240,14 @@
 
 (declare plan-body)
 
+;; A server may refuse a content type without a body. A GET, where none does,
+;; keeps the client's, and a call that passes a type itself keeps its own.
+(defn- drop-unused-type! [ctx spec]
+  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
+        bare (and (nil? (oget spec :body)) (or (= "DELETE" (oget spec :method)) (= "none" kind)))]
+    (when (and bare (not (contains? (own-names ctx) (placed "header" "content-type"))))
+      (drop-headers! (oget spec :headers) ["content-type"]))))
+
 (defn u-make-fetch-def
   "The fetch definition: url, method, headers and body. ctx: the context
   atom. Returns [fetchdef err], fetchdef a java.util.Map."
@@ -2247,6 +2261,7 @@
             (if err [nil err]
                 (do
                   (oset! spec :url url)
+                  (drop-unused-type! ctx spec)
                   (let [fetchdef (vs/jm "url" url "method" (oget spec :method) "headers" (oget spec :headers))
                         body (oget spec :body)
                         transfer (oget ctx :transfer)

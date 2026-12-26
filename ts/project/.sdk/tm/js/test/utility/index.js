@@ -32,6 +32,9 @@ for (const entry of [...ENTRIES].sort((a, b) => claims(a) - claims(b) || a.slot 
 }
 const NAMES = Object.keys(BYNAME)
 
+// The options the model requires, each with the value a test that leaves it out gives.
+const ASKED = ENTRIES.filter((e) => undefined !== e.example)
+
 // The earlier names a message can quote: camel-cased or dotted, never a word.
 const QUOTED = NAMES.filter((name) => name !== BYNAME[name].id && /[A-Z.]/.test(name))
   .sort((a, b) => b.length - a.length)
@@ -44,8 +47,15 @@ for (const entry of ENTRIES.filter((e) => e.active && null != e.feature)) {
 }
 
 
-// Options a test writes at the generator's paths, at this SDK's model paths.
+// Options a test writes at the generator's paths, at this SDK's model paths,
+// with each one this SDK requires that the test leaves out.
 function atPath(opts) {
+  return filled(asGiven(opts))
+}
+
+
+// The same with nothing added: for a test whose subject is an option left out.
+function asGiven(opts) {
   return moved(opts, TO_PATH)
 }
 
@@ -76,9 +86,53 @@ function renamed(path, moves) {
 
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 function moved(opts, moves) {
-  if (0 === moves.length || !plain(opts)) {
+  return 0 === moves.length ? opts : changed(opts, (out) => {
+    for (const [from, to] of moves) {
+      const val = take(out, from.split('.'))
+      if (undefined !== val) {
+        put(out, to.split('.'), val)
+      }
+    }
+  })
+}
+
+
+// Options at their paths, with the example of each required one a live client
+// lacks but those at `left`: a feature's only where they, or the model, turn
+// the feature on, and for the scheme the set their own credential chooses.
+function filled(opts, ...left) {
+  return 0 === ASKED.length ? opts : changed(opts ?? {}, (out) => {
+    const mocked = ['test.active', 'feature.test.active'].some((id) => true === walk(out, pathOf(id)))
+    for (const { id, path, feature, example } of mocked ? [] : ASKED) {
+      if (!left.includes(path) && vacant(out, path) && (null == feature || turnedOn(out, feature))) {
+        put(out, path.split('.'), copy('auth.scheme' === id && setOf(out)?.name || example))
+      }
+    }
+  })
+}
+
+
+// Whether a value put at a path would replace none.
+function vacant(node, path) {
+  for (const key of path.split('.')) {
+    if (!plain(node)) { break }
+    node = node[key]
+  }
+  return undefined === node
+}
+
+
+function turnedOn(opts, name) {
+  const path = pathOf('feature.' + name + '.active')
+  return true === (walk(opts, path) ?? walk(SDK.test().options(), path))
+}
+
+
+// A copy of options, changed while a feature list is the map it names.
+function changed(opts, change) {
+  if (!plain(opts)) {
     return opts
   }
   const out = copy(opts)
@@ -88,12 +142,7 @@ function moved(opts, moves) {
     out.feature = Object.fromEntries(list.filter(named)
       .map(({ name, ...rest }) => [name, copy(rest)]))
   }
-  for (const [from, to] of moves) {
-    const val = take(out, from.split('.'))
-    if (undefined !== val) {
-      put(out, to.split('.'), val)
-    }
-  }
+  change(out)
   if (null != list) {
     const fmap = plain(out.feature) ? out.feature : {}
     out.feature = [
@@ -387,11 +436,13 @@ function signed(opts = {}) {
 module.exports = {
   SDK,
   TEST_JSON_FILE,
+  asGiven,
   atHome,
   atPath,
   credential,
   define,
   extendedClient,
+  filled,
   homeOf,
   keyed,
   pathOf,

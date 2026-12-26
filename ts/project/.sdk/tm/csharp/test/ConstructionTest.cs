@@ -589,7 +589,7 @@ public class ConstructionTest
     // Options for a live client that turns each of these features on.
     private static Dictionary<string, object?> TurningOn(IEnumerable<string> names, bool testmode = false)
     {
-        var opts = TestRunner.AtPath(Quiet(new Dictionary<string, object?>()))!;
+        var opts = TestRunner.AsGiven(Quiet(new Dictionary<string, object?>()))!;
         foreach (var name in names)
         {
             TestRunner.Place(opts, ActivePath(name), true);
@@ -750,7 +750,6 @@ public class ConstructionTest
         {
             var statuses = SdkOption.FeaturePath("retry", "statuses");
             var opts = Placed(SdkOption.FeaturePath("retry", "active"), true);
-            TestRunner.Place(opts, SdkOption.FeaturePath("retry", "jitter"), false);
             TestRunner.Place(opts, statuses, new List<object?> { 503 });
             Assert.Equal(new List<string> { "503" }, Listed(Made(opts, statuses)));
         }
@@ -775,7 +774,7 @@ public class ConstructionTest
             var empty = Placed(TestRunner.PathOf("base"), KeylessBase);
             TestRunner.Place(empty, path, new Dictionary<string, object?>());
             TestRunner.Place(empty, TestRunner.PathOf("auth.active"), false);
-            var resolved = new ProjectNameSDK(empty).Options();
+            var resolved = new ProjectNameSDK(TestRunner.Filled(empty)).Options();
             foreach (var entry in typed.Where(entry => entry.Path.StartsWith(path + ".")))
             {
                 Assert.Equal(StructUtils.Jsonify(entry.Default, 0),
@@ -1570,7 +1569,8 @@ public class ConstructionTest
     }
 
     // What a call passes under a name, itself or as its operation's argument, goes
-    // out in place of the client's and of the credential, and the call is not changed.
+    // out in place of the client's and of the credential, and the call is not
+    // changed. A query argument gives way to the credential, and is then no secret.
     [Fact]
     public void WhatACallPassesReplacesTheClientsWhateverAHeadersCase()
     {
@@ -1591,6 +1591,7 @@ public class ConstructionTest
         foreach (var (scheme, options) in cases)
         {
             var name = SentAs(scheme);
+            var yields = "query" == Where(scheme) && !ReferenceEquals(switchedOff, options);
             var calls = "query" != Where(scheme) ? Enumerable.Reverse(Ways(scheme, "CALL01")).ToList()
                 : new List<(string Key, object? Value)>
                 {
@@ -1607,9 +1608,11 @@ public class ConstructionTest
                 Assert.True("CALL01" == Carried(wire, scheme), seen);
                 Assert.True(passed == StructUtils.Stringify(calls[i].Value), "the call was changed: " + seen);
                 Assert.True("x-probe-a" == name || Registered(client, "CALL01"), "unregistered: " + seen);
-                var argued = Answer401(given, scheme, new Dictionary<string, object?> { [name] = "CALL01" }).Wire;
-                Assert.True("CALL01" == Carried(argued, scheme), "an argument: " + argued);
-                sent += 2;
+                var (arguing, argued, _) =
+                    Answer401(given, scheme, new Dictionary<string, object?> { [name] = "CALL01" });
+                Assert.True((yields ? "KEYED01" : "CALL01") == Carried(argued, scheme), "an argument: " + argued);
+                Assert.True(!yields || !Registered(arguing, "CALL01"), "what gave way was registered");
+                sent += yields ? 1 : 2;
             }
         }
         Console.WriteLine("call: what a call passed went out " + sent + " time(s)");

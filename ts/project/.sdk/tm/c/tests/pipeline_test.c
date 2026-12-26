@@ -327,11 +327,14 @@ static Spec* undeclared_body_spec(voxgig_value* data, voxgig_value* call, voxgig
     "body", cmap(1, "kind", v_str("none")));
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
-  ctx->spec = spec_new(cmap(1, "headers", headers));
+  ctx->spec = req_spec();
+  ctx->spec->headers = headers;
   PNError* err = NULL;
   ctx->spec->params = prepare_params_util(ctx);
   ctx->spec->body = prepare_body_util(ctx, &err);
   CHECK(NULL == err, "prepare_body: no refusal");
+  make_fetch_def_util(ctx, &err);
+  CHECK(NULL == err, "prepare_body: no error from the fetch definition");
   return ctx->spec;
 }
 
@@ -357,6 +360,44 @@ static void test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments
   CHECK(v_eq(spec->body, cmap(1, "note", v_str("n"))), "prepare_body: a name beyond the arguments is sent");
   CHECK(v_eq(spec->headers, cmap(1, "content-type", v_str("application/json"))),
         "prepare_body: a body keeps its content type");
+}
+
+static voxgig_value* sent_headers(const char* method, voxgig_value* body, BodyPlan* plan,
+                                  voxgig_value* call, voxgig_value* headers) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->ctrl->headers = call;
+  ctx->spec = spec_new(cmap(5, "base", v_str("http://h"), "path", v_str("a"), "method", v_str(method),
+                            "headers", headers, "body", body));
+  ctx->spec->plan = plan;
+  PNError* err = NULL;
+  voxgig_value* fetchdef = make_fetch_def_util(ctx, &err);
+  CHECK(NULL == err, "make_fetch_def: no error");
+  return getp(fetchdef, "headers");
+}
+
+static void test_make_fetch_def_a_delete_without_a_body_states_no_content_type(void) {
+  CHECK(v_eq(sent_headers("DELETE", v_undef(), NULL, v_undef(), cmap(1, "content-type", v_str("application/json"))),
+             v_map()), "make_fetch_def: a DELETE without a body states no content type");
+}
+
+static void test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes(void) {
+  voxgig_value* sent = sent_headers("DELETE", v_undef(), NULL,
+    cmap(1, "Content-Type", v_str("text/plain")), cmap(1, "Content-Type", v_str("text/plain")));
+  CHECK(v_eq(sent, cmap(1, "Content-Type", v_str("text/plain"))),
+        "make_fetch_def: a DELETE without a body keeps the content type its call passes");
+}
+
+static void test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(void) {
+  BodyPlan* plan = body_plan_new(NULL);
+  body_plan_add_bytes(plan, "x", 1);
+  const char* wants[] = {"DELETE", "DELETE", "GET"};
+  for (size_t i = 0; i < 3; i++) {
+    voxgig_value* sent = sent_headers(wants[i], 0 == i ? cmap(1, "x", v_int(1)) : v_undef(), 1 == i ? plan : NULL,
+      v_undef(), cmap(1, "content-type", v_str("application/json")));
+    CHECK_STR_EQ(get_str(sent, "content-type"), "application/json",
+                 "make_fetch_def: a DELETE with a body, streamed or not, and a GET keep that of the client");
+  }
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -753,7 +794,7 @@ static voxgig_value* pl_seeded(PlCred cred, const char* name, const char* upper,
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(void) {
   PlCred cred = pl_auth_credential();
   if (!cred.found) return;
@@ -780,7 +821,8 @@ static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(
     PNError* err = NULL;
     prepare_auth_util(ctx, &err);
     CHECK(NULL == err, "prepare_auth: no error");
-    voxgig_value* want = own ? seeded : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
+    voxgig_value* want = own && !cred.query ? seeded
+      : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
     char* got = voxgig_jsonify(pl_bag(ctx->spec, cred.query), NULL);
     char* wanted = voxgig_jsonify(want, NULL);
     CHECK_STR_EQ(got, wanted, own ? "prepare_auth: what a call passes stays" :
@@ -819,31 +861,43 @@ static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
 
 // ---- feature order (array form + test-first default) -----------------------
 
-// The config declares each feature named here: make_options refuses any other.
-// The context make_options ran on, which carries the table it built.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other. The context make_options ran on, which
+// carries the table it built.
 static Context* make_opts_feature(voxgig_value* feature) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.client = PL_CLIENT;
   cs.utility = PL_UTIL;
   cs.options = at_path(cmap(1, "feature", feature));
-  cs.config = cmap(2, "options", v_map(), "feature", cmap(4,
+  char* path = path_of("server.name");
+  voxgig_value* named = NULL;
+  voxgig_value* server = cmap(1, "url", v_str("https://order.example.test"));
+  if (option_lookup(cs.options, path, &named)) setp(server, "name", voxgig_retain(named));
+  free(path);
+  cs.config = cmap(3, "options", v_map(), "servers", clist(1, server), "feature", cmap(4,
     "cache", v_map(), "metrics", v_map(), "retry", v_map(), "test", v_map()));
   Context* ctx = make_context_util(cs, NULL);
   make_options_util(ctx, NULL);
   return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 static void order_join(Context* ctx, char* out, size_t n) {
   voxgig_value* order = option_value(ctx, DERIVED.featureorder);
   out[0] = '\0';
   if (v_is_list(order)) {
     voxgig_list* l = voxgig_as_list(order);
     for (size_t i = 0; i < l->len; i++) {
-      if (i > 0) strncat(out, ",", n - strlen(out) - 1);
-      if (v_is_str(l->items[i])) {
-        strncat(out, voxgig_as_string(l->items[i]), n - strlen(out) - 1);
+      if (!v_is_str(l->items[i])) continue;
+      const char* name = voxgig_as_string(l->items[i]);
+      voxgig_value* active = feature_option(ctx, name, "active");
+      if (voxgig_is_bool(active) && voxgig_as_bool(active)) {
+        if ('\0' != out[0]) strncat(out, ",", n - strlen(out) - 1);
+        strncat(out, name, n - strlen(out) - 1);
       }
+      voxgig_release(active);
     }
   }
 }
@@ -877,7 +931,7 @@ static void test_feature_order_array_is_explicit(void) {
 static void test_feature_order_map_no_test_is_sorted(void) {
   pl_client(v_undef());
   Context* ctx = make_opts_feature(cmap(2,
-    "retry", cmap(2, "active", v_bool(true), "jitter", v_bool(false)),
+    "retry", cmap(1, "active", v_bool(true)),
     "cache", cmap(1, "active", v_bool(true))));
   char buf[128];
   order_join(ctx, buf, sizeof(buf));
@@ -958,6 +1012,9 @@ int main(void) {
   RUN(test_prepare_body_undeclared_sends_the_arguments_without_one);
   RUN(test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays);
   RUN(test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments);
+  RUN(test_make_fetch_def_a_delete_without_a_body_states_no_content_type);
+  RUN(test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes);
+  RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);

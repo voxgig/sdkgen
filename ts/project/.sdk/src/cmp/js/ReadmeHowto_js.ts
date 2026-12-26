@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, clientPairs, optionPath, requiredOptions, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -94,7 +94,8 @@ ${stateDataLine}
 
   const authActive = isAuthActive(model)
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
-  // A client built over a templated URL needs the variables it has no default for.
+  // A live client needs the variables its templated URL has no default for, and
+  // each option the model requires.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
   const needs: [string, any][] = [
@@ -103,13 +104,16 @@ ${stateDataLine}
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]
-  const testerPairs = optionPairs(model, needs)
+  const testerPairs = clientPairs(model, target, LANG, needs)
   const apikeyTesterCtor = `new ${model.const.Name}SDK(${0 === testerPairs.length ? '' : jsObject(testerPairs)})`
   // A feature instance is passed in `extend`, and switched on in the feature map.
   const extendKey = optionPath(model, 'extend')
   const featureKey = optionPath(model, 'feature')
-  const extendClient = `new ${model.const.Name}SDK(${jsObject(optionPairs(model, [...needs,
-    ['feature', '{ logger: { active: true } }'], ['extend', '[logger]']]), '')})`
+  // As pairs where the feature map takes an option the model requires beside it.
+  const logger = !requiredOptions(model, target).some(([id]) => id.startsWith('feature.')) ?
+    '{ logger: { active: true } }' : [['logger', [['active', 'true']]]]
+  const extendClient = `new ${model.const.Name}SDK(${jsObject(clientPairs(model, target, LANG, [...needs,
+    ['feature', logger], ['extend', '[logger]']]), '')})`
   const decides = null == featureKey ? 'the object\'s own `active` flag decides:' :
     `\`${featureKey}.<name>.active\` decides, and where the options do not set it, the
 object's own \`active\` flag does:`

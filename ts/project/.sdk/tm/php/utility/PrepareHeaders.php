@@ -217,17 +217,15 @@ class ProjectNamePrepareHeaders
         return $names;
     }
 
-    // The names a call passes itself: in its headers, in the arguments its
-    // operation declares, and in the query of a direct call or of the path.
+    // The names a call passes itself: in its headers, in the header and cookie
+    // arguments its operation declares, and in the query of a direct call or of
+    // the path. A query argument gives way to the client's credential: the types
+    // name it, so a call may pass a placeholder there.
     /** @return list<string> */
     public static function ownNames(ProjectNameContext $ctx): array
     {
         $own = [];
-        foreach (['header', 'cookie', 'query'] as $where) {
-            // The arguments of a GraphQL operation are variables of its body.
-            if ('query' === $where && 'graphql' === ($ctx->point['kind'] ?? null)) {
-                continue;
-            }
+        foreach (['header', 'cookie'] as $where) {
             foreach (ProjectNameParam::callArgs($ctx, $where) as [$name, $wire, $val]) {
                 if (null !== $val) {
                     array_push($own, ...('cookie' === $where
@@ -321,34 +319,52 @@ class ProjectNamePrepareHeaders
             $own, self::schemeNames($ctx, $lacking, $lone)));
     }
 
+    /** @param list<string> $names */
+    private static function registerNamed(
+        ProjectNameContext $ctx, array $names, string $where, int|string $name, mixed ...$values): void
+    {
+        foreach (in_array(self::placed($where, $name), $names, true) ? $values : [] as $val) {
+            if (null !== $val) {
+                ($ctx->utility->clean_add)($ctx, \Voxgig\Struct\Struct::stringify($val));
+            }
+        }
+    }
+
     // A value the caller sends under a scheme's name is a credential: a redirect
-    // to another origin and a cleaned copy drop only what the registry knows.
-    public static function registerCaller(ProjectNameContext $ctx): void
+    // to another origin and a cleaned copy drop only what the registry knows. A
+    // parameter the call does not pass itself may yet give way to what the
+    // secrets feature resolves, so that feature registers those it leaves.
+    /** @param list<string> $own */
+    public static function registerCaller(ProjectNameContext $ctx, array $own): void
     {
         $names = self::credentialNames($ctx, self::configSets($ctx));
-        $add = function (string $where, int|string $name, mixed ...$values) use ($ctx, $names): void {
-            foreach (in_array(self::placed($where, $name), $names, true) ? $values : [] as $val) {
-                if (null !== $val) {
-                    ($ctx->utility->clean_add)($ctx, \Voxgig\Struct\Struct::stringify($val));
-                }
-            }
-        };
         $spec = $ctx->spec;
         foreach ($spec->headers as $name => $val) {
-            $add('header', $name, $val);
+            self::registerNamed($ctx, $names, 'header', $name, $val);
         }
         foreach (self::sentCookies($spec->headers, []) as $cookie) {
             [$name, $value] = self::parted($cookie);
-            $add('cookie', $name, $value, rawurldecode($value));
+            self::registerNamed($ctx, $names, 'cookie', $name, $value, rawurldecode($value));
         }
+        $resolves = true === ProjectNameOption::featureOption($ctx, 'secrets', 'active');
         foreach ($spec->query as $name => $val) {
-            $add('query', $name, $val);
+            if (!$resolves || in_array(self::placed('query', $name), $own, true)) {
+                self::registerNamed($ctx, $names, 'query', $name, $val);
+            }
         }
-        foreach (self::pathQuery($spec->path) as [$name, $value]) {
+        self::registerQuery($ctx, $spec->path, $spec->params);
+    }
+
+    // Registers what the query of a URL or a path carries under a scheme's name.
+    /** @param array<mixed> $params */
+    public static function registerQuery(ProjectNameContext $ctx, string $url, array $params = []): void
+    {
+        $names = self::credentialNames($ctx, self::configSets($ctx));
+        foreach (self::pathQuery($url) as [$name, $value]) {
             if (1 === preg_match('/^\{(.*)\}$/', $value, $param)) {
-                $add('query', $name, $spec->params[$param[1]] ?? null);
+                self::registerNamed($ctx, $names, 'query', $name, $params[$param[1]] ?? null);
             } else {
-                $add('query', $name, $value, rawurldecode($value));
+                self::registerNamed($ctx, $names, 'query', $name, $value, rawurldecode($value));
             }
         }
     }

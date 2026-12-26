@@ -56,17 +56,24 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
 (* make_options resolves the feature add-order into the option table: a map
    defaults test-first (so the test mock is the base transport), an explicit
    array preserves the developer order, and a map without test is
-   deterministic (names sorted). The config declares each feature named here:
-   make_options refuses any other. Answers the order and the options. *)
+   deterministic (names sorted). The config declares each feature named here,
+   and the server the options name: make_options refuses any other. Answers the
+   order of the active ones, as the constructor reads it (an option filled in
+   names its feature too), and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
-  let ctx = { (mk_ctx cl "load") with c_options = at_path (jo [("feature", feature)]) } in
-  ctx.c_config <- jo [("options", empty_map ());
+  let options = at_path (jo [("feature", feature)]) in
+  let server = jo [("name", Sdk_option.walk options (String.split_on_char '.' (path_of "server.name")));
+                   ("url", Str "https://order.example.test")] in
+  let ctx = { (mk_ctx cl "load") with c_options = options } in
+  ctx.c_config <- jo [("options", empty_map ()); ("servers", ja [server]);
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
   let opts = cl.cl_utility.u_make_options ctx in
   let order = match Sdk_option.option ctx Sdk_option.derived_featureorder with
-    | List r -> String.concat "," (List.map (function Str s -> s | _ -> "") !r)
+    | List r -> String.concat "," (List.filter_map (function
+        | Str s when is_true (Sdk_option.feature_option ctx s "active") -> Some s
+        | _ -> None) !r)
     | _ -> "" in
   (order, at_home opts)
 
@@ -84,7 +91,7 @@ let () =
       check_vbool "test active" (getpath_s o "feature.test.active") true);
 
   test "feature_order.map_no_test_deterministic" (fun () ->
-      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true); ("jitter", Bool false)]);
+      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true)]);
                                           ("cache", jo [("active", Bool true)])]) in
       check_str "order" order "cache,retry");
 
@@ -365,6 +372,11 @@ let () =
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
 
+  (* The call's own headers, or else the client's. *)
+  let own_headers (call : value) : value = match call with
+    | Noval -> jo [("content-type", Str "application/json")]
+    | given -> clone given in
+
   (* The point is what the generated config holds for an update whose
      definition declares no body. *)
   let undeclared_body ?(call = Noval) (data : value) : spec =
@@ -380,14 +392,14 @@ let () =
           ("body", jo [("kind", Str "none")])];
     ctx.c_reqdata <- data;
     ctx.c_ctrl.ctrl_headers <- call;
-    let headers = match call with
-      | Noval -> jo [("content-type", Str "application/json")]
-      | given -> clone given in
-    let sp = new_spec (jo [("headers", headers)]) in
+    let sp = full_spec () in
+    sp.sp_headers <- own_headers call;
     ctx.c_spec <- Some sp;
     sp.sp_params <- cl.cl_utility.u_prepare_params ctx;
     sp.sp_body <- cl.cl_utility.u_prepare_body ctx;
-    sp in
+    (match cl.cl_utility.u_make_fetch_def ctx with
+     | (_, None) -> sp
+     | _ -> failwith "unexpected") in
 
   test "prepare_body.undeclared_sends_the_arguments_without_one" (fun () ->
       let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("full", Bool true)]) in
@@ -405,6 +417,33 @@ let () =
       let sp = undeclared_body (jo [("id", Str "t1"); ("trace", Str "a1"); ("note", Str "n")]) in
       check "body" (veq sp.sp_body (jo [("note", Str "n")]));
       check "content type" (veq sp.sp_headers (jo [("content-type", Str "application/json")])));
+
+  let sent_headers ?(body = Noval) ?plan ?(call = Noval) (verb : string) : value =
+    let cl = client () in
+    let ctx = mk_ctx cl "load" in
+    ctx.c_ctrl.ctrl_headers <- call;
+    let sp = full_spec () in
+    sp.sp_method <- verb;
+    sp.sp_body <- body;
+    sp.sp_plan <- plan;
+    sp.sp_headers <- own_headers call;
+    ctx.c_spec <- Some sp;
+    (match cl.cl_utility.u_make_fetch_def ctx with
+     | (fetchdef, None) -> getp fetchdef "headers"
+     | _ -> failwith "unexpected") in
+
+  test "make_fetch_def.a_delete_without_a_body_states_no_content_type" (fun () ->
+      check "none" (veq (sent_headers "DELETE") (empty_map ())));
+
+  test "make_fetch_def.a_delete_without_a_body_keeps_the_content_type_its_call_passes" (fun () ->
+      let own = jo [("Content-Type", Str "text/plain")] in
+      check "own" (veq (sent_headers ~call:own "DELETE") own));
+
+  test "make_fetch_def.a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one" (fun () ->
+      let plan = { bp_parts = [PBytes "x"]; bp_type = None; bp_failure = None } in
+      check "body" (veq (sent_headers ~body:(jo [("x", Num 1.)]) "DELETE") (own_headers Noval));
+      check "stream" (veq (getp (sent_headers ~plan "DELETE") "content-type") (Str "application/json"));
+      check "get" (veq (sent_headers "GET") (own_headers Noval)));
 
   (* With no origin in the base, a path that starts with // names a host. *)
   test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->
@@ -618,7 +657,7 @@ let () =
       none_placed (jo [("auth", auth_opts "Bearer")]));
 
   (* A header's name has no case, the header that holds the cookies included; a
-   * cookie's and a query parameter's name has one. *)
+   * cookie's and a query parameter's name has one. A query argument gives way. *)
   auth_test "prepare_auth.replaces_the_callers_and_what_a_call_passes_stays" (fun () ->
       match cred with
       | None -> ()
@@ -646,7 +685,7 @@ let () =
             ignore (cl.cl_utility.u_prepare_auth ctx);
             let got = auth_bag sp query in
             check ((if passes then "what the call passes stays: " else "the credential replaces the caller's: ")
-                   ^ stringify got) (veq got (if passes then seeded else wanted)))
+                   ^ stringify got) (veq got (if passes && not query then seeded else wanted)))
           [false; true]);
 
   (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)

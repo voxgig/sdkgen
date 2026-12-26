@@ -1,8 +1,11 @@
 import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
+import type { Language } from './language'
 import { pathKeys } from './option'
 import type { OptionRecord } from './option'
+import { requiredOptions } from './optspec'
+import { valueLiteral } from './sourcestring'
 
 
 // [key, value, note?]: a value is code, or the pairs of a map nested under its key.
@@ -67,8 +70,23 @@ function optionPairs(model: any, values: [string, any, string?][]): OptionPairs 
 }
 
 
+// What a live client of a document passes: `values`, then each option the model
+// refuses one without that they leave out, its example as `write` gives it. A
+// feature's is asked for where `on` names it or the model starts it.
+function clientPairs(model: any, target: any, language: Language, values: [string, any, string?][],
+  on: string[] = [], write = (code: string): any => code): OptionPairs {
+  const given = values.map(([id]) => id)
+  const nested = (val: any): any =>
+    null != val && 'object' === typeof val && !Array.isArray(val) && 0 < Object.keys(val).length ?
+      Object.entries(val).map(([k, v]) => [k, nested(v)]) : write(valueLiteral(language, val))
+  return optionPairs(model, [...values, ...requiredOptions(model, target, on)
+    .filter(([id]) => !given.includes(id))
+    .map(([id, val]): [string, any] => [id, nested(val)])])
+}
+
+
 // A map literal of option pairs, nested as the pairs are and spelled as the
-// language says; '' for none.
+// language says, but for a value given as `{ code }`; '' for none.
 function optionMap(pairs: OptionPairs, spell: {
   open: string, close: string, sep: string,
   key: (name: string) => string, str: (value: string) => string,
@@ -78,7 +96,7 @@ function optionMap(pairs: OptionPairs, spell: {
   }
   const map = (items: OptionPairs): string =>
     spell.open + items.map(([k, v]) => spell.key(k) + spell.sep +
-      ('string' === typeof v ? spell.str(v) : map(v))).join(', ') + spell.close
+      ('string' === typeof v ? spell.str(v) : Array.isArray(v) ? map(v) : v.code)).join(', ') + spell.close
   return map(pairs)
 }
 
@@ -88,6 +106,7 @@ export type {
 }
 
 export {
+  clientPairs,
   credentialIds,
   optionPairs,
   optionMap,

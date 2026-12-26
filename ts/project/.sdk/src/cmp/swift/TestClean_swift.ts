@@ -915,11 +915,13 @@ ${candidateLines}
     }
 
     // The generated config's own clean block is read beside the caller's,
-    // and is not changed by it.
+    // and is not changed by it. In test mode, where a required option is not
+    // asked for.
     let config = vm(("options", .map(SdkRunner.atPath(vm(("clean", .map(vm(
       ("keys", .list([.string("zzsens")])), ("values", .list([.string(canaryConfig)]))))))))))
     let cfgctx = Context(["config": config,
-      "options": SdkRunner.atPath(vm(("clean", .map(vm(("values", .list([.string(canaryValue)])))))))], nil)
+      "options": SdkRunner.atPath(vm(("clean", .map(vm(("values", .list([.string(canaryValue)]))))),
+        ("test", .map(vm(("active", .bool(true)))))))], nil)
     cfgctx.options = try makeOptionsUtil(cfgctx)
     let seeded = cleanUtil(cfgctx, .string("config " + canaryConfig + " caller " + canaryValue)).asString ?? ""
     box.sinks.append(Sink(name: "config-clean", text: seeded))

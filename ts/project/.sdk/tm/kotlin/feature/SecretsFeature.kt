@@ -28,6 +28,7 @@ import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.ownNames
+import KOTLINPACKAGE.utility.registerQuery
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.schemeNames
 import KOTLINPACKAGE.utility.sentCookies
@@ -613,6 +614,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val own = ownNames(ctx)
     val owned = owns(own, this.target)
     if (this.lone && owned) {
+      registerQuery(this.rootctx!!, url)
       return inner(ctx, url, fetchdef)
     }
     resolve()
@@ -624,6 +626,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // construction, same suppression rules - and the shared options map
     // stays untouched.
     val sendurl = place(own, url, fetchdef)
+    registerQuery(this.rootctx!!, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
     if (null == this.exchange || owned) {

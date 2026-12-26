@@ -794,7 +794,10 @@ runsection('makeContext', sub {
 runsection('makeOptions', sub {
   my ($vin) = @_;
   $vin = {} unless ref($vin) eq 'HASH';
-  my $ctx = $utility->{make_context}->({ 'options' => $vin->{options}, 'config' => $vin->{config} }, undef);
+  # Test mode, so a case may leave out an option this SDK requires.
+  my $options = { %{ $vin->{options} // {} } };
+  ProjectNameTestRunner::place($options, ProjectNameTestRunner::path_of('test.active'), Voxgig::Struct::JTRUE());
+  my $ctx = $utility->{make_context}->({ 'options' => $options, 'config' => $vin->{config} }, undef);
   $ctx->{client} = $client;
   $ctx->{utility} = $utility;
   return $utility->{make_options}->($ctx);

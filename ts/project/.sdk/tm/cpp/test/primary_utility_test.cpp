@@ -639,8 +639,10 @@ static void makeOptionsBasic() {
     Value in = Helpers::toMapAny(arg0(args));
     CtxSpec cs;
     if (in.is_map()) {
+      // Test mode, so a case may leave out an option this SDK requires.
       Value opt = Helpers::toMapAny(getp(in, "options"));
-      if (opt.is_map()) cs.options = opt;
+      cs.options = opt.is_map() ? sdktest::copyMaps(opt) : vmap();
+      sdktest::placeAt(cs.options, sdktest::pathOf("test.active"), Value(true));
       Value cfg = Helpers::toMapAny(getp(in, "config"));
       if (cfg.is_map()) cs.config = sdktest::copyMaps(cfg);
     }

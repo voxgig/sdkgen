@@ -1862,6 +1862,12 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
+  // A value that went out as a credential is one the cleaned copies mask.
+  private func registered(_ client: ProjectNameSDK, _ value: String) -> Bool {
+    let cleaned = client.getUtility().clean(client.getRootCtx(), .string("sent " + value))
+    return !(cleaned.asString ?? value).contains(value)
+  }
+
   // The placement of the credential this SDK sends first.
   private var owned: VMap {
     vm(("auth", .map(vm(("in", .string(secretsCredIn)), ("name", .string(secretsCredName))))))
@@ -1930,11 +1936,15 @@ final class SecretsFeatureTest: XCTestCase {
         for call in calls {
           _ = client.direct(vm(("path", .string("/thing")), call))
         }
-        operate(client, owned, vm((secretsCredName, .string("OWN01"))))
+        // A query argument is not the call's own.
+        let argued = "query" != secretsCredIn
+        if argued {
+          operate(client, owned, vm((secretsCredName, .string("OWN01"))))
+        }
 
         let which = state + ": " + stringify(way.1) + ": " + w.wire()
         XCTAssertEqual(0, w.token().count, which + ": a token was bought")
-        XCTAssertEqual(3, w.api().count, which + ": a refusal was retried")
+        XCTAssertEqual(argued ? 3 : 2, w.api().count, which + ": a refusal was retried")
         own += w.api().count
         for call in w.api() {
           let value = carried(call, owned)
@@ -1949,15 +1959,25 @@ final class SecretsFeatureTest: XCTestCase {
   func testWhatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     var sent = 0
     var replaced = 0
+    var cases: [(given: [(String, Value)], match: VMap)] = []
+    for way in ways(owned, "OWN01") {
+      cases.append((given: [way], match: VMap()))
+    }
+    // A query argument does as the client's own parameter.
+    if "query" == secretsCredIn {
+      cases.append((given: [], match: vm((secretsCredName, .string("OWN01")))))
+    }
     for on in [true, false] {
       for state in states {
-        for way in ways(owned, "OWN01") {
+        for (given, match) in cases {
           let w = refusing()
-          operate(clientIn(w, state, on ? [way] : [way, ("auth", authOff)]), owned)
+          let client = clientIn(w, state, on ? given : given + [("auth", authOff)])
+          operate(client, owned, match)
 
           let bought = on && "token" == state
           let held = on && "empty" != state
-          let which = (on ? "" : "auth off, ") + state + ": " + stringify(way.1) + ": " + w.wire()
+          let shown = given.map { stringify($0.1) }.joined()
+          let which = (on ? "" : "auth off, ") + state + ": " + shown + ": " + w.wire()
           XCTAssertEqual(bought ? 2 : 0, w.token().count, which)
           XCTAssertEqual(bought ? 2 : 1, w.api().count, which)
           for (i, call) in w.api().enumerated() {
@@ -1970,6 +1990,7 @@ final class SecretsFeatureTest: XCTestCase {
               sent += 1
             }
           }
+          XCTAssertTrue(match.entries.isEmpty || held != registered(client, "OWN01"), which + ": registered")
         }
       }
     }

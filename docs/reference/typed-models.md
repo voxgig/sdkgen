@@ -122,6 +122,12 @@ the result.
      member. One marked `default` is a header of `main.kit.config.headers`,
      and is optional. The runtime sends the argument in place of a header of
      that name from anywhere else.
+   - **The client's own credential in the query is optional** — a definition
+     can declare its key as a query param too, required on each operation. The
+     fact pass marks it `credential` as well. It stays a member, since a call
+     can give the key where the client holds none, and a program that leaves it
+     out compiles. `requiredBy` names a route for it only where
+     [it still chooses that route](model.md#api-model-attributes).
    - **An action beside a plain route takes its own** — `opTypeShape` also
      returns `actions`, the shape of each action of such an op: the params,
      headers and cookies of that action's points as they require them, and the

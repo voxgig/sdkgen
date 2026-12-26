@@ -1957,6 +1957,11 @@ function ways(scheme, value) {
       ({ headers: { [header]: 'cookie' === where ? 'theme=dark; ' + name + '=' + value : value } }))
 }
 
+// A value that went out as a credential is one the cleaned copies mask.
+function registered(sdk, value) {
+  return !JSON.stringify(sdk.utility().clean(sdk._rootctx, { probe: value })).includes(value)
+}
+
 // An operation that declares the scheme's name as an argument, which its match
 // gives or not, through the steps it takes to its response.
 async function operate(sdk, scheme, match) {
@@ -2018,10 +2023,13 @@ describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS
         for (const call of calls) {
           await sdk.direct({ path: '/thing', ...call })
         }
-        await operate(sdk, OWNED, { [CREDNAME]: 'OWN01' })
+        // A query argument is not the call's own.
+        if ('query' !== CREDIN) {
+          await operate(sdk, OWNED, { [CREDNAME]: 'OWN01' })
+        }
 
         assert.equal(stub.token().length, 0, state + ': a token was bought')
-        assert.equal(stub.api().length, 3, state + ': a refusal was retried')
+        assert.equal(stub.api().length, 'query' === CREDIN ? 2 : 3, state + ': a refusal was retried')
         seen.own += stub.api().length
         for (const call of stub.api()) {
           assert.equal(carried(call, OWNED), 'OWN01', state + ': ' + JSON.stringify(way))
@@ -2033,16 +2041,21 @@ describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS
 
 
   test('what the client sets gives way to a credential the client holds, and to nothing else', async () => {
+    const given = ways(OWNED, 'OWN01').map((way) => [way, {}])
+    // A query argument does as the client's own parameter.
+    if ('query' === CREDIN) {
+      given.push([{}, { [CREDNAME]: 'OWN01' }])
+    }
     for (const auth of [{}, { auth: { active: false } }]) {
       for (const state of ['option', 'empty', 'key', 'token']) {
-        for (const way of ways(OWNED, 'OWN01')) {
+        for (const [way, match] of given) {
           const stub = stubfetch({ apiStatus: [401] })
           const sdk = ownSdk(stub, { ...auth, ...way, ...chained(state) })
-          await operate(sdk, OWNED, {})
+          await operate(sdk, OWNED, match)
 
           const held = !('auth' in auth) && 'empty' !== state
           const refused = held && 'token' === state
-          const which = JSON.stringify(auth) + ' ' + state + ': ' + JSON.stringify(way)
+          const which = JSON.stringify([auth, state, way, match])
           assert.equal(stub.token().length, refused ? 2 : 0, which)
           assert.equal(stub.api().length, refused ? 2 : 1, which)
           stub.api().forEach((call, i) => {
@@ -2056,6 +2069,9 @@ describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS
               seen.sent++
             }
           })
+          if (CREDNAME in match) {
+            assert.equal(registered(sdk, 'OWN01'), !held, which)
+          }
         }
       }
     }

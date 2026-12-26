@@ -110,7 +110,7 @@ sub PreSpec {
 
   my $payload = $self->_payload($ctx, $opname);
   my ($checked, $contenterrs) = _lifted_content($ctx, $opspec, $payload);
-  my $errs = [ @$contenterrs, @{ $self->_check($ctx, $payload, $checked, 'request') } ];
+  my $errs = $self->_check($ctx, $payload, $checked, 'request', $contenterrs);
   return if 0 == scalar(@$errs) || 'report' eq $self->{mode};
 
   my $entname = _entname($ctx);
@@ -279,7 +279,7 @@ sub _entname {
 # first failure unless given an errs array, and a caller fixing a payload
 # wants every problem with it, not the first one.
 sub _check {
-  my ($self, $ctx, $data, $spec, $direction) = @_;
+  my ($self, $ctx, $data, $spec, $direction, $prior) = @_;
 
   my @errs;
   my $injdef = { errs => \@errs };
@@ -296,19 +296,19 @@ sub _check {
     push @errs, "$e" if 0 == scalar(@errs);
   };
 
-  my @out = map { "$_" } @errs;
+  my @out = (@{ $prior // [] }, map { "$_" } @errs);
 
   if (0 < scalar(@out)) {
     my $on_invalid = $self->{options}{onInvalid};
     if (defined $on_invalid && 'CODE' eq ref($on_invalid)) {
       eval {
-        $on_invalid->({
+        $on_invalid->($ctx->{utility}{clean}->($ctx, {
           entity => _entname($ctx),
           op => _opname($ctx),
           direction => $direction,
           errs => \@out,
           data => $data,
-        });
+        }));
         1;
       } or do { };
     }

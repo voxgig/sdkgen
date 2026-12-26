@@ -1341,6 +1341,12 @@ let client_in (fetch : value) (state : string) (sdkopts : (string * value) list)
        ("name", Str "refresh_token"); ("exchange", jo [("active", Bool true)])]
   | _ -> live ~sdkopts fetch [("providers", ja [])]
 
+(* A value that went out as a credential is one the cleaned copies mask. *)
+let registered (client : sdk_client) (v : string) : bool =
+  match client.cl_rootctx with
+  | Some root -> not (substr_contains (stringify (client.cl_utility.u_clean root (jo [("probe", Str v)]))) v)
+  | None -> failwith "a client has no root context"
+
 (* An operation that declares the scheme's name as an argument, which its match
  * gives or not, through the steps it takes to its response. *)
 let operate ?(given : (string * value) list = []) (client : sdk_client) (scheme : value) : unit =
@@ -1371,10 +1377,12 @@ let () =
                 (if "query" = credin
                  then [("query", jo [(credname, Str "OWN01")]); ("path", Str ("/thing?" ^ credname ^ "=OWN01"))]
                  else [("ctrl", jo [(at, v)]); (at, v)]);
-              operate ~given:[(credname, Str "OWN01")] client owned;
+              (* A query argument is not the call's own. *)
+              let argued = "query" <> credin in
+              if argued then operate ~given:[(credname, Str "OWN01")] client owned;
 
               check_int (state ^ ": no token bought") (List.length (token_calls r)) 0;
-              check_int (state ^ ": no refusal retried") (List.length (api_calls r)) 3;
+              check_int (state ^ ": no refusal retried") (List.length (api_calls r)) (if argued then 3 else 2);
               List.iter (fun call ->
                   incr own;
                   check (state ^ ": " ^ shown_way way ^ ": " ^ shown_call call)
@@ -1384,13 +1392,18 @@ let () =
 
   test "caller.what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else" (fun () ->
       let sent = ref 0 and replaced = ref 0 in
+      (* A query argument does as the client's own parameter. *)
+      let argued = if "query" = credin then [([], [(credname, Str "OWN01")])] else [] in
+      let cases = List.map (fun way -> ([way], [])) (ways owned "OWN01") @ argued in
       List.iter (fun on ->
           List.iter (fun state ->
-              List.iter (fun way ->
+              List.iter (fun (set, given) ->
                   let (r, fetch) = refusing () in
-                  operate (client_in fetch state (way :: (if on then [] else [("auth", auth_off ())]))) owned;
+                  let client = client_in fetch state (set @ (if on then [] else [("auth", auth_off ())])) in
+                  operate ~given client owned;
 
-                  let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state (shown_way way) in
+                  let which = Printf.sprintf "auth %s, %s: %s" (if on then "on" else "off") state
+                      (String.concat ", " (List.map shown_way set)) in
                   let bought = on && "token" = state in
                   let held = on && "empty" <> state in
                   check_int (which ^ ": tokens") (List.length (token_calls r)) (if bought then 2 else 0);
@@ -1401,8 +1414,9 @@ let () =
                       check (which ^ ": " ^ shown_call call)
                         (if held then credential_is ~secret (carried call owned) key
                          else veq (carried call owned) (Str "OWN01"));
-                      incr (if held then replaced else sent)) (api_calls r))
-                (ways owned "OWN01")) states) [true; false];
+                      incr (if held then replaced else sent)) (api_calls r);
+                  check (which ^ ": registered") ([] = given || held <> registered client "OWN01"))
+                cases) states) [true; false];
       Printf.printf "secrets: the client's %s sent on %d request(s), replaced on %d\n" credin !sent !replaced)
 
 (* With the feature active the auth step leaves no mark, since the

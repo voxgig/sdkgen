@@ -157,11 +157,12 @@ public class PipelineTest
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)
     // and returns the options it resolves, and the context whose table holds
-    // the order it derives. The config declares each feature named here:
-    // makeOptions refuses any other.
+    // the order it derives. The config declares each feature named here, and
+    // the server the options name: makeOptions refuses any other.
     private static (Dictionary<string, object?> Opts, Context Ctx) ResolveOpts(object? feature)
     {
         var (client, utility) = PlClient(null);
+        var options = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature });
         var generated = new Dictionary<string, object?>();
         foreach (var name in new[] { "cache", "metrics", "retry", "test" })
         {
@@ -171,21 +172,32 @@ public class PipelineTest
         {
             ["client"] = client,
             ["utility"] = utility,
-            ["options"] = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature }),
+            ["options"] = options,
             ["config"] = new Dictionary<string, object?>
             {
                 ["options"] = new Dictionary<string, object?>(),
+                ["servers"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["name"] = SdkOption.Walk(options, TestRunner.PathOf("server.name")),
+                        ["url"] = "https://order.example.test",
+                    },
+                },
                 ["feature"] = generated,
             },
         }, client.GetRootCtx());
         return (utility.MakeOptions(ctx), ctx);
     }
 
+    // Of the active ones, as the constructor reads it: an option filled in names
+    // its feature too.
     private static string FeatureOrder((Dictionary<string, object?> Opts, Context Ctx) resolved)
     {
         var raw = SdkOption.Option(resolved.Ctx, SdkOption.DERIVED.FeatureOrder) as List<string>
             ?? new List<string>();
-        return string.Join(",", raw);
+        return string.Join(",", raw.Where(name =>
+            Equals(true, SdkOption.FeatureOption(resolved.Ctx, name, "active"))));
     }
 
     [Fact]
@@ -220,7 +232,7 @@ public class PipelineTest
     {
         var o = ResolveOpts(new Dictionary<string, object?>
         {
-            ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["jitter"] = false },
+            ["retry"] = new Dictionary<string, object?> { ["active"] = true },
             ["cache"] = new Dictionary<string, object?> { ["active"] = true },
         });
         Assert.Equal("cache,retry", FeatureOrder(o));
@@ -694,16 +706,17 @@ public class PipelineTest
         };
         ctx.Reqdata = data;
         ctx.Ctrl!.Headers = call;
-        ctx.Spec = new Spec(new Dictionary<string, object?>
-        {
-            ["headers"] = call == null
-                ? new Dictionary<string, object?> { ["content-type"] = "application/json" }
-                : new Dictionary<string, object?>(call),
-        });
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Headers = OwnHeaders(call);
         ctx.Spec.Params = utility.PrepareParams(ctx);
         ctx.Spec.Body = utility.PrepareBody(ctx);
+        utility.MakeFetchDef(ctx);
         return ctx.Spec;
     }
+
+    // The call's own headers, or else the client's.
+    private static Dictionary<string, object?> OwnHeaders(Dictionary<string, object?>? call = null) =>
+        new(call ?? new Dictionary<string, object?> { ["content-type"] = "application/json" });
 
     [Fact]
     public void PrepareBodyUndeclaredSendsTheArgumentsWithoutOne()
@@ -735,6 +748,41 @@ public class PipelineTest
         });
         Assert.Equal(new Dictionary<string, object?> { ["note"] = "n" }, Assert.IsType<Dictionary<string, object?>>(spec.Body));
         Assert.Equal(new Dictionary<string, object?> { ["content-type"] = "application/json" }, spec.Headers);
+    }
+
+    // --- MakeFetchDef ----------------------------------------------------------
+
+    private static Dictionary<string, object?> SentHeaders(string method, object? body = null,
+        Dictionary<string, object?>? call = null)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Ctrl!.Headers = call;
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Method = method;
+        ctx.Spec.Body = body;
+        ctx.Spec.Headers = OwnHeaders(call);
+        return Assert.IsType<Dictionary<string, object?>>(utility.MakeFetchDef(ctx)["headers"]);
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithoutABodyStatesNoContentType()
+    {
+        Assert.Empty(SentHeaders("DELETE"));
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses()
+    {
+        var own = new Dictionary<string, object?> { ["Content-Type"] = "text/plain" };
+        Assert.Equal(own, SentHeaders("DELETE", null, own));
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne()
+    {
+        Assert.Equal(OwnHeaders(), SentHeaders("DELETE", new Dictionary<string, object?> { ["x"] = 1 }));
+        Assert.Equal(OwnHeaders(), SentHeaders("GET"));
     }
 
     // --- MakeUrl ---------------------------------------------------------------
@@ -1042,7 +1090,7 @@ public class PipelineTest
     }
 
     // A header's name has no case, the header that holds the cookies included; a
-    // cookie's and a query parameter's name has one.
+    // cookie's and a query parameter's name has one. A query argument gives way.
     [Fact]
     public void PrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays()
     {
@@ -1084,7 +1132,7 @@ public class PipelineTest
             var bag = cred.Container(ctx.Spec);
             foreach (var kv in seeded) bag[kv.Key] = kv.Value;
             utility.PrepareAuth(ctx);
-            Assert.Equal(passed ? seeded : wanted, bag);
+            Assert.Equal(passed && "query" != kind ? seeded : wanted, bag);
         }
     }
 

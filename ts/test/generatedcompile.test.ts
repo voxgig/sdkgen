@@ -34,7 +34,7 @@ import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
-  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
+  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
@@ -2990,7 +2990,7 @@ describe('auth off', () => {
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
-    ownHeader('js', probe.out)
+    ownCredential('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may, but for a
     // set test whose set this SDK lacks, which says so by name.
@@ -3085,7 +3085,7 @@ describe('auth off', () => {
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
-    ownHeader('lua', out)
+    ownCredential('lua', out)
 
     // A set test is pending, by name, on an SDK with no such set, and the
     // redirect cases are pending without LuaSocket; any other did not run.
@@ -3154,7 +3154,7 @@ describe('auth off', () => {
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
-    ownHeader('rb', probe.out)
+    ownCredential('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -3265,7 +3265,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     refreshExpiry('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
-    ownHeader('c', out)
+    ownCredential('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -3678,7 +3678,7 @@ int main(void) {
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
-    ownHeader('perl', probe.out)
+    ownCredential('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -3751,7 +3751,7 @@ int main(void) {
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
-    ownHeader('zig', out)
+    ownCredential('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -3826,7 +3826,7 @@ int main(void) {
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
-    ownHeader('swift', probe.out)
+    ownCredential('swift', probe.out)
     deepStrictEqual(otherSkips('swift', probe.out, sdkroot), [],
       'swift: secrets cases skipped with auth on:\n' + tail(probe.out))
 
@@ -3984,7 +3984,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
-    ownHeader('csharp', probe.out)
+    ownCredential('csharp', probe.out)
     deepStrictEqual(otherSkips('csharp', probe.out, sdkroot), [],
       'csharp: secrets cases skipped with auth on:\n' + tail(probe.out))
   })
@@ -4039,7 +4039,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
-    ownHeader('cpp', out)
+    ownCredential('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -4544,7 +4544,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
-    ownHeader('clojure', probe.out)
+    ownCredential('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -4615,7 +4615,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
-    ownHeader('ocaml', out)
+    ownCredential('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -4868,20 +4868,26 @@ function signedAlone(target: string, out: string) {
 }
 
 
-// What a secrets suite prints of the caller's own header, in either case: how
-// many calls that passed it sent it alone, and how often one of the client's
-// headers option went out, and gave way to a credential the feature held.
-const OWN_LINE = /secrets: the call's own header kept on (\d+) of (\d+) request\(s\)/
-const CLIENT_LINE = /secrets: the client's header sent on (\d+) request\(s\), replaced on (\d+)/
+// What a secrets suite prints of the credential the caller sets where the scheme
+// places it: how many requests carried a call's own and nothing beside it, and
+// how often one of the client's options went out, and gave way to one the feature
+// held. A header's name, the cookie header's too, is tried in either case; a
+// parameter has one spelling, and as an argument it counts as the client's.
+const OWN_COUNTS: Record<string, [number, number, number]> = {
+  header: [24, 10, 8],
+  cookie: [24, 10, 8],
+  query: [8, 10, 8],
+}
 
-function ownHeader(target: string, out: string) {
-  const own = OWN_LINE.exec(out)
-  const client = CLIENT_LINE.exec(out)
+function ownCredential(target: string, out: string, place = 'header') {
+  const own = new RegExp("secrets: the call's own " + place + ' kept on (\\d+) of (\\d+) request\\(s\\)').exec(out)
+  const client = new RegExp("secrets: the client's " + place +
+    ' sent on (\\d+) request\\(s\\), replaced on (\\d+)').exec(out)
   ok(null != own && null != client,
-    target + ': the secrets suite did not say what became of the caller\'s own header:\n' + tail(out))
-  strictEqual(own![1], own![2], target + ': a call\'s own credential header was replaced or removed')
-  deepStrictEqual([own![2], client![1], client![2]].map(Number), [24, 10, 8],
-    target + ': not every case of the caller\'s own header ran')
+    target + ': the secrets suite did not say what became of the caller\'s own ' + place + ':\n' + tail(out))
+  strictEqual(own![1], own![2], target + ': a call\'s own ' + place + ' was replaced or removed')
+  deepStrictEqual([own![2], client![1], client![2]].map(Number), OWN_COUNTS[place],
+    target + ': not every case of the caller\'s own ' + place + ' ran')
 }
 
 
@@ -5192,7 +5198,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
-    ownHeader('elixir', out)
+    ownCredential('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5717,7 +5723,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
         signedAlone(lane.target, out)
-        ownHeader(lane.target, out)
+        ownCredential(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
@@ -5779,6 +5785,20 @@ main: kit: config: auth: active: true
 `
 
 const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+// A cookie and a parameter sent together, the cookie alone, a token, and the
+// parameter beside that token.
+const SET_PAIR = `
+main: kit: info: scheme: {
+  api_key: { type: 'apiKey', in: 'cookie', name: 'sid', prefix: '' }
+  app_key: { type: 'apiKey', in: 'query', name: 'app_key', prefix: '' }
+  api_token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+}
+main: kit: info: requirement: [
+  [ 'api_key', 'app_key' ], [ 'api_key' ], [ 'api_token' ], [ 'app_key', 'api_token' ]
+]
+main: kit: config: auth: active: true
+`
 
 // A key of its own, keys bound to records that meet as environment names,
 // client schemes that each declare a scope, a key beside each kind that buys
@@ -5857,13 +5877,29 @@ const SET_MODELS: {
       /sets: chose 3 of 3 set\(s\) by their values, 2 by the server/,
       /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /sets: the caller's header went out beside 4 credential\(s\), gave way to 4 other set\(s\), and went out for 4 that sent none/,
+      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 4 other set\(s\), and went out for 4 that sent none/,
       /keyless: sent 1 request, no credential/,
       /keyless: 401 names token/,
     ],
     secrets: [
       /secrets: sets asked the chain for 2 record\(s\) of 1 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
-      /secrets: the caller's header went out beside 4 set\(s\) resolved in part, gave way to 4 other set\(s\), and went out for 4 that resolved none/,
+      /secrets: the caller's credential went out beside 4 set\(s\) resolved in part, gave way to 4 other set\(s\), and went out for 4 that resolved none/,
+    ],
+  },
+  {
+    name: 'a cookie and a parameter sent together',
+    dir: 'pair',
+    extra: SET_PAIR,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: placed 6 credential\(s\) of 2 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's credential went out beside 6 credential\(s\), gave way to 3 other set\(s\), and went out for 3 that sent none/,
+      /call: what a call passed went out 8 time\(s\)/,
+      /keyless: 401 with the caller's own credential: none, the first set has no one name/,
+      /keyless: sent 1 request, no credential/,
+    ],
+    secrets: [
+      /secrets: the caller's credential went out beside 6 set\(s\) resolved in part, gave way to 3 other set\(s\), and went out for 3 that resolved none/,
     ],
   },
   {
@@ -5875,7 +5911,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
     ],
     secrets: [
       /secrets: sets asked the chain for 4 record\(s\) of 0 set\(s\) of several schemes, 1 Basic set\(s\) and 1 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
@@ -5900,7 +5936,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5915,7 +5951,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5929,8 +5965,8 @@ const SET_MODELS: {
     features: ['test', 'secrets'],
     construction: [
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /sets: the caller's header went out beside 4 credential\(s\)/,
-      /features: 4 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 4 request\(s\)/,
+      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 3 other set\(s\), and went out for 3 that sent none/,
+      /features: 4 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 4 request\(s\)/,
     ],
     secrets: [
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
@@ -6146,6 +6182,7 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
           const out = secretsSuiteOut(t, lane, sdkroot, where)
           if (undefined === out) return
           replaced(lane.target, out, place)
+          ownCredential(lane.target, out, place)
           removeTree(sdkroot)
         })
     }
@@ -6577,29 +6614,38 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// An SDK whose every operation is a load, of the whole route or of one record.
-const loadOnlyModel = (byId: boolean) => ['gauge', 'meter'].map((name) => {
+// An entity whose operations are each sent as given: { load: 'GET /gauge/{id}' }.
+function routedEntity(name: string, routes: Record<string, string>): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
-  const args = !byId ? '{}' :
-    '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
-  const route = '{ lit: "' + name + '" }' + (byId ? ', { var: "id" }' : '')
+  const op = Object.entries(routes).map(([opname, sent]) => {
+    const [method, path] = sent.split(' ')
+    const parts = path.split('/').slice(1)
+    const args = !parts.includes('{id}') ? '{}' :
+      '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+    const route = parts.map((part) => '{id}' === part ? '{ var: "id" }' : `{ lit: "${part}" }`)
+    return `
+  op: ${opname}: { name: "${opname}", points: [ {
+    g: ${args}, m: "${method}", o: "${path}", s: [${route.join(', ')}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }`
+  }).join('')
   return `
 main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
   id: { field: "id", name: "id" }
   field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
-  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
-  op: load: { name: "load", points: [ {
-    g: ${args}, m: "GET", o: "/${name}${byId ? '/{id}' : ''}", s: [${route}]
-    t: { req: "\`reqdata\`", res: "\`body\`" }
-    rs: { kind: "json", media: "application/json" }
-  } ] }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }${op}
 }
 
 main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
 `
-}).join('')
+}
+
+// An SDK whose every operation is a load, of the whole route or of one record.
+const loadOnlyModel = (byId: boolean) => ['gauge', 'meter']
+  .map((name) => routedEntity(name, { load: 'GET /' + name + (byId ? '/{id}' : '') })).join('')
 
 // A feature that acts on a list alone has nothing to act on there. The project
 // switched these options off, so each case that sets one is skipped, by name, under
@@ -6679,6 +6725,74 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
               lane.target + ': the runner did not skip "' + kase.name + '", which sets an option ' +
               'that is off:\n' + tail(out))
           }
+        }
+      })
+  }
+})
+
+
+// A cache keeps the answer to a GET alone. All a call without an argument
+// reaches may be writes, or a list sent as a POST may come before one a cache
+// keeps: no case drives an operation that one of its features does not act on.
+const WRITES_MODEL = ['gauge', 'meter'].map((name) =>
+  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('')
+const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search' }) +
+  routedEntity('beacon', { create: 'POST /beacon' }) +
+  routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
+  routedEntity('dune', { list: 'GET /dune' })
+
+describe('the feature corpus drives operations the features of a case act on', () => {
+
+  let tmp = ''
+  const composes = (kase: any, name: string) => kase.feature.some((f: any) => name === f.name)
+  const undriven = (kase: any) => /#(ACTION|ALT)\b/.test(JSON.stringify(kase))
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
+    const feature = Object.fromEntries(['cache', 'cost'].map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    for (const model of ['writes', 'mixed']) {
+      const testdir = Path.join(tmp, model, '.sdk', 'test')
+      Fs.mkdirSync(testdir, { recursive: true })
+      Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const ranOf = (t: any, target: string, out: string, name: string, cases: any[]) => {
+    const counted: RegExpMatchArray | null = out.match(ranLine(name))
+    t.diagnostic(target + ': ' + (counted?.[0] ?? 'feature.' + name + ': not run'))
+    strictEqual(Number(counted?.[1]), cases.length,
+      target + ': the runner did not run every feature.' + name + ' case it can drive:\n' + tail(out))
+  }
+
+  for (const lane of CORPUS_LANES) {
+    test(lane.target + ': where a call without an argument is a write, no case drives one through the cache',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'writes', lane.target), WRITES_MODEL)
+        if (null == out) return
+
+        ok(noOpLine('cache', 'GET').test(out) && !ranLine('cache').test(out),
+          lane.target + ': the runner did not say that feature.cache is inert:\n' + tail(out))
+        const cases = CORPUS_FIXTURE.feature.cost.basic.set.filter((c: any) => !undriven(c))
+        ranOf(t, lane.target, out, 'cost', cases.filter((c: any) => !composes(c, 'cache')))
+        for (const kase of cases.filter((c: any) => composes(c, 'cache'))) {
+          ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name +
+            '": needs 1 operation(s) its features act on, this SDK offers 0'),
+            lane.target + ': the runner did not skip "' + kase.name + '":\n' + tail(out))
+        }
+      })
+
+    test(lane.target + ': where a list is sent as a POST, a cache case drives one sent as a GET',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, 'mixed', lane.target), MIXED_MODEL)
+        if (null == out) return
+
+        for (const name of ['cache', 'cost']) {
+          ranOf(t, lane.target, out, name,
+            CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
       })
   }
@@ -7484,10 +7598,23 @@ main: kit: option: {
 }
 `
 
-// The moved corpus lane's one required option. A credential a declared scheme
-// takes is the auth switch's to require, so it is not one; the hmac case's live
-// client sets this option, and the whole suite's live clients do not.
-const MOVED_REQUIRED = `main: kit: option: 'auth.scheme': required: true\n`
+// What the project of the moved lanes requires as well: an option of the project
+// or the base model for each kind of value, the choice of a scheme, and options
+// of features, one of which the model turns on. A credential a declared scheme
+// takes is the auth switch's to require, so it is not one.
+const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: option: {
+  'auth.scheme': required: true
+  'feature.clienttrack.headers': required: true
+  'feature.log.level': required: true
+  'feature.rbac.realm': required: true
+  'feature.retry.jitter': required: true
+}
+main: kit: feature: rbac: {
+  config: { options: active: true, optspec: realm: '\`$STRING\`' }
+  option: realm: desc: 'The realm the permissions belong to.'
+}
+`
 
 // The moved-options lane runs every option case.
 const OPTION_MOVED: Record<string, number | string[]> = { rename: 2, was: 2, required: 2 }
@@ -7523,7 +7650,7 @@ describe('the corpus runs from an SDK whose options moved', () => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
           lane.target, sdkroot, corpusModel(lane.target) + MOVED_OPTIONS + MOVED_REQUIRED,
-          CORPUS_FEATURES)
+          [...CORPUS_FEATURES, 'clienttrack'])
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files, OPTION_MOVED)
@@ -10117,16 +10244,16 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
     }
   }
 
-  // The c helpers allocate the folded name, the joined credential and the
+  // The c helpers allocate the names they compare, the joined credential and the
   // rewritten cookie header. The rest of the c pipeline does not free its
-  // values, so a leak counts only when prepare_auth.c made the allocation.
+  // values, so a leak counts only when one of the helpers' files made the allocation.
   test('c: prepareAuth frees what it allocates', async (t) => {
     if ('linux' !== process.platform) return t.skip('LeakSanitizer is checked on linux only')
     const make = toolchain('make')
     const cc = authProbeCc()
     if (null == make || null == cc) return t.skip('no C toolchain')
 
-    for (const model of AUTH_MODELS.filter((m) => 'query' !== m.name)) {
+    for (const model of AUTH_MODELS) {
       const sdkroot = Path.join(tmp, 'leak', model.name)
       await generateTo('c', sdkroot, model.extra)
       Fs.writeFileSync(Path.join(sdkroot, 'auth-cases.json'), JSON.stringify(model.cases))
@@ -10146,7 +10273,7 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
       ok(ran.out.includes('auth-probe: ran ' + model.cases.length + ' cases'), tail(ran.out))
 
       const own = ran.out.split(/(?=(?:Direct|Indirect) leak of)/)
-        .filter((block) => /^\s*#1 .*prepare_auth\.c:/m.test(block))
+        .filter((block) => /^\s*#1 .*prepare_(auth|headers)\.c:/m.test(block))
       deepStrictEqual(own, [], 'c (' + model.name + '): prepareAuth leaks its own allocation')
     }
   })
@@ -10252,11 +10379,11 @@ main: kit: feature: secrets: config: options: { active: true, providers: [{ kind
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 // `refuses` counts the clients the construction suite refuses for want of a
-// feature's required option: the feature on by the caller's switch, by the
-// config's, and by the list form where the switch sits in the feature's entry.
+// required option, and those it creates with the option's feature off: one for
+// each way to turn the feature on, the list form where its entry has the switch.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: number,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: [number, number],
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -10269,14 +10396,16 @@ main: kit: option: {
 `,
     names: 'apikey',
     features: ['test', 'log', 'retry'],
-    refuses: 3,
+    refuses: [3, 3],
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
+main: kit: option: 'limit.buffer': required: true
 `,
     names: 'username and password',
+    refuses: [1, 0],
   },
   {
     name: 'a credential carried as a cookie',
@@ -10328,7 +10457,7 @@ main: kit: option: {
     names: 'username and password',
     required: true,
     features: ['test', 'log', 'retry'],
-    refuses: 2,
+    refuses: [2, 3],
   },
   {
     name: CREDNAME_SIGNING,
@@ -10386,28 +10515,41 @@ function keylessResolved(seen: string): boolean {
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
-// often its own header under the scheme's name, in either case, went out, gave
-// way to the client's credential, and read bare. A header scheme must count six.
-function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
-  const counted = 'sent 4, replaced 2, bare 6'
+// often a credential the caller sets where the first set's one scheme places it
+// went out, gave way to the client's, and read bare.
+const KEYLESS_OWN: Record<string, string> = {
+  header: 'sent 4, replaced 2, bare 6',
+  cookie: 'sent 4, replaced 2, bare 6',
+  query: 'sent 2, replaced 1, bare 3',
+}
+
+function keyless401(model: { names: string, required?: boolean, place?: string }): RegExp[] {
   const [first, ...rest] = model.names.split(' and ')
+  const own = null == model.place ? 'credential: none, the first set has no one name' :
+    model.place + ': ' + KEYLESS_OWN[model.place]
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
     ...(model.required || 0 === rest.length ? [] :
       [new RegExp('keyless: 401 with ' + rest.join(' and ') + ' set names ' + first + '\\r?$', 'm')]),
     ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
     /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
-    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
-      (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
+    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own " + own + '\\r?$', 'm')]),
   ]
 }
 
-// What the same suite prints once a client has renamed its credential's header:
-// how often the caller's own, under either name in either case, went out where
-// the client placed no credential, and gave way to one it placed.
-function renamedHeader(model: { required?: boolean }): RegExp {
-  return new RegExp("renamed: the caller's header went out " + (model.required ? 4 : 8) +
-    ' time\\(s\\) and gave way 4 time\\(s\\)')
+// What the same suite prints once a client has renamed its credential, and once
+// calls have passed one of their own: how often the caller's, under either name,
+// went out where the client placed none and gave way where it placed one, and how
+// often a call's own went out, which a query argument does only where the client
+// places none. An API without a scheme has no credential to rename.
+function callerLines(model: { required?: boolean, place?: string }): RegExp[] {
+  const ways = 'query' === model.place ? 2 : 4
+  return [
+    ...(null == model.place ? [] : ["renamed: the caller's " + model.place + ' went out ' +
+      (model.required ? ways : 2 * ways) + ' time\\(s\\) and gave way ' + ways + ' time\\(s\\)']),
+    'call: what a call passed went out ' + (null == model.place ? 4 : 'query' === model.place ? 10 : 12) +
+      ' time\\(s\\)',
+  ].map((line) => new RegExp(line + '\\r?$', 'm'))
 }
 
 // The models a lane with no prepareAuth step runs its keyless test under.
@@ -11421,20 +11563,22 @@ describe('generated auth tests discover the credential name', () => {
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-            const header = /\bin: 'header'/.test(model.extra)
-            for (const said of keyless401({ ...model, header })) {
+            const place = /\bin: '(\w+)'/.exec(model.extra)?.[1]
+            for (const said of keyless401({ ...model, place })) {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
-            ok(!header || renamedHeader(model).test(seen), lane.target + ': ' + step.name + ' did not ' +
-              "report the caller's header beside a renamed one (" + renamedHeader(model).source + '):\n' +
-              tail(ran.out))
+            for (const said of callerLines({ ...model, place })) {
+              ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what became of ' +
+                "the caller's credential (" + said.source + '):\n' + tail(ran.out))
+            }
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
-            const option = 'required: refused ' + model.refuses + ' client(s), created 3 with its feature off'
+            const [refused, created] = model.refuses ?? []
+            const option = `required: refused ${refused} client(s), created ${created} with its feature off`
             ok(null == model.refuses || seen.includes(option), lane.target + ': ' + step.name +
-              " did not report refusing a client without a feature's required option only where the " +
+              " did not report refusing a client without a required option, a feature's only where the " +
               'feature is on (' + option + '):\n' + tail(ran.out))
             ok(!STATION_KEYLESS.includes(lane.target) || STATION_BARE.test(seen), lane.target + ': ' +
               step.name + ' did not report a 401 with station active (' + STATION_BARE.source + '):\n' +
@@ -11597,7 +11741,7 @@ describe('SDKs generated from real definitions, built without their credential',
             ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
           const said = step.keyless ? keyless401({
             names: 0 === shape.needs.length ? 'no option' : shape.needs.join(' and '), required,
-            header: null != shape.absent.header && 0 < shape.needs.length,
+            place: 0 === shape.needs.length ? undefined : Object.keys(shape.absent)[0],
           }) : []
           for (const hint of said) {
             ok(hint.test(seen), lane.target + ': ' + step.name + ' did not report what a 401 to it says (' +
@@ -11628,6 +11772,11 @@ function dataExempt(model: { public?: boolean }): RegExp[] {
 
 describe('data() without a credential, as the SDK it wraps', () => {
 
+  // A project that requires options, one of them of a feature its model turns on.
+  const ASKED = REQUIRED_OPTIONS + `
+main: kit: option: 'feature.log.level': required: true
+main: kit: feature: log: config: options: active: true
+`
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
@@ -11641,7 +11790,7 @@ describe('data() without a credential, as the SDK it wraps', () => {
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
       const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
-      await generateBeside(['py', 'py-data'], root, model.extra,
+      await generateBeside(['py', 'py-data'], root, model.extra + ASKED,
         [...new Set([...(model.features ?? ['test', 'log']), 'secrets'])])
       const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
         : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
@@ -14721,7 +14870,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
-      ownHeader(lane.target, ran.out)
+      ownCredential(lane.target, ran.out)
       const skipped = otherSkips(lane.target, ran.out, sdkroot)
       if (null != skipped) {
         deepStrictEqual(skipped, [], lane.target + ': secrets cases skipped with auth on:\n' + tail(ran.out))
@@ -18269,6 +18418,9 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     if ('basic-open' === shape) {
       ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
         lane.target + ': the examples build the client with a key no call they make needs')
+      const unset = ['0.5', 'buffer', 'count', 'eu-west-1', 'ratio', 'sandbox', 'shard', 'span', 'tags', 'weight']
+        .filter((word) => !code.includes(word))
+      deepStrictEqual(unset, [], lane.target + ': no example sets these of the options the project requires')
     }
 
     check?.(blocks)
@@ -18289,9 +18441,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
   }
 
   // The last two: a load parameter and a create field named a"b\c, and Basic
-  // with every call open, whose quick starts make the client without the key.
+  // with every call open, whose quick starts make the client without the key, in
+  // a project that requires an option of each kind.
   const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
-    ['basic-open', BASIC_OPEN]]
+    ['basic-open', BASIC_OPEN + REQUIRED_OPTIONS]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
       await docLane(t, lane, shape, extra)
@@ -22626,12 +22779,13 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     const nofs = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-nofs'),
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'data')
-    const files = await generateFiles(['py', 'py-data'], root, FILES_MODEL)
+    const files = await generateFiles(['py', 'py-data'], root,
+      FILES_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
     const dir = Path.join(root, 'py-data')
     const DRIVER = `import json, os, sys
 sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
 from demo_data import data
-ad = data(base_url=os.environ["DEMO_BASE"])
+ad = data(base_url=os.environ["DEMO_BASE"], limit={"buffer": 1048576})
 if "methods" == sys.argv[1]:
     print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
     sys.exit(0)
@@ -24136,7 +24290,7 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
     test(lane.target + ': make test passes against a client whose options moved', async (t) => {
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
-      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS)
+      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS + MOVED_REQUIRED)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))

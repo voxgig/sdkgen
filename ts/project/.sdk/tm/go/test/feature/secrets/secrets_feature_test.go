@@ -2308,6 +2308,12 @@ func ways(scheme map[string]any, value string) []map[string]any {
 	return out
 }
 
+// A value that went out as a credential is one the cleaned copies mask.
+func registered(client *sdk.ProjectNameSDK, value string) bool {
+	cleaned := client.GetUtility().Clean(client.GetRootCtx(), map[string]any{"probe": value})
+	return !strings.Contains(fmt.Sprint(cleaned), value)
+}
+
 // An operation that declares the scheme's name as an argument, which its match
 // gives or not, through the steps it takes to its response.
 func operate(t *testing.T, client *sdk.ProjectNameSDK, scheme map[string]any, match map[string]any) {
@@ -2372,10 +2378,15 @@ func TestSecretsBesideACredentialTheCallerSet(t *testing.T) {
 				for _, call := range calls {
 					client.Direct(with(map[string]any{"path": "/thing"}, call))
 				}
-				operate(t, client, owned, map[string]any{credname: "OWN01"})
+				want := 2
+				// A query argument is not the call's own.
+				if "query" != credin {
+					want = 3
+					operate(t, client, owned, map[string]any{credname: "OWN01"})
+				}
 
-				if api := w.api(); 0 != len(w.token()) || 3 != len(api) {
-					t.Fatalf("%s: expected no purchase and three calls, got %d and %d", state, len(w.token()), len(api))
+				if api := w.api(); 0 != len(w.token()) || want != len(api) {
+					t.Fatalf("%s: expected no purchase and %d calls, got %d and %d", state, want, len(w.token()), len(api))
 				}
 				for _, call := range w.api() {
 					own++
@@ -2390,20 +2401,29 @@ func TestSecretsBesideACredentialTheCallerSet(t *testing.T) {
 
 	sent, replaced := 0, 0
 	t.Run("what the client sets gives way to a credential the client holds, and to nothing else", func(t *testing.T) {
+		type setting struct{ way, match map[string]any }
+		given := []setting{}
+		for _, way := range ways(owned, "OWN01") {
+			given = append(given, setting{way, nil})
+		}
+		// A query argument does as the client's own parameter.
+		if "query" == credin {
+			given = append(given, setting{nil, map[string]any{credname: "OWN01"}})
+		}
 		for _, auth := range []map[string]any{{}, {"auth": map[string]any{"active": false}}} {
 			for _, state := range states {
-				for _, way := range ways(owned, "OWN01") {
+				for _, one := range given {
 					w := makewire()
 					w.apistatus = []int{401}
-					client := secretsClient(w, with(auth, chained(t, state), map[string]any{"base": base}, way))
-					operate(t, client, owned, nil)
+					client := secretsClient(w, with(auth, chained(t, state), map[string]any{"base": base}, one.way))
+					operate(t, client, owned, one.match)
 
 					held := 0 == len(auth) && "empty" != state
 					purchases, calls := 0, 1
 					if held && "token" == state {
 						purchases, calls = 2, 2
 					}
-					which := fmt.Sprintf("%v %s: %v", auth, state, way)
+					which := fmt.Sprintf("%v %s: %v", auth, state, one)
 					if purchases != len(w.token()) || calls != len(w.api()) {
 						t.Fatalf("%s: expected %d purchase(s) and %d call(s), got %d and %d",
 							which, purchases, calls, len(w.token()), len(w.api()))
@@ -2426,6 +2446,9 @@ func TestSecretsBesideACredentialTheCallerSet(t *testing.T) {
 						default:
 							sent++
 						}
+					}
+					if nil != one.match && held == registered(client, "OWN01") {
+						t.Fatalf("%s: registered %v", which, !held)
 					}
 				}
 			}
