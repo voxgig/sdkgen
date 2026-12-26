@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
@@ -121,6 +122,11 @@ public class CodecTest {
     return out;
   }
 
+  // Headers that state a transfer's length, range or condition. A value of a
+  // test's own there would spoil it, so a point that requires one goes without.
+  private static final List<String> TRANSFER_HEADERS = List.of("accept-encoding",
+      "content-length", "if-match", "if-none-match", "if-range", "range");
+
   // The match and data a call on the point needs: its path parameters and the
   // fields its selector requires.
   private static Map<String, Object> params(Map<String, Object> point) {
@@ -138,6 +144,15 @@ public class CodecTest {
     Object exist = select instanceof Map ? ((Map<String, Object>) select).get("exist") : null;
     for (Object key : exist instanceof List ? (List<Object>) exist : List.of()) {
       out.putIfAbsent(String.valueOf(key), "p1");
+    }
+    Object args = point.get("args");
+    Object headers = args instanceof Map ? ((Map<String, Object>) args).get("header") : null;
+    for (Object one : headers instanceof List ? (List<Object>) headers : List.of()) {
+      Map<String, Object> arg = (Map<String, Object>) one;
+      Object wire = arg.get("orig") == null ? arg.get("name") : arg.get("orig");
+      if (TRANSFER_HEADERS.contains(String.valueOf(wire).toLowerCase(Locale.ROOT))) {
+        out.remove(String.valueOf(arg.get("name")));
+      }
     }
     return out;
   }
@@ -638,7 +653,9 @@ public class CodecTest {
                   ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);
                   SdkEntity ent = (SdkEntity) accessor.invoke(sdk, new Object[] {null});
                   ent.data(params(point));
-                  ent.match(params(point));
+                  Map<String, Object> match = params(reads.get(slot));
+                  match.putAll(params(point));
+                  ent.match(match);
                   byte[] bytes = content("offline " + slot);
                   Object h = handle(ent, "".equals(slot) ? null : slot);
                   assertSame(ent, call(h, "put", new Class<?>[] {Object.class},

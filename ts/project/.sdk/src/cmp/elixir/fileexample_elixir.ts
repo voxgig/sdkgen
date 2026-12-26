@@ -1,6 +1,6 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileExampleVarName,
-  entityCollection, fileMethods, entitySession, clientPairs, optionPath,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  fileExampleVarName, entityCollection, fileMethods, entitySession, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -17,20 +17,13 @@ const LOCALS = ['content', 'err', 'handle', 'head', 'info', 'sdk', 'source', 'to
 type Item = { name: string, code: string }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes. A handle sends no header and no cookie
-// from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: elixirLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    code: elixirLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -56,16 +49,15 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const H = Name + '.BinaryHandle'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    eVar + ' = ' + accessor + '\n' +
+    mod + '.match_set(' + eVar + ', ' +
+    deepMap(Name, exampleItems(ent, slotMatchItems(ent, slot, way))) + ')\n\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' : opened +
-    eVar + ' = ' + accessor + '\n' +
-    mod + '.match_set(' + eVar + ', ' +
-    deepMap(Name, fileIdentity(ent, String(reader.read), 'read')) + ')\n\n'
-
-  const read = null == reader ? undefined : matched +
+  const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'handle = ' + handle(reader.name) + '\n' +
       'head = ' + H + '.bytes(handle, range: [start: 0, length: 4])\n' +
@@ -73,17 +65,14 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'content = ' + H + '.bytes(' + handle(reader.name) + ')')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened +
-    eVar + ' = ' + accessor + '\n' +
-    mod + '.data_set(' + eVar + ', ' +
-    deepMap(Name, fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     'source = ' + Name + '.Binary.bytes(<<1, 2, 3, 4>>' +
     (null == writeType ? '' : ', type: ' + elixirString(writeType)) + ')\n' +
     H + '.put(' + handle(writer.name) + ', source' +
     (feature && digest ? ', digest: "sha-256"' : '') + ')'
 
   const file = elixirString(ent.name + '.bin')
-  const resume = null == reader ? undefined : matched +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'handle = ' + handle(reader.name) + '\n\n' +
     'try do\n' +
     '  ' + H + '.save(handle, ' + file + ', keepPartial: true)\n' +
@@ -218,11 +207,13 @@ function sessionExample(model: any, ent: any, eVar: string, accessor: string,
   }
   const Name = model.const.Name
   const mod = Name + '.Entity.' + ent.Name
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: '4' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'content = ' + Name + '.Binary.bytes(<<1, 2, 3, 4>>)\n' +
-    eVar + ' = ' + mod + '.create(' + accessor + ', ' + deepMap(Name, items) + ')\n\n' +
+    eVar + ' = ' + mod + '.create(' + accessor + ', ' + deepMap(Name, items) + ')\n' +
+    (0 === held.length ? '' : mod + '.match_set(' + eVar + ', ' + deepMap(Name, held) + ')\n') + '\n' +
     'try do\n' +
     '  ' + mod + '.send(' + eVar + ', content)\n' +
     'rescue\n' +

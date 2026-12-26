@@ -16,13 +16,58 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
+
+// What a feature that lists its records on the client keeps of them: the
+// records made, those kept, and its max. The default keeps a thousand.
+internal static class FhMax
+{
+    public static readonly (int Records, int Kept, int? Max)[] Cases =
+        { (3, 2, 2), (3, 0, 0), (1001, 1000, null) };
+
+    public static Dictionary<string, object?> With(int? max, Dictionary<string, object?> options)
+    {
+        if (max != null)
+        {
+            options["max"] = max.Value;
+        }
+        return options;
+    }
+
+    // What the oldest record the feature still has says under a key.
+    public static object? Oldest(List<Dictionary<string, object?>> records, string key)
+    {
+        return 0 < records.Count ? records[0][key] : null;
+    }
+}
 
 // --- netsim -----------------------------------------------------------------
 
 public class FeatureNetsimTest
 {
+    [Fact]
+    public void KeepsTheLastMaxRecords()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        foreach (var (records, kept, max) in FhMax.Cases)
+        {
+            var f = new NetsimFeature();
+            var h = Fh.Make(null, (f, FhMax.With(max, new Dictionary<string, object?>
+            {
+                ["errorTimes"] = 1,
+                ["failTimes"] = 2,
+            })));
+            for (var n = 0; n < records; n++)
+            {
+                h.Op(new FhOpSpec { Op = "load" });
+            }
+            Assert.Equal((records, kept), (f.Calls, f.Applied.Count));
+            Assert.Equal(0 < kept ? (object)503 : null, FhMax.Oldest(f.Applied, "failStatus"));
+        }
+    }
+
     [Fact]
     public void FixedLatencyThenDelegate()
     {
@@ -358,6 +403,33 @@ public class FeatureRetryTest
     }
 
     [Fact]
+    public void KeepsTheLastMaxRecords()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var (records, kept, max) in FhMax.Cases)
+        {
+            var clock = new FhClock();
+            var rec = new FhRecorder
+            {
+                Reply = (n, _) => Fh.Response(n <= records ? 503 : 200, new Dictionary<string, object?>(), null),
+            };
+            var f = new RetryFeature();
+            var h = Fh.Make(rec.Fetch, (f, FhMax.With(max, new Dictionary<string, object?>
+            {
+                ["retries"] = records,
+                ["minDelay"] = 1,
+                ["factor"] = 1,
+                ["jitter"] = false,
+                ["sleep"] = (Action<int>)clock.Sleep,
+            })));
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.True(res.Ok, $"expected success after {records} retries: {res.Err}");
+            Assert.Equal((records, kept), (f.Attempts, f.Retries.Count));
+            Assert.Equal(0 < kept ? (object)2 : null, FhMax.Oldest(f.Retries, "attempt"));
+        }
+    }
+
+    [Fact]
     public void DoesNotRetryNonRetryableStatus()
     {
         if (Fh.SkipWithout("retry")) return;
@@ -395,6 +467,68 @@ public class FeatureRetryTest
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.False(res.Ok, "expected failure");
         Assert.Equal(3, n);
+    }
+
+    [Fact]
+    public void ARefusalOfTheSdksOwnIsNotRepeatedAFailureIs()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        foreach (var code in new[] { "fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted" })
+        {
+            Assert.Equal($"{code}: 1 sent, 0 records, 0 ms", Retried(code));
+        }
+        foreach (var code in new string?[] { "timeout", "netsim_conn", null })
+        {
+            Assert.Equal($"{code}: 3 sent, 2 records, 3 ms", Retried(code));
+        }
+    }
+
+    [Fact]
+    public void AFingerprintThatIsNoneIsRefusedOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = "https://127.0.0.1:1",
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["tls"] = new Dictionary<string, object?> { ["fingerprint"] = "none" },
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["retry"] = new Dictionary<string, object?> { ["active"] = true, ["sleep"] = (Action<int>)clock.Sleep },
+            },
+        }));
+        var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+            client.GetRootCtx());
+        var err = Assert.ThrowsAny<ProjectNameError>(() => client.GetUtility().Fetcher(ctx, "https://127.0.0.1:1/w",
+            new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = new Dictionary<string, object?>() }));
+        Assert.Equal("fetch_tls after 0 ms", $"{err.Code} after {clock.T} ms");
+    }
+
+    // What a call with retry on does where the transport fails with `code`.
+    private static string Retried(string? code)
+    {
+        var clock = new FhClock();
+        var rf = new RetryFeature();
+        var n = 0;
+        FetcherFunc server = (ctx, _, _) =>
+        {
+            n++;
+            if (code == null)
+            {
+                throw new InvalidOperationException("no answer");
+            }
+            throw ctx.MakeError(code, "no answer");
+        };
+        var h = Fh.Make(server, (rf, new Dictionary<string, object?>
+        {
+            ["retries"] = 2,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        Assert.False(h.Op(new FhOpSpec { Op = "load" }).Ok, "expected failure");
+        return $"{code}: {n} sent, {rf.Retries.Count} records, {clock.T} ms";
     }
 
     [Fact]
@@ -831,6 +965,226 @@ public class FeatureCacheTest
         Assert.Equal(3, rec.Calls.Count);
     }
 
+    private static string Shown(object? data)
+    {
+        return StructUtils.Jsonify(data, 0);
+    }
+
+    // Changes an answer where a later one would show it: at its top and below it.
+    private static void Change(object? data)
+    {
+        var seen = (Dictionary<string, object?>)data!;
+        ((Dictionary<string, object?>)((List<object?>)seen["list"]!)[1]!)["deep"] = "changed";
+        seen["id"] = "changed";
+    }
+
+    [Fact]
+    public void EachAnswerHasABodyOfItsOwn()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        // Jsonify writes the keys in order.
+        var text = "{\"bare\":{},\"empty\":[],\"id\":\"w1\",\"list\":[1,{\"deep\":true}]," +
+            "\"none\":null,\"part\":1.5,\"whole\":3}";
+        var rec = new FhRecorder { Reply = (_, _) => Fh.Texted(text) };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        FhOpResult Load() => h.Op(new FhOpSpec { Op = "load", Path = "/w/1" });
+        var miss = Load();
+        var hit = Load();
+        foreach (var answer in new[] { miss, hit })
+        {
+            Assert.Equal(text, Shown(answer.Data));
+            Change(answer.Data);
+            Assert.Equal(text, Shown(Load().Data));
+        }
+        Assert.Single(rec.Calls);
+        Assert.Equal(text, hit.Ctx?.Response?.Body);
+        // An entry counts the values it holds beside its text.
+        Assert.Equal(text.Length, f.Size);
+    }
+
+    // Read from its text, each number would be a long.
+    [Fact]
+    public void ValuesComeBackAsTheTransportGaveThem()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        static Dictionary<string, object?> Made() => new()
+        {
+            ["id"] = "w1",
+            ["moons"] = 3,
+            ["list"] = new List<object?> { 1, new Dictionary<string, object?> { ["deep"] = true } },
+        };
+        foreach (var text in new[] { "not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}" })
+        {
+            var seed = Made();
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) =>
+                {
+                    var res = Fh.Response(200, seed, null);
+                    res["body"] = text;
+                    return res;
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            for (var n = 0; n < 2; n++)
+            {
+                var seen = h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data as Dictionary<string, object?>;
+                Assert.Equal(Shown(Made()), Shown(seen));
+                Assert.IsType<int>(seen!["moons"]);
+                Change(seen);
+                Assert.True(Shown(Made()) == Shown(seed), "a change reached the transport's own value");
+            }
+            seed["id"] = "theirs";
+            Assert.Equal(Shown(Made()), Shown(h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data));
+            Assert.Single(rec.Calls);
+        }
+    }
+
+    [Fact]
+    public void KeepsWhatAWrapperBeneathItChanged()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        const string ours = "{\"id\":\"w1\",\"name\":\"ours\"}";
+        var changes = new Dictionary<string, Action<Dictionary<string, object?>>>
+        {
+            ["in place"] = res =>
+                ((Dictionary<string, object?>)((Func<object?>)res["json"]!)()!)["name"] = "ours",
+            ["its own json"] = res => res["json"] = (Func<object?>)(() => SdkUtility.ReadJson(ours)),
+        };
+        foreach (var (how, change) in changes)
+        {
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) =>
+                {
+                    var res = Fh.Texted("{\"id\":\"w1\",\"name\":\"theirs\"}");
+                    change(res);
+                    return res;
+                },
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            for (var n = 0; n < 2; n++)
+            {
+                var seen = Shown(h.Op(new FhOpSpec { Op = "load", Path = "/w/1" }).Data);
+                Assert.True(ours == seen, $"{how}: answer {n} is {seen}");
+            }
+            Assert.Single(rec.Calls);
+        }
+    }
+
+    [Fact]
+    public void HandsOnUnreadWhatItWillNotStore()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var over = new string('x', 99);
+        var cases = new (string What, Dictionary<string, object?> Res, int Reads)[]
+        {
+            ("a text over the bound", Fh.Texted("\"" + over + "\""), 0),
+            ("no lifetime", Fh.Texted("\"x\"", new() { ["cache-control"] = "no-store" }), 0),
+            // How long values are shows only once they are read.
+            ("values over the bound", Fh.Response(200, over, null), 1),
+        };
+        foreach (var (what, res, reads) in cases)
+        {
+            var want = ((Func<object?>)res["json"]!)();
+            var seen = 0;
+            res["json"] = (Func<object?>)(() =>
+            {
+                seen++;
+                return want;
+            });
+            var f = new CacheFeature();
+            var h = Fh.Make((_, _, _) => res, (f, new Dictionary<string, object?>
+            {
+                ["ttl"] = 10000,
+                ["size"] = new Dictionary<string, object?> { ["max"] = 100 },
+            }));
+            var answer = (Dictionary<string, object?>)h.Utility.Fetcher(h.Rootctx, "http://api.test/w/1",
+                new Dictionary<string, object?> { ["method"] = "GET" })!;
+            Assert.True(reads == seen, $"{what}: the json was read {seen} times");
+            Assert.Equal(want, ((Func<object?>)answer["json"]!)());
+            Assert.Equal((1, 0L), (f.Bypass, f.Size));
+        }
+    }
+
+    [Fact]
+    public void BoundsTheTextOfTheStore()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var sizes = new Dictionary<string, int>
+        {
+            ["/a"] = 40,
+            ["/b"] = 40,
+            ["/c"] = 40,
+            ["/large"] = 90,
+            ["/over"] = 101,
+        };
+        var calls = 0;
+        var f = new CacheFeature();
+        var h = Fh.Make((_, url, _) =>
+        {
+            calls++;
+            return Fh.Texted("\"" + new string('x', sizes[url["http://api.test".Length..]] - 2) + "\"");
+        }, (f, new Dictionary<string, object?>
+        {
+            ["ttl"] = 10000,
+            ["size"] = new Dictionary<string, object?> { ["max"] = 100 },
+        }));
+        var steps = new (string Path, int Calls, long Size)[]
+        {
+            ("/a", 1, 40), ("/b", 2, 80),
+            // The oldest goes, and the two newest stay.
+            ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+            // Longer than the bound by itself: handed on whole, and nothing goes.
+            ("/over", 4, 80), ("/b", 4, 80),
+            ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40),
+        };
+        foreach (var (path, wanted, size) in steps)
+        {
+            var data = h.Op(new FhOpSpec { Op = "load", Path = path }).Data as string;
+            Assert.Equal(sizes[path] - 2, data?.Length);
+            Assert.Equal((path, wanted, size), (path, calls, f.Size));
+        }
+        Assert.Equal(1, f.Bypass);
+    }
+
+    [Fact]
+    public void AnEntryGivesItsTextBack()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var clock = new FhClock();
+        var rec = new FhRecorder
+        {
+            Reply = (n, _) => 9 == n ? Fh.Response(500, null, null) : Fh.Texted("\"" + n + "\""),
+        };
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?>
+        {
+            ["ttl"] = 10000,
+            ["max"] = 2,
+            ["now"] = (Func<long>)clock.Now,
+        }));
+        var steps = new (string Op, string Path, int Wait, long Size)[]
+        {
+            ("load", "/a", 0, 3),
+            ("load", "/a", 20000, 3), // replaces the expired one
+            ("load", "/b", 0, 6),
+            ("load", "/c", 0, 6), // evicts /a
+            ("update", "/b", 0, 3),
+            ("update", "/c", 0, 0),
+            ("load", "/d", 0, 3),
+            ("load", "/e", 20000, 6),
+            ("load", "/d", 0, 3), // expired, and the read then failed
+        };
+        foreach (var (op, path, wait, size) in steps)
+        {
+            clock.Advance(wait);
+            h.Op(new FhOpSpec { Op = op, Path = path });
+            Assert.Equal((op, path, size), (op, path, f.Size));
+        }
+    }
+
     [Fact]
     public void BodyOfAnotherTypeThanJsonPassesByUnread()
     {
@@ -870,6 +1224,51 @@ public class FeatureCacheTest
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["X-Tenant"] = "tenant-b" } });
         Assert.Equal(2, rec.Calls.Count);
         h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
+        Assert.Equal(2, rec.Calls.Count);
+    }
+
+    [Fact]
+    public void AHeaderWrittenAnewForEachCallStaysOutOfTheKey()
+    {
+        if (Fh.SkipWithout("cache", "clienttrack", "telemetry")) return;
+        // Each writer, under names of its own as well, and a header of the caller's.
+        var cases = new (BaseFeature Writer, Dictionary<string, object?> Names, string Own)[]
+        {
+            (new ClienttrackFeature(), new Dictionary<string, object?>(), "X-Client-Id"),
+            (new ClienttrackFeature(), new Dictionary<string, object?> { ["request"] = "X-Call" }, "X-Request-Id"),
+            (new TelemetryFeature(), new Dictionary<string, object?>(), "X-Mine"),
+            (new TelemetryFeature(),
+                new Dictionary<string, object?> { ["trace"] = "X-A", ["span"] = "X-B", ["parent"] = "X-C" },
+                "traceparent"),
+        };
+        foreach (var (writer, names, own) in cases)
+        {
+            var rec = new FhRecorder();
+            var h = Fh.Make(rec.Fetch,
+                (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }),
+                (writer, new Dictionary<string, object?> { ["headers"] = names }));
+            var sent = new List<int>();
+            foreach (var mine in new[] { "", "", "a", "b", "b" })
+            {
+                var headers = new Dictionary<string, object?>();
+                if ("" != mine) headers[own] = mine;
+                h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = headers });
+                sent.Add(rec.Calls.Count);
+            }
+            Assert.Equal(new List<int> { 1, 1, 2, 3, 3 }, sent);
+        }
+    }
+
+    [Fact]
+    public void IdempotencyKeysKeepTwoEqualWritesApart()
+    {
+        if (Fh.SkipWithout("cache", "idempotency")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch,
+            (new CacheFeature(), new Dictionary<string, object?> { ["methods"] = new List<object?> { "GET", "POST" } }),
+            (new IdempotencyFeature(), null));
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
+        h.Op(new FhOpSpec { Op = "create", Path = "/w" });
         Assert.Equal(2, rec.Calls.Count);
     }
 
@@ -1241,6 +1640,27 @@ public class FeatureTelemetryTest
         Assert.Equal(f.Spans[0]["traceId"], sent["X-Trace-Id"]);
         var traceparent = sent["traceparent"] as string ?? "";
         Assert.Matches(new Regex(@"^00-.+-.+-01$"), traceparent);
+    }
+
+    [Fact]
+    public void KeepsTheLastMaxSpans()
+    {
+        if (Fh.SkipWithout("telemetry")) return;
+        foreach (var (records, kept, max) in FhMax.Cases)
+        {
+            var exported = 0;
+            var f = new TelemetryFeature();
+            var h = Fh.Make(null, (f, FhMax.With(max, new Dictionary<string, object?>
+            {
+                ["exporter"] = (Action<Dictionary<string, object?>>)(_ => exported++),
+            })));
+            for (var n = 1; n <= records; n++)
+            {
+                h.Op(new FhOpSpec { Op = "load", Entity = "w" + n });
+            }
+            Assert.Equal((records, kept, 0), (exported, f.Spans.Count, f.ActiveSpans));
+            Assert.Equal(0 < kept ? "w2.load" : null, FhMax.Oldest(f.Spans, "name"));
+        }
     }
 
     [Fact]
@@ -1883,6 +2303,125 @@ public class FeatureClienttrackTest
 
 public class FeaturePagingTest
 {
+    // What the config says of a list's paging, the answer the list gets, the
+    // requests it sends and the record it leaves.
+    private const string PagingCases = """
+        [
+          {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": "c2"}},
+            "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+          {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": ""}},
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+            "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+            "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+            "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+          {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+            "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+            "bodies": [{"page": 1}, {"page": 2}]},
+          {"name": "a more flag that wins over a cursor",
+            "page": {"cursor": "body.page.end", "more": "body.page.more"},
+            "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+            "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+          {"name": "a total", "page": {"total": "body.meta.count"},
+            "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+          {"name": "a total the header states", "page": {"total": "body.meta.count"},
+            "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+          {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+            "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+          {"name": "a route that takes a cursor", "query": ["cursor"],
+            "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+          {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+            "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+        ]
+        """;
+
+    private static object? FromJson(object? text) =>
+        StructRunner.ConvertElement(System.Text.Json.JsonDocument.Parse((string)text!).RootElement);
+
+    // A point as the generated config writes it.
+    private static Dictionary<string, object?> PagingPoint(Dictionary<string, object?> c)
+    {
+        var transform = new Dictionary<string, object?> { ["res"] = "`body.items`" };
+        if (c.GetValueOrDefault("page") is Dictionary<string, object?> page)
+        {
+            transform["page"] = page.ToDictionary(part => part.Key, part => (object?)$"`{part.Value}`");
+        }
+        var names = c.GetValueOrDefault("query") as List<object?> ?? new List<object?>();
+        var point = new Dictionary<string, object?>
+        {
+            ["kind"] = "http",
+            ["method"] = "GET",
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["query"] = names.Select(name => (object?)new Dictionary<string, object?>
+                {
+                    ["name"] = name, ["orig"] = name, ["kind"] = "query",
+                }).ToList(),
+            },
+            ["transform"] = transform,
+        };
+        if (c.TryGetValue("fields", out var fields))
+        {
+            point["method"] = "POST";
+            point["fields"] = fields;
+        }
+        return point;
+    }
+
+    [Fact]
+    public void FollowsWhatTheConfigSays()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        foreach (var each in (List<object?>)FromJson(PagingCases)!)
+        {
+            var c = (Dictionary<string, object?>)each!;
+            var name = c["name"];
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) => Fh.Response(200, c["res"],
+                    c.GetValueOrDefault("headers") as Dictionary<string, object?>),
+            };
+            var h = Fh.Make(rec.Fetch, (new PagingFeature(),
+                c.GetValueOrDefault("options") as Dictionary<string, object?>));
+            var pg = new Dictionary<string, object?>();
+            var urls = (List<object?>)c["urls"]!;
+            for (var n = 0; n < urls.Count; n++)
+            {
+                var point = PagingPoint(c);
+                h.Op(new FhOpSpec
+                {
+                    Op = "list",
+                    Method = (string)point["method"]!,
+                    Path = "/w",
+                    Point = point,
+                    Body = c.TryGetValue("body", out var body)
+                        ? new Dictionary<string, object?>((Dictionary<string, object?>)body!) : null,
+                    Ctrl = new Dictionary<string, object?> { ["paging"] = pg },
+                });
+                Assert.Equal($"{name}: http://api.test{urls[n]}", $"{name}: {rec.Url(n)}");
+                if (c.TryGetValue("bodies", out var bodies))
+                {
+                    var sent = rec.Fetchdef(n)["body"];
+                    Assert.True(StructRunner.DeepEqual(((List<object?>)bodies!)[n], FromJson(sent)),
+                        $"{name}: {sent}");
+                }
+                if (0 == n)
+                {
+                    foreach (var (part, want) in (Dictionary<string, object?>)c["paging"]!)
+                    {
+                        var got = pg.GetValueOrDefault(part);
+                        Assert.True(StructRunner.DeepEqual(want, got), $"{name}: {part} is {got}");
+                    }
+                }
+            }
+        }
+    }
+
     [Fact]
     public void StampsPageLimitAndReadsHeaders()
     {

@@ -12,6 +12,7 @@
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
 local ascii = require("utility.ascii")
+local media = require("utility.media")
 
 
 -- The module a pcall of require gave, or nil when it is absent; one that fails to load is raised.
@@ -82,6 +83,50 @@ local function make_response(status, data, headers)
     json = function() return data end,
     headers = h,
   }
+end
+
+
+-- make_response as the SDK's own transport answers: the text it read, and the
+-- values it parsed from it.
+local function make_texted(text, headers)
+  local res = make_response(200, media.read_json(text), headers)
+  res.body = text
+  res.unreadable = false
+  return res
+end
+
+
+-- What a feature that lists its records on the client keeps of them: the
+-- records made, those kept, and its options. The default keeps a thousand.
+local MAX_CASES = {
+  { 3, 2, { max = 2 } },
+  { 3, 0, { max = 0 } },
+  { 1001, 1000, {} },
+}
+
+local function with(options, more)
+  local out = {}
+  for _, from in ipairs({ options, more }) do
+    for k, v in pairs(from) do
+      out[k] = v
+    end
+  end
+  return out
+end
+
+
+local function shown(data)
+  return vs.jsonify(data, { indent = 0 })
+end
+
+-- Changes an answer where a later one would show it: at its top and below it.
+local function change(data)
+  data.list[2].deep = "changed"
+  data.id = "changed"
+end
+
+local function quoted(size)
+  return '"' .. string.rep("x", size - 2) .. '"'
 end
 
 
@@ -166,6 +211,7 @@ local function make_client(spec)
       ctrl = over.ctrl or {},
       meta = {},
       op = over.op,
+      point = over.point,
       entity = over.entity,
       reqdata = over.reqdata or {},
       reqmatch = over.reqmatch or {},
@@ -289,6 +335,7 @@ local function make_client(spec)
 
     local ctx = make_ctx({
       op = { name = opname, entity = entity, input = op_input(opname) },
+      point = o.point,
       entity = { name = entity },
       ctrl = o.ctrl or {},
       reqdata = o.reqdata,
@@ -383,6 +430,22 @@ describe("feature", function()
 
   -- netsim --------------------------------------------------------------
   if has_feature("netsim") then describe("netsim", function()
+
+    it("keeps the last max records", function()
+      for _, case in ipairs(MAX_CASES) do
+        local records, kept, options = table.unpack(case)
+        local h = make_client({ features = {
+          { name = "netsim", options = with({ errorTimes = 1, failTimes = 2 }, options) },
+        } })
+        for _ = 1, records do
+          h.op()
+        end
+        local track = h.client._netsim
+        assert.are.equal(records, track.calls)
+        assert.are.equal(kept, #track.applied)
+        assert.are.equal(kept > 0 and 503 or nil, kept > 0 and track.applied[1].failStatus or nil)
+      end
+    end)
 
     it("fixed latency then delegate", function()
       local clock = make_clock()
@@ -577,6 +640,23 @@ describe("feature", function()
   -- retry ---------------------------------------------------------------
   if has_feature("retry") then describe("retry", function()
 
+    it("keeps the last max records", function()
+      for _, case in ipairs(MAX_CASES) do
+        local records, kept, options = table.unpack(case)
+        local clock = make_clock()
+        local rec = recording_server(function(n) return make_response(n <= records and 503 or 200, {}) end)
+        local h = make_client({ features = {
+          { name = "retry", options = with({
+            retries = records, minDelay = 1, factor = 1, jitter = false, sleep = clock.sleep }, options) },
+        }, server = rec.server })
+        assert.is_true(h.op().ok)
+        local track = h.client._retry
+        assert.are.equal(records, track.attempts)
+        assert.are.equal(kept, #track.retries)
+        assert.are.equal(kept > 0 and 2 or nil, kept > 0 and track.retries[1].attempt or nil)
+      end
+    end)
+
     if has_feature("netsim") then it("retries transient failures then succeeds", function()
       local clock = make_clock()
       local h = make_client({ features = {
@@ -650,6 +730,36 @@ describe("feature", function()
       }, server = rec.server })
       h.op({ op = "load" })
       assert.are.equal(1, #rec.calls)
+    end)
+
+    it("does not repeat a refusal of the SDK's own, but a failure", function()
+      local once, thrice = { 1, 0, 0 }, { 3, 2, 3 }
+      for code, want in pairs({
+        fetch_getonly_block = once, fetch_tls = once, hmac_secret = once, request_aborted = once,
+        timeout = thrice, netsim_conn = thrice, [""] = thrice,
+      }) do
+        local clock = make_clock()
+        local calls = 0
+        local h = make_client({ features = {
+          { name = "retry", options = {
+            retries = 2, minDelay = 1, jitter = false, sleep = clock.sleep } },
+        }, server = function()
+          calls = calls + 1
+          return nil, code == "" and "no answer" or make_err(code, "no answer")
+        end })
+        assert.is_false(h.op({ op = "load" }).ok)
+        local records = (h.client._retry or { retries = {} }).retries
+        assert.are.same(want, { calls, #records, clock.time() }, code)
+      end
+    end)
+
+    it("refuses a fingerprint that is none once", function()
+      local clock = make_clock()
+      local client = require("project-name-_sdk").new(runner.at_path({
+        base = "https://127.0.0.1:1", auth = { active = false }, tls = { fingerprint = "none" },
+        feature = { retry = { active = true, sleep = clock.sleep } } }))
+      local res = client:direct({ path = "/w" })
+      assert.are.same({ "fetch_tls", 0 }, { res.err.code, clock.time() })
     end)
 
     it("retries a nil transport result", function()
@@ -919,6 +1029,149 @@ describe("feature", function()
       end
     end)
 
+    it("gives each answer a body of its own", function()
+      local text = '{"bare":{},"empty":[],"id":"w1","list":[1,{"deep":true}],"part":1.5,"whole":3}'
+      local rec = recording_server(function() return make_texted(text) end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      local miss = h.op({ op = "load", path = "/w/1" })
+      local hit = h.op({ op = "load", path = "/w/1" })
+      for _, answer in ipairs({ miss, hit }) do
+        assert.are.equal(text, shown(answer.data))
+        assert.are.equal("integer", math.type(answer.data.whole))
+        change(answer.data)
+        assert.are.equal(text, shown(h.op({ op = "load", path = "/w/1" }).data))
+      end
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(text, hit.ctx.response.body)
+      -- An entry counts the values it holds beside its text.
+      assert.are.equal(#text, h.feature("cache").size)
+    end)
+
+    -- Read from its text, the float would be an integer.
+    it("gives values back as the transport gave them", function()
+      for _, text in ipairs({ "not-used", '{"id":"w1","list":[1,{"deep":true}],"moons":3}' }) do
+        local seed = media.read_json('{"id":"w1","list":[1,{"deep":true}],"moons":3.0}')
+        local want = shown(seed)
+        local rec = recording_server(function()
+          local res = make_response(200, seed)
+          res.body = text
+          return res
+        end)
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000 } },
+        }, server = rec.server })
+        for _ = 1, 2 do
+          local seen = h.op({ op = "load", path = "/w/1" }).data
+          assert.are.equal(want, shown(seen))
+          assert.are.equal("float", math.type(seen.moons))
+          change(seen)
+          assert.are.equal(want, shown(seed), "a change reached the transport's own value")
+        end
+        seed.id = "theirs"
+        assert.are.equal(want, shown(h.op({ op = "load", path = "/w/1" }).data))
+        assert.are.equal(1, #rec.calls)
+      end
+    end)
+
+    it("keeps what a wrapper beneath it changed", function()
+      for how, wrap in pairs({
+        ["in place"] = function(res) res.json().name = "ours" end,
+        ["its own json"] = function(res)
+          res.json = function() return { id = "w1", name = "ours" } end
+        end,
+      }) do
+        local rec = recording_server(function()
+          local res = make_texted('{"id":"w1","name":"theirs"}')
+          wrap(res)
+          return res
+        end)
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000 } },
+        }, server = rec.server })
+        for _ = 1, 2 do
+          assert.are.equal('{"id":"w1","name":"ours"}', shown(h.op({ op = "load", path = "/w/1" }).data), how)
+        end
+        assert.are.equal(1, #rec.calls, how)
+      end
+    end)
+
+    it("hands on unread what it will not store", function()
+      for _, case in ipairs({
+        { "a text over the bound", make_texted(quoted(101)), 0 },
+        { "no lifetime", make_texted('"x"', { ["cache-control"] = "no-store" }), 0 },
+        -- How long values are shows only once they are read.
+        { "values over the bound", make_response(200, string.rep("x", 99)), 1 },
+      }) do
+        local what, res, reads = table.unpack(case)
+        local want, seen = res.json(), 0
+        res.json = function()
+          seen = seen + 1
+          return want
+        end
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
+        }, server = function() return res end })
+        local out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", { method = "GET" })
+        assert.is_nil(err, what)
+        assert.are.equal(reads, seen, what)
+        assert.are.equal(want, out.json(), what)
+        assert.are.equal(1, h.client._cache.bypass, what)
+        assert.are.equal(0, h.feature("cache").size, what)
+      end
+    end)
+
+    it("bounds the text of the store", function()
+      local sizes = { ["/a"] = 40, ["/b"] = 40, ["/c"] = 40, ["/large"] = 90, ["/over"] = 101 }
+      local rec = recording_server(function(_, fetchdef)
+        return make_texted(quoted(sizes[string.sub(fetchdef.url, #"http://api.test" + 1)]))
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000, size = { max = 100 } } },
+      }, server = rec.server })
+      for _, step in ipairs({
+        { "/a", 1, 40 }, { "/b", 2, 80 },
+        -- The oldest goes, and the two newest stay.
+        { "/c", 3, 80 }, { "/b", 3, 80 }, { "/c", 3, 80 },
+        -- Longer than the bound by itself: handed on whole, and nothing goes.
+        { "/over", 4, 80 }, { "/b", 4, 80 },
+        { "/large", 5, 90 }, { "/large", 5, 90 }, { "/b", 6, 40 },
+      }) do
+        local path, wanted, total = table.unpack(step)
+        assert.are.equal(sizes[path] - 2, #h.op({ op = "load", path = path }).data, path)
+        assert.are.equal(wanted, #rec.calls, path)
+        assert.are.equal(total, h.feature("cache").size, path)
+      end
+      assert.are.equal(1, h.client._cache.bypass)
+    end)
+
+    it("gives an entry's text back", function()
+      local clock = make_clock()
+      local rec = recording_server(function(n)
+        return n == 9 and make_response(500) or make_texted('"' .. n .. '"')
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000, max = 2, now = clock.now } },
+      }, server = rec.server })
+      for _, step in ipairs({
+        { "load", "/a", 0, 3 },
+        { "load", "/a", 20000, 3 }, -- replaces the expired one
+        { "load", "/b", 0, 6 },
+        { "load", "/c", 0, 6 }, -- evicts /a
+        { "update", "/b", 0, 3 },
+        { "update", "/c", 0, 0 },
+        { "load", "/d", 0, 3 },
+        { "load", "/e", 20000, 6 },
+        { "load", "/d", 0, 3 }, -- expired, and the read then failed
+      }) do
+        local opname, path, wait, total = table.unpack(step)
+        clock.advance(wait)
+        h.op({ op = opname, path = path })
+        assert.are.equal(total, h.feature("cache").size, opname .. " " .. path)
+      end
+    end)
+
     it("keys on the request headers", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -930,6 +1183,44 @@ describe("feature", function()
       h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = "tenant-b" } })
       assert.are.equal(2, #rec.calls)
     end)
+
+    -- A feature, the names it gives its headers, and a header of the caller's.
+    for _, case in ipairs({
+      { "clienttrack", {}, "X-Client-Id" },
+      { "clienttrack", { request = "X-Call" }, "X-Request-Id" },
+      { "telemetry", {}, "X-Mine" },
+      { "telemetry", { trace = "X-A", span = "X-B", parent = "X-C" }, "traceparent" },
+    }) do
+      local name, headers, own = case[1], case[2], case[3]
+      if has_feature(name) then
+        it("keeps a header " .. name .. " writes anew for each call out of the key, not " .. own, function()
+          local rec = recording_server()
+          local h = make_client({ features = {
+            { name = "cache", options = { ttl = 10000 } },
+            { name = name, options = { headers = headers } },
+          }, server = rec.server })
+          local sent = {}
+          for _, mine in ipairs({ {}, {}, { [own] = "a" }, { [own] = "b" }, { [own] = "b" } }) do
+            h.op({ op = "load", path = "/w/1", headers = mine })
+            sent[#sent + 1] = #rec.calls
+          end
+          assert.are.same({ 1, 1, 2, 3, 3 }, sent)
+        end)
+      end
+    end
+
+    if has_feature("idempotency") then
+      it("keeps two equal writes apart by their idempotency keys", function()
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "cache", options = { methods = { "GET", "POST" } } },
+          { name = "idempotency" },
+        }, server = rec.server })
+        h.op({ op = "create", path = "/w" })
+        h.op({ op = "create", path = "/w" })
+        assert.are.equal(2, #rec.calls)
+      end)
+    end
 
     it("drops a write's collection", function()
       local rec = recording_server()
@@ -1197,6 +1488,25 @@ describe("feature", function()
 
   -- telemetry -------------------------------------------------------------
   if has_feature("telemetry") then describe("telemetry", function()
+
+    it("keeps the last max spans", function()
+      for _, case in ipairs(MAX_CASES) do
+        local records, kept, options = table.unpack(case)
+        local exported = 0
+        local h = make_client({ features = {
+          { name = "telemetry", options = with({
+            exporter = function() exported = exported + 1 end }, options) },
+        } })
+        for n = 1, records do
+          h.op({ entity = "w" .. n })
+        end
+        local track = h.client._telemetry
+        assert.are.equal(records, exported)
+        assert.are.equal(kept, #track.spans)
+        assert.are.equal(0, track.active)
+        assert.are.equal(kept > 0 and "w2.load" or nil, kept > 0 and track.spans[1].name or nil)
+      end
+    end)
 
     it("opens spans and propagates trace headers", function()
       local rec = recording_server()
@@ -1834,6 +2144,93 @@ describe("feature", function()
 
   -- paging ------------------------------------------------------------------
   if has_feature("paging") then describe("paging", function()
+
+    local json = require("dkjson")
+
+    -- What the config says of a list's paging, the answer the list gets, the
+    -- requests it sends and the record it leaves.
+    local PAGING_CASES = json.decode([[
+      [
+        {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": "c2"}},
+          "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+        {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+          "res": {"cursor": "c1", "meta": {"after": ""}},
+          "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+        {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+          "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+          "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+          "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+        {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+          "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+          "bodies": [{"page": 1}, {"page": 2}]},
+        {"name": "a more flag that wins over a cursor",
+          "page": {"cursor": "body.page.end", "more": "body.page.more"},
+          "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+          "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+        {"name": "a total", "page": {"total": "body.meta.count"},
+          "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+        {"name": "a total the header states", "page": {"total": "body.meta.count"},
+          "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+          "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+        {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+          "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+          "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+        {"name": "a route that takes a cursor", "query": ["cursor"],
+          "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+        {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+          "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+      ]
+    ]], 1, json.null)
+
+    -- A point as the generated config writes it.
+    local function paging_point(c)
+      local point = { kind = "http", method = "GET", args = { query = {} },
+        transform = { res = "`body.items`" } }
+      if c.page ~= nil then
+        point.transform.page = {}
+        for part, path in pairs(c.page) do
+          point.transform.page[part] = "`" .. path .. "`"
+        end
+      end
+      for _, name in ipairs(c.query or {}) do
+        table.insert(point.args.query, { name = name, orig = name, kind = "query" })
+      end
+      if c.fields ~= nil then
+        point.method = "POST"
+        point.fields = c.fields
+      end
+      return point
+    end
+
+    for _, c in ipairs(PAGING_CASES) do
+      it("follows what the config says: " .. c.name, function()
+        local rec = recording_server(function() return make_response(200, c.res, c.headers) end)
+        local h = make_client({ features = {
+          { name = "paging", options = c.options },
+        }, server = rec.server })
+        local paging = {}
+        for n, url in ipairs(c.urls) do
+          local point = paging_point(c)
+          h.op({ op = "list", method = point.method, path = "/w", point = point,
+            body = vs.clone(c.body), ctrl = { paging = paging } })
+          assert.are.equal("http://api.test" .. url, rec.calls[n].url)
+          if c.bodies ~= nil then
+            assert.are.same(c.bodies[n], json.decode(rec.calls[n].fetchdef.body))
+          end
+          if n == 1 then
+            for key, want in pairs(c.paging) do
+              if want == json.null then
+                assert.is_nil(paging[key])
+              else
+                assert.are.equal(want, paging[key])
+              end
+            end
+          end
+        end
+      end)
+    end
 
     it("stamps page/limit and reads header signals", function()
       local rec = recording_server(function()

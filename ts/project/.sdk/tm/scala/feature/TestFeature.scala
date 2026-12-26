@@ -39,9 +39,13 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     // Ensure entity ids are correct.
     Struct.walk(entity, (key: String, valx: Object, parent: Object, path: java.util.List[String]) => {
       if (path != null && path.size() == 2 && valx.isInstanceOf[JMap[_, _]] && key != null) {
-        valx.asInstanceOf[JMap[String, Object]].put("id", key)
-        val idField = declaredIdField(ctx.config, path.get(0))
-        if (idField != null) valx.asInstanceOf[JMap[String, Object]].put(idField, key)
+        val rec = valx.asInstanceOf[JMap[String, Object]]
+        rec.put("id", key)
+        val declared = declaredIdField(ctx.config, path.get(0))
+        ownIdFields(ctx.config, path.get(0)).foreach { idField =>
+          // A seed that says what its route's parameter holds keeps it.
+          if (idField == declared || rec.get(idField) == null) rec.put(idField, key)
+        }
       }
       valx
     })
@@ -67,6 +71,12 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       case s: String if s != "" && s != "id" => s
       case _ => null
     }
+
+  // The keys besides `id` a record is found by: declared field, then route
+  // parameter.
+  private def ownIdFields(config: Object, entityName: String): Seq[String] =
+    Seq(declaredIdField(config, entityName), TestFeature.routeIdField(config, entityName))
+      .filter(field => field != null && field != "id").distinct
 
   // THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
   // `transform.res: `body.item`` describes an API that answers {"item": {...}}
@@ -216,8 +226,9 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         case entm0: JMap[_, _] =>
           val entm = entm0.asInstanceOf[JMap[String, Object]]
           entm.put("id", id)
-          val idField = declaredIdField(ctx.config, op.entity)
-          if (idField != null && entm.get(idField) == null) entm.put(idField, id)
+          ownIdFields(ctx.config, op.entity).foreach { idField =>
+            if (entm.get(idField) == null) entm.put(idField, id)
+          }
           id match { case s: String => entmap.put(s, entm); case _ => }
           Struct.delprop(entm, "$KEY")
           val out = Struct.clone(entm)
@@ -623,6 +634,38 @@ object TestFeature {
       case s: String if s.startsWith("{") && s.endsWith("}") && 2 < s.length => s.substring(1, s.length - 1)
     }
     case _ => Nil
+  }
+
+  private def items(value: Object): Seq[Object] = value match {
+    case l: JList[_] => l.asInstanceOf[JList[Object]].toArray.toSeq
+    case _ => Nil
+  }
+
+  // The parameter the entity's own route ends in, else the one query parameter
+  // it requires. A route that ends in a literal gives its last parameter, where
+  // no operation has a better answer.
+  def routeIdField(config: Object, entityName: String): String = {
+    def parts(point: Object): Seq[Object] = items(Struct.getprop(point, "parts"))
+    def terminal(point: Object): Boolean = parts(point).lastOption match {
+      case Some(s: String) => s.startsWith("{")
+      case _ => false
+    }
+    val routes = Seq("load", "remove", "update", "patch").map { opname =>
+      items(Struct.getpath(config, java.util.List.of("entity",
+        if (entityName == null) "" else entityName, "op", opname, "points")))
+    }.filter(_.nonEmpty).map { points =>
+      val canonical = points.filter(p => !named(p))
+      (if (canonical.isEmpty) points else canonical)
+        .minBy(p => (if (terminal(p)) 0 else 1, parts(p).size))
+    }
+    val own = routes.flatMap { point =>
+      val reqd = items(Struct.getpath(point, java.util.List.of("args", "query")))
+        .filter(arg => java.lang.Boolean.TRUE == Struct.getprop(arg, "reqd"))
+      if (terminal(point) && pathParams(point).nonEmpty) pathParams(point).lastOption
+      else if (1 == reqd.size) Some(String.valueOf(Struct.getprop(reqd.head, "name")))
+      else None
+    }
+    own.headOption.orElse(routes.flatMap(point => pathParams(point).lastOption).headOption).getOrElse("id")
   }
 
   def seedBytes(value: Object): Array[Byte] = value match {

@@ -88,6 +88,63 @@ def _follow(spec, nxt):
     spec.query = query
 
 
+# Where the model says a list on this point puts the parts of a page.
+def _form(point):
+    form = vs.getpath(point, "transform.page")
+    return form if isinstance(form, dict) else {}
+
+
+# What the answer holds at a path the model writes between backticks.
+def _at(result, path):
+    if not isinstance(path, str):
+        return None
+    return vs.getpath({"headers": result.headers, "body": result.body}, path.replace("`", ""))
+
+
+# A cursor, a link or a count is text or a number. An empty text is none, as a
+# last page's cursor often is.
+def _mark(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)) or "" == val:
+        return None
+    return val
+
+
+# Where a name travels: in the body where the route's body declares it, else
+# in the query.
+def _place(ctx, name):
+    spec = ctx.spec
+    if not _in_body(ctx.point, name):
+        return spec.query
+    if spec.body is None:
+        spec.body = {}
+    return spec.body if isinstance(spec.body, dict) else spec.query
+
+
+def _fill(ctx, name, val):
+    place = _place(ctx, name)
+    if val is not None and place.get(name) is None:
+        place[name] = val
+
+
+def _in_body(point, name):
+    fields = vs.getprop(point, "fields")
+    return isinstance(fields, list) and name in fields
+
+
+def _declares(point, name):
+    query = vs.getpath(point, "args.query")
+    return _in_body(point, name) or any(
+        name in (vs.getprop(arg, "name"), vs.getprop(arg, "orig"))
+        for arg in (query if isinstance(query, list) else []))
+
+
+# A route that takes or answers a cursor and declares no page number starts
+# without one, since its server may refuse a parameter it does not declare.
+def _by_cursor(point, cursor_param, page_param):
+    return not _declares(point, page_param) and (
+        _form(point).get("cursor") is not None or _declares(point, cursor_param))
+
+
 class ProjectNamePagingFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -135,21 +192,20 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             return
 
         if paging.get("cursor") is not None:
-            spec.query[cursor_param] = paging["cursor"]
+            _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
         elif isinstance(paging.get("next"), str) and not _foreign(paging["next"], spec.base):
             _follow(spec, paging["next"])
-        elif spec.query.get(page_param) is None:
+        else:
             # A record written back by PreResult holds the page just fetched
             # as "page" and the one to fetch as "nextPage", so nextPage wins.
             page = paging.get("nextPage")
             if page is None:
                 page = paging.get("page")
-            if page is None:
+            if page is None and not _by_cursor(ctx.point, cursor_param, page_param):
                 page = self.options.get("startPage") or 1
-            spec.query[page_param] = page
+            _fill(ctx, page_param, page)
 
-        if self.options.get("limit") is not None and spec.query.get(limit_param) is None:
-            spec.query[limit_param] = self.options.get("limit")
+        _fill(ctx, limit_param, self.options.get("limit"))
 
     # Relay pagination: the cursor is the `after` variable (or whatever the
     # model named it), and the page size is `first`.
@@ -196,6 +252,10 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         headers = result.headers or {}
         body = result.body
 
+        # The parts of a page the model finds in the answer. Each is read at
+        # its path alone, and the others under their usual names in the body.
+        form = _form(ctx.point)
+
         paging = {
             "page": self._num(self._header(headers, "x-page")),
             "totalCount": self._num(self._header(headers, "x-total-count")),
@@ -205,6 +265,8 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             "foreign": None,
             "hasMore": False,
         }
+        if paging["totalCount"] is None:
+            paging["totalCount"] = self._num(_mark(_at(result, form.get("total"))))
 
         # Link: <...>; rel="next"
         link = self._header(headers, "link")
@@ -244,31 +306,38 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
                     paging["hasMore"] = more
                     explicit_more = True
 
+        mode = self.options.get("next") or "auto"
+        nxt = _mark(_at(result, form.get("next")))
+        if nxt is not None:
+            paging["next" if _is_link(nxt, mode) else "cursor"] = nxt
+        if form.get("cursor") is not None:
+            paging["cursor"] = _mark(_at(result, form["cursor"]))
+        more = _at(result, form.get("more"))
+        if isinstance(more, bool):
+            paging["hasMore"] = more
+            explicit_more = True
+
         # Body-level signals; snake_case forms are read first so camelCase wins.
         if isinstance(body, dict):
-            if body.get("next") is not None:
-                if not _is_link(body["next"], self.options.get("next") or "auto"):
-                    paging["cursor"] = body["next"]
-                else:
+            if form.get("next") is None and body.get("next") is not None:
+                if _is_link(body["next"], mode):
                     paging["next"] = paging["next"] or body["next"]
-            if body.get("next_cursor") is not None:
-                paging["cursor"] = body["next_cursor"]
-            if body.get("cursor") is not None:
-                paging["cursor"] = body["cursor"]
-            if body.get("nextCursor") is not None:
-                paging["cursor"] = body["nextCursor"]
+                elif form.get("cursor") is None:
+                    paging["cursor"] = body["next"]
+            if form.get("cursor") is None:
+                for name in ("next_cursor", "cursor", "nextCursor"):
+                    if body.get(name) is not None:
+                        paging["cursor"] = body[name]
             if paging["nextPage"] is None:
                 np = body.get("nextPage")
                 if np is None:
                     np = body.get("next_page")
                 if isinstance(np, (int, float, str)) and not isinstance(np, bool):
                     paging["nextPage"] = np
-            if isinstance(body.get("has_more"), bool):
-                paging["hasMore"] = body["has_more"]
-                explicit_more = True
-            if isinstance(body.get("hasMore"), bool):
-                paging["hasMore"] = body["hasMore"]
-                explicit_more = True
+            for name in ("has_more", "hasMore"):
+                if form.get("more") is None and isinstance(body.get(name), bool):
+                    paging["hasMore"] = body[name]
+                    explicit_more = True
 
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = ctx.spec

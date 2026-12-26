@@ -240,7 +240,8 @@ const CONFIG_DATA_THRESHOLD = 256 * 1024
 
 const CONFIG_REPR_VALUES = ['auto', 'data', 'literal']
 
-function isConfigData(configJson: string, repr?: string): boolean {
+// A target whose compiler pays more for a literal passes a lower threshold.
+function isConfigData(configJson: string, repr?: string, threshold = CONFIG_DATA_THRESHOLD): boolean {
   // An unknown value is REJECTED, not ignored. The aontu declaration
   // documents the closed set but does not enforce it here, and silently
   // treating `repr: 'date'` as `auto` would quietly restore the compile cost
@@ -257,15 +258,15 @@ function isConfigData(configJson: string, repr?: string): boolean {
   if ('literal' === repr) {
     return false
   }
-  return CONFIG_DATA_THRESHOLD < Buffer.byteLength(configJson, 'utf8')
+  return threshold < Buffer.byteLength(configJson, 'utf8')
 }
 
 
 // The chosen representation, as a word - for generation logs and for the
 // per-SDK reporting the fleet regen needs, so a model crossing the threshold
 // is visible rather than showing up as an unexplained whole-file diff.
-function configRepr(configJson: string, repr?: string): string {
-  return isConfigData(configJson, repr) ? 'data' : 'literal'
+function configRepr(configJson: string, repr?: string, threshold?: number): string {
+  return isConfigData(configJson, repr, threshold) ? 'data' : 'literal'
 }
 
 
@@ -348,10 +349,8 @@ function pathFields(opname: string, pt: any, kept: string[], alias?: Record<stri
 }
 
 
-// A point's own servers (apidef's `sv`), shaped as the config gives the
-// client's, with the URL as declared where its variables were filled.
-function pointServers(pt: any):
-  { url: string, template?: string, variables?: Record<string, string> }[] | undefined {
+// A point's own servers (apidef's `sv`), shaped as the config gives the client's.
+function pointServers(pt: any): { url: string, variables?: Record<string, string> }[] | undefined {
   const servers = (Array.isArray(pt.sv) ? pt.sv : [])
     .filter((server: any) => 'string' === typeof server?.url && '' !== server.url)
     .map((server: any) => {
@@ -359,8 +358,6 @@ function pointServers(pt: any):
       const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name))
       return {
         url: server.url,
-        ...('string' === typeof server.template && '' !== server.template ?
-          { template: server.template } : {}),
         ...(0 === names.length ? {} :
           { variables: Object.fromEntries(names.map((name) => [name, variableDefault(declared[name])])) }),
       }

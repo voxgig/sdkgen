@@ -2,7 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
-import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
+import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient, SdkError}
 import SCALAPACKAGE.utility.Transfer
 
 // Automatic retry of transient failures with exponential backoff and jitter.
@@ -77,7 +77,11 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
   }
 
   private def retryable(res: Object, err: RuntimeException): Boolean = {
-    if (err != null) return true
+    err match {
+      case null =>
+      case own: SdkError => return !RetryFeature.Refused.contains(own.code)
+      case _ => return true
+    }
     if (res == null) return true
     val status = FeatureOptions.fresStatus(res)
     if (status < 0) return false
@@ -124,12 +128,22 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
     lock.synchronized {
       this.attempts += 1
       this.retries.add(entry)
+      val max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.retries.size() > max) {
+        this.retries.remove(0)
+      }
     }
   }
 }
 
 
 object RetryFeature {
+  // The SDK's own refusals: another attempt would be refused the same way.
+  private val Refused = Set(
+    "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+    "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
+    "hmac_body", "hmac_credential", "hmac_secret", "request_aborted")
+
   private val Months = "JanFebMarAprMayJunJulAugSepOctNovDec"
 
   private val ImfFixdate =

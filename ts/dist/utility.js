@@ -183,7 +183,8 @@ const CONFIG_DATA_THRESHOLD = 256 * 1024;
 exports.CONFIG_DATA_THRESHOLD = CONFIG_DATA_THRESHOLD;
 const CONFIG_REPR_VALUES = ['auto', 'data', 'literal'];
 exports.CONFIG_REPR_VALUES = CONFIG_REPR_VALUES;
-function isConfigData(configJson, repr) {
+// A target whose compiler pays more for a literal passes a lower threshold.
+function isConfigData(configJson, repr, threshold = CONFIG_DATA_THRESHOLD) {
     // An unknown value is REJECTED, not ignored. The aontu declaration
     // documents the closed set but does not enforce it here, and silently
     // treating `repr: 'date'` as `auto` would quietly restore the compile cost
@@ -199,13 +200,13 @@ function isConfigData(configJson, repr) {
     if ('literal' === repr) {
         return false;
     }
-    return CONFIG_DATA_THRESHOLD < Buffer.byteLength(configJson, 'utf8');
+    return threshold < Buffer.byteLength(configJson, 'utf8');
 }
 // The chosen representation, as a word - for generation logs and for the
 // per-SDK reporting the fleet regen needs, so a model crossing the threshold
 // is visible rather than showing up as an unexplained whole-file diff.
-function configRepr(configJson, repr) {
-    return isConfigData(configJson, repr) ? 'data' : 'literal';
+function configRepr(configJson, repr, threshold) {
+    return isConfigData(configJson, repr, threshold) ? 'data' : 'literal';
 }
 // The per-SDK override, or 'auto'. `main.kit.config.repr` is optional, and
 // getModelPath throws rather than returning undefined for an absent path.
@@ -273,8 +274,7 @@ function pathFields(opname, pt, kept, alias) {
         .filter((name) => null != name && !kept.includes(name) && !reqform.includes('`reqdata.' + name + '`'))
         .map((name) => ({ name }));
 }
-// A point's own servers (apidef's `sv`), shaped as the config gives the
-// client's, with the URL as declared where its variables were filled.
+// A point's own servers (apidef's `sv`), shaped as the config gives the client's.
 function pointServers(pt) {
     const servers = (Array.isArray(pt.sv) ? pt.sv : [])
         .filter((server) => 'string' === typeof server?.url && '' !== server.url)
@@ -283,8 +283,6 @@ function pointServers(pt) {
         const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name));
         return {
             url: server.url,
-            ...('string' === typeof server.template && '' !== server.template ?
-                { template: server.template } : {}),
             ...(0 === names.length ? {} :
                 { variables: Object.fromEntries(names.map((name) => [name, (0, facts_1.variableDefault)(declared[name])])) }),
         };

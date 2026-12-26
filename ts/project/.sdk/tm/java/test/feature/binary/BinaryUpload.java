@@ -459,6 +459,21 @@ final class BinaryUpload {
     }
   }
 
+  // The arguments outside their path that both endpoints send() calls declare.
+  private static List<BinaryArguments.Arg> arguments(Ref ref) {
+    List<Map<String, Object>> reads = BinaryTest.points(ref.entity(), "load");
+    for (String opname : List.of("update", "patch", "create")) {
+      for (Map<String, Object> point : BinaryTest.points(ref.entity(), opname)) {
+        if (!reads.isEmpty() && BinaryTest.rawBinary(BinaryTest.mapOf(point, "body"))) {
+          List<BinaryArguments.Arg> others = BinaryArguments.slotArgs(point);
+          return BinaryArguments.slotArgs(reads.get(0)).stream()
+              .filter((arg) -> others.stream().anyMatch(arg::same)).toList();
+        }
+      }
+    }
+    return List.of();
+  }
+
   private static String plugin(Ref ref) {
     return "tus".equals(ref.dialect()) ? "session-tus" : "session-rufh";
   }
@@ -682,6 +697,8 @@ final class BinaryUpload {
 
   private record RefCase(String name, RefRun run) {}
 
+  private static final String HELD_ARGUMENTS = "send() takes the arguments its entity's match holds";
+
   // A session the server dropped after its first append, and its token.
   private static Map<String, Object> dropped(Ref ref, Scripted s, byte[] content)
       throws Exception {
@@ -717,6 +734,27 @@ final class BinaryUpload {
         assertEquals("?0", PATCHES.get(0).headers().get("upload-complete"));
       }
       assertEquals(SIZE, BinaryTest.num(seen.get(seen.size() - 1).get("count")));
+    }));
+
+    cases.add(new RefCase(HELD_ARGUMENTS, (ref) -> {
+      List<BinaryArguments.Arg> args = arguments(ref);
+      List<List<String>> sent = Collections.synchronizedList(new ArrayList<>());
+      Scripted s = scripted(ref);
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+        if (!"POST".equals(def.get("method"))) {
+          sent.add(BinaryArguments.carried(url, def, args));
+        }
+        return s.fetch(url, def);
+      };
+      SdkEntity ent = opened(client("http://api.test", session("chunk", 2000),
+          BinaryTest.ctrl("system", BinaryTest.ctrl("fetch", fetch))), ref, SIZE);
+      Map<String, Object> match = new LinkedHashMap<>((Map<String, Object>) ent.match());
+      match.putAll(BinaryArguments.named(args));
+      ent.match(match);
+      send(ent, content(16), null, null);
+      assertArrayEquals(content(16), s.bytes);
+      assertTrue(0 < s.patches && 0 < s.reads, s.patches + " append(s), " + s.reads + " read(s)");
+      assertEquals(Collections.nCopies(s.patches + s.reads, BinaryArguments.expected(args)), sent);
     }));
 
     cases.add(new RefCase("a dropped append resumes from the offset the server holds", (ref) -> {
@@ -1278,7 +1316,8 @@ final class BinaryUpload {
     for (Ref ref : sessions()) {
       for (RefCase kase : all()) {
         boolean named = kase.name().startsWith("send() names");
-        if (named == BinaryTest.has(plugin(ref))) {
+        if (named == BinaryTest.has(plugin(ref))
+            || (HELD_ARGUMENTS.equals(kase.name()) && arguments(ref).isEmpty())) {
           continue;
         }
         out.add(new BinaryTest.Case(ref.entity() + " (" + ref.dialect() + "): " + kase.name(),

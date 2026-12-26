@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{get_bool, get_str, getp, ja, jo, vfn};
+use RUSTCRATE::core::helpers::{call_json, get_bool, get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::feature::audit::AuditFeature;
 use RUSTCRATE::feature::cache::CacheFeature;
 use RUSTCRATE::feature::clienttrack::ClienttrackFeature;
@@ -24,7 +24,7 @@ use RUSTCRATE::feature::streaming::StreamingFeature;
 use RUSTCRATE::feature::telemetry::TelemetryFeature;
 use RUSTCRATE::feature::timeout::TimeoutFeature;
 use RUSTCRATE::utility::voxgigstruct as vs;
-use RUSTCRATE::{Context, FeatureRef, Value};
+use RUSTCRATE::{json_parse, Context, FeatureRef, Value};
 
 fn fr<T: RUSTCRATE::Feature + 'static>(f: &Rc<RefCell<T>>) -> FeatureRef {
     f.clone() as FeatureRef
@@ -35,6 +35,23 @@ fn opspec(op: &str) -> FhOpSpec {
         op: op.to_string(),
         ..Default::default()
     }
+}
+
+// What a feature that lists its records on the client keeps of them: how many
+// it records, how many stay, and the option. The default keeps a thousand.
+const MAX_CASES: [(i64, usize, Option<f64>); 3] =
+    [(3, 2, Some(2.0)), (3, 0, Some(0.0)), (1001, 1000, None)];
+
+fn with_max(max: Option<f64>, options: Vec<(&str, Value)>) -> Value {
+    let out = jo(options);
+    if let Some(max) = max {
+        setp(&out, "max", Value::Num(max));
+    }
+    out
+}
+
+fn first(records: &[Value], key: &str) -> Value {
+    records.first().map_or(Value::Noval, |record| getp(record, key))
 }
 
 // --- netsim -----------------------------------------------------------------
@@ -330,6 +347,29 @@ fn feature_netsim_body_fault_leaves_a_404_and_an_empty_answer_untouched() {
 }
 
 #[test]
+fn feature_netsim_keeps_the_last_max_records() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let f = Rc::new(RefCell::new(NetsimFeature::new()));
+        let options = with_max(
+            max,
+            vec![("errorTimes", Value::Num(1.0)), ("failTimes", Value::Num(2.0))],
+        );
+        let h = fh_make(None, vec![(fr(&f), options)]);
+        for _ in 0..records {
+            h.op(opspec("load"));
+        }
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((records, kept), (t.calls, t.applied.len()));
+        let oldest = if 0 < kept { Value::Num(503.0) } else { Value::Noval };
+        assert_eq!(oldest, first(&t.applied, "failStatus"), "the oldest record went first");
+    }
+}
+
+#[test]
 fn feature_netsim_inactive_does_not_wrap() {
     if !fh_present(&["netsim"]) {
         return;
@@ -419,6 +459,37 @@ fn feature_retry_gives_up_after_budget() {
 }
 
 #[test]
+fn feature_retry_keeps_the_last_max_records() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let (server, _calls) = fh_recorder(Some(Rc::new(move |n, _fd| {
+            let status = if n <= records { 503 } else { 200 };
+            Ok(fh_response(status, Value::empty_map(), Value::Noval))
+        })));
+        let f = Rc::new(RefCell::new(RetryFeature::new()));
+        let options = with_max(
+            max,
+            vec![
+                ("retries", Value::Num(records as f64)),
+                ("minDelay", Value::Num(1.0)),
+                ("factor", Value::Num(1.0)),
+                ("jitter", Value::Bool(false)),
+                ("sleep", FhClock::new().sleep_fn()),
+            ],
+        );
+        let h = fh_make(Some(server), vec![(fr(&f), options)]);
+        assert!(h.op(opspec("load")).ok, "expected success after {} retries", records);
+        let track = f.borrow().track.clone();
+        let t = track.borrow();
+        assert_eq!((records, kept), (t.attempts, t.retries.len()));
+        let oldest = if 0 < kept { Value::Num(2.0) } else { Value::Noval };
+        assert_eq!(oldest, first(&t.retries, "attempt"), "the oldest record went first");
+    }
+}
+
+#[test]
 fn feature_retry_does_not_retry_non_retryable_status() {
     if !fh_present(&["retry"]) {
         return;
@@ -469,6 +540,70 @@ fn feature_retry_retries_transport_error_then_returns_it() {
     let res = h.op(opspec("load"));
     assert!(!res.ok, "expected failure");
     assert_eq!(*n.borrow(), 3, "expected 3 attempts");
+}
+
+#[test]
+fn feature_retry_a_fingerprint_that_is_none_is_refused_once() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let retry = jo(vec![("active", Value::Bool(true)), ("sleep", clock.sleep_fn())]);
+    let client = RUSTCRATE::ProjectNameSDK::new(at_path(&jo(vec![
+        ("base", Value::str("https://127.0.0.1:1")),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("tls", jo(vec![("fingerprint", Value::str("none"))])),
+        ("feature", jo(vec![("retry", retry)])),
+    ])))
+    .expect("the client");
+    let ctx = client.get_root_ctx();
+    let fetchdef = jo(vec![("method", Value::str("GET")), ("headers", Value::empty_map())]);
+    let err = client.get_utility().fetch(&ctx, "https://127.0.0.1:1/w", &fetchdef).err();
+    assert_eq!(err.map(|e| e.code), Some("fetch_tls".to_string()));
+    assert_eq!(clock.t(), 0);
+}
+
+#[test]
+fn feature_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let once = (1, 0, 0);
+    let thrice = (3, 2, 3);
+    for (code, want) in [
+        ("fetch_getonly_block", once),
+        ("fetch_tls", once),
+        ("hmac_secret", once),
+        ("request_aborted", once),
+        ("timeout", thrice),
+        ("netsim_conn", thrice),
+        ("custom", thrice),
+    ] {
+        let clock = FhClock::new();
+        let n = Rc::new(RefCell::new(0));
+        let nc = n.clone();
+        let server: RUSTCRATE::FetcherFn = Rc::new(move |ctx: &Rc<Context>, _u, _f| {
+            *nc.borrow_mut() += 1;
+            Err(ctx.make_error(code, "no answer"))
+        });
+        let rf = Rc::new(RefCell::new(RetryFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![(
+                fr(&rf),
+                jo(vec![
+                    ("retries", Value::Num(2.0)),
+                    ("minDelay", Value::Num(1.0)),
+                    ("jitter", Value::Bool(false)),
+                    ("sleep", clock.sleep_fn()),
+                ]),
+            )],
+        );
+        assert!(!h.op(opspec("load")).ok, "{}: expected failure", code);
+        let track = rf.borrow().track.clone();
+        let records = track.borrow().retries.len();
+        assert_eq!(want, (*n.borrow(), records, clock.t()), "{}: sent, records, ms", code);
+    }
 }
 
 #[test]
@@ -859,6 +994,256 @@ fn feature_cache_does_not_cache_non_2xx() {
     assert_eq!(f.borrow().track.borrow().bypass, 2, "expected 2 bypasses");
 }
 
+fn fh_cache_read(h: &FhHarness, path: &str) -> FhOpResult {
+    h.op(FhOpSpec {
+        op: "load".to_string(),
+        path: path.to_string(),
+        ..Default::default()
+    })
+}
+
+fn compact(v: &Value) -> String {
+    vs::jsonify(v, Some(&vs::JsonFlags { indent: 0, offset: 0 }))
+}
+
+// Changes an answer where a later one would show it: at its top and below it.
+fn fh_change(data: &Value) {
+    if let Value::List(list) = getp(data, "list") {
+        setp(&list.borrow()[1], "deep", Value::str("changed"));
+    }
+    setp(data, "id", Value::str("changed"));
+}
+
+#[test]
+fn feature_cache_each_answer_has_a_body_of_its_own() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let text = concat!(
+        r#"{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"#,
+        r#""none":null,"empty":[],"bare":{}}"#
+    );
+    let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| Ok(fh_texted(text, Value::Noval)))));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    let miss = fh_cache_read(&h, "/w/1");
+    let hit = fh_cache_read(&h, "/w/1");
+    for answer in [&miss, &hit] {
+        assert_eq!(text, compact(&answer.data));
+        fh_change(&answer.data);
+        assert_eq!(
+            text,
+            compact(&fh_cache_read(&h, "/w/1").data),
+            "a change to one answer reached a later one"
+        );
+    }
+    assert_eq!(1, calls.borrow().len());
+    let body = hit.ctx.response.borrow().as_ref().map(|res| res.borrow().body.clone());
+    assert_eq!(Some(Value::str(text)), body);
+    // An entry counts the values it holds beside its text.
+    assert_eq!(text.len(), f.borrow().track.borrow().size);
+}
+
+// Text has no infinite number: read from it, this one would be null.
+#[test]
+fn feature_cache_values_come_back_as_the_transport_gave_them() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let made = || {
+        jo(vec![
+            ("id", Value::str("w1")),
+            ("moons", Value::Num(f64::INFINITY)),
+            ("list", ja(vec![Value::Num(1.0), jo(vec![("deep", Value::Bool(true))])])),
+        ])
+    };
+    for text in ["not-used", r#"{"id":"w1","moons":null,"list":[1,{"deep":true}]}"#] {
+        let seed = made();
+        let sent = seed.clone();
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            let res = fh_response(200, sent.clone(), Value::Noval);
+            setp(&res, "body", Value::str(text));
+            Ok(res)
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        for n in 0..2 {
+            let seen = fh_cache_read(&h, "/w/1").data;
+            assert_eq!(made(), seen, "answer {}", n);
+            fh_change(&seen);
+            assert_eq!(made(), seed, "a change reached the transport's own value");
+        }
+        setp(&seed, "id", Value::str("theirs"));
+        assert_eq!(made(), fh_cache_read(&h, "/w/1").data);
+        assert_eq!(1, calls.borrow().len());
+    }
+}
+
+#[test]
+fn feature_cache_keeps_what_a_wrapper_beneath_it_changed() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let ours = || jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
+    let changes: [(&str, fn(&Value)); 2] = [
+        ("in place", |res| setp(&call_json(&getp(res, "json")), "name", Value::str("ours"))),
+        ("its own json", |res| {
+            let data = jo(vec![("id", Value::str("w1")), ("name", Value::str("ours"))]);
+            setp(res, "json", vfn(move |_| data.clone()));
+        }),
+    ];
+    for (how, change) in changes {
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            let res = fh_texted(r#"{"id":"w1","name":"theirs"}"#, Value::Noval);
+            change(&res);
+            Ok(res)
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        for n in 0..2 {
+            assert_eq!(ours(), fh_cache_read(&h, "/w/1").data, "{}: answer {}", how, n);
+        }
+        assert_eq!(1, calls.borrow().len(), "{}", how);
+    }
+}
+
+#[test]
+fn feature_cache_hands_on_unread_what_it_will_not_store() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let over = "x".repeat(99);
+    let no_store = jo(vec![("cache-control", Value::str("no-store"))]);
+    let cases = [
+        ("a text over the bound", fh_texted(&format!("\"{}\"", over), Value::Noval), 0),
+        ("no lifetime", fh_texted("\"x\"", no_store), 0),
+        // How long values are shows only once they are read.
+        ("values over the bound", fh_response(200, Value::str(over), Value::Noval), 1),
+    ];
+    for (what, res, reads) in cases {
+        let want = call_json(&getp(&res, "json"));
+        let seen = Rc::new(RefCell::new(0));
+        let (count, data) = (seen.clone(), want.clone());
+        setp(
+            &res,
+            "json",
+            vfn(move |_| {
+                *count.borrow_mut() += 1;
+                data.clone()
+            }),
+        );
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let options = jo(vec![
+            ("ttl", Value::Num(10000.0)),
+            ("size", jo(vec![("max", Value::Num(100.0))])),
+        ]);
+        let h = fh_make(Some(Rc::new(move |_ctx, _url, _fd| Ok(res.clone()))), vec![(fr(&f), options)]);
+        let fetch = h.utility.fetcher.borrow().clone();
+        let get = jo(vec![("method", Value::str("GET"))]);
+        let out = match fetch(&h.rootctx, "http://api.test/w/1", &get) {
+            Ok(out) => out,
+            Err(err) => panic!("{}: {}", what, err.msg),
+        };
+        assert_eq!(reads, *seen.borrow(), "times the json was read: {}", what);
+        assert_eq!(want, call_json(&getp(&out, "json")), "{}", what);
+        let track = f.borrow().track.clone();
+        assert_eq!((1, 0), (track.borrow().bypass, track.borrow().size), "{}", what);
+    }
+}
+
+#[test]
+fn feature_cache_bounds_the_text_of_the_store() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let size_of = |path: &str| match path {
+        "/large" => 90,
+        "/over" => 101,
+        _ => 40,
+    };
+    let calls = Rc::new(RefCell::new(0));
+    let count = calls.clone();
+    let server: RUSTCRATE::FetcherFn = Rc::new(move |_ctx, url, _fd| {
+        *count.borrow_mut() += 1;
+        let size: usize = size_of(url.trim_start_matches("http://api.test"));
+        Ok(fh_texted(&format!("\"{}\"", "x".repeat(size - 2)), Value::Noval))
+    });
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("size", jo(vec![("max", Value::Num(100.0))])),
+    ]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let steps = [
+        ("/a", 1, 40),
+        ("/b", 2, 80),
+        // The oldest goes, and the two newest stay.
+        ("/c", 3, 80),
+        ("/b", 3, 80),
+        ("/c", 3, 80),
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ("/over", 4, 80),
+        ("/b", 4, 80),
+        ("/large", 5, 90),
+        ("/large", 5, 90),
+        ("/b", 6, 40),
+    ];
+    let track = f.borrow().track.clone();
+    for (n, (path, wanted, total)) in steps.into_iter().enumerate() {
+        let data = fh_cache_read(&h, path).data;
+        assert_eq!(size_of(path), compact(&data).len(), "read {}", n);
+        assert_eq!(
+            (wanted, total),
+            (*calls.borrow(), track.borrow().size),
+            "calls and total after read {}, {}",
+            n,
+            path
+        );
+    }
+    assert_eq!(1, track.borrow().bypass);
+}
+
+#[test]
+fn feature_cache_an_entry_gives_its_text_back() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let (server, _calls) = fh_recorder(Some(Rc::new(|n, _fd| {
+        Ok(match n {
+            9 => fh_response(500, Value::Noval, Value::Noval),
+            _ => fh_texted(&format!("\"{}\"", n), Value::Noval),
+        })
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let options = jo(vec![
+        ("ttl", Value::Num(10000.0)),
+        ("max", Value::Num(2.0)),
+        ("now", clock.now_fn()),
+    ]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let steps = [
+        ("load", "/a", 0, 3),
+        ("load", "/a", 20000, 3), // replaces the expired one
+        ("load", "/b", 0, 6),
+        ("load", "/c", 0, 6), // evicts /a
+        ("update", "/b", 0, 3),
+        ("update", "/c", 0, 0),
+        ("load", "/d", 0, 3),
+        ("load", "/e", 20000, 6),
+        ("load", "/d", 0, 3), // expired, and the read then failed
+    ];
+    for (op, path, wait, total) in steps {
+        clock.advance(wait);
+        h.op(FhOpSpec {
+            op: op.to_string(),
+            path: path.to_string(),
+            ..Default::default()
+        });
+        assert_eq!(total, f.borrow().track.borrow().size, "{} {}", op, path);
+    }
+}
+
 #[test]
 fn feature_cache_passes_a_body_of_another_type_than_json_by_unread() {
     if !fh_present(&["cache"]) {
@@ -1007,6 +1392,67 @@ fn feature_cache_keys_on_request_headers() {
     assert_eq!(calls.borrow().len(), 2, "a second tenant was served the first tenant's entry");
     fh_cache_load(&h, "/w/1", jo(vec![("x-tenant", Value::str("tenant-b"))]));
     assert_eq!(calls.borrow().len(), 2, "the same headers did not share an entry");
+}
+
+#[test]
+fn feature_cache_keeps_a_header_written_anew_for_each_call_out_of_the_key() {
+    if !fh_present(&["cache", "clienttrack", "telemetry"]) {
+        return;
+    }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let tracker = || fr(&Rc::new(RefCell::new(ClienttrackFeature::new())));
+    let tracer = || fr(&Rc::new(RefCell::new(TelemetryFeature::new())));
+    let cases = vec![
+        (tracker(), jo(vec![]), "X-Client-Id"),
+        (tracker(), jo(vec![("request", Value::str("X-Call"))]), "X-Request-Id"),
+        (tracer(), jo(vec![]), "X-Mine"),
+        (
+            tracer(),
+            jo(vec![
+                ("trace", Value::str("X-A")),
+                ("span", Value::str("X-B")),
+                ("parent", Value::str("X-C")),
+            ]),
+            "traceparent",
+        ),
+    ];
+    for (writer, names, own) in cases {
+        let (server, calls) = fh_recorder(None);
+        let cache = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(
+            Some(server),
+            vec![
+                (fr(&cache), jo(vec![("ttl", Value::Num(10000.0))])),
+                (writer, jo(vec![("headers", names)])),
+            ],
+        );
+        let mut sent = Vec::new();
+        for mine in [None, None, Some("a"), Some("b"), Some("b")] {
+            let headers = mine.map_or(jo(vec![]), |v| jo(vec![(own, Value::str(v))]));
+            fh_cache_load(&h, "/w/1", headers);
+            sent.push(calls.borrow().len());
+        }
+        assert_eq!(sent, [1, 1, 2, 3, 3], "beside {}", own);
+    }
+}
+
+#[test]
+fn feature_cache_idempotency_keys_keep_two_equal_writes_apart() {
+    if !fh_present(&["cache", "idempotency"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let cache = Rc::new(RefCell::new(CacheFeature::new()));
+    let keys = Rc::new(RefCell::new(IdempotencyFeature::new()));
+    let methods = Value::list(vec![Value::str("GET"), Value::str("POST")]);
+    let h = fh_make(
+        Some(server),
+        vec![(fr(&cache), jo(vec![("methods", methods)])), (fr(&keys), Value::Noval)],
+    );
+    for _ in 0..2 {
+        h.op(FhOpSpec { op: "create".to_string(), path: "/w".to_string(), ..Default::default() });
+    }
+    assert_eq!(calls.borrow().len(), 2, "the second write was served from the cache");
 }
 
 #[test]
@@ -1558,6 +2004,34 @@ fn feature_telemetry_injected_idgen_and_clock() {
     let fb = f.borrow();
     assert_eq!(getp(&fb.spans[0], "traceId"), Value::str("trace-X"));
     assert_eq!(getp(&fb.spans[0], "durationMs"), Value::Num(0.0));
+}
+
+#[test]
+fn feature_telemetry_keeps_the_last_max_spans() {
+    if !fh_present(&["telemetry"]) {
+        return;
+    }
+    for (records, kept, max) in MAX_CASES {
+        let exported = Rc::new(RefCell::new(0));
+        let ec = exported.clone();
+        let f = Rc::new(RefCell::new(TelemetryFeature::new()));
+        let exporter = vfn(move |_span| {
+            *ec.borrow_mut() += 1;
+            Value::Noval
+        });
+        let h = fh_make(None, vec![(fr(&f), with_max(max, vec![("exporter", exporter)]))]);
+        for n in 1..=records {
+            h.op(FhOpSpec {
+                op: "load".to_string(),
+                entity: format!("w{}", n),
+                ..Default::default()
+            });
+        }
+        let tf = f.borrow();
+        assert_eq!((records, kept, 0), (*exported.borrow(), tf.spans.len(), tf.active_spans));
+        let oldest = if 0 < kept { Value::str("w2.load") } else { Value::Noval };
+        assert_eq!(oldest, first(&tf.spans, "name"), "the oldest span went first");
+    }
 }
 
 #[test]
@@ -2340,6 +2814,118 @@ fn feature_clienttrack_inactive_stamps_nothing() {
 
 // --- paging ---------------------------------------------------------------------
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const PAGING_CASES: &str = r#"
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]
+"#;
+
+fn paging_items(val: &Value) -> Vec<Value> {
+    val.as_list().map_or(Vec::new(), |l| l.borrow().to_vec())
+}
+
+// A point as the generated config writes it.
+fn paging_point(c: &Value) -> Value {
+    let transform = jo(vec![("res", Value::str("`body.items`"))]);
+    if let Value::Map(page) = getp(c, "page") {
+        let parts = jo(vec![]);
+        for (part, path) in page.borrow().iter() {
+            setp(&parts, part, Value::str(format!("`{}`", path.as_str().unwrap())));
+        }
+        setp(&transform, "page", parts);
+    }
+    let query = paging_items(&getp(c, "query"))
+        .into_iter()
+        .map(|name| jo(vec![("name", name.clone()), ("orig", name), ("kind", Value::str("query"))]))
+        .collect();
+    let point = jo(vec![
+        ("kind", Value::str("http")),
+        ("method", Value::str("GET")),
+        ("args", jo(vec![("query", ja(query))])),
+        ("transform", transform),
+    ]);
+    let fields = getp(c, "fields");
+    if !fields.is_noval() {
+        setp(&point, "method", Value::str("POST"));
+        setp(&point, "fields", fields);
+    }
+    point
+}
+
+#[test]
+fn feature_paging_follows_what_the_config_says() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    for c in paging_items(&json_parse(PAGING_CASES).unwrap()) {
+        let name = get_str(&c, "name").unwrap();
+        let (res, headers) = (getp(&c, "res"), getp(&c, "headers"));
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            Ok(fh_response(200, res.clone(), headers.clone()))
+        })));
+        let f = Rc::new(RefCell::new(PagingFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), getp(&c, "options"))]);
+        let paging = jo(vec![]);
+        for (n, url) in paging_items(&getp(&c, "urls")).iter().enumerate() {
+            let point = paging_point(&c);
+            h.op(FhOpSpec {
+                op: "list".to_string(),
+                method: get_str(&point, "method").unwrap(),
+                path: "/w".to_string(),
+                point,
+                body: vs::clone(&getp(&c, "body")),
+                ctrl: jo(vec![("paging", paging.clone())]),
+                ..Default::default()
+            });
+            assert_eq!(rec_url(&calls, n), format!("http://api.test{}", url.as_str().unwrap()), "{}", name);
+            if let Some(body) = paging_items(&getp(&c, "bodies")).get(n) {
+                let sent = get_str(&rec_fetchdef(&calls, n), "body").unwrap();
+                assert_eq!(json_parse(&sent).unwrap(), *body, "{}", name);
+            }
+            if 0 == n {
+                for (part, want) in getp(&c, "paging").as_map().unwrap().borrow().iter() {
+                    let got = getp(&paging, part);
+                    assert!(
+                        if want.is_null() { got.is_nullish() } else { got == *want },
+                        "{}: {} is {:?}", name, part, got
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn feature_paging_stamps_page_limit_and_reads_headers() {
     if !fh_present(&["paging"]) {
@@ -2956,8 +3542,6 @@ fn feature_support_smoke() {
 // --- file transfers: the test feature's byte store ----------------------------
 
 use std::io::Read as _;
-
-use RUSTCRATE::core::helpers::setp;
 
 use RUSTCRATE::utility::binary::{BinarySource, BodyPlan, Lifted, PlanPart, SourceContent};
 use RUSTCRATE::{CtxSpec, FetcherFn, Operation, ProjectNameError};

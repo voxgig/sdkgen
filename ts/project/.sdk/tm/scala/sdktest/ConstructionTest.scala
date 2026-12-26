@@ -485,6 +485,11 @@ object SdkConstructionTestMain {
           rep.check("call.argued", (if (yields) "KEYED01" else "CALL01") == carried(argued.wire, scheme),
             "an argument with " + set + ": " + argued.wire)
           rep.check("call.yielded", !yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+          // Through a binary handle, what the entity's match holds is the call's own.
+          val filed = refusedCall(rep, set, scheme, "match" -> om(name -> "HELD01"),
+            "ctrl" -> om("transfer" -> om("slot" -> "", "direction" -> "write")))
+          rep.check("call.held", (if (yields) "KEYED01" else "HELD01") == carried(filed.wire, scheme),
+            "a handle with " + set + ": " + filed.wire)
           sent += (if (yields) 1 else 2)
         }
       }
@@ -1072,7 +1077,11 @@ object SdkConstructionTestMain {
   // what it sent, and the message. Its operation declares the scheme's name as an
   // argument, which the match gives or not.
   private def answer401(rep: SdkTestReport, options: JMap[String, Object], scheme: JMap[String, Object] = null,
-      reqmatch: JMap[String, Object] = om()): Refused = {
+      reqmatch: JMap[String, Object] = om()): Refused =
+    refusedCall(rep, options, scheme, "reqmatch" -> new LinkedHashMap[String, Object](reqmatch))
+
+  private def refusedCall(rep: SdkTestReport, options: JMap[String, Object], scheme: JMap[String, Object],
+      call: (String, Object)*): Refused = {
     var wire: (String, JMap[String, String]) = ("", new LinkedHashMap[String, String]())
     val fetcher: (Context, String, JMap[String, Object]) => Object = (_, fullurl, fetchdef) => {
       wire = (fullurl, lowered(fetchdef))
@@ -1091,8 +1100,7 @@ object SdkConstructionTestMain {
     }
     val point = om("parts" -> new ArrayList[Object](), "args" -> args, "params" -> new ArrayList[Object](),
       "alias" -> om(), "transform" -> om())
-    val ctx = utility.makeContext(om("opname" -> "list", "point" -> point,
-      "reqmatch" -> new LinkedHashMap[String, Object](reqmatch)), sdk.getRootCtx())
+    val ctx = utility.makeContext(over(om("opname" -> "list", "point" -> point), call*), sdk.getRootCtx())
     utility.makeSpec(ctx)
     utility.makeRequest(ctx)
     utility.makeResponse(ctx)

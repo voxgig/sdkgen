@@ -153,25 +153,62 @@ sub direct_params {
 }
 
 # The arguments a point declares in one location, query or header, each with
-# the name it travels under and the value this call passes in its match or
-# else its data. Unlike a path parameter, the entity's stored match and data
-# never supply one.
-# (ProjectNameContext $ctx, Str $kind) -> ArrayRef[[Str $name, Str $wire, Any $val]]
+# the name it travels under, the value this call passes in its match or else
+# its data, and whether the entity's match holds that. It gives one only to a
+# call through a binary handle, which takes none of its own; no stored data
+# gives one.
+# (ProjectNameContext $ctx, Str $kind) -> [Str $name, Str $wire, Any $val, Bool $held] list
 sub call_args {
   my ($ctx, $kind) = @_;
-  my $defs = $ctx->{point} ? ProjectNameHelpers::gpath($ctx->{point}, "args.$kind") : undef;
-  return () unless Voxgig::Struct::islist($defs);
   my @out;
-  for my $ad (@$defs) {
+  for my $ad (declared_args($ctx->{point}, $kind)) {
     my $name = ProjectNameHelpers::gp($ad, 'name');
     next unless defined $name && !ref $name && '' ne $name;
     my $wire = ProjectNameHelpers::gp($ad, 'orig');
     $wire = $name unless defined $wire && !ref $wire && '' ne $wire;
     my $val = ProjectNameHelpers::gp($ctx->{reqmatch} || {}, $name);
     $val = ProjectNameHelpers::gp($ctx->{reqdata} || {}, $name) unless defined $val;
-    push @out, [$name, $wire, $val];
+    my $held = defined $val ? undef : _held_arg($ctx, $ctx->{point}, $ad);
+    push @out, [$name, $wire, $val // $held, defined $held ? 1 : 0];
   }
   return @out;
+}
+
+# (HashRef|undef $point, Str $kind) -> HashRef list
+sub declared_args {
+  my ($point, $kind) = @_;
+  my $defs = $point ? ProjectNameHelpers::gpath($point, "args.$kind") : undef;
+  return Voxgig::Struct::islist($defs) ? @$defs : ();
+}
+
+# Whether a binary handle, or an upload session, makes the call.
+# (ProjectNameContext $ctx) -> Bool
+sub through_handle {
+  my ($ctx) = @_;
+  return ref $ctx->{ctrl} && defined $ctx->{ctrl}{transfer} ? 1 : 0;
+}
+
+# What the entity's match holds for an argument of a call through a handle, by
+# its name or the name it is sent by, unless that is another argument's name.
+# (ProjectNameContext $ctx, HashRef|undef $point, HashRef $arg) -> Any
+sub _held_arg {
+  my ($ctx, $point, $arg) = @_;
+  return undef unless through_handle($ctx);
+  my $val = ProjectNameHelpers::gp($ctx->{match}, ProjectNameHelpers::gp($arg, 'name'));
+  my $orig = ProjectNameHelpers::gp($arg, 'orig');
+  return $val if defined $val || !defined $orig || ref $orig;
+  my %named = map { (ProjectNameHelpers::gp($_, 'name') // '') => 1 }
+    map { declared_args($point, $_) } qw(params query header cookie);
+  return $named{$orig} ? undef : ProjectNameHelpers::gp($ctx->{match}, $orig);
+}
+
+# That or, for a query argument, what the client's params option gives.
+# (ProjectNameContext $ctx, HashRef|undef $point, Str $kind, HashRef $arg) -> Any
+sub handle_arg {
+  my ($ctx, $point, $kind, $arg) = @_;
+  my $held = _held_arg($ctx, $point, $arg);
+  return $held if defined $held || 'query' ne $kind || !through_handle($ctx);
+  return param_default($ctx, ProjectNameHelpers::gp($arg, 'name'), ProjectNameHelpers::gp($arg, 'orig'));
 }
 
 1;

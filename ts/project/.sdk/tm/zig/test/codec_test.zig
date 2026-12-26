@@ -104,6 +104,18 @@ fn keys(v: Value) []const []const u8 {
     return out.items;
 }
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS = [_][]const u8{ "accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range" };
+
+fn ofTransfer(arg: Value) bool {
+    const wire = h.get_str(arg, "orig") orelse h.get_str(arg, "name") orelse return false;
+    for (TRANSFER_HEADERS) |one| {
+        if (std.ascii.eqlIgnoreCase(one, wire)) return true;
+    }
+    return false;
+}
+
 // What a call on the point must carry: its path parameters, and the fields
 // its selector requires.
 fn params(point: Value) Value {
@@ -115,6 +127,9 @@ fn params(point: Value) Value {
     }
     for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
         if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
+    }
+    for (items(h.getp(h.getp(point, "args"), "header"))) |arg| {
+        if (ofTransfer(arg)) h.del_prop(out, h.getp(arg, "name"));
     }
     return out;
 }
@@ -344,7 +359,9 @@ fn runStore(c: Case) !void {
         .store_write => {
             const cl = storeClient(c.entity, c.point, h.vnull());
             const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
-            e.set(e.ptr, params(c.point));
+            const both = params(c.read);
+            for (keys(params(c.point))) |k| h.setp(both, k, h.vstr("p1"));
+            e.set(e.ptr, both);
             const bytes = content(try std.fmt.allocPrint(A(), "offline {s}", .{c.slot}));
             const media = h.get_str(h.getp(c.point, "body"), "media");
             switch (e.put.?(e.ptr, c.slot, sdk.BinarySource.bytes(bytes, null, media), h.vnull())) {
@@ -628,7 +645,7 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
             const raw = slotted(ename, opname, point);
             for (reads.items) |r| {
                 if (raw and eql(r.slot, slot)) {
-                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "", .kind = .store_write, .entity = ename, .point = point, .slot = slot }) catch {};
+                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "", .kind = .store_write, .entity = ename, .point = point, .slot = slot, .read = r.point }) catch {};
                 }
             }
             if (!eql(h.get_str(rb, "kind") orelse "", "multipart") or !eql(opname, "create")) continue;
@@ -835,8 +852,14 @@ const OriginFetch = struct {
 fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows: bool) !ents.CodecEntity {
     const f = A().create(OriginFetch) catch unreachable;
     f.* = .{ .self_follows = self_follows };
+    // Where this SDK carries it, retry is on: it repeats no refusal.
+    const feature = h.omap();
+    if (fh.fh_has_feature("retry")) {
+        h.setp(feature, "retry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) } }));
+    }
     const opts = fh.bound(h.jo(&.{
         .{ "base", h.vstr(API) },
+        .{ "feature", feature },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(f), OriginFetch.call) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr(ORIGIN_SECRET)}) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },

@@ -11,6 +11,7 @@ exports.shippedOption = shippedOption;
 exports.shippedProvides = shippedProvides;
 exports.shipsTarget = shipsTarget;
 exports.targetFeatures = targetFeatures;
+exports.unmetNeeds = unmetNeeds;
 exports.featureTags = tags;
 exports.unknownTags = unknownTags;
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -42,17 +43,18 @@ function carries(target, feature) {
     }
     return 0 === tags(map).length || names.some((n) => true === map[n]);
 }
-// Does this feature apply to this target?
-function featureApplies(feature, target) {
-    if (!carries(target, feature)) {
-        return false;
-    }
-    const needs = tags(feature && feature.needs);
+// What the feature needs and the target does not provide.
+function unmetNeeds(feature, target) {
+    const needs = tags(feature?.needs);
     if (0 === needs.length) {
-        return true;
+        return [];
     }
     const provides = providedBy(target);
-    return needs.every((need) => provides.includes(need));
+    return needs.filter((need) => !provides.includes(need));
+}
+// Does this feature apply to this target?
+function featureApplies(feature, target) {
+    return carries(target, feature) && 0 === unmetNeeds(feature, target).length;
 }
 // An add keeps an alias's own model file, so one that declares no `provides`
 // takes its origin's.

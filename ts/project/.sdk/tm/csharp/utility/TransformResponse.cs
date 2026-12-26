@@ -23,6 +23,12 @@ public static partial class SdkUtility
             return null;
         }
 
+        if (IsEventRecord(ctx))
+        {
+            result.Resdata = result.Body;
+            return result.Resdata;
+        }
+
         var transform = Helpers.ToMapAny(StructUtils.GetProp(point, "transform"));
         if (transform == null)
         {

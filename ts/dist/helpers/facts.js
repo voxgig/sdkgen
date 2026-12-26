@@ -35,6 +35,7 @@ const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
 const diagram_1 = require("./diagram");
 const sentArg_1 = require("./sentArg");
+const flowGuard_1 = require("./flowGuard");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -84,6 +85,7 @@ function applyFacts(model) {
     const schemes = declaredSchemes(kit.info, declared);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const quick = (0, quickstart_1.quickCalls)(model);
+    const lead = (0, quickstart_1.quickEntities)(model);
     // The credentials are bound before the rules run: the texts they escape
     // name the options the primary scheme reads.
     const options = (0, option_1.optionRecords)(model);
@@ -124,6 +126,7 @@ function applyFacts(model) {
     kit.fact.auth.dropped = declared.sets.filter((set) => '' !== set.drop)
         .map((set) => ({ set: set.names.join(SET_JOIN), reason: set.drop }));
     (0, sentArg_1.sentArgFacts)(kit);
+    (0, flowGuard_1.fillFileSteps)(kit);
     kit.fact.auth.unchosen = [];
     kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, kit.fact.sets, declared, text(kit.info?.security?.scheme), kit.fact.auth.unchosen);
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
@@ -141,7 +144,8 @@ function applyFacts(model) {
     (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
     kit.fact.quick = quickFacts(quick, out);
-    kit.fact.quick.top.entity = (0, quickstart_1.quickEntity)(model);
+    kit.fact.quick.top.entity = lead.top;
+    kit.fact.quick.data.entity = lead.data;
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));

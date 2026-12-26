@@ -26,7 +26,7 @@ class ProjectNameBinaryTest < Minitest::Test
   Minitest.after_run do
     if nothing?
       puts "binary: skipped, this SDK declares no binary slot"
-      ["", "store ", "resume ", "session ", "hardening ", "transport "].each do |block|
+      ["", "store ", "arguments ", "resume ", "session ", "hardening ", "transport "].each do |block|
         puts "binary: #{block}ran 0 case(s), 0 failed"
       end
     elsif NOSLOT
@@ -61,6 +61,10 @@ class ProjectNameBinaryTest < Minitest::Test
 
   PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false } }))
   CONFIG = ProjectNameConfig.shared_config
+  # Headers that the client, a transfer, or a feature that is on, sends by itself.
+  SET_HEADERS = (%w[accept accept-encoding content-digest content-length content-type cookie idempotency-key
+    if-match if-none-match if-range range repr-digest traceparent user-agent x-client-id x-request-id
+    x-span-id x-trace-id] + ((CONFIG["options"] || {})["headers"] || {}).keys.map(&:downcase)).freeze
   # The plugins this SDK was generated with, as the active feature holds them.
   PLUGINS = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false },
     "feature" => { "binary" => { "active" => true } } }))._binary.plugins.keys.sort
@@ -242,9 +246,19 @@ class ProjectNameBinaryTest < Minitest::Test
     params(point).merge(action.nil? ? {} : { "$action" => action }).merge(extra)
   end
 
-  def self.arm(ent, point)
-    ent.data_set(params(point))
-    ent.match_set(params(point))
+  # What a slot's entity holds: what the endpoint requires, less each header a
+  # transfer sets where it is the operation's only one, taken whatever the match lacks.
+  def self.held(slot)
+    out = params(slot["point"])
+    return out if points(CONFIG["entity"][slot["entity"]]["op"], slot["op"]).length > 1
+    sent = ((slot["point"]["args"] || {})["header"] || [])
+      .select { |arg| SET_HEADERS.include?((arg["orig"] || arg["name"]).to_s.downcase) }
+    out.except(*sent.map { |arg| arg["name"] })
+  end
+
+  def self.arm(ent, slot)
+    ent.data_set(held(slot))
+    ent.match_set(held(slot))
   end
 
   def self.url_of(point)
@@ -316,14 +330,14 @@ class ProjectNameBinaryTest < Minitest::Test
     out
   end
 
-  def self.client(opts = {}, sdkopts = {})
+  def self.client(opts = {}, sdkopts = {}, feature = {})
     ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => NET.base, "auth" => { "active" => false } }.merge(sdkopts)
-      .merge("feature" => { "binary" => { "active" => true }.merge(opts) })))
+      .merge("feature" => { "binary" => { "active" => true }.merge(opts) }.merge(feature))))
   end
 
   def self.handle(sdk, slot)
     ent = sdk.public_send(slot["accessor"])
-    arm(ent, slot["point"])
+    arm(ent, slot)
     [ent, slot["slot"].empty? ? ent.binary : ent.binary(slot["slot"])]
   end
 
@@ -948,9 +962,14 @@ class ProjectNameBinaryStoreTest < Minitest::Test
       read = T::FOUND["read"].find { |r| r["entity"] == slot["entity"] && r["slot"] == slot["slot"] }
       next if read.nil?
       content = "stored\x00\xFF".b + slot["slot"].b
+      stored = lambda do |sdk|
+        ent, h = T.handle(sdk, slot)
+        ent.match_set(T.held(read).merge(T.held(slot)))
+        h
+      end
       add.call(slot, "put() stores what bytes() then reads, under its conditions", lambda do |t|
         sdk = offline(read)
-        _, h = T.handle(sdk, slot)
+        h = stored.call(sdk)
         h.bytes
         before = h.info["etag"]
         t.assert_equal 412, T.refused { h.put(sdk.binary.bytes(content), { "ifMatch" => '"other"' }) }.status
@@ -962,7 +981,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
       if T.has?("digest")
         add.call(slot, "put() with a digest is checked by the store", lambda do |t|
           sdk = offline(read)
-          _, h = T.handle(sdk, slot)
+          h = stored.call(sdk)
           h.put(sdk.binary.bytes(content), { "digest" => "sha-256" })
           t.assert_equal content, h.bytes
         end)
@@ -970,7 +989,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
       if T.has?("stream")
         add.call(slot, "put() of a stream source stores it whole", lambda do |t|
           sdk = offline(read)
-          _, h = T.handle(sdk, slot)
+          h = stored.call(sdk)
           h.put(sdk.binary.stream([content.byteslice(0, 3), content.byteslice(3..)]))
           t.assert_equal content, h.bytes
         end)
@@ -988,6 +1007,278 @@ class ProjectNameBinaryStoreTest < Minitest::Test
 
   CASES.each_with_index do |(name, run), i|
     define_method("test_store_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
+      @@ran += 1
+      begin
+        run.call(self)
+      rescue Minitest::Skip
+        raise
+      rescue StandardError, Minitest::Assertion
+        @@failed += 1
+        raise
+      end
+    end
+  end
+end
+
+
+# Each call through a slot's handle takes the query, header and cookie
+# arguments of its endpoint from the entity's match. The transport is scripted:
+# it keeps what each request carried of them.
+class ProjectNameBinaryArgumentsTest < Minitest::Test
+  T = ProjectNameBinaryTest
+  FILE = ("FILE-" + "z" * 995).b
+
+  @@ran = 0
+  @@failed = 0
+
+  # A value of its own for the nth argument, where its type is a plain one.
+  def self.plain_value(arg, n)
+    { "STRING" => "a#{n}", "ANY" => "a#{n}", "INTEGER" => 10 + n, "NUMBER" => 10 + n,
+      "BOOLEAN" => true }[arg["type"].to_s.gsub(/[^A-Z]/, "")]
+  end
+
+  def self.declared(point, *kinds)
+    kinds.flat_map { |kind| ((point || {})["args"] || {})[kind] || [] }
+  end
+
+  def self.required(point)
+    ((point || {})["select"] || {})["exist"] || []
+  end
+
+  # The arguments an endpoint takes outside its path that hold one plain value,
+  # each by a name no other one has.
+  def self.slot_args(point)
+    out = []
+    names = declared(point, *%w[params query header cookie]).map { |arg| arg["name"] }
+    %w[query header cookie].each do |kind|
+      declared(point, kind).each do |arg|
+        wire = (arg["orig"] || arg["name"]).to_s
+        value = plain_value(arg, out.length)
+        next if value.nil? || names.count(arg["name"]) > 1
+        next if kind == "header" && T::SET_HEADERS.include?(wire.downcase)
+        out << { "kind" => kind, "name" => arg["name"], "wire" => wire, "value" => value,
+          "needed" => required(point).include?(arg["name"]) }
+      end
+    end
+    out
+  end
+
+  def self.changed(arg)
+    value = arg["value"]
+    arg.merge("value" => value == true ? value : value + (value.is_a?(Integer) ? 100 : "x"))
+  end
+
+  def self.named(args)
+    args.to_h { |arg| [arg["name"], arg["value"]] }
+  end
+
+  # What a request carries under any name of these arguments, and what it is to.
+  def self.carried(url, headers, args)
+    out = []
+    note = lambda do |kind, name, value|
+      key = ->(one) { kind == "header" ? one.downcase : one }
+      next if kind == "header" && T::SET_HEADERS.include?(key.call(name))
+      known = args.flat_map { |arg| [key.call(arg["name"]), key.call(arg["wire"])] }
+      out << "#{kind} #{key.call(name)}=#{value}" if known.include?(key.call(name))
+    end
+    URI.decode_www_form(URI.parse(url).query.to_s).each { |name, value| note.call("query", name, value) }
+    (headers || {}).each do |name, value|
+      note.call("header", name, value)
+      next unless name.downcase == "cookie"
+      value.split(/; */).each { |pair| note.call("cookie", *pair.split("=", 2)) }
+    end
+    out.sort
+  end
+
+  def self.expected(args)
+    args.map do |arg|
+      "#{arg['kind']} #{arg['kind'] == 'header' ? arg['wire'].downcase : arg['wire']}=#{arg['value']}"
+    end.sort
+  end
+
+  # The slot's handle on an entity that holds `match` alone, and what each
+  # request carried. A read is cut short at each of `cuts` in turn, or answered
+  # by a record.
+  def self.opened(slot, args, match, opts: {}, params: {}, feature: {}, cuts: [], record: false)
+    hard = ProjectNameBinaryHardeningTest
+    sent = []
+    left = cuts.dup
+    fetch = lambda do |url, fetchdef|
+      sent << carried(url, fetchdef["headers"], args)
+      next [hard.json('{"id":"p1"}'), nil] if record || slot["op"] != "load"
+      range = ProjectNameUtilities.header_value(fetchdef["headers"], "range").match(/\Abytes=(\d+)-(\d+)\z/)
+      start = range.nil? ? 0 : range[1].to_i
+      part = FILE[start..(range.nil? ? -1 : range[2].to_i)]
+      headers = { "content-type" => slot.dig("point", "response", "media") || "application/octet-stream",
+        "content-length" => part.bytesize.to_s, "etag" => '"v1"' }
+      unless range.nil?
+        headers["content-range"] = "bytes #{start}-#{start + part.bytesize - 1}/#{FILE.bytesize}"
+      end
+      [hard.answer(range.nil? ? 200 : 206, headers, part[0, left.shift || part.bytesize]), nil]
+    end
+    sdk = T.client(opts, { "base" => "http://api.test", "params" => params, "system" => { "fetch" => fetch } }, feature)
+    ent = sdk.public_send(slot["accessor"])
+    ent.match_set(match)
+    h = slot["slot"].empty? ? ent.binary : ent.binary(slot["slot"])
+    call = lambda do |ctrl = nil|
+      slot["op"] == "load" ? h.bytes(nil, ctrl) : h.put(sdk.binary.bytes(FILE), nil, ctrl)
+    end
+    [sent, ent, h, call]
+  end
+
+  # The slots that take one, where no other endpoint of the operation serves the slot.
+  ARGUED = (T::FOUND["read"] + T::FOUND["write"]).map { |slot| [slot, slot_args(slot["point"])] }.select do |slot, args|
+    points = T.points(T::CONFIG["entity"][slot["entity"]]["op"], slot["op"])
+    !args.empty? && points.one? { |point| ((point["select"] || {})["$action"] || "") == slot["slot"] }
+  end
+
+  CASES = []
+
+  ARGUED.each do |slot, args|
+    ops = T::CONFIG["entity"][slot["entity"]]["op"]
+    needed = args.select { |arg| arg["needed"] }
+    others = args.map { |arg| changed(arg) }
+    matching = ->(given) { T.held(slot).merge(named(given)) }
+    add = lambda do |name, run|
+      CASES << ["#{slot['entity']}.#{slot['op']}:#{slot['slot'].empty? ? '(unnamed)' : slot['slot']}: #{name}", run]
+    end
+
+    add.call("each argument the match holds is sent once, by its own name", lambda do |t|
+      sent, _, h, call = opened(slot, args, matching.call(args))
+      call.call
+      if slot["op"] == "load"
+        h.bytes({ "range" => { "start" => 0, "length" => 5 } })
+        h.stream.each { |_chunk| nil } if T.has?("stream")
+      end
+      times = slot["op"] == "load" ? (T.has?("stream") ? 3 : 2) : 1
+      t.assert_equal [expected(args)] * times, sent
+    end)
+
+    add.call("an argument the match leaves out is not sent", lambda do |t|
+      sent, _, _, call = opened(slot, args, matching.call(needed))
+      call.call
+      t.assert_equal [expected(needed)], sent
+    end)
+
+    names = declared(slot["point"], *%w[params query header cookie]).map { |arg| arg["name"] }
+    renamed = args.reject { |arg| names.include?(arg["wire"]) }
+    unless renamed.empty?
+      add.call("the match may hold an argument by the name it is sent under", lambda do |t|
+        match = matching.call(args)
+        renamed.each do |arg|
+          match.delete(arg["name"])
+          match[arg["wire"]] = arg["value"]
+        end
+        sent, _, _, call = opened(slot, args, match)
+        call.call
+        t.assert_equal [expected(args)], sent
+      end)
+    end
+
+    add.call("a call leaves the match as it was, and the next one sends what it then holds", lambda do |t|
+      sent, ent, _, call = opened(slot, args, matching.call(args))
+      2.times { call.call }
+      t.assert_equal matching.call(args), ent.match_get
+      ent.match_set(matching.call(others))
+      call.call
+      t.assert_equal [expected(args), expected(args), expected(others)], sent
+    end)
+
+    header = args.find { |arg| arg["kind"] == "header" }
+    unless header.nil?
+      add.call("a header the call passes itself is sent instead", lambda do |t|
+        sent, _, _, call = opened(slot, args, matching.call(args))
+        call.call({ "headers" => { header["wire"] => "own" } })
+        own = args.map { |arg| arg.equal?(header) ? arg.merge("value" => "own") : arg }
+        t.assert_equal [expected(own)], sent
+      end)
+    end
+
+    # The client's params are strings and numbers.
+    query = args.select { |arg| arg["kind"] == "query" && arg["value"] != true }
+    unless query.empty?
+      add.call("the match comes before the client's params, which give what it lacks", lambda do |t|
+        params = named(query.map { |arg| changed(arg) })
+        sent, ent, _, call = opened(slot, args, matching.call(args), params: params)
+        call.call
+        ent.match_set(matching.call(args).reject { |name, _| params.key?(name) })
+        call.call
+        given = args.map { |arg| query.include?(arg) ? changed(arg) : arg }
+        t.assert_equal [expected(args), expected(given)], sent
+      end)
+    end
+
+    # An operation's only endpoint is taken whatever the match lacks.
+    if !needed.empty? && !slot["slot"].empty? && T.points(ops, slot["op"]).length > 1
+      add.call("a required argument the match lacks stops the call before a request", lambda do |t|
+        match = matching.call(args)
+        match.delete(needed.last["name"])
+        sent, _, _, call = opened(slot, args, match)
+        t.assert_equal "point_no_match", T.refused { call.call }.code
+        t.assert_empty sent
+      end)
+    end
+
+    plain = T.points(ops, "load").find do |point|
+      (point["select"] || {})["$action"].nil? && (point["response"] || {})["binary"] != true
+    end
+    shared = args.select do |arg|
+      !required(plain).include?(arg["name"]) && declared(plain, arg["kind"]).any? { |one| one["name"] == arg["name"] }
+    end
+    unless shared.empty?
+      add.call("the entity's own load takes them from its call alone", lambda do |t|
+        sent, ent = opened(slot, shared, matching.call(args), record: true)
+        ent.load(T.params(plain))
+        ent.load(T.params(plain).merge(named(shared)))
+        t.assert_equal [[], expected(shared)], sent
+      end)
+    end
+
+    # What every call gives, each a value of its type where that is a plain one.
+    every = declared(slot["point"], *%w[params query header cookie])
+      .select { |arg| T.held(slot).key?(arg["name"]) }
+      .map { |arg| { "name" => arg["name"], "value" => plain_value(arg, 0) } }
+    unless (T::CONFIG["feature"] || {})["validate"].nil? || every.any? { |arg| arg["value"].nil? }
+      add.call("validate passes what the match holds, strict or not", lambda do |t|
+        [false, true].each do |strict|
+          sent, _, _, call = opened(slot, args, matching.call(every + args),
+            feature: { "validate" => { "active" => true, "strict" => strict } })
+          call.call
+          t.assert_equal [expected(args)], sent
+        end
+      end)
+    end
+
+    next unless slot["op"] == "load" && T.has?("fs") && T.has?("resume")
+    add.call("a save that is resumed sends them on each request, from a kept token too", lambda do |t|
+      file = File.join(T.tmpdir, "args.bin")
+      sent, _, h = opened(slot, args, matching.call(args), cuts: [400])
+      h.save(file)
+      t.assert_equal FILE, File.binread(file)
+      t.assert_equal [expected(args)] * 2, sent
+
+      File.delete(file)
+      _, _, h = opened(slot, args, matching.call(args), opts: { "attempts" => 1 }, cuts: [400])
+      token = T.refused { h.save(file, { "keepPartial" => true }) }.resume
+      sent, _, h = opened(slot, args, matching.call(args))
+      h.save(file, { "resume" => token })
+      t.assert_equal FILE, File.binread(file)
+      t.assert_equal [expected(args)], sent
+    end)
+  end
+
+  Minitest.after_run do
+    if T.nothing?
+      nil
+    elsif CASES.empty?
+      T.lacking("arguments", "this SDK declares no binary slot that takes an argument outside its path")
+    else
+      puts "binary: arguments ran #{@@ran} case(s), #{@@failed} failed"
+    end
+  end
+
+  CASES.each_with_index do |(name, run), i|
+    define_method("test_arguments_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
       @@ran += 1
       begin
         run.call(self)
@@ -2018,7 +2309,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       h.put(("\0" * 300).b, nil, { "progress" => progress })
       t.assert_equal 300, h.info["size"]
       if T.has?("stream")
-        T.arm(ent, WRITE["point"])
+        T.arm(ent, WRITE)
         h.put(sdk.binary.stream([("\0" * 400).b], { "size" => 400 }), nil, { "progress" => progress })
         t.assert_equal 400, h.info["size"]
       end
@@ -2339,9 +2630,11 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       err = refused { h.save(File.join(dir, "a.bin"), { "keepPartial" => true }) }
       t.assert_equal 7000, err.resume&.dig("offset")
       t.refute_includes err.to_json, dir, "the error names a path"
-      t.assert_equal err.resume, h.token
+      # The error masks a credential that the token's match holds.
+      token = h.token
+      t.assert_equal token, err.resume.merge("match" => token["match"])
       h.save(File.join(dir, "b.bin"))
-      t.assert_equal err.resume, h.token
+      t.assert_equal token, h.token
       h.save(File.join(dir, "a.bin"), { "resume" => err.resume })
       t.assert_equal FULL, File.binread(File.join(dir, "a.bin"))
       t.assert_nil h.token
@@ -2838,8 +3131,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
                  sdk.binary.bytes(FILE, { "type" => type })
                end
       send.call(sdk, source)
-      t.assert_equal ["http://api.test" + URI.parse(near[0]["url"]).path, "http://api.test/moved"],
-        near.map { |c| c["url"] }, status.to_s
+      t.assert_equal ["http://api.test/moved"], near.drop(1).map { |c| c["url"] }, status.to_s
       t.assert_equal near[0]["size"], near[1]["size"], status.to_s
       t.assert FILE.bytesize <= near[1]["size"], status.to_s
       ["https://elsewhere.test/moved", nil].each do |location|
@@ -2898,6 +3190,7 @@ end
 # asks it to, and against a scripted system.fetch.
 class ProjectNameBinarySessionTest < Minitest::Test
   T = ProjectNameBinaryTest
+  A = ProjectNameBinaryArgumentsTest
   SIZE = 5000
 
   @@ran = 0
@@ -3245,6 +3538,34 @@ class ProjectNameBinarySessionTest < Minitest::Test
       t.assert_equal "?0", PATCHES.first["headers"]["upload-complete"]
     end
     t.assert_equal SIZE, seen.last["count"]
+  end
+
+  # The arguments outside their path that both endpoints send() calls declare.
+  def self.session_args(ref)
+    ops = T::CONFIG["entity"][ref["entity"]]["op"]
+    append = %w[update patch create].flat_map { |opname| T.points(ops, opname) }.find { |p| T.raw_binary?(p["body"]) }
+    key = ->(arg) { arg.values_at("kind", "name", "wire") }
+    others = A.slot_args(append).map(&key)
+    A.slot_args(T.points(ops, "load").first).select { |arg| others.include?(key.call(arg)) }
+  end
+
+  add("send() takes the arguments its entity's match holds") do |t, ref|
+    args = session_args(ref)
+    s = scripted(ref)
+    inner = s.fetch
+    sent = []
+    s.define_singleton_method(:fetch) do
+      lambda do |url, fetchdef|
+        sent << A.carried(url, fetchdef["headers"], args) unless fetchdef["method"].to_s.upcase == "POST"
+        inner.call(url, fetchdef)
+      end
+    end
+    _, ent = scripted_open(ref, s, { "session" => { "chunk" => 2000 } })
+    ent.match_set(ent.match_get.merge(A.named(args)))
+    ent.send(content(16))
+    t.assert_equal SIZE, s.bytes.bytesize
+    t.assert s.reads.positive? && s.patches.positive?, "#{s.reads} #{s.patches}"
+    t.assert_equal [A.expected(args)] * (s.reads + s.patches), sent
   end
 
   add("a dropped append resumes from the offset the server holds") do |t, ref|
@@ -3691,6 +4012,7 @@ class ProjectNameBinarySessionTest < Minitest::Test
     CASES.each do |name, run|
       named = name.start_with?("send() names")
       next if named == T.has?(plugin(ref))
+      next if name.start_with?("send() takes the arguments") && session_args(ref).empty?
       define_method("test_session_#{i.to_s.rjust(3, '0')}_#{ref['entity']}_#{ref['dialect']}_#{name.gsub(/\W+/, '_')}") do
         @@ran += 1
         self.class.reset

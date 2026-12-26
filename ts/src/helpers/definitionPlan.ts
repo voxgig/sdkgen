@@ -164,20 +164,20 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           selected[arg.n] = shared?.value ?? scalar(arg.ex ?? def?.example ?? def?.schema?.example) ?? 'v1'
         }
 
-        // A create, update or patch sends its input as the body: only a match has a query.
-        const queryArgs = BODY_OPS.includes(op) ? [] :
-          (point.g?.query || [])
-            .filter((arg: any) => undefined !== selected[arg.n] &&
-              !args.some((a: any) => a.name === arg.n))
-            .map((arg: any) => ({ name: arg.n, wire: String(arg.or || arg.n) }))
-            .filter((q: any) => params.some((p: any) => 'query' === p?.in && q.wire === p?.name))
-
         const success = successResponse(facts.responses)
         const media = null == success ? undefined : jsonMedia(success.response)
         const responseMedia = recorded ? successMedia(facts) : []
         const rawBody = recorded && BODY_OPS.includes(op) ?
           rawRequestBody(facts) : undefined
         const slot = byteSlot(op, point, slots, rawBody)
+
+        // Only a match has a query: a create, update or patch has one through a slot's handle alone.
+        const queryArgs = BODY_OPS.includes(op) && null == slot ? [] :
+          (point.g?.query || [])
+            .filter((arg: any) => undefined !== selected[arg.n] &&
+              !args.some((a: any) => a.name === arg.n))
+            .map((arg: any) => ({ name: arg.n, wire: String(arg.or || arg.n) }))
+            .filter((q: any) => params.some((p: any) => 'query' === p?.in && q.wire === p?.name))
 
         // An argument the request body declares writable goes out in both, from one value.
         const declared = ('create' === op || 'update' === op) && null == rawBody ?
@@ -449,6 +449,16 @@ function credentialSets(facts: any, described: Record<string, any>, own?: string
 }
 
 
+// Where a call of the point may carry the client's credential: the sets its own
+// security names, and the place the client puts its key in whatever that says.
+function pointCredentials(ctx$: any, point: any): Credential[][] {
+  const model = ctx$?.model
+  const sets = credentialSets(
+    pointFacts(ctx$, point) ?? {}, describedSchemes(model), resolveAuthScheme(model)) ?? []
+  return [...sets, [{ in: resolveAuthIn(model), name: resolveAuthName(model) }]]
+}
+
+
 // A scheme only the guide declares is in the model, not the definition.
 function describedSchemes(model: any): Record<string, any> {
   const security = model?.main?.[KIT]?.info?.security
@@ -478,9 +488,11 @@ function credentialOf(scheme: any): Credential | undefined {
 
 
 export type {
+  Credential,
   DefinitionPoint,
 }
 
 export {
   definitionPlan,
+  pointCredentials,
 }

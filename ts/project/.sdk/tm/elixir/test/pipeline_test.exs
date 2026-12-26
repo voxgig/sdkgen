@@ -842,8 +842,8 @@ defmodule ProjectName.PipelineTest do
   defp sent_headers(method, body \\ nil, call \\ nil),
     do: fetched_headers(make_ctx(client()), method, H.deep(body), call)
 
-  test "make_fetch_def a DELETE without a body states no content type" do
-    assert sent_headers("DELETE") == %{}
+  test "make_fetch_def a write or a DELETE without a body states no content type" do
+    for method <- ["POST", "PUT", "PATCH", "DELETE"], do: assert(sent_headers(method) == %{}, method)
   end
 
   test "make_fetch_def a DELETE without a body keeps the content type its call passes" do
@@ -851,9 +851,10 @@ defmodule ProjectName.PipelineTest do
     assert sent_headers("DELETE", nil, own) == own
   end
 
-  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET does without one" do
+  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET or a HEAD does without one" do
     assert sent_headers("DELETE", %{"x" => 1}) == %{"content-type" => "application/json"}
     assert sent_headers("GET") == %{"content-type" => "application/json"}
+    assert sent_headers("HEAD") == %{"content-type" => "application/json"}
   end
 
   # === make_url ===
@@ -1294,5 +1295,190 @@ defmodule ProjectName.PipelineTest do
     S.setprop(ctx, "result", Result.new(nil))
     Utility.result_body(ctx)
     assert S.getprop(S.getprop(ctx, "result"), "body") == nil
+  end
+
+  # === an event stream where the model gives JSON ===
+
+  @event_type "text/event-stream"
+  @event_text "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+  # What a supplied fetch makes of this answer.
+  defp event_answer(text, given \\ []) do
+    status = Keyword.get(given, :status, 200)
+    json = given[:json]
+
+    S.jm([
+      "status", status,
+      "statusText", if(status < 400, do: "OK", else: "ERR"),
+      "headers", S.jm(["content-type", Keyword.get(given, :type, @event_type)]),
+      "json", fn -> json end,
+      "body", text,
+      "unreadable", json == nil and text != ""
+    ])
+  end
+
+  # The same body as a stream, beside how many chunks were read and how often
+  # it was let go.
+  defp event_chunks(chunks) do
+    seen = :counters.new(2, [])
+
+    body =
+      Stream.resource(
+        fn -> chunks end,
+        fn
+          [] ->
+            {:halt, []}
+
+          [chunk | rest] ->
+            :counters.add(seen, 1, 1)
+            {[chunk], rest}
+        end,
+        fn _ -> :counters.add(seen, 2, 1) end
+      )
+
+    answer = S.jm(["status", 200, "statusText", "OK", "headers", S.jm(["content-type", @event_type]), "stream", body])
+    {answer, fn -> {:counters.get(seen, 1), :counters.get(seen, 2)} end}
+  end
+
+  defp event_client(answer, extra \\ []) do
+    fetch = fn _url, _fetchdef -> {answer, nil} end
+    given = ["base", "http://events.test", "auth", Omni.auth_off(), "system", S.jm(["fetch", fetch])]
+    ProjectName.new(Omni.at_path(S.jm(given ++ extra)))
+  end
+
+  # One operation through the pipeline's own steps, whose request is answered
+  # so.
+  defp event_call(opname, answer, extra \\ []) do
+    ctx = make_ctx(event_client(answer, extra), opname)
+    S.setprop(ctx, "op", ProjectName.Operation.new(S.jm(["name", opname])))
+
+    S.setprop(ctx, "point", H.deep(%{
+      "response" => %{"kind" => "json", "media" => "application/json"},
+      "transform" => %{"res" => "`body.item`"}
+    }))
+
+    S.setprop(ctx, "spec", request_spec())
+    {_response, nil} = Utility.make_request(ctx)
+    {_response, nil} = Utility.make_response(ctx)
+    {result, nil} = Utility.make_result(ctx)
+    {ctx, result}
+  end
+
+  defp event_bound, do: ["limit", S.jm(["buffer", 64])]
+
+  defp record_text(record), do: {S.size(record), S.getprop(record, "$body")}
+
+  test "event stream: its text is the record, which no response transform reads" do
+    for opname <- ["load", "create", "update", "patch", "remove"] do
+      {_ctx, result} = event_call(opname, event_answer(@event_text))
+      assert S.getprop(result, "ok") == true
+      assert S.getprop(result, "text") == @event_text
+      assert record_text(S.getprop(result, "resdata")) == {1, @event_text}
+    end
+  end
+
+  test "event stream: its type counts in any case, and with parameters" do
+    for type <- [@event_type <> "; charset=utf-8", "TEXT/Event-Stream", @event_type <> ";x=y"] do
+      {_ctx, result} = event_call("create", event_answer(@event_text, type: type))
+      assert record_text(S.getprop(result, "resdata")) == {1, @event_text}
+    end
+  end
+
+  test "event stream: an empty one is an empty text, and a 204 has none" do
+    {_ctx, empty} = event_call("load", event_answer(""))
+    assert S.getprop(empty, "ok") == true
+    assert record_text(S.getprop(empty, "resdata")) == {1, ""}
+
+    {_ctx, none} = event_call("load", event_answer("", status: 204))
+    assert S.getprop(none, "ok") == true
+    assert S.getprop(none, "resdata") == nil
+  end
+
+  # A server may send plain JSON under this type, which has always given its
+  # record.
+  test "event stream: a body that is one JSON value is its record, not a text" do
+    json = H.deep(%{"item" => %{"id" => "e1"}})
+    {_ctx, result} = event_call("load", event_answer(~s({"item": {"id": "e1"}}), json: json))
+    record = S.getprop(result, "resdata")
+    assert {S.size(record), S.getprop(record, "id")} == {1, "e1"}
+  end
+
+  test "event stream: a stream a transport hands over is read once, and let go past the bound" do
+    {two, _seen} = event_chunks(["data: one\n\n", "data: two\n\n"])
+    {_ctx, result} = event_call("load", two)
+    assert record_text(S.getprop(result, "resdata")) == {1, "data: one\n\ndata: two\n\n"}
+
+    {one, _seen} = event_chunks([~s({"item": {"id":), ~s( "e1"}})])
+    {_ctx, result} = event_call("load", one)
+    assert S.getprop(S.getprop(result, "resdata"), "id") == "e1"
+
+    {word, _seen} = event_chunks(["true: one\n\n"])
+    {_ctx, result} = event_call("load", word)
+    assert record_text(S.getprop(result, "resdata")) == {1, "true: one\n\n"}
+
+    {long, seen} = event_chunks(List.duplicate(String.duplicate("x", 40), 3))
+    {_ctx, result} = event_call("load", long, event_bound())
+    assert S.getprop(result, "err").code == "response_too_large"
+    assert seen.() == {2, 1}, "a refused stream was read on, or not let go"
+  end
+
+  test "event stream: a list, another type and a failed status keep their errors" do
+    for {opname, status, type, code} <- [
+          {"list", 200, @event_type, "response_content_type"},
+          {"load", 200, "text/html", "response_content_type"},
+          {"load", 200, "text/plain", "response_content_type"},
+          {"load", 401, @event_type, "request_status"}
+        ] do
+      {_ctx, result} = event_call(opname, event_answer(@event_text, status: status, type: type))
+      err = S.getprop(result, "err")
+      assert S.getprop(result, "ok") == false
+      assert err.code == code
+      assert String.contains?(err.msg, "body: event: ping"), err.msg
+    end
+  end
+
+  test "event stream: it is held to limit.buffer" do
+    text = String.duplicate("x", 64)
+    {_ctx, kept} = event_call("load", event_answer(text), event_bound())
+    assert record_text(S.getprop(kept, "resdata")) == {1, text}
+
+    {_ctx, refused} = event_call("load", event_answer(text <> "x"), event_bound())
+    assert S.getprop(refused, "err").code == "response_too_large"
+  end
+
+  test "event stream: a cleaned copy masks a secret in it, and calls it no file" do
+    secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    clean = S.jm(["values", S.jt([secret]), "mask", "[redacted]"])
+    {ctx, result} = event_call("load", event_answer("data: " <> secret <> "\n\n"), ["clean", clean])
+    assert record_text(Utility.clean(ctx, S.getprop(result, "body"))) == {1, "data: [redacted]\n\n"}
+  end
+
+  test "event stream: direct answers its text as the data" do
+    answered = fn answer ->
+      ProjectName.direct(
+        event_client(answer),
+        S.jm(["method", "POST", "path", "/thing", "body", S.jm(["stream", true])])
+      )
+    end
+
+    for text <- [@event_text, ""] do
+      res = answered.(event_answer(text, type: @event_type <> "; charset=utf-8"))
+      assert S.getprop(res, "ok") == true
+      assert S.getprop(res, "data") == text
+      assert S.getprop(res, "text") == text
+      assert S.getprop(res, "err") == nil
+    end
+
+    res = answered.(event_answer(~s({"id": "e1"}), json: S.jm(["id", "e1"])))
+    assert S.getprop(S.getprop(res, "data"), "id") == "e1"
+
+    for {status, type, said} <- [
+          {200, "text/html", "expected JSON, got text/html"},
+          {401, @event_type, "request: 401: ERR"}
+        ] do
+      res = answered.(event_answer(@event_text, status: status, type: type))
+      assert S.getprop(res, "ok") == false
+      assert String.contains?(S.getprop(res, "err").msg, said), S.getprop(res, "err").msg
+    end
   end
 end

@@ -199,20 +199,75 @@ function helpers.direct_params(ctx, path, params)
 end
 
 
--- The arguments a point declares in one location, query or header, each as
--- { name, wire, val }: the name it travels under and the value this call
--- passes in its match or else its data. Unlike a path parameter, the entity's
--- stored match and data never supply one.
+---@param point table?
+---@param kind string
+---@return table[]
+function helpers.declared_args(point, kind)
+  local defs = point ~= nil and vs.getpath(point, "args." .. kind) or nil
+  return type(defs) == "table" and defs or {}
+end
+
+
+-- Whether a binary handle, or an upload session, makes the call.
+---@param ctx ProjectNameContext
+---@return boolean
+function helpers.through_handle(ctx)
+  return type(ctx.ctrl) == "table" and ctx.ctrl.transfer ~= nil
+end
+
+
+-- What the entity's match holds for an argument of a call through a handle, by
+-- its name or the name it is sent by, unless that is another argument's name.
+---@param ctx ProjectNameContext
+---@param point table?
+---@param arg table
+---@return any
+local function held_arg(ctx, point, arg)
+  if not helpers.through_handle(ctx) then
+    return nil
+  end
+  local held = vs.getprop(ctx.match, vs.getprop(arg, "name"))
+  local orig = vs.getprop(arg, "orig")
+  if held ~= nil or type(orig) ~= "string" then
+    return held
+  end
+  for _, kind in ipairs({ "params", "query", "header", "cookie" }) do
+    for _, one in ipairs(helpers.declared_args(point, kind)) do
+      if orig == vs.getprop(one, "name") then
+        return nil
+      end
+    end
+  end
+  return vs.getprop(ctx.match, orig)
+end
+
+
+-- That or, for a query argument, what the client's params option gives.
+---@param ctx ProjectNameContext
+---@param point table?
+---@param kind string
+---@param arg table
+---@return any
+function helpers.handle_arg(ctx, point, kind, arg)
+  local held = held_arg(ctx, point, arg)
+  if held == nil and kind == "query" and helpers.through_handle(ctx) then
+    return helpers.param_default(ctx, vs.getprop(arg, "name"), vs.getprop(arg, "orig"))
+  end
+  return held
+end
+
+
+-- The arguments a point declares in one location, query or header, each with
+-- the name it travels under, the value this call passes in its match or else
+-- its data, and whether the entity's match holds that. It gives one only to a
+-- call through a binary handle, which takes none of its own; no stored data
+-- gives one.
 ---@param ctx ProjectNameContext
 ---@param kind string
----@return { [1]: string, [2]: string, [3]: any }[]
+---@return { name: string, wire: string, val: any, held: boolean }[]
 function helpers.call_args(ctx, kind)
   local out = {}
-  local defs = ctx.point ~= nil and vs.getpath(ctx.point, "args." .. kind) or nil
-  if type(defs) ~= "table" then
-    return out
-  end
-  for _, ad in ipairs(defs) do
+  for _, ad in ipairs(helpers.declared_args(ctx.point, kind)) do
     local name = vs.getprop(ad, "name")
     if type(name) == "string" and name ~= "" then
       local wire = vs.getprop(ad, "orig")
@@ -223,7 +278,11 @@ function helpers.call_args(ctx, kind)
       if val == nil then
         val = vs.getprop(ctx.reqdata or {}, name)
       end
-      out[#out + 1] = { name = name, wire = wire, val = val }
+      local own = val ~= nil
+      if not own then
+        val = held_arg(ctx, ctx.point, ad)
+      end
+      out[#out + 1] = { name = name, wire = wire, val = val, held = not own and val ~= nil }
     end
   end
   return out
@@ -424,6 +483,29 @@ local function names_in(headers, query, path)
 end
 
 
+-- The arguments a call gives in its headers or cookies. One that the entity's
+-- match holds gives way to the call's own headers.
+---@param ctx ProjectNameContext
+---@param kind string
+---@return { name: string, wire: string, val: any, held: boolean }[]
+function helpers.carried_args(ctx, kind)
+  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
+  local own, out = {}, {}
+  for name in pairs(type(call) == "table" and call or {}) do
+    own[helpers.placed("header", name)] = true
+  end
+  for _, cookie in ipairs(helpers.sent_cookies(call, {})) do
+    own[helpers.placed("cookie", (parted(cookie)))] = true
+  end
+  for _, arg in ipairs(helpers.call_args(ctx, kind)) do
+    if arg.val ~= nil and not (arg.held and own[helpers.placed(kind, arg.wire)]) then
+      out[#out + 1] = arg
+    end
+  end
+  return out
+end
+
+
 -- The names a call passes itself, as a set: in its headers, in the header and
 -- cookie arguments its operation declares, and in the query of a direct call or
 -- of the path. A query argument gives way to the client's credential: the types
@@ -435,12 +517,12 @@ function helpers.own_names(ctx)
   local path = direct.path ~= nil and direct.path or vs.getprop(ctx.point, "orig")
   local own = names_in(type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil, direct.query, path)
   for _, where in ipairs({ "header", "cookie" }) do
-    for _, arg in ipairs(helpers.call_args(ctx, where)) do
-      if arg.val ~= nil and where == "cookie" then
+    for _, arg in ipairs(helpers.carried_args(ctx, where)) do
+      if where == "cookie" then
         for _, cookie in ipairs(helpers.cookie_keep(helpers.cookie_pair(arg.wire, arg.val), {})) do
           own[helpers.placed(where, (parted(cookie)))] = true
         end
-      elseif arg.val ~= nil then
+      else
         own[helpers.placed(where, arg.wire)] = true
       end
     end

@@ -86,15 +86,14 @@ const ART: Record<string, string[]> = {
 }
 
 // The reference's rows for the headers and cookies of an entity's calls. The
-// one that carries the client's own credential has none, nor has a read of
-// bytes, whose handle takes no argument.
+// one that carries the client's own credential has none.
 const CARRIED: Record<string, string[]> = {
   Item: [
     '| `X-Request-Id` | header `X-Request-Id` | `list` | Yes |',
     '| `session-id` | cookie `session-id` | `list` | No |',
   ],
   Job: ['| `Idempotency-Key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
-  Photo: ['| `X-Tenant` | header `X-Tenant` | `update` | Yes |'],
+  Photo: ['| `X-Tenant` | header `X-Tenant` | `load`, `update` | Yes |'],
   Thing: [
     '| `Idempotency-Key` | header `Idempotency-Key` | `create`, `update`, `remove` | Yes |',
     '| `X-Session-Affinity` | header `X-Session-Affinity` | `list` | No |',
@@ -187,11 +186,11 @@ describe('a request is typed by its own definition, not by the record it answers
       strictEqual(section.split('Declares no request body').length, 3)
     })
 
-    test(target + ': a file\'s own examples give its handle no header, and its update has one', () => {
+    test(target + ': a file\'s own examples give the header its route requires', () => {
       const shown = ['README.md', 'REFERENCE.md'].flatMap((page) =>
         files[target + '/' + page].match(/```[^\n]*\n[\s\S]*?```/g) ?? [])
         .filter((block) => /\bphoto_id\b/.test(block))
-      deepStrictEqual([shown.length, shown.filter((block) => /\bX-Tenant\b/.test(block)).length], [4, 1])
+      deepStrictEqual([shown.length, shown.filter((block) => /\bX-Tenant\b/.test(block)).length], [4, 4])
     })
   }
 
@@ -213,16 +212,16 @@ describe('a request is typed by its own definition, not by the record it answers
     strictEqual(/^ +test01: .*$/m.exec(readme)?.[0].trim(), "test01: { id: 'test01', name: 'example_name' },")
   })
 
-  test('go-cli: the map of a file word holds no header', async () => {
+  test('go-cli: the map of a file word gives the header its route requires', async () => {
     const out = await generateFiles(makeModel(['go', 'go-cli'], undefined,
       `main: kit: feature: binary: plugin: 'fs': active: true`, ['test', 'binary'], undefined,
       await requestSource()), makeRoot())
     const words = out['go-cli/README.md'].match(/^\.\/\S+ (?:save|saveinto|put) .*$/gm)
       ?.map((line) => line.replace(/^\S+ /, ''))
     deepStrictEqual(words, [
-      `save '{id:"example_id","$to":"./photo.bin"}' photo`,
-      `saveinto '{id:"example_id","$dir":"./downloads"}' photo`,
-      `put '{id:"example_id","$from":"./photo.bin"}' photo`,
+      `save '{id:"example_id","X-Tenant":"example","$to":"./photo.bin"}' photo`,
+      `saveinto '{id:"example_id","X-Tenant":"example","$dir":"./downloads"}' photo`,
+      `put '{id:"example_id","X-Tenant":"example","$from":"./photo.bin"}' photo`,
     ])
   })
 

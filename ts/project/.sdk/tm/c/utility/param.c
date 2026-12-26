@@ -175,10 +175,53 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
   return out;
 }
 
+static bool given(voxgig_value* val) {
+  return !v_is_noval(val) && !v_is_null(val);
+}
+
+bool through_handle(Context* ctx) {
+  return NULL != ctx->transfer || (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer));
+}
+
+static const char* arg_text(voxgig_value* arg, const char* key) {
+  const char* text = get_str(arg, key);
+  return NULL == text || '\0' == text[0] ? NULL : text;
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+static voxgig_value* held_arg(Context* ctx, voxgig_value* point, voxgig_value* arg) {
+  static const char* const kinds[] = { "params", "query", "header", "cookie" };
+  const char* name = arg_text(arg, "name");
+  const char* orig = arg_text(arg, "orig");
+  if (NULL == name || !through_handle(ctx)) return voxgig_new_undef();
+
+  voxgig_value* val = getp(ctx->mtch, name);
+  if (given(val) || NULL == orig) return val;
+  for (size_t k = 0; k < 4; k++) {
+    voxgig_value* defs = getpath2(point, "args", kinds[k]);
+    voxgig_list* dl = voxgig_is_list(defs) ? voxgig_as_list(defs) : NULL;
+    for (size_t i = 0; NULL != dl && i < dl->len; i++) {
+      if (v_str_eq(getp(dl->items[i], "name"), orig)) return voxgig_new_undef();
+    }
+  }
+  return getp(ctx->mtch, orig);
+}
+
+// That or, for a query argument, what the client's params option gives.
+voxgig_value* handle_arg(Context* ctx, voxgig_value* point, const char* kind, voxgig_value* arg) {
+  voxgig_value* val = held_arg(ctx, point, arg);
+  if (!given(val) && 0 == strcmp(kind, "query") && NULL != arg_text(arg, "name") && through_handle(ctx)) {
+    return param_default(ctx, arg_text(arg, "name"), arg_text(arg, "orig"));
+  }
+  return val;
+}
+
 // The arguments a point declares in one location, query or header, each as
-// [name, wire, val]: the name it travels under and the value this call passes
-// in its match or else its data. Unlike a path parameter, the entity's stored
-// match and data never supply one.
+// [name, wire, val, held]: the name it travels under, the value this call
+// passes in its match or else its data, and whether the entity's stored match
+// gives it, which it does only for a call through a binary handle, as that
+// takes none of its own. No stored data gives one.
 voxgig_value* call_args(Context* ctx, const char* kind) {
   voxgig_value* out = voxgig_new_list();
   voxgig_value* defs = getpath2(ctx->point, "args", kind);
@@ -192,8 +235,10 @@ voxgig_value* call_args(Context* ctx, const char* kind) {
     voxgig_value* wire = voxgig_is_string(orig) && voxgig_as_string(orig)[0] != '\0' ? orig : name;
 
     voxgig_value* val = getp(ctx->reqmatch, voxgig_as_string(name));
-    if (v_is_noval(val) || v_is_null(val)) val = getp(ctx->reqdata, voxgig_as_string(name));
-    voxgig_list_push(voxgig_as_list(out), clist(3, name, wire, val));
+    if (!given(val)) val = getp(ctx->reqdata, voxgig_as_string(name));
+    bool own = given(val);
+    if (!own) val = held_arg(ctx, ctx->point, dl->items[i]);
+    voxgig_list_push(voxgig_as_list(out), clist(4, name, wire, val, v_bool(!own && given(val))));
   }
   return out;
 }

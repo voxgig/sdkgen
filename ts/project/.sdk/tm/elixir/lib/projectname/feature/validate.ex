@@ -28,7 +28,7 @@
 defmodule ProjectName.Feature.Validate do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Feature, Context, Schema, EntityBase}
+  alias ProjectName.{Feature, Context, Param, Schema, EntityBase}
 
   # Built rather than written, so the backticks cannot be lost in an edit.
   @open <<96>> <> "$OPEN" <> <<96>>
@@ -80,7 +80,7 @@ defmodule ProjectName.Feature.Validate do
       opspec = if S.ismap(ops), do: S.getprop(ops, opname), else: nil
 
       if opspec != nil do
-        {checked, data, contenterrs} = lifted_content(ctx, opspec, payload(ctx, opname))
+        {checked, data, contenterrs} = lifted_content(ctx, opspec, payload(ctx, opname, opspec))
         errs = check(f, ctx, data, checked, "request", contenterrs)
 
         if errs != [] and S.getprop(f, "mode") != "report" do
@@ -178,7 +178,7 @@ defmodule ProjectName.Feature.Validate do
   # reading `reqdata` for every op would check a `load(%{"id" => ...})`
   # against the entity's STALE stored match and reject it for the id the
   # caller had just supplied.
-  defp payload(ctx, opname) do
+  defp payload(ctx, opname, opspec) do
     body = opname in ["create", "update", "patch"]
     base = S.getprop(ctx, if(body, do: "data", else: "match"))
     req = S.getprop(ctx, if(body, do: "reqdata", else: "reqmatch"))
@@ -191,6 +191,8 @@ defmodule ProjectName.Feature.Validate do
       end
     end)
 
+    if Param.through_handle?(ctx), do: handle_payload(ctx, opspec, out)
+
     # `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
     # make_point reads it off this same argument and the request transformer
     # drops it before the body is built, so a spec built from the API's own
@@ -201,6 +203,30 @@ defmodule ProjectName.Feature.Validate do
     S.delprop(out, "$body")
 
     if body, do: ProjectName.Utility.canonical_request(S.getprop(ctx, "point"), out), else: out
+  end
+
+  # A call through a handle takes its arguments from the entity's match, which
+  # may hold one under the name it is sent by. One the spec does not name is
+  # the slot's own: it is left out, for strict to find no unknown key.
+  defp handle_payload(ctx, spec, out) do
+    point = S.getprop(ctx, "point")
+
+    for kind <- ["query", "header", "cookie"], arg <- Param.declared_args(point, kind) do
+      name = S.getprop(arg, "name")
+      val = Param.handle_arg(ctx, point, kind, arg)
+
+      if val != nil do
+        S.delprop(out, S.getprop(arg, "orig"))
+        S.delprop(out, name)
+        if S.haskey(spec, name), do: S.setprop(out, name, val)
+      end
+    end
+
+    for arg <- Param.declared_args(point, "params") do
+      name = S.getprop(arg, "name")
+      val = Param.param_value(ctx, point, name)
+      if val != nil, do: S.setprop(out, name, val)
+    end
   end
 
   # A binary field's value was lifted out of the data before this hook: it is

@@ -27,11 +27,12 @@ import {
   primaryBasic, primaryBinding, refuseRequiredCredentials, setDrop, slotPaths,
 } from './credential'
 import type { Binding } from './credential'
-import { quickCalls, quickCounts, quickEntity } from './quickstart'
+import { quickCalls, quickCounts, quickEntities } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity, requiredSets } from './security'
 import { entityDiagram } from './diagram'
 import { sentArgFacts } from './sentArg'
+import { fillFileSteps } from './flowGuard'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -92,6 +93,7 @@ function applyFacts(model: any): any {
   const schemes = declaredSchemes(kit.info, declared)
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
   const quick = quickCalls(model)
+  const lead = quickEntities(model)
 
   // The credentials are bound before the rules run: the texts they escape
   // name the options the primary scheme reads.
@@ -139,6 +141,7 @@ function applyFacts(model: any): any {
   kit.fact.auth.dropped = declared.sets.filter((set) => '' !== set.drop)
     .map((set) => ({ set: set.names.join(SET_JOIN), reason: set.drop }))
   sentArgFacts(kit)
+  fillFileSteps(kit)
   kit.fact.auth.unchosen = []
   kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, kit.fact.sets,
     declared, text(kit.info?.security?.scheme), kit.fact.auth.unchosen)
@@ -160,7 +163,8 @@ function applyFacts(model: any): any {
   chooseOptionDescs(kit, optdoc)
   kit.fact.field = mapOr(kit.fact.field)
   kit.fact.quick = quickFacts(quick, out)
-  kit.fact.quick.top.entity = quickEntity(model)
+  kit.fact.quick.top.entity = lead.top
+  kit.fact.quick.data.entity = lead.data
   titleFacts(kit.target)
   kit.fact.external = externalTargets(model)
   place(kit, ['definitionKind'], definitionKind(model))

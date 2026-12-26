@@ -1,0 +1,9 @@
+main: kit: info: scheme: {
+  api_key: { type: 'apiKey', in: 'cookie', name: 'sid', prefix: '' }
+  app_key: { type: 'apiKey', in: 'query', name: 'app_key', prefix: '' }
+  api_token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+}
+main: kit: info: requirement: [
+  [ 'api_key', 'app_key' ], [ 'api_key' ], [ 'api_token' ], [ 'app_key', 'api_token' ]
+]
+main: kit: config: auth: active: true

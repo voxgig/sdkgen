@@ -30,6 +30,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const eLower = goVarName(exampleEntity.name)
+    const article = /^[aeiou]/i.test(eLower) ? 'an' : 'a'
     const opnames = entityOps(exampleEntity)
 
     // Model-driven id key: null when the entity has no id-like field (a
@@ -91,7 +92,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
     }
 
     if (opnames.includes('create')) {
-      body.push(`    // Create a ${eLower}.`)
+      body.push(`    // Create ${article} ${eLower}.`)
       body.push(`    created, err := client.${eName}(nil).Create(map[string]any{${exampleFields('create').join(', ')}}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
@@ -107,7 +108,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       const updateMembers = (sendsId(exampleEntity, 'update', idF)
         ? [`${litString(LANG, idF)}: ${exampleValue(exampleEntity, exampleEntity.op.update, idF, 'example_id')}`]
         : []).concat(exampleFields('update'))
-      body.push(`    // Update a ${eLower}.`)
+      body.push(`    // Update ${article} ${eLower}.`)
       body.push(`    updated, err := client.${eName}(nil).Update(map[string]any{${updateMembers.join(', ')}}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
@@ -121,7 +122,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       const patchMembers = (sendsId(exampleEntity, 'patch', idF)
         ? [`${litString(LANG, idF)}: ${exampleValue(exampleEntity, exampleEntity.op.patch, idF, 'example_id')}`]
         : []).concat(exampleFields('patch'))
-      body.push(`    // Patch a ${eLower}: only the fields given are sent.`)
+      body.push(`    // Patch ${article} ${eLower}: only the fields given are sent.`)
       body.push(`    patched, err := client.${eName}(nil).Patch(map[string]any{${patchMembers.join(', ')}}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
@@ -132,7 +133,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
     }
 
     if (opnames.includes('remove')) {
-      body.push(`    // Remove a ${eLower}.`)
+      body.push(`    // Remove ${article} ${eLower}.`)
       body.push(`    removed, err := client.${eName}(nil).Remove(${matchArg('remove')}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)

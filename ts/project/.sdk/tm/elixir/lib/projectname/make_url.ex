@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeUrl do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Utility}
+  alias ProjectName.{Context, Param, Utility}
 
   @spec make_url_impl(Utility.vmap()) :: {binary() | nil, Utility.sdk_error() | nil}
   def make_url_impl(ctx) do
@@ -58,7 +58,9 @@ defmodule ProjectName.MakeUrl do
               url0
           end
 
+        handled = Param.through_handle?(ctx)
         resmatch = S.jm([])
+        if handled, do: Enum.each(H.entries(S.getprop(ctx, "match")), fn {key, val} -> S.setprop(resmatch, key, val) end)
 
         # Sent with the request, never recorded as the entity's match.
         authquery = for {_, name} <- H.entries(S.getprop(spec, "authquery")), do: name
@@ -109,7 +111,7 @@ defmodule ProjectName.MakeUrl do
         {url2, _qsep} =
           Enum.reduce(H.entries(S.getprop(spec, "query")), {url1 <> own, first}, fn {key, val}, {acc, qsep} ->
             if val != nil and is_binary(key) do
-              if key not in authquery, do: S.setprop(resmatch, key, val)
+              if not handled and key not in authquery, do: S.setprop(resmatch, key, val)
 
               Enum.reduce(query_pairs(point, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
                 {sofar <> sep <> pair, "&"}

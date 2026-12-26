@@ -17,7 +17,7 @@ mock transport, and checks these against the definition:
 | Check | Fails when |
 | --- | --- |
 | Route and method | the request goes to a path or method the definition does not declare for the operation, including a path that drops the trailing slash a Django REST server's routes carry. The path is compared as the URL parser reads it, so a backslash in the definition, as in GitLab's `Packages\(\)`, is the slash every client sends |
-| Query | a query parameter is not one the definition declares, such as a path parameter sent twice, a header parameter sent as a query parameter, or a model name sent in place of the definition's (`resource_id` for Lob's `resource_ids`), or a declared query parameter that the test passes to a list, load or remove does not arrive. A create, update or patch sends its input as the body, so it is not checked for one. The query parameter the SDK's own key goes in passes on every operation, as the SDK sends the key whether or not the definition applies its scheme there |
+| Query | a query parameter is not one the definition declares, such as a path parameter sent twice, a header parameter sent as a query parameter, or a model name sent in place of the definition's (`resource_id` for Lob's `resource_ids`), or a declared query parameter that the test passes to a list, load or remove does not arrive. A create, update or patch sends its input as the body, so it is not checked for one, except where it writes a file through a slot's handle. The query parameter the SDK's own key goes in passes on every operation, as the SDK sends the key whether or not the definition applies its scheme there |
 | Headers | a header parameter the test passes does not arrive as a header under the definition's name. The credential check owns the header the security scheme names and the header the SDK's own credential goes in, and the SDK sets the content type from the body it sends |
 | Cookies | a cookie parameter the test passes does not arrive in the `Cookie` header as `name=value`, percent-encoded, beside the cookies the client's own headers send |
 | Body | a header, cookie or query parameter the test passes to a create or update, whose name the JSON request body declares too, does not also arrive in the body with the value the test passed. The call has one value for the name, and the SDK sends it in both places only when the JSON request body declares it and it is not read-only, so a property the body marks read-only is not checked. The [model reference](../reference/model.md#api-model-attributes) gives the rule. An operation that declares no request body sends one, or a `Content-Type`, when the test passes only what the operation declares |
@@ -29,10 +29,9 @@ test reads it through the entity's `binary(slot)` handle, and writes a
 slot's body through the same handle ([How to move files](move-files.md)).
 The route, the query and the credential are checked as for any other
 operation. In place of the response check, the bytes must arrive as the
-mock answered them, or leave as the test gave them. The handle's calls take
-no argument of the endpoint, so the test gives each query parameter as a
-default in the client's `params` option, and each header and cookie in the
-call's own `headers`.
+mock answered them, or leave as the test gave them. A handle takes the
+arguments of its endpoint from the entity's match, so the test gives them
+there, a header and a cookie among them.
 
 The response check compares only what the example proves. A list compares
 the body when it is an array, or the one list of objects in a page, whose

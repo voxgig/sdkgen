@@ -81,11 +81,10 @@ function makeFetchDef(ctx: Context): Record<string, any> | Error {
 }
 
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 function dropUnusedType(ctx: Context, spec: Spec): void {
-  const bare = null == spec.body &&
-    ('DELETE' === spec.method || 'none' === ctx.point?.body?.kind)
+  const bare = null == spec.body && !['GET', 'HEAD'].includes(spec.method)
   if (bare && !ownNames(ctx).includes(placed('header', 'content-type'))) {
     dropHeaders(spec.headers, ['content-type'])
   }

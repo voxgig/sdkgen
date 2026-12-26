@@ -4,7 +4,7 @@ const {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } = require('./TransferUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
-const { apiOrigin, bareChecked, isBare, markBare, originOf } = require('./OriginUtility')
+const { apiOrigin, bareRefusal, isBare, markBare, originOf } = require('./OriginUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -208,9 +208,9 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
     }
 
     // A signature covers one request, so a hop is signed afresh while the
-    // chain stays on the API's origins; once it has left them, no hop is
-    // signed, and a bare request never is.
-    left = left || leaves
+    // chain is on its first origin; once it has left, no hop is signed, and
+    // a bare request never is.
+    left = left || cross
     const signer = isBare(def) ? undefined : ctx.client?._signer
     const signed = left || null == signer ? nextdef : await signer(ctx, next, nextdef)
     await cancelBody(res)
@@ -255,7 +255,7 @@ function tlsTrust(fingerprintopt, caopt) {
  * @param {boolean} [plain]
  * @returns {any}
  */
-function nodeFetch(trust, plain = false) {
+function nodeFetch(ctx, trust, plain = false) {
   const builtin = globalThis.process.getBuiltinModule
   const tls = builtin('node:tls')
   const http = builtin('node:http')
@@ -378,7 +378,7 @@ function nodeFetch(trust, plain = false) {
     const secure = 'https:' === url.protocol
     if (null != def.dispatcher) {
       if (null != trust && secure) {
-        throw new Error('tls cannot be honoured over a proxy dispatcher')
+        throw ctx.error('fetch_tls', 'tls cannot be honoured over a proxy dispatcher')
       }
       return globalThis.fetch(fullurl, def)
     }
@@ -447,12 +447,14 @@ function nodeFetch(trust, plain = false) {
  */
 async function fetcher(ctx, fullurl, fetchdef) {
 
-  const checked = bareChecked(ctx, fullurl, fetchdef)
-  if (checked instanceof Error) {
-    return checked
-  }
-  fetchdef = checked
   const bare = isBare(fetchdef)
+  if (bare) {
+    const changed = bareRefusal(ctx, fetchdef)
+    if (changed) {
+      return changed
+    }
+    fetchdef = { ...fetchdef, headers: { ...fetchdef.bare }, credentials: 'omit' }
+  }
 
   if ('live' !== ctx.client._mode) {
     return ctx.error('fetch_mode_block', 'Request blocked by mode: "' + ctx.client._mode +
@@ -488,7 +490,7 @@ async function fetcher(ctx, fullurl, fetchdef) {
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(trust, transfer) : sysfetch
+  const fetch = own && node && (null != trust || transfer) ? nodeFetch(ctx, trust, transfer) : sysfetch
 
   if (!bare) {
     defaultUserAgent(fetchdef)
@@ -547,21 +549,7 @@ async function bareRequest(ctx, url, spec = {}) {
   if (isStream(fetchdef.body)) {
     fetchdef.duplex = 'half'
   }
-  const record = markBare(url, fetchdef).bare
-  /** @type {any} */
-  const out = ctx.out
-  /** @type {any[]} */
-  const calls = out.bare = Array.isArray(out.bare) ? out.bare : []
-  calls.push(record)
-  try {
-    return await ctx.utility.fetcher(ctx, url, fetchdef)
-  }
-  finally {
-    const at = calls.indexOf(record)
-    if (0 <= at) {
-      calls.splice(at, 1)
-    }
-  }
+  return ctx.utility.fetcher(ctx, url, markBare(fetchdef))
 }
 
 

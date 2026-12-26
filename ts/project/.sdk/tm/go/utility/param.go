@@ -172,30 +172,74 @@ type callArg struct {
 	name string
 	wire string
 	val  any
+	held bool
 }
 
 // The arguments a point declares in one location, query or header, each with
 // the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
+// else its data. The entity's stored match gives one only to a call through a
+// binary handle, which takes none of its own; no stored data gives one.
 func callArgs(ctx *core.Context, kind string) []callArg {
 	out := []callArg{}
-	if al, ok := vs.GetPath(ctx.Point, []any{"args", kind}).([]any); ok {
-		for _, ad := range al {
-			name, _ := vs.GetProp(ad, "name").(string)
-			if "" == name {
-				continue
-			}
-			wire, _ := vs.GetProp(ad, "orig").(string)
-			if "" == wire {
-				wire = name
-			}
-			val := vs.GetProp(ctx.Reqmatch, name)
-			if val == nil {
-				val = vs.GetProp(ctx.Reqdata, name)
-			}
-			out = append(out, callArg{name: name, wire: wire, val: val})
+	for _, ad := range DeclaredArgs(ctx.Point, kind) {
+		name, _ := vs.GetProp(ad, "name").(string)
+		if "" == name {
+			continue
 		}
+		wire, _ := vs.GetProp(ad, "orig").(string)
+		if "" == wire {
+			wire = name
+		}
+		val := vs.GetProp(ctx.Reqmatch, name)
+		if nil == val {
+			val = vs.GetProp(ctx.Reqdata, name)
+		}
+		own := nil != val
+		if !own {
+			val = heldArg(ctx, ctx.Point, ad)
+		}
+		out = append(out, callArg{name: name, wire: wire, val: val, held: !own && nil != val})
 	}
 	return out
+}
+
+func DeclaredArgs(point map[string]any, kind string) []any {
+	declared, _ := vs.GetPath(point, []any{"args", kind}).([]any)
+	return declared
+}
+
+// ThroughHandle says whether a binary handle, or an upload session, makes the call.
+func ThroughHandle(ctx *core.Context) bool {
+	return nil != ctx.Ctrl && nil != ctx.Ctrl.Transfer
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+func heldArg(ctx *core.Context, point map[string]any, arg any) any {
+	if !ThroughHandle(ctx) {
+		return nil
+	}
+	orig, _ := vs.GetProp(arg, "orig").(string)
+	if val := vs.GetProp(ctx.Match, vs.GetProp(arg, "name")); nil != val || "" == orig {
+		return val
+	}
+	for _, kind := range []string{"params", "query", "header", "cookie"} {
+		for _, one := range DeclaredArgs(point, kind) {
+			if orig == vs.GetProp(one, "name") {
+				return nil
+			}
+		}
+	}
+	return vs.GetProp(ctx.Match, orig)
+}
+
+// HandleArg is that or, for a query argument, what the client's params option gives.
+func HandleArg(ctx *core.Context, point map[string]any, kind string, arg any) any {
+	held := heldArg(ctx, point, arg)
+	if nil == held && "query" == kind && ThroughHandle(ctx) {
+		name, _ := vs.GetProp(arg, "name").(string)
+		orig, _ := vs.GetProp(arg, "orig").(string)
+		return paramDefault(ctx, name, orig)
+	}
+	return held
 }

@@ -1,7 +1,6 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { bareOf } = require('../../utility/OriginUtility')
 
 
 // Client-side rate limiting via a token bucket. Each request consumes a
@@ -38,11 +37,8 @@ class RatelimitFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
-    // A request to another origin is not the API's to pace.
     utility.fetcher = async function (ctx2, url, fetchdef) {
-      if (null == bareOf(ctx2, url, fetchdef)) {
-        await self._acquire(ctx2, fetchdef?.signal)
-      }
+      await self._acquire(ctx2, fetchdef?.signal)
       return inner(ctx2, url, fetchdef)
     }
   }

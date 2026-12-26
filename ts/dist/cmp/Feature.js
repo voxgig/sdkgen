@@ -18,8 +18,7 @@ const Feature = (0, component_1.cmp)(function Feature(props) {
     // target with it. See helpers/applicability and docs/design/feature-tags.
     if (!(0, applicability_1.featureApplies)(feature, target)) {
         const carried = (0, applicability_1.carries)(target, feature);
-        const provided = (0, applicability_1.providedBy)(target);
-        const unmet = (0, applicability_1.featureTags)(feature.needs).filter((n) => !provided.includes(n));
+        const unmet = (0, applicability_1.unmetNeeds)(feature, target);
         const origin = (0, packageMeta_1.originName)(ctx$.model, target.name);
         const stale = carried && (0, resolve_1.resolvesBundled)(target, target.name) &&
             unmet.every((n) => (0, applicability_1.shippedProvides)(origin).includes(n));

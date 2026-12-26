@@ -1198,7 +1198,9 @@ voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 const char* param_alias(voxgig_value* point, const char* key); // NULL when none
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig); // orig may be NULL
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);
-voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val]
+voxgig_value* call_args(Context* ctx, const char* kind); // list of [name, wire, val, held]
+bool through_handle(Context* ctx); // whether an entity's binary handle makes the call
+voxgig_value* handle_arg(Context* ctx, voxgig_value* point, const char* kind, voxgig_value* arg);
 Spec* prepare_auth_util(Context* ctx, PNError** err);
 voxgig_value* prepare_body_util(Context* ctx, PNError** err);
 char* header_lower(const char* name); // malloc'd
@@ -1230,6 +1232,8 @@ bool media_is_raw_request(voxgig_value* point);
 bool media_is_json_request(voxgig_value* point);
 void media_headers(voxgig_value* point, voxgig_value* headers);
 voxgig_value* media_raw_body(voxgig_value* reqdata);
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+bool media_is_event_stream(int64_t status, voxgig_value* headers);
 voxgig_value* prepare_headers_util(Context* ctx);
 const char* prepare_method_util(Context* ctx); // static string
 voxgig_value* prepare_params_util(Context* ctx);
@@ -1241,6 +1245,15 @@ bool graphql_errors_util(Context* ctx);
 #define GRAPHQL_CONTENT_TYPE "application/json"
 SdkResult* result_basic_util(Context* ctx);
 SdkResult* result_body_util(Context* ctx);
+// An event stream where the model gives JSON. A list keeps its error: a stream
+// is no list of records.
+bool result_is_event_answer(Context* ctx, int64_t status, voxgig_value* headers);
+// Whether the record is an event stream's text, which no response transform reads.
+bool result_is_event_record(Context* ctx);
+// The whole body as text, within limit.buffer; NULL with *err set past it.
+voxgig_value* result_read_text(Context* ctx, PNError** err);
+// A body past its bound, by its declared length or, where that is -1, its count.
+PNError* result_too_large(Context* ctx, const char* code, size_t max, long long declared);
 
 // ---- body codecs (utility/binary.c, utility/codec/*.c) ----------------------
 
@@ -1420,6 +1433,10 @@ void fopt_sleep_call(voxgig_value* options, int64_t ms);
 bool fwait(voxgig_value* options, voxgig_value* fetchdef, int64_t ms);
 voxgig_value* fheader_get(voxgig_value* headers, const char* name); // Noval if none
 void fheader_set_default(voxgig_value* headers, const char* name, const char* value);
+// Names a header a feature wrote anew for this call: the cache leaves it out
+// of its key.
+void fpercall(Context* ctx, const char* name);
+bool fis_percall(Context* ctx, const char* name);
 bool fres_status(voxgig_value* res, int64_t* out);
 const char* fres_header(voxgig_value* res, const char* name); // borrowed or NULL
 int64_t fparse_int(const char* s, int64_t def);

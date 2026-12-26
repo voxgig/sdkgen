@@ -863,12 +863,15 @@ final class BinaryTest: XCTestCase {
     return try! ProjectNameSDK(SdkRunner.atPath(options))
   }
 
-  static func handleOf(_ sdk: ProjectNameSDK, _ slot: Slot) throws
+  // The slot's entity addressed at its path parameters, or holding `match` alone, and its handle.
+  static func handleOf(_ sdk: ProjectNameSDK, _ slot: Slot, _ match: VMap? = nil) throws
     -> (ent: ProjectNameEntityBase, h: CodecEntities.AnyHandle)
   {
     let ent = slot.make(sdk)
-    _ = ent.data(Value.map(needs(slot.point)))
-    _ = ent.matchv(Value.map(needs(slot.point)))
+    if match == nil {
+      _ = ent.data(Value.map(heldBy(slot)))
+    }
+    _ = ent.matchv(Value.map(match ?? heldBy(slot)))
     guard let h = CodecEntities.handle(ent, slot.name.isEmpty ? nil : slot.name) else {
       throw Failed(description: "no binary handle for " + slot.entity)
     }
@@ -1649,10 +1652,15 @@ final class BinaryTest: XCTestCase {
         continue
       }
       let content = Data("stored".utf8) + Data([0x00, 0xff]) + Data(slot.name.utf8)
+      // An entity whose match serves the slot's read too.
+      let both = heldBy(reading)
+      for (key, value) in heldBy(slot).entries {
+        both.entries[key] = value
+      }
 
       add(slot, "put() stores what bytes() then reads, under its conditions") {
         let sdk = offline(reading)
-        let (_, h) = try handleOf(sdk, slot)
+        let (_, h) = try handleOf(sdk, slot, both)
         _ = try h.bytes(nil, nil)
         let before = try h.info()?.entries["etag"] ?? .noval
         try check(refused { _ = try h.put(BinarySource.bytes(content), vm(("ifMatch", .string("\"other\""))), nil) }?.status == 412,
@@ -1667,7 +1675,7 @@ final class BinaryTest: XCTestCase {
       if has("digest") {
         add(slot, "put() with a digest is checked by the store") {
           let sdk = offline(reading)
-          let (_, h) = try handleOf(sdk, slot)
+          let (_, h) = try handleOf(sdk, slot, both)
           _ = try h.put(BinarySource.bytes(content), vm(("digest", .string("sha-256"))), nil)
           try check(try h.bytes(nil, nil) == content, "read back")
         }
@@ -1676,7 +1684,7 @@ final class BinaryTest: XCTestCase {
       if has("stream") {
         add(slot, "put() of a stream source stores it whole") {
           let sdk = offline(reading)
-          let (_, h) = try handleOf(sdk, slot)
+          let (_, h) = try handleOf(sdk, slot, both)
           _ = try h.put(try BinarySource.stream(sdk, [content.subdata(in: 0..<3), content.subdata(in: 3..<content.count)]),
             nil, nil)
           try check(try h.bytes(nil, nil) == content, "read back")
@@ -3579,9 +3587,13 @@ final class BinaryTest: XCTestCase {
       }
       try check(token.entries["offset"]?.asInt == 7000, jsonify(.map(token), indent: 0))
       try check(!seenIn(err).contains(dir), "the error names a path")
-      try check(stringify(.map(try h.token() ?? VMap())) == stringify(.map(token)), "the slot's token")
+      // The error masks a credential that the token's match holds.
+      let raw = try h.token() ?? VMap()
+      let shown = VMap(token.entries)
+      shown.entries["match"] = gp(raw, "match")
+      try check(stringify(.map(raw)) == stringify(.map(shown)), "the slot's token")
       _ = try h.save(dir + "/b.bin", nil, nil)
-      try check(stringify(.map(try h.token() ?? VMap())) == stringify(.map(token)), "a later save dropped it")
+      try check(stringify(.map(try h.token() ?? VMap())) == stringify(.map(raw)), "a later save dropped it")
       _ = try h.save(dir + "/a.bin", resumed(token), nil)
       try check(BinaryTest.read(dir + "/a.bin") == full, "the file is not whole")
       try check(try h.token() == nil, "the token outlived its partial")
@@ -4196,6 +4208,408 @@ final class BinaryTest: XCTestCase {
     }
   }
 
+  // --- the arguments block -----------------------------------------------------
+
+  static let kinds = ["query", "header", "cookie"]
+
+  // Headers that the client, a transfer, or a feature that is on, sends by itself.
+  static let setHeaders: Set<String> = {
+    let own = gpath(SdkConfig.sharedConfig(), "options", "headers").asMap ?? VMap()
+    return Set(own.entries.keys.map { $0.lowercased() }).union([
+      "accept", "accept-encoding", "content-digest", "content-length", "content-type", "cookie",
+      "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest", "traceparent",
+      "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id",
+    ])
+  }()
+
+  struct Arg {
+    let kind: String
+    let name: String
+    let wire: String
+    var value: Value
+    let needed: Bool
+
+    var changed: Arg {
+      var other = self
+      if let number = value.asInt {
+        other.value = .int(number + 100)
+      } else if let text = value.asString {
+        other.value = .string(text + "x")
+      }
+      return other
+    }
+
+    func same(_ other: Arg) -> Bool {
+      return kind == other.kind && name == other.name && wire == other.wire
+    }
+  }
+
+  static func entityPoints(_ entity: String, _ opname: String) -> [VMap] {
+    let points = gpath(SdkConfig.sharedConfig(), "entity", entity, "op", opname, "points")
+    return (points.asList?.items ?? []).compactMap { $0.asMap }
+  }
+
+  static func declaredOf(_ point: VMap?, _ kind: String) -> [VMap] {
+    return (gpath(point, "args", kind).asList?.items ?? []).compactMap { $0.asMap }
+  }
+
+  static func existOf(_ point: VMap?) -> [String] {
+    return (gpath(point, "select", "exist").asList?.items ?? []).compactMap { $0.asString }
+  }
+
+  static func everyArg(_ point: VMap?) -> [VMap] {
+    return ["params", "query", "header", "cookie"].flatMap { declaredOf(point, $0) }
+  }
+
+  static func nameOf(_ arg: VMap) -> String {
+    return gp(arg, "name").asString ?? ""
+  }
+
+  static func wireOf(_ arg: VMap) -> String {
+    let orig = gp(arg, "orig").asString ?? ""
+    return orig.isEmpty ? nameOf(arg) : orig
+  }
+
+  // What a slot's entity holds: what the endpoint requires, less each header a
+  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  static func heldBy(_ slot: Slot) -> VMap {
+    let out = needs(slot.point)
+    if 1 == entityPoints(slot.entity, slot.op).count {
+      for arg in declaredOf(slot.point, "header") where setHeaders.contains(wireOf(arg).lowercased()) {
+        out.entries.removeValue(forKey: nameOf(arg))
+      }
+    }
+    return out
+  }
+
+  // A value of its own for the nth argument, where its type is a plain one.
+  static func plainValue(_ arg: VMap, _ n: Int) -> Value? {
+    let type = (gp(arg, "type").asString ?? "").filter { $0.isLetter }
+    switch type {
+    case "STRING", "ANY":
+      return .string("a\(n)")
+    case "INTEGER", "NUMBER":
+      return .int(Int64(10 + n))
+    case "BOOLEAN":
+      return .bool(true)
+    default:
+      return nil
+    }
+  }
+
+  // The arguments an endpoint takes outside its path that hold one plain value,
+  // each by a name no other one has.
+  static func slotArgs(_ point: VMap?) -> [Arg] {
+    var out: [Arg] = []
+    let names = everyArg(point).map(nameOf)
+    for kind in kinds {
+      for arg in declaredOf(point, kind) {
+        let name = nameOf(arg)
+        let wire = wireOf(arg)
+        let set = "header" == kind && setHeaders.contains(wire.lowercased())
+        let unusable = set || 1 != names.filter { $0 == name }.count
+        guard let value = plainValue(arg, out.count), !unusable else {
+          continue
+        }
+        out.append(Arg(kind: kind, name: name, wire: wire, value: value, needed: existOf(point).contains(name)))
+      }
+    }
+    return out
+  }
+
+  static func changedArgs(_ args: [Arg], _ kinds: [String]) -> [Arg] {
+    return args.map { kinds.contains($0.kind) ? $0.changed : $0 }
+  }
+
+  static func adding(_ args: [Arg], _ match: VMap) -> VMap {
+    let out = VMap(match.entries)
+    for arg in args {
+      out.entries[arg.name] = arg.value
+    }
+    return out
+  }
+
+  static func cased(_ kind: String, _ name: String) -> String {
+    return "header" == kind ? name.lowercased() : name
+  }
+
+  static func sentPairs(_ text: String, _ between: Character) -> [(name: String, value: String)] {
+    var out: [(name: String, value: String)] = []
+    for pair in text.split(separator: between) {
+      let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+      if 2 == parts.count {
+        out.append((name: parts[0].removingPercentEncoding ?? "", value: parts[1].removingPercentEncoding ?? ""))
+      }
+    }
+    return out
+  }
+
+  // What a request carries under any name of these arguments, and what it is to.
+  static func carriedArgs(_ url: String, _ def: VMap, _ args: [Arg]) -> [String] {
+    let headers = gp(def, "headers")
+    var out: [String] = []
+    for kind in kinds {
+      var pairs: [(name: String, value: String)] = []
+      if "query" == kind {
+        pairs = sentPairs(String(url.split(separator: "?", maxSplits: 1).last ?? ""), "&")
+      } else if "cookie" == kind {
+        pairs = sentPairs(Response.headerValue(headers, "cookie"), ";")
+      } else {
+        for (name, value) in headers.asMap?.entries ?? [:] {
+          pairs.append((name: name, value: value.asString ?? ""))
+        }
+      }
+      for (name, value) in pairs {
+        let sent = cased(kind, name)
+        if "header" == kind && setHeaders.contains(sent) {
+          continue
+        }
+        if args.contains(where: { sent == cased(kind, $0.name) || sent == cased(kind, $0.wire) }) {
+          out.append("\(kind) \(sent)=\(value)")
+        }
+      }
+    }
+    return out.sorted()
+  }
+
+  static func expectedArgs(_ args: [Arg]) -> [String] {
+    return args.map { "\($0.kind) \(cased($0.kind, $0.wire))=\(stringify($0.value))" }.sorted()
+  }
+
+  // The slot's handle on an entity that holds `match` alone, and the requests
+  // it sent. A read is cut short at each of `cuts` in turn, or answered by a
+  // record.
+  final class ArgCall {
+    let slot: Slot
+    let args: [Arg]
+    let net: Scripted
+    let ent: ProjectNameEntityBase
+    let h: CodecEntities.AnyHandle
+
+    init(_ slot: Slot, _ args: [Arg], _ match: VMap, cuts: [Int] = [], record: Bool = false,
+      opts: VMap? = nil, feature: VMap = VMap(), defaults: VMap = VMap()) throws
+    {
+      var left = cuts
+      let script = Scripted { _, def, _ in
+        if record || "load" != slot.op {
+          return BinaryTest.jsonReply(200, "{\"id\":\"p1\"}")
+        }
+        return ArgCall.part(slot, def, left.isEmpty ? nil : left.removeFirst())
+      }
+      let sdk = BinaryTest.via(script, opts, vm(("feature", .map(feature)), ("params", .map(defaults))))
+      let made = try BinaryTest.handleOf(sdk, slot, match)
+      self.slot = slot
+      self.args = args
+      net = script
+      ent = made.ent
+      h = made.h
+    }
+
+    private static func part(_ slot: Slot, _ def: VMap, _ cut: Int?) -> Value {
+      let asked = Response.headerValue(gp(def, "headers"), "range")
+      let span = asked.hasPrefix("bytes=") ?
+        asked.dropFirst("bytes=".count).split(separator: "-").compactMap { Int($0) } : []
+      let ranged = 2 == span.count
+      let start = ranged ? span[0] : 0
+      let end = ranged ? span[1] : BinaryTest.file.count - 1
+      let body = BinaryTest.file.subdata(in: start..<(end + 1))
+      var headers = BinaryTest.typed(slot, ("etag", BinaryTest.etag), ("content-length", String(body.count)))
+      if ranged {
+        headers.append(("content-range", "bytes \(start)-\(end)/\(BinaryTest.file.count)"))
+      }
+      return BinaryTest.reply(ranged ? 206 : 200, headers, body.prefix(cut ?? body.count))
+    }
+
+    func send(_ ctrl: VMap? = nil) throws {
+      if "load" == slot.op {
+        _ = try h.bytes(nil, ctrl)
+      } else {
+        _ = try h.put(BinarySource.bytes(BinaryTest.file), nil, ctrl)
+      }
+    }
+
+    func carried(_ want: [[String]]) throws {
+      let urls = net.urls
+      var got: [[String]] = []
+      for (i, def) in net.defs.enumerated() {
+        got.append(BinaryTest.carriedArgs(urls[i], def, args))
+      }
+      try BinaryTest.check(want == got, "the requests carried \(got), not \(want)")
+    }
+
+    func saved(_ path: String, _ opts: VMap? = nil) throws {
+      _ = try h.save(path, opts, nil)
+      try BinaryTest.check(BinaryTest.read(path) == BinaryTest.file, "the saved file differs")
+      try FileManager.default.removeItem(atPath: path)
+    }
+  }
+
+  // Each call through a slot's handle takes the query, header and cookie
+  // arguments of its endpoint from the entity's match.
+  static func argumentCases(_ slot: Slot) -> [Case] {
+    let args = slotArgs(slot.point)
+    let points = entityPoints(slot.entity, slot.op)
+    let own = points.filter { slot.name == (gpath($0, "select", "$action").asString ?? "") }
+    if args.isEmpty || 1 != own.count {
+      return []
+    }
+
+    var out: [Case] = []
+    let label = slot.entity + "." + slot.op + ":" + (slot.name.isEmpty ? "(unnamed)" : slot.name) + ": "
+    func add(_ name: String, _ run: @escaping () throws -> Void) {
+      out.append(Case(name: label + name) { _ in
+        try run()
+      })
+    }
+    let reads = "load" == slot.op
+    let needed = args.filter { $0.needed }
+    // The client's params are strings and numbers.
+    let query = args.filter { "query" == $0.kind && $0.value.asBool == nil }
+    func matching(_ given: [Arg]) -> VMap {
+      return adding(given, heldBy(slot))
+    }
+    func lacking(_ gone: [Arg]) -> VMap {
+      let match = matching(args)
+      for arg in gone {
+        match.entries.removeValue(forKey: arg.name)
+      }
+      return match
+    }
+
+    add("each argument the match holds is sent once, by its own name") {
+      let call = try ArgCall(slot, args, matching(args))
+      try call.send()
+      var want = [expectedArgs(args)]
+      if reads {
+        _ = try call.h.bytes(range(0, 5), nil)
+        want.append(expectedArgs(args))
+        if has("stream") {
+          _ = try call.h.stream(nil, nil).readAll()
+          want.append(expectedArgs(args))
+        }
+      }
+      try call.carried(want)
+    }
+
+    add("an argument the match leaves out is not sent") {
+      let call = try ArgCall(slot, args, matching(needed))
+      try call.send()
+      try call.carried([expectedArgs(needed)])
+    }
+
+    let names = everyArg(slot.point).map(nameOf)
+    let renamed = args.filter { !names.contains($0.wire) }
+    if !renamed.isEmpty {
+      add("the match may hold an argument by the name it is sent under") {
+        let match = matching(args)
+        for arg in renamed {
+          match.entries.removeValue(forKey: arg.name)
+          match.entries[arg.wire] = arg.value
+        }
+        let call = try ArgCall(slot, args, match)
+        try call.send()
+        try call.carried([expectedArgs(args)])
+      }
+    }
+
+    add("a call leaves the match as it was, and the next one sends what it then holds") {
+      let others = changedArgs(args, kinds)
+      let call = try ArgCall(slot, args, matching(args))
+      try call.send()
+      try call.send()
+      let left = call.ent.matchv(nil)
+      try check(left == .map(matching(args)), "the match became " + stringify(left))
+      _ = call.ent.matchv(.map(matching(others)))
+      try call.send()
+      try call.carried([expectedArgs(args), expectedArgs(args), expectedArgs(others)])
+    }
+
+    if let header = args.first(where: { "header" == $0.kind }) {
+      add("a header the call passes itself is sent instead") {
+        let call = try ArgCall(slot, args, matching(args))
+        try call.send(vm(("headers", .map(vm((header.wire, .string("own")))))))
+        var passed = header
+        passed.value = .string("own")
+        try call.carried([expectedArgs(args.filter { !$0.same(header) } + [passed])])
+      }
+    }
+
+    if !query.isEmpty {
+      add("the match comes before the client's params, which give what it lacks") {
+        let defaults = adding(changedArgs(query, kinds), VMap())
+        let call = try ArgCall(slot, args, matching(args), defaults: defaults)
+        try call.send()
+        _ = call.ent.matchv(.map(lacking(query)))
+        try call.send()
+        try call.carried([expectedArgs(args), expectedArgs(changedArgs(args, ["query"]))])
+      }
+    }
+
+    // An operation's only endpoint is taken whatever the match lacks.
+    if let last = needed.last, !slot.name.isEmpty, 1 < points.count {
+      add("a required argument the match lacks stops the call before a request") {
+        let call = try ArgCall(slot, args, lacking([last]))
+        let err = refused { try call.send() }
+        try check(code(err) == "point_no_match", seenIn(err))
+        try call.carried([])
+      }
+    }
+
+    let load = entityPoints(slot.entity, "load").first(where: {
+      gpath($0, "select", "$action").asString == nil && gpath($0, "response", "binary").asBool != true
+    })
+    let shared = args.filter { arg in
+      !existOf(load).contains(arg.name) &&
+        declaredOf(load, arg.kind).contains(where: { gp($0, "name").asString == arg.name })
+    }
+    if let load = load, !shared.isEmpty {
+      add("the entity's own load takes them from its call alone") {
+        let call = try ArgCall(slot, shared, matching(args), record: true)
+        _ = try call.ent.load(needs(load), nil)
+        _ = try call.ent.load(adding(shared, needs(load)), nil)
+        try call.carried([[], expectedArgs(shared)])
+      }
+    }
+
+    // What every call gives, each a value of its type where that is a plain one.
+    let given = heldBy(slot)
+    let plain = everyArg(slot.point).filter { given.entries[nameOf($0)] != nil }
+    for arg in plain {
+      given.entries[nameOf(arg)] = plainValue(arg, 0)
+    }
+    if featured("validate") && plain.allSatisfy({ plainValue($0, 0) != nil }) {
+      add("validate passes what the match holds, strict or not") {
+        let match = adding(args, given)
+        for strict in [false, true] {
+          let validate = vm(("active", .bool(true)), ("strict", .bool(strict)))
+          let call = try ArgCall(slot, args, match, feature: vm(("validate", .map(validate))))
+          try call.send()
+          try call.carried([expectedArgs(args)])
+        }
+      }
+    }
+
+    if reads && has("fs") && has("resume") {
+      add("a save that is resumed sends them on each request, from a kept token too") {
+        let path = tmpdir() + "/args.bin"
+        let whole = try ArgCall(slot, args, matching(args), cuts: [400])
+        try whole.saved(path)
+        try whole.carried([expectedArgs(args), expectedArgs(args)])
+
+        let first = try ArgCall(slot, args, matching(args), cuts: [400], opts: vm(("attempts", .int(1))))
+        let err = refused { _ = try first.h.save(path, vm(("keepPartial", .bool(true))), nil) }
+        guard let token = err?.resume else {
+          throw Failed(description: "no token was kept: " + seenIn(err))
+        }
+        let next = try ArgCall(slot, args, matching(args))
+        try next.saved(path, resumed(token))
+        try next.carried([expectedArgs(args)])
+      }
+    }
+    return out
+  }
+
   // Upload sessions: every session entity, in its dialect, against the
   // listener's session routes and, for what a server, a token or the caller
   // may not do to a send(), a scripted system.fetch.
@@ -4243,6 +4657,18 @@ final class BinaryTest: XCTestCase {
 
   static func pluginOf(_ ref: SessionRef) -> String {
     return ref.dialect == "tus" ? "session-tus" : "session-rufh"
+  }
+
+  static let heldArguments = "send() takes the arguments its entity's match holds"
+
+  // The arguments outside their path that both endpoints send() calls declare.
+  static func sessionArgs(_ ref: SessionRef) -> [Arg] {
+    let read = slotArgs(entityPoints(ref.entity, "load").first)
+    let append = ["update", "patch", "create"].flatMap { entityPoints(ref.entity, $0) }.first(where: {
+      gpath($0, "body", "kind").asString == "raw" && gpath($0, "body", "binary").asBool == true
+    })
+    let sent = slotArgs(append)
+    return read.filter { arg in sent.contains(where: { $0.same(arg) }) }
   }
 
   static func sessionOpts(_ pairs: (String, Value)...) -> VMap {
@@ -4428,6 +4854,26 @@ final class BinaryTest: XCTestCase {
         try check(patches.first?.headers["upload-complete"] == "?0", "the first append is complete")
       }
       try check(seen.last?.entries["count"] == .int(Int64(sessionSize)), "the last report is not the whole")
+    }
+
+    add(heldArguments) { ref, _ in
+      let args = sessionArgs(ref)
+      let s = SessionScript(ref.dialect)
+      var sent: [[String]] = []
+      let fetch: SystemFetch = { url, def in
+        if gp(def, "method").asString != "POST" {
+          sent.append(carriedArgs(url, def, args))
+        }
+        return s.fetch(url, def)
+      }
+      let system = vm(("system", .map(vm(("fetch", .nat(fetch))))))
+      let ent = try opened(at("http://api.test", sessionOpts(("chunk", .int(2000))), system), ref)
+      _ = ent.matchv(.map(adding(args, ent.matchv(nil).asMap ?? VMap())))
+      _ = try sessionOf(ent).send(sessionContent(16), nil, nil)
+      try check(s.bytes == sessionContent(16), "the upload is not what was sent")
+      try check(0 < s.patches && 0 < s.reads, "appends \(s.patches), reads \(s.reads)")
+      let want = Array(repeating: expectedArgs(args), count: s.patches + s.reads)
+      try check(sent == want, "the requests carried \(sent), not \(want)")
     }
 
     add("a dropped append resumes from the offset the server holds") { ref, net in
@@ -4981,7 +5427,7 @@ final class BinaryTest: XCTestCase {
     for ref in found {
       for kase in sessionCases() {
         let named = kase.name.hasPrefix("send() names")
-        if named == has(pluginOf(ref)) {
+        if named == has(pluginOf(ref)) || (kase.name == heldArguments && sessionArgs(ref).isEmpty) {
           continue
         }
         ran += 1
@@ -5045,6 +5491,15 @@ final class BinaryTest: XCTestCase {
     let failures = BinaryTest.counted("binary: transport ran", cases)
     XCTAssertTrue(0 < cases.count, "no binary slot to send over the wire")
     XCTAssertEqual(failures, [])
+  }
+
+  func testAHandleSendsWhatTheMatchHolds() throws {
+    try BinaryTest.skipWithoutSlot("arguments ")
+    let found = BinaryTest.slots()
+    let cases = (found.read + found.write).flatMap { BinaryTest.argumentCases($0) }
+    let none = "this SDK declares no binary slot that takes an argument outside its path"
+    try BinaryTest.lacking("arguments ", cases.isEmpty ? none : nil)
+    XCTAssertEqual(BinaryTest.counted("binary: arguments ran", cases), [])
   }
 
   func testUploadSessions() throws {

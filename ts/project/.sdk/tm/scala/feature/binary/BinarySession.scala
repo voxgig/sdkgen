@@ -70,6 +70,8 @@ final class BinarySessions(feature: BinaryFeature) {
     val matched = new LinkedHashMap[String, Object]()
     if (record.get("id") != null) matched.put("id", record.get("id"))
     matched.putAll(asMap(entity.matchArgs()))
+    // resume() takes no list and no map in a token's match.
+    matched.values().removeIf(value => !scalar(value))
     val token = new LinkedHashMap[String, Object]()
     token.put("binary$", Token)
     token.put("entity", entity.getName())

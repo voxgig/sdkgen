@@ -6,7 +6,11 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import {
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
+  omittedMembers,
+} from '@voxgig/sdkgen'
+import type { OmittedMembers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -29,21 +33,14 @@ function scalaIdent(name: string): boolean {
 }
 
 
-function usableItems(typeName: string, items: any[], log?: any): any[] {
+function usableItems(typeName: string, items: any[], omitted?: OmittedMembers): any[] {
   const seen = new Set<string>()
   return items.filter((it: any) => {
     if (!it || null == it.name) {
       return false
     }
     if (!scalaIdent(it.name)) {
-      if (log && log.warn) {
-        log.warn({
-          point: 'entity-types-skip-field', typeName, field: it.name,
-          note: `scala: field "${it.name}" of ${typeName} has no legal ` +
-            `Scala identifier form; omitted from the typed model (still ` +
-            `reachable via the runtime map)`,
-        })
-      }
+      omitted?.skip(typeName, it.name)
       return false
     }
     if (seen.has(scalaName(it.name))) {
@@ -69,8 +66,8 @@ function otherNames(items: any[]): string {
 }
 
 
-function emitCaseClass(typeName: string, items: any[], log?: any): void {
-  const usable = usableItems(typeName, items, log)
+function emitCaseClass(typeName: string, items: any[], omitted: OmittedMembers): void {
+  const usable = usableItems(typeName, items, omitted)
   Content(otherNames(items))
 
   if (0 === usable.length) {
@@ -153,6 +150,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const types = declaredTypes(model)
 
   warnEntityTypeCollisions(entity, log, LANG)
+  const omitted = omittedMembers(log, LANG.name, 'their names are no Scala identifiers')
 
   File({ name: model.const.Name + 'Types.' + ext }, () => {
 
@@ -176,11 +174,13 @@ object ${model.const.Name}Types {
 
 `)
 
-    types.forEach((type) => emitCaseClass(type.name, type.items, log))
+    types.forEach((type) => emitCaseClass(type.name, type.items, omitted))
 
     Content(`}
 `)
   })
+
+  omitted.report()
 })
 
 

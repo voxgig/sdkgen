@@ -61,11 +61,14 @@
         offset (get t "offset")
         size (get t "size")
         sha (get t "sha256")
+        match (or (:match call) {})
+        ;; The token an error carries is a cleaned copy, its match too.
+        matches (set (map plain [match (core/ucall ctx :clean match)]))
         refuse #(core/sdk-throw (invalid ctx %))]
     (cond
       (not (and (map? t) (= "resume" (get t "binary$")))) (refuse "it is not a resume token")
       (or (not= (get t "entity") (:entity call)) (not= (get t "slot") (:slot call))) (refuse "it is for another entity or slot")
-      (not= (plain (or (get t "match") {})) (plain (or (:match call) {}))) (refuse "it is for another record")
+      (not (contains? matches (plain (or (get t "match") {})))) (refuse "it is for another record")
       (not (strong? (get t "etag"))) (refuse "it holds no strong validator")
       (not (and (integer? offset) (integer? size) (<= 1 offset) (< offset size) (<= size core/SAFE)))
       (refuse "its offset is not within its size")

@@ -220,6 +220,137 @@
     (t/is-eq (.waitFor proc) 0 text)
     text))
 
+;; ---- an event stream where the model gives JSON ----
+
+(def ^:private event-type "text/event-stream")
+(def ^:private event-text "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n")
+
+;; What a supplied fetch makes of this answer.
+(defn- event-answer [text & {:keys [status media json] :or {status 200 media event-type}}]
+  (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
+         "headers" (vs/jm "content-type" media)
+         "json" (fn [] json) "body" text "unreadable" (and (nil? json) (not= "" text))))
+
+;; The same body as a stream, beside how many chunks were read and how often
+;; it was let go.
+(defn- event-chunks [& chunks]
+  (let [left (atom chunks)
+        seen (atom [0 0])
+        in (proxy [java.io.InputStream] []
+             (read
+               ([] (throw (UnsupportedOperationException.)))
+               ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+               ([b off _len]
+                (if-let [chunk (first @left)]
+                  (let [bs (.getBytes ^String chunk "UTF-8")]
+                    (swap! left rest)
+                    (swap! seen update 0 inc)
+                    (System/arraycopy bs 0 b (int off) (alength bs))
+                    (alength bs))
+                  -1)))
+             (close [] (swap! seen update 1 inc)))]
+    [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm "content-type" event-type) "stream" in)
+     seen]))
+
+(defn- event-client [answer opts]
+  (let [given (vs/jm "base" "http://events.test" "auth" (vs/jm "active" false)
+                     "system" (vs/jm "fetch" (fn [_url _fetchdef] [answer nil])))]
+    (when opts (.putAll ^java.util.Map given opts))
+    (client/make-sdk (t/at-path given))))
+
+;; One operation through the pipeline's own steps, whose request is answered
+;; so.
+(defn- event-call [opname answer & [opts]]
+  (let [ctx (make-ctx (event-client answer opts) opname)]
+    (core/oset! ctx :op (core/make-operation (vs/jm "name" opname)))
+    (core/oset! ctx :point (vs/jm "response" (vs/jm "kind" "json" "media" "application/json")
+                                  "transform" (vs/jm "res" "`body.item`")))
+    (core/oset! ctx :spec (spec-of "base" "http://events.test" "path" "a"))
+    (doseq [step [:make-request :make-response :make-result]]
+      (t/is-nil (second ((core/uget ctx step) ctx)) (str opname step)))
+    ctx))
+
+(defn- event-result [ctx k] (core/oget (core/oget ctx :result) k))
+
+(defn- event-record [text] (vs/jm "$body" text))
+
+(defn- event-bound [] (vs/jm "limit" (vs/jm "buffer" 64)))
+
+(defn- event-checks [chk]
+  (chk "event-stream-its-text-is-the-record-which-no-response-transform-reads"
+       (fn [] (doseq [opname ["load" "create" "update" "patch" "remove"]]
+                (let [ctx (event-call opname (event-answer event-text))]
+                  (t/is-true (event-result ctx :ok) opname)
+                  (t/is-eq (event-result ctx :text) event-text opname)
+                  (t/is-deep (event-result ctx :resdata) (event-record event-text) opname)))))
+  (chk "event-stream-its-type-counts-in-any-case-and-with-parameters"
+       (fn [] (doseq [media [(str event-type "; charset=utf-8") "TEXT/Event-Stream" (str event-type ";x=y")]]
+                (t/is-deep (event-result (event-call "create" (event-answer event-text :media media)) :resdata)
+                           (event-record event-text) media))))
+  (chk "event-stream-an-empty-one-is-an-empty-text-and-a-204-has-none"
+       (fn [] (let [blank (event-call "load" (event-answer ""))
+                    none (event-call "load" (event-answer "" :status 204))]
+                (t/is-true (event-result blank :ok) "empty")
+                (t/is-deep (event-result blank :resdata) (event-record "") "empty")
+                (t/is-true (event-result none :ok) "a 204")
+                (t/is-nil (event-result none :resdata) "a 204"))))
+  ;; A server may send plain JSON under this type, which has always given its
+  ;; record.
+  (chk "event-stream-a-body-that-is-one-json-value-is-its-record-not-a-text"
+       (fn [] (let [json (vs/jm "item" (vs/jm "id" "e1"))
+                    ctx (event-call "load" (event-answer "{\"item\": {\"id\": \"e1\"}}" :json json))]
+                (t/is-deep (event-result ctx :resdata) (vs/jm "id" "e1") "record"))))
+  (chk "event-stream-one-a-transport-hands-over-is-read-once-and-let-go-past-the-bound"
+       (fn [] (let [[two] (event-chunks "data: one\n\n" "data: two\n\n")
+                    [one] (event-chunks "{\"item\": {\"id\":" " \"e1\"}}")
+                    [over seen] (apply event-chunks (repeat 3 (apply str (repeat 40 "x"))))]
+                (t/is-deep (event-result (event-call "load" two) :resdata)
+                           (event-record "data: one\n\ndata: two\n\n") "its chunks")
+                (t/is-deep (event-result (event-call "load" one) :resdata) (vs/jm "id" "e1") "one JSON value")
+                (t/is-eq (:code (event-result (event-call "load" over (event-bound)) :err))
+                         "response_too_large" "past the bound")
+                (t/is-eq @seen [2 1] "chunks read, and times let go"))))
+  (chk "event-stream-a-list-another-type-and-a-failed-status-keep-their-errors"
+       (fn [] (doseq [[opname status media code] [["list" 200 event-type "response_content_type"]
+                                                  ["load" 200 "text/html" "response_content_type"]
+                                                  ["load" 200 "text/plain" "response_content_type"]
+                                                  ["load" 401 event-type "request_status"]]]
+                (let [ctx (event-call opname (event-answer event-text :status status :media media))
+                      err (event-result ctx :err)]
+                  (t/is-false (event-result ctx :ok) media)
+                  (t/is-eq (:code err) code media)
+                  (t/is-true (clojure.string/includes? (str (:msg err)) "body: event: ping") (:msg err))))))
+  (chk "event-stream-it-is-held-to-limit-buffer"
+       (fn [] (let [text (apply str (repeat 64 "x"))]
+                (t/is-deep (event-result (event-call "load" (event-answer text) (event-bound)) :resdata)
+                           (event-record text) "at the bound")
+                (t/is-eq (:code (event-result (event-call "load" (event-answer (str text "x")) (event-bound)) :err))
+                         "response_too_large" "past it"))))
+  (chk "event-stream-a-cleaned-copy-masks-a-secret-in-it-and-calls-it-no-file"
+       (fn [] (let [secret "PIPELINE-STREAM-a1b2c3d4e5f6"
+                    ctx (event-call "load" (event-answer (str "data: " secret "\n\n"))
+                                    (vs/jm "clean" (vs/jm "values" (vs/jt secret) "mask" "[redacted]")))]
+                (t/is-deep ((core/uget ctx :clean) ctx (event-result ctx :body))
+                           (event-record "data: [redacted]\n\n") "the copy"))))
+  (chk "event-stream-direct-answers-its-text-as-the-data"
+       (fn [] (let [direct (fn [answer]
+                             (client/direct (event-client answer nil)
+                                            (vs/jm "method" "POST" "path" "/thing" "body" (vs/jm "stream" true))))]
+                (doseq [text [event-text ""]]
+                  (let [res (direct (event-answer text :media (str event-type "; charset=utf-8")))]
+                    (t/is-eq (mget res "ok") true "ok")
+                    (t/is-eq (mget res "data") text "data")
+                    (t/is-eq (mget res "text") text "text")
+                    (t/is-nil (mget res "err") "error")))
+                (t/is-deep (mget (direct (event-answer "{\"id\": \"e1\"}" :json (vs/jm "id" "e1"))) "data")
+                           (vs/jm "id" "e1") "one JSON value")
+                (doseq [[status media said] [[200 "text/html" "expected JSON, got text/html"]
+                                             [401 event-type "request: 401: ERR"]]]
+                  (let [res (direct (event-answer event-text :status status :media media))
+                        msg (str (:msg (mget res "err")))]
+                    (t/is-eq (mget res "ok") false media)
+                    (t/is-true (clojure.string/includes? msg said) msg)))))))
+
 (defn run [rec]
   (let [sdk (client/test-sdk nil nil)
         utility (core/get-utility sdk)]
@@ -526,15 +657,17 @@
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
                       (t/is-eq (:body spec) (vs/jm "note" "n") "body")
                       (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers"))))
-        (chk "fetchdef-a-delete-without-a-body-states-no-content-type"
-             (fn [] (t/is-eq (sent "DELETE" nil nil) (vs/jm) "headers")))
+        (chk "fetchdef-a-write-or-a-delete-without-a-body-states-no-content-type"
+             (fn [] (doseq [method ["POST" "PUT" "PATCH" "DELETE"]]
+                      (t/is-eq (sent method nil nil) (vs/jm) method))))
         (chk "fetchdef-a-delete-without-a-body-keeps-the-content-type-its-call-passes"
              (fn [] (let [own (vs/jm "Content-Type" "text/plain")]
                       (t/is-eq (sent "DELETE" nil own) own "headers"))))
-        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-does-without-one"
+        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-or-a-head-does"
              (fn [] (let [client (vs/jm "content-type" "application/json")]
                       (t/is-eq (sent "DELETE" (vs/jm "x" 1) nil) client "with a body")
-                      (t/is-eq (sent "GET" nil nil) client "a GET")))))
+                      (t/is-eq (sent "GET" nil nil) client "a GET")
+                      (t/is-eq (sent "HEAD" nil nil) client "a HEAD")))))
 
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.
@@ -786,4 +919,5 @@
                     (core/oset! ctx :result (core/make-result (vs/jm)))
                     ((core/uget ctx :result-body) ctx)
                     (t/is-nil (core/oget (core/oget ctx :result) :body) "no body"))))
+      (event-checks chk)
       nil)))

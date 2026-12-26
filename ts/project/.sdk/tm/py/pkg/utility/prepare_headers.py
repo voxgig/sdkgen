@@ -51,15 +51,14 @@ def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
     out = media_headers(ctx.point, out)
 
     # A header argument replaces a default of the same name, whatever its case.
-    for _name, orig, val in call_args(ctx, "header"):
-        if val is not None:
-            wire = orig.lower()
-            drop_headers(out, [wire])
-            out[wire] = vs.stringify(val)
+    for orig, val in _carried_args(ctx, "header"):
+        wire = orig.lower()
+        drop_headers(out, [wire])
+        out[wire] = vs.stringify(val)
 
     # A cookie argument travels in the cookie header, form serialized and
     # percent-encoded, replacing a same-named cookie the caller's headers send.
-    sent = [(orig, val) for _name, orig, val in call_args(ctx, "cookie") if val is not None]
+    sent = _carried_args(ctx, "cookie")
     if sent:
         names = [n for orig, val in sent
                  for n in ([vs.escurl(k) for k in vs.keysof(val)] if vs.ismap(val) else [orig])]
@@ -71,6 +70,16 @@ def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
         set_cookies(out, sent_cookies(out, []))
 
     return out
+
+
+# The arguments of one kind that go out, each by the name it is sent under. One
+# that the entity's match holds gives way to the call's own headers.
+def _carried_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, Any]]:
+    headers = getattr(getattr(ctx, "ctrl", None), "headers", None)
+    own = [placed("header", name) for name in (headers if isinstance(headers, dict) else {})] + \
+        _cookie_names(sent_cookies(headers, []))
+    return [(wire, val) for _name, wire, val, held in call_args(ctx, kind)
+            if val is not None and not (held and placed(kind, wire) in own)]
 
 
 def cookie_keep(header: str, names: list[str]) -> list[str]:
@@ -156,13 +165,10 @@ def _names_in(headers: Any, query: Any, path: Any) -> list[str]:
 def own_names(ctx: ProjectNameContext) -> list[str]:
     point = getattr(ctx, "point", None)
 
-    def given(kind: str) -> list[tuple[str, Any]]:
-        return [(wire, val) for _name, wire, val in call_args(ctx, kind) if val is not None]
-
-    cookies = [_cookie_pair(wire, val) for wire, val in given("cookie")]
+    cookies = [_cookie_pair(wire, val) for wire, val in _carried_args(ctx, "cookie")]
     direct = (getattr(ctx, "out", None) or {}).get("direct") or {}
     path = direct.get("path")
-    return ([placed("header", wire) for wire, _val in given("header")]
+    return ([placed("header", wire) for wire, _val in _carried_args(ctx, "header")]
             + _cookie_names(cookie_keep(";".join(cookies), []))
             + _names_in(getattr(getattr(ctx, "ctrl", None), "headers", None), direct.get("query"),
                         vs.getprop(point, "orig") if path is None else path))

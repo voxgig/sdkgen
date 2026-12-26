@@ -250,6 +250,7 @@ public final class ProjectNameSDK {
         contentLength = stringify(cl)
       }
       let noBody = status == 204 || status == 304 || contentLength == "0"
+      let events = isEventStream(status, headers)
 
       var jsonData: ProjectNameSdk.Value = .noval
       if !noBody, let jf = gp(fm, "json").asNative as? ProjectNameSdk.NativeCall0 {
@@ -257,7 +258,7 @@ public final class ProjectNameSDK {
       }
 
       var bodyErr: Swift.Error? = nil
-      if !noBody, gp(fm, "unreadable") == .bool(true) {
+      if !noBody, !events, gp(fm, "unreadable") == .bool(true) {
         var failed: Swift.Error? = nil
         if status < 200 || status >= 300 {
           failed = ctx.makeError(
@@ -278,6 +279,9 @@ public final class ProjectNameSDK {
         !ProjectNameSdk.Response.isBinary(nil, ProjectNameSdk.Response.headerValue(headers, "content-type"))
       {
         r.entries["text"] = .string(text)
+        if events, isNil(jsonData) {
+          r.entries["data"] = .string(text)
+        }
       }
       if let bodyErr = bodyErr {
         r.entries["err"] = utility.clean(ctx, .nat(bodyErr))

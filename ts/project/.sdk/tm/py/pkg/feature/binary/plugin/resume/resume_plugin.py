@@ -71,7 +71,10 @@ class _ResumePlugin:
             raise _invalid(ctx, "it is not a resume token")
         if token.get("entity") != call["entity"] or token.get("slot") != call["slot"]:
             raise _invalid(ctx, "it is for another entity or slot")
-        if _sorted(token.get("match") or {}) != _sorted(call["match"] or {}):
+        # The token an error carries is a cleaned copy, its match too.
+        match = call["match"] or {}
+        if _sorted(token.get("match") or {}) not in \
+                (_sorted(match), _sorted(ctx.utility.clean(ctx, match))):
             raise _invalid(ctx, "it is for another record")
         if not _strong(token.get("etag")):
             raise _invalid(ctx, "it holds no strong validator")

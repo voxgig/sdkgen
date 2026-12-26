@@ -99,8 +99,8 @@ static bool given(voxgig_value* val) {
 }
 
 // Whether the call or its entity holds a select.exist key of a point: one of
-// the point's path parameters wherever param_util would find it, any other
-// key in the call's argument or the entity's selector.
+// the point's path parameters wherever param_util would find it, any other key
+// in the call's argument, the entity's selector or what a handle's call takes.
 static bool point_has(Context* ctx, voxgig_value* reqselector, voxgig_value* selector,
                       voxgig_value* point, const char* key) {
   voxgig_value* pl = getpath2(point, "args", "params");
@@ -110,7 +110,19 @@ static bool point_has(Context* ctx, voxgig_value* reqselector, voxgig_value* sel
       if (v_str_eq(getp(l->items[i], "name"), key)) return given(param_value(ctx, point, key));
     }
   }
-  return !v_is_noval(getp(reqselector, key)) || !v_is_noval(getp(selector, key));
+  if (!v_is_noval(getp(reqselector, key)) || !v_is_noval(getp(selector, key))) return true;
+  static const char* const kinds[] = { "query", "header", "cookie" };
+  for (size_t k = 0; k < 3; k++) {
+    voxgig_value* al = getpath2(point, "args", kinds[k]);
+    voxgig_list* l = voxgig_is_list(al) ? voxgig_as_list(al) : NULL;
+    for (size_t i = 0; NULL != l && i < l->len; i++) {
+      if (v_str_eq(getp(l->items[i], "name"), key) &&
+          given(handle_arg(ctx, point, kinds[k], l->items[i]))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // How many of a point's path parameters the call's own argument names, under

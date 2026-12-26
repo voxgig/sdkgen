@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.pointCredential = pointCredential;
 exports.quickCalls = quickCalls;
 exports.quickCounts = quickCounts;
-exports.quickEntity = quickEntity;
+exports.quickEntities = quickEntities;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const ancestors_1 = require("./ancestors");
@@ -47,20 +47,25 @@ function topEntity(named) {
         named.find(({ e }) => null != (0, opShape_1.entityPrimaryOp)(e)) ??
         named[0];
 }
-function quickEntity(model) {
-    return topEntity(namedEntities(model))?.key ?? '';
+// The entity whose table a data consumer loads first, by key: its list needs no argument, if one's does.
+function tableEntity(named) {
+    const listed = named.filter(({ e }) => (0, opShape_1.entityOps)(e).includes('list'))
+        .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    return listed.find(({ e }) => 0 === (0, opShape_1.exampleRequired)(e, 'list').length) ?? listed[0];
+}
+function quickEntities(model) {
+    const named = namedEntities(model);
+    return { top: topEntity(named)?.key ?? '', data: tableEntity(named)?.key ?? '' };
 }
 // The calls each scope's quick starts make, across every target, which make a
 // subset: `top` the root README's, `readme` a target README's tutorial,
 // `surface` every call, since a consumer sets its credential once, and `data`
-// the first table a data consumer's notebook and README load, found as it finds
-// it, or, with no table, every call, since its credentials step serves them all.
+// the first table a data consumer loads, or, with none, every call as well.
 function quickCalls(model) {
-    const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
     const named = namedEntities(model);
     const top = topEntity(named);
+    const table = tableEntity(named);
     const nested = named.find(({ e }) => loadsNested(e));
-    const table = (0, jostraca_1.each)(entity).find((e) => null != e && null != e.name && false !== e.active && (0, opShape_1.entityOps)(e).includes('list'));
     const call = (at, opname) => opCall(at.name, at.e.op[opname], opname);
     const calls = (at, shown) => null == at ? [] : (0, opShape_1.entityOps)(at.e).filter((op) => shown.includes(op)).map((op) => call(at, op));
     const withNested = (calls) => null == nested ||
@@ -70,7 +75,7 @@ function quickCalls(model) {
         top: withNested(calls(top, ['list', 'load', String((0, opShape_1.entityPrimaryOp)(top?.e))])),
         readme: withNested(calls(named[0], (0, opShape_1.entityOps)(named[0]?.e))),
         surface,
-        data: null == table ? surface : [call({ name: String(table.name), e: table }, 'list')],
+        data: null == table ? surface : [call(table, 'list')],
     };
 }
 function quickCounts(calls) {

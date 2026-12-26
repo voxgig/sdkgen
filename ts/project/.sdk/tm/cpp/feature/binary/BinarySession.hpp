@@ -591,7 +591,12 @@ inline BinarySessionToken token(const BinarySessionCall& call) {
   t.dialect = call.def.dialect;
   Value id = getp(record, "id");
   if (!is_nullish(id)) t.match["id"] = BinaryResumeToken::matchText(id);
-  for (const auto& kv : BinaryResumeToken::matchOf(call.entity->match())) t.match[kv.first] = kv.second;
+  Value own = call.entity->match();
+  if (own.is_map()) for (const auto& kv : *own.as_map()) {
+    // A token's value form takes no list and no map in its match.
+    if (kv.second.is_undef() || kv.second.is_list() || kv.second.is_map()) continue;
+    t.match[kv.first] = BinaryResumeToken::matchText(kv.second);
+  }
   t.offset = 0 <= state.offset ? state.offset : 0;
   t.size = 0 <= state.size ? state.size : wholeOf(getp(record, "size"));
   t.url = state.location;

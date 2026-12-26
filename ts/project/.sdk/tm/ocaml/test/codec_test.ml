@@ -149,10 +149,19 @@ let named (list : value) : string list =
   | List r -> List.filter_map (function Str n -> Some n | p -> (match getp p "name" with Str n -> Some n | _ -> None)) !r
   | _ -> []
 
+(* Headers that state a transfer's length, range or condition. A value of a
+   test's own there would spoil it, so a point that requires one goes without. *)
+let transfer_headers = ["accept-encoding"; "content-length"; "if-match"; "if-none-match"; "if-range"; "range"]
+
 (* A value for each path parameter a point names and each field its selector
    requires; every call on a point is given these. *)
 let params (point : value) : (string * value) list =
-  List.fold_left (fun acc n -> if List.mem_assoc n acc then acc else acc @ [(n, Str "p1")]) []
+  let headers = match getp (getp point "args") "header" with List r -> !r | _ -> [] in
+  let gone = List.filter_map (fun arg ->
+      let name = get_str_d arg "name" "" in
+      let wire = match getp arg "orig" with Str o when o <> "" -> o | _ -> name in
+      if List.mem (String.lowercase_ascii wire) transfer_headers then Some name else None) headers in
+  List.fold_left (fun acc n -> if List.mem n gone || List.mem_assoc n acc then acc else acc @ [(n, Str "p1")]) []
     (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
 
 let action (point : value) : string option =
@@ -506,6 +515,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
                   if action wp = slot && slot_of ename op wp then
                     add (ename ^ "." ^ op ^ ": slot \"" ^ name ^ "\" round-trips offline, outside the record") (fun () ->
                         let (cl, ent) = offline wp [] in
+                        ent.e_match_set (jo (params point @ params wp));
                         let bytes = "offline " ^ name in
                         let got = (handle ent slot).bh_put (Sdk_binary.bytes ?type_:(get_str rb "media") bytes) in
                         check "entity" (got == ent);
@@ -550,9 +560,14 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
         jo [("status", vint_of (if meth = "GET" then 302 else 307)); ("statusText", Str "Found");
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
+  (* Where this SDK carries it, retry is on: it repeats no refusal. *)
+  let retrying = not (is_nullish (getp (getp (Sdk_config.make_config ()) "feature") "retry")) in
+  let feature () =
+    if retrying then jo [("retry", jo [("active", Bool true); ("delay", jo [("min", Num 1.)])])] else empty_map () in
   let client ?(self = false) want =
     make_client (Testutil.signed (Testutil.bound ~key:secret ~pass:secret
-                                    (jo [("base", Str api); ("system", jo [("fetch", fetch ~self)]);
+                                    (jo [("base", Str api); ("feature", feature ());
+                                         ("system", jo [("fetch", fetch ~self)]);
                                          ("clean", jo [("values", lst [Str secret])]);
                                          ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]))) in
   (* The credential where a listener may see it: where this API's own auth

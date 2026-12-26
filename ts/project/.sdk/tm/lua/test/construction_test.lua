@@ -202,8 +202,9 @@ end
 
 -- A request the server refuses as unauthorized, for a client of these options:
 -- the client, what it sent, and the message. Its operation declares the
--- scheme's name as an argument, which the match gives or not.
-local function answer_401(options, scheme, match)
+-- scheme's name as an argument, which the call's match gives or not, or that of
+-- the entity whose binary handle makes the call.
+local function answer_401(options, scheme, match, held)
   local wire
   local fetcher = function(_ctx, fullurl, fetchdef)
     wire = lowered(fullurl, fetchdef)
@@ -218,7 +219,8 @@ local function answer_401(options, scheme, match)
     args[where] = { { name = name, orig = name, kind = where } }
   end
   local point = { parts = {}, args = args, params = {}, alias = {}, transform = {} }
-  local ctx = utility.make_context({ opname = "list", point = point, reqmatch = match or {} }, client:get_root_ctx())
+  local ctx = utility.make_context({ opname = "list", point = point, reqmatch = match or {}, match = held,
+    ctrl = held ~= nil and { transfer = { slot = "", direction = "write" } } or nil }, client:get_root_ctx())
   for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
     local _, err = step(ctx)
     if err ~= nil then
@@ -1423,6 +1425,9 @@ describe("construction", function()
         local yields = where == "query" and i == 3
         assert.are.equal(yields and "KEYED01" or "CALL01", carried(argued, scheme), label .. ": an argument")
         assert.is_false(yields and registered(asked, "CALL01"), label .. ": what gave way was registered")
+        -- Through a binary handle, what the entity's match holds is the call's own.
+        local _, filed = answer_401(given, scheme, nil, { [name] = "HELD01" })
+        assert.are.equal(yields and "KEYED01" or "HELD01", carried(filed, scheme), label .. ": a handle's argument")
         sent = sent + (yields and 1 or 2)
       end
     end

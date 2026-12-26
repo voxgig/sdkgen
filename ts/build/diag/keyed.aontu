@@ -1,0 +1,55 @@
+
+main: kit: config: auth: { active: true, prefix: "", in: "query", name: "api_key" }
+main: kit: info: security: { type: "apiKey", in: "query", name: "api_key" }
+
+main: kit: entity: book: {
+  alias: field: {}
+  name: "book"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "`$STRING`" }
+    "title": { h: 'Title', n: "title", r: true, t: "`$STRING`" }
+  }
+  op: {
+    create: { name: "create", points: [ {
+      g: { params: [  ], query: [ { k: "query", n: "my_key", or: "api_key", r: true, t: "`$STRING`" } ] }
+      m: "POST", o: "/books", s: [ { lit: "books" } ], bf: ["title"]
+      q: { exist: ["my_key"] }
+      t: { req: "`reqdata`", res: "`body`" } } ] }
+    list: { name: "list", points: [ {
+      g: { params: [ { k: "param", n: "author_id", or: "author_id", r: true, t: "`$STRING`" } ], query: [ { k: "query", n: "my_key", or: "api_key", r: true, t: "`$STRING`" } ] }
+      m: "GET", o: "/authors/{author_id}/books", s: [ { lit: "authors" } { var: "author_id" } { lit: "books" } ]
+      q: { exist: ["author_id","my_key"] }
+      t: { req: "`reqdata`", res: "`body`" } } {
+      g: { params: [  ], query: [ { k: "query", n: "my_key", or: "api_key", r: true, t: "`$STRING`" } ] }
+      m: "GET", o: "/books", s: [ { lit: "books" } ]
+      q: { exist: ["my_key"] }
+      t: { req: "`reqdata`", res: "`body`" } } ] }
+    load: { name: "load", points: [{
+      g: { params: [  ], query: [ { k: "query", n: "my_key", or: "api_key", r: true, t: "`$STRING`" } ] }
+      m: "GET", o: "/books/latest", s: [ { lit: "books" } { lit: "latest" } ]
+      q: { exist: ["my_key"], "$action": "latest" }
+      t: { req: "`reqdata`", res: "`body`" } }
+ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`" } ], query: [ { k: "query", n: "my_key", or: "api_key", r: true, t: "`$STRING`" } ] }
+      m: "GET", o: "/books/{id}", s: [ { lit: "books" } { var: "id" } ]
+      q: { exist: ["id","my_key"] }
+      t: { req: "`reqdata`", res: "`body`" } } ] }
+  }
+}
+
+main: kit: flow: BasicBookFlow: {
+  entity: "book", kind: "basic", name: "BasicBookFlow"
+  step: [
+    { o: "create", i: { ref: "book_ref01" } }
+    { o: "list", i: { ref: "book_ref01" } }
+    { o: "load", i: { ref: "book_ref01", srcdatavar: "book_ref01_data", suffix: "_dt0" } }
+  ]
+}
+main: kit: entity: planet: active: false
+main: kit: entity: ambient: active: false
+main: kit: entity: history: active: false
+main: kit: entity: utility: active: false
+main: kit: entity: graph_ql: active: false
+main: kit: entity: console: active: false
+main: kit: entity: record: active: false

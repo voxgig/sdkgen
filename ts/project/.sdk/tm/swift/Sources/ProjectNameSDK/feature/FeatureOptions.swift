@@ -103,6 +103,13 @@ func fheaderSetDefault(_ headers: VMap?, _ name: String, _ value: String) {
   headers.entries[name] = .string(value)
 }
 
+// Names headers a feature wrote anew for this call: the cache leaves them out
+// of its key.
+func fpercall(_ ctx: Context, _ names: String...) {
+  let had = ctx.out["percall"] as? [String] ?? []
+  ctx.out["percall"] = had + names
+}
+
 // FresStatus extracts the numeric status from a transport-shaped response.
 func fresStatus(_ res: Value) -> (Int, Bool) {
   guard let rm = res.asMap, let raw = rm.entries["status"] else { return (0, false) }

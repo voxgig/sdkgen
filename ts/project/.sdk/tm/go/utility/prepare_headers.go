@@ -30,23 +30,19 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 	out = mediaHeaders(ctx.Point, out)
 
 	// A header argument replaces a default of the same name, whatever its case.
-	for _, arg := range callArgs(ctx, "header") {
-		if arg.val != nil {
-			wire := strings.ToLower(arg.wire)
-			core.DropHeaders(out, wire)
-			out[wire] = vs.Stringify(arg.val)
-		}
+	for _, arg := range carriedArgs(ctx, "header") {
+		wire := strings.ToLower(arg.wire)
+		core.DropHeaders(out, wire)
+		out[wire] = vs.Stringify(arg.val)
 	}
 
 	// A cookie argument travels in the cookie header, form serialized and
 	// percent-encoded, replacing a same-named cookie the caller's headers send.
 	names, pairs := []string{}, []string{}
-	for _, arg := range callArgs(ctx, "cookie") {
-		if arg.val != nil {
-			names = append(names, argCookieNames(arg)...)
-			if pair := cookiePair(arg.wire, arg.val); "" != pair {
-				pairs = append(pairs, pair)
-			}
+	for _, arg := range carriedArgs(ctx, "cookie") {
+		names = append(names, argCookieNames(arg)...)
+		if pair := cookiePair(arg.wire, arg.val); "" != pair {
+			pairs = append(pairs, pair)
 		}
 	}
 	if 0 < len(names) {
@@ -65,6 +61,20 @@ func prepareHeadersUtil(ctx *core.Context) map[string]any {
 	}
 
 	return out
+}
+
+// An argument that the entity's match holds gives way to the call's own headers.
+func carriedArgs(ctx *core.Context, kind string) []callArg {
+	own := []string{}
+	if nil != ctx.Ctrl {
+		own = cookieNames(SentCookies(ctx.Ctrl.Headers))
+		for name := range ctx.Ctrl.Headers {
+			own = append(own, placed("header", name))
+		}
+	}
+	return slices.DeleteFunc(callArgs(ctx, kind), func(arg callArg) bool {
+		return nil == arg.val || arg.held && slices.Contains(own, placed(kind, arg.wire))
+	})
 }
 
 // The cookie names an argument sends: a map's own keys as the pair sends
@@ -217,10 +227,10 @@ func namesIn(headers map[string]any, query map[string]any, path string) []string
 func OwnNames(ctx *core.Context) []string {
 	own := []string{}
 	for _, where := range []string{"header", "cookie"} {
-		for _, arg := range callArgs(ctx, where) {
-			if nil != arg.val && "cookie" == where {
+		for _, arg := range carriedArgs(ctx, where) {
+			if "cookie" == where {
 				own = append(own, cookieNames(cookieKeep(cookiePair(arg.wire, arg.val), nil))...)
-			} else if nil != arg.val {
+			} else {
 				own = append(own, placed(where, arg.wire))
 			}
 		}

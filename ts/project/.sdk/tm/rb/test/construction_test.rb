@@ -809,8 +809,9 @@ class ConstructionTest < Minitest::Test
 
   # A request the server refuses as unauthorized, for a client of these options:
   # the client, what it sent, and the message. Its operation declares the
-  # scheme's name as an argument, which the match gives or not.
-  def answer401(options, scheme = nil, match = nil)
+  # scheme's name as an argument, which the call's match gives or not, or that
+  # of the entity whose binary handle makes the call.
+  def answer401(options, scheme = nil, match = nil, held = nil)
     wire = nil
     fetcher = lambda do |_ctx, fullurl, fetchdef|
       wire = { "url" => fullurl, "headers" => lowered(fetchdef) }
@@ -825,7 +826,9 @@ class ConstructionTest < Minitest::Test
       args[where] = [{ "name" => name, "orig" => name, "kind" => where }]
     end
     point = { "parts" => [], "args" => args, "params" => [], "alias" => {}, "transform" => {} }
-    ctx = utility.make_context.call({ "opname" => "list", "point" => point, "reqmatch" => match }, client.get_root_ctx)
+    through = held.nil? ? {} : { "match" => held, "ctrl" => { "transfer" => { "slot" => "", "direction" => "write" } } }
+    ctx = utility.make_context.call({ "opname" => "list", "point" => point, "reqmatch" => match }.merge(through),
+      client.get_root_ctx)
     [utility.make_spec, utility.make_request, utility.make_response].each do |step|
       _, err = step.call(ctx)
       raise err unless err.nil?
@@ -1085,6 +1088,9 @@ class ConstructionTest < Minitest::Test
         yields = "query" == where_of(scheme) && 2 == i
         assert_equal yields ? "KEYED01" : "CALL01", carried(wire, scheme), ["an argument", own, wire].inspect
         refute yields && registered(client, "CALL01"), "what gave way was registered"
+        # Through a binary handle, what the entity's match holds is the call's own.
+        _, wire, = answer401(options.merge(own), scheme, nil, { name => "HELD01" })
+        assert_equal yields ? "KEYED01" : "HELD01", carried(wire, scheme), ["a handle", own, wire].inspect
         sent += yields ? 1 : 2
       end
     end

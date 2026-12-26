@@ -31,6 +31,12 @@ function accessors(client) {
 }
 
 
+// Headers that state a transfer's length, range or condition. A value of a
+// test's own there would spoil it, so a point that requires one goes without.
+const TRANSFER_HEADERS = ['accept-encoding', 'content-length', 'if-match', 'if-none-match', 'if-range',
+  'range']
+
+
 // What a call on a point needs: a value for each path parameter and each
 // field its selector requires (the match), and those with its action (the data).
 function needs(point) {
@@ -42,8 +48,11 @@ function needs(point) {
   for (const p of point.args?.params || []) {
     if ('string' === typeof p?.name) match[p.name] = 'p1'
   }
+  const left = (point.args?.header || [])
+    .filter((arg) => TRANSFER_HEADERS.includes(String(arg.orig || arg.name).toLowerCase()))
+    .map((arg) => arg.name)
   for (const name of point.select?.exist || []) {
-    match[name] = 'p1'
+    if (!left.includes(name)) match[name] = 'p1'
   }
   const action = point.select?.$action
   return { match, data: { ...match, ...(null == action ? {} : { $action: action }) } }
@@ -354,6 +363,7 @@ function storeCases(acc) {
             name: ename + '.' + opname + ': slot "' + slot + '" round-trips offline, outside the record',
             run: async () => {
               const { client, ent } = offline(point)
+              ent.match({ ...needs(reads[slot]).match, ...needs(point).match })
               const bytes = content('offline ' + slot)
               const got = await ent.binary(slot || undefined).put(
                 client.binary.bytes(new Uint8Array(bytes), { type: rb.media }))
@@ -527,6 +537,8 @@ describe('binary: origins', {
   const slots = ORIGINS
   const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
   const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
+  // Where this SDK carries it, retry is on: it repeats no refusal.
+  const retry = null == CONFIG.feature?.retry ? {} : { retry: { active: true, delay: { min: 1 } } }
   const tally = { refused: 0, followed: 0, leaked: 0 }
   const arrived = []
   let api
@@ -598,7 +610,8 @@ describe('binary: origins', {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
       const client = new ProjectNameSDK(atPath(signed({ base: apibase, ...credential(SECRET, SECRET),
-        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })))
+        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want },
+        feature: retry })))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)

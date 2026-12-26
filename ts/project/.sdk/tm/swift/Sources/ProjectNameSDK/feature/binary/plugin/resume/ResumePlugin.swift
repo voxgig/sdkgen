@@ -156,7 +156,9 @@ extension BinaryPlugin {
         throw invalid(ctx, "it is for another entity or slot")
       }
       // stringify orders the keys of a map, so the keys may come in any order.
-      if stringify(token.entries["match"] ?? .map(VMap())) != stringify(.map(match)) {
+      // The token an error carries is a cleaned copy, its match too.
+      let held = stringify(token.entries["match"] ?? .map(VMap()))
+      if held != stringify(.map(match)) && held != stringify(cleanUtil(ctx, .map(match))) {
         throw invalid(ctx, "it is for another record")
       }
       let etag = token.entries["etag"]?.asString

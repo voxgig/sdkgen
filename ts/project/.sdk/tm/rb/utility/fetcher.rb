@@ -696,7 +696,7 @@ module ProjectNameUtilities
 
     if sys_fetch.nil?
       trust, untrusted = ProjectNameUtilities.tls_trust(ctx)
-      return nil, untrusted if untrusted
+      return nil, ctx.make_error("fetch_tls", untrusted) if untrusted
       refused = ProjectNameUtilities.getonly_refusal(ctx, fullurl, fetchdef["method"])
       return nil, refused if refused
       own = ->(url, fdef) { ProjectNameUtilities::DefaultHttpFetch.call(url, fdef, trust, limits) }

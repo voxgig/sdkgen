@@ -135,9 +135,11 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         || !String.valueOf(slot).equals(token.get("slot"))) {
       throw invalid(ctx, "it is for another entity or slot");
     }
+    // The token an error carries is a cleaned copy, its match too.
     Object mine = match instanceof Map ? match : Map.of();
     Object theirs = token.get("match") instanceof Map ? token.get("match") : Map.of();
-    if (!canonical(theirs).equals(canonical(mine))) {
+    if (!canonical(theirs).equals(canonical(mine))
+        && !canonical(theirs).equals(canonical(ctx.utility.clean.apply(ctx, mine)))) {
       throw invalid(ctx, "it is for another record");
     }
     if (!strong(token.get("etag"))) {

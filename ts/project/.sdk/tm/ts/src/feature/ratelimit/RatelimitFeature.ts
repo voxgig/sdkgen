@@ -3,7 +3,6 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { bareOf } from '../../utility/OriginUtility'
 
 
 class RatelimitFeature extends BaseFeature {
@@ -34,11 +33,8 @@ class RatelimitFeature extends BaseFeature {
     const utility = ctx.utility
     const inner = utility.fetcher
 
-    // A request to another origin is not the API's to pace.
     utility.fetcher = async function (ctx2: any, url: string, fetchdef: any) {
-      if (null == bareOf(ctx2, url, fetchdef)) {
-        await self._acquire(ctx2, fetchdef?.signal)
-      }
+      await self._acquire(ctx2, fetchdef?.signal)
       return inner(ctx2, url, fetchdef)
     }
   }

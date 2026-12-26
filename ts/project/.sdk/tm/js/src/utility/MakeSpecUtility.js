@@ -2,7 +2,6 @@
 const { Spec } = require('../Spec')
 const { chosenMedia, declaredMedia } = require('./MediaUtility')
 const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
-const { serverUrl } = require('./OriginUtility')
 const { credentialNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -35,13 +34,8 @@ function makeSpec(ctx) {
   const preparePath = utility.preparePath
   const prepareAuth = utility.prepareAuth
 
-  const base = specBase(ctx)
-  if (base instanceof Error) {
-    return base
-  }
-
   ctx.spec = new Spec({
-    base,
+    base: option(ctx, OPTION.base),
     prefix: option(ctx, OPTION['path.prefix']),
     parts: point.parts,
     suffix: option(ctx, OPTION['path.suffix']),
@@ -112,30 +106,6 @@ function makeSpec(ctx) {
 
   return spec
 }
-
-// An operation that declares servers goes to the first, unless the caller
-// gave a base; any other goes to the client's base.
-/**
- * @param {Context} ctx
- * @returns {string | Error}
- */
-function specBase(ctx) {
-  /** @type {any} */
-  const point = ctx.point
-  const server = point?.servers?.[0]
-  if (null == server || false !== (option(ctx, DERIVED.server)?.base ?? true)) {
-    return option(ctx, OPTION.base)
-  }
-  const filled = serverUrl(ctx, server)
-  if (0 < filled.missing.length) {
-    return ctx.error('server_var_required', 'The server variable \'' + filled.missing[0] +
-      '\' is required: operation "' + ctx.op.name + '" is sent to ' + (server.template || server.url) +
-      ', which has no default for it. Pass it in the SDK option ' +
-      (OPTION['server.variable']?.path ?? 'server.variable') + '.')
-  }
-  return filled.url
-}
-
 
 module.exports = {
   makeSpec

@@ -8,8 +8,9 @@ import {
 
 import {
   canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
-  entityClassName, entityCollection, entityMatchItems,
+  entityClassName, entityCollection, entityMatchItems, omittedMembers,
 } from '@voxgig/sdkgen'
+import type { OmittedMembers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -87,24 +88,16 @@ function uniqueGoFields(members: { name: string }[]): string[] {
 }
 
 
-// Keep a member only when its name survives into a Go json tag; warn once per
-// dropped member so the omission is visible rather than a silent contract change.
-function skipUntaggable(member: any, typeName: string, log: any): boolean {
+// Keep a member only when its name survives into a Go json tag: encoding/json rejects any
+// other tag, and Go would then marshal the member under the struct field's name.
+function skipUntaggable(member: any, typeName: string, omitted: OmittedMembers): boolean {
   if (null == member || null == member.name) {
     return false
   }
   if (goTaggable(member.name)) {
     return true
   }
-  if (log && log.warn) {
-    log.warn({
-      point: 'entity-types-skip-field', typeName, field: member.name,
-      note: `go: field "${member.name}" of ${typeName} cannot be carried in a ` +
-        `Go json struct tag (encoding/json rejects the name, and Go would ` +
-        `silently marshal under the field name instead); omitted from the ` +
-        `typed model (still reachable via the runtime map)`,
-    })
-  }
+  omitted.skip(typeName, member.name)
   return false
 }
 
@@ -126,6 +119,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const entityColl = entityCollection(model)
 
   warnEntityTypeCollisions(entity, log, LANG)
+  const omitted = omittedMembers(log, LANG.name, 'their names fit no json tag')
 
   Folder({ name: 'entity' }, () => {
 
@@ -159,7 +153,7 @@ import (
 type ${Name} struct {
 `)
         const taggable = fields.filter(
-          (f: any) => skipUntaggable(f, Name, log))
+          (f: any) => skipUntaggable(f, Name, omitted))
         const fieldIdents = uniqueGoFields(taggable)
         taggable.forEach((f: any, i: number) => {
           Content(fieldLine(f.name, f.type, f.optional, fieldIdents[i]))
@@ -173,12 +167,13 @@ type ${Name} struct {
 
         const matchName = goMatchTypeName(ent, entityColl)
         const matchOf = null == owner ? 'the ' + ent.name + ' entity\'s match' : owner + '.MatchTyped'
-        Content(`// ${matchName} is what ${matchOf} holds: a field of the record or a path
-// parameter of a route. A name given more than one type is any.
+        Content(`// ${matchName} is what ${matchOf} holds: a field of the record, a path
+// parameter of a route, or another argument of a route that a binary handle
+// calls. A name given more than one type is any.
 type ${matchName} struct {
 `)
         const matchItems = entityMatchItems(ent).filter(
-          (it: any) => skipUntaggable(it, matchName, log))
+          (it: any) => skipUntaggable(it, matchName, omitted))
         const matchIdents = uniqueGoFields(matchItems)
         matchItems.forEach((it: any, i: number) => {
           const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
@@ -202,7 +197,7 @@ type ${matchName} struct {
 type ${typeName} struct {
 `)
           const taggableItems = items.filter(
-            (it: any) => skipUntaggable(it, typeName, log))
+            (it: any) => skipUntaggable(it, typeName, omitted))
           const itemIdents = uniqueGoFields(taggableItems)
           taggableItems.forEach((it: any, i: number) => {
             Content(fieldLine(it.name, it.type, it.optional, itemIdents[i], null != it.wire))
@@ -316,6 +311,8 @@ func typedSliceFrom[T any](v any) []T {
 
     })
   })
+
+  omitted.report()
 })
 
 

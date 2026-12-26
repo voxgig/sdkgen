@@ -1,6 +1,7 @@
 package JAVAPACKAGE.feature;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.time.ZoneOffset;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
+import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 
 // Automatic retry of transient failures with exponential backoff and
@@ -123,9 +125,15 @@ public class RetryFeature extends BaseFeature {
     return out;
   }
 
+  // The SDK's own refusals: another attempt would be refused the same way.
+  private static final List<String> REFUSED = Arrays.asList(
+      "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+      "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_test_block", "fetch_tls",
+      "hmac_body", "hmac_credential", "hmac_secret", "request_aborted");
+
   private boolean retryable(Object res, RuntimeException err) {
     if (err != null) {
-      return true;
+      return !(err instanceof SdkError && REFUSED.contains(((SdkError) err).code));
     }
     if (res == null) {
       return true;
@@ -216,6 +224,10 @@ public class RetryFeature extends BaseFeature {
     synchronized (this.lock) {
       this.attempts++;
       this.retries.add(entry);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000));
+      while (this.retries.size() > max) {
+        this.retries.remove(0);
+      }
     }
   }
 }

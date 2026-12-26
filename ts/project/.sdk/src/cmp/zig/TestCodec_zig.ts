@@ -138,6 +138,9 @@ ${CODEC_OPS.map((op, i) => `        ${0 === i ? '' : '} else '}if (std.mem.eql(u
     fn set(p: *anyopaque, val: Value) void {
         _ = of(p).asEntity().data(val);
         _ = of(p).asEntity().matchv(val);
+    }
+    fn matchv(p: *anyopaque, val: ?Value) Value {
+        return of(p).asEntity().matchv(val);
     }${handle}
     fn record(p: *anyopaque) Value {
         return of(p).asEntity().data(null);
@@ -150,6 +153,7 @@ ${CODEC_OPS.map((op, i) => `        ${0 === i ? '' : '} else '}if (std.mem.eql(u
             .ptr = @ptrCast(e),
             .op = op,
             .set = set,
+            .matchv = matchv,
             .record = record,
             .slots = &slots,
 ${null == session ? '' : `            .session = .{ .dialect = T.BINARY_SESSION.dialect, .send = send, .token = token, .@"resume" = resumed },
@@ -247,6 +251,8 @@ pub const CodecEntity = struct {
     ptr: *anyopaque,
     op: *const fn (*anyopaque, []const u8, Value, Value, sdk.OpWith) Out,
     set: *const fn (*anyopaque, Value) void,
+    // The entity's match, replaced by a value given.
+    matchv: *const fn (*anyopaque, ?Value) Value,
     record: *const fn (*anyopaque) Value,
     slots: []const SlotInfo,
     session: ?SessionOps = null,

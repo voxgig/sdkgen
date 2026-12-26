@@ -73,7 +73,7 @@ func (f *ValidateFeature) PreSpec(ctx *core.Context) {
 		return
 	}
 
-	payload := f.payload(ctx, opname)
+	payload := f.payload(ctx, opname, opspec)
 	checked, contenterrs := liftedContent(ctx, opspec, payload)
 	errs := f.check(ctx, payload, checked, "request", contenterrs)
 	if 0 == len(errs) || "report" == f.mode {
@@ -143,7 +143,7 @@ func (f *ValidateFeature) PreDone(ctx *core.Context) {
 	ctx.Result.Resdata = nil
 }
 
-func (f *ValidateFeature) payload(ctx *core.Context, opname string) map[string]any {
+func (f *ValidateFeature) payload(ctx *core.Context, opname string, opspec any) map[string]any {
 	body := "create" == opname || "update" == opname || "patch" == opname
 
 	base := ctx.Match
@@ -160,6 +160,9 @@ func (f *ValidateFeature) payload(ctx *core.Context, opname string) map[string]a
 	for k, v := range req {
 		out[k] = v
 	}
+	if utility.ThroughHandle(ctx) {
+		handlePayload(ctx, opspec, out)
+	}
 
 	// `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
 	// MakePoint reads it off this same argument and the request transformer
@@ -174,6 +177,31 @@ func (f *ValidateFeature) payload(ctx *core.Context, opname string) map[string]a
 		return utility.CanonicalRequest(ctx.Point, out)
 	}
 	return out
+}
+
+// A call through a handle takes its arguments from the entity's match, which
+// may hold one under the name it is sent by. One the spec does not name is
+// the slot's own: it is left out, for strict to find no unknown key.
+func handlePayload(ctx *core.Context, opspec any, out map[string]any) {
+	spec, _ := opspec.(map[string]any)
+	for _, kind := range []string{"query", "header", "cookie"} {
+		for _, arg := range utility.DeclaredArgs(ctx.Point, kind) {
+			name, _ := vs.GetProp(arg, "name").(string)
+			orig, _ := vs.GetProp(arg, "orig").(string)
+			if val := utility.HandleArg(ctx, ctx.Point, kind, arg); nil != val {
+				delete(out, orig)
+				delete(out, name)
+				if _, named := spec[name]; named {
+					out[name] = val
+				}
+			}
+		}
+	}
+	for _, pd := range core.ParamDefs(ctx.Point) {
+		if val := utility.ParamValue(ctx, ctx.Point, pd.Name); nil != val {
+			out[pd.Name] = val
+		}
+	}
 }
 
 func (f *ValidateFeature) entitySpec(ctx *core.Context) map[string]any {

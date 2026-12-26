@@ -4,7 +4,6 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { opAction, opFileKey, opKeys } from '../../utility/OpKeyUtility'
-import { apiOrigin, bareOf, originOf } from '../../utility/OriginUtility'
 
 
 class CostFeature extends BaseFeature {
@@ -48,8 +47,7 @@ class CostFeature extends BaseFeature {
     const inner = utility.fetcher
 
     utility.fetcher = async function (ctx2: any, url: string, fetchdef: any) {
-      return null != bareOf(ctx2, url, fetchdef) ? inner(ctx2, url, fetchdef) :
-        self._charge(ctx2, url, fetchdef, inner)
+      return self._charge(ctx2, url, fetchdef, inner)
     }
   }
 
@@ -116,7 +114,7 @@ class CostFeature extends BaseFeature {
     // An attempt still open when its operation ended was charged then.
     if (!pending.closed) {
       pending.open--
-      this._tally(ctx, pending, res, url)
+      this._tally(ctx, pending, res)
     }
     if (pending !== op) {
       this._commit(ctx, pending, null == op ?
@@ -137,8 +135,8 @@ class CostFeature extends BaseFeature {
 
 
   // Adds one attempt, priced by its answer where one was read.
-  _tally(this: any, ctx: any, pending: any, res: any, url?: string) {
-    const priced = this._price(ctx, res, url)
+  _tally(this: any, ctx: any, pending: any, res: any) {
+    const priced = this._price(ctx, res)
     const client: any = this._client
 
     pending.attempts++
@@ -260,14 +258,11 @@ class CostFeature extends BaseFeature {
   }
 
 
-  // Price one attempt: a header figure the API reported, else the rate table,
-  // else the flat unit. A redirect can leave the answer with another origin;
-  // one with no origin, which a transport given relative URLs reports, is the API's.
-  _price(this: any, ctx: any, res: any, url?: string): any {
+  // Price one attempt: a reported header figure, else the rate table, else
+  // the flat unit.
+  _price(this: any, ctx: any, res: any): any {
     const header = this._options.header
-    const answered = 'string' === typeof res?.url && '' !== res.url ? res.url : url
-    const foreign = null != answered && '' !== originOf(answered) && !apiOrigin(ctx, answered)
-    if ('string' === typeof header && '' !== header && !foreign) {
+    if ('string' === typeof header && '' !== header) {
       const v = this._header(res, header)
       if (null != v) {
         return { amount: v * this._perUnit(), source: 'header' }

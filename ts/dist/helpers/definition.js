@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.compileDefinition = compileDefinition;
 exports.assertMigrated = assertMigrated;
 exports.definitionFileName = definitionFileName;
 exports.definitionPath = definitionPath;
@@ -16,6 +17,7 @@ exports.indexPath = indexPath;
 exports.isLegacyPath = isLegacyPath;
 exports.migrateIncludes = migrateIncludes;
 const node_path_1 = __importDefault(require("node:path"));
+const aontu_1 = require("aontu");
 const utility_1 = require("../utility");
 const junk_1 = require("./junk");
 const EXT = '.aontu';
@@ -45,6 +47,15 @@ function definitionPathAny(fs, sdkfolder, kind, name) {
     }
     const legacy = legacyPath(current);
     return fs.existsSync(legacy) ? legacy : current;
+}
+// One item's own definition, compiled without the project's model.
+function compileDefinition(fs, path) {
+    const errs = [];
+    const model = new aontu_1.Aontu().generate(migrateIncludes(fs.readFileSync(path, 'utf8')), { path, errs });
+    if (0 < errs.length) {
+        throw new Error(errs.map((e) => e.msg || String(e)).join('\n'));
+    }
+    return model;
 }
 const LEGACY_INCLUDE_RE = /@([ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)\.aon"|'((?:[^'\\\r\n]|\\.)*)\.aon')/y;
 const INCLUDE_RE = /@([ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')/y;

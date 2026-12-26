@@ -38,6 +38,41 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     field.is_a?(String) && !["", "id"].include?(field) ? field : nil
   end
 
+  # The keys besides `id` a record is found by: declared field, then route
+  # parameter.
+  def self.own_id_fields(config, entity_name)
+    [declared_id_field(config, entity_name), route_id_field(config, entity_name)].compact.uniq - ["id"]
+  end
+
+  # The names of a route's path parameters, in order.
+  def self.path_params(point)
+    parts = ProjectNameStruct.getprop(point, "parts")
+    (parts.is_a?(Array) ? parts : []).map { |part| part.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
+  end
+
+  # The parameter the entity's own route ends in, else the one query parameter
+  # it requires. A route that ends in a literal gives its last parameter, where
+  # no operation has a better answer.
+  def self.route_id_field(config, entity_name)
+    fallback = nil
+    ["load", "remove", "update", "patch"].each do |opname|
+      points = ProjectNameStruct.getpath(config, ["entity", entity_name, "op", opname, "points"])
+      next unless points.is_a?(Array)
+      canonical = points.select { |pt| ProjectNameStruct.getpath(pt, ["select", "$action"]).nil? }
+      terminal = ->(pt) { (pt["parts"] || []).last.to_s.start_with?("{") }
+      best = (canonical.empty? ? points : canonical).each_with_index
+        .min_by { |pt, i| [terminal.call(pt) ? 0 : 1, (pt["parts"] || []).length, i] }&.first
+      next if best.nil?
+      names = path_params(best)
+      return names.last if terminal.call(best) && !names.empty?
+      query = ProjectNameStruct.getpath(best, ["args", "query"])
+      reqd = (query.is_a?(Array) ? query : []).select { |arg| true == arg["reqd"] }
+      return reqd[0]["name"].to_s if 1 == reqd.length
+      fallback ||= names.last
+    end
+    fallback || "id"
+  end
+
   def initialize
     super
     @version = "0.0.1"
@@ -65,8 +100,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ProjectNameStruct.walk(entity, ->(key, val, _parent, path) {
       if path.length == 2 && val.is_a?(Hash) && key
         val["id"] = key
-        id_field = ProjectNameTestFeature.declared_id_field(ctx.config, path[0])
-        val[id_field] = key unless id_field.nil?
+        declared = ProjectNameTestFeature.declared_id_field(ctx.config, path[0])
+        ProjectNameTestFeature.own_id_fields(ctx.config, path[0]).each do |id_field|
+          # A seed that says what its route's parameter holds keeps it.
+          val[id_field] = key if id_field == declared || val[id_field].nil?
+        end
       end
       val
     })
@@ -174,8 +212,9 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx.reqdata))
         if ent.is_a?(Hash)
           ent["id"] = id
-          id_field = ProjectNameTestFeature.declared_id_field(fctx.config, op.entity)
-          ent[id_field] = id if !id_field.nil? && ent[id_field].nil?
+          ProjectNameTestFeature.own_id_fields(fctx.config, op.entity).each do |id_field|
+            ent[id_field] = id if ent[id_field].nil?
+          end
           entmap[id.to_s] = ent if id.is_a?(String)
           ProjectNameStruct.delprop(ent, "$KEY")
           out = ProjectNameStruct.clone(ent)
@@ -362,8 +401,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # The record a slot point names by its path parameters. A point with none
   # names the entity's one record: the first by key, where more are held.
   def slot_record(ctx, op, entmap)
-    parts = ProjectNameStruct.getprop(ctx.point, "parts")
-    names = (parts.is_a?(Array) ? parts : []).map { |p| p.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
+    names = ProjectNameTestFeature.path_params(ctx.point)
     if names.empty?
       first = ProjectNameStruct.keysof(entmap).first
       ent = first.nil? ? nil : ProjectNameStruct.getprop(entmap, first)

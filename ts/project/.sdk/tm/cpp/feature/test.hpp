@@ -44,8 +44,11 @@ public:
                                     const std::vector<std::string>& path) -> Value {
         if (path.size() == 2 && val.is_map() && key.is_string()) {
           map_put(val, "id", key);
-          std::string idField = declaredIdField(config, path[0]);
-          if (!idField.empty()) map_put(val, idField, key);
+          std::string declared = declaredIdField(config, path[0]);
+          for (const std::string& idField : ownIdFields(config, path[0])) {
+            // A seed that says what its route's parameter holds keeps it.
+            if (idField == declared || is_nullish(getp(val, idField))) map_put(val, idField, key);
+          }
         }
         return val;
       });
@@ -393,20 +396,11 @@ private:
   // The record a slot point names by its path parameters. A point with none
   // names the entity's one record: the first by key, where more are held.
   Value slotRecord(CtxPtr ctx, const Value& entmap) {
-    Value parts = getp(ctx->point, "parts");
     Value args = vmap();
-    bool any = false;
-    if (parts.is_list()) {
-      for (const auto& part : *parts.as_list()) {
-        if (!part.is_string()) continue;
-        const std::string& p = part.as_string();
-        if (p.size() < 3 || '{' != p.front() || '}' != p.back()) continue;
-        std::string name = p.substr(1, p.size() - 2);
-        map_put(args, name, util::paramValue(ctx, ctx->point, name));
-        any = true;
-      }
+    for (const std::string& name : pathParams(ctx->point)) {
+      map_put(args, name, util::paramValue(ctx, ctx->point, name));
     }
-    if (!any) {
+    if (args.as_map()->empty()) {
       std::vector<std::string> keys = Struct::keysof(entmap);
       Value ent = keys.empty() ? Value::undef() : getp(entmap, Value(keys[0]));
       return ent.is_map() ? ent : Value::undef();
@@ -544,6 +538,57 @@ private:
     if (!field.is_string()) return "";
     std::string f = field.as_string();
     return "id" == f ? "" : f;
+  }
+
+  // The keys besides `id` a record is found by: declared field, then route
+  // parameter.
+  static std::vector<std::string> ownIdFields(const Value& config, const std::string& entityName) {
+    std::vector<std::string> out;
+    for (const std::string& f : {declaredIdField(config, entityName), routeIdField(config, entityName)}) {
+      if (!f.empty() && "id" != f && std::find(out.begin(), out.end(), f) == out.end()) out.push_back(f);
+    }
+    return out;
+  }
+
+  // The names of a route's path parameters, in order.
+  static std::vector<std::string> pathParams(const Value& point) {
+    std::vector<std::string> names;
+    Value parts = getp(point, "parts");
+    if (!parts.is_list()) return names;
+    for (const auto& part : *parts.as_list()) {
+      if (!part.is_string()) continue;
+      const std::string& p = part.as_string();
+      if (3 <= p.size() && '{' == p.front() && '}' == p.back()) names.push_back(p.substr(1, p.size() - 2));
+    }
+    return names;
+  }
+
+  // The parameter the entity's own route ends in, else the one query parameter
+  // it requires. A route that ends in a literal gives its last parameter, where
+  // no operation has a better answer.
+  static std::string routeIdField(const Value& config, const std::string& entityName) {
+    std::string fallback;
+    for (const char* opname : {"load", "remove", "update", "patch"}) {
+      Value points = Struct::getpath(config, {"entity", entityName, "op", opname, "points"});
+      if (!points.is_list()) continue;
+      Value canonical = vlist();
+      for (const auto& pt : *points.as_list()) {
+        if (is_nullish(getp(getp(pt, "select"), "$action"))) canonical.as_list()->push_back(pt);
+      }
+      Value best = pickPoint(canonical.as_list()->empty() ? points : canonical);
+      std::vector<std::string> names = pathParams(best);
+      if (pointTerminal(best) && !names.empty()) return names.back();
+      std::vector<std::string> reqd;
+      Value query = getp(getp(best, "args"), "query");
+      if (query.is_list()) {
+        for (const auto& arg : *query.as_list()) {
+          if (is_true(getp(arg, "reqd"))) reqd.push_back(as_str(getp(arg, "name")));
+        }
+      }
+      if (1 == reqd.size()) return reqd[0];
+      if (fallback.empty() && !names.empty()) fallback = names.back();
+    }
+    return fallback.empty() ? "id" : fallback;
   }
 
   // The key a list's response transform
@@ -707,8 +752,9 @@ private:
       if (ent.is_map()) {
         Struct::delprop(ent, Value("$body"));
         map_put(ent, "id", id);
-        std::string idField = declaredIdField(ctx->config, op->entity);
-        if (!idField.empty() && is_nullish(getp(ent, idField))) map_put(ent, idField, id);
+        for (const std::string& idField : ownIdFields(ctx->config, op->entity)) {
+          if (is_nullish(getp(ent, idField))) map_put(ent, idField, id);
+        }
         if (id.is_string()) map_put(entmap, id.as_string(), ent);
         Struct::delprop(ent, Value("$KEY"));
         Value out = respond(ctx, 200, Struct::clone(ent), Value::undef());

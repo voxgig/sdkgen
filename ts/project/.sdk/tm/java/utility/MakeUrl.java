@@ -58,7 +58,9 @@ public final class MakeUrl {
       url = url + "/";
     }
 
-    Map<String, Object> resmatch = new LinkedHashMap<>();
+    boolean handled = Param.throughHandle(ctx);
+    Map<String, Object> resmatch = handled && ctx.match != null
+        ? new LinkedHashMap<>(ctx.match) : new LinkedHashMap<>();
 
     // Sent with the request, never recorded as the entity's match.
     List<String> authquery = spec.authquery == null ? List.of() : spec.authquery;
@@ -109,7 +111,7 @@ public final class MakeUrl {
           url += qsep + pair;
           qsep = "&";
         }
-        if (!authquery.contains(key)) {
+        if (!handled && !authquery.contains(key)) {
           resmatch.put(key, val);
         }
       }

@@ -9,6 +9,7 @@
 # fully deterministic.
 
 require "minitest/autorun"
+require "date"
 require "json"
 require "digest"
 require "stringio"
@@ -40,6 +41,12 @@ module ProjectNameFeatureHarness
       "json" => -> { data },
       "headers" => h,
     }
+  end
+
+  # make_response as the SDK's own transport answers: the text it read, and
+  # the values it parsed from it.
+  def self.make_texted(text, headers = nil)
+    make_response(200, JSON.parse(text), headers).merge("body" => text, "unreadable" => false)
   end
 
   def self.default_server
@@ -180,7 +187,7 @@ module ProjectNameFeatureHarness
 
     # Run one operation through the mini pipeline (mirrors the generated
     # entity op fragment: hook, short-circuit, make*, hook, ...).
-    def op(opname: "load", entity: "widget", method: nil, path: nil, query: nil,
+    def op(opname: "load", entity: "widget", method: nil, path: nil, point: nil, query: nil,
            headers: nil, body: nil, ctrl: nil, reqmatch: nil, reqdata: nil)
       method ||= ProjectNameFeatureHarness.default_method(opname)
 
@@ -191,6 +198,7 @@ module ProjectNameFeatureHarness
         "reqmatch" => reqmatch || {},
         "reqdata" => reqdata || {},
       }, @rootctx)
+      ctx.point = point unless point.nil?
 
       fire(ctx, "PostConstructEntity")
 
@@ -296,6 +304,10 @@ end
 class FeatureTest < Minitest::Test
   H = ProjectNameFeatureHarness
 
+  # What a feature that lists its records on the client keeps of them. The
+  # default keeps a thousand.
+  MAX_CASES = [[3, 2, { "max" => 2 }], [3, 0, { "max" => 0 }], [1001, 1000, {}]].freeze
+
   def harness(features, server: nil, base: "http://api.test", headers: {})
     H::Harness.new(features, server: server, base: base, headers: headers)
   end
@@ -384,6 +396,17 @@ class FeatureTest < Minitest::Test
     res = h.op
     assert_equal 429, res["result"].status
     assert_equal "3", res["result"].headers["retry-after"]
+  end
+
+  def test_netsim_keeps_the_last_max_records
+    skip_unless_feature("netsim")
+    MAX_CASES.each do |records, kept, options|
+      h = harness([fspec("netsim", { "errorTimes" => 1, "failTimes" => 2 }.merge(options))])
+      records.times { h.op }
+      track = h.track(:@_netsim)
+      assert_equal [records, kept], [track["calls"], track["applied"].length]
+      assert_equal [503] * [kept, 1].min, track["applied"].first(1).map { |r| r["failStatus"] }
+    end
   end
 
   def test_netsim_inactive_does_not_wrap
@@ -494,6 +517,20 @@ class FeatureTest < Minitest::Test
     assert_equal 500, h.op["result"].status
   end
 
+  def test_retry_keeps_the_last_max_records
+    skip_unless_feature("retry")
+    MAX_CASES.each do |records, kept, options|
+      clock = H::Clock.new
+      server, = H.recording_server { |n, _fd| [H.make_response(n <= records ? 503 : 200, {}), nil] }
+      h = harness([fspec("retry", { "retries" => records, "minDelay" => 1, "factor" => 1,
+        "jitter" => false, "sleep" => clock.sleeper }.merge(options))], server: server)
+      assert_equal true, h.op["ok"]
+      track = h.track(:@_retry)
+      assert_equal [records, kept], [track["attempts"], track["retries"].length]
+      assert_equal [2] * [kept, 1].min, track["retries"].first(1).map { |r| r["attempt"] }
+    end
+  end
+
   def test_retry_does_not_retry_a_non_retryable_status
     skip_unless_feature("retry")
     server, calls = H.recording_server { |_n, _fd| [H.make_response(404), nil] }
@@ -527,6 +564,36 @@ class FeatureTest < Minitest::Test
     res = h.op
     assert_equal false, res["ok"]
     assert_equal 3, calls.length
+  end
+
+  def test_retry_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is
+    skip_unless_feature("retry")
+    once = [1, 0, 0]
+    thrice = [3, 2, 3]
+    { "fetch_getonly_block" => once, "fetch_tls" => once, "hmac_secret" => once, "request_aborted" => once,
+      "timeout" => thrice, "netsim_conn" => thrice, nil => thrice }.each do |code, want|
+      clock = H::Clock.new
+      server, calls = H.recording_server { |_n, _fd|
+        [nil, code.nil? ? RuntimeError.new("no answer") : ProjectNameError.new("no answer", code: code)]
+      }
+      h = harness([fspec("retry",
+        "retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => clock.sleeper)],
+        server: server)
+      _, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w", { "method" => "GET", "headers" => {} })
+      refute_nil err, code.inspect
+      records = (h.track(:@_retry) || { "retries" => [] })["retries"]
+      assert_equal want, [calls.length, records.length, clock.time], code.inspect
+    end
+  end
+
+  def test_retry_a_fingerprint_that_is_none_is_refused_once
+    skip_unless_feature("retry")
+    clock = H::Clock.new
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
+      "base" => "https://127.0.0.1:1", "auth" => { "active" => false }, "tls" => { "fingerprint" => "none" },
+      "feature" => { "retry" => { "active" => true, "sleep" => clock.sleeper } } }))
+    res = client.direct({ "path" => "/w" })
+    assert_equal ["fetch_tls", 0], [res["err"].code, clock.time]
   end
 
   def test_retry_honours_a_server_retry_after
@@ -700,6 +767,136 @@ class FeatureTest < Minitest::Test
     assert_equal 2, h.track(:@_cache)["bypass"]
   end
 
+  def test_cache_each_answer_has_a_body_of_its_own
+    skip_unless_feature("cache")
+    text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}}'
+    server, calls = H.recording_server { |_n, _fd| [H.make_texted(text.dup), nil] }
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    want = JSON.parse(text)
+    miss = h.op(path: "/w/1")
+    hit = h.op(path: "/w/1")
+    [miss, hit].each do |answer|
+      seen = answer["data"]
+      assert_equal want.inspect, seen.inspect
+      seen["list"][1]["deep"] = "changed"
+      seen["id"] << " changed"
+      answer["ctx"].response.body << " changed"
+      assert_equal want, h.op(path: "/w/1")["data"], "a change to one answer reached a later one"
+    end
+    assert_equal 1, calls.length
+    assert_equal text, h.op(path: "/w/1")["ctx"].response.body
+    h.feature("cache").instance_variable_get(:@store).each_value do |entry|
+      assert_nil entry["snapshot"]["data"], "the entry holds a parsed body beside the text"
+      assert_equal text.bytesize, entry["size"]
+    end
+  end
+
+  # Read from its text, the date would be a string.
+  def test_cache_values_come_back_as_the_transport_gave_them
+    skip_unless_feature("cache")
+    made = -> { { "id" => +"w1", "seen" => Date.new(2020, 1, 2), "list" => [1, { "deep" => true }] } }
+    ["not-used", '{"id":"w1","seen":"2020-01-02","list":[1,{"deep":true}]}'].each do |text|
+      seed = made.call
+      server, calls = H.recording_server { |_n, _fd| [H.make_response(200, seed).merge("body" => text), nil] }
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      2.times do
+        seen = h.op(path: "/w/1")["data"]
+        assert_equal made.call.inspect, seen.inspect
+        seen["list"][1]["deep"] = "changed"
+        seen["id"] << " changed"
+        assert_equal made.call, seed, "a change reached the transport's own value"
+      end
+      seed["id"] << " theirs"
+      assert_equal made.call.inspect, h.op(path: "/w/1")["data"].inspect
+      assert_equal 1, calls.length
+    end
+  end
+
+  def test_cache_keeps_what_a_wrapper_beneath_it_changed
+    skip_unless_feature("cache")
+    changes = {
+      "in place" => ->(res) { res["json"].call["name"] = "ours" },
+      "its own json" => ->(res) { res["json"] = -> { { "id" => "w1", "name" => "ours" } } },
+    }
+    changes.each do |how, change|
+      server, calls = H.recording_server do |_n, _fd|
+        res = H.make_texted('{"id":"w1","name":"theirs"}')
+        change.call(res)
+        [res, nil]
+      end
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      2.times { assert_equal({ "id" => "w1", "name" => "ours" }, h.op(path: "/w/1")["data"], how) }
+      assert_equal 1, calls.length, how
+    end
+  end
+
+  def test_cache_hands_on_unread_what_it_will_not_store
+    skip_unless_feature("cache")
+    long = "x" * 99
+    {
+      "a text over the bound" => [H.make_texted("\"#{long}\""), 0],
+      "no lifetime" => [H.make_texted('"x"', { "cache-control" => "no-store" }), 0],
+      # How long values are shows only once they are read.
+      "values over the bound" => [H.make_response(200, long), 1],
+    }.each do |what, (res, reads)|
+      want = res["json"].call
+      seen = 0
+      res["json"] = -> { seen += 1; want }
+      h = harness([fspec("cache", "ttl" => 10000, "size" => { "max" => 100 })], server: ->(*_args) { [res, nil] })
+      out, err = h.utility.fetcher.call(h.rootctx, "http://api.test/w/1", { "method" => "GET" })
+      assert_nil err, what
+      assert_equal reads, seen, what
+      assert_equal want, out["json"].call, what
+      assert_equal 1, h.track(:@_cache)["bypass"], what
+      assert_empty h.feature("cache").instance_variable_get(:@store), what
+    end
+  end
+
+  def test_cache_bounds_the_text_of_the_store
+    skip_unless_feature("cache")
+    sizes = { "/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101 }
+    calls = 0
+    server = ->(_fctx, url, _fd) {
+      calls += 1
+      [H.make_texted("\"#{"x" * (sizes[url.sub("http://api.test", "")] - 2)}\""), nil]
+    }
+    h = harness([fspec("cache", "ttl" => 10000, "size" => { "max" => 100 })], server: server)
+    [
+      ["/a", 1, 40], ["/b", 2, 80],
+      # The oldest goes, and the two newest stay.
+      ["/c", 3, 80], ["/b", 3, 80], ["/c", 3, 80],
+      # Longer than the bound by itself: handed on whole, and nothing goes.
+      ["/over", 4, 80], ["/b", 4, 80],
+      ["/large", 5, 90], ["/large", 5, 90], ["/b", 6, 40],
+    ].each_with_index do |(path, wanted, total), n|
+      assert_equal sizes[path] - 2, h.op(path: path)["data"].length, "read #{n}"
+      assert_equal [wanted, total], [calls, h.feature("cache").instance_variable_get(:@size)], "read #{n}"
+    end
+    assert_equal 1, h.track(:@_cache)["bypass"]
+  end
+
+  def test_cache_an_entry_gives_its_text_back
+    skip_unless_feature("cache")
+    clock = H::Clock.new
+    server, = H.recording_server { |n, _fd| [n == 9 ? H.make_response(500) : H.make_texted("\"#{n}\""), nil] }
+    h = harness([fspec("cache", "ttl" => 10000, "max" => 2, "now" => clock.now)], server: server)
+    [
+      ["load", "/a", 0, 3],
+      ["load", "/a", 20000, 3], # replaces the expired one
+      ["load", "/b", 0, 6],
+      ["load", "/c", 0, 6], # evicts /a
+      ["update", "/b", 0, 3],
+      ["update", "/c", 0, 0],
+      ["load", "/d", 0, 3],
+      ["load", "/e", 20000, 6],
+      ["load", "/d", 0, 3], # expired, and the read then failed
+    ].each do |opname, path, wait, total|
+      clock.advance(wait)
+      h.op(opname: opname, path: path)
+      assert_equal total, h.feature("cache").instance_variable_get(:@size), "#{opname} #{path}"
+    end
+  end
+
   def test_cache_a_body_that_declares_another_type_than_json_passes_by_unread
     skip_unless_feature("cache")
     sent = []
@@ -749,6 +946,34 @@ class FeatureTest < Minitest::Test
     h.op(path: "/w/1", headers: { "X-Tenant" => "tenant-b" })
     assert_equal 2, calls.length
     h.op(path: "/w/1", headers: { "x-tenant" => "tenant-b" })
+    assert_equal 2, calls.length
+  end
+
+  def test_cache_a_header_written_anew_for_each_call_stays_out_of_the_key
+    ["cache", "clienttrack", "telemetry"].each { |name| skip_unless_feature(name) }
+    # A feature, the names it gives its headers, and a header of the caller's.
+    [
+      ["clienttrack", {}, "X-Client-Id"],
+      ["clienttrack", { "request" => "X-Call" }, "X-Request-Id"],
+      ["telemetry", {}, "X-Mine"],
+      ["telemetry", { "trace" => "X-A", "span" => "X-B", "parent" => "X-C" }, "traceparent"],
+    ].each do |name, headers, own|
+      server, calls = H.recording_server
+      h = harness([fspec("cache", "ttl" => 10000), fspec(name, "headers" => headers)], server: server)
+      sent = [{}, {}, { own => "a" }, { own => "b" }, { own => "b" }].map do |mine|
+        h.op(path: "/w/1", headers: mine)
+        calls.length
+      end
+      assert_equal [1, 1, 2, 3, 3], sent, "#{name} beside #{own}"
+    end
+  end
+
+  def test_cache_idempotency_keys_keep_two_equal_writes_apart
+    ["cache", "idempotency"].each { |name| skip_unless_feature(name) }
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "methods" => ["GET", "POST"]), fspec("idempotency")], server: server)
+    h.op(opname: "create", path: "/w")
+    h.op(opname: "create", path: "/w")
     assert_equal 2, calls.length
   end
 
@@ -983,6 +1208,18 @@ class FeatureTest < Minitest::Test
     t = h.track(:@_telemetry)
     assert_equal false, t["spans"][0]["ok"]
     assert_equal 0, t["active"]
+  end
+
+  def test_telemetry_keeps_the_last_max_spans
+    skip_unless_feature("telemetry")
+    MAX_CASES.each do |records, kept, options|
+      exported = 0
+      h = harness([fspec("telemetry", { "exporter" => ->(_span) { exported += 1 } }.merge(options))])
+      records.times { |n| h.op(entity: "w#{n + 1}") }
+      track = h.track(:@_telemetry)
+      assert_equal [records, kept, 0], [exported, track["spans"].length, track["active"]]
+      assert_equal ["w2.load"] * [kept, 1].min, track["spans"].first(1).map { |s| s["name"] }
+    end
   end
 
   def test_telemetry_injected_idgen_and_clock
@@ -1363,6 +1600,71 @@ class FeatureTest < Minitest::Test
 
 
   # === paging ===
+
+  # What the config says of a list's paging, the answer the list gets, the
+  # requests it sends and the record it leaves.
+  PAGING_CASES = JSON.parse(<<~'JSON')
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+  JSON
+
+  # A point as the generated config writes it.
+  def paging_point(c)
+    query = (c["query"] || []).map { |name| { "name" => name, "orig" => name, "kind" => "query" } }
+    transform = { "res" => "`body.items`" }
+    transform["page"] = c["page"].transform_values { |path| "`#{path}`" } if c["page"]
+    point = { "kind" => "http", "method" => "GET", "args" => { "query" => query }, "transform" => transform }
+    c["fields"] ? point.merge("method" => "POST", "fields" => c["fields"]) : point
+  end
+
+  PAGING_CASES.each do |c|
+    define_method("test_paging_#{c["name"].tr(" ", "_")}") do
+      skip_unless_feature("paging")
+      server, calls = H.recording_server { |_n, _fd|
+        [H.make_response(200, c["res"], c["headers"] || {}), nil]
+      }
+      h = harness([fspec("paging", c["options"] || {})], server: server)
+      pg = {}
+      c["urls"].each_with_index do |url, n|
+        point = paging_point(c)
+        h.op(opname: "list", method: point["method"], path: "/w", point: point,
+          body: c["body"]&.dup, ctrl: { "paging" => pg })
+        assert_equal "http://api.test" + url, calls[n]["url"]
+        assert_equal c["bodies"][n], JSON.parse(calls[n]["fetchdef"]["body"]) if c["bodies"]
+        assert_equal c["paging"], pg.slice(*c["paging"].keys) if 0 == n
+      end
+    end
+  end
 
   def test_paging_stamps_page_limit_and_reads_header_signals
     skip_unless_feature("paging")

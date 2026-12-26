@@ -1,7 +1,9 @@
 #include "result_body.hpp"
 
+#include <algorithm>
 #include <string>
 
+#include "binary.hpp"
 #include "media.hpp"
 #include "transfer.hpp"
 #include "../core/sdk.hpp"
@@ -66,7 +68,78 @@ void errorPreview(CtxPtr ctx, const ResponsePtr& response) {
   response->jsonFunc = [parsed]() { return parsed; };
 }
 
+// An event stream's text as the record. JSON sent under this type is read as JSON.
+void readEvents(CtxPtr ctx) {
+  ResponsePtr response = ctx->response;
+  ResultPtr result = ctx->result;
+  Value given = Value::undef();
+  try {
+    if (response->jsonFunc) given = response->jsonFunc();
+  } catch (const std::exception&) {
+  }
+  if (!is_nullish(given)) {
+    result->body = given;
+    if (response->body.is_string()) result->text = response->body;
+    return;
+  }
+  Value text = readText(ctx);
+  result->body = vmap({ { RAW_BODY, text } });
+  result->text = text;
+}
+
 }  // namespace
+
+SdkErrorPtr bodyTooLarge(CtxPtr ctx, const std::string& code, std::size_t max,
+                         const std::string& declared) {
+  return ctx->makeError(code, "response: body " + (declared.empty() ? std::string("is longer than")
+    : "of " + declared + " bytes exceeds") + " " + optionPath("limit.buffer") + " (" +
+    std::to_string(max) + " bytes)");
+}
+
+// Refused past the bound by its declared length, then by its count. A list is
+// the body in chunks.
+Value readText(CtxPtr ctx) {
+  const std::string code = "response_too_large";
+  std::size_t max = maxBuffer(ctx);
+  ResponsePtr response = ctx->response;
+  std::string length = headerValue(response->headers, "content-length");
+  std::size_t from = length.find_first_not_of(" \t");
+  std::size_t to = length.find_last_not_of(" \t");
+  length = std::string::npos == from ? "" : length.substr(from, to - from + 1);
+  bool digits = !length.empty() && std::all_of(length.begin(), length.end(),
+    [](char c) { return ascii::digit(c); });
+  if (digits) {
+    std::string trimmed = length.substr(std::min(length.find_first_not_of('0'), length.size() - 1));
+    std::string bound = std::to_string(max);
+    if (trimmed.size() > bound.size() || (trimmed.size() == bound.size() && trimmed > bound)) {
+      throw bodyTooLarge(ctx, code, max, trimmed);
+    }
+  }
+  const Value& body = response->body;
+  std::string bytes;
+  if (body.is_list()) {
+    auto chunks = body.as_list();
+    for (const Value& chunk : *chunks) {
+      bytes += chunk.is_string() ? chunk.as_string() : Struct::jsonify(chunk);
+    }
+  } else if (body.is_string()) {
+    bytes = body.as_string();
+  } else if (!is_nullish(body)) {
+    bytes = Struct::jsonify(body);
+  }
+  if (max < bytes.size()) throw bodyTooLarge(ctx, code, max, "");
+  return Value(bytes);
+}
+
+bool isEventAnswer(CtxPtr ctx, int status, const Value& headers) {
+  return !(ctx->op && "list" == ctx->op->name) && !isRawResponse(ctx->point) &&
+    isEventStream(status, headers);
+}
+
+bool isEventRecord(CtxPtr ctx) {
+  return ctx->result && ctx->response && getp(ctx->result->body, RAW_BODY).is_string() &&
+    isEventAnswer(ctx, ctx->result->status, ctx->response->headers);
+}
 
 ResultPtr resultBody(CtxPtr ctx) {
   ResponsePtr response = ctx->response;
@@ -83,6 +156,11 @@ ResultPtr resultBody(CtxPtr ctx) {
     if (response && isRawResponse(ctx->point) && is_true(getp(getp(ctx->point, "response"), "binary")) &&
         400 <= result->status && response->stream.is_injector()) {
       errorPreview(ctx, response);
+    }
+    if (response && !result->err && !is_nullish(response->body) &&
+        isEventAnswer(ctx, result->status, response->headers)) {
+      readEvents(ctx);
+      return result;
     }
     if (response && response->jsonFunc && !is_nullish(response->body)) {
       result->body = response->jsonFunc();

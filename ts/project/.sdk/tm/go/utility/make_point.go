@@ -66,15 +66,25 @@ func unfilledParams(ctx *core.Context, point map[string]any) []string {
 }
 
 // Whether the call or its entity holds a select.exist key of a point: one of
-// the point's path parameters wherever ParamValue would find it, any other
-// key in the call's argument or the entity's selector.
+// the point's path parameters wherever ParamValue would find it, any other key
+// in the call's argument, the entity's selector or what a handle's call takes.
 func present(ctx *core.Context, reqselector, selector map[string]any, point map[string]any, key string) bool {
 	for _, pd := range core.ParamDefs(point) {
 		if pd.Name == key {
 			return nil != ParamValue(ctx, point, key)
 		}
 	}
-	return nil != vs.GetProp(reqselector, key) || nil != vs.GetProp(selector, key)
+	if nil != vs.GetProp(reqselector, key) || nil != vs.GetProp(selector, key) {
+		return true
+	}
+	for _, kind := range []string{"query", "header", "cookie"} {
+		for _, arg := range DeclaredArgs(point, kind) {
+			if key == vs.GetProp(arg, "name") && nil != HandleArg(ctx, point, kind, arg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // How many of a point's path parameters the call's own argument names, under

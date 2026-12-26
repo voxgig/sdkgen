@@ -7,6 +7,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { SCAFFOLD } from './actionharness'
+import { PAGING_CASES } from './pagingcases'
 
 
 const PAGING_SOURCE: Record<string, string> = {
@@ -32,14 +33,41 @@ const PAGING_SOURCE: Record<string, string> = {
   zig: 'feature/paging.zig',
 }
 
+const PAGING_SUITE: Record<string, string> = {
+  c: 'tests/feature_test.c',
+  clojure: 'test/sdk/test/feature.clj',
+  cpp: 'test/feature_test.cpp',
+  csharp: 'test/FeatureTest.cs',
+  elixir: 'test/feature_test.exs',
+  go: 'test/feature_test.go',
+  java: 'test/FeatureTest.java',
+  js: 'test/feature.test.js',
+  kotlin: 'test/FeatureTest.kt',
+  lua: 'test/feature_test.lua',
+  ocaml: 'test/t_feature.ml',
+  perl: 't/feature.t',
+  php: 'test/FeatureTest.php',
+  py: 'test/test_feature.py',
+  rb: 'test/feature_test.rb',
+  rust: 'tests/feature_test.rs',
+  scala: 'sdktest/SdkTestMain.scala',
+  swift: 'Tests/ProjectNameSDKTests/FeatureTest.swift',
+  ts: 'test/feature.test.ts',
+  zig: 'test/feature_test.zig',
+}
+
 const NO_FEATURES = ['go-cli', 'go-mcp', 'py-data']
 
 
-function source(target: string): string {
-  const rel = PAGING_SOURCE[target]
+function template(target: string, rel: string): string {
   const path = Path.join(SCAFFOLD, 'tm', target, ...rel.split('/'))
-  ok(Fs.existsSync(path), target + ': no paging source at ' + rel)
+  ok(Fs.existsSync(path), target + ': no template at ' + rel)
   return Fs.readFileSync(path, 'utf8')
+}
+
+
+function source(target: string): string {
+  return template(target, PAGING_SOURCE[target])
 }
 
 
@@ -77,12 +105,32 @@ describe('paging parity', () => {
       const lines = src.split('\n')
       return !lines.some((line: string, i: number) => {
         if (!PAGE_PARAM.test(line)) return false
-        // The selection wraps in the wordier ports.
-        return lines.slice(i, i + 8).join('\n').includes('nextPage')
+        // A port reads it above the write or in it, and the selection wraps in
+        // the wordier ones.
+        return lines.slice(Math.max(0, i - 8), i + 8).join('\n').includes('nextPage')
       })
     })
     deepStrictEqual(missing, [],
       'ports not reading nextPage where the page parameter is set')
+  })
+
+
+  test('every port reads where the model says a list puts the parts of a page', () => {
+    const missing = Object.keys(PAGING_SOURCE)
+      .filter((t: string) => !/transform\W+page\b/.test(source(t)))
+    deepStrictEqual(missing, [], 'ports not reading the page transform')
+  })
+
+
+  test('every port drives a list by what the config says of its paging', () => {
+    deepStrictEqual(Object.keys(PAGING_SUITE).sort(), Object.keys(PAGING_SOURCE).sort())
+    const missing = Object.keys(PAGING_SUITE).flatMap((t: string) => {
+      const suite = template(t, PAGING_SUITE[t])
+      return PAGING_CASES
+        .filter((c: any) => !new RegExp(`["']${c.name}\\\\?["']`).test(suite))
+        .map((c: any) => t + ': ' + c.name)
+    })
+    deepStrictEqual(missing, [], 'suites without a case')
   })
 
 

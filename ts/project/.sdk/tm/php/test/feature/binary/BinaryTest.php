@@ -192,8 +192,8 @@ class BinaryTest extends TestCase
         fwrite(STDOUT, "\n");
         if (self::noSlot() && [] === self::sessions()) {
             fwrite(STDOUT, 'binary: skipped, ' . self::NOSLOT . "\n");
-            foreach (['binary: ran', 'binary: store ran', 'binary: resume ran', 'binary: session ran',
-                'binary: hardening ran', 'binary: transport ran'] as $line) {
+            foreach (['binary: ran', 'binary: store ran', 'binary: arguments ran', 'binary: resume ran',
+                'binary: session ran', 'binary: hardening ran', 'binary: transport ran'] as $line) {
                 fwrite(STDOUT, "{$line} 0 case(s), 0 failed\n");
             }
         } else {
@@ -202,6 +202,8 @@ class BinaryTest extends TestCase
             foreach ([
                 ['binary: ran', 'binary: skipped', self::$ran, self::$failed, $any],
                 ['binary: store ran', 'binary: store skipped', self::$storeRan, self::$storeFailed, $read],
+                ['binary: arguments ran', 'binary: arguments skipped', self::$argRan, self::$argFailed,
+                    isset(self::argumentCases()[self::UNARGUED]) ? self::UNARGUED : null],
                 ['binary: hardening ran', 'binary: hardening skipped', self::$hardRan, self::$hardFailed, $any],
                 ['binary: transport ran', 'binary: transport skipped', self::$wireRan, self::$wireFailed, $any],
                 ['binary: resume ran', 'binary: resume skipped', self::$resumeRan, self::$resumeFailed, $read],
@@ -456,17 +458,31 @@ class BinaryTest extends TestCase
         }
     }
 
-    private static function client(array $opts = [], array $sdkopts = []): ProjectNameSDK
+    private static function client(array $opts = [], array $sdkopts = [], array $feature = []): ProjectNameSDK
     {
         return new ProjectNameSDK(ProjectNameTestRunner::atPath(array_merge(['base' => self::$base, 'auth' => ['active' => false]], $sdkopts,
-            ['feature' => ['binary' => array_merge(['active' => true], $opts)]])));
+            ['feature' => array_merge(['binary' => array_merge(['active' => true], $opts)], $feature)])));
+    }
+
+    // What a slot's entity holds: what the endpoint requires, less each header a
+    // transfer sets where it is the operation's only one, taken whatever the match lacks.
+    private static function matchOf(array $slot): array
+    {
+        $out = self::params($slot['point']);
+        foreach (1 < count(self::opPoints($slot['entity'], $slot['op'])) ? [] :
+            self::declared($slot['point'], 'header') as $arg) {
+            if (self::setHeader((string)($arg['orig'] ?? $arg['name']))) {
+                unset($out[$arg['name']]);
+            }
+        }
+        return $out;
     }
 
     private static function handle(ProjectNameSDK $sdk, array $slot): array
     {
         $ent = $sdk->{$slot['accessor']}();
-        $ent->data_set(self::params($slot['point']));
-        $ent->match_set(self::params($slot['point']));
+        $ent->data_set(self::matchOf($slot));
+        $ent->match_set(self::matchOf($slot));
         return [$ent, '' === $slot['slot'] ? $ent->binary() : $ent->binary($slot['slot'])];
     }
 
@@ -971,6 +987,14 @@ class BinaryTest extends TestCase
         return $out;
     }
 
+    // The handle that writes a slot, on an entity whose match serves its read too.
+    private static function storing(ProjectNameSDK $sdk, array $slot, array $read): mixed
+    {
+        [$ent, $h] = self::handle($sdk, $slot);
+        $ent->match_set(array_merge(self::matchOf($read), self::matchOf($slot)));
+        return $h;
+    }
+
     // A test client whose slot holds the seed, served as the point declares.
     private static function offline(array $slot, array $extra = []): ProjectNameSDK
     {
@@ -1100,7 +1124,7 @@ class BinaryTest extends TestCase
                 return;
             case 'put':
                 $sdk = self::offline($read);
-                [, $h] = self::handle($sdk, $slot);
+                $h = self::storing($sdk, $slot, $read);
                 $h->bytes();
                 $before = $h->info()['etag'];
                 $this->assertSame(412, self::refused(fn () => $h->put($sdk->binary()->bytes($content),
@@ -1113,17 +1137,360 @@ class BinaryTest extends TestCase
                 return;
             case 'put-digest':
                 $sdk = self::offline($read);
-                [, $h] = self::handle($sdk, $slot);
+                $h = self::storing($sdk, $slot, $read);
                 $h->put($sdk->binary()->bytes($content), ['digest' => 'sha-256']);
                 $this->assertSame($content, $h->bytes());
                 return;
             case 'put-stream':
                 $sdk = self::offline($read);
-                [, $h] = self::handle($sdk, $slot);
+                $h = self::storing($sdk, $slot, $read);
                 $h->put($sdk->binary()->stream([substr($content, 0, 3), substr($content, 3)]));
                 $this->assertSame($content, $h->bytes());
                 return;
         }
+    }
+
+    // Each call through a slot's handle takes the query, header and cookie
+    // arguments of its endpoint from the entity's match. The transport is
+    // scripted: it keeps what each request carried of them.
+
+    // Headers that a transfer, or a feature that is on, sends by itself.
+    private const SET_HEADERS = ['accept', 'accept-encoding', 'content-digest', 'content-length', 'content-type',
+        'cookie', 'idempotency-key', 'if-match', 'if-none-match', 'if-range', 'range', 'repr-digest',
+        'traceparent', 'user-agent', 'x-client-id', 'x-request-id', 'x-span-id', 'x-trace-id'];
+    private const UNARGUED = 'this SDK declares no binary slot that takes an argument outside its path';
+    private static int $argRan = 0;
+    private static int $argFailed = 0;
+
+    private static function declared(?array $point, string ...$kinds): array
+    {
+        return array_merge(...array_map(fn ($kind) => $point['args'][$kind] ?? [], $kinds));
+    }
+
+    // Whether the client, a transfer, or a feature that is on, sends a header by itself.
+    private static function setHeader(string $name): bool
+    {
+        $own = array_keys(ProjectNameConfig::shared_config()['options']['headers'] ?? []);
+        return in_array(strtolower($name), array_map('strtolower', [...self::SET_HEADERS, ...$own]), true);
+    }
+
+    // A value of its own for the nth argument, where its type is a plain one.
+    private static function plainValue(array $arg, int $n): mixed
+    {
+        return match (preg_replace('/[^A-Z]/', '', (string)($arg['type'] ?? ''))) {
+            'STRING', 'ANY' => 'a' . $n,
+            'INTEGER', 'NUMBER' => 10 + $n,
+            default => null,
+        };
+    }
+
+    // The arguments an endpoint takes outside its path that hold one plain value,
+    // each by a name no other one has.
+    private static function slotArgs(?array $point): array
+    {
+        $out = [];
+        $names = array_column(self::declared($point, 'params', 'query', 'header', 'cookie'), 'name');
+        foreach (['query', 'header', 'cookie'] as $kind) {
+            foreach (self::declared($point, $kind) as $arg) {
+                $wire = (string)($arg['orig'] ?? $arg['name']);
+                $value = self::plainValue($arg, count($out));
+                if (null !== $value && 1 === count(array_keys($names, $arg['name'], true)) &&
+                    !('header' === $kind && self::setHeader($wire))) {
+                    $out[] = ['kind' => $kind, 'name' => $arg['name'], 'wire' => $wire, 'value' => $value,
+                        'needed' => in_array($arg['name'], $point['select']['exist'] ?? [], true)];
+                }
+            }
+        }
+        return $out;
+    }
+
+    private static function changed(array $arg): array
+    {
+        return array_merge($arg, ['value' => is_int($arg['value']) ? $arg['value'] + 100 : $arg['value'] . 'x']);
+    }
+
+    private static function named(array $args): array
+    {
+        return array_column($args, 'value', 'name');
+    }
+
+    // What a request carries under any name of these arguments, and what it is to.
+    private static function carried(string $url, array $headers, array $args): array
+    {
+        $out = [];
+        $note = function (string $kind, string $name, string $value) use ($args, &$out): void {
+            $key = fn (string $one): string => 'header' === $kind ? strtolower($one) : $one;
+            foreach ('header' === $kind && self::setHeader($name) ? [] : $args as $arg) {
+                if (in_array($key($name), [$key($arg['name']), $key($arg['wire'])], true)) {
+                    $out[] = "{$kind} {$key($name)}={$value}";
+                    return;
+                }
+            }
+        };
+        foreach (array_filter(explode('&', (string)parse_url($url, PHP_URL_QUERY))) as $pair) {
+            $note('query', ...array_map('rawurldecode', array_pad(explode('=', $pair, 2), 2, '')));
+        }
+        foreach ($headers as $name => $value) {
+            $note('header', (string)$name, (string)$value);
+            foreach ('cookie' === strtolower((string)$name) ? explode(';', (string)$value) : [] as $pair) {
+                $note('cookie', ...array_pad(explode('=', trim($pair), 2), 2, ''));
+            }
+        }
+        sort($out);
+        return $out;
+    }
+
+    private static function expected(array $args): array
+    {
+        $out = array_map(fn ($arg) => $arg['kind'] . ' ' .
+            ('header' === $arg['kind'] ? strtolower($arg['wire']) : $arg['wire']) . '=' . $arg['value'], $args);
+        sort($out);
+        return $out;
+    }
+
+    // The points of an operation, those of one action alone where it is given.
+    private static function opPoints(string $entity, string $opname, ?string $slot = null): array
+    {
+        $points = ProjectNameConfig::shared_config()['entity'][$entity]['op'][$opname]['points'] ?? [];
+        return array_values(array_filter($points,
+            fn ($p) => null === $slot || $slot === (string)($p['select']['$action'] ?? '')));
+    }
+
+    // The slot's handle on an entity that holds `match` alone, and what each
+    // request carried. A read is cut short at each of `cuts` in turn, or
+    // answered by a record.
+    private static function argued(array $slot, array $args, array $match, array $with = []): array
+    {
+        $file = self::hfile();
+        $sent = new \ArrayObject();
+        $cuts = $with['cuts'] ?? [];
+        $fetch = function (string $url, array $def) use ($slot, $args, $file, $sent, &$cuts, $with): array {
+            $headers = $def['headers'] ?? [];
+            $sent[] = self::carried($url, $headers, $args);
+            if (true === ($with['record'] ?? null) || 'load' !== $slot['op']) {
+                return [self::json('{"id":"p1"}'), null];
+            }
+            $asked = 1 === preg_match('/^bytes=(\d+)-(\d+)$/', (string)(array_change_key_case($headers)['range'] ?? ''), $m);
+            $start = $asked ? (int)$m[1] : 0;
+            $part = substr($file, $start, $asked ? (int)$m[2] - $start + 1 : null);
+            $out = ['content-type' => $slot['point']['response']['media'] ?? 'application/octet-stream',
+                'content-length' => (string)strlen($part), 'etag' => self::ETAG];
+            if ($asked) {
+                $out['content-range'] = sprintf('bytes %d-%d/%d', $start, $start + strlen($part) - 1, strlen($file));
+            }
+            return [self::answer($asked ? 206 : 200, $out, substr($part, 0, array_shift($cuts))), null];
+        };
+        $sdk = self::client($with['opts'] ?? [], ['base' => 'http://api.test', 'system' => ['fetch' => $fetch]] +
+            (isset($with['params']) ? ['params' => $with['params']] : []), $with['feature'] ?? []);
+        $ent = $sdk->{$slot['accessor']}();
+        $ent->match_set($match);
+        $h = '' === $slot['slot'] ? $ent->binary() : $ent->binary($slot['slot']);
+        $send = fn (?array $ctrl = null) => 'load' === $slot['op'] ? $h->bytes(null, $ctrl) :
+            $h->put($sdk->binary()->bytes($file), null, $ctrl);
+        return [$sent, $ent, $h, $send];
+    }
+
+    // The slots that take one, where no other endpoint of the operation serves
+    // the slot, each with the cases it has.
+    public static function argumentCases(): array
+    {
+        $out = [];
+        foreach (array_merge(self::found()['read'], self::found()['write']) as $slot) {
+            $args = self::slotArgs($slot['point']);
+            if ([] === $args || 1 !== count(self::opPoints($slot['entity'], $slot['op'], $slot['slot']))) {
+                continue;
+            }
+            $names = ['once', 'less'];
+            if ([] !== self::renamed($slot, $args)) {
+                $names[] = 'renamed';
+            }
+            $names[] = 'again';
+            if (in_array('header', array_column($args, 'kind'), true)) {
+                $names[] = 'own';
+            }
+            if (in_array('query', array_column($args, 'kind'), true)) {
+                $names[] = 'params';
+            }
+            // An operation's only endpoint is taken whatever the match lacks.
+            if (in_array(true, array_column($args, 'needed'), true) && '' !== $slot['slot'] &&
+                1 < count(self::opPoints($slot['entity'], $slot['op']))) {
+                $names[] = 'lacking';
+            }
+            if ([] !== self::shared($slot, $args)) {
+                $names[] = 'plain';
+            }
+            if (isset(ProjectNameConfig::shared_config()['feature']['validate']) &&
+                !in_array(null, self::given($slot), true)) {
+                $names[] = 'validate';
+            }
+            if ('load' === $slot['op'] && self::has('fs') && self::has('resume')) {
+                $names[] = 'resumed';
+            }
+            foreach ($names as $name) {
+                $out["{$slot['entity']}.{$slot['op']}:" . ('' === $slot['slot'] ? '(unnamed)' : $slot['slot']) .
+                    ': ' . $name] = [$name, $slot, $args];
+            }
+        }
+        return [] === $out ? [self::UNARGUED => ['none', [], []]] : $out;
+    }
+
+    // The arguments whose wire name no argument of the endpoint has.
+    private static function renamed(array $slot, array $args): array
+    {
+        $names = array_column(self::declared($slot['point'], 'params', 'query', 'header', 'cookie'), 'name');
+        return array_filter($args, fn ($arg) => !in_array($arg['wire'], $names, true));
+    }
+
+    // What every call gives, each a value of its type where that is a plain one.
+    private static function given(array $slot): array
+    {
+        $out = [];
+        foreach (self::declared($slot['point'], 'params', 'query', 'header', 'cookie') as $arg) {
+            if (isset(self::matchOf($slot)[$arg['name']])) {
+                $out[$arg['name']] = self::plainValue($arg, 0);
+            }
+        }
+        return $out;
+    }
+
+    private static function plainLoad(array $slot): ?array
+    {
+        return array_values(array_filter(self::opPoints($slot['entity'], 'load', ''),
+            fn ($p) => true !== ($p['response']['binary'] ?? null)))[0] ?? null;
+    }
+
+    // The arguments the entity's own load takes too, without needing them.
+    private static function shared(array $slot, array $args): array
+    {
+        $plain = self::plainLoad($slot);
+        return array_filter($args, fn ($arg) => !in_array($arg['name'], $plain['select']['exist'] ?? [], true) &&
+            in_array($arg['name'], array_column(self::declared($plain, $arg['kind']), 'name'), true));
+    }
+
+    /** @dataProvider argumentCases */
+    #[DataProvider('argumentCases')]
+    public function test_arguments(string $name, array $slot, array $args): void
+    {
+        if ('none' === $name) {
+            $this->markTestSkipped(self::UNARGUED);
+        }
+        self::$argRan++;
+        try {
+            $this->argumentCase($name, $slot, $args);
+        } catch (\Throwable $err) {
+            self::$argFailed++;
+            throw $err;
+        }
+    }
+
+    private function argumentCase(string $name, array $slot, array $args): void
+    {
+        $match = array_merge(self::matchOf($slot), self::named($args));
+        $needed = array_values(array_filter($args, fn ($arg) => $arg['needed']));
+        $others = array_map(fn ($arg) => self::changed($arg), $args);
+        $all = self::expected($args);
+        switch ($name) {
+            // Each argument the match holds is sent once, by its own name.
+            case 'once':
+                [$sent, , $h, $send] = self::argued($slot, $args, $match);
+                $send();
+                if ('load' === $slot['op']) {
+                    $h->bytes(['range' => ['start' => 0, 'length' => 5]]);
+                    foreach (self::has('stream') ? $h->stream() : [] as $_chunk) {
+                    }
+                }
+                $this->assertSame(array_fill(0, 'load' !== $slot['op'] ? 1 : (self::has('stream') ? 3 : 2), $all),
+                    $sent->getArrayCopy());
+                return;
+            // An argument the match leaves out is not sent.
+            case 'less':
+                [$sent, , , $send] = self::argued($slot, $args,
+                    array_merge(self::matchOf($slot), self::named($needed)));
+                $send();
+                $this->assertSame([self::expected($needed)], $sent->getArrayCopy());
+                return;
+            // The match may hold an argument by the name it is sent under.
+            case 'renamed':
+                foreach (self::renamed($slot, $args) as $arg) {
+                    unset($match[$arg['name']]);
+                    $match[$arg['wire']] = $arg['value'];
+                }
+                [$sent, , , $send] = self::argued($slot, $args, $match);
+                $send();
+                $this->assertSame([$all], $sent->getArrayCopy());
+                return;
+            // A call leaves the match as it was, and the next one sends what it then holds.
+            case 'again':
+                [$sent, $ent, , $send] = self::argued($slot, $args, $match);
+                $send();
+                $send();
+                $this->assertEquals($match, $ent->match_get());
+                $ent->match_set(array_merge($match, self::named($others)));
+                $send();
+                $this->assertSame([$all, $all, self::expected($others)], $sent->getArrayCopy());
+                return;
+            // A header the call passes itself is sent instead.
+            case 'own':
+                $at = array_search('header', array_column($args, 'kind'), true);
+                [$sent, , , $send] = self::argued($slot, $args, $match);
+                $send(['headers' => [$args[$at]['wire'] => 'own']]);
+                $args[$at]['value'] = 'own';
+                $this->assertSame([self::expected($args)], $sent->getArrayCopy());
+                return;
+            // The match comes before the client's params, which give what it lacks.
+            case 'params':
+                $given = array_map(fn ($arg) => 'query' === $arg['kind'] ? self::changed($arg) : $arg, $args);
+                $params = self::named(array_filter($given, fn ($arg) => 'query' === $arg['kind']));
+                [$sent, $ent, , $send] = self::argued($slot, $args, $match, ['params' => $params]);
+                $send();
+                $ent->match_set(array_diff_key($match, $params));
+                $send();
+                $this->assertSame([$all, self::expected($given)], $sent->getArrayCopy());
+                return;
+            // A required argument the match lacks stops the call before a request.
+            case 'lacking':
+                unset($match[end($needed)['name']]);
+                [$sent, , , $send] = self::argued($slot, $args, $match);
+                $this->assertSame('point_no_match', self::refused($send)->sdk_code);
+                $this->assertCount(0, $sent);
+                return;
+            // The entity's own load takes them from its call alone.
+            case 'plain':
+                $shared = self::shared($slot, $args);
+                $params = self::params(self::plainLoad($slot));
+                [$sent, $ent] = self::argued($slot, $shared, $match, ['record' => true]);
+                $ent->load($params);
+                $ent->load(array_merge($params, self::named($shared)));
+                $this->assertSame([[], self::expected($shared)], $sent->getArrayCopy());
+                return;
+            // The validate feature passes what the match holds, strict or not.
+            case 'validate':
+                $match = array_merge($match, self::given($slot), self::named($args));
+                foreach ([false, true] as $strict) {
+                    [$sent, , , $send] = self::argued($slot, $args, $match,
+                        ['feature' => ['validate' => ['active' => true, 'strict' => $strict]]]);
+                    $send();
+                    $this->assertSame([$all], $sent->getArrayCopy());
+                }
+                return;
+            // A save that is resumed sends them on each request, from a kept token too.
+            case 'resumed':
+                $file = self::tmpdir() . '/args.bin';
+                [$sent, , $h] = self::argued($slot, $args, $match, ['cuts' => [400]]);
+                $h->save($file);
+                $this->assertSame(self::hfile(), file_get_contents($file));
+                $this->assertSame([$all, $all], $sent->getArrayCopy());
+
+                unlink($file);
+                [, , $h] = self::argued($slot, $args, $match, ['cuts' => [400], 'opts' => ['attempts' => 1]]);
+                $token = self::refused(fn () => $h->save($file, ['keepPartial' => true]))->resume;
+                [$sent, , $h] = self::argued($slot, $args, $match);
+                $h->save($file, ['resume' => $token]);
+                $this->assertSame(self::hfile(), file_get_contents($file));
+                $this->assertSame([$all], $sent->getArrayCopy());
+                return;
+        }
+        throw new \LogicException('no arguments case ' . $name);
     }
 
     // A broken save() resumed: against a listener that cuts its answers, and
@@ -2276,9 +2643,11 @@ class BinaryTest extends TestCase
                 $err = self::refused(fn () => $h->save($dir . '/a.bin', ['keepPartial' => true]));
                 $this->assertSame(7000, $err->resume['offset'] ?? null);
                 $this->assertStringNotContainsString($dir, json_encode($err), 'the error names a path');
-                $this->assertSame($err->resume, $h->token());
+                // The error masks a credential that the token's match holds.
+                $token = $h->token();
+                $this->assertSame($token, array_merge($err->resume, ['match' => $token['match']]));
                 $h->save($dir . '/b.bin');
-                $this->assertSame($err->resume, $h->token());
+                $this->assertSame($token, $h->token());
                 $h->save($dir . '/a.bin', ['resume' => $err->resume]);
                 $this->assertSame($full, file_get_contents($dir . '/a.bin'));
                 $this->assertNull($h->token());
@@ -3182,8 +3551,7 @@ class BinaryTest extends TestCase
                 $source = $sdk->binary()->bytes($file, ['type' => $type]);
             }
             $send($sdk, $source);
-            $this->assertSame(['http://api.test' . parse_url($near[0]['url'], PHP_URL_PATH), 'http://api.test/moved'],
-                array_map(fn ($c) => $c['url'], $near), (string)$status);
+            $this->assertSame(['http://api.test/moved'], array_column(array_slice($near, 1), 'url'), (string)$status);
             $this->assertSame($near[0]['size'], $near[1]['size'], (string)$status);
             $this->assertGreaterThanOrEqual(strlen($file), $near[1]['size'], (string)$status);
             foreach (['https://elsewhere.test/moved', null] as $location) {
@@ -3607,6 +3975,7 @@ class BinaryTest extends TestCase
 
     private const SESSION_CASES = [
         'send() moves the whole source in chunks, with the dialect\'s own headers',
+        'send() takes the arguments its entity\'s match holds',
         'a dropped append resumes from the offset the server holds',
         'a stream source that failed after bytes left is spent, never buffered',
         'a 409 moves the append to the offset read after it',
@@ -3640,6 +4009,20 @@ class BinaryTest extends TestCase
         'a source that changes, says more than it has, or is spent is refused',
     ];
 
+    // The arguments outside their path that both endpoints send() calls declare.
+    private static function sessionArgs(array $ref): array
+    {
+        $append = [];
+        foreach (['update', 'patch', 'create'] as $opname) {
+            array_push($append, ...array_filter(self::opPoints($ref['entity'], $opname),
+                fn ($p) => 'raw' === ($p['body']['kind'] ?? null) && true === ($p['body']['binary'] ?? null)));
+        }
+        $key = fn ($arg) => [$arg['kind'], $arg['name'], $arg['wire']];
+        $others = array_map($key, self::slotArgs($append[0] ?? null));
+        return array_values(array_filter(self::slotArgs(self::opPoints($ref['entity'], 'load')[0] ?? null),
+            fn ($arg) => in_array($key($arg), $others, true)));
+    }
+
     // A case that is one dialect's only returns at once on the other's
     // entity and still counts as run. The case naming a missing plugin runs
     // exactly where the plugin is missing, and the rest where it is present.
@@ -3652,7 +4035,8 @@ class BinaryTest extends TestCase
         $out = [];
         foreach ($found as $ref) {
             foreach (self::SESSION_CASES as $name) {
-                if (str_starts_with($name, 'send() names') === self::has(self::plugin($ref))) {
+                if (str_starts_with($name, 'send() names') === self::has(self::plugin($ref)) ||
+                    (str_starts_with($name, 'send() takes the arguments') && [] === self::sessionArgs($ref))) {
                     continue;
                 }
                 $out["{$ref['entity']} ({$ref['dialect']}): {$name}"] = [$ref, $name];
@@ -3703,6 +4087,25 @@ class BinaryTest extends TestCase
                     $this->assertSame('?0', $patches[0]['headers']['upload-complete']);
                 }
                 $this->assertSame(self::SSIZE, end($seen)['count']);
+                return;
+
+            case 'send() takes the arguments its entity\'s match holds':
+                $args = self::sessionArgs($ref);
+                $s = self::scriptedSession($ref);
+                $fetch = $s['fetch'];
+                $sent = [];
+                $s['fetch'] = function (string $url, array $def) use ($fetch, $args, &$sent): array {
+                    if ('POST' !== strtoupper((string)($def['method'] ?? 'GET'))) {
+                        $sent[] = self::carried($url, $def['headers'] ?? [], $args);
+                    }
+                    return $fetch($url, $def);
+                };
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 2000]]);
+                $ent->match_set(array_merge($ent->match_get(), self::named($args)));
+                $ent->send(self::content(16));
+                $this->assertSame(self::SSIZE, strlen($s['bytes']));
+                $this->assertTrue(0 < $s['reads'] && 0 < $s['patches'], $s['reads'] . ' ' . $s['patches']);
+                $this->assertSame(array_fill(0, $s['reads'] + $s['patches'], self::expected($args)), $sent);
                 return;
 
             case 'a dropped append resumes from the offset the server holds':

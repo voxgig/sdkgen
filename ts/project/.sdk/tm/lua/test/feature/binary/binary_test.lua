@@ -320,6 +320,40 @@ local function params(point)
 end
 
 
+-- Headers that the client, a transfer, or a feature that is on, sends by itself.
+local SET_HEADERS = {}
+for name in string.gmatch("accept accept-encoding content-digest content-length content-type cookie " ..
+  "idempotency-key if-match if-none-match if-range range repr-digest traceparent user-agent x-client-id " ..
+  "x-request-id x-span-id x-trace-id", "[^ ]+") do
+  SET_HEADERS[name] = true
+end
+for name in pairs(type(CONFIG.options) == "table" and CONFIG.options.headers or {}) do
+  SET_HEADERS[ascii.lower(name)] = true
+end
+
+
+local function declared(point, ...)
+  local args = type(point) == "table" and type(point.args) == "table" and point.args or {}
+  local out = {}
+  for _, kind in ipairs({ ... }) do
+    for _, arg in ipairs(type(args[kind]) == "table" and args[kind] or {}) do out[#out + 1] = arg end
+  end
+  return out
+end
+
+
+-- What a slot's entity holds: what the endpoint requires, less each header a
+-- transfer sets where it is the operation's only one, taken whatever the match lacks.
+local function held(slot)
+  local out = params(slot.point)
+  if #CONFIG.entity[slot.entity].op[slot.op].points > 1 then return out end
+  for _, arg in ipairs(declared(slot.point, "header")) do
+    if SET_HEADERS[ascii.lower(arg.orig or arg.name)] then out[arg.name] = nil end
+  end
+  return out
+end
+
+
 local function action_of(point)
   return type(point.select) == "table" and point.select["$action"] or nil
 end
@@ -425,7 +459,7 @@ for _, accessor in pairs(accessors(PROBE)) do
 end
 if NOTHING then
   say("binary: skipped, this SDK declares no binary slot")
-  for _, block in ipairs({ "", "store ", "resume ", "session ", "hardening ", "transport " }) do
+  for _, block in ipairs({ "", "store ", "arguments ", "resume ", "session ", "hardening ", "transport " }) do
     say("binary: " .. block .. "ran 0 case(s), 0 failed")
   end
 end
@@ -443,7 +477,7 @@ local function lacking(block, why)
 end
 
 
-local function client(base, opts, sdkopts)
+local function client(base, opts, sdkopts, feature)
   local options = { base = base, auth = { active = false } }
   for k, v in pairs(sdkopts or {}) do
     options[k] = v
@@ -453,14 +487,17 @@ local function client(base, opts, sdkopts)
     fopts[k] = v
   end
   options.feature = { binary = fopts }
+  for k, v in pairs(feature or {}) do
+    options.feature[k] = v
+  end
   return sdk.new(runner.at_path(options))
 end
 
 
 local function handle(c, slot)
   local ent = c[slot.accessor](c)
-  ent:data_set(params(slot.point))
-  ent:match_set(params(slot.point))
+  ent:data_set(held(slot))
+  ent:match_set(held(slot))
   return ent, slot.slot == "" and ent:binary() or ent:binary(slot.slot)
 end
 
@@ -1219,7 +1256,11 @@ local function store_cases()
           binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] =
             { data = "before", type = read.point.response.media } } } },
         }, runner.at_path({ feature = { binary = { active = true } } }))
-        return c, handle(c, slot)
+        local ent, h = handle(c, slot)
+        local match = held(read)
+        for name, value in pairs(held(slot)) do match[name] = value end
+        ent:match_set(match)
+        return c, ent, h
       end
 
       add("put() is conditional, then read back", function()
@@ -1348,6 +1389,14 @@ end
 
 local function json_reply(body)
   return reply(200, { ["content-type"] = "application/json" }, body or "{}")
+end
+
+
+local function header_of(headers, name)
+  for k, v in pairs(headers or {}) do
+    if ascii.lower(tostring(k)) == name then return tostring(v) end
+  end
+  return ""
 end
 
 
@@ -2114,9 +2163,13 @@ local function hardening_cases(listener)
         local err = refused(function() return h:save(dir .. "/a.bin", { keepPartial = true }) end)
         assert.are.equal(7000, err.resume and err.resume.offset, text_of(err))
         assert.is_nil(text_of(err, err.resume):find(dir, 1, true), "the error names a path")
-        assert.are.same(err.resume, h:token())
+        -- The error masks a credential that the token's match holds.
+        local token, shown = h:token(), {}
+        for name, value in pairs(err.resume) do shown[name] = value end
+        shown.match = token.match
+        assert.are.same(token, shown)
         assert(h:save(dir .. "/b.bin"))
-        assert.are.same(err.resume, h:token())
+        assert.are.same(token, h:token())
         assert(h:save(dir .. "/a.bin", { resume = err.resume }))
         assert.are.equal(FULL, slurp(dir .. "/a.bin"))
         assert.is_nil(h:token())
@@ -2880,6 +2933,358 @@ describe("binary: store", function()
 end)
 
 
+-- Each call through a slot's handle takes the query, header and cookie
+-- arguments of its endpoint from the entity's match. The transport is scripted:
+-- it keeps what each request carried of them.
+
+local ARGFILE = "FILE-" .. string.rep("z", 995)
+
+local function selects(point, name)
+  local exist = type(point) == "table" and type(point.select) == "table" and point.select.exist or nil
+  for _, one in ipairs(type(exist) == "table" and exist or {}) do
+    if one == name then return true end
+  end
+  return false
+end
+
+
+-- A value of its own for the nth argument, where its type is a plain one.
+local function plain_value(arg, n)
+  local kind = string.gsub(tostring(arg.type), "[^A-Z]", "")
+  if kind == "STRING" or kind == "ANY" then return "a" .. n end
+  if kind == "INTEGER" or kind == "NUMBER" then return 10 + n end
+  if kind == "BOOLEAN" then return true end
+  return nil
+end
+
+
+-- The arguments an endpoint takes outside its path that hold one plain value,
+-- each by a name no other one has.
+local function slot_args(point)
+  local out, named = {}, {}
+  for _, arg in ipairs(declared(point, "params", "query", "header", "cookie")) do
+    named[arg.name] = (named[arg.name] or 0) + 1
+  end
+  for _, kind in ipairs({ "query", "header", "cookie" }) do
+    for _, arg in ipairs(declared(point, kind)) do
+      local wire = arg.orig or arg.name
+      local value = plain_value(arg, #out)
+      if value ~= nil and named[arg.name] == 1 and not (kind == "header" and SET_HEADERS[ascii.lower(wire)]) then
+        out[#out + 1] = { kind = kind, name = arg.name, wire = wire, value = value,
+          needed = selects(point, arg.name) }
+      end
+    end
+  end
+  return out
+end
+
+
+local function picked(args, when)
+  local out = {}
+  for _, arg in ipairs(args) do
+    if when(arg) then out[#out + 1] = arg end
+  end
+  return out
+end
+
+
+-- The arguments, with another value for each, or for each of one kind.
+local function changed(args, kind)
+  local out = {}
+  for i, arg in ipairs(args) do
+    local value = arg.value
+    if kind == nil or kind == arg.kind then
+      if type(value) == "number" then value = value + 100 end
+      if type(value) == "string" then value = value .. "x" end
+    end
+    out[i] = { kind = arg.kind, name = arg.name, wire = arg.wire, value = value, needed = arg.needed }
+  end
+  return out
+end
+
+
+local function naming(match, args)
+  for _, arg in ipairs(args) do match[arg.name] = arg.value end
+  return match
+end
+
+
+local function cased(kind, name)
+  return kind == "header" and ascii.lower(name) or name
+end
+
+
+-- What a request carries under any name of these arguments, and what it is to.
+local function carried(url, headers, args)
+  local out = {}
+  local function note(kind, name, value)
+    if kind == "header" and SET_HEADERS[ascii.lower(name)] then return end
+    local known = picked(args, function(arg)
+      return cased(kind, name) == cased(kind, arg.name) or cased(kind, name) == cased(kind, arg.wire)
+    end)
+    if #known > 0 then
+      out[#out + 1] = kind .. " " .. cased(kind, name) .. "=" .. value
+    end
+  end
+  for name, value in string.gmatch(string.match(url, "%?([^#]*)") or "", "([^&=]+)=([^&]*)") do
+    note("query", (string.gsub(name, "%%(%x%x)", unhex)), (string.gsub(value, "%%(%x%x)", unhex)))
+  end
+  for name, value in pairs(headers or {}) do
+    note("header", name, tostring(value))
+    if ascii.lower(name) == "cookie" then
+      for cookie, held in string.gmatch(tostring(value), "([^;= ]+)=([^;]*)") do
+        note("cookie", cookie, held)
+      end
+    end
+  end
+  table.sort(out, ascii.less)
+  return out
+end
+
+
+local function expected(args)
+  local out = {}
+  for i, arg in ipairs(args) do
+    out[i] = arg.kind .. " " .. cased(arg.kind, arg.wire) .. "=" .. tostring(arg.value)
+  end
+  table.sort(out, ascii.less)
+  return out
+end
+
+
+local function repeated(times, args)
+  local out = {}
+  for i = 1, times do out[i] = expected(args) end
+  return out
+end
+
+
+-- The slot's handle on an entity that holds `match` alone, and what each
+-- request carried. A read is cut short once at `cut`, or answered by a record.
+local function argued(slot, args, match, with)
+  with = with or {}
+  local reads, cut = slot.op == "load", with.cut
+  local calls, fetch = scripted(function(_, def)
+    if with.record or not reads then
+      return { status = 200, statusText = "OK", headers = { ["content-type"] = "application/json" },
+        json = function() return { id = "p1" } end, body = '{"id":"p1"}' }
+    end
+    local first, last = string.match(header_of(def.headers, "range"), "^bytes=(%d+)%-(%d+)$")
+    local start = tonumber(first or 0)
+    local part = ARGFILE:sub(start + 1, tonumber(last or #ARGFILE - 1) + 1)
+    local headers = { ["content-type"] = slot.point.response.media or "application/octet-stream",
+      ["content-length"] = #part, etag = ETAG }
+    if first ~= nil then
+      headers["content-range"] = "bytes " .. start .. "-" .. (start + #part - 1) .. "/" .. #ARGFILE
+    end
+    local body = part:sub(1, cut or #part)
+    cut = nil
+    return reply(first ~= nil and 206 or 200, headers, body)
+  end, true)
+  local c = client("http://api.test", with.opts, { params = with.params, system = { fetch = fetch } }, with.feature)
+  local ent = c[slot.accessor](c)
+  ent:match_set(match)
+  local h = slot.slot == "" and ent:binary() or ent:binary(slot.slot)
+  local function sent()
+    local out = {}
+    for i, one in ipairs(calls) do out[i] = carried(one.url, one.def.headers, args) end
+    return out
+  end
+  local function call(ctrl)
+    if reads then return assert(h:bytes(nil, ctrl)) end
+    return assert(h:put(c.binary.bytes(ARGFILE), nil, ctrl))
+  end
+  return sent, ent, h, call
+end
+
+
+-- None where another endpoint of the operation serves the slot too.
+local function argument_cases(slot)
+  local out = {}
+  local args = slot_args(slot.point)
+  local ops = CONFIG.entity[slot.entity].op
+  local points = ops[slot.op].points
+  local serving = picked(points, function(point) return slot.slot == (action_of(point) or "") end)
+  if #args == 0 or #serving ~= 1 then
+    return out
+  end
+  local label = slot.entity .. "." .. slot.op .. ":" .. (slot.slot == "" and "(unnamed)" or slot.slot) .. ": "
+  local function add(name, run) out[#out + 1] = { name = label .. name, run = run } end
+  local function matching(given) return naming(held(slot), given) end
+  local reads = slot.op == "load"
+  local needed = picked(args, function(arg) return arg.needed end)
+  local header = picked(args, function(arg) return arg.kind == "header" end)[1]
+  -- The client's params are strings and numbers.
+  local query = picked(args, function(arg) return arg.kind == "query" and arg.value ~= true end)
+
+  add("each argument the match holds is sent once, by its own name", function()
+    local sent, _, h, call = argued(slot, args, matching(args))
+    local times = 1
+    call()
+    if reads then
+      assert(h:bytes({ range = { start = 0, length = 5 } }))
+      times = times + 1
+    end
+    if reads and has("stream") then
+      local reader = assert(h:stream())
+      while reader:read() ~= nil do end
+      times = times + 1
+    end
+    assert.are.same(repeated(times, args), sent())
+  end)
+
+  add("an argument the match leaves out is not sent", function()
+    local sent, _, _, call = argued(slot, args, matching(needed))
+    call()
+    assert.are.same({ expected(needed) }, sent())
+  end)
+
+  local names = {}
+  for _, arg in ipairs(declared(slot.point, "params", "query", "header", "cookie")) do names[arg.name] = true end
+  local renamed = picked(args, function(arg) return not names[arg.wire] end)
+  if #renamed > 0 then
+    add("the match may hold an argument by the name it is sent under", function()
+      local match = matching(args)
+      for _, arg in ipairs(renamed) do
+        match[arg.name] = nil
+        match[arg.wire] = arg.value
+      end
+      local sent, _, _, call = argued(slot, args, match)
+      call()
+      assert.are.same({ expected(args) }, sent())
+    end)
+  end
+
+  add("a call leaves the match as it was, and the next one sends what it then holds", function()
+    local sent, ent, _, call = argued(slot, args, matching(args))
+    call()
+    call()
+    assert.are.same(matching(args), ent:match_get())
+    ent:match_set(matching(changed(args)))
+    call()
+    assert.are.same({ expected(args), expected(args), expected(changed(args)) }, sent())
+  end)
+
+  if header ~= nil then
+    add("a header the call passes itself is sent instead", function()
+      local sent, _, _, call = argued(slot, args, matching(args))
+      call({ headers = { [header.wire] = "own" } })
+      local want = picked(args, function(arg) return arg ~= header end)
+      want[#want + 1] = { kind = "header", wire = header.wire, value = "own" }
+      assert.are.same({ expected(want) }, sent())
+    end)
+  end
+
+  if #query > 0 then
+    add("the match comes before the client's params, which give what it lacks", function()
+      local sent, ent, _, call = argued(slot, args, matching(args), { params = naming({}, changed(query)) })
+      call()
+      local less = matching(args)
+      for _, arg in ipairs(query) do less[arg.name] = nil end
+      ent:match_set(less)
+      call()
+      assert.are.same({ expected(args), expected(changed(args, "query")) }, sent())
+    end)
+  end
+
+  -- An operation's only endpoint is taken whatever the match lacks.
+  if #needed > 0 and slot.slot ~= "" and #points > 1 then
+    add("a required argument the match lacks stops the call before a request", function()
+      local match = matching(args)
+      match[needed[#needed].name] = nil
+      local sent, _, _, call = argued(slot, args, match)
+      assert.are.equal("point_no_match", code_of(refused(call)))
+      assert.are.same({}, sent())
+    end)
+  end
+
+  local plain = picked((ops.load or {}).points or {}, function(point)
+    return action_of(point) == nil and not (type(point.response) == "table" and point.response.binary == true)
+  end)[1]
+  local shared = picked(args, function(arg)
+    local its = picked(declared(plain, arg.kind), function(one) return one.name == arg.name end)
+    return #its > 0 and not selects(plain, arg.name)
+  end)
+  if #shared > 0 then
+    add("the entity's own load takes them from its call alone", function()
+      local sent, ent = argued(slot, shared, matching(args), { record = true })
+      assert(ent:load(params(plain)))
+      assert(ent:load(naming(params(plain), shared)))
+      assert.are.same({ {}, expected(shared) }, sent())
+    end)
+  end
+
+  -- What every call gives, each a value of its type where that is a plain one.
+  local every, typed = {}, type(CONFIG.feature) == "table" and CONFIG.feature.validate ~= nil
+  for _, arg in ipairs(declared(slot.point, "params", "query", "header", "cookie")) do
+    if held(slot)[arg.name] ~= nil then
+      every[#every + 1] = { name = arg.name, value = plain_value(arg, 0) }
+      typed = typed and every[#every].value ~= nil
+    end
+  end
+  if typed then
+    add("validate passes what the match holds, strict or not", function()
+      for _, strict in ipairs({ false, true }) do
+        local sent, _, _, call = argued(slot, args, naming(matching(every), args),
+          { feature = { validate = { active = true, strict = strict } } })
+        call()
+        assert.are.same({ expected(args) }, sent())
+      end
+    end)
+  end
+
+  if reads and has("fs") and has("resume") then
+    add("a save that is resumed sends them on each request, from a kept token too", function()
+      local file = tmpdir() .. "/args.bin"
+      local sent, _, h = argued(slot, args, matching(args), { cut = 400 })
+      assert(h:save(file))
+      assert.is_true(ARGFILE == slurp(file), "the saved file is not whole")
+      assert.are.same(repeated(2, args), sent())
+
+      os.remove(file)
+      local _, _, first = argued(slot, args, matching(args), { cut = 400, opts = { attempts = 1 } })
+      local err = refused(function() return first:save(file, { keepPartial = true }) end)
+      assert.are.equal("table", type(err) == "table" and type(err.resume) or nil, msg_of(err))
+      local rest, _, last = argued(slot, args, matching(args))
+      assert(last:save(file, { resume = err.resume }))
+      assert.is_true(ARGFILE == slurp(file), "the resumed file is not whole")
+      assert.are.same({ expected(args) }, rest())
+    end)
+  end
+  return out
+end
+
+
+describe("binary: arguments", function()
+  local CASES = {}
+  for _, found in ipairs({ FOUND.read, FOUND.write }) do
+    for _, slot in ipairs(found) do
+      for _, kase in ipairs(argument_cases(slot)) do CASES[#CASES + 1] = kase end
+    end
+  end
+  if lacking("arguments ", #CASES == 0 and
+      "this SDK declares no binary slot that takes an argument outside its path" or nil) then
+    return
+  end
+  local ran, failed = 0, 0
+
+  teardown(function()
+    say("binary: arguments ran " .. ran .. " case(s), " .. failed .. " failed")
+  end)
+
+  for _, kase in ipairs(CASES) do
+    it(kase.name, function()
+      ran = ran + 1
+      local ok, err = pcall(kase.run)
+      if not ok then
+        failed = failed + 1
+        error(err, 0)
+      end
+    end)
+  end
+end)
+
+
 describe("binary", function()
   if NO_SLOT then
     lacking("", ANY)
@@ -3583,14 +3988,6 @@ local function body_of(body)
 end
 
 
-local function header_of(headers, name)
-  for k, v in pairs(headers or {}) do
-    if ascii.lower(tostring(k)) == name then return tostring(v) end
-  end
-  return ""
-end
-
-
 local function sha256_of(bytes)
   local s = require("utility.sha")
   return s.base64(s.sha256(bytes))
@@ -3617,6 +4014,30 @@ local function chunks_of(content, size)
     return part
   end
 end
+
+
+-- The arguments outside their path that both endpoints send() calls declare.
+local function session_args(ref)
+  local ops = CONFIG.entity[ref.entity].op
+  local appends = {}
+  for _, opname in ipairs({ "update", "patch", "create" }) do
+    for _, point in ipairs((ops[opname] or {}).points or {}) do
+      local body = point.body
+      if type(body) == "table" and body.kind == "raw" and body.binary == true then
+        appends[#appends + 1] = point
+      end
+    end
+  end
+  local others = slot_args(appends[1])
+  return picked(slot_args(((ops.load or {}).points or {})[1]), function(arg)
+    return #picked(others, function(one)
+      return one.kind == arg.kind and one.name == arg.name and one.wire == arg.wire
+    end) > 0
+  end)
+end
+
+
+local HELD_ARGUMENTS = "send() takes the arguments its entity's match holds"
 
 
 describe("binary: session", function()
@@ -3870,6 +4291,24 @@ describe("binary: session", function()
     assert.are.equal(409, err.status, why)
     return err
   end
+
+  add(HELD_ARGUMENTS, function(ref)
+    local args = session_args(ref)
+    local s = scripted_session(ref)
+    local inner, sent = s.fetch, {}
+    s.fetch = function(url, def)
+      if ascii.upper(def.method or "GET") ~= "POST" then
+        sent[#sent + 1] = carried(url, def.headers, args)
+      end
+      return inner(url, def)
+    end
+    local _, ent = scripted_open(ref, s, { session = { chunk = 2000 } })
+    ent:match_set(naming(ent:match_get(), args))
+    assert(ent:send(session_content(16)))
+    same(session_content(16), s.bytes)
+    assert.is_true(0 < s.reads and 0 < s.patches, s.reads .. " read(s), " .. s.patches .. " append(s)")
+    assert.are.same(repeated(s.reads + s.patches, args), sent)
+  end)
 
   add("H32: an append answered with an offset past what it sent is refused for good", function(ref)
     local s = scripted_session(ref, { append = function(s, _offset, body)
@@ -4261,7 +4700,8 @@ describe("binary: session", function()
     for _, kase in ipairs(cases) do
       local named = kase.name:sub(1, #"send() names") == "send() names"
       local name = ref.entity .. " (" .. ref.dialect .. "): " .. kase.name
-      if named ~= has(plugin(ref)) then
+      local moot = kase.name == HELD_ARGUMENTS and #session_args(ref) == 0
+      if named ~= has(plugin(ref)) and not moot then
         if kase.listener and not SOCKET then
           pending(name .. ": needs LuaSocket for its listener")
         else

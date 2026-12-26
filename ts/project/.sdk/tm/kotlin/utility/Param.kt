@@ -161,25 +161,50 @@ fun directParams(ctx: Context, path: String, params: Map<String, Any?>?): Mutabl
 
 // One argument a point declares, with the name it travels under and the
 // value the call passes for it.
-internal data class CallArg(val name: String, val wire: String, val v: Any?)
+internal data class CallArg(val name: String, val wire: String, val v: Any?, val held: Boolean)
 
 // The arguments a point declares in one location, query or header, each with
 // the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
+// else its data. The entity's stored match gives one only to a call through a
+// binary handle, which takes none of its own; no stored data gives one.
 internal fun callArgs(ctx: Context, kind: String): List<CallArg> {
-  val point = ctx.point ?: return emptyList()
-  val defs = Struct.getpath(point, listOf("args", kind)) as? List<*> ?: return emptyList()
   val out = mutableListOf<CallArg>()
-  for (ad in defs) {
-    val name = Struct.getprop(ad, "name")
-    if (name !is String || name.isEmpty()) {
-      continue
-    }
-    val orig = Struct.getprop(ad, "orig")
-    val wire = if (orig is String && orig.isNotEmpty()) orig else name
-    val v = Struct.getprop(ctx.reqmatch, name, null) ?: Struct.getprop(ctx.reqdata, name, null)
-    out.add(CallArg(name, wire, v))
+  for (ad in declaredArgs(ctx.point, kind)) {
+    val name = argText(ad, "name") ?: continue
+    val own = Struct.getprop(ctx.reqmatch, name, null) ?: Struct.getprop(ctx.reqdata, name, null)
+    val v = own ?: heldArg(ctx, ctx.point, ad)
+    out.add(CallArg(name, argText(ad, "orig") ?: name, v, own == null && v != null))
   }
   return out
 }
+
+fun declaredArgs(point: Map<String, Any?>?, kind: String): List<Any?> =
+  if (point == null) emptyList() else Struct.getpath(point, listOf("args", kind)) as? List<*> ?: emptyList<Any?>()
+
+private fun argText(arg: Any?, key: String): String? =
+  (Struct.getprop(arg, key, null) as? String)?.ifEmpty { null }
+
+// Whether a binary handle, or an upload session, makes the call.
+fun throughHandle(ctx: Context): Boolean = ctx.ctrl.transfer != null
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+private fun heldArg(ctx: Context, point: Map<String, Any?>?, arg: Any?): Any? {
+  if (!throughHandle(ctx)) {
+    return null
+  }
+  val orig = argText(arg, "orig")
+  val v = Struct.getprop(ctx.match, argText(arg, "name"), null)
+  if (v != null || orig == null) {
+    return v
+  }
+  val other = listOf("params", "query", "header", "cookie").any { kind ->
+    declaredArgs(point, kind).any { orig == argText(it, "name") }
+  }
+  return if (other) null else Struct.getprop(ctx.match, orig, null)
+}
+
+// That or, for a query argument, what the client's params option gives.
+fun handleArg(ctx: Context, point: Map<String, Any?>?, kind: String, arg: Any?): Any? =
+  heldArg(ctx, point, arg) ?: if ("query" == kind && throughHandle(ctx))
+    paramDefault(ctx, argText(arg, "name").orEmpty(), argText(arg, "orig")) else null

@@ -586,7 +586,7 @@ class PipelineTest < Minitest::Test
     ctx.point = UNDECLARED_BODY
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = spec_of("base" => "http://h", "path" => "a",
+    ctx.spec = spec_of("base" => "http://h", "path" => "a", "method" => "PUT",
                        "headers" => (call || { "content-type" => "application/json" }).dup)
     ctx.spec.params = @utility.prepare_params.call(ctx)
     ctx.spec.body = @utility.prepare_body.call(ctx)
@@ -635,8 +635,8 @@ class PipelineTest < Minitest::Test
     fetchdef["headers"]
   end
 
-  def test_make_fetch_def_a_delete_without_a_body_states_no_content_type
-    assert_equal({}, sent_headers("DELETE"))
+  def test_make_fetch_def_a_write_or_a_delete_without_a_body_states_no_content_type
+    ["POST", "PUT", "PATCH", "DELETE"].each { |method| assert_equal({}, sent_headers(method), method) }
   end
 
   def test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes
@@ -644,10 +644,11 @@ class PipelineTest < Minitest::Test
     assert_equal own, sent_headers("DELETE", nil, own)
   end
 
-  def test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one
+  def test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_or_a_head_does_without_one
     client = { "content-type" => "application/json" }
     assert_equal client, sent_headers("DELETE", { "x" => 1 })
     assert_equal client, sent_headers("GET")
+    assert_equal client, sent_headers("HEAD")
   end
 
   def test_make_fetch_def_serialises_a_hash_body_and_inits_a_missing_result
@@ -1058,6 +1059,119 @@ class PipelineTest < Minitest::Test
 end
 
 
+# A server that answers with an event stream where the model gives JSON: its
+# text is the record.
+class ProjectNameEventStreamTest < Minitest::Test
+  TEXT = "event: ping\ndata: {\"id\": \"\u00e91\"}\n\ndata: [DONE]\n\n"
+  EVENTS = "text/event-stream"
+
+  # Yields the base URL of a server that answers each request so.
+  def serving(status, ctype, text)
+    server = TCPServer.new("127.0.0.1", 0)
+    thread = Thread.new do
+      loop do
+        sock = server.accept
+        _, _, headers = ProjectNameTransferTest.request(sock)
+        ProjectNameTransferTest.body(sock, headers)
+        ProjectNameTransferTest.http_answer(sock, status, { "content-type" => ctype }, text)
+        sock.close
+      end
+    end
+    yield "http://127.0.0.1:#{server.addr[1]}"
+  ensure
+    thread&.kill
+    server&.close
+  end
+
+  def client(options)
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "auth" => { "active" => false } }.merge(options)))
+  end
+
+  def ran(opname, status, ctype, text, options = {})
+    sdk = client(options)
+    utility = sdk.get_utility
+    ctx = utility.make_context.call({ "opname" => opname, "client" => sdk, "utility" => utility }, sdk.get_root_ctx)
+    ctx.point = { "response" => { "kind" => "json", "media" => "application/json" },
+                  "transform" => { "res" => "`body.item`" } }
+    serving(status, ctype, text) do |base|
+      ctx.spec = ProjectNameSpec.new({ "base" => base, "path" => "thing", "method" => "POST",
+                                       "headers" => {}, "step" => "s" })
+      [utility.make_request, utility.make_response, utility.make_result].each do |step|
+        _, err = step.call(ctx)
+        assert_nil err
+      end
+    end
+    ctx
+  end
+
+  def test_its_text_is_the_record_which_no_response_transform_reads
+    %w[load create update patch remove].each do |opname|
+      result = ran(opname, 200, EVENTS, TEXT).result
+      assert_nil result.err
+      assert_equal [true, TEXT, { "$body" => TEXT }], [result.ok, result.text, result.resdata]
+    end
+  end
+
+  def test_its_type_counts_in_any_case_and_with_parameters
+    ["#{EVENTS}; charset=utf-8", "TEXT/Event-Stream", "#{EVENTS};x=y"].each do |ctype|
+      assert_equal({ "$body" => TEXT }, ran("create", 200, ctype, TEXT).result.resdata)
+    end
+  end
+
+  def test_an_empty_one_is_an_empty_text_and_a_204_has_none
+    result = ran("load", 200, EVENTS, "").result
+    assert_equal [true, { "$body" => "" }], [result.ok, result.resdata]
+    result = ran("load", 204, EVENTS, "").result
+    assert_equal [true, nil], [result.ok, result.resdata]
+  end
+
+  # A server may send plain JSON under this type, which has always given its record.
+  def test_a_body_that_is_one_json_value_is_its_record_not_a_text
+    assert_equal({ "id" => "e1" }, ran("load", 200, EVENTS, '{"item": {"id": "e1"}}').result.resdata)
+  end
+
+  def test_a_list_another_type_and_a_failed_status_keep_their_errors
+    [["list", 200, EVENTS, "response_content_type"], ["load", 200, "text/html", "response_content_type"],
+     ["load", 200, "text/plain", "response_content_type"],
+     ["load", 401, EVENTS, "request_status"]].each do |opname, status, ctype, code|
+      result = ran(opname, status, ctype, TEXT).result
+      assert_equal [false, code], [result.ok, result.err.code]
+      assert_includes result.err.message, "body: event: ping"
+    end
+  end
+
+  def test_it_is_held_to_limit_buffer
+    options = { "limit" => { "buffer" => 64 } }
+    assert_equal({ "$body" => "x" * 64 }, ran("load", 200, EVENTS, "x" * 64, options).result.resdata)
+    assert_equal "response_too_large", ran("load", 200, EVENTS, "x" * 65, options).result.err&.code
+  end
+
+  def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file
+    secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+    ctx = ran("load", 200, EVENTS, "data: #{secret}\n\n",
+      { "clean" => { "values" => [secret], "mask" => "[redacted]" } })
+    assert_equal({ "$body" => "data: [redacted]\n\n" }, ctx.utility.clean.call(ctx, ctx.result.body))
+  end
+
+  def test_direct_answers_its_text_as_the_data
+    direct = lambda do |status, ctype, text|
+      serving(status, ctype, text) do |base|
+        client({ "base" => base }).direct({ "method" => "POST", "path" => "thing", "body" => { "stream" => true } })
+      end
+    end
+    [TEXT, ""].each do |text|
+      res = direct.call(200, "#{EVENTS}; charset=utf-8", text)
+      assert_equal [true, text, text.b, nil], [res["ok"], res["data"], res["text"].b, res["err"]]
+    end
+    assert_equal({ "id" => "e1" }, direct.call(200, EVENTS, '{"id": "e1"}')["data"])
+    [[200, "text/html", "response_content_type"], [401, EVENTS, "request_status"]].each do |status, ctype, code|
+      res = direct.call(status, ctype, TEXT)
+      assert_equal [false, code], [res["ok"], res["err"].code]
+    end
+  end
+end
+
+
 # A file transfer at the fetcher: other origins (a capability URL, uploads,
 # bodies sent again) and the connect and idle limits, against local
 # listeners. A request that is not a transfer keeps the rule it had.
@@ -1226,8 +1340,11 @@ class ProjectNameTransferTest < Minitest::Test
     assert_equal 307, res["status"]
   end
 
+  # With retry on, where this SDK carries it: it repeats no refusal.
   def test_o3_an_upload_never_follows_to_another_origin
-    ctx, utility = ctx_for
+    feature = ProjectNameConfig.shared_config["feature"] || {}
+    retrying = feature.key?("retry") ? { "retry" => { "active" => true, "delay" => { "min" => 1 } } } : {}
+    ctx, utility = ctx_for({}, { "feature" => retrying })
     [fetchdef("PUT", { "direction" => "write" }, "UP"),
       fetchdef("PUT", { "direction" => "write" }, StringIO.new("UP")),
       fetchdef("PUT", { "direction" => "read" }, "UP")].each do |defn|

@@ -84,11 +84,18 @@ end
 
 -- Whether the call or its entity holds a select.exist key of a point: one of
 -- the point's path parameters wherever param finds it, any other key in the
--- call's argument or the entity's selector.
+-- call's argument, the entity's selector or what a handle's call takes.
 local function present(ctx, reqselector, selector, point, key)
   for _, name in ipairs(path_params(point)) do
     if name == key then
       return helpers.param_value(ctx, point, key) ~= nil
+    end
+  end
+  for _, kind in ipairs({ "query", "header", "cookie" }) do
+    for _, arg in ipairs(helpers.declared_args(point, kind)) do
+      if key == vs.getprop(arg, "name") and helpers.handle_arg(ctx, point, kind, arg) ~= nil then
+        return true
+      end
     end
   end
   return vs.getprop(reqselector, key) ~= nil or vs.getprop(selector, key) ~= nil

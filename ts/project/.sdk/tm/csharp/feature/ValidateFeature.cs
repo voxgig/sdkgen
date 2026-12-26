@@ -93,7 +93,7 @@ public class ValidateFeature : BaseFeature
             return;
         }
 
-        var payload = Payload(ctx, opname);
+        var payload = Payload(ctx, opname, opspec);
         var (checkedSpec, contentErrs) = LiftedContent(ctx, opspec, payload);
         var errs = Check(ctx, payload, checkedSpec, "request", contentErrs);
         if (errs.Count == 0 || "report" == _mode)
@@ -188,7 +188,7 @@ public class ValidateFeature : BaseFeature
     // reading Reqdata for every op would check a `Load({id})` against the
     // entity's STALE stored match and reject it for the id the caller had just
     // supplied.
-    private static Dictionary<string, object?> Payload(Context ctx, string opname)
+    private static Dictionary<string, object?> Payload(Context ctx, string opname, object? opspec)
     {
         var body = "create" == opname || "update" == opname || "patch" == opname;
 
@@ -204,6 +204,10 @@ public class ValidateFeature : BaseFeature
         {
             outmap[kv.Key] = kv.Value;
         }
+        if (SdkUtility.ThroughHandle(ctx))
+        {
+            HandlePayload(ctx, opspec, outmap);
+        }
 
         // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the
         // record. MakePoint reads it off this same argument and the request
@@ -216,6 +220,40 @@ public class ValidateFeature : BaseFeature
         outmap.Remove("$body");
 
         return body ? SdkUtility.CanonicalRequest(ctx.Point, outmap) : outmap;
+    }
+
+    // A call through a handle takes its arguments from the entity's match,
+    // which may hold one under the name it is sent by. One the spec does not
+    // name is the slot's own: it is left out, for strict to find no unknown key.
+    private static void HandlePayload(Context ctx, object? opspec, Dictionary<string, object?> outmap)
+    {
+        foreach (var kind in new[] { "query", "header", "cookie" })
+        {
+            foreach (var arg in SdkUtility.DeclaredArgs(ctx.Point, kind))
+            {
+                var val = SdkUtility.HandleArg(ctx, ctx.Point, kind, arg);
+                if (val == null || StructUtils.GetProp(arg, "name") is not string name)
+                {
+                    continue;
+                }
+                if (StructUtils.GetProp(arg, "orig") is string orig)
+                {
+                    outmap.Remove(orig);
+                }
+                outmap.Remove(name);
+                if (opspec is Dictionary<string, object?> spec && spec.ContainsKey(name))
+                {
+                    outmap[name] = val;
+                }
+            }
+        }
+        foreach (var pd in ParamDef.List(ctx.Point))
+        {
+            if (pd.Name is string param && SdkUtility.ParamValue(ctx, ctx.Point, param) is { } given)
+            {
+                outmap[param] = given;
+            }
+        }
     }
 
     private static readonly string ANY = ((char)96) + "$ANY" + ((char)96);

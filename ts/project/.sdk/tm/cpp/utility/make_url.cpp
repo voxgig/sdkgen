@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "param.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -101,7 +102,8 @@ std::string makeUrl(CtxPtr ctx) {
     url += "/";
   }
 
-  Value resmatch = vmap();
+  const bool handled = throughHandle(ctx);
+  Value resmatch = handled ? copied(ctx->match) : vmap();
 
   for (const auto& item : Struct::items(spec->params)) {
     std::string key = as_str(pair_key(item));
@@ -148,7 +150,7 @@ std::string makeUrl(CtxPtr ctx) {
         qsep = "&";
       }
       // Sent with the request, never recorded as the entity's match.
-      if (spec->authquery.end() == std::find(spec->authquery.begin(), spec->authquery.end(), key)) {
+      if (!handled && spec->authquery.end() == std::find(spec->authquery.begin(), spec->authquery.end(), key)) {
         map_put(resmatch, key, val);
       }
     }

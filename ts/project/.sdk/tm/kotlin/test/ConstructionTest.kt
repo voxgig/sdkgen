@@ -755,7 +755,11 @@ class ConstructionTest {
   // what it sent, and the message. Its operation declares the scheme's name as an
   // argument, which the match gives or not.
   private fun answer401(options: Map<String, Any?>, scheme: Map<String, Any?>? = null,
-    match: Map<String, Any?> = mapOf()): Refused {
+    match: Map<String, Any?> = mapOf()): Refused =
+    refusedCall(options, scheme, mapOf("reqmatch" to LinkedHashMap(match)))
+
+  private fun refusedCall(options: Map<String, Any?>, scheme: Map<String, Any?>?,
+    call: Map<String, Any?>): Refused {
     var wire: Map<String, Any?> = mapOf()
     val fetcher: FetcherFn = { _, fullurl, fetchdef ->
       wire = mapOf("url" to fullurl, "headers" to lowered(fetchdef))
@@ -776,8 +780,8 @@ class ConstructionTest {
     val point = linkedMapOf<String, Any?>("parts" to mutableListOf<Any?>(), "args" to args,
       "params" to mutableListOf<Any?>(), "alias" to linkedMapOf<String, Any?>(),
       "transform" to linkedMapOf<String, Any?>())
-    val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point,
-      "reqmatch" to LinkedHashMap(match)), client.getRootCtx())
+    val ctx = utility.makeContext(LinkedHashMap(mapOf("opname" to "list", "point" to point) + call),
+      client.getRootCtx())
     utility.makeSpec(ctx)
     utility.makeRequest(ctx)
     utility.makeResponse(ctx)
@@ -1071,6 +1075,11 @@ class ConstructionTest {
         assertEquals(if (yields) "KEYED01" else "CALL01", carried(argued.wire, scheme),
           "an argument with $given: ${argued.wire}")
         assertFalse(yields && registered(argued.client, "CALL01"), "what gave way was registered")
+        // Through a binary handle, what the entity's match holds is the call's own.
+        val filed = refusedCall(given, scheme, mapOf("match" to linkedMapOf<String, Any?>(name to "HELD01"),
+          "ctrl" to mapOf("transfer" to linkedMapOf<String, Any?>("slot" to "", "direction" to "write"))))
+        assertEquals(if (yields) "KEYED01" else "HELD01", carried(filed.wire, scheme),
+          "a handle with $given: ${filed.wire}")
         sent += if (yields) 1 else 2
       }
     }

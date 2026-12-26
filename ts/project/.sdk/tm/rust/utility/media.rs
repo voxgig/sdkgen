@@ -71,6 +71,15 @@ pub fn is_encoded_request(point: &Value) -> bool {
     )
 }
 
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+pub fn is_event_stream(status: i64, headers: &Value) -> bool {
+    let media = crate::core::response::header_value(headers, "content-type");
+    status < 400
+        && 204 != status
+        && 304 != status
+        && "text/event-stream" == crate::utility::transfer::essence(&media)
+}
+
 pub fn is_raw_response(point: &Value) -> bool {
     text_of(&getp(&getp(point, "response"), "kind")).as_deref() == Some("raw")
 }

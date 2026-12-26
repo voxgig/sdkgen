@@ -25,12 +25,11 @@ let plan_body (ctx : ctx) (plan : body_plan) (fetchdef : value) : unit =
   if Sdk_binary.plan_replayable plan then
     setp fetchdef "reopen" (Func (fun _ _ _ _ -> reader ()))
 
-(* A server may refuse a content type without a body. A GET, where none does,
- * keeps the client's, and a call that passes a type itself keeps its own. *)
+(* A server may refuse a content type without a body. None does for a GET or a
+ * HEAD, which keep the client's, and a call that passes a type itself keeps it. *)
 let drop_unused_type (ctx : ctx) (sp : spec) : unit =
-  let undeclared = getp (getp ctx.c_point "body") "kind" = Str "none" in
   let bare = Option.is_none sp.sp_plan && is_nullish sp.sp_body
-             && (sp.sp_method = "DELETE" || undeclared) in
+             && not (List.mem sp.sp_method ["GET"; "HEAD"]) in
   if bare && not (List.mem (Sdk_prepare_headers.placed "header" "content-type")
                     (Sdk_prepare_headers.own_names ctx)) then
     Sdk_prepare_headers.drop_headers sp.sp_headers ["content-type"]

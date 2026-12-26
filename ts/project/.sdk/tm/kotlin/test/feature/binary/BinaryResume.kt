@@ -979,9 +979,11 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       val resume = err.resume as Map<String, Any?>
       assertEquals(7000L, t.num(resume["offset"]))
       assertFalse(Struct.jsonify(err.toMap()).contains(dir.toString()), "the error names a path")
-      assertEquals(resume, h.token())
+      // The error masks a credential that the token's match holds.
+      val token = h.token()!!
+      assertEquals(token, resume + ("match" to token["match"]))
       h.save(dir.resolve("b.bin"))
-      assertEquals(resume, h.token())
+      assertEquals(token, h.token())
       h.save(dir.resolve("a.bin"), map("resume", resume))
       assertArrayEquals(FULL, Files.readAllBytes(dir.resolve("a.bin")))
       assertNull(h.token())

@@ -3,11 +3,13 @@
 # Response caching for safe (read) requests, per client: see the features
 # reference for the key, the write invalidation and the Cache-Control rules.
 
+require 'json'
 require 'openssl'
 require 'securerandom'
 
 require_relative 'base_feature'
 require_relative '../utility/media'
+require_relative '../utility/struct/voxgig_struct'
 
 class ProjectNameCacheFeature < ProjectNameBaseFeature
   SAFE_METHODS = ["GET", "HEAD"].freeze
@@ -22,9 +24,11 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
-    # The store and the client's @_cache record change under the lock.
+    # The store, the total of its entries' sizes and the client's @_cache
+    # record change under the lock.
     @lock = Mutex.new
     @store = {}
+    @size = 0
   end
 
   def init(ctx, options)
@@ -35,6 +39,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     return unless @active
 
     @store = {}
+    @size = 0
     @secret = SecureRandom.random_bytes(32)
 
     feature = self
@@ -60,48 +65,49 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     end
 
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
-    key = "#{method} #{url} #{_digest(headers)}"
+    key = "#{method} #{url} #{_digest(ctx, headers)}"
     now = _now
-    hit = @lock.synchronize { @store[key] }
+    hit = @lock.synchronize do
+      found = @store[key]
+      _drop(key) if !found.nil? && found["expiry"] <= now
+      @store[key]
+    end
 
-    if !hit.nil? && hit["expiry"] > now
+    unless hit.nil?
       _track("hit")
-      return _replay(hit["snapshot"]), nil
+      return _replay(hit["snapshot"], _body(hit["snapshot"])), nil
     end
 
     res, err = inner.call(ctx, url, fetchdef)
 
-    # A body that declares another type than JSON passes by, unread.
-    if err.nil? && _cacheable(res) && !_json(res)
-      _track("bypass")
-      return res, err
+    ttl = 0
+    if err.nil? && _cacheable(res)
+      ttl = self.class.lifetime(res["headers"], @options["ttl"].nil? ? 5000 : @options["ttl"])
     end
 
-    if err.nil? && _cacheable(res)
-      snapshot = _snapshot(res)
-      ttl = self.class.lifetime(snapshot["headers"], @options["ttl"].nil? ? 5000 : @options["ttl"])
-      if ttl <= 0
+    if ttl > 0
+      snapshot, data = _snapshot(res)
+      size = self.class.size(snapshot)
+      if size > _size_max
         _track("bypass")
-        return _replay(snapshot), nil
+      else
+        entry = { "expiry" => now + ttl, "scope" => self.class.scope(url), "size" => size, "snapshot" => snapshot }
+        @lock.synchronize { _put(key, entry) }
+        _track("miss")
       end
-      stored = { "expiry" => now + ttl, "scope" => self.class.scope(url), "snapshot" => snapshot }
-      @lock.synchronize do
-        @store.delete(key)
-        _evict
-        @store[key] = stored
-      end
-      _track("miss")
-      return _replay(snapshot), nil
+      return _replay(snapshot, data), nil
     end
 
     _track("bypass")
     return res, err
   end
 
-  def _digest(headers)
+  # A header that a feature writes anew for each call is no part of the request.
+  def _digest(ctx, headers)
+    percall = ctx.out["percall"] || []
     pairs = []
     if headers.is_a?(Hash)
-      headers.each { |k, v| pairs << [k.to_s.downcase, v.to_s] unless v.nil? }
+      headers.each { |k, v| pairs << [k.to_s.downcase, v.to_s] unless v.nil? || percall.include?(k) }
     end
     text = pairs.sort.map { |k, v| "#{k}:#{v}\n" }.join
     OpenSSL::HMAC.hexdigest("SHA256", @secret, text)
@@ -111,9 +117,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     path = self.class.scope(url)
     collection = self.class.parent(path)
     @lock.synchronize do
-      @store.delete_if do |_k, e|
-        self.class.under(e["scope"], path) || e["scope"] == collection
-      end
+      stale = @store.select { |_k, e| self.class.under(e["scope"], path) || e["scope"] == collection }
+      stale.each_key { |key| _drop(key) }
     end
   end
 
@@ -121,7 +126,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   # response may not be stored.
   def self.lifetime(headers, ttl)
     control = ""
-    (headers || {}).each { |k, v| control = v.to_s if k.to_s.downcase == "cache-control" }
+    (headers.is_a?(Hash) ? headers : {}).each { |k, v| control = v.to_s if k.to_s.downcase == "cache-control" }
     life = ttl
     control.downcase.split(",").each do |part|
       directive = part.strip
@@ -148,12 +153,41 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     scope == prefix || scope.start_with?(prefix + "/")
   end
 
+  # Marshal writes each value with its kind and a hash in its own order, so
+  # equal bytes are equal bodies. What it cannot write, a proc, is different.
+  def self.same(a, b)
+    Marshal.dump(a) == Marshal.dump(b)
+  rescue StandardError
+    false
+  end
+
+  # Only hashes, arrays and strings are copied: any other object is handed on
+  # as it is.
+  def self.copy(val)
+    if val.instance_of?(Hash)
+      val.dup.transform_values! { |v| copy(v) }
+    elsif val.instance_of?(Array)
+      val.map { |v| copy(v) }
+    else
+      val.is_a?(String) ? val.dup : val
+    end
+  end
+
+  def self.size(snapshot)
+    size = snapshot["text"].to_s.bytesize
+    size += ProjectNameStruct.jsonify(snapshot["data"], { "indent" => 0 }).bytesize if snapshot["valued"]
+    size
+  end
+
   # A body the transport could not read as JSON passes through, for the operation to report.
+  # A body that declares another type than JSON, or is too long, passes by unread.
   def _cacheable(res)
     return false unless res.is_a?(Hash)
     return false if true == res["unreadable"]
     status = res["status"]
-    status.is_a?(Numeric) && status >= 200 && status < 300
+    return false unless status.is_a?(Numeric) && status >= 200 && status < 300
+    return false if res["body"].is_a?(String) && res["body"].bytesize > _size_max
+    _json(res)
   end
 
   def _json(res)
@@ -161,48 +195,77 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     type.empty? || ProjectNameUtilities.json_media?(type)
   end
 
+  # What the store keeps of a response, and the body of this answer. It keeps
+  # the text where reading it gives what the answer's json gave, else a copy of
+  # those values.
   def _snapshot(res)
-    data = nil
+    given = nil
     jf = res["json"]
     if jf.is_a?(Proc)
       begin
-        data = jf.call
+        given = jf.call
       rescue StandardError
-        data = nil
+        given = nil
       end
     end
-    headers = res["headers"].is_a?(Hash) ? res["headers"].dup : {}
-    {
+    snapshot = {
       "status" => res["status"],
       "statusText" => res["statusText"],
-      "data" => data,
-      "headers" => headers,
-      "text" => res["body"].is_a?(String) ? res["body"] : nil,
+      "headers" => res["headers"].is_a?(Hash) ? res["headers"].dup : {},
+      "text" => res["body"].is_a?(String) ? res["body"].dup : nil,
+      "valued" => false,
+      "data" => nil,
     }
+    unless snapshot["text"].nil?
+      data = _body(snapshot)
+      return snapshot, data if self.class.same(data, given)
+    end
+    snapshot["valued"] = true
+    snapshot["data"] = self.class.copy(given)
+    return snapshot, _body(snapshot)
+  end
+
+  # A body of one answer's own.
+  def _body(snapshot)
+    return self.class.copy(snapshot["data"]) if snapshot["valued"]
+    JSON.parse(snapshot["text"])
+  rescue StandardError
+    nil
   end
 
   # The text the transport read, or chunks when it read none: a replay offers
   # no text the original did not.
-  def _replay(snapshot)
-    data = snapshot["data"]
+  def _replay(snapshot, data)
     {
       "status" => snapshot["status"],
       "statusText" => snapshot["statusText"],
-      "body" => snapshot["text"].nil? ? ["not-used"] : snapshot["text"],
+      "body" => snapshot["text"].nil? ? ["not-used"] : snapshot["text"].dup,
       "json" => -> { data },
-      "headers" => snapshot["headers"].is_a?(Hash) ? snapshot["headers"].dup : {},
+      "headers" => snapshot["headers"].dup,
     }
   end
 
-  # Runs under the lock.
-  def _evict
-    # Ruby hashes preserve insertion order, so the first key is the oldest.
+  # _put and _drop run under the lock.
+  def _put(key, entry)
+    _drop(key)
     max = @options["max"].nil? ? 256 : @options["max"]
-    while @store.size >= max
-      oldest = @store.keys.first
-      break if oldest.nil?
-      @store.delete(oldest)
+    # Ruby hashes preserve insertion order, so the first key is the oldest.
+    while !@store.empty? && (@store.size >= max || @size + entry["size"] > _size_max)
+      _drop(@store.first[0])
     end
+    @store[key] = entry
+    @size += entry["size"]
+  end
+
+  def _drop(key)
+    entry = @store.delete(key)
+    @size -= entry["size"] unless entry.nil?
+  end
+
+  def _size_max
+    size = @options["size"]
+    max = size["max"] if size.is_a?(Hash)
+    max.nil? ? 33554432 : max
   end
 
   def _now

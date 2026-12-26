@@ -64,6 +64,18 @@ class ProjectNameMedia
         return '';
     }
 
+    // A server's event stream: text, and no record. A 204 or a 304 has no body.
+    /**
+     * @param int $status
+     * @param mixed $headers
+     * @return bool
+     */
+    public static function isEventStream(int $status, mixed $headers): bool
+    {
+        return $status < 400 && 204 !== $status && 304 !== $status &&
+            'text/event-stream' === strtolower(trim(explode(';', self::headerValue($headers, 'content-type'), 2)[0]));
+    }
+
     // The declared JSON type alone, else every declared type in the model's
     // order; null when no success response declares a body.
     // Every response type a point declares, in model order.

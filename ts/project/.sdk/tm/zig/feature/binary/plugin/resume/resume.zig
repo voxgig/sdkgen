@@ -88,13 +88,13 @@ fn sameMatch(a: []const control.MatchPair, b: []const control.MatchPair) bool {
 }
 
 // A token the caller kept, checked against the call that would use it.
-fn check(token: *const ResumeToken, call: binary.BinaryCall) Res(*ResumeToken) {
+fn check(token: *const ResumeToken, call: binary.BinaryCall, cleaned: []const control.MatchPair) Res(*ResumeToken) {
     if (!std.mem.eql(u8, token.entity, call.entity_name) or !std.mem.eql(u8, token.slot, call.slot)) {
         return .{ .err = invalid("it is for another entity or slot") };
     }
     const given = h.A().dupe(control.MatchPair, token.match) catch unreachable;
     control.sortPairs(given);
-    if (!sameMatch(given, call.matched)) return .{ .err = invalid("it is for another record") };
+    if (!sameMatch(given, call.matched) and !sameMatch(given, cleaned)) return .{ .err = invalid("it is for another record") };
     if (!strong(token.etag)) return .{ .err = invalid("it holds no strong validator") };
     if (token.offset < 1 or token.size <= token.offset) return .{ .err = invalid("its offset is not within its size") };
     if (!sha256Form(token.sha256)) return .{ .err = invalid("it does not bind its partial file's content") };

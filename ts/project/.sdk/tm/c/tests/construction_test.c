@@ -592,15 +592,12 @@ static char* sent_with(voxgig_value* options, voxgig_value* call, const char* la
 
 // The message of a request the server refuses as unauthorized, for a client of
 // these options. Its operation declares the scheme's name as an argument, which
-// the match gives or not. Malloc'd; NULL where a step fails.
-static char* answer_401(voxgig_value* options, voxgig_value* scheme, voxgig_value* reqmatch) {
+// the call gives or not. Malloc'd; NULL where a step fails.
+static char* refused_call(voxgig_value* options, voxgig_value* scheme, CtxSpec cs) {
   ProjectNameSDK* client = bound_client(options, vfn(refusing_fetch, NULL), "401");
   if (NULL == client) return NULL;
-  CtxSpec cs;
-  memset(&cs, 0, sizeof(cs));
   cs.opname = "list";
   cs.point = point_with(scheme);
-  cs.reqmatch = reqmatch;
   Context* ctx = make_context_util(cs, sdk_get_root_ctx(client));
   PNError* err = NULL;
   if (NULL == make_spec_util(ctx, &err) || NULL == make_request_util(ctx, &err) ||
@@ -612,6 +609,10 @@ static char* answer_401(voxgig_value* options, voxgig_value* scheme, voxgig_valu
   CHECK(NULL != rerr && 0 == strcmp(rerr->code, "request_status"), "401: the error is request_status");
   CHECK(NULL != ctx->result && 401 == ctx->result->status, "401: the status is 401");
   return NULL == rerr ? NULL : strdup(rerr->msg);
+}
+
+static char* answer_401(voxgig_value* options, voxgig_value* scheme, voxgig_value* reqmatch) {
+  return refused_call(options, scheme, (CtxSpec){ .reqmatch = reqmatch });
 }
 
 // Each scheme a set sends alone, placing a credential, reads it from the
@@ -2151,6 +2152,10 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case(void
     free(answer_401(opts, scheme, cmap(1, name, v_str("CALL01"))));
     carries(scheme, yields ? "KEYED01" : "CALL01", "an operation's argument");
     CHECK(!yields || !registered("CALL01"), "what gave way was registered");
+    // Through a binary handle, what the entity's match holds is the call's own.
+    free(refused_call(opts, scheme, (CtxSpec){ .mtch = cmap(1, name, v_str("HELD01")),
+      .ctrl = cmap(1, "transfer", cmap(2, "slot", v_str(""), "direction", v_str("write"))) }));
+    carries(scheme, yields ? "KEYED01" : "HELD01", "a handle's argument");
     sent += yields ? 1 : 2;
     free(after);
     free(passed);

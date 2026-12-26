@@ -67,7 +67,9 @@ function check(ctx: Context, token: any, call: { entity: string, match: any, slo
   if (token.entity !== call.entity || token.slot !== call.slot) {
     throw invalid(ctx, 'it is for another entity or slot')
   }
-  if (sorted(token.match || {}) !== sorted(call.match || {})) {
+  // The token an error carries is a cleaned copy, its match too.
+  const matches = [call.match || {}, ctx.utility.clean(ctx, call.match || {})].map(sorted)
+  if (!matches.includes(sorted(token.match || {}))) {
     throw invalid(ctx, 'it is for another record')
   }
   if (!strong(token.etag)) {

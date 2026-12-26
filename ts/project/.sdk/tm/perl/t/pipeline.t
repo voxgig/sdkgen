@@ -15,7 +15,9 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
+use IO::Socket::INET ();
 use MIME::Base64 ();
+use POSIX ();
 use Cwd ();
 
 use ProjectNameSDK;
@@ -218,7 +220,7 @@ sub undeclared_body_spec {
   };
   $ctx->{reqdata} = $data;
   $ctx->{ctrl}{headers} = $call;
-  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a',
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'method' => 'PUT',
     'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
   $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
   $ctx->{spec}{body} = $utility->{prepare_body}->($ctx);
@@ -265,11 +267,11 @@ sub sent_headers {
 {
   my $client = { 'content-type' => 'application/json' };
   my $own = { 'Content-Type' => 'text/plain' };
-  is_deeply(sent_headers('DELETE'), {}, 'a DELETE without a body states no content type');
+  is_deeply(sent_headers($_), {}, "a $_ without a body states no content type") for qw(POST PUT PATCH DELETE);
   is_deeply(sent_headers('DELETE', undef, $own), $own,
     'a DELETE without a body keeps the content type its call passes');
   is_deeply(sent_headers('DELETE', { 'x' => 1 }), $client, 'a DELETE with a body keeps that of the client');
-  is_deeply(sent_headers('GET'), $client, 'and so does a GET without one');
+  is_deeply(sent_headers($_), $client, "and so does a $_ without one") for qw(GET HEAD);
 }
 
 
@@ -1049,6 +1051,133 @@ SKIP: {
   $ctx->{result} = ProjectNameResult->new({});
   $utility->{result_body}->($ctx);
   ok(!defined $ctx->{result}{body}, 'result_body skips parsing when the body is absent');
+}
+
+
+# === event stream ===
+
+# A server that answers with an event stream where the model gives JSON: its
+# text is the record.
+my $EVENTS = 'text/event-stream';
+my $TEXT = "event: ping\ndata: {\"id\": \"\x{e9}1\"}\n\ndata: [DONE]\n\n";
+
+# What $run answers for the base URL of a server that answers one request so,
+# from a child: perl serves nothing while it waits.
+sub serving {
+  my ($status, $type, $text, $run) = @_;
+  my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
+    Listen => 1, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+  my $base = 'http://127.0.0.1:' . $listen->sockport;
+  my $pid = fork();
+  die "fork: $!" unless defined $pid;
+  if (0 == $pid) {
+    my $conn = $listen->accept;
+    my ($head, $length) = ('', 0);
+    while (defined(my $line = <$conn>)) {
+      last if $line eq "\r\n";
+      $length = $1 if $line =~ /\Acontent-length:\s*(\d+)/i;
+    }
+    read($conn, my $body, $length) if $length;
+    utf8::encode($text);
+    print {$conn} "HTTP/1.1 $status X\r\nContent-Type: $type\r\nConnection: close\r\n\r\n$text";
+    close $conn;
+    # Windows forks a thread, where _exit ends the whole test process.
+    $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
+  }
+  close $listen;
+  my $out = $run->($base);
+  waitpid($pid, 0);
+  return $out;
+}
+
+sub events_client {
+  my (%options) = @_;
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => { 'active' => 0 }, %options }));
+}
+
+sub events_ran {
+  my ($opname, $status, $type, $text, %options) = @_;
+  my $sdk = events_client(%options);
+  my $u = $sdk->get_utility;
+  my $ctx = $u->{make_context}->({ 'opname' => $opname, 'client' => $sdk, 'utility' => $u }, $sdk->get_root_ctx);
+  $ctx->{point} = { 'response' => { 'kind' => 'json', 'media' => 'application/json' },
+    'transform' => { 'res' => '`body.item`' } };
+  return serving($status, $type, $text, sub {
+    $ctx->{spec} = spec_of('base' => $_[0], 'path' => 'thing', 'method' => 'POST');
+    for my $step (qw(make_request make_response make_result)) {
+      my (undef, $err) = $u->{$step}->($ctx);
+      die $err if $err;
+    }
+    return $ctx;
+  });
+}
+
+for my $opname (qw(load create update patch remove)) {
+  my $result = events_ran($opname, 200, $EVENTS, $TEXT)->{result};
+  is_deeply([$result->{ok}, $result->{err}, $result->{text}, $result->{resdata}], [1, undef, $TEXT, { '$body' => $TEXT }],
+    "event stream: its text is the record of a $opname, which no response transform reads");
+}
+
+for my $type ("$EVENTS; charset=utf-8", 'TEXT/Event-Stream', "$EVENTS;x=y") {
+  is_deeply(events_ran('create', 200, $type, $TEXT)->{result}{resdata}, { '$body' => $TEXT },
+    "event stream: $type is one");
+}
+
+{
+  my $result = events_ran('load', 200, $EVENTS, '')->{result};
+  is_deeply([$result->{ok}, $result->{resdata}], [1, { '$body' => '' }], 'event stream: an empty one is an empty text');
+  $result = events_ran('load', 204, $EVENTS, '')->{result};
+  is_deeply([$result->{ok}, $result->{resdata}], [1, undef], 'event stream: a 204 has none');
+}
+
+# A server may send plain JSON under this type, which has always given its record.
+is_deeply(events_ran('load', 200, $EVENTS, '{"item": {"id": "e1"}}')->{result}{resdata}, { 'id' => 'e1' },
+  'event stream: a body that is one JSON value is its record, not a text');
+
+for my $case (['list', 200, $EVENTS, 'response_content_type'], ['load', 200, 'text/html', 'response_content_type'],
+  ['load', 200, 'text/plain', 'response_content_type'], ['load', 401, $EVENTS, 'request_status']) {
+  my ($opname, $status, $type, $code) = @$case;
+  my $result = events_ran($opname, $status, $type, $TEXT)->{result};
+  is_deeply([$result->{ok}, $result->{err}{code}], [0, $code], "event stream: a $opname of $status $type keeps its error");
+  like($result->{err}{msg}, qr/body: event: ping/, 'event stream: the error quotes the body');
+}
+
+{
+  my %options = ('limit' => { 'buffer' => 64 });
+  is_deeply(events_ran('load', 200, $EVENTS, 'x' x 64, %options)->{result}{resdata}, { '$body' => 'x' x 64 },
+    'event stream: one within limit.buffer is kept');
+  my $err = events_ran('load', 200, $EVENTS, 'x' x 65, %options)->{result}{err};
+  is(is_sdk_error($err) ? $err->{code} : $err, 'response_too_large', 'event stream: a longer one is refused');
+}
+
+{
+  my $secret = 'PIPELINE-STREAM-a1b2c3d4e5f6';
+  my $ctx = events_ran('load', 200, $EVENTS, "data: $secret\n\n",
+    'clean' => { 'values' => [$secret], 'mask' => '[redacted]' });
+  is_deeply($ctx->{utility}{clean}->($ctx, $ctx->{result}{body}), { '$body' => "data: [redacted]\n\n" },
+    'event stream: a cleaned copy masks a secret in it, and calls it no file');
+}
+
+{
+  my $direct = sub {
+    return serving(@_, sub {
+      return events_client('base' => $_[0])->direct(
+        { 'method' => 'POST', 'path' => 'thing', 'body' => { 'stream' => 1 } });
+    });
+  };
+  for my $text ($TEXT, '') {
+    my $res = $direct->(200, "$EVENTS; charset=utf-8", $text);
+    utf8::decode(my $read = $res->{text});
+    is_deeply([$res->{ok}, $res->{data}, $read, $res->{err}], [1, $text, $text, undef],
+      'event stream: direct answers its text as the data');
+  }
+  is_deeply($direct->(200, $EVENTS, '{"id": "e1"}')->{data}, { 'id' => 'e1' },
+    'event stream: direct answers one JSON value as before');
+  for my $case ([200, 'text/html', 'response_content_type'], [401, $EVENTS, 'request_status']) {
+    my ($status, $type, $code) = @$case;
+    my $res = $direct->($status, $type, $TEXT);
+    is_deeply([$res->{ok}, $res->{err}{code}], [0, $code], "event stream: direct keeps the error of $status $type");
+  }
 }
 
 done_testing();

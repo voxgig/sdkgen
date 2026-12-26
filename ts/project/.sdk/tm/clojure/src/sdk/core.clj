@@ -110,6 +110,9 @@
         (when (< (aget pos 0) n) (fail))
         v))))
 
+;; The values of a body's text; a blank one has none.
+(defn read-json [^String text] (when-not (str/blank? text) (json-parse text)))
+
 ;; The option spec, parsed ONCE. sdk.schema holds the raw JSON and nothing
 ;; else — it cannot parse its own data without requiring this namespace,
 ;; which would close a cycle — so the parse lives here, behind a delay so it
@@ -969,25 +972,47 @@
       ;; shared corpus caught all three.
       (get METHOD-MAP (op-name (oget ctx :op))))))
 
-;; The arguments a point declares in one location, query or header, each as
-;; [name wire val]: the name it travels under and the value this call passes
-;; in its match or else its data. Unlike a path parameter, the entity's stored
-;; match and data never supply one.
-(defn- call-args [ctx kind]
-  (let [point (oget ctx :point)
-        args (when point (vs/getprop point "args"))
+;; Whether a binary handle makes this call.
+(defn through-handle? [ctx] (some? (oget ctx :transfer)))
+
+(defn declared-args
+  "The arguments a point declares in one location, a vector of maps. point: a
+  java.util.Map, or nil; kind: \"params\", \"query\", \"header\" or \"cookie\"."
+  [point kind]
+  (let [args (when point (vs/getprop point "args"))
         defs (when (vs/ismap args) (vs/getprop args kind))]
-    (if (vs/islist defs)
-      (vec (keep (fn [ad]
-                   (let [name (when (vs/ismap ad) (vs/getprop ad "name"))]
-                     (when (and (string? name) (seq name))
-                       (let [orig (vs/getprop ad "orig")
-                             wire (if (and (string? orig) (seq orig)) orig name)
-                             v (vs/getprop (oget ctx :reqmatch) name)
-                             v (if (nil? v) (vs/getprop (oget ctx :reqdata) name) v)]
-                         [name wire v]))))
-                 (vec defs)))
-      [])))
+    (if (vs/islist defs) (vec defs) [])))
+
+;; What the entity's match holds for an argument of a call through a handle, by
+;; its name or the name it is sent by, unless that is another argument's name.
+(defn- held-arg [ctx point arg]
+  (when (through-handle? ctx)
+    (let [match (oget ctx :match)
+          orig (vs/getprop arg "orig")
+          v (vs/getprop match (vs/getprop arg "name"))]
+      (if (or (some? v)
+              (some #(= orig (vs/getprop % "name"))
+                    (mapcat #(declared-args point %) ["params" "query" "header" "cookie"])))
+        v
+        (vs/getprop match orig)))))
+
+;; The arguments a point declares in one location, query or header, each as
+;; [name wire val held]: the name it travels under, the value this call passes
+;; in its match or else its data, and whether the entity's stored match gave
+;; it. That match gives one only to a call through a binary handle, which takes
+;; none of its own; no stored data gives one.
+(defn- call-args [ctx kind]
+  (let [point (oget ctx :point)]
+    (vec (keep (fn [ad]
+                 (let [name (when (vs/ismap ad) (vs/getprop ad "name"))]
+                   (when (and (string? name) (seq name))
+                     (let [orig (vs/getprop ad "orig")
+                           wire (if (and (string? orig) (seq orig)) orig name)
+                           own (vs/getprop (oget ctx :reqmatch) name)
+                           own (if (nil? own) (vs/getprop (oget ctx :reqdata) name) own)
+                           v (if (nil? own) (held-arg ctx point ad) own)]
+                       [name wire v (and (nil? own) (some? v))]))))
+               (declared-args point kind)))))
 
 ;; ---- media -------------------------------------------------------------------
 ;;
@@ -1013,6 +1038,13 @@
 ;; A response whose body is bytes: by the model, or by the type it declares.
 (defn binary-response? [point media]
   (or (true? (mget (mget point "response") "binary")) (not (text-media? media))))
+
+(declare essence header)
+
+;; A server's event stream: text, and no record. A 204 or a 304 has no body.
+(defn event-stream? [status headers]
+  (and (number? status) (< status 400) (not (contains? #{204 304} (long status)))
+       (= "text/event-stream" (essence (header headers "content-type")))))
 
 ;; The declared JSON type alone, else every declared type in the model's
 ;; order; nil when no success response declares a body.
@@ -1176,6 +1208,15 @@
         (into (map #(placed "cookie" (first (parted %)))) (sent-cookies headers []))
         (into (map #(placed "query" %)) (concat (given query) (map first (path-query path)))))))
 
+;; An argument that the entity's match holds gives way to the call's own headers.
+(defn- carried-args [ctx kind]
+  (let [headers (some-> (oget ctx :ctrl) (oget :headers))
+        own (into (set (map #(placed "header" %) (when (vs/ismap headers) (vs/keysof headers))))
+                  (map #(placed "cookie" (first (parted %))))
+                  (sent-cookies headers []))]
+    (filterv (fn [[_ wire v held]] (and (some? v) (not (and held (contains? own (placed kind wire))))))
+             (call-args ctx kind))))
+
 (defn own-names
   "The names a call passes itself: in its headers, in the header and cookie
   arguments its operation declares, and in the query of a direct call or of the
@@ -1184,7 +1225,7 @@
   [ctx]
   (let [point (oget ctx :point)
         direct (mget (some-> (ctx-out ctx) deref) "direct")
-        given (fn [kind] (for [[_ wire v] (call-args ctx kind) :when (some? v)] [wire v]))]
+        given (fn [kind] (for [[_ wire v] (carried-args ctx kind)] [wire v]))]
     (-> (names-in (some-> (oget ctx :ctrl) (oget :headers)) (vs/getprop direct "query")
                   (or (vs/getprop direct "path") (vs/getprop point "orig")))
         (into (map #(placed "header" (first %))) (given "header"))
@@ -1287,14 +1328,13 @@
                 (when (some? v) (.put ^java.util.Map own name v)))))
         out (media-headers (oget ctx :point) own)]
     ;; A header argument replaces a default of the same name, whatever its case.
-    (doseq [[_ wire v] (call-args ctx "header")]
-      (when (some? v)
-        (let [key (lower wire)]
-          (drop-headers! out [key])
-          (.put ^java.util.Map out key (vs/stringify v)))))
+    (doseq [[_ wire v] (carried-args ctx "header")]
+      (let [key (lower wire)]
+        (drop-headers! out [key])
+        (.put ^java.util.Map out key (vs/stringify v))))
     ;; A cookie argument travels in the cookie header, form serialized and
     ;; percent-encoded, replacing a same-named cookie the caller's headers send.
-    (let [args (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))
+    (let [args (vec (for [[_ wire v] (carried-args ctx "cookie")] [wire v]))
           names (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) args)
           pairs (remove #{""} (map (fn [[wire v]] (cookie-pair wire v)) args))]
       ;; One cookie header goes out, however often the caller spells its name.
@@ -1357,6 +1397,17 @@
       (when-let [pd (some (fn [pd] (when (= key (:name pd)) pd)) (param-defs point))]
         (reset! v (param-default ctx key (:orig pd)))))
     @v))
+
+(defn handle-arg
+  "What the entity's match gives a call through a handle for an argument, else
+  for a query argument what the client's params option gives. ctx: the context
+  atom; point: a java.util.Map; kind: \"query\", \"header\" or \"cookie\"; arg:
+  an entry of the point's args."
+  [ctx point kind arg]
+  (let [held (held-arg ctx point arg)]
+    (if (and (nil? held) (= "query" kind) (through-handle? ctx))
+      (param-default ctx (vs/getprop arg "name") (vs/getprop arg "orig"))
+      held)))
 
 ;; A model-names table beside the config it came from.
 (defonce ^:private model-names-memo (atom nil))
@@ -1859,12 +1910,16 @@
 (load "prepare_auth")
 
 ;; Whether the call or its entity holds a select.exist key of a point: one of
-;; the point's path parameters wherever u-param would find it, any other key
-;; in the call's argument or the entity's selector.
+;; the point's path parameters wherever u-param would find it, any other key in
+;; the call's argument, the entity's selector or what a handle's call takes.
 (defn- point-has? [ctx reqselector selector point key]
   (if (some #(= key (:name %)) (param-defs point))
     (some? (param-value ctx point key))
-    (or (some? (vs/getprop reqselector key)) (some? (vs/getprop selector key)))))
+    (or (some? (vs/getprop reqselector key)) (some? (vs/getprop selector key))
+        (boolean (some (fn [kind]
+                         (some #(and (= key (vs/getprop % "name")) (some? (handle-arg ctx point kind %)))
+                               (declared-args point kind)))
+                       ["query" "header" "cookie"])))))
 
 ;; How many of a point's path parameters the call's own argument names, under
 ;; the parameter's name or the point's alias for it.
@@ -2186,7 +2241,8 @@
                         (str (oget spec :base) "/"
                              (str/replace-first route (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
                         (vs/join (vs/jt (oget spec :base) (oget spec :prefix) route (oget spec :suffix)) "/" true)))
-            resmatch (vs/jm)
+            handled (through-handle? ctx)
+            resmatch (java.util.LinkedHashMap. ^java.util.Map (if handled (oget ctx :match) {}))
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
@@ -2232,7 +2288,7 @@
                       (doseq [pair (query-pairs point k v)]
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
-                      (when-not (contains? authquery k)
+                      (when-not (or handled (contains? authquery k))
                         (.put ^java.util.Map resmatch k v)))))
                 (swap! url str fragment))
               (oset! result :resmatch resmatch)
@@ -2240,11 +2296,10 @@
 
 (declare plan-body)
 
-;; A server may refuse a content type without a body. A GET, where none does,
-;; keeps the client's, and a call that passes a type itself keeps its own.
+;; A server may refuse a content type without a body. None does for a GET or a
+;; HEAD, which keep the client's, and a call that passes a type itself keeps it.
 (defn- drop-unused-type! [ctx spec]
-  (let [kind (vs/getprop (vs/getprop (oget ctx :point) "body") "kind")
-        bare (and (nil? (oget spec :body)) (or (= "DELETE" (oget spec :method)) (= "none" kind)))]
+  (let [bare (and (nil? (oget spec :body)) (not (contains? #{"GET" "HEAD"} (oget spec :method))))]
     (when (and bare (not (contains? (own-names ctx) (placed "header" "content-type"))))
       (drop-headers! (oget spec :headers) ["content-type"]))))
 
@@ -2470,7 +2525,39 @@
 
 (declare json-body)
 
-(declare header cancel-body error-preview)
+(declare cancel-body error-preview read-text text-record)
+
+;; An event stream where the model gives JSON. A list keeps its error: a
+;; stream is no list of records.
+(defn- event-answer? [ctx status headers]
+  (and (not= "list" (op-name (oget ctx :op)))
+       (not= "raw" (vs/getprop (vs/getprop (oget ctx :point) "response") "kind"))
+       (event-stream? status headers)))
+
+;; An event stream's text as the record. JSON sent under this type is read as
+;; JSON. A stream is read once, so its text comes first.
+(defn- read-events [ctx response result]
+  (let [streamed (some? (oget response :stream))
+        body (oget response :body)
+        json (when-not streamed (oget response :json))
+        given (when json (try (json) (catch Exception _ nil)))]
+    (if (some? given)
+      (do (oset! result :body given)
+          (when (string? body) (oset! result :text body)))
+      (let [[text err] (read-text ctx response)
+            parsed (when (and streamed (nil? err)) (try (json-parse text) (catch Exception _ nil)))]
+        (if err
+          (oset! result :err err)
+          (do (oset! result :body (if (some? parsed) parsed (text-record text)))
+              (oset! result :text text)))))))
+
+;; Whether the record is an event stream's text, which no response transform
+;; reads.
+(defn- event-record? [ctx]
+  (let [response (oget ctx :response) result (oget ctx :result)]
+    (and response
+         (string? (mget (oget result :body) RAW-BODY))
+         (event-answer? ctx (oget result :status) (oget response :headers)))))
 
 (defn u-result-body
   "Reads the response body onto the result. ctx: the context atom. Returns
@@ -2478,11 +2565,19 @@
   [ctx]
   (let [response (oget ctx :response) result (oget ctx :result)
         raw (get (uget ctx :codec) "raw")]
-    (if (and result response (fn? raw)
-             (= "raw" (vs/getprop (vs/getprop (oget ctx :point) "response") "kind"))
-             (nil? (oget result :err)) (nil? (oget response :err))
-             (number? (oget result :status)) (< (oget result :status) 400))
+    (cond
+      (and result response (fn? raw)
+           (= "raw" (vs/getprop (vs/getprop (oget ctx :point) "response") "kind"))
+           (nil? (oget result :err)) (nil? (oget response :err))
+           (number? (oget result :status)) (< (oget result :status) 400))
       (raw ctx)
+
+      (and result response (nil? (oget result :err))
+           (or (some? (oget response :stream)) (some? (oget response :body)))
+           (event-answer? ctx (oget result :status) (oget response :headers)))
+      (read-events ctx response result)
+
+      :else
       (do (when (and result response (number? (oget result :status)) (<= 400 (oget result :status))
                      (some? (oget response :stream))
                      (binary-response? (oget ctx :point) (header (oget response :headers) "content-type")))
@@ -2534,19 +2629,22 @@
   [ctx]
   (let [spec (oget ctx :spec) result (oget ctx :result) point (oget ctx :point)]
     (when spec (oset! spec :step "resform"))
-    (if (or (nil? result) (not (oget result :ok))) nil
-        (let [transform (to-map (vs/getprop point "transform"))]
-          (if (nil? transform) nil
-              (let [resform (vs/getprop transform "res")]
-                (if (nil? resform) nil
-                    (let [resdata (vs/transform
-                                   (vs/jm "ok" (oget result :ok) "status" (oget result :status)
-                                          "statusText" (oget result :status-text) "headers" (oget result :headers)
-                                          "body" (oget result :body) "err" (oget result :err)
-                                          "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
-                                   resform)]
-                      (oset! result :resdata resdata)
-                      resdata))))))))
+    (cond
+      (or (nil? result) (not (oget result :ok))) nil
+      (event-record? ctx) (oset! result :resdata (oget result :body))
+      :else
+      (let [transform (to-map (vs/getprop point "transform"))]
+        (if (nil? transform) nil
+            (let [resform (vs/getprop transform "res")]
+              (if (nil? resform) nil
+                  (let [resdata (vs/transform
+                                 (vs/jm "ok" (oget result :ok) "status" (oget result :status)
+                                        "statusText" (oget result :status-text) "headers" (oget result :headers)
+                                        "body" (oget result :body) "err" (oget result :err)
+                                        "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
+                                 resform)]
+                    (oset! result :resdata resdata)
+                    resdata))))))))
 
 (defn u-make-response
   "Runs the response hooks and reads the response. ctx: the context atom.
@@ -2806,6 +2904,71 @@
     (when (fn? c) (try (c) (catch Throwable _ nil)))
     (when (instance? java.io.Closeable in) (try (.close ^java.io.Closeable in) (catch Throwable _ nil)))
     nil))
+
+(defn- body-too-large [ctx code max declared]
+  (ctx-error ctx code (str "response: body " (if (nil? declared) "is longer than" (str "of " declared " bytes exceeds"))
+                           " " (:path (OPTION "limit.buffer")) " (" max " bytes)")))
+
+;; The transport's bytes where it kept them beside the text it decoded; a
+;; body that arrives in chunks is a stream or a sequence of chunks.
+(defn- body-chunks [response]
+  (let [read (oget response :bytes)
+        stream (oget response :stream)
+        body (cond (some? stream) stream (fn? read) (read) :else (oget response :body))]
+    (cond
+      (nil? body) []
+      (bytes? body) [body]
+      (string? body) [(.getBytes ^String body "UTF-8")]
+      (instance? java.io.InputStream body)
+      (let [^java.io.InputStream in body
+            step (fn step [] (lazy-seq (let [buf (byte-array 8192) n (.read in buf)]
+                                         (when (pos? n) (cons (java.util.Arrays/copyOf buf n) (step))))))]
+        (step))
+      ;; One chunk at a time: a chunked seq would pull past the bound.
+      :else ((fn step [cs] (lazy-seq (when-let [cs (seq cs)]
+                                       (let [c (first cs)]
+                                         (cons (if (bytes? c) c (.getBytes (str c) "UTF-8")) (step (rest cs)))))))
+             body))))
+
+;; [bytes nil] or [nil err]: refused by the declared length before a byte is
+;; pulled, else by the count as it arrives. A file (`strict`) is also held to
+;; its declared length, and a read that fails is truncated.
+(defn read-bounded
+  ([ctx response max code] (read-bounded ctx response max code false))
+  ([ctx response max code strict]
+   (let [declared (header-integer (oget response :headers) "content-length")
+         length (when (and strict (integer? declared)) declared)]
+     (cond
+       (= :unfit declared)
+       (do (cancel-body response) [nil (ctx-error ctx code "response: body declares a length that does not fit a safe integer")])
+
+       (and (integer? declared) (< max declared))
+       (do (cancel-body response) [nil (body-too-large ctx code max declared)])
+
+       :else
+       (let [out (java.io.ByteArrayOutputStream.)
+             pull (fn [cs n] (try [(seq cs) nil]
+                                  (catch Throwable e [nil (body-failure ctx e n length)])))]
+         (loop [cs (body-chunks response) n 0]
+           (let [[s err] (pull cs n)]
+             (cond
+               err (do (cancel-body response) [nil err])
+               s (let [^bytes c (first s)
+                       n (+ n (alength c))]
+                   (cond
+                     (length-failure ctx n length false) (do (cancel-body response) [nil (length-failure ctx n length false)])
+                     (< max n) (do (cancel-body response) [nil (body-too-large ctx code max nil)])
+                     :else (do (.write out c 0 (alength c)) (recur (rest s) n))))
+               :else (if-let [e (length-failure ctx n length true)]
+                       [nil e]
+                       [(.toByteArray out) nil])))))))))
+
+;; The whole body as text, within the bound: [text nil] or [nil err].
+(defn read-text [ctx response]
+  (let [[bs err] (read-bounded ctx response (buffer-max ctx) "response_too_large")]
+    (if err [nil err] [(String. ^bytes bs "UTF-8") nil])))
+
+(defn text-record [text] (vs/jm RAW-BODY text))
 
 (defn- input-chunks [^java.io.InputStream in]
   (lazy-seq
@@ -3315,9 +3478,7 @@
 (defn- whole-answer [resp body-bytes]
   (let [raw (decode-body body-bytes (.orElse (.firstValue (.headers ^java.net.http.HttpResponse resp) "content-encoding") ""))
         body (String. ^bytes raw "UTF-8")
-        [json-body unreadable] (if (str/blank? body)
-                                 [nil false]
-                                 (try [(json-parse body) false] (catch Exception _ [nil true])))]
+        [json-body unreadable] (try [(read-json body) false] (catch Exception _ [nil true]))]
     [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
             "json" (fn [] json-body) "body" body "bytes" (fn [] raw) "unreadable" unreadable) nil]))
 

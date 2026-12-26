@@ -1,7 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { apiOrigin, originOf } = require('../../utility/OriginUtility')
+const { OPTION, option } = require('../../utility/OptionUtility')
 
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -57,22 +57,20 @@ class PagingFeature extends BaseFeature {
     }
 
     if (null != paging.cursor) {
-      spec.query[cursorParam] = paging.cursor
+      this._place(ctx, cursorParam)[cursorParam] = paging.cursor
     }
-    else if ('string' === typeof paging.next && !this._foreign(ctx, paging.next)) {
-      ctx.out.paging = { origin: originOf(String(spec.base || '')) }
+    else if ('string' === typeof paging.next && !this._foreign(paging.next, spec.base)) {
       this._follow(spec, paging.next)
     }
-    else if (null == spec.query[pageParam]) {
+    else {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
-      spec.query[pageParam] = null != paging.nextPage ? paging.nextPage :
-        null != paging.page ? paging.page : (this._options.startPage || 1)
+      this._fill(ctx, pageParam, null != paging.nextPage ? paging.nextPage :
+        null != paging.page ? paging.page :
+          this._byCursor(point, cursorParam, pageParam) ? undefined : (this._options.startPage || 1))
     }
 
-    if (null != this._options.limit && null == spec.query[limitParam]) {
-      spec.query[limitParam] = this._options.limit
-    }
+    this._fill(ctx, limitParam, this._options.limit)
   }
 
 
@@ -87,6 +85,10 @@ class PagingFeature extends BaseFeature {
 
     const headers = result.headers || {}
     const body = result.body
+    const point = ctx.point
+
+    // A part of a page the model finds in the answer is read at its path alone.
+    const form = this._form(point)
 
     // Set when the response states hasMore outright, rather than leaving it
     // to be inferred from the presence of a cursor.
@@ -94,7 +96,8 @@ class PagingFeature extends BaseFeature {
 
     const paging = {
       page: this._num(this._header(headers, 'x-page')),
-      totalCount: this._num(this._header(headers, 'x-total-count')),
+      totalCount: this._num(this._header(headers, 'x-total-count')) ??
+        this._num(this._mark(this._at(ctx, form.total))),
       nextPage: this._num(this._header(headers, 'x-next-page')),
       next: undefined,
       cursor: undefined,
@@ -113,7 +116,6 @@ class PagingFeature extends BaseFeature {
 
     // Relay connections carry the cursor in pageInfo, at the path the model
     // recorded for this op.
-    const point = ctx.point
     const page = null == point ? undefined : (point.graphql || {}).page
 
     if (null != page && body && 'object' === typeof body) {
@@ -134,35 +136,49 @@ class PagingFeature extends BaseFeature {
       }
     }
 
+    const next = this._mark(this._at(ctx, form.next))
+    if (null != next) {
+      if (this._isLink(next)) { paging.next = next }
+      else { paging.cursor = next }
+    }
+    if (null != form.cursor) { paging.cursor = this._mark(this._at(ctx, form.cursor)) }
+    const more = this._at(ctx, form.more)
+    if ('boolean' === typeof more) {
+      paging.hasMore = more
+      explicitMore = true
+    }
+
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body && 'object' === typeof body) {
-      if (null != body.next) {
+      if (null == form.next && null != body.next) {
         if (this._isLink(body.next)) { paging.next = paging.next || body.next }
-        else { paging.cursor = body.next }
+        else if (null == form.cursor) { paging.cursor = body.next }
       }
-      if (null != body.next_cursor) { paging.cursor = body.next_cursor }
-      if (null != body.cursor) { paging.cursor = body.cursor }
-      if (null != body.nextCursor) { paging.cursor = body.nextCursor }
+      if (null == form.cursor) {
+        if (null != body.next_cursor) { paging.cursor = body.next_cursor }
+        if (null != body.cursor) { paging.cursor = body.cursor }
+        if (null != body.nextCursor) { paging.cursor = body.nextCursor }
+      }
       if (null == paging.nextPage) {
         const np = null != body.nextPage ? body.nextPage : body.next_page
         if ('number' === typeof np || 'string' === typeof np) { paging.nextPage = np }
       }
-      if ('boolean' === typeof body.has_more) {
+      if (null == form.more && 'boolean' === typeof body.has_more) {
         paging.hasMore = body.has_more
         explicitMore = true
       }
-      if ('boolean' === typeof body.hasMore) {
+      if (null == form.more && 'boolean' === typeof body.hasMore) {
         paging.hasMore = body.hasMore
         explicitMore = true
       }
     }
 
-    // A link to an origin that is not the API's is recorded, never followed,
-    // and ends the walk.
+    // A link to another origin is recorded, never followed, and ends the walk.
+    const base = null == ctx.spec ? option(ctx, OPTION.base) : ctx.spec.base
     if (null != paging.next) {
-      paging.next = this._resolve(paging.next, ctx.spec?.url, ctx.out.paging?.origin)
+      paging.next = this._resolve(paging.next, ctx.spec?.url)
     }
-    if (null != paging.next && this._foreign(ctx, paging.next)) {
+    if (null != paging.next && this._foreign(paging.next, base)) {
       paging.foreign = paging.next
       paging.next = undefined
     }
@@ -192,6 +208,60 @@ class PagingFeature extends BaseFeature {
     client._paging = { last: paging }
   }
 
+
+  // Where the model says a list on this point puts the parts of a page.
+  _form(point) {
+    return (point && point.transform && point.transform.page) || {}
+  }
+
+
+  // What the answer holds at a path the model writes between backticks.
+  _at(ctx, path) {
+    return 'string' !== typeof path ? undefined :
+      ctx.utility.struct.getpath(ctx.result, path.replace(/`/g, ''))
+  }
+
+
+  // A cursor, a link or a count is text or a number. An empty text is none, as
+  // a last page's cursor often is.
+  _mark(val) {
+    return 'number' === typeof val || ('string' === typeof val && '' !== val) ? val : undefined
+  }
+
+
+  // A name travels in the body where the route's body declares it.
+  _place(ctx, name) {
+    const spec = ctx.spec
+    if (!this._inBody(ctx.point, name)) { return spec.query }
+    if (null == spec.body) { spec.body = {} }
+    return 'object' === typeof spec.body ? spec.body : spec.query
+  }
+
+
+  _fill(ctx, name, val) {
+    const place = this._place(ctx, name)
+    if (null != val && null == place[name]) { place[name] = val }
+  }
+
+
+  _inBody(point, name) {
+    return ((point && point.fields) || []).includes(name)
+  }
+
+
+  _declares(point, name) {
+    const query = (point && point.args && point.args.query) || []
+    return this._inBody(point, name) ||
+      query.some((arg) => name === arg.name || name === arg.orig)
+  }
+
+
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  _byCursor(point, cursorParam, pageParam) {
+    return !this._declares(point, pageParam) &&
+      (null != this._form(point).cursor || this._declares(point, cursorParam))
+  }
 
 
   // Relay pagination: the cursor is the `after` variable (or whatever the
@@ -243,16 +313,16 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  _foreign(ctx, link) {
-    return '' !== this._origin(link) && !apiOrigin(ctx, link)
+  _foreign(link, base) {
+    const origin = this._origin(link)
+    return '' !== origin && origin !== this._origin(base)
   }
 
 
   // RFC 3986 reference resolution against the URL of the request that
-  // returned the link. A link on the operation's own origin, which a followed
-  // request passes as own, comes back as its path and query, any other whole;
-  // an absolute link is left as the server wrote it.
-  _resolve(link, url, own) {
+  // returned the link. A link on that URL's origin comes back as its path and
+  // query; an absolute link is left as the server wrote it.
+  _resolve(link, url) {
     if ('string' !== typeof url || '' === url || /^[a-z][a-z0-9+.-]*:/i.test(link)) {
       return link
     }
@@ -261,7 +331,7 @@ class PagingFeature extends BaseFeature {
     try {
       const from = new URL(bare ? holder + (url.startsWith('/') ? '' : '/') + url : url)
       const out = new URL(link, from)
-      return out.origin === (bare || !own ? from.origin : own) ? out.pathname + out.search : out.href
+      return out.origin === from.origin ? out.pathname + out.search : out.href
     }
     catch (_e) {
       return link
@@ -269,12 +339,10 @@ class PagingFeature extends BaseFeature {
   }
 
 
-  // The request goes to the link's path and query, on its base's origin
-  // unless the link names another of the API's.
+  // The request goes to the link's path and query, on the SDK's own origin.
   _follow(spec, next) {
     const link = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(next)
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
-    const other = originOf(next)
 
     const query = {}
     for (const pair of (link[2] || '').split('&')) {
@@ -288,8 +356,7 @@ class PagingFeature extends BaseFeature {
       query[key] = spec.query[key]
     }
 
-    spec.base = '' !== other && other !== originOf(String(spec.base || '')) ? other :
-      null == origin ? '' : origin[0]
+    spec.base = null == origin ? '' : origin[0]
     spec.prefix = ''
     spec.path = link[1]
     spec.suffix = ''

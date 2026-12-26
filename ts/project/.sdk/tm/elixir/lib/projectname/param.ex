@@ -80,6 +80,43 @@ defmodule ProjectName.Param do
       else: val
   end
 
+  # Whether a binary handle makes this call.
+  @spec through_handle?(Utility.vmap()) :: boolean()
+  def through_handle?(ctx), do: S.getprop(S.getprop(ctx, "ctrl"), "transfer") != nil
+
+  # The arguments a point declares in one location.
+  @spec declared_args(Utility.vmap() | nil, binary()) :: [term()]
+  def declared_args(point, kind) do
+    defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
+    if S.islist(defs), do: Enum.map(H.entries(defs), &elem(&1, 1)), else: []
+  end
+
+  # What the entity's match holds for an argument of a call through a handle,
+  # by its name or the name it is sent by, unless that is another argument's
+  # name.
+  defp held_arg(ctx, point, arg) do
+    if through_handle?(ctx) do
+      match = S.getprop(ctx, "match")
+      orig = S.getprop(arg, "orig")
+      val = S.getprop(match, S.getprop(arg, "name"))
+      declared = Enum.flat_map(["params", "query", "header", "cookie"], &declared_args(point, &1))
+
+      if val != nil or Enum.any?(declared, &(S.getprop(&1, "name") == orig)),
+        do: val,
+        else: S.getprop(match, orig)
+    end
+  end
+
+  # That or, for a query argument, what the client's params option gives.
+  @spec handle_arg(Utility.vmap(), Utility.vmap() | nil, binary(), term()) :: term()
+  def handle_arg(ctx, point, kind, arg) do
+    held = held_arg(ctx, point, arg)
+
+    if held == nil and kind == "query" and through_handle?(ctx),
+      do: param_default(ctx, S.getprop(arg, "name"), S.getprop(arg, "orig")),
+      else: held
+  end
+
   # A model-names table beside the config it came from.
   @model_names_key {__MODULE__, :model_names}
 
@@ -148,31 +185,27 @@ defmodule ProjectName.Param do
   end
 
   # The arguments a point declares in one location, query or header, each as
-  # {name, wire, val}: the name it travels under and the value this call
-  # passes in its match or else its data. Unlike a path parameter, the
-  # entity's stored match and data never supply one.
-  @spec call_args(Utility.vmap(), binary()) :: [{binary(), binary(), term()}]
+  # {name, wire, val, held}: the name it travels under, the value this call
+  # passes in its match or else its data, and whether the entity's stored
+  # match gave it. That match gives one only to a call through a binary
+  # handle, which takes none of its own; no stored data gives one.
+  @spec call_args(Utility.vmap(), binary()) :: [{binary(), binary(), term(), boolean()}]
   def call_args(ctx, kind) do
     point = S.getprop(ctx, "point")
-    defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
 
-    if S.islist(defs) and S.size(defs) > 0 do
-      Enum.flat_map(0..(S.size(defs) - 1), fn i ->
-        ad = S.getelem(defs, i)
-        name = S.getprop(ad, "name")
+    Enum.flat_map(declared_args(point, kind), fn ad ->
+      name = S.getprop(ad, "name")
 
-        if is_binary(name) and name != "" do
-          orig = S.getprop(ad, "orig")
-          wire = if is_binary(orig) and orig != "", do: orig, else: name
-          val = S.getprop(S.getprop(ctx, "reqmatch"), name)
-          val = if val == nil, do: S.getprop(S.getprop(ctx, "reqdata"), name), else: val
-          [{name, wire, val}]
-        else
-          []
-        end
-      end)
-    else
-      []
-    end
+      if is_binary(name) and name != "" do
+        orig = S.getprop(ad, "orig")
+        wire = if is_binary(orig) and orig != "", do: orig, else: name
+        own = S.getprop(S.getprop(ctx, "reqmatch"), name)
+        own = if own == nil, do: S.getprop(S.getprop(ctx, "reqdata"), name), else: own
+        val = if own == nil, do: held_arg(ctx, point, ad), else: own
+        [{name, wire, val, own == nil and val != nil}]
+      else
+        []
+      end
+    end)
   end
 end

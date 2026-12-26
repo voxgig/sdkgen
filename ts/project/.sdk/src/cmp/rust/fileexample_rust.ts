@@ -1,7 +1,7 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
-  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  clientPairs, optionPath,
+  entityIdField, entitySlots, slotMedia, fileCallItems, slotMatchItems, sessionMatchItems,
+  canonScalarKey, entityClassName, entityCollection, fileMethods, entitySession,
+  fileExampleVarName, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -30,20 +30,13 @@ function rustLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, its
-// write is sent with, or a call takes, each with the literal the example
-// writes for it. A handle sends no header and no cookie from it.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
+// What a file example passes, each with the literal the example writes for it.
+function exampleItems(ent: any, items: any[]): Item[] {
   const idF = entityIdField(ent)
-  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
-    .filter((it: any) => 'call' === way || null == it.wire)
-  return items
-    .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    .map((it: any) => ({
-      name: it.name,
-      code: rustLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
-    }))
+  return items.map((it: any) => ({
+    name: it.name,
+    code: rustLit(it.type, it.name === idF ? ent.name + '_id' : it.name),
+  }))
 }
 
 
@@ -71,16 +64,15 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     ')\n.expect("valid client options");\n' : '')
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
-  const instance = 'let ' + eVar + ' = client.' + method + '(Value::Noval);\n'
+  const matched = (slot: any, way: 'read' | 'write') =>
+    'let ' + eVar + ' = client.' + method + '(Value::Noval);\n' +
+    eVar + '.matchv(Some(&' + mapLiteral(exampleItems(ent, slotMatchItems(ent, slot, way))) + '));\n\n'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const matched = null == reader ? '' :
-    eVar + '.matchv(Some(&' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + '));\n\n'
-
-  const read = null == reader ? undefined : opened + instance + matched +
+  const read = null == reader ? undefined : opened + matched(reader, 'read') +
     (feature ?
       'let handle = ' + handle(reader.name) + ';\n' +
       'let head: Vec<u8> = handle.bytes(jo(vec![\n' +
@@ -92,8 +84,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'println!("{}", content.len());')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + instance +
-    eVar + '.data(Some(&' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + '));\n\n' +
+  const write = null == writer ? undefined : opened + matched(writer, 'write') +
     'let source = client.binary().bytes(vec![1u8, 2, 3, 4], None, ' +
     (null == writeType ? 'None' : 'Some(' + JSON.stringify(writeType) + ')') + ');\n' +
     handle(writer.name) + '.put(source, ' +
@@ -101,7 +92,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     ', Value::Noval).unwrap();'
 
   const file = JSON.stringify(ent.name + '.bin')
-  const resume = null == reader ? undefined : opened + instance + matched +
+  const resume = null == reader ? undefined : opened + matched(reader, 'read') +
     'let handle = ' + handle(reader.name) + ';\n' +
     'let keep = jo(vec![("keepPartial", Value::Bool(true))]);\n' +
     'if let Err(err) = handle.save(' + file + ', keep, Value::Noval) {\n' +
@@ -241,13 +232,15 @@ function sessionExample(ent: any, eVar: string, method: string, opened: string):
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'call')
+  const items = exampleItems(ent, fileCallItems(ent, 'create'))
     .map((it) => 'size' === it.name ? { ...it, code: 'Value::Num(4.0)' } : it)
+  const held = exampleItems(ent, sessionMatchItems(ent))
   return opened +
     'let content = client.binary().bytes(vec![1u8, 2, 3, 4], None, None);\n' +
     'let ' + eVar + ' = client.' + method + '(Value::Noval)\n' +
     '    .create(' + mapLiteral(items) + ', Value::Noval)\n' +
-    '    .unwrap();\n\n' +
+    '    .unwrap();\n' +
+    (0 === held.length ? '' : eVar + '.matchv(Some(&' + mapLiteral(held) + '));\n') + '\n' +
     'if ' + eVar + '.send(content.clone(), Value::Noval, Value::Noval).is_err() {\n' +
     '    let token = ' + eVar + '.token().unwrap();\n' +
     '    let resumed = client.' + method + '(Value::Noval).resume(&token).unwrap();\n' +

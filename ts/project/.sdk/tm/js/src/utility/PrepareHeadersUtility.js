@@ -33,17 +33,15 @@ function prepareHeaders(ctx) {
   let out = mediaHeaders(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
-  for (const arg of callArgs(ctx, 'header')) {
-    if (null != arg.val) {
-      const wire = arg.wire.toLowerCase()
-      dropHeaders(out, [wire])
-      out[wire] = stringify(arg.val)
-    }
+  for (const arg of carriedArgs(ctx, 'header')) {
+    const wire = arg.wire.toLowerCase()
+    dropHeaders(out, [wire])
+    out[wire] = stringify(arg.val)
   }
 
   // A cookie argument travels in the cookie header, form serialized and
   // percent-encoded, replacing a same-named cookie the caller's headers send.
-  const sent = callArgs(ctx, 'cookie').filter((arg) => null != arg.val)
+  const sent = carriedArgs(ctx, 'cookie')
   if (0 < sent.length) {
     const names = sent.flatMap((arg) => struct.ismap(arg.val) ?
       struct.keysof(arg.val).map((/** @type {string} */ key) => struct.escurl(key)) : [arg.wire])
@@ -57,6 +55,21 @@ function prepareHeaders(ctx) {
   }
 
   return out
+}
+
+
+// An argument that the entity's match holds gives way to the call's own headers.
+/**
+ * @param {Context} ctx
+ * @param {string} kind
+ * @returns {import('./ParamUtility').CallArg[]}
+ */
+function carriedArgs(ctx, kind) {
+  const headers = ctx.ctrl?.headers
+  const own = [...Object.keys(headers ?? {}).map((name) => placed('header', name)),
+    ...cookieNames(sentCookies(headers, []))]
+  return callArgs(ctx, kind).filter((arg) =>
+    null != arg.val && !(arg.held && own.includes(placed(kind, arg.wire))))
 }
 
 
@@ -229,8 +242,7 @@ function namesIn(headers, query, path) {
 function ownNames(ctx) {
   const point = /** @type {any} */ (ctx.point)
   const struct = ctx.utility?.struct
-  const given = (/** @type {string} */ kind) =>
-    null == point ? [] : callArgs(ctx, kind).filter((arg) => null != arg.val)
+  const given = (/** @type {string} */ kind) => null == point ? [] : carriedArgs(ctx, kind)
   const cookies = given('cookie').map((arg) => cookiePair(struct, arg.wire, arg.val))
   const direct = ctx.out?.direct
   return [

@@ -85,7 +85,9 @@ public class ClienttrackFeature : BaseFeature
         var h = FoptMap(_options, "headers");
         FheaderSetDefault(spec.Headers, FoptStr(h, "agent", "User-Agent"), NameVersion());
         FheaderSetDefault(spec.Headers, FoptStr(h, "client", "X-Client-Id"), session);
-        spec.Headers[FoptStr(h, "request", "X-Request-Id")] = requestId;
+        var request = FoptStr(h, "request", "X-Request-Id");
+        spec.Headers[request] = requestId;
+        Fpercall(ctx, request);
     }
 
     private string NameVersion()

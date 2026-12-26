@@ -94,7 +94,7 @@ defmodule ${Name}.HeapTest do
   # Rows a call leaves per record-keeping feature. A bounded buffer evicts an
   # entry from the buffer, not from the heap: the caller may still hold it.
   @keeps %{"audit" => 1, "cost" => 1, "debug" => 2, "telemetry" => 1}
-  @bounded ["audit", "debug"]
+  @bounded ["audit", "debug", "telemetry"]
 
   defp ent(client), do: ${Name}.${elixirAccessor(e, all)}(client)
 
@@ -152,7 +152,7 @@ defmodule ${Name}.HeapTest do
       seen
     else
       case :ets.lookup(:vox_struct_heap, id) do
-        [{_, contents, _}] -> reach(contents, MapSet.put(seen, id))
+        [row] -> reach(elem(row, 1), MapSet.put(seen, id))
         _ -> seen
       end
     end
@@ -169,14 +169,17 @@ defmodule ${Name}.HeapTest do
 
   defp reach(_, seen), do: seen
 
-  defp rows_since(mark),
-    do: MapSet.new(:ets.select(:vox_struct_heap, [{{:"$1", :_, :_}, [{:>, :"$1", mark}], [:"$1"]}]))
+  # A row starts with its id and its contents, whatever the library puts after them.
+  defp rows_since(mark) do
+    any = fn size -> put_elem(Tuple.duplicate(:_, size), 0, :"$1") end
+    MapSet.new(:ets.select(:vox_struct_heap, for(n <- 3..4, do: {any.(n), [{:>, :"$1", mark}], [:"$1"]})))
+  end
 
   defp mark, do: :erlang.unique_integer([:positive, :monotonic])
 
   # Whatever the held values and a call's result reach after each call. A row
   # reached once and gone later was dropped by a node that outlives the call
-  # (an entity's old match, a replaced cache entry): kept, never freed.
+  # (an entity's old match, an evicted record): kept, never freed.
   defp watch(held), do: Process.put(:heap_seen, {held, MapSet.new()})
 
   defp seen(result) do

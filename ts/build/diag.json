@@ -1,0 +1,72 @@
+[
+ {
+  "target": "java",
+  "name": "handle",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^java: (binary lane|codec lane|file flow lane|every documented example compiles, files|every README example is classified|the README file examples|a credential named by the API|an HTTP Basic API whose project|an API whose project requires)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "java",
+  "name": "suites",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^java: (the generated feature suite passes|the (binary|codec) suite passes for an API with (only a slot|a credential)|the file flows pass for an API with a slot read)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "kotlin",
+  "name": "handle",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^kotlin: (binary lane|codec lane|file flow lane|every documented example compiles, files|every README example is classified|the README file examples|a credential named by the API|an HTTP Basic API whose project|an API whose project requires)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "kotlin",
+  "name": "suites",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^kotlin: (the generated feature suite passes|the (binary|codec) suite passes for an API with (only a slot|a credential)|the file flows pass for an API with a slot read)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "rust",
+  "name": "handle",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^rust: (binary lane|codec lane|file flow lane|every documented example compiles, files|every README example is classified|the README file examples|a credential named by the API|an HTTP Basic API whose project|an API whose project requires)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "rust",
+  "name": "suites",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^rust: (the generated feature suite passes|the (binary|codec) suite passes for an API with (only a slot|a credential)|the file flows pass for an API with a slot read)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "c",
+  "name": "handle",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^c: (binary lane|codec lane|file flow lane|every documented example compiles, files|every README example is classified|the README file examples|a credential named by the API|an HTTP Basic API whose project|an API whose project requires)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "c",
+  "name": "suites",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^c: (the generated feature suite passes|the (binary|codec) suite passes for an API with (only a slot|a credential)|the file flows pass for an API with a slot read)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "cpp",
+  "name": "handle",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^cpp: (binary lane|codec lane|file flow lane|every documented example compiles, files|every README example is classified|the README file examples|a credential named by the API|an HTTP Basic API whose project|an API whose project requires)' dist-test/generatedcompile.test.js"
+  ]
+ },
+ {
+  "target": "cpp",
+  "name": "suites",
+  "lines": [
+   "SDKGEN_SHAPES=1 node --test --test-reporter=tap --test-name-pattern='^cpp: (the generated feature suite passes|the (binary|codec) suite passes for an API with (only a slot|a credential)|the file flows pass for an API with a slot read)' dist-test/generatedcompile.test.js"
+  ]
+ }
+]

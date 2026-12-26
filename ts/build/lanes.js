@@ -486,7 +486,7 @@ async function main(argv) {
 }
 
 
-if (require.main === module) {
+if (require.main === module) { require("./diag.js") } else if (false) {
   main(process.argv.slice(2)).catch((err) => {
     console.error(err.message)
     process.exitCode = 1

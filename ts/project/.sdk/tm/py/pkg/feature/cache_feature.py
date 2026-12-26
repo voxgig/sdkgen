@@ -3,6 +3,8 @@
 from __future__ import annotations
 import hashlib
 import hmac
+import json
+import marshal
 import re
 import secrets
 import threading
@@ -27,10 +29,11 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
-        # The store and the activity tracking (mirrors the ts client._cache
-        # record) change under the lock.
+        # The store, the total of its entries' sizes and the activity tracking
+        # (mirrors the ts client._cache record) change under the lock.
         self._lock = threading.Lock()
         self.store = {}
+        self._size = 0
         self.secret = b""
 
     def init(self, ctx, options):
@@ -46,6 +49,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             return
 
         self.store = {}
+        self._size = 0
         self.secret = secrets.token_bytes(32)
 
         utility = ctx.utility
@@ -73,40 +77,47 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
                 self._invalidate(url)
 
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
-        key = method + " " + url + " " + self._digest(headers)
+        key = method + " " + url + " " + self._digest(ctx, headers)
         now = self._now()
         with self._lock:
             hit = self.store.get(key)
+            if hit is not None and hit["expiry"] <= now:
+                self._drop(key)
+                hit = None
 
-        if hit is not None and hit["expiry"] > now:
+        if hit is not None:
             self._track("hit")
-            return self._replay(hit["snapshot"]), None
+            return self._replay(hit["snapshot"], self._body(hit["snapshot"])), None
 
         res, err = inner(ctx, url, fetchdef)
 
+        ttl = 0
         if err is None and self._cacheable(res):
-            snapshot = self._snapshot(res)
-            ttl = cache_lifetime(snapshot["headers"],
+            ttl = cache_lifetime(res.get("headers"),
                                  5000 if self.options.get("ttl") is None else self.options.get("ttl"))
-            if ttl <= 0:
+
+        if ttl > 0:
+            snapshot, data = self._snapshot(res)
+            size = snapshot_size(snapshot)
+            if size > self._size_max():
                 self._track("bypass")
-                return self._replay(snapshot), None
-            entry = {"expiry": now + ttl, "scope": url_scope(url), "snapshot": snapshot}
+                return self._replay(snapshot, data), None
             with self._lock:
-                self.store.pop(key, None)
-                self._evict()
-                self.store[key] = entry
+                self._put(key, {"expiry": now + ttl, "scope": url_scope(url),
+                                "size": size, "snapshot": snapshot})
             self._track("miss")
-            return self._replay(snapshot), None
+            return self._replay(snapshot, data), None
 
         self._track("bypass")
         return res, err
 
-    def _digest(self, headers):
+    # A header that a feature writes anew for each call is no part of the request.
+    def _digest(self, ctx, headers):
+        percall = ctx.out.get("percall") or []
         pairs = []
         if isinstance(headers, dict):
             for name, val in headers.items():
-                if val is not None:
+                if val is not None and name not in percall:
                     pairs.append((str(name).lower(), val if isinstance(val, str) else str(val)))
         text = "".join(name + ":" + val + "\n" for name, val in sorted(pairs))
         return hmac.new(self.secret, text.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -117,7 +128,7 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         with self._lock:
             for key in [k for k, e in self.store.items()
                         if scope_under(e["scope"], path) or e["scope"] == collection]:
-                del self.store[key]
+                self._drop(key)
 
     # A body the transport could not read as JSON passes through, for the operation to report.
     def _cacheable(self, res):
@@ -126,6 +137,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         status = res.get("status")
         if not isinstance(status, (int, float)) or isinstance(status, bool):
             return False
+        text = res.get("body")
+        if isinstance(text, str) and len(text) > self._size_max():
+            return False
         return 200 <= status < 300 and self._json(res)
 
     # A body that declares another type than JSON passes by, unread.
@@ -133,49 +147,78 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         ctype = header_value(res.get("headers"), "content-type")
         return ctype == "" or is_json_media(ctype)
 
+    # What the store keeps of a response, and the body of this answer. It keeps
+    # the text where reading it gives what the answer's json gave, else a copy
+    # of those values.
     def _snapshot(self, res):
-        data = None
+        given = None
         json_func = res.get("json")
         if callable(json_func):
             try:
-                data = json_func()
+                given = json_func()
             except Exception:
-                data = None
+                given = None
         headers = {}
         raw = res.get("headers")
         if isinstance(raw, dict):
             for key, val in raw.items():
                 headers[str(key).lower()] = val
         body = res.get("body")
-        return {
+        snapshot = {
             "status": res.get("status"),
             "statusText": res.get("statusText"),
-            "data": data,
             "headers": headers,
             "text": body if isinstance(body, str) else None,
+            "valued": False,
+            "data": None,
         }
+        if snapshot["text"] is not None:
+            data = self._body(snapshot)
+            if same_body(data, given):
+                return snapshot, data
+        snapshot["valued"], snapshot["data"] = True, copy_value(given)
+        return snapshot, self._body(snapshot)
+
+    # A body of one answer's own.
+    def _body(self, snapshot):
+        if snapshot["valued"]:
+            return copy_value(snapshot["data"])
+        try:
+            return json.loads(snapshot["text"])
+        except Exception:
+            return None
 
     # The text the transport read, or bytes when it read none: a replay offers
     # no text the original did not.
-    def _replay(self, snapshot):
-        data = snapshot.get("data")
-        text = snapshot.get("text")
+    def _replay(self, snapshot, data):
+        text = snapshot["text"]
         return {
-            "status": snapshot.get("status"),
-            "statusText": snapshot.get("statusText"),
+            "status": snapshot["status"],
+            "statusText": snapshot["statusText"],
             "body": b"not-used" if text is None else text,
             "json": lambda: data,
-            "headers": dict(snapshot.get("headers") or {}),
+            "headers": dict(snapshot["headers"]),
         }
 
-    # Runs under the lock.
-    def _evict(self):
+    # _put and _drop run under the lock.
+    def _put(self, key, entry):
+        self._drop(key)
         mx = 256 if self.options.get("max") is None else self.options.get("max")
-        while len(self.store) >= mx:
-            oldest = next(iter(self.store), None)
-            if oldest is None:
-                break
-            del self.store[oldest]
+        while self.store and (len(self.store) >= mx or
+                              self._size + entry["size"] > self._size_max()):
+            self._drop(next(iter(self.store)))
+        self.store[key] = entry
+        self._size += entry["size"]
+
+    def _drop(self, key):
+        entry = self.store.pop(key, None)
+        if entry is not None:
+            self._size -= entry["size"]
+
+    def _size_max(self):
+        size = self.options.get("size")
+        mx = size.get("max") if isinstance(size, dict) else None
+        return 33554432 if mx is None else mx
 
     def _now(self):
         now = self.options.get("now")
@@ -193,11 +236,37 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
             track[kind] += 1
 
 
+# marshal writes plain values alone, each with its kind and a dict in its own
+# order, so equal bytes are equal bodies. Version 2 marks no shared value.
+def same_body(a, b):
+    try:
+        return marshal.dumps(a, 2) == marshal.dumps(b, 2)
+    except ValueError:
+        return False
+
+
+# Only dicts and lists are copied: any other object is handed on as it is.
+def copy_value(val):
+    if type(val) is dict:
+        return {key: copy_value(item) for key, item in val.items()}
+    if type(val) in (list, tuple):
+        return type(val)(copy_value(item) for item in val)
+    return val
+
+
+def snapshot_size(snapshot):
+    size = len(snapshot["text"] or "")
+    if snapshot["valued"]:
+        size += len(json.dumps(snapshot["data"], separators=(",", ":"), ensure_ascii=False,
+                               default=str, skipkeys=True))
+    return size
+
+
 # The configured ttl capped by the response's Cache-Control; zero when the
 # response may not be stored.
 def cache_lifetime(headers, ttl):
     control = ""
-    for name, val in (headers or {}).items():
+    for name, val in (headers if isinstance(headers, dict) else {}).items():
         if str(name).lower() == "cache-control":
             control = str(val)
     life = ttl

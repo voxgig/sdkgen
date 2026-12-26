@@ -171,6 +171,10 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
         }
         $client->_netsim['calls']++;
         $client->_netsim['applied'][] = $applied;
+        $max = is_numeric($this->options['max'] ?? null) ? max(0, (int)$this->options['max']) : 1000;
+        while (count($client->_netsim['applied']) > $max) {
+            array_shift($client->_netsim['applied']);
+        }
         if ($ctx->ctrl->explain) {
             $ctx->ctrl->explain['netsim'] = $client->_netsim;
         }

@@ -382,7 +382,7 @@ PNError* binary_bytes_refused(Context* ctx) {
   voxgig_value* response = getp(ctx->point, "response");
   bool binary = false;
   if (!binary_raw_response(ctx->point) || !get_bool(response, "binary", &binary) || !binary ||
-      NULL != ctx->transfer || (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer))) {
+      through_handle(ctx)) {
     return NULL;
   }
   const char* action = get_str(getp(ctx->point, "select"), "$action");

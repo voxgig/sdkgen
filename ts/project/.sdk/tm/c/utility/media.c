@@ -85,6 +85,12 @@ const char* media_chosen(voxgig_value* point, const char* accept) {
   return NULL;
 }
 
+bool media_is_event_stream(int64_t status, voxgig_value* headers) {
+  char type[32];
+  transfer_essence(response_header(headers, "content-type"), type, sizeof(type));
+  return status < 400 && 204 != status && 304 != status && 0 == strcmp(type, "text/event-stream");
+}
+
 bool media_is_raw_request(voxgig_value* point) {
   return v_str_eq(getp(getp(point, "body"), "kind"), "raw");
 }

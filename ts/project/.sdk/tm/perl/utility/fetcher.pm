@@ -193,7 +193,7 @@ our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
   my ($trust, $untrusted) = _tls_trust($ctx);
-  return (undef, $untrusted) if defined $untrusted;
+  return (undef, $ctx->make_error('fetch_tls', $untrusted)) if defined $untrusted;
 
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
   my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}
@@ -431,7 +431,7 @@ sub _send_once {
   my $json_body;
   my $unreadable = 0;
   if (defined $content && $content =~ /\S/) {
-    my $parsed = eval { $json_body = Voxgig::Struct::parse_json($content); 1 };
+    my $parsed = eval { local $SIG{__WARN__} = sub { }; $json_body = Voxgig::Struct::parse_json($content); 1 };
     $unreadable = 1 unless $parsed;
   }
   my $captured = $json_body;

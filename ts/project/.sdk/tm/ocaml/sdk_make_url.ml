@@ -75,7 +75,9 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
     if 0 < authority && not (String.exists (fun c -> c = '/' || c = '?' || c = '#')
                                (String.sub !url (authority + 3) (ulen - authority - 3)))
     then url := !url ^ "/";
+    let handled = through_handle ctx in
     let resmatch = empty_map () in
+    if handled then List.iter (fun (key, v) -> setp resmatch key v) (items_pairs ctx.c_match);
     List.iter (fun key ->
         let v = getp spec.sp_params key in
         if not (is_noval v) then begin
@@ -119,7 +121,7 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
                 url := !url ^ !qsep ^ pair;
                 qsep := "&") (query_pairs ctx.c_point key v);
             (* Sent with the request, never recorded as the entity's match. *)
-            if not (List.mem key spec.sp_authquery) then setp resmatch key v
+            if not handled && not (List.mem key spec.sp_authquery) then setp resmatch key v
           end) (keysof spec.sp_query);
       result.rt_resmatch <- resmatch;
       (!url ^ fragment, None)

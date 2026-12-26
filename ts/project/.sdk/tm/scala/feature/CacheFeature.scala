@@ -7,7 +7,8 @@ import java.util.function.Supplier
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.Media
+import SCALAPACKAGE.utility.{Json, Media}
+import SCALAPACKAGE.utility.struct.Struct
 
 // Response caching for safe (read) requests, per client: see the features
 // reference for the key, the write invalidation and the Cache-Control rules.
@@ -17,28 +18,14 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
   private var options: JMap[String, Object] = null
   private var secret: SecretKeySpec = null
 
-  // The store and the activity tracking (mirrors the ts client._cache
-  // record) change under the lock.
+  // The store, the total of its entries' sizes and the activity tracking
+  // (mirrors the ts client._cache record) change under the lock.
   private val lock = new Object()
-  private var store: JMap[String, CacheEntry] = null
-  private var order: JList[String] = null
+  private var store: JMap[String, CacheFeature.CacheEntry] = null
+  var size: Long = 0
   var hit: Int = 0
   var miss: Int = 0
   var bypass: Int = 0
-
-  private class CacheEntry {
-    var expiry: Long = 0
-    var scope: String = ""
-    var snapshot: CacheSnapshot = null
-  }
-
-  private class CacheSnapshot {
-    var status: Int = 0
-    var statusText: String = ""
-    var data: Object = null
-    var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
-    var text: String = null
-  }
 
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
     this.client = ctx.client
@@ -49,8 +36,8 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
       return
     }
 
-    this.store = new LinkedHashMap[String, CacheEntry]()
-    this.order = new ArrayList[String]()
+    this.store = new LinkedHashMap[String, CacheFeature.CacheEntry]()
+    this.size = 0
     val bytes = new Array[Byte](32)
     new SecureRandom().nextBytes(bytes)
     this.secret = new SecretKeySpec(bytes, "HmacSHA256")
@@ -93,7 +80,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
       }
     }
 
-    val key = method + " " + url + " " + digest(fetchdef.get("headers"))
+    val key = method + " " + url + " " + digest(ctx, fetchdef.get("headers"))
     val now = FeatureOptions.foptNow(this.options).getAsLong()
 
     val hitEntry = lock.synchronized {
@@ -102,10 +89,13 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
         this.hit += 1
         entry
       }
-      else null
+      else {
+        drop(key)
+        null
+      }
     }
     if (hitEntry != null) {
-      return replay(hitEntry.snapshot)
+      return replay(hitEntry.snapshot, CacheFeature.body(hitEntry.snapshot))
     }
 
     var res: Object = null
@@ -117,32 +107,31 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
         throw err
     }
 
-    // A body that declares another type than JSON passes by, unread.
-    if (storable(res) && !json(res)) {
-      bypassed()
-      return res
+    var ttl = 0L
+    if (storable(res)) {
+      ttl = CacheFeature.lifetime(res.asInstanceOf[JMap[String, Object]].get("headers"),
+        FeatureOptions.foptInt(this.options, "ttl", 5000).toLong)
     }
 
-    if (storable(res)) {
-      val snapshot = this.snapshot(res)
-      val ttl = CacheFeature.lifetime(snapshot.headers, FeatureOptions.foptInt(this.options, "ttl", 5000).toLong)
+    if (ttl > 0) {
+      val rm = res.asInstanceOf[JMap[String, Object]]
+      val snapshot = this.snapshot(rm)
+      val data = CacheFeature.keep(snapshot, rm)
+      val entry = new CacheFeature.CacheEntry()
+      entry.expiry = now + ttl
+      entry.scope = CacheFeature.scope(url)
+      entry.size = CacheFeature.sizeOf(snapshot)
+      entry.snapshot = snapshot
       lock.synchronized {
-        if (ttl <= 0) {
+        if (sizeMax() < entry.size) {
           this.bypass += 1
         }
         else {
-          drop(key)
-          evict()
-          val entry = new CacheEntry()
-          entry.expiry = now + ttl
-          entry.scope = CacheFeature.scope(url)
-          entry.snapshot = snapshot
-          this.store.put(key, entry)
-          this.order.add(key)
+          put(key, entry)
           this.miss += 1
         }
       }
-      return replay(snapshot)
+      return replay(snapshot, data)
     }
 
     bypassed()
@@ -153,14 +142,16 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     this.bypass += 1
   }
 
-  private def digest(headers: Object): String = {
+  // A header that a feature writes anew for each call is no part of the request.
+  private def digest(ctx: Context, headers: Object): String = {
+    val percall: JList[_] = ctx.out.get("percall") match { case names: JList[_] => names; case _ => new ArrayList[Object]() }
     val pairs = new ArrayList[(String, String)]()
     headers match {
       case hm: JMap[_, _] =>
         val it = hm.entrySet().iterator()
         while (it.hasNext) {
           val h = it.next()
-          if (h.getValue != null) {
+          if (h.getValue != null && !percall.contains(String.valueOf(h.getKey))) {
             pairs.add((String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue)))
           }
         }
@@ -191,18 +182,40 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     }
   }
 
-  // drop and evict run under the lock.
+  // put and drop run under the lock. The oldest entries go first.
+  private def put(key: String, entry: CacheFeature.CacheEntry): Unit = {
+    drop(key)
+    val max = FeatureOptions.foptInt(this.options, "max", 256)
+    while (!this.store.isEmpty &&
+      (this.store.size() >= max || sizeMax() < this.size + entry.size)) {
+      drop(this.store.keySet().iterator().next())
+    }
+    this.store.put(key, entry)
+    this.size += entry.size
+  }
+
   private def drop(key: String): Unit = {
-    if (this.store.remove(key) != null) {
-      this.order.remove(key)
+    val entry = this.store.remove(key)
+    if (entry != null) {
+      this.size -= entry.size
     }
   }
 
+  private def sizeMax(): Long =
+    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432).toLong
+
   // A body the transport could not read as JSON passes through, for the operation to report.
+  // A body that declares another type than JSON, or is too long, passes by unread.
   private def storable(res: Object): Boolean = {
     val status = FeatureOptions.fresStatus(res)
-    status >= 200 && status < 300 &&
-      java.lang.Boolean.TRUE != res.asInstanceOf[JMap[String, Object]].get("unreadable")
+    if (status < 200 || status >= 300) {
+      return false
+    }
+    val rm = res.asInstanceOf[JMap[String, Object]]
+    java.lang.Boolean.TRUE != rm.get("unreadable") && json(res) && (rm.get("body") match {
+      case text: String => text.length <= sizeMax()
+      case _ => true
+    })
   }
 
   private def json(res: Object): Boolean = {
@@ -210,51 +223,33 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     "" == ctype || Media.isJsonMedia(ctype)
   }
 
-  private def snapshot(res: Object): CacheSnapshot = {
-    val rm: JMap[String, Object] = res match {
-      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
-      case _ => null
+  private def snapshot(res: JMap[String, Object]): CacheFeature.CacheSnapshot = {
+    val snap = new CacheFeature.CacheSnapshot()
+    snap.status = FeatureOptions.fresStatus(res)
+    res.get("statusText") match {
+      case st: String => snap.statusText = st
+      case _ =>
     }
-
-    val snap = new CacheSnapshot()
-
-    val status = FeatureOptions.fresStatus(res)
-    if (status >= 0) {
-      snap.status = status
+    res.get("body") match {
+      case text: String => snap.text = text
+      case _ =>
     }
-    if (rm != null) {
-      rm.get("statusText") match {
-        case st: String => snap.statusText = st
-        case _ =>
-      }
-      rm.get("json") match {
-        case jf: Supplier[_] => snap.data = jf.asInstanceOf[Supplier[Object]].get()
-        case _ =>
-      }
-      rm.get("body") match {
-        case text: String => snap.text = text
-        case _ =>
-      }
-      rm.get("headers") match {
-        case hm0: JMap[_, _] =>
-          val hm = hm0.asInstanceOf[JMap[String, Object]]
-          val it = hm.entrySet().iterator()
-          while (it.hasNext) {
-            val h = it.next()
-            snap.headers.put(h.getKey.toLowerCase(java.util.Locale.ROOT), h.getValue)
-          }
-        case _ =>
-      }
+    res.get("headers") match {
+      case hm: JMap[_, _] =>
+        val it = hm.entrySet().iterator()
+        while (it.hasNext) {
+          val h = it.next()
+          snap.headers.put(String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT), h.getValue.asInstanceOf[Object])
+        }
+      case _ =>
     }
-
     snap
   }
 
-  // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer. Its body is the text the transport read,
-  // or bytes when it read none, so a replay offers no text the original did not.
-  private def replay(snap: CacheSnapshot): JMap[String, Object] = {
-    val data = snap.data
+  // replay builds a fresh transport-shaped response. Its body is the text the
+  // transport read, or bytes when it read none, so a replay offers no text the
+  // original did not.
+  private def replay(snap: CacheFeature.CacheSnapshot, data: Object): JMap[String, Object] = {
     val headers = new LinkedHashMap[String, Object](snap.headers)
     val out = new LinkedHashMap[String, Object]()
     out.put("status", java.lang.Integer.valueOf(snap.status))
@@ -265,15 +260,6 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     out.put("headers", headers)
     out
   }
-
-  // evict drops oldest entries (FIFO) until the store is under `max`.
-  private def evict(): Unit = {
-    val max = FeatureOptions.foptInt(this.options, "max", 256)
-    while (this.store.size() >= max && !this.order.isEmpty) {
-      val oldest = this.order.remove(0)
-      this.store.remove(oldest)
-    }
-  }
 }
 
 
@@ -282,16 +268,37 @@ object CacheFeature {
   private val Unstored = Set("no-store", "private", "no-cache")
   private val MaxAge = "^max-age\\s*=\\s*\"?(\\d+)\"?$".r
 
+  private class CacheEntry {
+    var expiry: Long = 0
+    var scope: String = ""
+    var size: Long = 0
+    var snapshot: CacheSnapshot = null
+  }
+
+  private class CacheSnapshot {
+    var status: Int = 0
+    var statusText: String = ""
+    var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
+    var text: String = null
+    // Whether the body is these values rather than the text.
+    var valued: Boolean = false
+    var data: Object = null
+  }
+
   // The configured ttl capped by the response's Cache-Control; zero when the
   // response may not be stored.
-  private def lifetime(headers: JMap[String, Object], ttl: Long): Long = {
+  private def lifetime(headers: Object, ttl: Long): Long = {
     var control = ""
-    val it = headers.entrySet().iterator()
-    while (it.hasNext) {
-      val h = it.next()
-      if (h.getKey.toLowerCase(java.util.Locale.ROOT) == "cache-control") {
-        control = String.valueOf(h.getValue).toLowerCase(java.util.Locale.ROOT)
-      }
+    headers match {
+      case hm: JMap[_, _] =>
+        val it = hm.entrySet().iterator()
+        while (it.hasNext) {
+          val h = it.next()
+          if (String.valueOf(h.getKey).toLowerCase(java.util.Locale.ROOT) == "cache-control") {
+            control = String.valueOf(h.getValue).toLowerCase(java.util.Locale.ROOT)
+          }
+        }
+      case _ =>
     }
     val directives = control.split(",").map(_.trim)
     if (directives.exists(Unstored.contains)) {
@@ -322,4 +329,55 @@ object CacheFeature {
 
   private def under(scope: String, prefix: String): Boolean =
     scope == prefix || scope.startsWith(prefix + "/")
+
+  // The body of this answer, once the snapshot has it too. It keeps the text
+  // where reading it gives what the answer's json gave, else a copy of those
+  // values.
+  private def keep(snap: CacheSnapshot, res: JMap[String, Object]): Object = {
+    val read: Object = res.get("json") match {
+      case js: Supplier[_] => js.asInstanceOf[Supplier[Object]].get()
+      case _ => null
+    }
+    if (snap.text != null) {
+      val data = body(snap)
+      if (same(data, read)) {
+        return data
+      }
+    }
+    snap.valued = true
+    snap.data = Struct.clone(read)
+    body(snap)
+  }
+
+  // A body of one answer's own.
+  private def body(snap: CacheSnapshot): Object =
+    if (snap.valued) Struct.clone(snap.data) else Json.parseOrNull(snap.text)
+
+  // Whether two bodies are the same in kind, in value and in order, which
+  // Map.equals does not read. What the parser never makes is not the same.
+  private def same(a: Object, b: Object): Boolean = {
+    if (a == null || b == null) {
+      return (a eq null) && (b eq null)
+    }
+    if (a.getClass ne b.getClass) {
+      return false
+    }
+    a match {
+      case m: LinkedHashMap[_, _] =>
+        val other = b.asInstanceOf[JMap[Object, Object]]
+        same(new ArrayList[Object](m.asInstanceOf[JMap[Object, Object]].keySet()), new ArrayList[Object](other.keySet())) &&
+          same(new ArrayList[Object](m.asInstanceOf[JMap[Object, Object]].values()), new ArrayList[Object](other.values()))
+      case l: ArrayList[_] =>
+        val other = b.asInstanceOf[JList[Object]]
+        l.size() == other.size() &&
+          (0 until l.size()).forall(i => same(l.get(i).asInstanceOf[Object], other.get(i)))
+      case _: String | _: java.lang.Long | _: java.lang.Double | _: java.lang.Boolean => a.equals(b)
+      case _ => false
+    }
+  }
+
+  private def sizeOf(snap: CacheSnapshot): Long = {
+    val size = if (snap.text == null) 0L else snap.text.length.toLong
+    if (snap.valued) size + Struct.jsonify(snap.data, java.util.Map.of("indent", 0)).length else size
+  }
 }

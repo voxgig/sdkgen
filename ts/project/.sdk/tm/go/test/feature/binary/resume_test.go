@@ -996,13 +996,15 @@ func resumeHardeningCases(reads []slot) []kase {
 		if float64(7000) != perr.Resume["offset"] || strings.Contains(errText(err), dir) {
 			t.Fatalf("resume %v: %s", perr.Resume, errText(err))
 		}
-		if !reflect.DeepEqual(perr.Resume, tokenOf(t, h)) {
-			t.Fatalf("token %v, on the error %v", tokenOf(t, h), perr.Resume)
+		// The error masks a credential that the token's match holds.
+		token := tokenOf(t, h)
+		if !reflect.DeepEqual(merged(perr.Resume, map[string]any{"match": token["match"]}), token) {
+			t.Fatalf("token %v, on the error %v", token, perr.Resume)
 		}
 		if _, err := h.Save(bg(), filepath.Join(dir, "b.bin"), nil, nil); nil != err {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(perr.Resume, tokenOf(t, h)) {
+		if !reflect.DeepEqual(token, tokenOf(t, h)) {
 			t.Fatal("a later save of the slot dropped the token")
 		}
 		if _, err := h.Save(bg(), filepath.Join(dir, "a.bin"), map[string]any{"resume": perr.Resume}, nil); nil != err {

@@ -703,8 +703,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let resume = Option.map (fun t ->
         let rp = need resume_p "resume" "save() with a resume token" in
         let ent = call.bc_entity in
-        rp.rp_check t ~entity:ent.e_name ~mtch:(Sdk_binary.match_pairs (ent.e_match_get ()))
-          ~slot:call.bc_slot) token in
+        let held = Sdk_binary.match_pairs (ent.e_match_get ()) in
+        (* The token an error carries is a cleaned copy, its match too. *)
+        let cleaned = Sdk_clean.clean_token ent.e_entctx { t with tk_match = held } in
+        rp.rp_check t ~entity:ent.e_name ~matches:[held; cleaned.tk_match] ~slot:call.bc_slot) token in
     let overwrite = getp opts "overwrite" = Bool true in
     let file = p.fp_target path overwrite in
     let kept = Option.map (fun t -> p.fp_resume_part file t) resume in

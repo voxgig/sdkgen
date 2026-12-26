@@ -11,7 +11,6 @@ function makeUrl(ctx) {
 
   const struct = utility.struct
   const escurl = struct.escurl
-  const escre = struct.escre
   const join = struct.join
   const items = struct.items
 
@@ -40,8 +39,10 @@ function makeUrl(ctx) {
   if (0 < authority && !/[/?#]/.test(url.slice(authority + 3))) {
     url += '/'
   }
+
+  const throughHandle = null != ctx.ctrl?.transfer
   /** @type {Record<string, any>} */
-  let resmatch = {}
+  let resmatch = throughHandle ? { ...ctx.match } : {}
 
   // Sent with the request, never recorded as the entity's match.
   const authquery = spec.authquery || []
@@ -55,7 +56,7 @@ function makeUrl(ctx) {
       if ('.' === text || '..' === text) {
         return ctx.error('url_param_invalid', 'URL path parameter ' + key + ' cannot be "' + text + '".')
       }
-      url = url.replace(RegExp('{' + escre(key) + '}'), escurl(val))
+      url = url.replaceAll('{' + key + '}', escurl(val))
       tail = tail.replaceAll('{' + key + '}', escurl(val))
       resmatch[key] = val
     }
@@ -78,7 +79,7 @@ function makeUrl(ctx) {
         url += qsep + pair
         qsep = '&'
       }
-      if (!authquery.includes(key)) {
+      if (!throughHandle && !authquery.includes(key)) {
         resmatch[key] = val
       }
     }

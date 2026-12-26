@@ -1,4 +1,4 @@
-import type { OpShapeItem } from './opShape';
+import type { BinarySlot, OpShapeItem } from './opShape';
 import type { Language } from './language';
 import type { OptionPairs } from './optionkey';
 import type { IntroExample } from './wording';
@@ -10,6 +10,9 @@ declare function requiredItems(ent: any, op: string): any[];
 declare function requestExampleItems(ent: any, op: string): OpShapeItem[];
 declare function sendsId(ent: any, op: string, idF: string | null): idF is string;
 declare function matchExampleItems(ent: any, op: string, idF: string | null): any[];
+declare function fileCallItems(ent: any, op: string, idF?: string | null): OpShapeItem[];
+declare function slotMatchItems(ent: any, slot: BinarySlot, way: 'read' | 'write'): OpShapeItem[];
+declare function sessionMatchItems(ent: any): OpShapeItem[];
 declare function matchArg(language: Language, ent: any, op: string, idF: string | null, idLit: string): string;
 declare function heldMatch(language: Language, ent: any, op: string, idF: string | null, idLit: string): string | null;
 declare function listMatchArg(language: Language, ent: any): string;
@@ -41,5 +44,5 @@ type PrimaryCall = {
 };
 declare function primaryOpCall(language: Language, eName: string, eLower: string, op: string, idF: string | null, ent: any): PrimaryCall;
 declare function introCall(language: Language, x: IntroExample): PrimaryCall | null;
-export { primaryOpCall, introCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, matchArg, heldMatch, listMatchArg, seededList, dataArg, dataItems, exampleArgItems, mockExample, litFor, litPair, litString, };
+export { primaryOpCall, introCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, fileCallItems, slotMatchItems, sessionMatchItems, matchArg, heldMatch, listMatchArg, seededList, dataArg, dataItems, exampleArgItems, mockExample, litFor, litPair, litString, };
 export type { ArgItem, MockExample, MockItem, PrimaryCall, };

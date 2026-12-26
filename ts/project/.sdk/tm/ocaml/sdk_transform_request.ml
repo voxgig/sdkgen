@@ -130,7 +130,7 @@ let field_arg (ctx : ctx) (name : string) : bool =
    the body keeps. *)
 let routed_arg_names (ctx : ctx) : string list =
   List.filter (fun name -> not (field_arg ctx name))
-    (List.map (fun (name, _, _) -> name)
+    (List.map (fun (name, _, _, _) -> name)
        (List.concat_map (call_args ctx) ["header"; "cookie"; "query"; "path"]))
 
 let transform_request_util (ctx : ctx) : value =

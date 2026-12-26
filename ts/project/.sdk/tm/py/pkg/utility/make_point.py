@@ -6,7 +6,7 @@ import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
-from projectname_sdk.utility.param import _param_alias, param_value
+from projectname_sdk.utility.param import _param_alias, declared_args, handle_arg, param_value
 from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
 from projectname_sdk.utility.op_key import op_action, op_keys
 from projectname_sdk.utility.binary import bytes_refused, lift_sources
@@ -69,13 +69,16 @@ def _path_params(point: dict[str, Any]) -> list[str]:
 
 
 # Whether the call or its entity holds a select.exist key of a point: one of
-# the point's path parameters wherever param() would find it, any other key
-# in the call's argument or the entity's selector.
+# the point's path parameters wherever param() would find it, any other key in
+# the call's argument, the entity's selector or what a handle's call takes.
 def _present(ctx: ProjectNameContext, reqselector: Any, selector: Any,
              point: dict[str, Any], key: str) -> bool:
     if key in _path_params(point):
         return param_value(ctx, point, key) is not None
-    return vs.getprop(reqselector, key) is not None or vs.getprop(selector, key) is not None
+    return vs.getprop(reqselector, key) is not None or \
+        vs.getprop(selector, key) is not None or \
+        any(key == vs.getprop(arg, "name") and handle_arg(ctx, point, kind, arg) is not None
+            for kind in ("query", "header", "cookie") for arg in declared_args(point, kind))
 
 
 # How many of a point's path parameters the call's own argument names, under

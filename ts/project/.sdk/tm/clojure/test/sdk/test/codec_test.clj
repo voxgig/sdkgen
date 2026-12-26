@@ -68,7 +68,8 @@
                         :when (and (bin? (vs/getprop p "body")) (some #{(slot p)} reads)
                                    (slot? ename "write" opname (vs/getprop (vs/getprop p "select") "$action")))]
                     {:label (str ename "." opname ": slot \"" (slot p) "\" round-trips offline") :kind :store-write
-                     :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p})
+                     :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p
+                     :read (some #(when (and (bin? (vs/getprop % "response")) (= (slot p) (slot %))) %) (pts ent "load"))})
                   ;; A raw binary body that is no slot is the operation's own: in
                   ;; test mode the operation answers its record, and no bytes are kept.
                   (for [opname ["create" "update" "patch"] :when (not (session? ename))
@@ -103,12 +104,21 @@
 (defn- named [list]
   (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist list) (vec list) []))))
 
+;; Headers that state a transfer's length, range or condition. A value of a
+;; test's own there would spoil it, so a point that requires one goes without.
+(def ^:private TRANSFER-HEADERS
+  #{"accept-encoding" "content-length" "if-match" "if-none-match" "if-range" "range"})
+
 ;; A value for each path parameter a point names and each field its selector
 ;; requires; every call on a point is given these.
 (defn- params [point]
-  (mapv (fn [n] [n "p1"])
-        (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
-                          (named (vs/getprop (vs/getprop point "select") "exist"))))))
+  (let [gone (set (for [arg (core/declared-args point "header")
+                        :let [nm (vs/getprop arg "name")]
+                        :when (TRANSFER-HEADERS (core/lower (or (vs/getprop arg "orig") nm)))]
+                    nm))]
+    (mapv (fn [n] [n "p1"])
+          (remove gone (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
+                                         (named (vs/getprop (vs/getprop point "select") "exist"))))))))
 
 ;; Whether a point of op moves the bytes of slot action, by the table the
 ;; generator writes on the entity's namespace; every block reads slots here.
@@ -271,6 +281,7 @@
             [sdk ent] (offline entity point)
             bytes (content (str "offline " sl))
             h (handle-of entity ent action)]
+        ((:match-set ent) (jmap (concat (params (:read c)) (params point))))
         (t/is-true (identical? ent (handle-put h (binary/bytes bytes {:type (vs/getprop (vs/getprop point "body") "media")})))
                    "put resolves to the entity")
         (t/is-eq (vec (handle-bytes h)) (vec bytes) "read back")
@@ -431,13 +442,18 @@
     (.start server)
     server))
 
+;; Where this SDK carries it, retry is on: it repeats no refusal.
 (defn- origin-opts [api want hosts]
   (t/signed (doto (t/credential SECRET SECRET)
               (.putAll ^java.util.Map
                        (vs/jm "base" api "clean" (vs/jm "values" (vs/jt SECRET))
                               "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
                                           want (doto (.put "x-want" want)))
-                              "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))))))
+                              "feature" (cond-> (vs/jm)
+                                          (vs/getpath (config/shared-config) "feature.retry")
+                                          (doto (.put "retry" (vs/jm "active" true "delay" (vs/jm "min" 1))))
+                                          hosts
+                                          (doto (.put "binary" (vs/jm "hosts" (apply vs/jt hosts))))))))))
 
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))

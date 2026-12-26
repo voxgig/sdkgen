@@ -111,19 +111,21 @@ fn pick_latency(track: *NetsimTrack, options: Value) i64 {
     return @max(sup.fopt_int(options, "latency", 0), 0);
 }
 
-fn track_applied(track: *NetsimTrack, ctx: *Context, applied: Value) void {
+fn track_applied(track: *NetsimTrack, opts: Value, ctx: *Context, applied: Value) void {
     track.applied.append(h.A(), applied) catch {};
-    const calls = track.calls;
-    const applied_list = h.olist();
-    for (track.applied.items) |a| applied_list.array.append(a) catch {};
+    const max: usize = @intCast(@max(sup.fopt_int(opts, "max", 1000), 0));
+    while (track.applied.items.len > max) {
+        _ = track.applied.orderedRemove(0);
+    }
 
     const c = ctx.ctrl;
-    if (c.has_explain()) {
-        h.setp(c.explain, "netsim", h.jo(&.{
-            .{ "calls", h.vnum(calls) },
-            .{ "applied", applied_list },
-        }));
-    }
+    if (!c.has_explain()) return;
+    const applied_list = h.olist();
+    for (track.applied.items) |a| applied_list.array.append(a) catch {};
+    h.setp(c.explain, "netsim", h.jo(&.{
+        .{ "calls", h.vnum(track.calls) },
+        .{ "applied", applied_list },
+    }));
 }
 
 fn respond(status: i64, data: Value, extra: []const h.Pair) Value {
@@ -145,21 +147,21 @@ fn simulate(track: *NetsimTrack, opts: Value, ctx: *Context, url: []const u8, fe
     // Total outage: every call fails at the transport level.
     if (sup.fopt_bool(opts, "offline", false)) {
         if (sup.fwait(opts, fetchdef, pick_latency(track, opts))) return ctx.fail("request_aborted", "request aborted");
-        track_applied(track, ctx, h.jo(&.{.{ "offline", h.vbool(true) }}));
+        track_applied(track, opts, ctx, h.jo(&.{.{ "offline", h.vbool(true) }}));
         return ctx.fail("netsim_offline", std.fmt.allocPrint(h.A(), "Simulated network offline (URL was: \"{s}\")", .{url}) catch "offline");
     }
 
     // Connection-level errors for the first N calls.
     if (call <= sup.fopt_int(opts, "errorTimes", 0)) {
         if (sup.fwait(opts, fetchdef, pick_latency(track, opts))) return ctx.fail("request_aborted", "request aborted");
-        track_applied(track, ctx, h.jo(&.{.{ "error", h.vbool(true) }}));
+        track_applied(track, opts, ctx, h.jo(&.{.{ "error", h.vbool(true) }}));
         return ctx.fail("netsim_conn", std.fmt.allocPrint(h.A(), "Simulated connection error (call {d})", .{call}) catch "conn");
     }
 
     // Rate-limit responses (429 + Retry-After) for the first N calls.
     if (call <= sup.fopt_int(opts, "rateLimitTimes", 0)) {
         if (sup.fwait(opts, fetchdef, pick_latency(track, opts))) return ctx.fail("request_aborted", "request aborted");
-        track_applied(track, ctx, h.jo(&.{.{ "rateLimited", h.vbool(true) }}));
+        track_applied(track, opts, ctx, h.jo(&.{.{ "rateLimited", h.vbool(true) }}));
         const headers = h.jo(&.{.{ "retry-after", h.vstr(std.fmt.allocPrint(h.A(), "{d}", .{sup.fopt_int(opts, "retryAfter", 0)}) catch "0") }});
         return respond(429, h.vnull(), &.{
             .{ "statusText", h.vstr("Too Many Requests") },
@@ -176,13 +178,13 @@ fn simulate(track: *NetsimTrack, opts: Value, ctx: *Context, url: []const u8, fe
     const fail_by_rate = fail_rate > 0.0 and lcg_rand(track) < fail_rate;
     if (fail_by_count or fail_by_every or fail_by_rate) {
         if (sup.fwait(opts, fetchdef, pick_latency(track, opts))) return ctx.fail("request_aborted", "request aborted");
-        track_applied(track, ctx, h.jo(&.{.{ "failStatus", h.vnum(fail_status) }}));
+        track_applied(track, opts, ctx, h.jo(&.{.{ "failStatus", h.vnum(fail_status) }}));
         return respond(fail_status, h.vnull(), &.{.{ "statusText", h.vstr("Simulated Failure") }});
     }
 
     // Otherwise: apply latency then delegate to the real transport.
     const latency = pick_latency(track, opts);
-    track_applied(track, ctx, h.jo(&.{.{ "latency", h.vnum(latency) }}));
+    track_applied(track, opts, ctx, h.jo(&.{.{ "latency", h.vnum(latency) }}));
     if (sup.fwait(opts, fetchdef, latency)) return ctx.fail("request_aborted", "request aborted");
     return inner.invoke(ctx, url, fetchdef);
 }

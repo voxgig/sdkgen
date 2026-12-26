@@ -53,6 +53,12 @@ applies as it does to a record: `rbac` can refuse, `metrics` can count,
 `audit` can record. `put()` resolves to the entity, as the operation beneath
 it does, and `bytes()` resolves to the bytes, which is what it names.
 
+A handle takes no record, so a call through one has no place of its own for
+the arguments its endpoint declares in the query, a header or a cookie. It
+takes them from the entity's match, which gives every operation its path
+parameters. The match keeps them for the next call, so a second read, or the
+rest of a download that broke, asks for the same file.
+
 That leaves one weakness to close. If policy keys stopped at
 `<entity>.<op>`, a caller allowed to read an episode's record could read
 its audio too. So the [operation keys](../reference/features.md#operation-keys)
@@ -90,7 +96,8 @@ Not every raw body is a file. A transcript, a feed or a CSV export is text,
 and the model says so by not marking the body binary. Text needs no slot:
 it travels as a string under `$body` in the record, through the ordinary
 operation, read into memory within `limit.buffer` and refused past it with
-`response_too_large`. Only bytes are slots.
+`response_too_large`. An event stream that a server sends where the API
+declares JSON is read the same way. Only bytes are slots.
 
 ## What is core, and what is the feature
 
@@ -169,7 +176,7 @@ switch, and where it is not there is none.
 
 | Rule | Default | To relax it |
 | --- | --- | --- |
-| A credential goes to the API's origins and nowhere else: the client's base and, in `ts` and `js`, the servers an operation declares for itself and the URL of a `direct()` call on a client without a base. A redirect to any other origin carries no authorization, cookie or secret-bearing header. | Always | Nothing relaxes it; `hosts` admits a host, never a credential. |
+| A credential goes to the API's origins and nowhere else: the client's base and, in `ts` and `js`, the servers an operation declares for itself. A redirect to any other origin carries no authorization, cookie or secret-bearing header. | Always | Nothing relaxes it; `hosts` admits a host, never a credential. |
 | An upload never follows a redirect to another origin, since a `307` or `308` would send the body there. | Refused | Name the host in the feature's `hosts`. |
 | A capability URL, such as a signed storage link a redirect names, is a secret from the moment the SDK reads it: the whole URL and each query value are masked. | Always | Only `clean.active: false`, which switches off all cleaning. |
 | File bytes never reach a diagnostic. An error, explain record, log, audit record or trace holds a description, `{ binary$, size, type }`, never the bytes or a source's path. | Always | Only `clean.active: false`. |

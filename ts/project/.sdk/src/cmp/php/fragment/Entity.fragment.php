@@ -153,7 +153,7 @@ class EntyClass
      */
     public function match_set($args): void
     {
-        if ($args) {
+        if (null !== $args) {
             $this->_match = ProjectNameHelpers::to_map(Struct::clone($args)) ?? [];
             ($this->_utility->feature_hook)($this->_entctx, "SetMatch");
         }

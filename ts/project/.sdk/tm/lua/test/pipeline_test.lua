@@ -588,7 +588,7 @@ describe("pipeline", function()
       for k, v in pairs(call or { ["content-type"] = "application/json" }) do
         headers[k] = v
       end
-      ctx.spec = Spec.new({ base = "http://h", path = "a", headers = headers })
+      ctx.spec = Spec.new({ base = "http://h", path = "a", method = "PUT", headers = headers })
       ctx.spec.params = ctx.utility.prepare_params(ctx)
       ctx.spec.body = ctx.utility.prepare_body(ctx)
       local _, err = ctx.utility.make_fetch_def(ctx)
@@ -642,8 +642,10 @@ describe("pipeline", function()
       return fetchdef["headers"]
     end
 
-    it("a DELETE without a body states no content type", function()
-      assert.are.same({}, sent_headers("DELETE"))
+    it("a write or a DELETE without a body states no content type", function()
+      for _, method in ipairs({ "POST", "PUT", "PATCH", "DELETE" }) do
+        assert.are.same({}, sent_headers(method))
+      end
     end)
 
     it("a DELETE without a body keeps the content type its call passes", function()
@@ -651,10 +653,11 @@ describe("pipeline", function()
       assert.are.same(own, sent_headers("DELETE", nil, own))
     end)
 
-    it("a DELETE with a body keeps that of the client, as a GET does without one", function()
+    it("a DELETE with a body keeps that of the client, as a GET or a HEAD does without one", function()
       local client = { ["content-type"] = "application/json" }
       assert.are.same(client, sent_headers("DELETE", { x = 1 }))
       assert.are.same(client, sent_headers("GET"))
+      assert.are.same(client, sent_headers("HEAD"))
     end)
 
     it("serialises a table body to JSON and inits a missing result", function()
@@ -1094,6 +1097,150 @@ describe("pipeline", function()
       ctx.result = Result.new({})
       ctx.utility.result_body(ctx)
       assert.is_nil(ctx.result.body)
+    end)
+  end)
+
+
+  -- A server that answers with an event stream where the model gives JSON: its
+  -- text is the record.
+  describe("event stream", function()
+    local sdk = require("project-name-_sdk")
+    local json = require("dkjson")
+    local EVENTS = "text/event-stream"
+    local TEXT = "event: ping\ndata: {\"id\": \"é1\"}\n\ndata: [DONE]\n\n"
+
+    -- A client whose transport answers so, as the built-in one does.
+    local function client_of(status, ctype, text, options)
+      local data, _, failed = json.decode(text)
+      local opts = {
+        auth = { active = false },
+        base = "http://events.example.test",
+        system = {
+          fetch = function()
+            return {
+              status = status,
+              statusText = "X",
+              headers = { ["content-type"] = ctype },
+              json = function() return data end,
+              body = text,
+              unreadable = failed ~= nil and text ~= "",
+            }, nil
+          end,
+        },
+      }
+      for key, val in pairs(options or {}) do
+        opts[key] = val
+      end
+      return sdk.new(runner.at_path(opts))
+    end
+
+    local function ran(opname, status, ctype, text, options)
+      local client = client_of(status, ctype, text, options)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({ opname = opname, client = client, utility = utility }, client:get_root_ctx())
+      ctx.point = { response = { kind = "json", media = "application/json" }, transform = { res = "`body.item`" } }
+      ctx.spec = Spec.new({
+        base = "http://events.example.test", path = "thing", method = "POST", headers = {}, step = "s",
+      })
+      for _, step in ipairs({ "make_request", "make_response", "make_result" }) do
+        local _, err = utility[step](ctx)
+        assert.is_nil(err)
+      end
+      return ctx
+    end
+
+    it("its text is the record, which no response transform reads", function()
+      for _, opname in ipairs({ "load", "create", "update", "patch", "remove" }) do
+        local result = ran(opname, 200, EVENTS, TEXT).result
+        assert.is_nil(result.err)
+        assert.is_true(result.ok)
+        assert.are.equal(TEXT, result.text)
+        assert.are.same({ ["$body"] = TEXT }, result.resdata)
+      end
+    end)
+
+    it("its type counts in any case, and with parameters", function()
+      for _, ctype in ipairs({ EVENTS .. "; charset=utf-8", "TEXT/Event-Stream", EVENTS .. " ;x=y" }) do
+        assert.are.same({ ["$body"] = TEXT }, ran("create", 200, ctype, TEXT).result.resdata)
+      end
+    end)
+
+    it("an empty one is an empty text, and a 204 has none", function()
+      assert.are.same({ ["$body"] = "" }, ran("load", 200, EVENTS, "").result.resdata)
+      local result = ran("load", 204, EVENTS, "").result
+      assert.is_true(result.ok)
+      assert.is_nil(result.resdata)
+    end)
+
+    -- A server may send plain JSON under this type, which has always given its record.
+    it("a body that is one JSON value is its record, not a text", function()
+      assert.are.same({ id = "e1" }, ran("load", 200, EVENTS, '{"item": {"id": "e1"}}').result.resdata)
+    end)
+
+    it("a list, another type and a failed status keep their errors", function()
+      for _, case in ipairs({
+        { "list", 200, EVENTS, "response_content_type" },
+        { "load", 200, "text/html", "response_content_type" },
+        { "load", 200, "text/plain", "response_content_type" },
+        { "load", 401, EVENTS, "request_status" },
+      }) do
+        local result = ran(case[1], case[2], case[3], TEXT).result
+        assert.is_false(result.ok)
+        assert.are.equal(case[4], result.err.code)
+        assert.is_truthy(string.find(result.err.msg, "body: event: ping", 1, true))
+      end
+    end)
+
+    it("it is held to limit.buffer, and read once from a reader", function()
+      local options = { limit = { buffer = 64 } }
+      local kept = string.rep("x", 64)
+      assert.are.same({ ["$body"] = kept }, ran("load", 200, EVENTS, kept, options).result.resdata)
+      assert.are.equal("response_too_large", ran("load", 200, EVENTS, kept .. "x", options).result.err.code)
+
+      local reads, cancelled = 0, 0
+      options.system = {
+        fetch = function()
+          return {
+            status = 200, statusText = "OK", headers = { ["content-type"] = EVENTS },
+            stream = function()
+              reads = reads + 1
+              return reads <= 100 and string.rep("x", 40) or nil
+            end,
+            cancel = function() cancelled = cancelled + 1 end,
+          }, nil
+        end,
+      }
+      assert.are.equal("response_too_large", ran("load", 200, EVENTS, "", options).result.err.code)
+      assert.are.same({ 2, 1 }, { reads, cancelled })
+    end)
+
+    it("a cleaned copy masks a secret in it, and calls it no file", function()
+      local secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+      local ctx = ran("load", 200, EVENTS, "data: " .. secret .. "\n\n",
+        { clean = { values = { secret }, mask = "[redacted]" } })
+      assert.are.same({ ["$body"] = "data: [redacted]\n\n" }, ctx.utility.clean(ctx, ctx.result.body))
+    end)
+
+    it("direct answers its text as the data", function()
+      local function direct(status, ctype, text)
+        return client_of(status, ctype, text):direct({ method = "POST", path = "thing", body = { stream = true } })
+      end
+      for _, text in ipairs({ TEXT, "" }) do
+        local res = direct(200, EVENTS .. "; charset=utf-8", text)
+        assert.is_true(res.ok)
+        assert.is_nil(res.err)
+        assert.are.equal(text, res.data)
+        assert.are.equal(text, res.text)
+      end
+      assert.are.same({ id = "e1" }, direct(200, EVENTS, '{"id": "e1"}').data)
+      for _, case in ipairs({
+        { 200, "text/html", "response_content_type" },
+        { 401, EVENTS, "request_status" },
+      }) do
+        local res = direct(case[1], case[2], TEXT)
+        assert.is_false(res.ok)
+        assert.are.equal(case[3], res.err.code)
+      end
     end)
   end)
 end)

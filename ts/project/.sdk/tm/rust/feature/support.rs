@@ -1,5 +1,9 @@
 
+use std::rc::Rc;
+
+use crate::core::context::Context;
 use crate::core::helpers::{call_vfn, cancelled, getp, now_ms, sleep_ms, to_int};
+use crate::core::types::OutVal;
 use crate::utility::voxgigstruct::Value;
 
 pub fn call_sink(sink: &Value, record: &Value) {
@@ -144,6 +148,21 @@ pub fn fheader_set_default(headers: &Value, name: &str, value: &str) {
         return;
     }
     crate::core::helpers::setp(headers, name, Value::str(value));
+}
+
+/// Names headers a feature wrote anew for this call: the cache leaves them
+/// out of its key.
+pub fn fpercall(ctx: &Rc<Context>, names: &[&str]) {
+    let mut all = percall(ctx);
+    all.extend(names.iter().map(|name| Value::str(*name)));
+    ctx.out_set("percall", OutVal::Val(Value::list(all)));
+}
+
+pub fn percall(ctx: &Rc<Context>) -> Vec<Value> {
+    match ctx.out_val("percall") {
+        Value::List(names) => names.borrow().clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// The numeric status from a transport-shaped response (map with a

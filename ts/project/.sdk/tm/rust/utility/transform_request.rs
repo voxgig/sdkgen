@@ -20,9 +20,9 @@ fn strip_action(reqdata: Value) -> Value {
 fn routed_arg_names(ctx: &Rc<Context>) -> Vec<String> {
     let mut names = Vec::new();
     for kind in ["header", "cookie", "query", "path"] {
-        for (name, _, _) in call_args(ctx, kind) {
-            if !field_arg(ctx, &name) {
-                names.push(name);
+        for arg in call_args(ctx, kind) {
+            if !field_arg(ctx, &arg.name) {
+                names.push(arg.name);
             }
         }
     }
