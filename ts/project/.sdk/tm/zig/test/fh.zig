@@ -668,6 +668,99 @@ pub fn placement(auth: Value) []const u8 {
     return if (0 == in.len) "header" else in;
 }
 
+/// Where a scheme sends its credential, and under what name, a header's in lower case.
+pub const SentAt = struct { where: []const u8, name: []const u8 };
+
+pub fn sent_at(scheme: Value) SentAt {
+    const auth = h.getp(scheme, "auth");
+    const given = h.get_str(auth, "name") orelse "";
+    const name: []const u8 = if (0 == given.len) "Authorization" else given;
+    const where = placement(auth);
+    return .{ .where = where, .name = if (std.mem.eql(u8, where, "header")) lowerAlloc(name) else name };
+}
+
+pub fn scheme_at(where: []const u8, name: []const u8) Value {
+    return h.jo(&.{.{ "auth", h.jo(&.{ .{ "in", h.vstr(where) }, .{ "name", h.vstr(name) } }) }});
+}
+
+/// The schemes of a set that place a credential, where a signer signs.
+pub fn placers(set: Value) []const Value {
+    var out: std.ArrayList(Value) = .empty;
+    for (schemes_of(set)) |scheme| {
+        if (!std.mem.eql(u8, kind_of(scheme), "hmac")) out.append(h.A(), scheme) catch {};
+    }
+    return out.items;
+}
+
+/// Whether a scheme of each of these lists sends its credential under one name.
+pub fn shares_name(ours: []const Value, others: []const Value) bool {
+    for (ours) |scheme| {
+        const at = sent_at(scheme);
+        for (others) |other| {
+            const its = sent_at(other);
+            if (std.mem.eql(u8, at.where, its.where) and std.mem.eql(u8, at.name, its.name)) return true;
+        }
+    }
+    return false;
+}
+
+/// The options that set a value under a scheme's name for every call: a header
+/// or a cookie, in lower case and with its first letter upper case, or a
+/// parameter's default.
+pub fn ways(scheme: Value, value: []const u8) []const h.Pair {
+    const at = sent_at(scheme);
+    var out: std.ArrayList(h.Pair) = .empty;
+    if (std.mem.eql(u8, at.where, "query")) {
+        out.append(h.A(), .{ "params", h.jo(&.{.{ at.name, h.vstr(value) }}) }) catch {};
+        return out.items;
+    }
+    const cookie = std.mem.eql(u8, at.where, "cookie");
+    const text = if (cookie) std.fmt.allocPrint(h.A(), "theme=dark; {s}={s}", .{ at.name, value }) catch value else value;
+    const lower: []const u8 = if (cookie) "cookie" else at.name;
+    const upper = h.A().dupe(u8, lower) catch return out.items;
+    upper[0] = std.ascii.toUpper(upper[0]);
+    for ([_][]const u8{ lower, upper }) |own| {
+        out.append(h.A(), .{ "headers", h.jo(&.{.{ own, h.vstr(text) }}) }) catch {};
+    }
+    return out.items;
+}
+
+/// What a request carries under a scheme's name where the scheme sends it, every
+/// copy joined, so one still holding a refused credential fails.
+pub fn found_at(url: []const u8, headers: Value, scheme: Value) ?[]const u8 {
+    const at = sent_at(scheme);
+    var found: std.ArrayList([]const u8) = .empty;
+    if (std.mem.eql(u8, at.where, "query")) {
+        const mark = std.mem.indexOfScalar(u8, url, '?') orelse url.len;
+        var pairs = std.mem.splitScalar(u8, url[@min(mark + 1, url.len)..], '&');
+        while (pairs.next()) |pair| {
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+            if (std.mem.eql(u8, unescaped(pair[0..eq]), at.name)) {
+                found.append(h.A(), unescaped(pair[@min(eq + 1, pair.len)..])) catch {};
+            }
+        }
+    }
+    for (h.items_vec(headers)) |kv| {
+        const text = if (kv.v == .string) kv.v.string else "";
+        if (std.mem.eql(u8, at.where, "header") and std.ascii.eqlIgnoreCase(kv.k, at.name)) {
+            found.append(h.A(), text) catch {};
+        }
+        if (!std.mem.eql(u8, at.where, "cookie") or !std.ascii.eqlIgnoreCase(kv.k, "cookie")) continue;
+        var pieces = std.mem.splitScalar(u8, text, ';');
+        while (pieces.next()) |piece| {
+            const pair = std.mem.trim(u8, piece, " ");
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+            if (std.mem.eql(u8, pair[0..eq], at.name)) found.append(h.A(), pair[@min(eq + 1, pair.len)..]) catch {};
+        }
+    }
+    if (0 == found.items.len) return null;
+    return std.mem.join(h.A(), ", ", found.items) catch null;
+}
+
+fn unescaped(text: []const u8) []const u8 {
+    return std.Uri.percentDecodeInPlace(h.A().dupe(u8, text) catch return text);
+}
+
 /// `keyed_by` the kinds that place a credential: zig has no default argument.
 pub fn keyed(opts: Value) ?Value {
     return keyed_by(opts, PLACING);
