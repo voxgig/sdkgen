@@ -31,10 +31,17 @@ import { Gitignore } from './Gitignore_lua'
 import { MainEntity } from './MainEntity_lua'
 import { EntityTypes } from './EntityTypes_lua'
 import { CodecIndex } from './CodecIndex_lua'
-import { helperGroups } from './utility_lua'
+import {
+  MODULE_FOLDER, ROOT_FILE, helperGroups, luaPackage, ownModules,
+} from './utility_lua'
 
 
 const CONTAINED = ['hmac', 'secrets']
+
+
+// The modules another library requires by their old name before it loads the main module.
+// The searcher in the main module answers for the rest.
+const EARLIER = ['config_plugins', 'utility/struct/struct', 'feature/secrets/sekreto']
 
 
 const Main = cmp(async function Main(props: any) {
@@ -64,14 +71,27 @@ const Main = cmp(async function Main(props: any) {
     ...containerExcludes, ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
     ...codecExcludes(model)]
 
-  Package({ target, copied: copiedFiles(props.ctx$, from, exclude) })
+  const own = luaPackage(model)
+  const replace = { ...props.ctx$.stdrep, ...ownModules(model) }
+  const copied = copiedFiles(props.ctx$, from, exclude)
 
-  Copy({
-    from,
-    exclude,
-    replace: {
-      ...props.ctx$.stdrep,
-    }
+  Package({ target, copied })
+
+  Copy({ from, exclude: [...exclude, MODULE_FOLDER], replace })
+
+  Folder({ name: own }, () => {
+    Copy({ from, exclude: [...exclude, ROOT_FILE], replace })
+  })
+
+  EARLIER.filter((path) => ['config_plugins.lua', ...copied].includes(path + '.lua')).forEach((path) => {
+    const name = own + '.' + path.replace(/\//g, '.')
+    Folder({ name: Path.posix.dirname(path) }, () => {
+      File({ name: Path.posix.basename(path) + '.lua' }, () => {
+        Content(`-- Its name in an earlier SDK; the module itself is ${name}.
+return require("${name}")
+`)
+      })
+    })
   })
 
   // The transport helper serves every kind that reaches the network or a
@@ -82,7 +102,7 @@ const Main = cmp(async function Main(props: any) {
   const wantsNet = groups.some((group) => 'minivault' !== group.name)
 
   if (0 < groups.length) {
-    Folder({ name: 'feature' }, () => {
+    Folder({ name: own + '/feature' }, () => {
       Folder({ name: 'secrets' }, () => {
         File({ name: 'native.mk' }, () => {
           Content(`# ${model.const.Name} SDK: the sekreto native helper build.
@@ -100,15 +120,15 @@ const Main = cmp(async function Main(props: any) {
 # from line four. Compiler line numbers are therefore three lower than the
 # file's.
 NATIVE := ${[
-            wantsNet ? 'feature/secrets/native/sekreto-net' : '',
-            wantsVault ? 'feature/secrets/native/sekretovault.so' : '',
+            wantsNet ? own + '/feature/secrets/native/sekreto-net' : '',
+            wantsVault ? own + '/feature/secrets/native/sekretovault.so' : '',
           ].filter((one) => '' !== one).join(' ')}
 
 CC ?= cc
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra
 LDLIBS ?= -lssl -lcrypto
 ${wantsNet ? `
-feature/secrets/native/sekreto-net: feature/secrets/native/sekretonet.c
+${own}/feature/secrets/native/sekreto-net: ${own}/feature/secrets/native/sekretonet.c
 	@command -v $(CC) >/dev/null 2>&1 || { echo "secrets: a C compiler ($(CC)) is needed to build the sekreto transport helper that this SDK's plugin provider kinds run - install one, or use only the built-in provider kinds" >&2; exit 1; }
 	tail -n +4 $< | $(CC) $(CFLAGS) -x c - -o $@ $(LDLIBS)
 ` : ''}${wantsVault ? `
@@ -122,7 +142,7 @@ feature/secrets/native/sekreto-net: feature/secrets/native/sekretonet.c
 # on the default include path (Homebrew, a pkg-config build, a vendored Lua).
 LUA_CFLAGS ?= $(shell pkg-config --cflags lua5.4 2>/dev/null || pkg-config --cflags lua 2>/dev/null)
 
-feature/secrets/native/sekretovault.so: feature/secrets/native/sekretovault.c
+${own}/feature/secrets/native/sekretovault.so: ${own}/feature/secrets/native/sekretovault.c
 	@command -v $(CC) >/dev/null 2>&1 || { echo "secrets: a C compiler ($(CC)) is needed to build the mini vault's crypto module - install one, or use only the built-in provider kinds" >&2; exit 1; }
 	tail -n +4 $< | $(CC) $(CFLAGS) $(LUA_CFLAGS) -fPIC -shared -x c - -o $@ -lcrypto
 ` : ''}`)
@@ -137,7 +157,7 @@ feature/secrets/native/sekretovault.so: feature/secrets/native/sekretovault.c
       {
         from: Path.normalize(__dirname + '/../../../src/cmp/lua/fragment/Main.fragment.lua'),
         replace: {
-          ...props.ctx$.stdrep,
+          ...replace,
 
           // Load the LuaLS typed-model annotations module so it is part of
           // the loaded program (module body is empty — no runtime effect) and
@@ -173,34 +193,27 @@ self._utility.feature_hook(self._rootctx, "${name}")
 
   EntityTypes({ target })
 
-  Folder({ name: '.' }, () => {
+  Folder({ name: own }, () => {
     Config({ target })
     Schema({ target })
-  })
+    PrepareAuth({ target })
+    CodecIndex({ target })
 
-  // GENERATED, NOT COPIED. Where the credential goes is a fact about the
-  // API - header, query or cookie, under the name the spec gives - and tm/
-  // Called at the TARGET ROOT, like Config above (that Folder({name:'.'})
-  // is the root itself), because the lua tree has no src/ wrapper: the
-  PrepareAuth({ target })
+    File({ name: 'features.' + target.ext }, () => {
+      Content(`-- ${model.const.Name} SDK feature factory
 
-  CodecIndex({ target })
-
-  File({ name: 'features.' + target.ext }, () => {
-    Content(`-- ${model.const.Name} SDK feature factory
-
-local BaseFeature = require("feature.base_feature")
+local BaseFeature = require("${own}.feature.base_feature")
 `)
 
-    each(feature, (feat: any) => {
-      if (feat.name !== 'base') {
-        const fname = feat.name.charAt(0).toUpperCase() + feat.name.slice(1)
-        Content(`local ${fname}Feature = require("feature.${feat.name}_feature")
+      each(feature, (feat: any) => {
+        if (feat.name !== 'base') {
+          const fname = feat.name.charAt(0).toUpperCase() + feat.name.slice(1)
+          Content(`local ${fname}Feature = require("${own}.feature.${feat.name}_feature")
 `)
-      }
-    })
+        }
+      })
 
-    Content(`
+      Content(`
 
 local features = {}
 
@@ -210,24 +223,22 @@ end
 
 `)
 
-    each(feature, (feat: any) => {
-      if (feat.name !== 'base') {
-        const fname = feat.name.charAt(0).toUpperCase() + feat.name.slice(1)
-        Content(`features["${feat.name}"] = function()
+      each(feature, (feat: any) => {
+        if (feat.name !== 'base') {
+          const fname = feat.name.charAt(0).toUpperCase() + feat.name.slice(1)
+          Content(`features["${feat.name}"] = function()
   return ${fname}Feature.new()
 end
 
 `)
-      }
-    })
+        }
+      })
 
-    Content(`
+      Content(`
 return features
 `)
+    })
   })
-
-  // Generate _make_feature function referenced by Main.fragment.lua
-
 })
 
 

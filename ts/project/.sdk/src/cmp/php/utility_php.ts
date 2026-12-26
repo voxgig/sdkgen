@@ -29,6 +29,20 @@ function projectPath(suffix?: string): string {
 }
 
 
+// The namespace of the entity classes, the typed models and the SDK's copies of its libraries.
+function phpNamespace(model: any): string {
+  return model.const.Name + 'SDK'
+}
+
+
+// PHP has one table of classes, so a second SDK's copy of a library needs a name of its own.
+function ownLibraries(model: any): Record<string, any> {
+  return {
+    '/Voxgig\\\\(?=(Plugin|Sekreto|Struct)\\b)/': () => phpNamespace(model) + '\\',
+  }
+}
+
+
 function formatPhpArray(obj: any, indent: number = 0): string {
   if (obj == null) {
     return 'null'
@@ -186,6 +200,8 @@ export {
   clean,
   formatPhpArray,
   formatPhpValue,
+  ownLibraries,
+  phpNamespace,
   phpOptionArray,
   phpPair,
   projectPath,

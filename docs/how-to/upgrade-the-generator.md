@@ -6139,9 +6139,53 @@ does. Several targets removed it.
 
 ## Upgrade to 5.6.0
 
-5.6.0 gives the rockspec of a `lua` SDK another filename. A script or a workflow
-that names the old file needs the new one, and every other project follows
-[the safe path](#the-safe-path).
+5.6.0 names more of an SDK after the SDK itself, in `lua`, `php`, `rb` and
+`cpp`, and gives the rockspec of a `lua` SDK another filename. Code that names
+one of the parts that moved, or a script that names the old file, needs the new
+name. Every other project follows [the safe path](#the-safe-path).
+
+### Use two generated SDKs in one program
+
+Two SDKs that sdkgen generated shared names, so in some languages one program
+could not hold both. `lua` and `cpp` gave no sign of it: the second client
+sent its API key to the first SDK's server. In `php` the program stopped with a
+fatal error. The parts that two SDKs shared now carry the name of their own SDK:
+
+| Target | What moved | What the earlier name does |
+| --- | --- | --- |
+| `lua` | Every module but the main one is in a `<name>_sdk/` folder: `core.context` is now `<name>_sdk.core.context`. | It answers once the main module is loaded, unless your program has a module of that name. |
+| `php` | The entity classes, the typed models and the libraries the SDK carries are in the namespace `<Name>SDK`: `PlanetEntity` is now `<Name>SDK\PlanetEntity`. | It answers, unless your program has a class of that name. The names in `Voxgig\Sekreto` and `Voxgig\Plugin` are gone. |
+| `rb` | The two libraries of the `secrets` feature are `<Name>Sekreto` and `<Name>Plugin`, as the struct library has been `<Name>Struct`. | `VoxgigSekreto` and `VoxgigPlugin` are gone. |
+| `cpp` | The names in `sdk`, and in the namespaces of the libraries, are in an inline namespace, `<name>_sdk`. | `sdk::Value` still names the same type. |
+
+In `perl`, a second SDK no longer replaces the struct library that the first one
+loaded, which printed about two hundred warnings.
+
+The client class, its accessors and its options keep their names, so most
+programs need no change. These do:
+
+- A custom provider of the `secrets` feature that raises the library's own
+  error names it anew: `<Name>Sekreto::SekretoError` in `rb`, and
+  `\<Name>SDK\Sekreto\SekretoError` in `php`.
+- A `cpp` program that declares an SDK class itself, rather than including
+  `core/sdk.hpp`, includes the header.
+
+A project that keeps source of its own under `.sdk` checks two more things:
+
+- A `cpp` file that opens `namespace sdk {` closes it with a line that reads
+  `}  // namespace sdk`, as the templates do. Generation adds the inner
+  namespace at both, so a file without the comment no longer compiles. The same
+  holds for `sekreto`, `plugin` and `structlib`.
+- A component writes the new names itself. `luaPackage(model)`,
+  `phpNamespace(model)` and `ownNamespace(model)` give them, each in its
+  target's `utility_<target>.ts`. A template needs no change, because generation
+  rewrites the shared names it finds there. An entity fragment of your own in
+  `php` writes a global class with a leading backslash, as in `\DateTime`, since
+  the fragment is in a namespace now.
+
+A project that last generated its `lua` SDK with a generator older than 4.73.0
+has no record of its own output, so the modules stay at their earlier places as
+well. Delete the `lua/` folder there before you generate.
 
 ### Install a `lua` or `perl` SDK as a package
 

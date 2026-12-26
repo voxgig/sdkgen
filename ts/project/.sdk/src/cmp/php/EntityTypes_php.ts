@@ -14,6 +14,7 @@ import {
 } from '@voxgig/apidef'
 
 import { LANG, phpTypeName } from './Language_php'
+import { phpNamespace } from './utility_php'
 
 
 function validName(name: string): boolean {
@@ -75,6 +76,8 @@ declare(strict_types=1);
 // These are documentation-grade value objects (PHP 8 typed properties),
 // registered on the composer classmap autoload. The SDK boundary exchanges
 // assoc-arrays; these classes name the shapes for tooling and typed callers.
+
+namespace ${phpNamespace(model)};
 
 `)
 

@@ -123,7 +123,7 @@ local CTL = tmpdir()
 local LISTENER = [==[
 local socket = require("socket")
 local CTL, SIZE, ETAG = arg[1], tonumber(arg[2]), arg[3]
-local ok, digest = pcall(dofile, "feature/binary/plugin/digest/digest_plugin.lua")
+local ok, digest = pcall(dofile, "project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local function file_for(url)
   local out = {}
@@ -281,7 +281,7 @@ end
 
 
 local function sha(alg, body)
-  local digest = dofile("feature/binary/plugin/digest/digest_plugin.lua")
+  local digest = dofile("project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
   local h = digest.binaryDigest.hasher(alg)
   h.update(body)
   return alg .. "=:" .. h.digest() .. ":"
@@ -879,7 +879,7 @@ local function write_cases(slot)
     end)
 
     add("SHA-256 and SHA-512 match the published vectors", function()
-      local digest = dofile("feature/binary/plugin/digest/digest_plugin.lua")
+      local digest = dofile("project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
       local vectors = {
         { "sha-256", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
         { "sha-256", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
@@ -2969,7 +2969,7 @@ end)
 local RESUME_LISTENER = [==[
 local socket = require("socket")
 local CTL, SIZE, MEDIA = arg[1], tonumber(arg[2]), arg[3]
-local ok, digest = pcall(dofile, "feature/binary/plugin/digest/digest_plugin.lua")
+local ok, digest = pcall(dofile, "project-name-_sdk/feature/binary/plugin/digest/digest_plugin.lua")
 local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local files, digests = {}, {}
 local function version(v)

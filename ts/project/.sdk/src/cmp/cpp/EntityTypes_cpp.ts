@@ -13,7 +13,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { CPP_RESERVED } from './utility_cpp'
+import { CPP_RESERVED, ownNames } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
 
@@ -97,6 +97,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   warnEntityTypeCollisions(entity, log, LANG)
 
   const guard = 'SDK_' + model.const.Name.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_TYPES_HPP'
+  const own = { replace: ownNames(model) }
 
   File({ name: model.const.Name.toLowerCase() + '_types.' + ext }, () => {
 
@@ -119,7 +120,9 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 #include <vector>
 
 #include "core/types.hpp"
+`)
 
+    Content(own, `
 namespace sdk {
 namespace types {
 
@@ -145,9 +148,11 @@ namespace types {
       })
     })
 
-    Content(`} // namespace types
+    Content(own, `} // namespace types
 } // namespace sdk
+`)
 
+    Content(`
 #endif // ${guard}
 `)
   })

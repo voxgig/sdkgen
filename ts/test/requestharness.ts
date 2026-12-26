@@ -423,6 +423,7 @@ val requestUse = listOf(
     files: {
       'use.php': `<?php
 declare(strict_types=1);
+use RequestsSDK\\{ItemCreateData, PosterCreateData, PosterUpdateData, ThingCreateData, TraceListMatch, TranscriptCreateData};
 set_error_handler(function (int $level, string $message) { throw new ErrorException($message); });
 require __DIR__ . '/types/RequestsTypes.php';
 foreach ([

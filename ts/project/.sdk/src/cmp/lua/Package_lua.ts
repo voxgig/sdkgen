@@ -26,6 +26,8 @@ import type {
 
 import { luaString } from './Language_lua'
 
+import { MODULE_FOLDER, luaPackage } from './utility_lua'
+
 
 // The modules the components write, beside the ones copied from the template tree.
 function generatedModules(model: any, target: any): string[] {
@@ -35,14 +37,16 @@ function generatedModules(model: any, target: any): string[] {
   return [
     model.name + '_sdk',
     model.name + '_types',
-    'config',
-    'config_plugins',
-    'config_shared',
-    'features',
-    'schema',
-    'utility/codec/index',
-    'utility/prepare_auth',
-    ...Object.values(entity).map((one: any) => 'entity/' + one.name + '_entity'),
+    ...[
+      'config',
+      'config_plugins',
+      'config_shared',
+      'features',
+      'schema',
+      'utility/codec/index',
+      'utility/prepare_auth',
+      ...Object.values(entity).map((one: any) => 'entity/' + one.name + '_entity'),
+    ].map((path) => luaPackage(model) + '/' + path),
   ].map((path) => path + '.lua')
 }
 
@@ -100,7 +104,8 @@ dependencies = {
 
     // luarocks installs the modules listed here and no other file.
     const modules = Array.from(new Set<string>([
-      ...copied.filter((path: string) => /\.lua$/.test(path) && !/^test\//.test(path)),
+      ...copied.filter((path: string) => /\.lua$/.test(path) && !/^test\//.test(path))
+        .map((path: string) => MODULE_FOLDER.test(path) ? luaPackage(model) + '/' + path : path),
       ...generatedModules(model, target),
     ])).sort()
 

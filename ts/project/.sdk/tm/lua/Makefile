@@ -9,7 +9,7 @@
 # linked - which is the common case, and why the include is a wildcard
 # rather than a name: this file names no feature.
 NATIVE ?=
--include $(wildcard feature/*/native.mk)
+-include $(wildcard */feature/*/native.mk)
 
 # One Lua state for the whole suite, as the other targets share one process:
 # insulating each file re-requires the SDK and re-decodes its config per file.

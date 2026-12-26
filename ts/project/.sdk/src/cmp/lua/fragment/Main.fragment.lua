@@ -1,5 +1,19 @@
 -- ProjectName SDK
 
+-- The SDK's own modules are named under "project-name-_sdk.". This answers a name of an earlier
+-- SDK, without that prefix, where the program has no module so named itself.
+local searchers = package.searchers
+if searchers["project-name-_sdk"] == nil then
+  searchers["project-name-_sdk"] = function(name)
+    local path, missing = package.searchpath("project-name-_sdk." .. name, package.path)
+    if path == nil then
+      return missing
+    end
+    return function() return require("project-name-_sdk." .. name) end, path
+  end
+  table.insert(searchers, searchers["project-name-_sdk"])
+end
+
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local Utility = require("core.utility_type")
@@ -24,6 +38,9 @@ local features_factory = require("features")
 
 
 local ProjectNameSDK = {}
+
+-- Returns the generated config, the one map every client of this SDK reads.
+ProjectNameSDK.config = require("config_shared")
 
 -- The options and the root context both hold the credential, so they live
 -- in a side table that a dump of the client never reaches. options() copies
@@ -116,7 +133,7 @@ function ProjectNameSDK.new(options)
   local utility = Utility.new()
   self._utility = utility
 
-  local config = require("config_shared")()
+  local config = ProjectNameSDK.config()
 
   self._rootctx = utility.make_context({
     client = self,

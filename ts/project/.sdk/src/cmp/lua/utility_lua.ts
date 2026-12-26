@@ -29,6 +29,29 @@ function projectPath(suffix?: string): string {
 }
 
 
+// The folder of the SDK's own modules, beside the main module of the same name.
+function luaPackage(model: any): string {
+  return model.name + '_sdk'
+}
+
+
+// The folders of the template tree that hold those modules, and everything else in it.
+const MODULE_FOLDER = /^(core|entity|feature|utility)(\/|$)/
+const ROOT_FILE = /^(?!(core|entity|feature|utility)(\/|$))/
+
+
+// A template, a project's own or a pack's included, requires a module by its path in the
+// template tree. A Lua program has one table of modules, so the SDK's name goes in front.
+function ownModules(model: any): Record<string, any> {
+  return {
+    'project-name-_sdk': luaPackage(model),
+    ['/require[(, ]*["\'](?=(core|entity|feature|utility)\\.|' +
+      '(config|config_plugins|config_shared|features|schema)["\'])/']:
+      ({ '$&': found }: any) => found + luaPackage(model) + '.',
+  }
+}
+
+
 function formatLuaTable(obj: any, indent: number = 0): string {
   if (obj == null) {
     return 'nil'
@@ -197,8 +220,12 @@ function helperGroups(model: any, target: any): { name: string, kinds: string[] 
 
 
 export {
+  MODULE_FOLDER,
+  ROOT_FILE,
   helperGroups,
   luaLongString,
+  luaPackage,
+  ownModules,
   clean,
   formatLuaTable,
   formatLuaValue,

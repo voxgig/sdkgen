@@ -5838,10 +5838,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       out[rel] = content
     }
 
-    const plugins = findFile(out, 'lua/config_plugins.lua')
+    const plugins = findFile(out, 'lua/demo_sdk/config_plugins.lua')
     ok(null != plugins, 'lua: no config_plugins.lua generated')
 
-    ok(/require\("feature\.secrets\.sekreto\.plugins\.hashicorp"\)/.test(plugins!),
+    ok(/require\("demo_sdk\.feature\.secrets\.sekreto\.plugins\.hashicorp"\)/.test(plugins!),
       'lua: active vault group did not emit the hashicorp plugin require')
     ok(/\["secrets"\] = \{\n    plugin_boru\.boru,\n    plugin_hashicorp\.hashicorp,\n  \}/.test(plugins!),
       'lua: FEATURE_PLUGINS is missing the vault definitions:\n' + plugins)
@@ -5877,10 +5877,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const makefile = findFile(out, 'lua/Makefile')
     // The template names NO feature (featuresource.test.ts's nothing-left-
     // behind guard): it includes whatever native.mk a feature folder ships.
-    ok(/-include \$\(wildcard feature\/\*\/native\.mk\)/.test(makefile!),
+    ok(/-include \$\(wildcard \*\/feature\/\*\/native\.mk\)/.test(makefile!),
       'lua: the Makefile does not include the per-feature native fragments')
     ok(!/secrets/.test(makefile!), 'lua: the Makefile template hardcodes a feature')
-    ok(/^feature\/secrets\/native\/sekreto-net$/m.test(findFile(out, 'lua/.gitignore')!),
+    ok(/^\*\*\/feature\/secrets\/native\/sekreto-net$/m.test(findFile(out, 'lua/.gitignore')!),
       'lua: the built helper is not gitignored')
 
     const rock = findFile(out, '.rockspec')
@@ -5888,7 +5888,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     for (const mod of ['feature.secrets.sekreto', 'feature.secrets.plugin',
       'feature.secrets.sekreto.plugins.httpjson',
       'feature.secrets.sekreto.plugins.hashicorp', 'config_plugins']) {
-      ok(rock!.includes('["' + mod + '"]'),
+      ok(rock!.includes('["demo_sdk.' + mod + '"]'),
         'lua: the rockspec does not list ' + mod)
     }
     ok(!rock!.includes('plugins.gcpsecrets'),
@@ -5899,7 +5899,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     // source, its vendored trees and its shipped suite are gated by the
     // model, so an SDK that never asked for secrets carries none of them.
     const plain = await generate(['lua'])
-    const plainPlugins = findFile(plain, 'lua/config_plugins.lua')
+    const plainPlugins = findFile(plain, 'lua/demo_sdk/config_plugins.lua')
     ok(null != plainPlugins, 'lua: config_plugins.lua must be emitted unconditionally')
     ok(/local FEATURE_PLUGINS = \{\n\}/.test(plainPlugins!),
       'lua: an inactive model must emit an EMPTY FEATURE_PLUGINS table:\n' + plainPlugins)
@@ -5938,11 +5938,76 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       strictEqual(said('rockspec_format'), '3.0', 'an older format refuses the fields the rockspec has')
 
       const listed = [...spec.matchAll(/^ {4}\["([^"]+)"\] = "([^"]+)",$/gm)].map((m) => [m[1], m[2]])
-      const held = files.filter((path) => path.endsWith('.lua') && !path.startsWith('test/')).sort()
+      const held = files.filter((path) => path.endsWith('.lua') && !/^(test|feature|utility)\//.test(path)).sort()
       ok(50 < held.length, 'the SDK holds ' + held.length + ' modules')
       deepStrictEqual(listed.map(([, path]) => path), held)
       deepStrictEqual(listed.map(([name]) => name),
         held.map((path) => path.replace(/\.lua$/, '').split('/').join('.')))
+    })
+  }
+
+
+  // One program may hold several generated SDKs, so a name that each declares for the whole program
+  // would be the first SDK's for all. Each entry lists what one file of a target declares so.
+  const inC = (source: string) => source
+    .replace(/\/\*[\s\S]*?\*\/|\/\/.*|R"\w*\([\s\S]*?\)\w*"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'/g, '')
+  const DECLARED: Record<string, { file: RegExp, names: (path: string, source: string) => string[], both?: string[] }> = {
+    cpp: {
+      file: /\.[ch]pp$/,
+      // An SDK's inline namespace carries its name, so what is inside one is its own. A name of
+      // the system's, declared `extern`, is neither's.
+      names: (_path, source) => {
+        const code = inC(source).replace(/^extern .*;$/gm, '')
+        const names = [...code.matchAll(/^#ifndef (\w+)\n#define \1$/gm)].map((guard) => 'guard ' + guard[1])
+        const around: string[] = []
+        for (const [token, , name] of code.replace(/^[ \t]*#(?:.*\\\n)*.*$/gm, '')
+          .matchAll(/(inline )?namespace\s*([\w:]*)\s*\{|[{};]/g)) {
+          if ('}' === token) {
+            around.pop()
+            continue
+          }
+          if (null == name && !around.some((one) => /^(\w+_sdk|)$|\{/.test(one))) {
+            names.push('in namespace ' + around.join('::'))
+          }
+          if (';' !== token) around.push(name ?? '{')
+        }
+        deepStrictEqual(around, [], 'the braces do not pair')
+        return names
+      },
+    },
+    lua: {
+      file: /\.lua$/,
+      names: (path) => ['module ' + path.replace(/\.lua$/, '').split('/').join('.')],
+      both: ['module config_plugins', 'module feature.secrets.sekreto', 'module utility.struct.struct'],
+    },
+    php: {
+      file: /\.php$/,
+      names: (_path, source) => {
+        const space = /^namespace ([\w\\]+);/m.exec(source)?.[1] ?? ''
+        return [...inC(source).matchAll(
+          /^(?:(?:final|abstract|readonly) )*(?:class|interface|trait|enum|function|const) &?(\w+)/gm)]
+          .map((one) => space + '\\' + one[1])
+      },
+    },
+    rb: {
+      file: /\.rb$/,
+      names: (_path, source) =>
+        [...source.matchAll(/^(?:(?:class|module|def) ([\w.:]+)|([A-Z]\w*) *=)/gm)].map((one) => one[1] ?? one[2]),
+    },
+  }
+  for (const [target, { file, names, both }] of Object.entries(DECLARED)) {
+    test(target + ': two SDKs declare no name both', async () => {
+      const declared: Record<string, Set<string>> = {}
+      for (const name of ['alpha', 'beta']) {
+        const files = await generate([target], name, CODEC_MODEL + '\n' + SESSION_MODEL +
+          '\nmain: kit: feature: secrets: { active: true plugin: { vault: active: true, aws: active: true } }',
+        undefined, everyFeature)
+        declared[name] = new Set(Object.entries(files)
+          .filter(([path]) => path.startsWith(target + '/') && file.test(path) && !path.startsWith(target + '/test/'))
+          .flatMap(([path, source]) => names(path.slice(target.length + 1), source)))
+        ok(40 < declared[name].size, name + ' declares only ' + [...declared[name]].join(', '))
+      }
+      deepStrictEqual([...declared.alpha].filter((one) => declared.beta.has(one)).sort(), both ?? [])
     })
   }
 
@@ -6389,7 +6454,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/require_relative 'feature\/secrets\/voxgig_sekreto\/plugins\/hashicorp'/
       .test(config!),
       'rb: active vault group did not emit the hashicorp plugin require')
-    ok(/"secrets" => \[VoxgigSekreto::Plugins::BORU, VoxgigSekreto::Plugins::HASHICORP\],/
+    ok(/"secrets" => \[DemoSekreto::Plugins::BORU, DemoSekreto::Plugins::HASHICORP\],/
       .test(config!),
       'rb: FEATURE_PLUGINS is missing the vault definitions:\n' +
       (config!.match(/FEATURE_PLUGINS = \{[^}]*\}/) || ['(no FEATURE_PLUGINS)'])[0])
@@ -6457,10 +6522,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/^#include "plugins\/Boru\.hpp"$/m.test(kinds!) &&
       /^#include "plugins\/Hashicorp\.hpp"$/m.test(kinds!),
       'cpp: the ACTIVE vault group did not reach kinds.cpp:\n' + kinds)
-    ok(/std::static_pointer_cast<void>\(sekreto::boru\(\)\),\n    std::static_pointer_cast<void>\(sekreto::hashicorp\(\)\),/
+    ok(/std::static_pointer_cast<void>\(sekreto::demo_sdk::boru\(\)\),\n    std::static_pointer_cast<void>\(sekreto::demo_sdk::hashicorp\(\)\),/
       .test(kinds!),
       'cpp: secrets_plugins() is missing the vault definitions:\n' + kinds)
-    ok(!/sekreto::(gcpsecrets|azuresecrets|awssecrets|awsparams|onepassword|doppler|infisical|secretspec)\(/
+    ok(!/sekreto::demo_sdk::(gcpsecrets|azuresecrets|awssecrets|awsparams|onepassword|doppler|infisical|secretspec)\(/
       .test(kinds!) &&
       !/plugins\/(Gcpsecrets|Azuresecrets|Aws|Sigv4|Onepassword|Doppler|Infisical|Secretspec)\.hpp/
         .test(kinds!),
@@ -6470,7 +6535,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     // because a plugin group is active (the Makefile links OpenSSL on the
     // same condition). Never libcurl - one HTTP stack.
     ok(/^#include "plugins\/Httpjson\.hpp"$/m.test(kinds!) &&
-      /sekreto::httprequest\(/.test(kinds!) &&
+      /sekreto::demo_sdk::httprequest\(/.test(kinds!) &&
       /SecretsRawResponse secrets_rawfetch\(/.test(kinds!),
       'cpp: a plugin-bearing model must carry the vendored-client exchange transport')
     ok(!/#include <curl\/|curl_easy_|-lcurl/.test(kinds!),
@@ -6538,10 +6603,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'main: kit: feature: secrets: { active: true plugin: saas: active: true }',
       ['test', 'log', 'secrets'])
     const saaskinds = findFile(saas, 'cpp/feature/secrets/kinds.cpp')
-    ok(null != saaskinds && /sekreto::doppler\(\)/.test(saaskinds) &&
-      /sekreto::infisical\(\)/.test(saaskinds) &&
-      /sekreto::onepassword\(\)/.test(saaskinds) &&
-      !/sekreto::(hashicorp|boru)\(/.test(saaskinds),
+    ok(null != saaskinds && /sekreto::demo_sdk::doppler\(\)/.test(saaskinds) &&
+      /sekreto::demo_sdk::infisical\(\)/.test(saaskinds) &&
+      /sekreto::demo_sdk::onepassword\(\)/.test(saaskinds) &&
+      !/sekreto::demo_sdk::(hashicorp|boru)\(/.test(saaskinds),
       'cpp: the saas group did not select exactly its three kinds:\n' + saaskinds)
     ok(null == findFile(saas, 'feature/secrets/plugins/Hashicorp.cpp'),
       'cpp: a saas-only model still ships the vault kind')
@@ -6629,8 +6694,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/require_once __DIR__ \. '\/feature\/secrets\/sekreto\/plugins\/hashicorp\.php';/
       .test(config!),
       'php: active vault group did not emit the hashicorp plugin require')
-    ok(/\\Voxgig\\Sekreto\\Plugins\\boru\(\),/.test(config!) &&
-      /\\Voxgig\\Sekreto\\Plugins\\hashicorp\(\),/.test(config!),
+    ok(/\\DemoSDK\\Sekreto\\Plugins\\boru\(\),/.test(config!) &&
+      /\\DemoSDK\\Sekreto\\Plugins\\hashicorp\(\),/.test(config!),
       'php: feature_plugins is missing the vault definitions:\n' +
       (config!.match(/feature_plugins[\s\S]*?\r?\n    \}/) ||
         ['(no feature_plugins)'])[0])
@@ -6664,7 +6729,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     // ALL - not even an empty accessor. This is the byte-identity guard.
     const plainout = await generate(['php'])
     const plain = findFile(plainout, 'php/config.php')
-    ok(!/Voxgig\\Sekreto/.test(plain!),
+    ok(!/\\Sekreto/.test(plain!),
       'php: an inactive model still emitted plugin requires')
     ok(!/feature_plugins/.test(plain!),
       'php: an inactive model must emit NO feature_plugins accessor')

@@ -1081,7 +1081,8 @@ case: `option(ctx, OPTION.base)` or `option(ctx, OPTION["auth.prefix"])`,
 `feature_option`, `feature_options`, `option_at`, `config_option` and
 `secrets_active`, with the derived entries in `DERIVED`:
 `option(ctx, DERIVED.testmode)` says whether the client is in test mode. A
-template takes them with `require("utility.option")`. An entry's `path` is
+template takes them with `require("utility.option")`, which generation writes
+as the SDK's own `require("<name>_sdk.utility.option")`. An entry's `path` is
 where a caller sets the option, and `feature_path(name, key)` gives the same
 for a feature's option, which a message that names the option prints.
 
