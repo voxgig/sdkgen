@@ -32,6 +32,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
+require(Cwd::abs_path("$__dir/../utility/param.pm"));
 require(Cwd::abs_path("$__dir/../utility/transform_request.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/binary.pm"));
@@ -108,7 +109,7 @@ sub PreSpec {
 
   return unless defined $opspec;
 
-  my $payload = $self->_payload($ctx, $opname);
+  my $payload = $self->_payload($ctx, $opname, $opspec);
   my ($checked, $contenterrs) = _lifted_content($ctx, $opspec, $payload);
   my $errs = $self->_check($ctx, $payload, $checked, 'request', $contenterrs);
   return if 0 == scalar(@$errs) || 'report' eq $self->{mode};
@@ -189,7 +190,7 @@ sub PreDone {
 # reading reqdata for every op would check a load({id}) against the entity's
 # STALE stored match and reject it for the id the caller had just supplied.
 sub _payload {
-  my ($self, $ctx, $opname) = @_;
+  my ($self, $ctx, $opname, $opspec) = @_;
 
   my $body = ('create' eq $opname || 'update' eq $opname || 'patch' eq $opname);
 
@@ -203,6 +204,7 @@ sub _payload {
   if (Voxgig::Struct::ismap($req)) {
     %out = (%out, %$req);
   }
+  _handle_payload($ctx, $opspec, \%out) if ProjectNameUtilities::through_handle($ctx);
 
   # `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record.
   # make_point reads it off this same argument and the request transformer
@@ -214,6 +216,26 @@ sub _payload {
   delete $out{'$body'};
 
   return $body ? ProjectNameUtilities::canonical_request($ctx->{point}, \%out) : \%out;
+}
+
+# A call through a handle takes its arguments from the entity's match, which
+# may hold one under the name it is sent by. One the spec does not name is the
+# slot's own: it is left out, for strict to find no unknown key.
+sub _handle_payload {
+  my ($ctx, $opspec, $out) = @_;
+  for my $kind (qw(query header cookie)) {
+    for my $arg (ProjectNameUtilities::declared_args($ctx->{point}, $kind)) {
+      my $val = ProjectNameUtilities::handle_arg($ctx, $ctx->{point}, $kind, $arg);
+      next unless defined $val;
+      delete $out->{$_} for grep { defined } @$arg{qw(orig name)};
+      $out->{ $arg->{name} } = $val if Voxgig::Struct::ismap($opspec) && exists $opspec->{ $arg->{name} };
+    }
+  }
+  for my $arg (ProjectNameUtilities::declared_args($ctx->{point}, 'params')) {
+    my $val = ProjectNameUtilities::param_value($ctx, $ctx->{point}, $arg->{name});
+    $out->{ $arg->{name} } = $val if defined $val;
+  }
+  return;
 }
 
 # A binary field's value was lifted out of the data before this hook: it is

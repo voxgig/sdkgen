@@ -22,7 +22,7 @@ import tempfile
 import threading
 import weakref
 from unittest import mock
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import pytest
 
@@ -155,9 +155,71 @@ def _slots():
     return out
 
 
-def _client(base, opts=None, sdkopts=None):
+# Headers that a transfer, or a feature that is on, sends by itself.
+SET_HEADERS = ("accept", "accept-encoding", "content-digest", "content-length", "content-type",
+               "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range",
+               "repr-digest", "traceparent", "user-agent", "x-client-id", "x-request-id",
+               "x-span-id", "x-trace-id")
+
+
+def _declared(point, kind):
+    return [arg for arg in (point.get("args") or {}).get(kind) or [] if isinstance(arg, dict)]
+
+
+# A value of its own for the nth argument, where its type is a plain one.
+def _plain_value(arg, n):
+    values = {"STRING": "a" + str(n), "ANY": "a" + str(n), "INTEGER": 10 + n, "NUMBER": 10 + n}
+    return values.get(re.sub("[^A-Z]", "", str(arg.get("type"))))
+
+
+# The arguments an endpoint takes outside its path that hold one plain value.
+def _slot_args(point):
+    out = []
+    for kind in ("query", "header", "cookie"):
+        for arg in _declared(point, kind):
+            wire, value = str(arg.get("orig") or arg["name"]), _plain_value(arg, len(out))
+            if value is not None and not ("header" == kind and wire.lower() in SET_HEADERS):
+                out.append({"kind": kind, "name": arg["name"], "wire": wire, "value": value,
+                            "needed": arg["name"] in ((point.get("select") or {}).get("exist") or [])})
+    return out
+
+
+def _changed(arg):
+    return dict(arg, value=arg["value"] + (100 if isinstance(arg["value"], int) else "x"))
+
+
+def _arg_names(point):
+    return [str(arg["name"]) for kind in ("params", "query", "header", "cookie")
+            for arg in _declared(point, kind)]
+
+
+# What a request carries under any name of these arguments, and what it is to.
+def _carried(url, headers, args):
+    out = []
+
+    def note(kind, name, value):
+        def key(one):
+            return one.lower() if "header" == kind else one
+        if any(key(name) in (key(arg["name"]), key(arg["wire"])) for arg in args):
+            out.append(kind + " " + key(name) + "=" + value)
+
+    for name, value in parse_qsl(urlsplit(url).query, keep_blank_values=True):
+        note("query", name, value)
+    for name, value in (headers or {}).items():
+        note("header", name, str(value))
+        for pair in str(value).split(";") if "cookie" == name.lower() else []:
+            note("cookie", pair.partition("=")[0].strip(), pair.partition("=")[2])
+    return sorted(out)
+
+
+def _expected(args):
+    return sorted(arg["kind"] + " " + (arg["wire"].lower() if "header" == arg["kind"] else arg["wire"]) +
+                  "=" + str(arg["value"]) for arg in args)
+
+
+def _client(base, opts=None, sdkopts=None, feature=None):
     return ProjectNameSDK(at_path(dict({"auth": {"active": False}, **(sdkopts or {})}, base=base,
-                                       feature={"binary": dict(opts or {}, active=True)})))
+                                       feature={"binary": dict(opts or {}, active=True), **(feature or {})})))
 
 
 def _handle(sdk, slot):
@@ -1043,6 +1105,213 @@ def test_binary_store(store, name, run):
         run()
     except BaseException:
         store["failed"] += 1
+        raise
+
+
+# The slots whose endpoint takes an argument outside its path, where no other
+# endpoint of the operation serves the slot.
+ARGUED = [(slot, _slot_args(slot["point"])) for slot in FOUND["read"] + FOUND["write"]
+          if _slot_args(slot["point"]) and [slot["slot"]] == [
+              _action(p) or "" for p in _points(CONFIG["entity"][slot["entity"]]["op"], slot["op"])
+              if slot["slot"] == (_action(p) or "")]]
+ARGUMENTS = {"ran": 0, "failed": 0}
+
+
+# Each call through a slot's handle takes the query, header and cookie
+# arguments of its endpoint from the entity's match. The transport is
+# scripted: it keeps what each request carried of them.
+def _argument_cases():
+    out = []
+    file = b"FILE-" + b"z" * 995
+
+    # The slot's handle on an entity that holds `match` alone, and what each
+    # request carried. A read is cut short at each of `cuts` in turn, or
+    # answered by a record.
+    def opened(slot, args, match, opts=None, params=None, feature=None, cuts=(), record=False):
+        sent, cut = [], list(cuts)
+
+        def fetch(fullurl, fetchdef):
+            sent.append(_carried(fullurl, fetchdef.get("headers"), args))
+            if record or "load" != slot["op"]:
+                return _json_answer(200, '{"id":"p1"}'), None
+            asked = re.fullmatch(r"bytes=(\d+)-(\d+)", _header_of(fetchdef.get("headers"), "range"))
+            start, end = (0, len(file)) if asked is None else (int(asked[1]), int(asked[2]) + 1)
+            headers = {"content-type": _media(slot), "content-length": str(end - start), "etag": ETAG}
+            if asked is not None:
+                headers["content-range"] = f"bytes {start}-{end - 1}/{len(file)}"
+            return _answer(200 if asked is None else 206, headers,
+                           file[start:end][:cut.pop(0) if cut else None]), None
+
+        sdk = _client("http://api.test", opts, {"params": params or {}, "system": {"fetch": fetch}}, feature)
+        ent = getattr(sdk, slot["accessor"])()
+        ent.match_set(match)
+        h = ent.binary() if "" == slot["slot"] else ent.binary(slot["slot"])
+
+        def send(ctrl=None):
+            return h.bytes(None, ctrl) if "load" == slot["op"] else \
+                h.put(sdk.binary.bytes(file), None, ctrl)
+        return sent, ent, h, send
+
+    def named(given):
+        return {arg["name"]: arg["value"] for arg in given}
+
+    def cases_of(slot, args):
+        points = CONFIG["entity"][slot["entity"]]["op"]
+        needed = [arg for arg in args if arg["needed"]]
+        others = [_changed(arg) for arg in args]
+
+        def add(name):
+            def wrap(fn):
+                out.append((slot["entity"] + "." + slot["op"] + ":" + (slot["slot"] or "(unnamed)") +
+                            ": " + name, fn))
+                return fn
+            return wrap
+
+        def matching(given):
+            return dict(_params(slot["point"]), **named(given))
+
+        @add("each argument the match holds is sent once, by its own name")
+        def _():
+            sent, _ent, h, send = opened(slot, args, matching(args))
+            send()
+            if "load" == slot["op"]:
+                h.bytes({"range": {"start": 0, "length": 5}})
+                if has("stream"):
+                    b"".join(h.stream())
+            assert (1 if "load" != slot["op"] else 3 if has("stream") else 2) == len(sent)
+            assert [_expected(args)] * len(sent) == sent
+
+        @add("an argument the match leaves out is not sent")
+        def _():
+            sent, _ent, _h, send = opened(slot, args, matching(needed))
+            send()
+            assert [_expected(needed)] == sent
+
+        renamed = [arg for arg in args if arg["wire"] not in _arg_names(slot["point"])]
+        if renamed:
+            @add("the match may hold an argument by the name it is sent under")
+            def _():
+                match = matching(args)
+                for arg in renamed:
+                    del match[arg["name"]]
+                    match[arg["wire"]] = arg["value"]
+                sent, _ent, _h, send = opened(slot, args, match)
+                send()
+                assert [_expected(args)] == sent
+
+        @add("a call leaves the match as it was, and the next one sends what it then holds")
+        def _():
+            sent, ent, _h, send = opened(slot, args, matching(args))
+            send()
+            send()
+            assert matching(args) == ent.match_get()
+            ent.match_set(matching(others))
+            send()
+            assert [_expected(args), _expected(args), _expected(others)] == sent
+
+        header = next((arg for arg in args if "header" == arg["kind"]), None)
+        if header is not None:
+            @add("a header the call passes itself is sent instead")
+            def _():
+                sent, _ent, _h, send = opened(slot, args, matching(args))
+                send({"headers": {header["wire"]: "own"}})
+                assert [_expected([dict(arg, value="own") if arg is header else arg
+                                   for arg in args])] == sent
+
+        query = [arg for arg in args if "query" == arg["kind"]]
+        if query:
+            @add("the match comes before the client's params, which give what it lacks")
+            def _():
+                sent, ent, _h, send = opened(slot, args, matching(args),
+                                             params=named([_changed(arg) for arg in query]))
+                send()
+                ent.match_set({name: val for name, val in matching(args).items()
+                               if name not in named(query)})
+                send()
+                assert [_expected(args), _expected([_changed(arg) if "query" == arg["kind"] else arg
+                                                    for arg in args])] == sent
+
+        # An operation's only endpoint is taken whatever the match lacks.
+        if needed and "" != slot["slot"] and 1 < len(_points(points, slot["op"])):
+            @add("a required argument the match lacks stops the call before a request")
+            def _():
+                match = matching(args)
+                del match[needed[-1]["name"]]
+                sent, _ent, _h, send = opened(slot, args, match)
+                _refused(send, "point_no_match")
+                assert [] == sent
+
+        plain = next((p for p in _points(points, "load") if _action(p) is None and
+                      (p.get("response") or {}).get("binary") is not True), {})
+        shared = [arg for arg in args if arg["name"] in [a["name"] for a in _declared(plain, arg["kind"])] and
+                  arg["name"] not in ((plain.get("select") or {}).get("exist") or [])]
+        if shared:
+            @add("the entity's own load takes them from its call alone")
+            def _():
+                sent, ent, _h, _send = opened(slot, args, matching(args), record=True)
+                ent.load(_params(plain))
+                ent.load(dict(_params(plain), **named(shared)))
+                assert [[], _expected(shared)] == sent
+
+        if "validate" in (CONFIG.get("feature") or {}):
+            @add("validate passes what the match holds, strict or not")
+            def _():
+                ids = [{"name": arg["name"], "value": _plain_value(arg, 0)}
+                       for arg in _declared(slot["point"], "params")]
+                for strict in (False, True):
+                    sent, _ent, _h, send = opened(slot, args, dict(matching(args), **named(ids)),
+                                                  feature={"validate": {"active": True, "strict": strict}})
+                    send()
+                    assert [_expected(args)] == sent
+
+        if "load" == slot["op"] and has("fs") and has("resume"):
+            @add("a save that is resumed sends them on each request, from a kept token too")
+            def _():
+                path = os.path.join(_tmpdir(), "args.bin")
+
+                def saved():
+                    with open(path, "rb") as f:
+                        return f.read()
+                sent, _ent, h, _send = opened(slot, args, matching(args), cuts=(400,))
+                h.save(path)
+                assert file == saved()
+                assert [_expected(args), _expected(args)] == sent
+
+                os.unlink(path)
+                _sent, _ent, h, _send = opened(slot, args, matching(args), {"attempts": 1}, cuts=(400,))
+                token = _refused(lambda: h.save(path, {"keepPartial": True})).resume
+                sent, _ent, h, _send = opened(slot, args, matching(args))
+                h.save(path, {"resume": token})
+                assert file == saved()
+                assert [_expected(args)] == sent
+
+    for slot, args in ARGUED:
+        cases_of(slot, args)
+    return out
+
+
+ARGUMENT_CASES = _argument_cases()
+UNARGUED = False if ARGUMENT_CASES else \
+    "this SDK declares no binary slot that takes an argument outside its path"
+if not NOSLOT:
+    _lacking("arguments", UNARGUED)
+
+
+@pytest.fixture(scope="module")
+def arguments():
+    yield ARGUMENTS
+    _say("binary: arguments ran " + str(ARGUMENTS["ran"]) + " case(s), " +
+         str(ARGUMENTS["failed"]) + " failed")
+
+
+@slotted
+@pytest.mark.parametrize("name,run", ARGUMENT_CASES, ids=[c[0] for c in ARGUMENT_CASES])
+def test_binary_arguments(arguments, name, run):
+    arguments["ran"] += 1
+    try:
+        run()
+    except BaseException:
+        arguments["failed"] += 1
         raise
 
 
@@ -2736,7 +3005,7 @@ def _transport_cases(early_base, flood_base):
             else:
                 source = sdk.binary.bytes(file, {"type": mtype})
             send(sdk, source)
-            assert 2 == len(near.calls) and "http://api.test/moved" == near.calls[1]["url"], near.calls
+            assert ["http://api.test/moved"] == [call["url"] for call in near.calls[1:]], near.calls
             assert near.calls[0]["size"] == near.calls[1]["size"] and len(file) <= near.calls[1]["size"]
             for location in ("https://elsewhere.test/moved", None):
                 far = _Scripted(lambda u, d, n: _answer(status, {} if location is None else
@@ -2944,10 +3213,12 @@ SESSIONS = _sessions()
 if NOSLOT and not SESSIONS:
     _say("binary: skipped, this SDK declares no binary slot",
          *("binary: " + _block + "ran 0 case(s), 0 failed"
-           for _block in ("", "store ", "resume ", "session ", "hardening ", "transport ")))
+           for _block in ("", "store ", "arguments ", "resume ", "session ", "hardening ",
+                          "transport ")))
 elif NOSLOT:
     for _block in ("", "hardening", "transport"):
         _lacking(_block, "this SDK declares no binary slot, only upload sessions")
+    _lacking("arguments", UNARGUED)
     for _block in ("store", "resume"):
         _lacking(_block, READ)
 elif not SESSIONS:
@@ -3222,6 +3493,16 @@ def _sha256_of(data):
     return base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
 
 
+# The arguments outside their path that both endpoints send() calls declare.
+def _session_args(ref):
+    ops = CONFIG["entity"][ref["entity"]]["op"]
+    append = next((p for opname in ("update", "patch", "create") for p in _points(ops, opname)
+                   if _raw_binary(p.get("body"))), {})
+    others = [(arg["kind"], arg["name"], arg["wire"]) for arg in _slot_args(append)]
+    return [arg for arg in _slot_args((_points(ops, "load") or [{}])[0])
+            if (arg["kind"], arg["name"], arg["wire"]) in others]
+
+
 def _session_cases():
     out = []
 
@@ -3246,6 +3527,23 @@ def _session_cases():
             assert "?1" == last.get("upload-complete")
             assert "?0" == SNET.patches[0]["headers"].get("upload-complete")
         assert SESSION_SIZE == seen[-1]["count"]
+
+    @add("send() takes the arguments its entity's match holds")
+    def _(ref):
+        args, sent = _session_args(ref), []
+        s = _ScriptedSession(ref)
+        fetch = s.fetch
+
+        def noted(fullurl, fetchdef):
+            if "POST" != str(fetchdef.get("method")).upper():
+                sent.append(_carried(fullurl, fetchdef.get("headers"), args))
+            return fetch(fullurl, fetchdef)
+        s.fetch = noted
+        _sdk, ent = _scripted_open(ref, s, {"session": {"chunk": 2000}})
+        ent.match_set(dict(ent.match_get(), **{arg["name"]: arg["value"] for arg in args}))
+        ent.send(_session_content(16))
+        assert SESSION_SIZE == len(s.bytes) and 0 < s.reads and 0 < s.patches, (s.reads, s.patches)
+        assert [_expected(args)] * (s.reads + s.patches) == sent
 
     @add("a dropped append resumes from the offset the server holds")
     def _(ref):
@@ -3699,7 +3997,8 @@ def _session_cases():
 # where the dialect's plugin is absent.
 SESSION_CASES = [(r["entity"] + " (" + r["dialect"] + "): " + name, r, fn)
                  for r in SESSIONS for name, fn in _session_cases()
-                 if name.startswith("send() names") != has(_session_plugin(r))]
+                 if name.startswith("send() names") != has(_session_plugin(r)) and
+                 (_session_args(r) or not name.startswith("send() takes the arguments"))]
 
 
 @pytest.fixture(scope="module")

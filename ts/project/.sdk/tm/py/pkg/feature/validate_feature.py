@@ -5,6 +5,7 @@ from __future__ import annotations
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import ENTITYSPEC
+from projectname_sdk.utility.param import declared_args, handle_arg, param_value, through_handle
 from projectname_sdk.utility.transform_request import canonical_request
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -82,7 +83,7 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
         if opspec is None:
             return
 
-        payload = self._payload(ctx, opname)
+        payload = self._payload(ctx, opname, opspec)
         checked, prior = _lifted_content(ctx, opspec, payload)
         errs = self._check(ctx, payload, checked, "request", prior)
         if len(errs) == 0 or self.mode == "report":
@@ -168,7 +169,7 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
     # so reading `reqdata` for every op would check a `load({id})` against the
     # entity's STALE stored match and reject it for the id the caller had just
     # supplied.
-    def _payload(self, ctx, opname):
+    def _payload(self, ctx, opname, opspec):
         body = opname in ("create", "update", "patch")
 
         base = getattr(ctx, "data", None) if body else getattr(ctx, "match", None)
@@ -179,6 +180,8 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
             out.update(base)
         if isinstance(req, dict):
             out.update(req)
+        if through_handle(ctx):
+            _handle_payload(ctx, opspec, out)
 
         # `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the
         # record. make_point reads it off this same argument and the request
@@ -234,6 +237,27 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
                     pass
 
         return errs
+
+
+# A call through a handle takes its arguments from the entity's match, which may
+# hold one under the name it is sent by. One the spec does not name is the
+# slot's own: it is left out, for strict to find no unknown key.
+def _handle_payload(ctx, spec, out):
+    point = ctx.point
+    for kind in ("query", "header", "cookie"):
+        for arg in declared_args(point, kind):
+            name = vs.getprop(arg, "name")
+            val = handle_arg(ctx, point, kind, arg)
+            if val is not None:
+                out.pop(vs.getprop(arg, "orig"), None)
+                out.pop(name, None)
+                if name in spec:
+                    out[name] = val
+    for arg in declared_args(point, "params"):
+        name = vs.getprop(arg, "name")
+        val = param_value(ctx, point, name)
+        if val is not None:
+            out[name] = val
 
 
 # A RESULT RECORD AS DATA.

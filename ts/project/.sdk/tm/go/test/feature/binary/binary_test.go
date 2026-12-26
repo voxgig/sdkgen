@@ -145,6 +145,31 @@ func plugins() map[string]bool {
 
 var has = plugins()
 
+// The generated config, as the client holds it.
+var binaryConfig = func() map[string]any {
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
+	if nil != err {
+		panic(err)
+	}
+	return client.GetRootCtx().Config
+}()
+
+// An operation's endpoints, without those switched off.
+func opPoints(entity string, op string) []map[string]any {
+	list, _ := vsGet(binaryConfig, "entity", entity, "op", op, "points").([]any)
+	out := []map[string]any{}
+	for _, p := range list {
+		if point, _ := p.(map[string]any); nil != point && false != point["active"] {
+			out = append(out, point)
+		}
+	}
+	return out
+}
+
+func rawBinary(side map[string]any) bool {
+	return "raw" == side["kind"] && true == side["binary"]
+}
+
 func accessors(client *sdk.ProjectNameSDK) map[string]string {
 	out := map[string]string{}
 	cv := reflect.ValueOf(client)
@@ -238,7 +263,7 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 		panic(err)
 	}
 	acc := accessors(probe)
-	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+	entities, _ := binaryConfig["entity"].(map[string]any)
 	names := []string{}
 	for name := range entities {
 		names = append(names, name)
@@ -249,22 +274,7 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 		if !ok {
 			continue
 		}
-		entcfg, _ := entities[ename].(map[string]any)
-		ops, _ := entcfg["op"].(map[string]any)
-		pointsOf := func(opname string) []map[string]any {
-			opcfg, _ := ops[opname].(map[string]any)
-			list, _ := opcfg["points"].([]any)
-			out := []map[string]any{}
-			for _, p := range list {
-				if point, _ := p.(map[string]any); nil != point && false != point["active"] {
-					out = append(out, point)
-				}
-			}
-			return out
-		}
-		rawBinary := func(side map[string]any) bool {
-			return "raw" == side["kind"] && true == side["binary"]
-		}
+		pointsOf := func(opname string) []map[string]any { return opPoints(ename, opname) }
 		read := map[string]bool{}
 		for _, point := range pointsOf("load") {
 			if rs, _ := point["response"].(map[string]any); rawBinary(rs) {
@@ -313,7 +323,8 @@ func skipWithoutSlot(t *testing.T) {
 	}
 	noSlot.Do(func() {
 		fmt.Println("binary: skipped, this SDK declares no binary slot")
-		for _, block := range []string{"", "store ", "resume ", "session ", "hardening ", "transport "} {
+		for _, block := range []string{"", "store ", "arguments ", "resume ", "session ", "hardening ",
+			"transport "} {
 			fmt.Println("binary: " + block + "ran 0 case(s), 0 failed")
 		}
 	})
@@ -364,6 +375,11 @@ func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectName
 	t.Helper()
 	ent := entityOf(client, s.accessor)
 	arm(ent, s.point)
+	return ent, slotHandle(t, ent, s)
+}
+
+func slotHandle(t *testing.T, ent sdk.ProjectNameEntityBase, s slot) handle {
+	t.Helper()
 	m := reflect.ValueOf(ent).MethodByName("Binary")
 	var args []reflect.Value
 	if 0 < m.Type().NumIn() && ("" != s.slot || !m.Type().IsVariadic()) {
@@ -373,7 +389,7 @@ func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectName
 	if !ok {
 		t.Fatal("the binary handle lacks a method of the feature")
 	}
-	return ent, h
+	return h
 }
 
 // A slot's info, which a known slot always answers.

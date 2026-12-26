@@ -1173,8 +1173,9 @@ class ConstructionTest extends TestCase
 
     // A request the server refuses as unauthorized, for a client of these
     // options: the client, what it sent, and the message. Its operation declares
-    // the scheme's name as an argument, which the match gives or not.
-    private function answer401(array $options, ?array $scheme = null, array $match = []): array
+    // the scheme's name as an argument, which the call's match gives or not, or
+    // that of the entity whose binary handle makes the call.
+    private function answer401(array $options, ?array $scheme = null, array $match = [], ?array $held = null): array
     {
         $wire = null;
         $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$wire) {
@@ -1192,7 +1193,9 @@ class ConstructionTest extends TestCase
             $args[$where] = [['name' => $name, 'orig' => $name, 'kind' => $where]];
         }
         $point = ['parts' => [], 'args' => $args, 'params' => [], 'alias' => [], 'transform' => []];
-        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point, 'reqmatch' => $match],
+        $through = null === $held ? [] :
+            ['match' => $held, 'ctrl' => ['transfer' => ['slot' => '', 'direction' => 'write']]];
+        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point, 'reqmatch' => $match] + $through,
             $client->get_root_ctx());
         foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
             [, $err] = $step($ctx);
@@ -1570,6 +1573,10 @@ class ConstructionTest extends TestCase
                 $this->assertSame($yields ? 'KEYED01' : 'CALL01', self::carried($wire, $scheme),
                     'an argument: ' . $which . json_encode($wire));
                 $this->assertFalse($yields && self::registered($client, 'CALL01'), 'what gave way was registered');
+                // Through a binary handle, what the entity's match holds is the call's own.
+                [, $wire] = $this->answer401($given, $scheme, [], [$name => 'HELD01']);
+                $this->assertSame($yields ? 'KEYED01' : 'HELD01', self::carried($wire, $scheme),
+                    'a handle: ' . $which . json_encode($wire));
                 $sent += $yields ? 1 : 2;
             }
         }

@@ -75,7 +75,7 @@ def prepare_query_util(ctx: ProjectNameContext) -> dict[str, Any]:
 
     # A create or update passes its query arguments in its data, and the
     # client's params option gives one the call does not.
-    for name, orig, val in call_args(ctx, "query"):
+    for name, orig, val, _held in call_args(ctx, "query"):
         if _contains_param(params, name):
             continue
         if val is None and out.get(orig) is None:

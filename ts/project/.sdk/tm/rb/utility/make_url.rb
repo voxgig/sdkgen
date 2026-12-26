@@ -1,5 +1,6 @@
 # ProjectName SDK utility: make_url
 require_relative 'struct/voxgig_struct'
+require_relative 'param'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Array(String, nil), Array(nil, ProjectNameError)]
@@ -17,7 +18,8 @@ module ProjectNameUtilities
     url = ProjectNameStruct.join([spec.base, spec.prefix, route, spec.suffix], "/", true)
     followed = spec.respond_to?(:followed) && spec.followed
     url = "#{spec.base}/#{route.sub(spec.base.empty? ? %r{\A/+} : %r{\A/}, "")}" if followed
-    resmatch = {}
+    handled = ProjectNameUtilities.through_handle?(ctx)
+    resmatch = handled && ctx.match.is_a?(Hash) ? ctx.match.dup : {}
 
     # Sent with the request, never recorded as the entity's match.
     authquery = (spec.respond_to?(:authquery) ? spec.authquery : nil) || []
@@ -75,7 +77,7 @@ module ProjectNameUtilities
             url += qsep + pair
             qsep = "&"
           end
-          resmatch[key] = val unless authquery.include?(key)
+          resmatch[key] = val unless handled || authquery.include?(key)
         end
       end
     end

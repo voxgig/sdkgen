@@ -41,9 +41,9 @@ const struct = {
 
 // A call of the shared argument helper for one location, in any target's
 // spelling: callArgs(ctx, 'query'), call_args($ctx, 'query'), (call-args ctx
-// "query"), call_args ctx "query".
+// "query"), call_args ctx "query". prepareHeaders calls it by carriedArgs.
 function callsArgs(kind: string): RegExp {
-  return new RegExp('call[_-]?args\\W{1,4}(?:\\$?\\w+\\W{1,4})?' + kind + '\\b', 'i')
+  return new RegExp('(?:call|carried)[_-]?args\\W{1,4}(?:\\$?\\w+\\W{1,4})?' + kind + '\\b', 'i')
 }
 
 function ctx(point: any, reqmatch: any) {
@@ -809,8 +809,11 @@ describe('callArgs', () => {
   }
 
   // A read of the entity's stored match or data, in each target's spelling.
-  const STORED = new RegExp('ctx(?:\\?\\.|\\.|->)\\{?(?:c_)?(?:match|data|Match|Data|mtch|matchData)\\b' +
-    '|getprop\\(ctx, "(?:match|data)"\\)|oget ctx :(?:match|data)\\b')
+  const stored = (match: string, data: string) => new RegExp(
+    `ctx(?:\\?\\.|\\.|->)\\{?(?:c_)?(?:${match})\\b|getprop\\(ctx, "${data}"\\)|oget ctx :${data}\\b`)
+  const MATCH = stored('match|Match|mtch|matchData', 'match')
+  const DATA = stored('data|Data', 'data')
+  const THROUGH = /transfer|through[_-]?handle/i
 
   function helperBody(rel: string, def: string): string {
     const src = readFileSync(Path.join(TM, rel), 'utf8')
@@ -823,7 +826,7 @@ describe('callArgs', () => {
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(HELPERS)) {
       const body = helperBody(rel, def)
-      if (!/\bargs\b/.test(body) || !/\borig\b/.test(body) ||
+      if (!/\b(?:declared[_-]?)?args\b/i.test(body) || !/\borig\b/.test(body) ||
         !/reqmatch/i.test(body) || !/reqdata/i.test(body)) {
         missing.push(lang)
       }
@@ -832,14 +835,19 @@ describe('callArgs', () => {
   })
 
   // An idempotency key or a query flag stored on the entity would be replayed
-  // on its next call.
-  test('no target takes one from the entity\'s stored match or data', () => {
-    const readers: string[] = []
+  // on its next call. Only a binary handle, whose calls take no argument, reads
+  // the match.
+  test('every target takes one from the entity\'s match for a handle\'s call alone', () => {
+    const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(HELPERS)) {
-      if (STORED.test(helperBody(rel, def))) {
-        readers.push(lang)
+      const body = helperBody(rel, def)
+      const held = readFileSync(Path.join(TM, rel), 'utf8').split(/held[_-]?arg\b/i).slice(1)
+        .map((after) => after.slice(0, 900).split(THROUGH))
+      if (MATCH.test(body.split(THROUGH)[0]) || DATA.test(body) ||
+        !held.some(([before, ...after]) => !MATCH.test(before) && MATCH.test(after.join(' ')))) {
+        missing.push(lang)
       }
     }
-    deepStrictEqual(readers, [], 'targets whose argument helper reads the entity')
+    deepStrictEqual(missing, [], 'targets whose argument helper reads the entity for another call, or for none')
   })
 })

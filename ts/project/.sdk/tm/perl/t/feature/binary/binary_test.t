@@ -166,7 +166,8 @@ my $FOUND = slots();
 my $NOSLOT = !grep { @{ $FOUND->{$_} } } qw(read write multipart);
 if ($NOSLOT && !sessions()) {
   note('binary: skipped, this SDK declares no binary slot');
-  note("binary: ${_}ran 0 case(s), 0 failed") for ('', 'store ', 'resume ', 'session ', 'hardening ', 'transport ');
+  note("binary: ${_}ran 0 case(s), 0 failed")
+    for ('', 'store ', 'arguments ', 'resume ', 'session ', 'hardening ', 'transport ');
   plan skip_all => 'this SDK declares no binary slot';
 }
 # A block left out says why, with its counted line at zero.
@@ -174,9 +175,9 @@ my $ANY = $NOSLOT ? 'this SDK declares no binary slot, only upload sessions' : u
 my $READ = @{ $FOUND->{read} } ? undef : 'this SDK declares no binary slot to read';
 
 sub client {
-  my ($base, $opts, $sdkopts) = @_;
+  my ($base, $opts, $sdkopts, $feature) = @_;
   return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => $base, auth => { active => 0 },
-    %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } } } }));
+    %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } }, %{ $feature || {} } } }));
 }
 
 sub handle {
@@ -1169,6 +1170,273 @@ for my $kase (@STORE) {
   $sfailed++ unless $ok;
 }
 note("binary: store ran $sran case(s), $sfailed failed");
+
+
+# Each call through a slot's handle takes the query, header and cookie
+# arguments of its endpoint from the entity's match. The transport is scripted:
+# it keeps what each request carried of them.
+my $ARGFILE = 'FILE-' . 'z' x 995;
+# Headers that a transfer, or a feature that is on, sends by itself.
+my %SET_HEADERS = map { ($_ => 1) } qw(accept accept-encoding content-digest content-length content-type
+  cookie idempotency-key if-match if-none-match if-range range repr-digest traceparent user-agent
+  x-client-id x-request-id x-span-id x-trace-id);
+
+sub declared {
+  my ($point, $kind) = @_;
+  my $args = ref $point eq 'HASH' && ref $point->{args} eq 'HASH' ? $point->{args}{$kind} : undef;
+  return ref $args eq 'ARRAY' ? @$args : ();
+}
+
+sub required {
+  my ($point, $name) = @_;
+  my $exist = ref $point eq 'HASH' && ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
+  return ref $exist eq 'ARRAY' && (grep { $name eq $_ } @$exist) ? 1 : 0;
+}
+
+# A value of its own for the nth argument, where its type is a plain one.
+sub plain_value {
+  my ($arg, $n) = @_;
+  my $type = ($arg->{type} // '') =~ s/[^A-Z]//gr;
+  return $type =~ /\A(?:STRING|ANY)\z/ ? "a$n" : $type =~ /\A(?:INTEGER|NUMBER)\z/ ? 10 + $n : undef;
+}
+
+# The arguments an endpoint takes outside its path that hold one plain value.
+sub slot_args {
+  my ($point) = @_;
+  my @out;
+  for my $kind (qw(query header cookie)) {
+    for my $arg (declared($point, $kind)) {
+      my $wire = $arg->{orig} // $arg->{name};
+      my $value = plain_value($arg, scalar @out);
+      next if !defined $value || ('header' eq $kind && $SET_HEADERS{ lc $wire });
+      push @out, { kind => $kind, name => $arg->{name}, wire => $wire, value => $value,
+        needed => required($point, $arg->{name}) };
+    }
+  }
+  return @out;
+}
+
+sub changed {
+  my ($arg) = @_;
+  return { %$arg, value => $arg->{value} =~ /\A\d+\z/ ? $arg->{value} + 100 : "$arg->{value}x" };
+}
+
+sub named { return map { ($_->{name} => $_->{value}) } @_ }
+
+# What a request carries under any name of these arguments, and what it is to.
+sub carried {
+  my ($url, $headers, @args) = @_;
+  my @out;
+  my $note = sub {
+    my ($kind, $name, $value) = @_;
+    my $key = sub { 'header' eq $kind ? lc $_[0] : $_[0] };
+    push @out, $kind . ' ' . $key->($name) . "=$value"
+      if grep { $key->($name) eq $key->($_) } map { @$_{qw(name wire)} } @args;
+  };
+  my ($query) = $url =~ /\?([^#]*)/;
+  for my $pair (split /&/, $query // '') {
+    $note->('query', map { s/%([0-9A-Fa-f]{2})/chr hex $1/ger } split /=/, $pair, 2);
+  }
+  for my $name (keys %{ $headers || {} }) {
+    $note->('header', $name, $headers->{$name});
+    next unless 'cookie' eq lc $name;
+    $note->('cookie', split /=/, $_, 2) for split /;\s*/, $headers->{$name};
+  }
+  return [sort @out];
+}
+
+sub expected {
+  return [sort map { "$_->{kind} " . ('header' eq $_->{kind} ? lc $_->{wire} : $_->{wire}) . "=$_->{value}" } @_];
+}
+
+# The slot's handle on an entity that holds `match` alone, and what each
+# request carried. A read is cut short at each of `cuts` in turn, or answered
+# by a record.
+sub argued {
+  my ($slot, $args, $match, %with) = @_;
+  my @sent;
+  my @cuts = @{ $with{cuts} || [] };
+  my $fetch = sub {
+    my ($url, $def) = @_;
+    push @sent, carried($url, $def->{headers}, @$args);
+    return ({ status => 200, statusText => 'OK', headers => { 'content-type' => 'application/json' },
+      json => sub { { id => 'p1' } }, body => '{"id":"p1"}' }, undef) if $with{record} || 'load' ne $slot->{op};
+    my ($first, $last) = header_of($def->{headers}, 'range') =~ /\Abytes=(\d+)-(\d+)\z/;
+    my $start = $first // 0;
+    my $part = substr($ARGFILE, $start, ($last // length($ARGFILE) - 1) - $start + 1);
+    my $size = length $part;
+    my $headers = { 'content-type' => $slot->{point}{response}{media} // 'application/octet-stream',
+      'content-length' => $size, 'etag' => $ETAG };
+    $headers->{'content-range'} = "bytes $start-" . ($start + $size - 1) . '/' . length $ARGFILE if defined $first;
+    return (reply(defined $first ? 206 : 200, $headers, substr($part, 0, shift(@cuts) // $size)), undef);
+  };
+  my $sdk = client('http://api.test', $with{opts}, { system => { fetch => $fetch },
+    ($with{params} ? (params => $with{params}) : ()) }, $with{feature});
+  my $accessor = $slot->{accessor};
+  my $ent = $sdk->$accessor();
+  $ent->match_set($match);
+  my $h = '' eq $slot->{slot} ? $ent->binary : $ent->binary($slot->{slot});
+  my $call = sub {
+    my ($ctrl) = @_;
+    return 'load' eq $slot->{op} ? $h->bytes(undef, $ctrl) : $h->put($sdk->binary->bytes($ARGFILE), undef, $ctrl);
+  };
+  return (\@sent, $ent, $h, $call);
+}
+
+# The slots that take one, where no other endpoint of the operation serves the slot.
+sub argument_cases {
+  my @out;
+  for my $slot (@{ $FOUND->{read} }, @{ $FOUND->{write} }) {
+    my @args = slot_args($slot->{point});
+    my $ops = $CONFIG->{entity}{ $slot->{entity} }{op};
+    my @points = @{ $ops->{ $slot->{op} }{points} };
+    next unless @args && 1 == grep { $slot->{slot} eq (action_of($_) // '') } @points;
+    my @needed = grep { $_->{needed} } @args;
+    my @others = map { changed($_) } @args;
+    my $matching = sub { return { %{ params($slot->{point}) }, named(@_) } };
+    my $add = sub {
+      push @out, { name => "$slot->{entity}.$slot->{op}:" . ('' eq $slot->{slot} ? '(unnamed)' : $slot->{slot}) .
+        ": $_[0]", run => $_[1] };
+    };
+
+    $add->('each argument the match holds is sent once, by its own name', sub {
+      my ($sent, undef, $h, $call) = argued($slot, \@args, $matching->(@args));
+      $call->();
+      my $times = 1;
+      if ('load' eq $slot->{op}) {
+        $h->bytes({ range => { start => 0, length => 5 } });
+        my $reader = has('stream') ? $h->stream : undef;
+        1 while $reader && defined $reader->read;
+        $times = $reader ? 3 : 2;
+      }
+      is_deeply($sent, [(expected(@args)) x $times], 'each request');
+    });
+
+    $add->('an argument the match leaves out is not sent', sub {
+      my ($sent, undef, undef, $call) = argued($slot, \@args, $matching->(@needed));
+      $call->();
+      is_deeply($sent, [expected(@needed)], 'the ones it holds');
+    });
+
+    my %names = map { ($_->{name} => 1) } map { declared($slot->{point}, $_) } qw(params query header cookie);
+    if (my @renamed = grep { !$names{ $_->{wire} } } @args) {
+      $add->('the match may hold an argument by the name it is sent under', sub {
+        my $match = $matching->(@args);
+        for my $arg (@renamed) {
+          delete $match->{ $arg->{name} };
+          $match->{ $arg->{wire} } = $arg->{value};
+        }
+        my ($sent, undef, undef, $call) = argued($slot, \@args, $match);
+        $call->();
+        is_deeply($sent, [expected(@args)], 'sent');
+      });
+    }
+
+    $add->('a call leaves the match as it was, and the next one sends what it then holds', sub {
+      my ($sent, $ent, undef, $call) = argued($slot, \@args, $matching->(@args));
+      $call->() for 1 .. 2;
+      is_deeply($ent->match_get, $matching->(@args), 'the match');
+      $ent->match_set($matching->(@others));
+      $call->();
+      is_deeply($sent, [(expected(@args)) x 2, expected(@others)], 'each request');
+    });
+
+    if (my ($header) = grep { 'header' eq $_->{kind} } @args) {
+      $add->('a header the call passes itself is sent instead', sub {
+        my ($sent, undef, undef, $call) = argued($slot, \@args, $matching->(@args));
+        $call->({ headers => { $header->{wire} => 'own' } });
+        is_deeply($sent, [expected(map { $_ == $header ? { %$_, value => 'own' } : $_ } @args)], 'sent');
+      });
+    }
+
+    if (my @query = grep { 'query' eq $_->{kind} } @args) {
+      $add->("the match comes before the client's params, which give what it lacks", sub {
+        my %params = named(map { changed($_) } @query);
+        my ($sent, $ent, undef, $call) = argued($slot, \@args, $matching->(@args), params => \%params);
+        $call->();
+        my $less = $matching->(@args);
+        delete $less->{$_} for keys %params;
+        $ent->match_set($less);
+        $call->();
+        is_deeply($sent, [expected(@args),
+          expected(map { 'query' eq $_->{kind} ? changed($_) : $_ } @args)], 'each request');
+      });
+    }
+
+    # An operation's only endpoint is taken whatever the match lacks.
+    if (@needed && '' ne $slot->{slot} && 1 < @points) {
+      $add->('a required argument the match lacks stops the call before a request', sub {
+        my $match = $matching->(@args);
+        delete $match->{ $needed[-1]{name} };
+        my ($sent, undef, undef, $call) = argued($slot, \@args, $match);
+        is(code_of(refused($call)), 'point_no_match', 'refused');
+        is_deeply($sent, [], 'nothing sent');
+      });
+    }
+
+    my ($plain) = grep { !defined action_of($_) && !($_->{response} || {})->{binary} }
+      @{ ($ops->{load} || {})->{points} || [] };
+    my @shared = grep {
+      my $arg = $_;
+      !required($plain, $arg->{name}) && grep { $arg->{name} eq $_->{name} } declared($plain, $arg->{kind});
+    } @args;
+    if (@shared) {
+      $add->("the entity's own load takes them from its call alone", sub {
+        my ($sent, $ent) = argued($slot, \@args, $matching->(@args), record => 1);
+        $ent->load(params($plain));
+        $ent->load({ %{ params($plain) }, named(@shared) });
+        is_deeply($sent, [[], expected(@shared)], 'each request');
+      });
+    }
+
+    if (($CONFIG->{feature} || {})->{validate}) {
+      $add->('validate passes what the match holds, strict or not', sub {
+        my %ids = map { ($_->{name} => plain_value($_, 0)) } declared($slot->{point}, 'params');
+        for my $strict ($JFALSE, $JTRUE) {
+          my ($sent, undef, undef, $call) = argued($slot, \@args, { %{ $matching->(@args) }, %ids },
+            feature => { validate => { active => $JTRUE, strict => $strict } });
+          $call->();
+          is_deeply($sent, [expected(@args)], 'sent');
+        }
+      });
+    }
+
+    if ('load' eq $slot->{op} && has('fs') && has('resume')) {
+      $add->('a save that is resumed sends them on each request, from a kept token too', sub {
+        my $file = File::Spec->catfile(tmpdir(), 'args.bin');
+        my ($sent, undef, $h) = argued($slot, \@args, $matching->(@args), cuts => [400]);
+        $h->save($file);
+        ok(slurp($file) eq $ARGFILE, 'the whole file');
+        is_deeply($sent, [(expected(@args)) x 2], 'each request');
+
+        unlink $file;
+        (undef, undef, $h) = argued($slot, \@args, $matching->(@args), cuts => [400], opts => { attempts => 1 });
+        my $token = refused(sub { $h->save($file, { keepPartial => $JTRUE }) })->{resume};
+        ($sent, undef, $h) = argued($slot, \@args, $matching->(@args));
+        $h->save($file, { resume => $token });
+        ok(slurp($file) eq $ARGFILE, 'the whole file from a token');
+        is_deeply($sent, [expected(@args)], 'the rest of it');
+      });
+    }
+  }
+  return @out;
+}
+
+{
+  my @cases = argument_cases();
+  my ($aran, $afailed) = (0, 0);
+  note('binary: arguments skipped, this SDK declares no binary slot that takes an argument outside its path')
+    unless @cases;
+  for my $kase (@cases) {
+    $aran++;
+    my $ok = subtest "arguments: $kase->{name}" => sub {
+      my $done = eval { $kase->{run}->(); 1 };
+      fail($kase->{name} . ': ' . (ref $@ ? code_of($@) . ' ' . "$@" : $@)) unless $done;
+    };
+    $afailed++ unless $ok;
+  }
+  note("binary: arguments ran $aran case(s), $afailed failed");
+}
 
 
 my @CASES = (
@@ -3271,6 +3539,17 @@ sub caller_stream {
   return $fh;
 }
 
+# The arguments outside their path that both endpoints send() calls declare.
+sub session_args {
+  my ($ref) = @_;
+  my $ops = $CONFIG->{entity}{ $ref->{entity} }{op};
+  my ($append) = grep { ref $_->{body} eq 'HASH' && 'raw' eq ($_->{body}{kind} // '') && $_->{body}{binary} }
+    map { @{ ($ops->{$_} || {})->{points} || [] } } qw(update patch create);
+  my %others = map { (join("\0", @$_{qw(kind name wire)}) => 1) } slot_args($append);
+  return grep { $others{ join("\0", @$_{qw(kind name wire)}) } }
+    slot_args((($ops->{load} || {})->{points} || [])->[0]);
+}
+
 sub session_cases {
   my ($base, $other, $first) = @_;
   my @out;
@@ -3314,6 +3593,25 @@ sub session_cases {
       is($patches->[0]{headers}{'upload-complete'}, '?0', 'the first does not');
     }
     is($seen[-1]{count}, $SESSION_SIZE, 'the last report counts the whole');
+  });
+
+  $add->("send() takes the arguments its entity's match holds", sub {
+    my ($ref) = @_;
+    my @args = session_args($ref);
+    my $s = scripted_session($ref);
+    my $fetch = $s->{fetch};
+    my @sent;
+    $s->{fetch} = sub {
+      my ($url, $def) = @_;
+      push @sent, carried($url, $def->{headers}, @args) if 'POST' ne uc($def->{method} // 'GET');
+      return $fetch->($url, $def);
+    };
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 2000 } });
+    $ent->match_set({ %{ $ent->match_get }, named(@args) });
+    $ent->send(session_content(16));
+    is(length $s->{bytes}, $SESSION_SIZE, 'the whole content');
+    ok($s->{reads} && $s->{patches}, "$s->{reads} $s->{patches}");
+    is_deeply(\@sent, [(expected(@args)) x ($s->{reads} + $s->{patches})], 'each request');
   });
 
   $add->('a dropped append resumes from the offset the server holds', sub {
@@ -3849,6 +4147,7 @@ sub session_cases {
     for my $kase (@cases) {
       my $named = 0 == index($kase->{name}, 'send() names') ? 1 : 0;
       next if $named == has($plugin);
+      next if 0 == index($kase->{name}, 'send() takes the arguments') && !session_args($ref);
       $sran++;
       splan();
       my $ok = subtest "session: $ref->{entity} ($ref->{dialect}): $kase->{name}" => sub {

@@ -1633,7 +1633,7 @@ func runBlock(t *testing.T, name string, cases []kase) {
 		fmt.Printf("binary: %s ran %d case(s), %d failed\n", name, ran, failed)
 	}()
 	t.Run("this SDK has a slot to "+map[string]string{"hardening": "harden",
-		"transport": "send over the wire"}[name], func(t *testing.T) {
+		"arguments": "give an argument", "transport": "send over the wire"}[name], func(t *testing.T) {
 		if 0 == len(cases) {
 			t.Fatal("no binary slot was found")
 		}

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -155,6 +156,27 @@ func vsGet(value any, path ...string) any {
 		value = m[key]
 	}
 	return value
+}
+
+// The arguments outside their path that both endpoints Send() calls declare.
+func sessionArgs(ref sessionRef) []slotArg {
+	reads := opPoints(ref.entity, "load")
+	if 0 == len(reads) {
+		return nil
+	}
+	for _, opname := range []string{"update", "patch", "create"} {
+		for _, point := range opPoints(ref.entity, opname) {
+			if rb, _ := point["body"].(map[string]any); rawBinary(rb) {
+				others := slotArgs(point)
+				return argsOf(slotArgs(reads[0]), func(arg slotArg) bool {
+					return slices.ContainsFunc(others, func(other slotArg) bool {
+						return arg.kind == other.kind && arg.name == other.name && arg.wire == other.wire
+					})
+				})
+			}
+		}
+	}
+	return nil
 }
 
 func sessionPlugin(ref sessionRef) string {
@@ -656,6 +678,33 @@ func sessionCases() []sessionCase {
 		}
 		if 0 == len(seen) || sessionSize != asInt(seen[len(seen)-1]["count"]) {
 			t.Fatalf("progress: %v", seen)
+		}
+	})
+
+	add("send() takes the arguments its entity's match holds", func(t *testing.T, ref sessionRef, _ *sessionListener, _ string) {
+		args, sent, want := sessionArgs(ref), [][]string{}, [][]string{}
+		s := scriptedSession(ref, sessionScript{})
+		ent := opened(t, newClient(t, "http://api.test", chunked(2000), map[string]any{"system": map[string]any{
+			"fetch": func(fullurl string, def map[string]any) (map[string]any, error) {
+				if !strings.EqualFold("POST", fmt.Sprint(def["method"])) {
+					sent = append(sent, carried(fullurl, def, args))
+				}
+				return s.fetch(fullurl, def)
+			}}}), ref)
+		match, _ := ent.ent.Match().(map[string]any)
+		ent.ent.Match(merged(match, namedArgs(args)))
+		if _, err := ent.send(sessionContent(16), nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		patches, reads, kept := s.state()
+		if sessionSize != len(kept) || 0 == patches || 0 == reads {
+			t.Fatalf("%d bytes in %d append(s) after %d read(s)", len(kept), patches, reads)
+		}
+		for range make([]int, patches+reads) {
+			want = append(want, expected(args))
+		}
+		if !reflect.DeepEqual(sent, want) {
+			t.Fatalf("the requests carried %v, not %v", sent, want)
 		}
 	})
 
@@ -1460,7 +1509,8 @@ func TestBinarySession(t *testing.T) {
 		for _, k := range sessionCases() {
 			k, ref := k, ref
 			named := strings.HasPrefix(k.name, "send() names")
-			if named == has[sessionPlugin(ref)] {
+			if named == has[sessionPlugin(ref)] ||
+				strings.HasPrefix(k.name, "send() takes the arguments") && 0 == len(sessionArgs(ref)) {
 				continue
 			}
 			if !t.Run(ref.entity+" ("+ref.dialect+"): "+k.name, func(t *testing.T) {

@@ -65,12 +65,17 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
 // the empty `map[string]any{}`, everything else (STRING, unknown, missing)
 // as the quoted `placeholder`.
 function exampleValue(entity: any, op: any, paramName: string, placeholder: string): string {
+  return exampleLiteral(paramCanonType(entity, op, paramName), placeholder)
+}
+
+
+function exampleLiteral(type: any, placeholder: string): string {
   // canonScalarKey, not canonKey: a nullable field's sentinel is the union
   // ['`$ONE`', ['`$NUMBER`','`$NULL`']], which canonKey stringifies into
   // nothing recognizable — so a `number | null` id fell through to the
   // quoted placeholder and the example failed to compile against the type
   // generated from that very sentinel.
-  const key = canonScalarKey(paramCanonType(entity, op, paramName))
+  const key = canonScalarKey(type)
   if ('INTEGER' === key || 'NUMBER' === key) {
     return '1'
   }
@@ -273,6 +278,7 @@ for _, item := range ${name}.([]any) {
 export {
   goFeatureName,
   clean,
+  exampleLiteral,
   exampleValue,
   formatGoMap,
   formatGoString,

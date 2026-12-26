@@ -81,15 +81,20 @@ sub _point_params {
 }
 
 # Whether the call or its entity holds a select.exist key of a point: one of
-# the point's path parameters wherever param() would find it, any other key
-# in the call's argument or the entity's selector.
+# the point's path parameters wherever param() would find it, any other key in
+# the call's argument, the entity's selector or what a handle's call takes.
 sub _point_has {
   my ($ctx, $reqselector, $selector, $point, $key) = @_;
   if (grep { $_ eq $key } _point_params($point)) {
     return defined param_value($ctx, $point, $key) ? 1 : 0;
   }
-  return (defined ProjectNameHelpers::gp($reqselector, $key)
-    || defined ProjectNameHelpers::gp($selector, $key)) ? 1 : 0;
+  return 1 if defined ProjectNameHelpers::gp($reqselector, $key)
+    || defined ProjectNameHelpers::gp($selector, $key);
+  for my $kind (qw(query header cookie)) {
+    return 1 if grep { $key eq (ProjectNameHelpers::gp($_, 'name') // '')
+      && defined handle_arg($ctx, $point, $kind, $_) } declared_args($point, $kind);
+  }
+  return 0;
 }
 
 # How many of a point's path parameters the call's own argument names, under

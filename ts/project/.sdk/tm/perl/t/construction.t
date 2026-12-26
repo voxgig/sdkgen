@@ -864,9 +864,10 @@ sub buildable {
 
 # A request the server refuses as unauthorized, for a client of these options:
 # the client, what it sent, and the message. Its operation declares the
-# scheme's name as an argument, which the match gives or not.
+# scheme's name as an argument, which the call's match gives or not, or that of
+# the entity whose binary handle makes the call.
 sub answer_401 {
-  my ($options, $scheme, $match) = @_;
+  my ($options, $scheme, $match, $held) = @_;
   my $wire;
   my $fetcher = sub {
     $wire = lowered($_[1], $_[2]);
@@ -882,7 +883,9 @@ sub answer_401 {
     $args->{$where} = [{ 'name' => $name, 'orig' => $name, 'kind' => $where }];
   }
   my $point = { 'parts' => [], 'args' => $args, 'params' => [], 'alias' => {}, 'transform' => {} };
-  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point, 'reqmatch' => $match // {} },
+  my %through = defined $held ? ('match' => $held,
+    'ctrl' => { 'transfer' => { 'slot' => '', 'direction' => 'write' } }) : ();
+  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point, 'reqmatch' => $match // {}, %through },
     $client->get_root_ctx);
   for my $step (qw(make_spec make_request make_response)) {
     my (undef, $err) = $utility->{$step}->($ctx);
@@ -1183,8 +1186,12 @@ SKIP: {
       my ($client, $wire) = directly($given, $call);
       $sent++ if is(carried($wire, $scheme), 'CALL01', "$which goes out")
         && is_deeply($call, $calls[$j], "$which is not changed") && (0 == $i || registered($client, 'CALL01'));
+      # Through a binary handle, what the entity's match holds is the call's own.
+      my $yields = 'query' eq $where && 2 == $i;
+      (undef, $wire) = answer_401($given, $scheme, undef, { $name => 'HELD01' });
+      is(carried($wire, $scheme), $yields ? 'KEYED01' : 'HELD01', "$which: what a handle's entity holds");
       ($client, $wire) = answer_401($given, $scheme, { $name => 'CALL01' });
-      if ('query' eq $where && 2 == $i) {
+      if ($yields) {
         is(carried($wire, $scheme), 'KEYED01', "$which: an argument gives way");
         like(cleaned($client, 'CALL01'), qr/CALL01/, "$which: what gave way is no value to clean");
         next;

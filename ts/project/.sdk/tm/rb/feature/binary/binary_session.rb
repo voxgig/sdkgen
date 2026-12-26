@@ -280,7 +280,8 @@ class ProjectNameBinarySessions
     record = entity.data_get || {}
     match = {}
     match["id"] = record["id"] unless record["id"].nil?
-    match.merge!(entity.match_get || {})
+    # resume() takes no list and no map in a token's match.
+    match.merge!((entity.match_get || {}).select { |_name, val| S.scalar?(val) })
     token = {
       "binary$" => S::TOKEN,
       "entity" => entity.get_name,

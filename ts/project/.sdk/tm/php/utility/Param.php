@@ -207,19 +207,19 @@ class ProjectNameParam
     }
 
     // The arguments a point declares in one location, query or header, each
-    // with the name it travels under and the value this call passes in its
-    // match or else its data. Unlike a path parameter, the entity's stored
-    // match and data never supply one.
+    // with the name it travels under, the value this call passes in its match
+    // or else its data, and whether the entity's match holds that. It gives one
+    // only to a call through a binary handle, which takes none of its own; no
+    // stored data gives one.
     /**
      * @param ProjectNameContext $ctx
      * @param string $kind
-     * @return list<array{0: string, 1: string, 2: mixed}>
+     * @return list<array{0: string, 1: string, 2: mixed, 3: bool}>
      */
     public static function callArgs(ProjectNameContext $ctx, string $kind): array
     {
-        $defs = $ctx->point ? \Voxgig\Struct\Struct::getpath($ctx->point, 'args.' . $kind) : null;
         $out = [];
-        foreach (is_array($defs) ? $defs : [] as $ad) {
+        foreach (self::declaredArgs($ctx->point, $kind) as $ad) {
             $name = \Voxgig\Struct\Struct::getprop($ad, 'name');
             if (!is_string($name) || '' === $name) {
                 continue;
@@ -232,8 +232,57 @@ class ProjectNameParam
             if (null === $val) {
                 $val = \Voxgig\Struct\Struct::getprop($ctx->reqdata ?? [], $name);
             }
-            $out[] = [$name, $wire, $val];
+            $held = null === $val ? self::heldArg($ctx, $ctx->point, $ad) : null;
+            $out[] = [$name, $wire, $val ?? $held, null !== $held];
         }
         return $out;
+    }
+
+    /** @return array<mixed> */
+    public static function declaredArgs(mixed $point, string $kind): array
+    {
+        $defs = $point ? \Voxgig\Struct\Struct::getpath($point, 'args.' . $kind) : null;
+        return is_array($defs) ? $defs : [];
+    }
+
+    // Whether a binary handle, or an upload session, makes the call.
+    public static function throughHandle(ProjectNameContext $ctx): bool
+    {
+        return null !== ($ctx->ctrl->transfer ?? null);
+    }
+
+    // What the entity's match holds for an argument of a call through a handle,
+    // by its name or the name it is sent by, unless that is another argument's
+    // name.
+    private static function heldArg(ProjectNameContext $ctx, mixed $point, mixed $arg): mixed
+    {
+        if (!self::throughHandle($ctx)) {
+            return null;
+        }
+        $orig = \Voxgig\Struct\Struct::getprop($arg, 'orig');
+        $val = \Voxgig\Struct\Struct::getprop($ctx->match, \Voxgig\Struct\Struct::getprop($arg, 'name'));
+        if (null !== $val || !is_string($orig)) {
+            return $val;
+        }
+        foreach (['params', 'query', 'header', 'cookie'] as $kind) {
+            foreach (self::declaredArgs($point, $kind) as $one) {
+                if ($orig === \Voxgig\Struct\Struct::getprop($one, 'name')) {
+                    return null;
+                }
+            }
+        }
+        return \Voxgig\Struct\Struct::getprop($ctx->match, $orig);
+    }
+
+    // That or, for a query argument, what the client's params option gives.
+    public static function handleArg(ProjectNameContext $ctx, mixed $point, string $kind, mixed $arg): mixed
+    {
+        $held = self::heldArg($ctx, $point, $arg);
+        if (null !== $held || 'query' !== $kind || !self::throughHandle($ctx)) {
+            return $held;
+        }
+        $orig = \Voxgig\Struct\Struct::getprop($arg, 'orig');
+        return self::paramDefault($ctx, (string)\Voxgig\Struct\Struct::getprop($arg, 'name'),
+            is_string($orig) ? $orig : null);
     }
 }
