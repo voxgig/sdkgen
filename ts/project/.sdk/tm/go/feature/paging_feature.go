@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,9 +25,19 @@ type PagingFeature struct {
 
 var pagingLinkNextRe = regexp.MustCompile(`(?i)<([^>]+)>\s*;\s*rel="?next"?`)
 
-// What the next page can be asked for with. Of two that do equally well, the
-// first is taken.
+// What the next page can be asked for with, best first.
 var pagingParts = []string{"cursor", "next", "nextPage"}
+
+// The places of a next page in a body. A body with one of them, even an empty
+// one, says there whether a page follows, and its counts are not read.
+var pagingPlaces = []string{"next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page",
+	"hasMore", "has_more"}
+
+var pagingPages = []string{"totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page",
+	"numPages", "num_pages", "pages"}
+
+var pagingSizes = []string{"pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page",
+	"limit"}
 
 var pagingOriginRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://[^/?#]*`)
 
@@ -228,8 +239,11 @@ func pagingNext(val any) any {
 
 var pagingWholeRe = regexp.MustCompile(`^[0-9]+$`)
 
-func pagingWhole(val any) bool {
-	return pagingWholeRe.MatchString(vs.Stringify(val))
+// A whole number, or text of digits alone.
+func pagingWhole(val any) (int, bool) {
+	text := vs.Stringify(val)
+	n, err := strconv.Atoi(text)
+	return n, err == nil && pagingMark(val) != nil && pagingWholeRe.MatchString(text)
 }
 
 // The link a value holds. HAL writes one as an object.
@@ -442,9 +456,9 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 		if form["next"] != nil || paging["next"] == nil {
 			paging["next"] = href
 		}
-	} else if f.byNumber(ctx.Point, next) {
+	} else if n, ok := pagingWhole(next); ok && f.byNumber(ctx.Point) {
 		if paging["nextPage"] == nil {
-			pagingNum(next, paging, "nextPage")
+			paging["nextPage"] = n
 		}
 	} else if next != nil {
 		paging["cursor"] = next
@@ -481,7 +495,8 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 		if n, ok := page.(float64); ok {
 			page = int(n)
 		}
-		if href := pagingLink(page, mode); href != nil && !pagingWhole(page) {
+		_, whole := pagingWhole(page)
+		if href := pagingLink(page, mode); href != nil && !whole {
 			if form["next"] == nil && paging["next"] == nil {
 				paging["next"] = href
 			}
@@ -520,9 +535,9 @@ func (f *PagingFeature) read(ctx *core.Context, empty bool) {
 	given := paging["foreign"] != nil || slices.ContainsFunc(pagingParts, func(part string) bool {
 		return paging[part] != nil
 	})
-	if explicitMore == true || (explicitMore == nil && given) {
+	if explicitMore == true || (explicitMore == nil && (given || (!empty && f.counts(ctx, paging)))) {
 		if !given {
-			f.pageAfter(ctx, paging)
+			pagingSet(paging, "nextPage", f.pageAfter(ctx))
 		}
 		f.advance(ctx, paging)
 	}
@@ -576,9 +591,10 @@ func (f *PagingFeature) cursor(point any, val any) any {
 	return pagingNext(val)
 }
 
-// Whether a `next` is the number of a page: the route takes one, and no cursor.
-func (f *PagingFeature) byNumber(point any, next any) bool {
-	return pagingWhole(next) && foptStr(f.options, "next", "auto") != "cursor" &&
+// Whether a number in `next` is that of a page: the route takes one, and no
+// cursor.
+func (f *PagingFeature) byNumber(point any) bool {
+	return foptStr(f.options, "next", "auto") != "cursor" &&
 		pagingDeclares(point, f.partName(point, "nextPage")) &&
 		!pagingDeclares(point, f.partName(point, "cursor"))
 }
@@ -637,15 +653,60 @@ func (f *PagingFeature) asked(ctx *core.Context, part string) any {
 }
 
 // The page after the one asked for, on a route that takes a page number.
-func (f *PagingFeature) pageAfter(ctx *core.Context, paging map[string]any) {
+func (f *PagingFeature) pageAfter(ctx *core.Context) any {
 	if vs.GetProp(ctx.Point, "kind") == "graphql" ||
 		!pagingDeclares(ctx.Point, f.partName(ctx.Point, "nextPage")) {
-		return
+		return nil
 	}
-	pagingNum(f.asked(ctx, "nextPage"), paging, "nextPage")
-	if page, ok := paging["nextPage"].(int); ok {
-		paging["nextPage"] = page + 1
+	asked := map[string]any{}
+	pagingNum(f.asked(ctx, "nextPage"), asked, "page")
+	if page, ok := asked["page"].(int); ok {
+		return page + 1
 	}
+	return nil
+}
+
+// Whether the counts in an answer leave a page after this one: the number of
+// pages, else a page's size and the total.
+func (f *PagingFeature) counts(ctx *core.Context, paging map[string]any) bool {
+	form := pagingForm(ctx.Point)
+	held, _ := ctx.Result.Body.(map[string]any)
+	after, ok := f.pageAfter(ctx).(int)
+	if !ok || form["cursor"] != nil || form["next"] != nil || form["more"] != nil {
+		return false
+	}
+	for _, name := range pagingPlaces {
+		if _, has := held[name]; has {
+			return false
+		}
+	}
+	for _, name := range []string{"link", "x-next-page"} {
+		if _, has := fheaderGet(ctx.Result.Headers, name); has {
+			return false
+		}
+	}
+
+	count := func(part string, names []string) int {
+		vals := []any{pagingAt(ctx.Result, form[part])}
+		if form[part] == nil {
+			for _, name := range names {
+				vals = append(vals, held[name])
+			}
+		}
+		for _, val := range vals {
+			if n, ok := pagingWhole(val); ok {
+				return n
+			}
+		}
+		return -1
+	}
+	asked := after - foptInt(f.options, "startPage", 1)
+	if pages := count("pages", pagingPages); pages >= 0 {
+		return asked < pages
+	}
+	size := count("size", pagingSizes)
+	total, _ := paging["totalCount"].(int)
+	return size > 0 && asked*size < total
 }
 
 // Whether following a link would send the request just answered once more,

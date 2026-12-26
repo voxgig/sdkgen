@@ -1293,6 +1293,8 @@ Signals understood:
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
 - the places the model records for the list
+- a page count, or a page size beside a total, where the answer has no place
+  for the next page
 
 An empty or blank text is none of these: no cursor, no link, no page number and
 no total. A next cursor or a next page of `0` or `false` is none either, since
@@ -1317,6 +1319,8 @@ guide: entity: trace: path: "/traces/query": op: list: transform: page: {
 | `more` | `true` or `false`, whether another page follows. |
 | `next` | The next page, read as a body `next` is. |
 | `total` | The number of records. An `X-Total-Count` header comes first. |
+| `pages` | The number of pages. |
+| `size` | The number of records in a full page. |
 
 A part that the model records is read at its place and nowhere else in the
 body. Each other part is read under the usual names. So where `cursor` is that
@@ -1380,6 +1384,23 @@ new. A scroll is asked for that way, with one id until a page holds no records.
 Where the answer says that another page exists, as `has_more: true` does, and
 gives no cursor, no link and no page number, `nextPage` is the page after the
 one asked for, if the endpoint declares a page number.
+
+Some answers state how many pages or records there are and name no next page.
+Where the endpoint declares a page number and the request asked with one, the
+feature counts. `nextPage` is then the page after the one asked for, as long as
+the pages asked for so far, from `start` on, are fewer than the page count. In an
+answer without a page count, they must hold fewer records than the total, at the
+page size that the answer states. The page size that the request asked for is
+not used, because a server can send fewer records than that. A page without
+records ends the walk, whatever the count says.
+
+The page count is read under `totalPages`, `pageCount`, `lastPage`, `numPages`,
+or `pages`, and the page size under `pageSize`, `perPage`, `itemsPerPage`, or
+`limit`, with the underscore spelling of each. Neither is read where the answer
+has a place for the next page, even an empty one: a `Link` or an `X-Next-Page`
+header, one of the body names of a cursor, a next page, or `hasMore`, or a place
+that the model records for one of these. So the search of GitHub, which counts
+more records than it serves, ends at the page whose `Link` names no next one.
 
 Where the answer says that another page exists and nothing new can ask for it,
 `hasMore` is false and the record holds `unreachable: true`. The walk ends, and

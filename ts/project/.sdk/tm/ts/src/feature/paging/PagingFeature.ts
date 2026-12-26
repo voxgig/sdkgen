@@ -10,6 +10,16 @@ import { OPTION, option } from '../../utility/OptionUtility'
 const PARTS = ['cursor', 'next', 'nextPage']
 
 
+// The places of a next page in a body. A body with one of them, even an empty
+// one, says there whether a page follows, and its counts are not read.
+const PLACES = ['next', 'cursor', 'nextCursor', 'next_cursor', 'nextPage', 'next_page', 'hasMore', 'has_more']
+
+const PAGES = ['totalPages', 'total_pages', 'pageCount', 'page_count', 'lastPage', 'last_page',
+  'numPages', 'num_pages', 'pages']
+
+const SIZES = ['pageSize', 'page_size', 'perPage', 'per_page', 'itemsPerPage', 'items_per_page', 'limit']
+
+
 class PagingFeature extends BaseFeature {
   version = '0.0.1'
   name = 'paging'
@@ -181,7 +191,7 @@ class PagingFeature extends BaseFeature {
     // What the server states wins over what a cursor implies: a last page
     // normally carries both an end cursor and `hasNextPage: false`.
     const given = [...PARTS, 'foreign'].some((part) => null != paging[part])
-    if (explicitMore ?? given) {
+    if (explicitMore ?? (given || (!empty && this._counts(ctx, paging)))) {
       if (!given) { paging.nextPage = this._pageAfter(ctx) }
       this._advance(ctx, paging)
     }
@@ -230,7 +240,7 @@ class PagingFeature extends BaseFeature {
 
 
   _whole(this: any, val: any): boolean {
-    return /^[0-9]+$/.test(String(val))
+    return /^[0-9]+$/.test(String(this._mark(val)))
   }
 
 
@@ -316,6 +326,31 @@ class PagingFeature extends BaseFeature {
     if ('graphql' === point?.kind || !this._declares(point, this._name(point, 'nextPage'))) { return undefined }
     const page = this._num(this._asked(ctx, 'nextPage'))
     return null == page ? undefined : page + 1
+  }
+
+
+  // Whether the counts in an answer leave a page after this one: the number of
+  // pages, else a page's size and the total.
+  _counts(this: any, ctx: any, paging: any): boolean {
+    const { headers, body } = ctx.result
+    const form = this._form(ctx.point)
+    const held: any = null != body && 'object' === typeof body ? body : {}
+    const after = this._pageAfter(ctx)
+    if (null == after || ['cursor', 'next', 'more'].some((part) => null != form[part]) ||
+      PLACES.some((name) => name in held) ||
+      ['link', 'x-next-page'].some((name) => null != this._header(headers || {}, name))) {
+      return false
+    }
+
+    const count = (part: string, names: string[]) => {
+      const vals = null == form[part] ? names.map((name) => held[name]) : [this._at(ctx, form[part])]
+      const val = vals.find((val) => this._whole(val))
+      return null == val ? undefined : Number(val)
+    }
+    const asked = after - (this._options.startPage || 1)
+    const pages = count('pages', PAGES)
+    const size = count('size', SIZES) ?? 0
+    return null == pages ? 0 < size && asked * size < (paging.totalCount ?? 0) : asked < pages
   }
 
 

@@ -10,15 +10,6 @@ from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
-# Pagination support for list operations. On the way out (PreRequest) it
-# stamps page/limit (or a cursor) into the request query; on the way back
-# (PreResult) it reads the server's pagination signals — a `Link:
-# rel="next"` header, `X-Page`/`X-Next-Page`/`X-Total-Count` headers, or
-# `next`/`cursor`/`nextCursor`/`hasMore` fields in the body (snake_case forms
-# too) — and records them on `ctx.result.paging` and the caller's ctrl paging. A per-call cursor/page supplied via ctrl
-# paging takes priority (used by auto-iteration). Parameter names
-# (`pageParam`/`limitParam`/`cursorParam`), `startPage` and page size
-# (`limit`) are configurable.
 _ORIGIN = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*", re.IGNORECASE)
 
 
@@ -126,7 +117,7 @@ def _next(val):
 
 
 def _whole(val):
-    return re.fullmatch("[0-9]+", _text(val)) is not None
+    return re.fullmatch("[0-9]+", _text(_mark(val))) is not None
 
 
 # The link a value holds. HAL writes one as an object.
@@ -176,11 +167,23 @@ def _by_cursor(point, cursor_param, page_param):
         _form(point).get("cursor") is not None or _declares(point, cursor_param))
 
 
-# What the next page can be asked for with. Of two that do equally well, the
-# first is taken.
+# What the next page can be asked for with, best first.
 _PARTS = ("cursor", "next", "nextPage")
 
+# The places of a next page in a body. A body with one of them, even an empty
+# one, says there whether a page follows, and its counts are not read.
+_PLACES = ("next", "cursor", "nextCursor", "next_cursor", "nextPage", "next_page", "hasMore", "has_more")
 
+_PAGES = ("totalPages", "total_pages", "pageCount", "page_count", "lastPage", "last_page",
+          "numPages", "num_pages", "pages")
+
+_SIZES = ("pageSize", "page_size", "perPage", "per_page", "itemsPerPage", "items_per_page", "limit")
+
+
+# Pagination for list operations. PreRequest asks for the page that the caller's
+# `ctrl.paging` names, or for the first one. PreResult reads what the answer says
+# of the next page, in its headers and its body, and records it there and on
+# `ctx.result.paging`, so that a program can list until `hasMore` is false.
 class ProjectNamePagingFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -403,7 +406,8 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         # What the server states wins over what a cursor implies: a last page
         # normally carries both an end cursor and `hasNextPage: false`.
         given = any(paging[part] is not None for part in _PARTS + ("foreign",))
-        if ([given] + [flag for flag in explicit_more if isinstance(flag, bool)])[-1]:
+        follows = given or (not empty and self._counts(ctx, paging))
+        if ([follows] + [flag for flag in explicit_more if isinstance(flag, bool)])[-1]:
             if not given:
                 paging["nextPage"] = self._page_after(ctx)
             self._advance(ctx, paging)
@@ -493,6 +497,29 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             return None
         page = self._num(self._asked(ctx, "nextPage"))
         return None if page is None else page + 1
+
+    # Whether the counts in an answer leave a page after this one: the number of
+    # pages, else a page's size and the total.
+    def _counts(self, ctx, paging):
+        result = ctx.result
+        form = _form(ctx.point)
+        held = result.body if isinstance(result.body, dict) else {}
+        after = self._page_after(ctx)
+        if (after is None or any(form.get(part) is not None for part in ("cursor", "next", "more"))
+                or any(name in held for name in _PLACES)
+                or any(self._header(result.headers or {}, name) is not None
+                       for name in ("link", "x-next-page"))):
+            return False
+
+        def count(part, names):
+            place = form.get(part)
+            vals = [held.get(name) for name in names] if place is None else [_at(result, place)]
+            return next((int(_text(val)) for val in vals if _whole(val)), None)
+
+        asked = after - (self.options.get("startPage") or 1)
+        pages = count("pages", _PAGES)
+        size = count("size", _SIZES) or 0
+        return (0 < size and asked * size < (paging["totalCount"] or 0)) if pages is None else asked < pages
 
     # Whether following a link would send the request just answered once more,
     # with the credential and the page size a followed link is given.

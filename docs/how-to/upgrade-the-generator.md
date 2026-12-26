@@ -6831,6 +6831,20 @@ A table that `py-data` fetches now goes on where a cursor comes back unchanged,
 and past an empty page that brings a new cursor. It stopped at both before. An
 accessor also warns where the server holds more rows than it can ask for.
 
+### Expect a page walk to go on where an answer counts its pages
+
+Some APIs state how many pages or records there are and name no next page, as in
+`meta: { page: 1, totalPages: 3 }`. The `paging` record of such an answer said
+`hasMore: false`, so a program that lists for as long as `hasMore` is true took
+the first page for all of it. Where the endpoint declares a page number, the
+record now names the page after the one asked for, until the count is reached or
+a page holds no records. [The `paging` reference](../reference/features.md#paging)
+lists the names it reads.
+
+Such a program now sends one request for each page and holds every record. A
+table that `py-data` fetches holds every page as well, up to `max_pages`. A
+program that wants the first page alone makes one call.
+
 ### Expect a feature to keep its last 1000 records
 
 `retry`, `telemetry` and `netsim` each list what they did on the client, as
