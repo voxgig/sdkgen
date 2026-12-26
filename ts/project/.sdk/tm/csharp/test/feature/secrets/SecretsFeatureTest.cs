@@ -304,6 +304,16 @@ public class SecretsFeatureTest
     private static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts) =>
         TestRunner.Keyed(opts) ?? opts;
 
+    // Options with the feature off, whatever the project's model says.
+    private static Dictionary<string, object?> Inactive(Dictionary<string, object?>? opts = null) =>
+        new Dictionary<string, object?>(opts ?? new Dictionary<string, object?>())
+        {
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
+            },
+        };
+
     // The value PrepareAuth writes for a token, in the form the DEFAULT
     // client's auth gives: under Basic the token is the user half of the
     // encoded pair, and a prefix is space-joined. The query and the cookie
@@ -530,14 +540,14 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(Cred("OPTKEY01"))));
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(Inactive(Cred("OPTKEY01")))));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
 
         CredentialIs(CredentialOf(fetchdef) ?? "", "OPTKEY01");
 
         Assert.True(null == SecretsOf(client),
-            "no model activation and no extend: the feature must not be installed");
+            "the feature is switched off: it must not be installed");
     }
 
     [Fact]
@@ -545,7 +555,7 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(null)));
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(Inactive())));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
         var found = CredentialOf(fetchdef);
@@ -2860,6 +2870,176 @@ public class SecretsFeatureTest
     }
 
 
+    // --- the caller's own header -------------------------------------------
+    //
+    // One under the credential's name that a call passes is kept, and one of
+    // the client's headers option gives way to a credential the client holds. A
+    // query or cookie credential has no header to set.
+
+    private static readonly string[] States = { "option", "empty", "key", "token" };
+
+    // A header name in lower case, and with its first letter upper case.
+    private static string[] Spellings(string name)
+    {
+        var lower = name.ToLowerInvariant();
+        return new[] { lower, lower.Substring(0, 1).ToUpperInvariant() + lower.Substring(1) };
+    }
+
+    private static string[] Owned() => "header" == CredIn ? Spellings(CredName) : Array.Empty<string>();
+
+    // The values a request carries under a header name, however it is spelled.
+    private static List<string> ValuesOf(WireCall call, string name) =>
+        call.Headers.Where(h => name.Equals(h.Key, StringComparison.OrdinalIgnoreCase))
+            .Select(h => Convert.ToString(h.Value) ?? "").ToList();
+
+    private static string Shown(WireCall call) =>
+        string.Join(", ", call.Headers.Select(h => h.Key + "=" + h.Value));
+
+    private static Dictionary<string, object?> Holding(Dictionary<string, object?> values,
+        Dictionary<string, object?>? extra = null) =>
+        ProviderOpts(new Dictionary<string, object?> { ["kind"] = "memory", ["values"] = values }, extra);
+
+    // The options of a client: the key as its option with the feature off, or the
+    // feature on with a chain that resolves nothing, the key, or a refresh token
+    // that buys one.
+    private static Dictionary<string, object?> Chained(string state)
+    {
+        var opts = "option" == state ? Cred("HELDKEY01", "PASS01") : new Dictionary<string, object?>();
+        opts["feature"] = state switch
+        {
+            "option" => new Dictionary<string, object?>
+            {
+                ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
+            },
+            "key" => Holding(new Dictionary<string, object?> { [Names.EnvKey(Key)] = "HELDKEY01" }),
+            "token" => Holding(new Dictionary<string, object?> { ["REFRESH_TOKEN"] = "REFRESH01" },
+                new Dictionary<string, object?>
+                {
+                    ["name"] = "refresh_token",
+                    ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+                }),
+            _ => Holding(new Dictionary<string, object?> { ["OTHER"] = "x" }),
+        };
+        return opts;
+    }
+
+    // A call giving the header as an argument that its operation declares.
+    private static void CallByArgument(ProjectNameSDK client, string name)
+    {
+        var utility = client.GetUtility();
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["opname"] = "load",
+            ["point"] = new Dictionary<string, object?>
+            {
+                ["args"] = new Dictionary<string, object?>
+                {
+                    ["header"] = new List<object?>
+                    {
+                        new Dictionary<string, object?> { ["name"] = "own", ["orig"] = name },
+                    },
+                },
+            },
+            ["reqmatch"] = new Dictionary<string, object?> { ["own"] = "OWN01" },
+        }, client.GetRootCtx());
+        utility.Fetcher(ctx, SecretsBase + "/thing", new Dictionary<string, object?>
+        {
+            ["method"] = "GET",
+            ["headers"] = new Dictionary<string, object?> { [name] = "OWN01" },
+        });
+    }
+
+    [Fact]
+    public void ACallsOwnHeaderGoesOutAsPassedAndItsRefusalBuysNothing()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        int own = 0, kept = 0;
+        foreach (var state in States)
+        {
+            foreach (var name in Owned())
+            {
+                var w = new Wire { ApiStatus = new List<int> { 401 } };
+                var client = SecretsClient(w, Chained(state));
+                client.Direct(new Dictionary<string, object?>
+                {
+                    ["path"] = "/thing",
+                    ["ctrl"] = new Dictionary<string, object?>
+                    {
+                        ["headers"] = new Dictionary<string, object?> { [name] = "OWN01" },
+                    },
+                });
+                client.Direct(new Dictionary<string, object?>
+                {
+                    ["path"] = "/thing",
+                    ["headers"] = new Dictionary<string, object?> { [name] = "OWN01" },
+                });
+                CallByArgument(client, name);
+
+                var which = state + ": " + name + ": ";
+                Assert.True(0 == w.Token().Count, which + "a token was bought");
+                Assert.True(3 == w.Api().Count, which + "a refusal was retried: " + w.Report());
+                own += w.Api().Count;
+                foreach (var call in w.Api())
+                {
+                    Assert.True("OWN01" == string.Join(", ", ValuesOf(call, name)), which + Shown(call));
+                    kept++;
+                }
+            }
+        }
+        Console.WriteLine("secrets: the call's own header kept on " + kept + " of " + own + " request(s)");
+    }
+
+    [Fact]
+    public void TheClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        int sent = 0, replaced = 0;
+        foreach (var on in new[] { true, false })
+        {
+            foreach (var state in States)
+            {
+                foreach (var name in Owned())
+                {
+                    var w = new Wire { ApiStatus = new List<int> { 401 } };
+                    var opts = Chained(state);
+                    opts["headers"] = new Dictionary<string, object?> { [name] = "OWN01" };
+                    if (!on)
+                    {
+                        opts["auth"] = new Dictionary<string, object?> { ["active"] = false };
+                    }
+                    SecretsClient(w, opts).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+                    var bought = on && "token" == state;
+                    var held = on && "empty" != state;
+                    var which = (on ? "" : "auth off, ") + state + ": " + name + ": ";
+                    Assert.True((bought ? 2 : 0) == w.Token().Count, which + w.Report());
+                    Assert.True((bought ? 2 : 1) == w.Api().Count, which + w.Report());
+                    for (var i = 0; i < w.Api().Count; i++)
+                    {
+                        var call = w.Api()[i];
+                        var values = ValuesOf(call, name);
+                        Assert.True(1 == values.Count, which + Shown(call));
+                        if (held)
+                        {
+                            CredentialIs(values[0], bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
+                                "option" == state ? "PASS01" : "");
+                            replaced++;
+                        }
+                        else
+                        {
+                            Assert.True("OWN01" == values[0], which + Shown(call));
+                            sent++;
+                        }
+                    }
+                }
+            }
+        }
+        Console.WriteLine("secrets: the client's header sent on " + sent + " request(s), replaced on " + replaced);
+    }
+
+
     // --- sets of schemes ---------------------------------------------------
 
     // The sets of schemes this SDK chooses between.
@@ -2946,7 +3126,8 @@ public class SecretsFeatureTest
     // What the set cases saw, for the lines the lanes read.
     private sealed class SetsSeen
     {
-        public int Records, Several, Basic, Signing, First, Refresh, Credname, Given, Scope, Again;
+        public int Records, Several, Basic, Signing, First, Refresh, Credname, Given, Scope, Again,
+            Beside, Gave, Alone;
     }
 
     // xunit 2 has neither a runtime skip nor an after-all hook whose output the
@@ -2961,6 +3142,7 @@ public class SecretsFeatureTest
         FeatureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords();
         ABasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(seen);
         TheSignerAsksTheChainForItsKeyByEachRecordsId(seen);
+        TheCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(seen);
         AClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen);
         ARefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen);
         EachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen);
@@ -2974,6 +3156,9 @@ public class SecretsFeatureTest
         Console.WriteLine("secrets: " + seen.Given + " value(s) given in code reached their own scheme, " +
             seen.Scope + " token request(s) carried their scheme's scope, and " + seen.Again +
             " set(s) resolved in part were asked again");
+        Console.WriteLine("secrets: the caller's header went out beside " + seen.Beside +
+            " set(s) resolved in part, gave way to " + seen.Gave + " other set(s), and went out for " +
+            seen.Alone + " that resolved none");
     }
 
     private static void SetSkip(string why, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
@@ -3087,6 +3272,7 @@ public class SecretsFeatureTest
         var slots = TestRunner.SlotIds(scheme);
         var header = (StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")) as string ?? "authorization")
             .ToLowerInvariant();
+        var signed = new List<Dictionary<string, object?>>();
         string? SignedBy(Dictionary<string, object?> opts)
         {
             var sent = new List<Dictionary<string, object?>>();
@@ -3133,6 +3319,7 @@ public class SecretsFeatureTest
                 return TestRunner.ExtendedClient(all);
             });
             client.Direct(new Dictionary<string, object?> { ["method"] = "GET", ["path"] = "/thing" });
+            signed.AddRange(sent);
             return 0 == sent.Count ? null : sent[0].Where(h => string.Equals(h.Key, header,
                 StringComparison.OrdinalIgnoreCase)).Select(h => h.Value as string).FirstOrDefault();
         }
@@ -3159,6 +3346,14 @@ public class SecretsFeatureTest
             Assert.True(!string.IsNullOrEmpty(givenSig), "the signer signed nothing with its key given");
             Assert.Equal(givenSig, chained);
             Assert.True(givenSig == exchanged, "with the exchange on, the signing set did not sign as without it");
+            var beside = signed.SelectMany(headers => headers.Where(h => header != h.Key.ToLowerInvariant() &&
+                ("authorization" == h.Key.ToLowerInvariant() || new[] { "SIGNID01", "SIGNSECRET01", "ACCESS" }
+                    .Any(part => (Convert.ToString(h.Value) ?? "").Contains(part))))).Select(h => h.Key).ToList();
+            Assert.True(3 == signed.Count, "expected one request of each client, got " + signed.Count);
+            Assert.True(0 == beside.Count,
+                "a header beside the signature carried a credential: " + string.Join(", ", beside));
+            Console.WriteLine("secrets: signed " + signed.Count + " request(s) in " + header + ", " +
+                beside.Count + " credential header(s) beside it");
             seen.Records += 2;
             seen.Signing++;
         }
@@ -3167,6 +3362,81 @@ public class SecretsFeatureTest
             Environment.SetEnvironmentVariable(EnvOf(slots[0]), null);
             Environment.SetEnvironmentVariable(EnvOf(slots[1]), null);
         }
+    }
+
+    // The header a scheme sends its credential in; none where it signs, or
+    // places it elsewhere.
+    private static string HeaderOf(Dictionary<string, object?> scheme)
+    {
+        if ("hmac" == KindOf(scheme) ||
+            "header" != (StructUtils.GetPath(scheme, StructUtils.Jt("auth", "in")) as string ?? "header"))
+        {
+            return "";
+        }
+        var name = StructUtils.GetPath(scheme, StructUtils.Jt("auth", "name")) as string;
+        return string.IsNullOrEmpty(name) ? "Authorization" : name;
+    }
+
+    // As the auth step has it for the options' own credentials: the caller's
+    // header stands in for the scheme it names, and under the first set's name
+    // gives way to another set the chain resolves.
+    private static void TheCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(SetsSeen seen)
+    {
+        var first = SchemesOf(Sets.FirstOrDefault()).Select(HeaderOf).Where(name => "" != name).ToList();
+        var raw = Sets.Where(s => SchemesOf(s).All(x => RawKinds.Contains(KindOf(x))) &&
+            TestRunner.SetIds(s).Select(EnvOf).Distinct().Count() == TestRunner.SetIds(s).Count).ToList();
+        var several = raw.Where(s => 1 < SchemesOf(s).Count).ToList();
+        var others = raw.Where(s => !ReferenceEquals(Sets[0], s) && 0 < first.Count && !SchemesOf(s)
+            .Select(HeaderOf).Intersect(first, StringComparer.OrdinalIgnoreCase).Any()).ToList();
+        if (0 == several.Count + others.Count)
+        {
+            SetSkip("no set of this SDK leaves a header for the caller to set");
+            return;
+        }
+        foreach (var set in several)
+        {
+            var schemes = SchemesOf(set);
+            foreach (var scheme in schemes.Where(x => "" != HeaderOf(x)))
+            {
+                var rest = schemes.Where(x => !ReferenceEquals(scheme, x)).ToList();
+                foreach (var own in Spellings(HeaderOf(scheme)))
+                {
+                    var call = CalledWith(set, own, rest.SelectMany(x => TestRunner.SlotIds(x)));
+                    var which = NameOf(set) + ": " + own + ": " + Shown(call);
+                    Assert.True("CALLER01" == string.Join(", ", ValuesOf(call, own)), which);
+                    Assert.True(rest.All(x => Formed(x, "CHAINED01") == Carried(call, x)), which);
+                    seen.Beside++;
+                }
+            }
+        }
+        foreach (var set in others)
+        {
+            foreach (var own in first.SelectMany(name => Spellings(name)))
+            {
+                var call = CalledWith(set, own, TestRunner.SetIds(set));
+                Assert.True(0 == ValuesOf(call, own).Count, NameOf(set) + ": beside the set: " + Shown(call));
+                seen.Gave++;
+                call = CalledWith(set, own, Array.Empty<string>());
+                Assert.True("CALLER01" == string.Join(", ", ValuesOf(call, own)), NameOf(set) + ": " + Shown(call));
+                seen.Alone++;
+            }
+        }
+    }
+
+    // The one request of a client of a set, with the caller's header and a chain
+    // that holds these options.
+    private static WireCall CalledWith(Dictionary<string, object?> set, string own, IEnumerable<string> ids)
+    {
+        var w = new Wire();
+        var res = SecretsClient(w, new Dictionary<string, object?>
+        {
+            ["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) },
+            ["headers"] = new Dictionary<string, object?> { [own] = "CALLER01" },
+            ["feature"] = Holding(ids.ToDictionary(id => Names.EnvKey(id), _ => (object?)"CHAINED01")),
+        }, false).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        Assert.True(1 == w.Api().Count, NameOf(set) + ": " + w.Report());
+        return w.Api()[0];
     }
 
     // The path of the token endpoint a scheme's exchange declares, as the wire matches it.

@@ -31,9 +31,13 @@ import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
+import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.feature.BaseFeature;
+import JAVAPACKAGE.utility.Option;
 
 public class ConcurrencyTest {
 
@@ -483,5 +487,186 @@ public class ConcurrencyTest {
     catch (RuntimeException err) {
       return err;
     }
+  }
+
+  static final int ABANDONED_ROUNDS = 10;
+  static final String HELD_MARK = "x-held";
+
+  // Sits between timeout and cost, and holds an attempt until the test lets it
+  // go: before it is sent where early, else, by the transport, once it is. The
+  // attempt then writes on its call, as a wrapper does.
+  public static class HeldFeature extends BaseFeature {
+
+    final boolean early;
+    final CountDownLatch sent = new CountDownLatch(1);
+    final CountDownLatch released = new CountDownLatch(1);
+    final CountDownLatch ended = new CountDownLatch(1);
+    Context call;
+
+    HeldFeature(boolean early) {
+      super("held", "0.0.1", true);
+      this.early = early;
+    }
+
+    @Override
+    public void init(Context ctx, Map<String, Object> options) {
+      Utility.FetcherFn inner = ctx.utility.fetcher;
+      ctx.utility.fetcher = (own, url, fetchdef) -> {
+        if (this.early) {
+          await(this.released);
+        }
+        try {
+          return inner.fetch(own, url, fetchdef);
+        }
+        finally {
+          for (Map<String, Object> written : written(own, fetchdef.get("headers"))) {
+            written.put(HELD_MARK, "1");
+          }
+          this.ended.countDown();
+        }
+      };
+    }
+
+    // The caller comes here with its own call once it has an answer or has
+    // given up, and goes on once the attempt is sent, unless that is held.
+    @Override
+    public void preResponse(Context ctx) {
+      this.call = ctx;
+      if (!this.early) {
+        await(this.sent);
+      }
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> written(Context ctx, Object headers) {
+      return List.of(ctx.out, ctx.ctrl.explain, (Map<String, Object>) headers);
+    }
+
+    // How much of what the attempt wrote the caller's call holds.
+    long marks() {
+      return written(this.call, this.call.spec.headers).stream()
+          .filter(live -> live.containsKey(HELD_MARK)).count();
+    }
+
+    // Lets an attempt the deadline gave up on finish.
+    void land() {
+      this.released.countDown();
+      await(this.ended);
+      assertEquals("timeout", ((SdkError) this.call.ctrl.err).code);
+    }
+  }
+
+  static void await(CountDownLatch latch) {
+    try {
+      latch.await();
+    }
+    catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  // An entity accessor that lists, on an SDK that takes a feature of the test's
+  // own and these options.
+  static String heldLister(String... options) {
+    assumeTrue(taken("extend"), "this SDK takes no extend option");
+    for (String id : options) {
+      assumeTrue(taken(id), "this SDK takes no " + id + " option");
+    }
+    String accessor = concurrentLister(concurrentFeatureClient(null, PLAIN));
+    assumeTrue(null != accessor, "no entity of this SDK lists");
+    return accessor;
+  }
+
+  static boolean taken(String id) {
+    OptionEntry entry = Option.OPTION.get(id);
+    return null != entry && null == entry.retired();
+  }
+
+  // Lists once on a new client whose attempt held holds, and returns the client.
+  static ProjectNameSDK heldList(HeldFeature held, String accessor, int ms,
+      Map<String, Object> cost) {
+    List<Object> features = list(
+        map("name", "held", "active", true),
+        map("name", "timeout", "active", true, "ms", ms));
+    if (null != cost) {
+      features.add(0, cost);
+    }
+    BiFunction<String, Map<String, Object>, Map<String, Object>> fetch = (url, fetchdef) -> {
+      held.sent.countDown();
+      await(held.released);
+      return concurrentFetch("").apply(url, fetchdef);
+    };
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(map(
+        "auth", map("active", false),
+        "base", "http://concurrency.test/api",
+        "system", map("fetch", fetch),
+        "feature", features,
+        "extend", list(held))));
+    entity(client, accessor).list(null, map("explain", map(), "throw", false));
+    return client;
+  }
+
+  // An attempt the deadline gave up on runs on, on a thread of its own, and
+  // nothing it writes then reaches the caller. What an attempt taken in time
+  // wrote does.
+  @Test
+  void concurrentAbandonedAttemptLeavesItsCallAlone() {
+    String accessor = heldLister("feature.timeout.ms");
+    long seen = 0;
+    for (int round = 0; round < ABANDONED_ROUNDS; round++) {
+      HeldFeature held = new HeldFeature(1 == round % 2);
+      heldList(held, accessor, 5, null);
+      held.land();
+      seen += held.marks();
+    }
+    System.out.println("timeout: " + ABANDONED_ROUNDS + " abandoned attempt(s), " + seen +
+        " write(s) seen by the caller");
+    assertEquals(0, seen, "write(s) of an abandoned attempt on its caller's call");
+
+    HeldFeature held = new HeldFeature(false);
+    held.released.countDown();
+    heldList(held, accessor, 60000, null);
+    assertEquals(3, held.marks(), "of the 3 writes of an attempt taken in time");
+  }
+
+  // The attempts the client's cost feature charged, at a price of 1 each: those
+  // filed under an operation, then those under _.direct.
+  static int[] chargedAttempts(ProjectNameSDK client) throws ReflectiveOperationException {
+    int[] charged = new int[2];
+    for (Feature f : client.features) {
+      if ("cost".equals(f.getName())) {
+        Map<?, ?> ops = (Map<?, ?>) f.getClass().getField("ops").get(f);
+        for (Map.Entry<?, ?> op : ops.entrySet()) {
+          double amount = op.getValue().getClass().getField("amount").getDouble(op.getValue());
+          charged["_.direct".equals(op.getKey()) ? 1 : 0] += (int) amount;
+        }
+      }
+    }
+    return charged;
+  }
+
+  // cost files an attempt the deadline gave up on once, under the operation
+  // that sent it, whether it was sent before the deadline or after.
+  @Test
+  void concurrentAbandonedAttemptIsChargedToItsOperation() throws ReflectiveOperationException {
+    String accessor = heldLister("feature.timeout.ms", "feature.cost.unit");
+    int charged = 0;
+    int direct = 0;
+    for (int round = 0; round < ABANDONED_ROUNDS; round++) {
+      HeldFeature held = new HeldFeature(1 == round % 2);
+      ProjectNameSDK client =
+          heldList(held, accessor, 5, map("name", "cost", "active", true, "unit", 1));
+      int early = chargedAttempts(client)[0];
+      held.land();
+      assertEquals(held.early ? 0 : 1, early, "attempt(s) charged as the caller gave up on one");
+      assertEquals(1, concurrentCount(client, "cost", "total.calls"), "call(s) for one request");
+      int[] filed = chargedAttempts(client);
+      charged += filed[0];
+      direct += filed[1];
+    }
+    System.out.println("cost: " + ABANDONED_ROUNDS + " timed out request(s) charged " + charged +
+        " attempt(s) to their operation, " + direct + " to _.direct");
+    assertEquals(ABANDONED_ROUNDS, charged, "attempt(s) charged to their operation");
+    assertEquals(0, direct, "attempt(s) filed under _.direct");
   }
 }

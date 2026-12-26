@@ -90,12 +90,6 @@ inline Value authActual(SpecPtr spec, const AuthCredential& cred) {
   return Value::undef();
 }
 
-inline bool authContains(SpecPtr spec, const AuthCredential& cred) {
-  if (!cred.name.empty()) return map_contains(authBag(spec, cred), cred.name);
-  authActual(spec, cred);
-  return false;
-}
-
 inline SpecPtr authSeed(const AuthCredential& cred) {
   auto spec = std::make_shared<Spec>(fhMap({{"headers", vmap()}, {"query", vmap()}}));
   if (!cred.name.empty()) setp(authBag(spec, cred), cred.name, authExpected(cred, "", "stale"));

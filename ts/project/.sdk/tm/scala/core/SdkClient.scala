@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
-import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.{OptionUtility, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -146,12 +146,9 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     val utility = this.utility
     val fetchargs = if (fetchargs0 == null) new LinkedHashMap[String, Object]() else fetchargs0
 
-    var ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"))
-    if (ctrl == null) ctrl = new LinkedHashMap[String, Object]()
-
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("opname", "prepare")
-    ctxmap.put("ctrl", ctrl)
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs))
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
     val path = Struct.getprop(fetchargs, "path") match { case s: String => s; case _ => "" }
@@ -189,9 +186,6 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     specmap.put("body", Struct.getprop(fetchargs, "body", null))
     specmap.put("step", "start")
     ctx.spec = new Spec(specmap)
-
-    val uheaders = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
-    if (uheaders != null) ctx.spec.headers.putAll(uheaders)
 
     // A raw request has no point to declare its response type, so it asks
     // for the JSON it reads: an API that negotiates on Accept otherwise
@@ -293,12 +287,9 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     val utility = this.utility
     val fetchargs = if (fetchargs0 == null) new LinkedHashMap[String, Object]() else fetchargs0
 
-    var ctrl = Helpers.toMapAny(Struct.getprop(fetchargs, "ctrl"))
-    if (ctrl == null) ctrl = new LinkedHashMap[String, Object]()
-
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("opname", "direct")
-    ctxmap.put("ctrl", ctrl)
+    ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs))
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
     val out = new LinkedHashMap[String, Object]()

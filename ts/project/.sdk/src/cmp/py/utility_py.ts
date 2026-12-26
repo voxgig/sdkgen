@@ -5,6 +5,8 @@ import {
   envName,
   fact,
   credentialIds,
+  litFor,
+  mockExample,
   optionPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
@@ -17,6 +19,8 @@ import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG } from './Language_py'
 
 
 function projectPath(suffix?: string): string {
@@ -150,6 +154,21 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    pyObject([['entity', pyObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `${model.const.Name}SDK.test(${seed})`,
+    arg: null == call ? '' : pyObject(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   clean,
   formatPyDict,
@@ -157,4 +176,5 @@ export {
   projectPath,
   pyObject,
   quickClient,
+  testExample,
 }

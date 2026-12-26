@@ -5,6 +5,7 @@ local schema = require("schema")
 local cleanmod = require("utility.clean")
 local sign_digest = require("utility.sign_digest")
 local option = require("utility.option")
+local helpers = require("core.helpers")
 
 local OPTION = option.OPTION
 local walk = option.walk
@@ -769,7 +770,13 @@ local function make_options_util(ctx)
   -- The config's options are cloned: the overlay keeps a map it does not
   -- replace, and `config` is a per-Lua-state singleton (see config_shared)
   -- that must not carry one client's options into the next.
-  opts = overlay(vs.clone(cfgopts), opts)
+  local beneath = vs.clone(cfgopts)
+  -- A header of the caller's replaces the default of its name in any case.
+  local own = read(opts, "headers")
+  for name in pairs(is_map(own) and own or {}) do
+    helpers.drop_headers(read(beneath, "headers"), { helpers.fold(name) })
+  end
+  opts = overlay(beneath, opts)
   for _, entry in ipairs(TYPED) do
     if walk(opts, entry.path) == nil then
       place(opts, entry.path, vs.clone(entry.default))

@@ -8,6 +8,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.clean import (
     clean_util, clean_add_util, clean_add_sensitive, clean_defaults, clean_values, make_clean_config)
+from projectname_sdk.utility.prepare_headers import drop_headers
 from projectname_sdk.utility.option import (
     OPTION, allow_set, feature_path, is_map, kind_of, make_option_table, present, refused_option,
     secrets_active as secrets_place)
@@ -208,7 +209,12 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     sys_fetch = _read(opts, "system.fetch")
 
     # Cloned: the process-wide config must not carry one client's options into the next.
-    merged = _overlay(vs.clone(cfgopts), opts)
+    beneath = vs.clone(cfgopts)
+    # A header of the caller's replaces the default of its name in any case.
+    own = _read(opts, "headers")
+    if isinstance(own, dict):
+        drop_headers(_read(beneath, "headers"), [str(name).lower() for name in own])
+    merged = _overlay(beneath, opts)
     for entry in _TYPED:
         if not present(merged, entry["path"]):
             _place(merged, entry["path"], vs.clone(entry["default"]))

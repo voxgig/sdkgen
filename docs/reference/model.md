@@ -276,6 +276,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.test.live.strict` | Whether a live test that does not succeed fails or skips. |
 | `main.kit.http.useragent` | The User-Agent a request carries when the caller sets none. The default is browser-shaped, which several content delivery networks require; some APIs refuse it and others ask for an agent that names the client and a contact. |
 | `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. The Go targets' own model files declare these slots. |
+| `main.kit.config.headers` | The headers that every client sends, such as the version of the API it was generated for (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.config.docs_order` | The order the root documents list the languages in, as a list of target names. Unset, each target's own rank decides (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.target.<t>.output.path` / `.repo` / `.create` | Generate this target into ANOTHER repo and optionally require that repo to exist already (see [below](#generating-outside-the-sdk-repo-output)). |
 | `main.kit.target.<t>.active` | Whether the target is generated. `false` keeps it in the model, where a target wrapping it can still read it. |
@@ -1304,8 +1305,8 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `base`, `path.prefix`, `path.suffix` | The API base URL and path affixes. |
 | `auth.active`, `auth.prefix` | Whether the client sends its credential, and the scheme word sent before it. |
 | `auth.scheme` | The set of schemes the client sends, as [Sets of schemes](#sets-of-schemes) describes: the name the API declares for a scheme it sends alone, the names of schemes sent together joined by `+` in any order, or a kind only one set has: `apikey`, `bearer`, `basic`, `hmac`, `client` or `refresh`. A name is matched before a kind. Without it, the chosen server's set decides, else the first set whose every credential option holds a value, else the API's first set. An unknown name is refused at construction with `scheme_unknown`, and a kind several sets share with `scheme_ambiguous`, each listing the sets. See [the `hmac` feature](features.md#hmac). |
-| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
-| `headers` | Extra headers sent with every request. |
+| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a credential sent under a different name is the only one, so nothing goes out under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
+| `headers` | Extra headers sent with every request. One named as the header of a scheme goes out only where the client holds no credential for it, as [Sets of schemes](#sets-of-schemes) describes. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. A default for a path parameter lets the call reach an endpoint that requires it, but among the endpoints a call can reach it does not decide which one. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
 | `allow.method`, `allow.op` | Allow-lists, each a list of names. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
 | `extend` | Feature instances supplied at construction. |
@@ -1521,6 +1522,18 @@ header, query parameter or cookie name, and its own prefix. A client whose
 set holds several schemes refuses `auth.name` and `auth.prefix` with
 `set_placement`, naming the set, since one name cannot place them all.
 
+A request carries the client's own credential where the client holds one,
+and otherwise the header the caller wrote. Header names are compared without
+case. Where the client sends a credential for any scheme of its set, be it
+an option's, one the [`secrets`](./features.md#secrets) feature holds, or a
+signature, it drops each header of its `headers` option that is named as a
+scheme's, of that set or of the API's first set. The header of a scheme that
+it holds no credential for stays, and goes out beside the credentials of the
+others. A client that sends no credential sends the `headers` option as
+written. A header that a call passes itself, as an argument its operation
+declares, in the `headers` of its control argument, or in the `headers` of
+`direct()` and `prepare()`, goes out as passed whatever the client holds.
+
 Generation warns where the API's first set needs a feature the model leaves
 off: `hmac` for a scheme that signs, and `secrets` for one that buys its
 token. A client of that set is built, and a `401` or `403` to a request it
@@ -1557,6 +1570,21 @@ model:
 # .sdk/model/project.aontu
 main: kit: config: auth: required: true
 ```
+
+`config.headers` is the project's to set too: a map of header names to the
+values that every generated client sends with each request. The scaffold's
+`config.aontu` sets `content-type`, and a project adds its own:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: headers: 'x-api-version': '2025-01-01'
+```
+
+The map is the default of the client's `headers` option, and the REFERENCE
+prints it there. A client made with a `headers` option adds to the map, and
+replaces a header of the same name, whatever the case of either. A header
+parameter that the map names, in any case, is an optional argument of its
+operation, and the value a call gives it replaces the map's.
 
 `config.docs_order` is the project's to set too: a list of target names, in
 the order the root README, the changelog, and the security policy list the

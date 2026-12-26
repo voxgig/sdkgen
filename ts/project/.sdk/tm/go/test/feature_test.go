@@ -539,6 +539,33 @@ func TestFeatureTimeout(t *testing.T) {
 		}
 	})
 
+	// The attempt the deadline gave up on is priced with no answer to read.
+	t.Run("cost-an-answered-attempt-names-the-source", func(t *testing.T) {
+		fhSkipWithout(t, "cost", "retry")
+		release := make(chan struct{})
+		defer close(release)
+		var sent int32
+		server := func(_ *sdk.Context, _ string, _ map[string]any) (any, error) {
+			if 1 == atomic.AddInt32(&sent, 1) {
+				<-release
+			}
+			return fhResponse(200, map[string]any{"ok": true}, map[string]any{"x-cost": "2"}), nil
+		}
+		f := feat.NewCostFeature()
+		h := fhMake(server,
+			fhF(f, map[string]any{"header": "x-cost", "perUnit": 1, "unit": 5}),
+			fhF(feat.NewTimeoutFeature(), map[string]any{"ms": 250}),
+			fhF(feat.NewRetryFeature(), map[string]any{"retries": 1, "minDelay": 0, "jitter": false}),
+		)
+		if res := h.op(fhOpSpec{op: "load"}); !res.ok {
+			t.Fatalf("expected the second attempt to answer: %v", res.err)
+		}
+		got := fmt.Sprint(f.Last["source"], " ", f.Last["amount"], " ", f.Last["attempts"])
+		if "header 7 2" != got {
+			t.Errorf("expected header 7 2, got %s", got)
+		}
+	})
+
 	// An answer no one waits for any more is let go, now or when it lands:
 	// one late by the clock, one after the deadline, one after the caller's
 	// cancel, each from a transport that does not heed the cancel.

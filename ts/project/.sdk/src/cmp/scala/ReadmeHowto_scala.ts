@@ -1,14 +1,14 @@
 
-import { cmp, Content, credentialIds, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, credentialIds, pickExampleEntity, cdTarget, directRoute, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { scalaVarName, scalaLit, scalaOptionPuts } from './utility_scala'
+import { scalaVarName, scalaOptionPuts, testExample } from './utility_scala'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG } from './Language_scala'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -40,40 +40,17 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eVar = exampleEntity ? scalaVarName(exampleEntity.name) : 'entity'
   const accessor = exampleEntity ? scalaVarName(exampleEntity.name) : 'entity'
-  // Model-driven id key: null when the entity has no id-like field, so a
-  // match op takes an empty match.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testArg = 'null'
-  if (exampleEntity && isMatchOp) {
-    const items = javaMapItems(matchExampleItems(exampleEntity, primaryOp, idF))
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testArg = 0 < items.length
-      ? javaMapOf(items.map((it: any) =>
-        `${JSON.stringify(it.name)}, ${it.name === idF ? '"test01"' : scalaLit(it.type)}`), 'java.util.')
-      : 'null'
-  } else if (exampleEntity && 'list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length) {
-    const chosen = javaMapItems(requiredItems(exampleEntity, 'list'))
-    testArg = javaMapOf(chosen.map((it: any) =>
-      `${JSON.stringify(it.name)}, ${scalaLit(it.type)}`), 'java.util.')
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = javaMapItems(requestExampleItems(exampleEntity, primaryOp))
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testArg = javaMapOf(chosen.map((it: any) =>
-      `${JSON.stringify(it.name)}, ${scalaLit(it.type)}`), 'java.util.')
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = 'list' === primaryOp
     ? `// list returns a list of entities, one per mock record; it raises on error.
-val ${eVar}List = client.${accessor}(null).list(${testArg}, null).asInstanceOf[java.util.List[SdkEntity]]
+val ${eVar}List = client.${accessor}(null).list(${test.arg}, null).asInstanceOf[java.util.List[SdkEntity]]
 ${eVar}List.forEach(${eVar}Item => println(${eVar}Item.data()))`
     : primaryOp
     ? `// Entity ops return the entity; they raise on error.
-val ${eVar} = client.${accessor}(null).${primaryOp}(${testArg}, null).asInstanceOf[SdkEntity]
+val ${eVar} = client.${accessor}(null).${primaryOp}(${test.arg}, null).asInstanceOf[SdkEntity]
 // data() reads the entity's mock record
 println(${eVar}.data())`
     : `val result = client.direct(java.util.Map.of(
@@ -119,10 +96,11 @@ println(fetchdef.get("headers"))
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`scala
-val client = ${SDK}.testSDK(null, null)
+val client = ${test.client}
 
 ${testModeExample}
 \`\`\`

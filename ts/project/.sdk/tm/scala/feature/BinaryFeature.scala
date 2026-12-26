@@ -215,12 +215,13 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   private val sessions = new SCALAPACKAGE.feature.binary.BinarySessions(this)
 
   // The tick of a transfer this feature made, which marks the transfer as its own.
-  private final class Tick(transfer: JMap[String, Object], progress: Object) extends Function1[Boolean, Unit] {
+  private final class Tick(transfer: JMap[String, Object], progress: Object) extends BodyPlan.Tick {
     val owner: BinaryFeature = BinaryFeature.this
     private var last = 0L
-    def apply(last0: Boolean): Unit = {
+    def due(last0: Boolean): () => Unit = {
       val now = System.currentTimeMillis()
-      if (progress != null && (last0 || BinaryFeature.Interval <= now - last)) {
+      if (progress == null || !(last0 || BinaryFeature.Interval <= now - last)) () => ()
+      else {
         last = now
         val p = new LinkedHashMap[String, Object]()
         p.put("slot", transfer.get("slot"))
@@ -234,7 +235,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
           case _ => java.lang.Boolean.valueOf(1 < attempt)
         })
         // A report to the caller never changes the transfer it reports on.
-        try progress match {
+        () => try progress match {
           case f: Function1[_, _] => f.asInstanceOf[JMap[String, Object] => Any](p)
           case c: java.util.function.Consumer[_] => c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(p)
           case _ =>

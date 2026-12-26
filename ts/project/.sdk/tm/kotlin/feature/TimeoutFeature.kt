@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 
 // Per-request timeout. Wraps the active transport and races each attempt
@@ -60,9 +61,10 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     val now = FeatureOptions.foptNow(this.options)
     val start = now.asLong
     val arrived = AtomicLong(Long.MAX_VALUE)
+    val apart = Apart(ctx, fetchdef)
     val fut: CompletableFuture<Any?> = CompletableFuture.supplyAsync {
       try {
-        inner(ctx, url, fetchdef)
+        inner(apart.ctx, url, apart.fetchdef)
       } finally {
         arrived.set(now.asLong)
       }
@@ -76,17 +78,67 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
         if (deadline < arrived.get() - start) {
           throw timeout(ctx, deadline)
         }
+        apart.keep()
         throw unwrap(e)
       }
       if (deadline < arrived.get() - start) {
         throw timeout(ctx, deadline)
       }
+      apart.keep()
       return out
     } catch (e: TimeoutException) {
       throw timeout(ctx, deadline)
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
       throw RuntimeException(e)
+    }
+  }
+
+  // An attempt's own copy of what a transport writes on a call: past the
+  // deadline it goes on writing while the caller reads the call. keep hands
+  // those writes back, once the caller has taken the attempt's answer.
+  private class Apart(live: Context, fetchdef: MutableMap<String, Any?>) {
+    val ctx = live.clone()
+    val fetchdef: MutableMap<String, Any?> = LinkedHashMap(fetchdef)
+    private val kept = mutableListOf<() -> Unit>()
+
+    init {
+      this.ctx.out = mine(live.out)
+      this.ctx.ctrl = live.ctrl.clone()
+      this.ctx.ctrl.explain = live.ctrl.explain?.let { mine(it) }
+      val headers = Helpers.toMapAny(fetchdef["headers"])
+      val own = headers?.let { mine(it) }
+      if (own != null) {
+        this.fetchdef["headers"] = own
+      }
+      val spec = live.spec?.clone()
+      if (spec != null && own != null && spec.headers === headers) {
+        spec.headers = own
+      }
+      this.ctx.spec = spec
+    }
+
+    // Only what changed goes back: an explain map a caller cannot write to
+    // is left alone by a transport that writes none.
+    private fun mine(live: MutableMap<String, Any?>): MutableMap<String, Any?> {
+      val own = LinkedHashMap(live)
+      this.kept.add {
+        for (name in live.keys.toList()) {
+          if (!own.containsKey(name)) {
+            live.remove(name)
+          }
+        }
+        for ((name, value) in own) {
+          if (!live.containsKey(name) || value !== live[name]) {
+            live[name] = value
+          }
+        }
+      }
+      return own
+    }
+
+    fun keep() {
+      this.kept.forEach { it() }
     }
   }
 

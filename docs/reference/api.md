@@ -173,6 +173,19 @@ than a read of bytes.
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
 
+#### `ReadmeRefFieldUse`
+
+```ts
+ReadmeRefFieldUse({ entity })
+```
+
+The table of an entity's section of `REFERENCE.md` that marks, for each field,
+the operations whose call takes it, which each per-language `ReadmeRef` writes
+after the field table. It says nothing of what an operation returns, since the
+model does not record that. An entity gets the table where one of its fields
+has a type or a need of its own in some operation, and where some operation
+takes a field.
+
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language
@@ -555,6 +568,15 @@ What a target's language and wording modules build an example from:
   first example makes on the entity `x.entity`, as `{ expr, resultVar,
   isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,
   `update` or `patch`.
+- **`mockExample(ent, op, lit, more?) → { key, record, call }`** — a
+  test-mode example of the operation `op`: the `record` it seeds under `key`
+  and what its `call` sends to find that record, each a list of `[name,
+  literal]` pairs. `lit` writes the literal of one member, `{ name, type, id,
+  text }`, where `id` says that the member holds the key and `text` is what a
+  string holds; it returns `null` to leave the member out. `record` is `null`
+  for a `create`, which reads no record, and `call` is `null` where the call
+  takes no argument. `more` adds that many of the fields a create requires to
+  the record.
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and
@@ -1122,6 +1144,11 @@ In `go` the control is the operation's last argument:
 planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
 	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
+
+`direct()` and `prepare()` take the same control under `ctrl`, and
+`graphql()` as its last argument. The `headers` that `direct()` and
+`prepare()` take beside `path` are the call's own too, and one of them
+replaces a header of the same name in `ctrl`, whatever its case.
 
 ## Test kit
 

@@ -33,7 +33,7 @@ const C_SDK_TYPES = new Set<string>([
   'BinarySinkFn', 'BinarySlotDef', 'BinarySource', 'BinaryTransfer', 'BodyItem',
   'BodyPlan', 'BodyPlanPart', 'BoundaryFn', 'CodecEncodeFn', 'CodecReadFn',
   'CodecTable', 'Context', 'Control', 'CtxSpec', 'Entity', 'EntityVT',
-  'Feature', 'FeatureVT', 'FetchFn', 'Fetcher', 'Named', 'OpKeys',
+  'Feature', 'FeatureVT', 'FetchFn', 'Fetcher', 'HeaderNames', 'Named', 'OpKeys',
   'Operation', 'OptionDerived', 'OptionDerivedEntries', 'OptionEarlier',
   'OptionEntry', 'OptionRefusal', 'PNError', 'ParamDef', 'Placement', 'Point',
   'Response', 'SdkResult', 'Sha2', 'Spec', 'StreamFn', 'TransferFaults',

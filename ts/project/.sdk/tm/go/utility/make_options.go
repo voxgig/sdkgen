@@ -212,7 +212,12 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 
 	// Cloned: the process-wide config (see core.SharedConfig) must not carry
 	// one client's options into the next.
-	merged := overlay(vs.Clone(cfgopts), opts).(map[string]any)
+	beneath := vs.Clone(cfgopts)
+	// A header of the caller's replaces the default of its name in any case.
+	for name := range core.ToMapAny(readOption(opts, "headers")) {
+		core.DropHeaders(core.ToMapAny(readOption(beneath, "headers")), strings.ToLower(name))
+	}
+	merged := overlay(beneath, opts).(map[string]any)
 	for _, entry := range typedOptions {
 		if _, set := core.OptionLookup(merged, entry.Path); !set {
 			placeOption(merged, entry.Path, vs.Clone(entry.Default))

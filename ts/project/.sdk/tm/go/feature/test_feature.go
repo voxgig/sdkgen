@@ -895,9 +895,11 @@ func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetc
 
 func explainSlot(ctx *core.Context, stored *storedSlot) {
 	if nil != ctx.Ctrl && nil != ctx.Ctrl.Explain {
-		test, _ := ctx.Ctrl.Explain["test"].(map[string]any)
-		if nil == test {
-			test = map[string]any{}
+		test := map[string]any{}
+		if held, ok := ctx.Ctrl.Explain["test"].(map[string]any); ok {
+			for name, value := range held {
+				test[name] = value
+			}
 		}
 		test["slot"] = describeSlot(stored)
 		ctx.Ctrl.Explain["test"] = test

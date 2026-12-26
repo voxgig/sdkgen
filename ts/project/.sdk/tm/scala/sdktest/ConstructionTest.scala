@@ -30,6 +30,10 @@ object SdkConstructionTestMain {
     val rep = new SdkTestReport()
     keyless(rep)
     keyless401(rep)
+    station(rep)
+    renamedHeader(rep)
+    defaultHeaders(rep)
+    directHeaders(rep)
     refusals(rep)
     earlierForms(rep)
     deepest(rep)
@@ -45,6 +49,7 @@ object SdkConstructionTestMain {
     setRefused(rep)
     setPlacement(rep)
     setPlaced(rep)
+    setCallerHeader(rep)
     setFeature(rep)
     rep.finish("CONSTRUCTION")
   }
@@ -87,6 +92,29 @@ object SdkConstructionTestMain {
   private def firstNeeds(config: JMap[String, Object]): List[String] =
     if (FIRST != null) strings(FIRST.get("option")).map(idPath) else declared(config, "needs")
 
+  // A header name in lower case, and with its first letter upper case.
+  private def spellings(name: String): List[String] = {
+    val lower = name.toLowerCase(java.util.Locale.ROOT)
+    List(lower, lower.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + lower.substring(1))
+  }
+
+  // The headers of a request, as spelled.
+  private def headersIn(fetchdef: JMap[String, Object]): List[(String, String)] =
+    Option(map(fetchdef.get("headers"))).toList.flatMap(headers =>
+      headers.keySet().toArray.toList.map(name => (String.valueOf(name), String.valueOf(headers.get(name)))))
+
+  // The values a request carries under a header name, however it is spelled.
+  private def valuesOf(headers: List[(String, String)], name: String): List[String] =
+    headers.filter(_._1.equalsIgnoreCase(name)).map(_._2)
+
+  // The header a scheme that places its credential in one declares, or null.
+  private def declaredHeader(scheme: JMap[String, Object]): String = {
+    val auth = Option(map(scheme.get("auth"))).getOrElse(om())
+    val where = auth.get("in") match { case s: String => s; case _ => "header" }
+    if ("hmac" == kindOf(scheme) || "header" != where) null
+    else auth.get("name") match { case s: String if s.nonEmpty => s; case _ => "Authorization" }
+  }
+
   private def firstSigns(config: JMap[String, Object]): Boolean =
     (if (FIRST != null) schemesOf(FIRST) else Option(firstScheme(config)).toList).exists(s => "hmac" == kindOf(s))
 
@@ -116,6 +144,25 @@ object SdkConstructionTestMain {
   private def client(opts: JMap[String, Object]): ProjectNameSDK =
     new ProjectNameSDK(SdkTestSupport.atPath(opts))
 
+  // The active feature that resolves the credential, in these options.
+  private def resolver(options: JMap[String, Object]): Option[String] =
+    List("secrets", "station").find(name =>
+      java.lang.Boolean.TRUE == OptionUtility.walk(options, OptionUtility.featurePath(name, "active")))
+
+  // Why a config that starts such a feature leaves the keyless tests nothing to prove.
+  private def resolved(): Option[String] =
+    resolver(client(om("base" -> BASE, "auth" -> authOff())).options())
+      .map(name => "keyless: skipped, the " + name + " feature resolves the credential")
+
+  private def station(rep: SdkTestReport): Unit = {
+    def at(active: java.lang.Boolean) =
+      SdkTestSupport.atPath(om("feature" -> om("station" -> om("active" -> active))))
+    rep.check("station.resolver", resolver(at(java.lang.Boolean.TRUE)).contains("station"),
+      "an active station resolves nothing")
+    rep.check("station.off", resolver(at(java.lang.Boolean.FALSE)).isEmpty,
+      "a station switched off resolves the credential")
+  }
+
   // The error construction gives these options, or null for a client.
   private def refusal(opts: JMap[String, Object]): SdkError =
     try { new ProjectNameSDK(opts); null }
@@ -142,6 +189,12 @@ object SdkConstructionTestMain {
     if (firstSigns(config)) {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
+    }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
     }
     if (keyed(options)) {
       println("keyless: skipped, this SDK's config sets a credential")
@@ -222,17 +275,21 @@ object SdkConstructionTestMain {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
+    }
     if (keyed(options)) {
       println("keyless: skipped, this SDK's config sets a credential")
       return
     }
 
-    // What the transport was given last, by lower-cased name.
-    val wire = new LinkedHashMap[String, String]()
+    // The headers the transport was given last, as spelled.
+    var wire: List[(String, String)] = Nil
     val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, fetchdef) => {
-      wire.clear()
-      Option(map(fetchdef.get("headers"))).foreach(_.forEach((name, value) =>
-        wire.put(name.toLowerCase(java.util.Locale.ROOT), String.valueOf(value))))
+      wire = headersIn(fetchdef)
       om("status" -> Integer.valueOf(401), "statusText" -> "Unauthorized",
         "headers" -> om("content-type" -> "application/json"),
         "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
@@ -264,6 +321,7 @@ object SdkConstructionTestMain {
       if (want == got) println(line)
     }
 
+    val keys = if (needs.isEmpty) SdkTestSupport.credential("k1") else holding(needs, "k1")
     rep.scope("keyless.401") {
       val bare = "request: 401: Unauthorized"
       val named = needs.mkString(" and ")
@@ -282,14 +340,15 @@ object SdkConstructionTestMain {
         said("keyless.401.off", bare + ": auth is switched off for this client",
           answer(om("auth" -> authOff())), "keyless: 401 with auth off says so")
       }
-      val keyed = answer(if (needs.isEmpty) SdkTestSupport.credential("k1") else holding(needs, "k1"))
+      val keyed = answer(keys)
       said("keyless.401.keyed", bare, keyed, "keyless: 401 with a credential reads " + keyed)
     }
     if (credential.nonEmpty) return
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option. A set of several
-    // schemes has no one name.
+    // The caller's own header under the scheme's name, in lower case and with its
+    // first letter upper case: it goes out where the client places no credential
+    // and gives way to the one it places, one header either way, and the refusal
+    // names no option. A set of several schemes has no one name.
     val lone = FIRST == null || 1 == schemesOf(FIRST).size
     val auth = Option(if (FIRST == null) null else schemesOf(FIRST).headOption.map(s => map(s.get("auth"))).orNull)
       .orElse(Option(map(options.get("auth")))).getOrElse(om())
@@ -303,27 +362,110 @@ object SdkConstructionTestMain {
       println("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
-    val own = lower.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + lower.substring(1)
     rep.scope("keyless.own") {
       val bare = "request: 401: Unauthorized"
       var sent = 0
+      var replaced = 0
       var read = 0
-      var removed = 0
-      for (quiet <- List(false, true)) {
-        val set = om("headers" -> om(own -> "OWN01"))
-        if (quiet) set.put("auth", authOff())
-        val got = answer(set)
-        if ("OWN01" == wire.get(lower)) {
-          sent += 1
-          rep.eq("keyless.own.bare", bare, got)
-          if (bare == got) read += 1
-        } else {
-          removed += 1
-          rep.check("keyless.own.removed", needs.isEmpty || got.startsWith(bare + ": "), got)
-        }
+      for (own <- spellings(lower); (set, held) <- List((om(), false), (om("auth" -> authOff()), false), (keys, true))) {
+        val got = answer(over(set, "headers" -> om(own -> "OWN01")))
+        val values = valuesOf(wire, lower)
+        rep.eqI("keyless.own.once", 1, values.size)
+        rep.check("keyless.own.value", held != values.contains("OWN01"), own + " with " + set + ": " + wire)
+        rep.eq("keyless.own.bare", bare, got)
+        if (held) replaced += 1 else sent += 1
+        if (bare == got) read += 1
       }
-      if (rep.failures.isEmpty) println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read +
-        (if (0 < removed) ", removed " + removed else ""))
+      if (rep.failures.isEmpty) println("keyless: 401 with the caller's own header: sent " + sent + ", replaced " +
+        replaced + ", bare " + read)
+    }
+  }
+
+  // The client of these options, and the headers of one direct call it makes, as spelled.
+  private def headersOf(rep: SdkTestReport, options: JMap[String, Object],
+      args: (String, Object)*): (ProjectNameSDK, List[(String, String)]) = {
+    val sent = new ArrayList[List[(String, String)]]()
+    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, fetchdef) => {
+      sent.add(headersIn(fetchdef))
+      om("status" -> Integer.valueOf(200), "ok" -> java.lang.Boolean.TRUE,
+        "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
+    }
+    val sdk = client(over(options, "base" -> BASE, "utility" -> om("fetcher" -> fetcher)))
+    val res = sdk.direct(over(om("path" -> "/probe", "method" -> "GET"), args*))
+    rep.check("headersOf.ok", java.lang.Boolean.TRUE == res.get("ok") && 1 == sent.size(),
+      "the request failed: " + res.get("err") + ", " + sent.size() + " sent")
+    (sdk, if (sent.isEmpty) Nil else sent.get(0))
+  }
+
+  // auth.name moves the credential of a set of one scheme. The caller's header
+  // under either name goes out where the client places none, and is a value to
+  // clean; both names give way to a credential the client places.
+  private def renamedHeader(rep: SdkTestReport): Unit = {
+    val config = Config.makeConfig()
+    val header = if (1 == schemesOf(FIRST).size) declaredHeader(schemesOf(FIRST).head) else null
+    if (header == null || keyed(configured(config))) {
+      println("SKIP renamed: the first set of this SDK places no one header a client could rename")
+      return
+    }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
+    }
+    val fails = rep.failures.size()
+    val renamed = "X-App-Id"
+    val without = om("auth" -> om("name" -> renamed, "active" -> java.lang.Boolean.FALSE)) ::
+      (if (firstRequired(config).isEmpty) List(om("auth" -> om("name" -> renamed))) else Nil)
+    var sent = 0
+    var replaced = 0
+    rep.scope("renamed") {
+      for (own <- spellings(header) ++ spellings(renamed)) {
+        val caller = om(own -> "RENAMED01")
+        for (options <- without) {
+          val (sdk, wire) = headersOf(rep, over(options, "headers" -> caller))
+          rep.check("renamed.sent", List(own) == wire.filter(_._2.contains("RENAMED01")).map(_._1),
+            own + " did not go out once with " + options + ": " + wire)
+          val cleaned = sdk.getUtility().clean(sdk.getRootCtx(), "RENAMED01")
+          rep.check("renamed.clean", !String.valueOf(cleaned).contains("RENAMED01"),
+            own + " went out unregistered: " + cleaned)
+          sent += 1
+        }
+        val options = over(holding(firstNeeds(config), "KEYED01"), "headers" -> caller)
+        SdkTestSupport.place(options, "auth.name", renamed)
+        val wire = headersOf(rep, options)._2
+        rep.check("renamed.replaced", !wire.exists(_._2.contains("RENAMED01")),
+          own + " went out beside the credential: " + wire)
+        rep.eqI("renamed.once", 1, valuesOf(wire, renamed).size)
+        replaced += 1
+      }
+    }
+    if (fails == rep.failures.size()) {
+      println("renamed: the caller's header went out " + sent + " time(s) and gave way " + replaced + " time(s)")
+    }
+  }
+
+  // A client's header replaces the default of the same name, so one goes out.
+  private def defaultHeaders(rep: SdkTestReport): Unit = rep.scope("defaultheaders") {
+    val defaults = Option(map(configured(Config.sharedConfig()).get("headers"))).getOrElse(om())
+    for (name <- defaults.keySet().toArray(Array.empty[String]).toList; own <- spellings(name)) {
+      val wire = headersOf(rep, om("auth" -> authOff(), "headers" -> om(own -> "CLIENT01")))._2
+      rep.check("defaultheaders.once", List("CLIENT01") == valuesOf(wire, name), own + ": " + wire)
+    }
+  }
+
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
+  private def directHeaders(rep: SdkTestReport): Unit = rep.scope("directheaders") {
+    val switchedOff = om("auth" -> authOff())
+    val declared = schemesOf(FIRST).headOption.flatMap(s => Option(declaredHeader(s))).toList
+    val keyed = declared.filter(_ => 1 == schemesOf(FIRST).size)
+      .map(name => (name, holding(firstNeeds(Config.makeConfig()), "KEYED01")))
+    for ((name, options) <- ("x-probe-a" :: declared).map(name => (name, switchedOff)) ++ keyed;
+         (own, call) <- spellings(name).zip(spellings(name).reverse)) {
+      val wire = headersOf(rep, over(options, "headers" -> om(own -> "CLIENT01")),
+        "headers" -> om(call -> "CALL01"))._2
+      rep.check("directheaders.once", List("CALL01") == valuesOf(wire, name), call + " over " + own + ": " + wire)
     }
   }
 
@@ -820,12 +962,11 @@ object SdkConstructionTestMain {
     keys
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   private def quietly(options: JMap[String, Object]): JMap[String, Object] = {
-    if (hasFeature("secrets")) {
-      SdkTestSupport.place(options, SdkTestSupport.pathOf("feature.secrets.active"), java.lang.Boolean.FALSE)
-    }
+    List("secrets", "station").filter(hasFeature).foreach(name =>
+      SdkTestSupport.place(options, SdkTestSupport.pathOf("feature." + name + ".active"), java.lang.Boolean.FALSE))
     options
   }
 
@@ -833,12 +974,16 @@ object SdkConstructionTestMain {
   private def buildable(set: JMap[String, Object]): Boolean =
     !setSigns(set) || hasFeature("hmac") || strings(set.get("credential")).isEmpty
 
-  // The message of a request the server refused as unauthorized, for a client of these options.
-  private def answer401(rep: SdkTestReport, options: JMap[String, Object]): String = {
-    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, _) =>
+  // The message of a request the server refused as unauthorized, and the headers
+  // it carried as spelled, for a client of these options.
+  private def answer401(rep: SdkTestReport, options: JMap[String, Object]): (String, List[(String, String)]) = {
+    var wire: List[(String, String)] = Nil
+    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, fetchdef) => {
+      wire = headersIn(fetchdef)
       om("status" -> Integer.valueOf(401), "statusText" -> "Unauthorized",
         "headers" -> om("content-type" -> "application/json"),
         "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
+    }
     val opts = om("base" -> BASE, "utility" -> om("fetcher" -> fetcher))
     opts.putAll(options)
     val sdk = client(opts)
@@ -850,10 +995,10 @@ object SdkConstructionTestMain {
     utility.makeRequest(ctx)
     utility.makeResponse(ctx)
     rep.eqI("answer401.status", 401, ctx.result.status)
-    ctx.result.err match {
+    (ctx.result.err match {
       case e: SdkError => e.msg
       case other => String.valueOf(other)
-    }
+    }, wire)
   }
 
   // A set is named by its schemes' declared names joined by +, in any order; a
@@ -1065,9 +1210,69 @@ object SdkConstructionTestMain {
     }
   }
 
+  // The options of a client naming a set, with the caller's header beside its keys.
+  private def calling(set: JMap[String, Object], own: String, keys: JMap[String, Object]): JMap[String, Object] =
+    over(keys, "auth" -> authOf(nameOf(set)), "headers" -> om(own -> "CALLER01"))
+
+  // In a set of several, the caller's header stands in for the scheme it names
+  // and goes out beside the credentials of the others. Under the first set's
+  // name it gives way to another set, and goes out where that one sends nothing.
+  private def setCallerHeader(rep: SdkTestReport): Unit = {
+    val firsts = schemesOf(FIRST).flatMap(s => Option(declaredHeader(s)))
+    val placing = SETS.filter(s => strings(s.get("credential")).isEmpty &&
+      schemesOf(s).forall(x => List("apikey", "bearer", "basic").contains(kindOf(x))))
+    val several = placing.filter(s => 1 < schemesOf(s).size)
+    val others = placing.filter(s => (s ne FIRST) && firsts.nonEmpty && !schemesOf(s).exists(x =>
+      firsts.exists(name => name.equalsIgnoreCase(declaredHeader(x)))))
+    if (several.isEmpty && others.isEmpty) {
+      println("SKIP sets: no set of this SDK leaves a header for the caller to set")
+      return
+    }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
+    }
+    val fails = rep.failures.size()
+    var beside = 0
+    var dropped = 0
+    var kept = 0
+    rep.scope("sets.caller") {
+      for (set <- several; scheme <- schemesOf(set)) {
+        val rest = schemesOf(set).filter(x => x ne scheme)
+        val keys = om()
+        rest.foreach(x => keys.putAll(SdkTestSupport.credential("SETKEY01", null, x)))
+        for (own <- Option(declaredHeader(scheme)).toList.flatMap(name => spellings(name))) {
+          val (said, wire) = answer401(rep, calling(set, own, keys))
+          rep.check("sets.caller.sent", List("CALLER01") == valuesOf(wire, own), nameOf(set) + ": " + wire)
+          for (name <- rest.flatMap(x => Option(declaredHeader(x)))) {
+            rep.check("sets.caller.beside", 1 == valuesOf(wire, name).size,
+              nameOf(set) + ": beside " + own + ": " + wire)
+          }
+          rep.eq("sets.caller.bare", "request: 401: Unauthorized", said)
+          beside += 1
+        }
+      }
+      for (set <- others; own <- firsts.flatMap(name => spellings(name))) {
+        val gave = answer401(rep, calling(set, own, keysOf(set)))._2
+        rep.check("sets.caller.dropped", valuesOf(gave, own).isEmpty, nameOf(set) + ": beside the set: " + gave)
+        dropped += 1
+        val wire = answer401(rep, calling(set, own, om()))._2
+        rep.check("sets.caller.kept", List("CALLER01") == valuesOf(wire, own), nameOf(set) + ": " + wire)
+        kept += 1
+      }
+    }
+    if (fails == rep.failures.size()) {
+      println("sets: the caller's header went out beside " + beside + " credential(s), gave way to " + dropped +
+        " other set(s), and went out for " + kept + " that sent none")
+    }
+  }
+
   // A set whose scheme needs a feature that is off, the signer or the secrets
   // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.
+  // The caller's own header under the scheme's name goes out in its place.
   private def setFeature(rep: SdkTestReport): Unit = {
     val needing = SETS.filter(s => schemesOf(s).exists(_.get("feature") != null) && nameOf(s).nonEmpty)
     if (needing.isEmpty) {
@@ -1077,6 +1282,7 @@ object SdkConstructionTestMain {
     val fails = rep.failures.size()
     var named = 0
     var refused = 0
+    var stood = 0
     rep.scope("sets.feature") {
       for (set <- needing) {
         val signs = setSigns(set)
@@ -1092,16 +1298,26 @@ object SdkConstructionTestMain {
           refused += 1
         }
         else {
-          val said = answer401(rep, options)
+          val said = answer401(rep, options)._1
           for (scheme <- schemesOf(set) if scheme.get("feature") != null) {
             rep.check("sets.feature.named", said.contains("the " + scheme.get("feature") + " feature is not active"), said)
           }
           named += 1
+          val lone = if (1 == schemesOf(set).size) schemesOf(set) else Nil
+          val headers = lone.flatMap(scheme => (if (signs) OptionUtility.walk(scheme, "hmac.header")
+            else declaredHeader(scheme)) match { case name: String => spellings(name); case _ => Nil })
+          for (own <- headers) {
+            val (bare, wire) = answer401(rep, over(options, "headers" -> om(own -> "CALLER01")))
+            rep.eq("sets.feature.bare", "request: 401: Unauthorized", bare)
+            rep.check("sets.feature.sent", List("CALLER01") == valuesOf(wire, own), nameOf(set) + ": " + wire)
+            stood += 1
+          }
         }
       }
     }
     if (fails == rep.failures.size()) {
-      println("features: " + named + " set(s) constructed with a feature off and a 401 named it, " + refused + " refused")
+      println("features: " + named + " set(s) constructed with a feature off and a 401 named it, " + refused +
+        " refused, the caller's header sent for one on " + stood + " request(s)")
     }
   }
 }

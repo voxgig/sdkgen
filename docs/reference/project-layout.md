@@ -181,7 +181,7 @@ section whose part is left out is written in neutral prose with no code.
 | `errors.entity` | a function from an entity's example call to the error handling section's example | the section shows no entity example |
 | `errors.direct` | the `direct` paragraph and its example, as text or as a function of the direct route | required where `errors` is given |
 | `explanation.featureKind` | the paragraph on what a feature is in the language | required where `explanation` is given |
-| `explanation.entityState` | a function from an entity's example to the paragraph on entity state | the paragraph is left out |
+| `explanation.entityState` | a function from an entity's example, with the match that the entity then holds, to the paragraph on entity state | the paragraph is left out |
 | `explanation.direct` | the paragraph on `direct` and `prepare` | the neutral paragraph |
 | `station` | flags for what the language's station port does, functions for its install, loader and bootstrap lines, and the names of the client's `options` and `prepare` methods; `port: false` leaves the section out | the section is written with each flag at its default, naming `options()` and `prepare()` |
 | `intro.rank` | the target's place among those that can write the root README's first example, lowest first | the target never writes it |

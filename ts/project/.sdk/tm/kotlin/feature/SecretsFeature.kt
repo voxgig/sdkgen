@@ -23,10 +23,14 @@ import KOTLINPACKAGE.feature.secrets.sekreto.checkname
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.cookieKeep
+import KOTLINPACKAGE.utility.dropCallerHeaders
+import KOTLINPACKAGE.utility.dropHeaders
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.getOnlyRefusal
+import KOTLINPACKAGE.utility.ownHeaders
 import KOTLINPACKAGE.utility.resolveLocation
+import KOTLINPACKAGE.utility.schemeHeaders
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
@@ -159,10 +163,6 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var declared: Boolean = false
   private var target: Map<String, Any?>? = null
   private var lone: Boolean = true
-  private var basic: Boolean = false
-  private var where: String = "header"
-  private var credname: String = "Authorization"
-  private var prefix: String = ""
   private var tokenid: String? = null
 
   // Each record the chain is asked for, by its option's id, in the set's
@@ -262,13 +262,6 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.target = target
     this.lone = 1 == schemes.size
     this.declared = Option.configOption(ctx, Option.OPTION["auth"]) is Map<*, *>
-    this.basic = "basic" == target?.get("kind")
-    val auth = target?.get("auth") as? Map<*, *>
-    val where = auth?.get("in")
-    this.where = if ("query" == where || "cookie" == where) where.toString() else "header"
-    val credname = auth?.get("name")
-    this.credname = if (credname is String && "" != credname) credname else "Authorization"
-    this.prefix = auth?.get("prefix") as? String ?: ""
     this.tokenid = Option.slotId(target)
 
     if (!this.active) {
@@ -629,6 +622,14 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     if (null != ie) {
       throw ie
     }
+
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    val own = ownHeaders(ctx)
+    val owned = owns(own, this.target)
+    if (this.lone && owned) {
+      return inner(ctx, url, fetchdef)
+    }
     resolve()
     renew()
 
@@ -637,14 +638,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
-    var sendurl = url
-    val token = getcred()
-    if ("" != token) {
-      sendurl = reauth(sendurl, fetchdef, token)
-    }
-    sendurl = replace(sendurl, fetchdef)
+    val sendurl = place(own, url, fetchdef)
 
-    if (null == this.exchange) {
+    // A refusal of the call's own credential is not one of an expired token.
+    if (null == this.exchange || owned) {
       return inner(ctx, sendurl, fetchdef)
     }
 
@@ -720,7 +717,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         }
       }
 
-      sendurl = reauth(sendurl, fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, this.target, token)
 
       attempt++
     }
@@ -738,77 +735,75 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return this.lock.withLock { this.cred }
   }
 
-  // Where prepareAuth placed the credential the API refused: a header, the
-  // query of the URL sent again, or the cookie. A set of one scheme takes the
-  // client's auth.name and auth.prefix options; several, the scheme's own.
-  private fun reauth(url: String, fetchdef: MutableMap<String, Any?>, token: String): String {
+  // Puts what the chain resolved, and the exchange bought, where prepareAuth
+  // placed each scheme's credential: the token held for the scheme it goes
+  // to, each other scheme's record. The hmac feature reads a signing scheme's
+  // records itself, beneath this wrapper.
+  private fun place(own: List<String>, url: String, fetchdef: MutableMap<String, Any?>): String {
+    val signing = true == Option.featureOption(this.rootctx, "hmac", "active")
+    val tokens = mutableListOf<Pair<Map<String, Any?>, String>>()
+    val lacking = mutableListOf<Map<String, Any?>>()
+    for (scheme in Option.setSchemes(Option.declaredSet(this.rootctx))) {
+      val signs = "hmac" == scheme["kind"]
+      if ((signs && signing) || owns(own, scheme)) {
+        continue
+      }
+      val token = if (scheme["name"] == this.target?.get("name")) getcred()
+        else if (signs) ""
+        else Option.slotId(scheme)?.let { id -> this.lock.withLock { this.held[id] } } ?: ""
+      if ("" == token) lacking.add(scheme) else tokens.add(scheme to token)
+    }
+
+    val headers = Helpers.toMapAny(fetchdef["headers"])
+    if (tokens.isNotEmpty() && authon() && headers != null) {
+      dropCallerHeaders(this.rootctx, headers, own, lacking)
+    }
+    var sendurl = url
+    for ((scheme, token) in tokens) {
+      sendurl = reauth(sendurl, fetchdef, scheme, token)
+    }
+    return sendurl
+  }
+
+  // Whether a call's own headers hold the one a scheme's credential goes in.
+  private fun owns(own: List<String>, scheme: Map<String, Any?>?): Boolean =
+    scheme != null && schemeHeaders(this.rootctx, listOf(scheme), this.lone).any { it in own }
+
+  // A scheme's credential where prepareAuth places it: a header, the query of
+  // the URL sent, or the cookie. A set of one scheme takes the client's
+  // auth.name and auth.prefix options; several, the scheme's own.
+  private fun reauth(url: String, fetchdef: MutableMap<String, Any?>, scheme: Map<String, Any?>?,
+    token: String): String {
     // Auth switched off means NO credential, the same answer prepareAuth
     // gives. Reached defensively - withrefresh does not retry at all when
     // auth is off - but this is the function that writes the credential, so
     // it is where the rule has to hold.
     val on = authon()
+    val auth = scheme?.get("auth") as? Map<*, *>
     val given = if (this.lone) Option.option(this.rootctx, Option.OPTION["auth.name"]) else null
-    val name = if (given is String && "" != given) given else this.credname
-    val prefix = if (this.lone) Option.option(this.rootctx, Option.OPTION["auth.prefix"]) as? String ?: ""
-      else this.prefix
-    return place(url, fetchdef, this.where, name, prefix, if (on) (if (this.basic) pair(token) else token) else null)
-  }
+    val name = listOf(given, auth?.get("name")).filterIsInstance<String>().firstOrNull { "" != it } ?: "Authorization"
+    val prefix = (if (this.lone) Option.option(this.rootctx, Option.OPTION["auth.prefix"]) else auth?.get("prefix"))
+      as? String ?: ""
+    val value = if (!on) null else if ("basic" == scheme?.get("kind")) pair(scheme, token) else token
 
-  // The set's other credentials the chain resolved, placed as prepareAuth
-  // places each: it placed the options' values, before this resolution.
-  private fun replace(url: String, fetchdef: MutableMap<String, Any?>): String {
-    if (this.lone || !authon()) {
-      return url
-    }
-    var sendurl = url
-    for (scheme in Option.setSchemes(Option.authSet(this.rootctx))) {
-      if ("hmac" == scheme["kind"] || scheme["name"] == this.target?.get("name")) {
-        continue
-      }
-      var value = Option.slotId(scheme)?.let { id -> this.lock.withLock { this.held[id] } } ?: ""
-      if ("" == value) {
-        continue
-      }
-      if ("basic" == scheme["kind"]) {
-        val pass = Option.heldOption(this.rootctx, Option.slotId(scheme, "pass")) as? String ?: ""
-        value = Base64.getEncoder().encodeToString("$value:$pass".toByteArray(Charsets.UTF_8))
-        register(value)
-      }
-      val auth = scheme["auth"] as? Map<*, *>
-      val where = auth?.get("in")
-      sendurl = place(sendurl, fetchdef, if ("query" == where || "cookie" == where) where.toString() else "header",
-        auth?.get("name") as? String ?: "", auth?.get("prefix") as? String ?: "", value)
-    }
-    return sendurl
-  }
-
-  // A credential where prepareAuth places one, or with none, removed: a header,
-  // lower-cased and with any prefix space-joined, the query, or the cookie.
-  private fun place(url: String, fetchdef: MutableMap<String, Any?>, where: String, name: String,
-    prefix: String, value: String?): String {
+    val where = auth?.get("in")
     if ("query" == where) {
       return requery(url, name, value)
     }
-
     val headers = Helpers.toMapAny(fetchdef["headers"]) ?: return url
-
     if ("cookie" == where) {
       recookie(headers, name, value)
-      return url
-    }
-
-    val header = name.lowercase()
-    if (value == null) {
-      headers.remove(header)
-    } else {
-      headers[header] = if ("" != prefix) "$prefix $value" else value
+    } else if (value != null) {
+      // The header prepareAuth wrote, lower-cased.
+      dropHeaders(headers, listOf(name))
+      headers[name.lowercase()] = if ("" != prefix) "$prefix $value" else value
     }
     return url
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.
-  private fun pair(token: String): String {
-    val pass = Option.heldOption(this.rootctx, Option.slotId(this.target, "pass")) as? String ?: ""
+  private fun pair(scheme: Map<String, Any?>, token: String): String {
+    val pass = Option.heldOption(this.rootctx, Option.slotId(scheme, "pass")) as? String ?: ""
     val pair = Base64.getEncoder().encodeToString("$token:$pass".toByteArray(Charsets.UTF_8))
     register(pair)
     return pair

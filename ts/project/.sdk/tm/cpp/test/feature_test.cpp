@@ -3,7 +3,9 @@
 // harness (mirrors java test/FeatureTest.java). Each block runs only when
 // its feature is present in this SDK.
 
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <regex>
 #include <thread>
@@ -465,6 +467,32 @@ static void timeout_msZeroDisables() {
   if (!have({"timeout"})) return;
   auto h = fhMake(nullptr, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(0)}}))});
   ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success");
+}
+
+// The attempt the deadline gave up on is priced with no answer to read.
+static void timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+  if (!have({"timeout", "cost", "retry"})) return;
+  auto sent = std::make_shared<std::atomic<int>>(0);
+  std::promise<void> release;
+  std::shared_future<void> released = release.get_future().share();
+  FetcherFn server = [sent, released](CtxPtr, const std::string&, const Value&) -> Value {
+    if (1 == ++*sent) released.wait();
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"x-cost", Value("2")}}));
+  };
+  auto f = std::make_shared<CostFeature>();
+  auto h = fhMake(server,
+      {FF(f, fhMap({{"header", Value("x-cost")}, {"perUnit", Value(1)}, {"unit", Value(5)}})),
+       FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(250)}})),
+       FF(std::make_shared<RetryFeature>(), fhMap({{"retries", Value(1)}, {"minDelay", Value(0)}}))});
+  // The held attempt goes on reading the client after this test.
+  static std::vector<decltype(h)> keep;
+  keep.push_back(h);
+  FhOpResult res = h->op(fhOp("load"));
+  release.set_value();
+  ASSERT_TRUE(res.ok, "expected the second attempt to answer");
+  ASSERT_EQ_VAL(getp(f->last, "source"), Value("header"), "expected the answered attempt's source");
+  ASSERT_EQ_VAL(getp(f->last, "amount"), Value(7.0), "expected both attempts' prices");
+  ASSERT_EQ_VAL(getp(f->last, "attempts"), Value(2), "expected 2 attempts");
 }
 
 static void timeout_inactiveDoesNotWrap() {
@@ -1917,6 +1945,7 @@ int main() {
   T_RUN(timeout_lateFailureTimesOut);
   T_RUN(timeout_fastRequestPasses);
   T_RUN(timeout_msZeroDisables);
+  T_RUN(timeout_costNamesTheSourceOfAnAnsweredAttempt);
   T_RUN(timeout_inactiveDoesNotWrap);
 
   T_RUN(ratelimit_throttlesOnceBurstSpent);

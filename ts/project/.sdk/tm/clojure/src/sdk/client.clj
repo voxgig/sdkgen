@@ -140,8 +140,8 @@
 (defn prepare [client fetchargs]
   (let [utility (core/client-utility client)
         fetchargs (or fetchargs (vs/jm))
-        ctrl (let [c (core/to-map (vs/getprop fetchargs "ctrl"))] (if c c (vs/jm)))
-        ctx (core/make-context (vs/jm "opname" "prepare" "ctrl" ctrl) (core/client-root-ctx client))
+        ctx (core/make-context (vs/jm "opname" "prepare" "ctrl" (core/direct-ctrl fetchargs))
+                               (core/client-root-ctx client))
         path0 (vs/getprop fetchargs "path")
         path (if (string? path0) path0 "")
         method0 (vs/getprop fetchargs "method")
@@ -161,10 +161,6 @@
                                     "path" path "method" method "params" params "query" query
                                     "headers" headers "body" (vs/getprop fetchargs "body") "step" "start"))]
     (core/oset! ctx :spec spec)
-    (let [uh (vs/getprop fetchargs "headers")]
-      (when (vs/ismap uh)
-        (doseq [item (or (vs/items uh) [])]
-          (.put ^java.util.Map (core/oget spec :headers) (vs/getprop item 0) (vs/getprop item 1)))))
     ;; A raw request has no point to declare its response type, so it asks
     ;; for the JSON it reads: an API that negotiates on Accept otherwise
     ;; answers in its own default format. A caller's own accept wins.
@@ -202,8 +198,8 @@
     (if (:err pr)
       (vs/jm "ok" false "err" (core/ucall (core/client-root-ctx client) :clean (:err pr)))
       (let [fetchdef (:fd pr)
-            ctrl (let [c (core/to-map (vs/getprop fetchargs "ctrl"))] (if c c (vs/jm)))
-            ctx (core/make-context (vs/jm "opname" "direct" "ctrl" ctrl) (core/client-root-ctx client))
+            ctx (core/make-context (vs/jm "opname" "direct" "ctrl" (core/direct-ctrl fetchargs))
+                                   (core/client-root-ctx client))
             url (or (vs/getprop fetchdef "url") "")
             [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
         (cond

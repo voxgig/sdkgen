@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeOptions do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Clean, Utility}
+  alias ProjectName.{Clean, PrepareHeaders, Utility}
   alias ProjectName.Option, as: O
 
   @clean ["active", "keys", "values", "mask", "hint", "min"]
@@ -173,7 +173,11 @@ defmodule ProjectName.MakeOptions do
     # CLONE the config side: `config` is a process-wide singleton
     # (ProjectName.Config.shared_config) and the overlay keeps the maps it does
     # not replace, so one client's options would reach every later client.
-    merged = overlay(S.clone(cfgopts), opts)
+    beneath = S.clone(cfgopts)
+    # A header of the caller's replaces the default of its name in any case.
+    own = S.keysof(read(opts, "headers"))
+    PrepareHeaders.drop_headers(read(beneath, "headers"), Enum.map(own, &String.downcase/1))
+    merged = overlay(beneath, opts)
 
     Enum.each(@typed, fn entry ->
       if not O.present?(merged, entry["path"]), do: place(merged, entry["path"], H.deep(entry["default"]))

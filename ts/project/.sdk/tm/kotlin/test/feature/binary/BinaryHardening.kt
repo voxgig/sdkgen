@@ -765,6 +765,48 @@ internal class BinaryHardening(private val t: BinaryTest) {
           assertTrue(caller.closed.get(), "the caller's stream was not closed")
         }
 
+        add("a read that lands after its call has ended is not reported") {
+          val asked = CountDownLatch(1)
+          val land = CountDownLatch(1)
+          val held = object : InputStream() {
+            private var reads = 0
+
+            override fun read() = throw UnsupportedOperationException()
+
+            override fun read(buf: ByteArray, off: Int, len: Int): Int {
+              if (2 == ++this.reads) {
+                asked.countDown()
+                land.await(30, TimeUnit.SECONDS)
+              }
+              return minOf(len, 1024)
+            }
+          }
+          lateinit var reading: CompletableFuture<Void>
+          val early = BiFunction<String, MutableMap<String, Any?>, Any?> { _, def ->
+            reading = CompletableFuture.runAsync {
+              try {
+                (def["body"] as InputStream).readNBytes(2048)
+              } catch (err: IOException) {
+                // The call was over.
+              }
+            }
+            asked.await(30, TimeUnit.SECONDS)
+            answer(413, map("content-type", "application/json"), "{}")
+          }
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", early)))
+          val reports = AtomicInteger()
+          val progress: (Map<String, Any?>) -> Unit = { reports.incrementAndGet() }
+          assertEquals(413, t.refused {
+            t.H(sdk, write).put(sdk.binary.stream(held), null, map("progress", progress))
+          }.status)
+          val during = reports.get()
+          // Reports come at most ten a second.
+          Thread.sleep(150)
+          land.countDown()
+          reading.get(30, TimeUnit.SECONDS)
+          assertEquals("1, 1", "$during, ${reports.get()}")
+        }
+
         add("H19: a slow transport holds the upload back") {
           val produced = AtomicInteger()
           var seen = -1

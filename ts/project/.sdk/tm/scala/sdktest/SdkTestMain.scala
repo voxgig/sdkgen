@@ -487,6 +487,21 @@ object SdkTestMain {
       check("timeout.zero", h.op(fhOp("load")).ok, "expected ok") }
     { val h = fhMake(null, fhF(new TimeoutFeature(), om("active" -> B(false))))
       check("timeout.inactive", h.op(fhOp("load")).ok, "expected ok") }
+    // The attempt the deadline gave up on is priced with no answer to read.
+    { val f = new CostFeature(); val release = new java.util.concurrent.CountDownLatch(1)
+      val sent = new java.util.concurrent.atomic.AtomicInteger()
+      val srv: FetcherFn = (c, u, fd) => {
+        if (1 == sent.incrementAndGet()) release.await()
+        fhResponse(200, om("ok" -> B(true)), om("x-cost" -> "2"))
+      }
+      val h = fhMake(srv, fhF(f, om("header" -> "x-cost", "perUnit" -> I(1), "unit" -> I(5))),
+        fhF(new TimeoutFeature(), om("ms" -> I(250))), fhF(new RetryFeature(), om("retries" -> I(1), "minDelay" -> I(0))))
+      val r = h.op(fhOp("load")); release.countDown()
+      check("timeout.source.ok", r.ok, "err=" + r.err)
+      eq("timeout.source", "header 7.0 2", f.last.source + " " + f.last.amount + " " + f.last.attempts) }
+    { val explain = java.util.Collections.unmodifiableMap(om("mark" -> I(1)))
+      val r = fhMake(null, fhF(new TimeoutFeature(), om("ms" -> I(1000)))).op(fhOp("load").withCtrl(om("explain" -> explain)))
+      check("timeout.explain", r.ok, "err=" + r.err) }
   }
 
   private def testRatelimit(): Unit = {

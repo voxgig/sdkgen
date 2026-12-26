@@ -762,7 +762,7 @@ func sessionVerify(ctx *core.Context, state *sessionState, cursor *sourceCursor,
 
 func (f *BinaryFeature) sessionTransfer(dialect sessionDialect, phase string,
 	headers map[string]string) *core.Transfer {
-	return &core.Transfer{Direction: "write", Owner: f, Tick: func(bool) {},
+	return &core.Transfer{Direction: "write", Owner: f,
 		Session: &core.SessionStep{Dialect: dialect.Dialect(), Phase: phase, Headers: headers}}
 }
 

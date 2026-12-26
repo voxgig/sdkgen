@@ -162,7 +162,11 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   // (Config.sharedConfig), and the overlay keeps a map it does not replace,
   // so without this one client's options (headers, server, ...) are written
   // into the shared config and inherited by every client constructed afterwards.
-  opts = overlay(Struct.clone(cfgopts), opts) as MutableMap<String, Any?>
+  val beneath = Struct.clone(cfgopts)
+  // A header of the caller's replaces the default of its name in any case.
+  val own = (read(opts, "headers") as? Map<*, *>).orEmpty()
+  Helpers.toMapAny(read(beneath, "headers"))?.let { dropHeaders(it, own.keys.map { name -> name.toString() }) }
+  opts = overlay(beneath, opts) as MutableMap<String, Any?>
   for (entry in TYPED) {
     if (!Option.has(opts, entry.path)) {
       place(opts, entry.path, Struct.clone(entry.default))

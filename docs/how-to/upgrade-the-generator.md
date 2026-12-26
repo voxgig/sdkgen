@@ -5914,6 +5914,229 @@ which a client refuses where the project's model moves that option to
 another path, so the test failed before it searched anything. 5.4.1 sets
 each canary at the path the client reads.
 
+## Upgrade to 5.5.0
+
+5.5.0 changes what a generated SDK does with a call that times out and with a
+header you set yourself, and corrects documents that did not do what they print.
+Most projects need do nothing beyond [the safe path](#the-safe-path). Three kinds
+of code of your own can need an edit:
+
+- a feature that wraps the transport, where
+  [a timed out call](#a-timed-out-call-holds-nothing-its-attempt-wrote) runs its
+  attempt on another thread,
+- a README component that prints a mock client, which can need
+  [a seed](#expect-a-readme-test-to-run-a-mock-client-as-printed),
+- a JavaScript file that names a type of the `js` SDK, which needs
+  [the new name](#name-a-type-of-the-js-sdk-by-its-import).
+
+### A timed out call is charged to its operation
+
+The `cost` feature priced an attempt when its answer arrived. The `timeout`
+feature gives up on an attempt before that, so a call that timed out ended with
+nothing spent. Its attempt was charged when it landed, as a second call filed
+under `_.direct`, and an attempt that never landed was not charged at all. In
+`elixir` and `rb`, where the deadline ends the attempt, no timed out attempt was
+charged.
+
+An attempt that is still running when its operation ends is now charged at that
+moment, to that operation, at the price in `rates` or at `unit`. An answer that
+arrives later changes nothing. You can notice this where calls time out:
+
+- `total`, `ops` and `actors` hold the spend as soon as the call has failed,
+  and one request counts as one call.
+- `_.direct` holds the calls of `direct()` and `graphql()` alone.
+- With `overrun: 'deny'` a timed out call uses up its share of the budget, so
+  the next call can be refused where it was sent before.
+
+`py`, `php`, `perl`, `lua`, `rust`, `zig`, `c` and `ocaml` charged a timed out
+attempt to its operation already.
+
+### A timed out call holds nothing its attempt wrote
+
+In `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure` the
+`timeout` feature runs each attempt on another thread. An attempt that it gave
+up on went on writing to the call while your code read the error. The attempt
+now works on a copy of the call, and the call takes what it wrote only where
+the answer arrived in time.
+
+So the `explain` record of a call that timed out no longer holds what a feature
+inside the deadline wrote there, such as its `netsim` entry, and the headers on
+the error's request are the ones the call was prepared with.
+
+A feature of your own that wraps the transport in one of these targets reads
+its call from that copy, so two habits need a change:
+
+- State it finds by the context object itself is not there, because the copy is
+  another object. Keep it on the call's `out`, which the copy carries.
+- An object it keeps on `out` and changes in the wrapper is the same object in
+  the copy and in the call, so change it under a lock.
+
+### Tests without a credential skip where a feature supplies it
+
+Two tests of each target's construction suite build a client with no credential.
+One checks that its request carries none, or that construction refuses it, and
+the other reads what a `401` to it says. Where your project's model starts the
+`secrets` feature, or a `station` feature, that feature supplies the credential,
+so both tests could fail on an SDK with nothing wrong in it. They skip there,
+and each names the feature:
+
+```text
+keyless: skipped, the secrets feature resolves the credential
+```
+
+`test_data_keyless`, in the `test/test_keyless.py` of `py-data`, skips the same
+way. A test of the suite that needs a client the SDK refuses switches both
+features off for that client. If your project changed its copy of a construction
+test to get past this, take the change out.
+
+### An upload reports nothing after its call has ended
+
+A server can answer an upload before it has read all of it, with a `413` for
+example, and a transfer can be cancelled or run out of time while the transport
+is reading its source. That last read landed after the call had returned, and
+in `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `swift` and `clojure` it was
+still counted, so `progress` could be called once more. It now changes nothing.
+
+### Expect a test-mode example to seed the record it loads
+
+The example under "Use test mode" in each SDK target's README, and the one
+under "Offline unit testing" in the root README, now seed the mock client
+with the record that they load:
+
+```ts
+const client = DemoSDK.test({
+  entity: {
+    planet: {
+      '1': { id: 1 },
+    },
+  },
+})
+const planet = await client.Planet().load({ id: 1 })
+```
+
+In 5.4.1 most of them made a mock client that holds no record, and the
+TypeScript one in the root README seeded another id than the one it loads,
+so as printed they ended in a `404`. An id has the type that the model gives
+it, and the key of a record is text, as
+[the `test` feature](../reference/features.md#test) says.
+
+### Expect a README test to run a mock client as printed
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+put a seeded client in the place of a mock client that a block makes, and
+took a `404` for a pass. They now run such a block as it is printed, and a
+`404` fails it. `go` used to compile the block without running it. A project
+whose own README component prints a block that makes a mock client, and
+loads a record that the block does not seed, now has a failing README test,
+which quotes the block. Seed the record there, as the generated examples do.
+A block that uses the `client` a page made before it still runs against a
+seeded client, where a `404` passes.
+
+### Read the corrected documents
+
+These parts of a generated SDK's documents did not say what its code does. The
+code is the same, and the documents now agree with it:
+
+- **`REFERENCE.md`, "Field Usage by Operation"** marks each operation whose
+  call takes the field. It used to mark only an operation that gives the field a
+  type or a need of its own, so a field that every create requires showed `-`.
+- **`REFERENCE.md`, "Features"** switches on the features that start off, and
+  no other. Where every feature starts on, it has no such example.
+- **`REFERENCE.md` of `go`, `java`, `js`, `kotlin` and `ts`** shows the imports
+  that its examples use, and so does the root README's quick start in `go` and
+  `java`.
+- **The README of `ts` and `js`, "Entity instances are stateful"**, shows a
+  match that holds the id of the entity's parent too.
+- **`REFERENCE.md` of `ts`, an example that writes a file,** names the record
+  with `match()` where the record has no field for a parameter of the route.
+  With `data()`, as it was, the example did not compile.
+- **The README of `go-cli` and `go-mcp`** says of each credential variable what
+  the API's scheme does with it. Where the scheme signs a request, the secret is
+  the signing key and is never sent.
+
+### Name a type of the `js` SDK by its import
+
+The JSDoc types of the `js` SDK, in `src/DemoTypes.js`, belong to a module now.
+They used to be global to a project that checks the SDK's JavaScript, so an
+entity named `Blob` met the browser's own `Blob`. A file that named a type bare,
+as `{Planet}`, names it by the file that holds it:
+
+```js
+/** @type {import('@voxgig-sdk/demo-sdk-js/src/DemoTypes').Planet} */
+const planet = { id: 'p1', title: 'Mars' }
+```
+
+A list field is typed `Array<*>`, since TypeScript 7 refuses a plain `Array` in
+a checked file. The argument of `patch()` has the type of a patch, where it had
+the type of an update.
+
+### Expect a caller's credential header to go out in any case
+
+An application can set the header its API takes the credential in, such as
+`Authorization`, in the client's `headers` option. The client now compares
+that name without case. Earlier releases looked for the name in lower case
+alone, so two spellings of one header went two ways:
+
+| The client | `authorization` in `headers` | `Authorization` in `headers` |
+| --- | --- | --- |
+| Places no credential: it holds none, `auth.active` is `false`, or its scheme signs and the `hmac` feature is off | Goes out as set. It was removed. | Goes out as set, as before. |
+| Places a credential | Gives way to the credential, as before. | Gives way to the credential. The request held both. |
+
+So a client that holds no credential now sends an `authorization` header you
+give it, and the message of a `401` to that request no longer names an option
+that is not set. A client that places a credential sends one header under
+that name. To send a header of your own in place of the credential, leave the
+credential option unset, or pass the header on the call.
+
+In a set of several schemes, a header named as the header of a scheme that
+the client holds no credential for goes out beside the credentials of the
+others, where a lower-case one was removed. A header named as one of the
+API's first set gives way as soon as the client sends a credential of another
+set. [The model reference](../reference/model.md#sets-of-schemes) gives the
+rule. The client registers the value as a secret under any name the API
+declares, so no error or log line shows it, and a redirect to another origin
+does not carry it.
+
+A credential that the API takes in the query or in a cookie is placed as
+before.
+
+### Expect a direct call's `headers` to replace the client's in any case
+
+A header that you pass in the `headers` of `direct()` or `prepare()` now
+replaces the client's header of that name whatever the case of either, as a
+header of an entity operation's control does. Earlier releases compared the
+two names as written, so a request held both the client's `X-Trace` and the
+call's `x-trace`.
+
+The same holds for the header that carries the credential: one that you pass
+there goes out in place of the client's credential, as one in the call's
+control does. In 5.4.1 the credential replaced a lower-case `authorization`
+passed there, and an `Authorization` was in the request beside it.
+
+### Expect the client's `headers` to replace a default in any case
+
+A header that you set in the client's `headers` option now replaces the
+project's default header of that name whatever the case of either. The default
+is what the model's `main.kit.config.headers` sets, and in most projects it is
+`content-type` alone. Earlier releases compared the two names as written, so
+beside a `Content-Type` of yours the default went out too. In `rb` and `perl`
+the default was the one sent, and in `go` one of the two, by chance.
+
+### Expect the `secrets` feature to leave the header a call passes
+
+A call can pass the credential header itself: as a header argument that its
+operation declares, in the `headers` of its control argument, or in the
+`headers` of `direct()`. With the `secrets` feature active, that header now
+goes out as the call passed it, and the client buys no token when the API
+refuses it. Earlier releases replaced it with a credential of the client's:
+in most targets on every request, and in `ts`, `js`, `py`, `rb` and `php` on
+the request sent again with a token bought after the refusal.
+
+The feature also leaves a header of the `headers` option alone while its
+chain resolves nothing, and with auth off, as a client without the feature
+does. Several targets removed it.
+[The features reference](../reference/features.md#secrets) describes both.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

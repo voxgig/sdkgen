@@ -11,6 +11,7 @@ use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn};
 use crate::core::utility_type::Utility;
 use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
+use crate::utility::prepare_headers::direct_ctrl;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -159,15 +160,10 @@ impl ProjectNameSDK {
             _ => Value::empty_map(),
         };
 
-        let ctrl = match to_map(&getp(&fetchargs, "ctrl")) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
-
         let ctx = utility.make_context(
             CtxSpec {
                 opname: Some("prepare".to_string()),
-                ctrl: Some(ctrl),
+                ctrl: Some(direct_ctrl(&fetchargs)),
                 ..Default::default()
             },
             Some(&self.get_root_ctx()),
@@ -213,14 +209,6 @@ impl ProjectNameSDK {
         ]);
         let spec = Rc::new(RefCell::new(Spec::new(&specmap)));
         *ctx.spec.borrow_mut() = Some(spec.clone());
-
-        // Merge user-provided headers.
-        if let Value::Map(uh) = getp(&fetchargs, "headers") {
-            let spec_headers = spec.borrow().headers.clone();
-            for (k, v) in uh.borrow().iter() {
-                setp(&spec_headers, k, v.clone());
-            }
-        }
 
         // A raw request has no point to declare its response type, so it
         // asks for the JSON it reads: an API that negotiates on Accept
@@ -285,15 +273,10 @@ impl ProjectNameSDK {
             }
         };
 
-        let ctrl = match to_map(&getp(&fetchargs, "ctrl")) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
-
         let ctx = utility.make_context(
             CtxSpec {
                 opname: Some("direct".to_string()),
-                ctrl: Some(ctrl),
+                ctrl: Some(direct_ctrl(&fetchargs)),
                 ..Default::default()
             },
             Some(&self.get_root_ctx()),

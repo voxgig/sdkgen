@@ -59,7 +59,7 @@ feature's own \`active\` flag does.
 
 `
   },
-  entityState: ({ eName, eLower, op, arg, matchIdF, idLit }) => `Entity instances are stateful. After a successful \`${op}\`, the entity
+  entityState: ({ eName, eLower, op, arg, matchHeld }) => `Entity instances are stateful. After a successful \`${op}\`, the entity
 stores the returned data and match criteria internally. Subsequent
 calls on the same instance can rely on this state.
 
@@ -68,7 +68,7 @@ const ${eLower} = client.${eName}()
 await ${eLower}.${op}(${arg})
 
 // ${eLower}.data() now returns the ${eLower} data from the last \`${op}\`
-${matchIdF ? `// ${eLower}.match() returns { ${matchIdF}: ${idLit} }` : `// ${eLower}.match() returns the last match criteria`}
+// ${eLower}.match() returns ${matchHeld ?? 'the last match criteria'}
 \`\`\`
 
 Call \`make()\` to create a fresh instance with the same configuration

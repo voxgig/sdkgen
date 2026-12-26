@@ -22,6 +22,39 @@ let prefixed (value : string) : bool =
           || (match value.[n] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> false | _ -> true)))
     ["basic"; "bearer"]
 
+(* What a request carried: its URL, and its headers as spelled. *)
+type wire = string * (string * string) list
+
+(* A transport giving each request this status, and what it was given. *)
+let answering (status : float) (said : string) : value * wire list ref =
+  let sent = ref [] in
+  let fetch = Func (fun _ args _ _ ->
+      let headers = getp (getelem args (Num 1.)) "headers" in
+      sent := !sent @ [(text (getelem args (Num 0.)),
+                        List.map (fun k -> (k, text (getp headers k))) (keysof headers))];
+      jo [("status", Num status); ("statusText", Str said);
+          ("headers", jo [("content-type", Str "application/json")]);
+          ("body", Str "{}");
+          ("json", json_thunk (empty_map ()))]) in
+  (fetch, sent)
+
+let last (sent : wire list ref) : wire =
+  match List.rev !sent with wire :: _ -> wire | [] -> failwith "no request was sent"
+
+let shown (wire : wire) : string =
+  String.concat "; " (fst wire :: List.map (fun (key, v) -> key ^ ": " ^ v) (snd wire))
+
+(* The values a request carries under a header name, however it is spelled. *)
+let values_of (wire : wire) (name : string) : string list =
+  let lower = String.lowercase_ascii name in
+  List.filter_map (fun (key, v) ->
+      if String.lowercase_ascii key = lower then Some v else None) (snd wire)
+
+(* A header name in lower case, and with its first letter upper case. *)
+let spellings (name : string) : string list =
+  let lower = String.lowercase_ascii name in
+  [lower; String.capitalize_ascii lower]
+
 (* Every active option an earlier path became, sorted and joined as the
  * refusal names them. *)
 let moved_to (at : string) : string =
@@ -99,6 +132,24 @@ let first_signs () : bool =
     | None -> (match first_scheme () with Map _ as s -> [s] | _ -> []) in
   List.exists (fun s -> text (getp s "kind") = "hmac") members
 
+(* The active feature that resolves the credential, in these options. *)
+let resolver (options : value) : string option =
+  List.find_opt (fun name ->
+      Sdk_option.walk options (String.split_on_char '.' (path_of ("feature." ^ name ^ ".active"))) = Bool true)
+    ["secrets"; "station"]
+
+(* Why a config that starts such a feature leaves the keyless tests nothing to prove. *)
+let resolved () : string option =
+  let client = Sdk_client.make (at_path (jo [("base", Str keyless_base); ("auth", auth_off ())])) in
+  Option.map (fun name -> "keyless: skipped, the " ^ name ^ " feature resolves the credential")
+    (resolver (client_options client))
+
+let () =
+  test "construction.an active station resolves the credential" (fun () ->
+      let station on = at_path (jo [("feature", jo [("station", jo [("active", Bool on)])])]) in
+      check "station: an active one resolves it" (resolver (station true) = Some "station");
+      check "station: one switched off does not" (resolver (station false) = None))
+
 let () =
   test "construction.keyless" (fun () ->
       let config = Sdk_config.make_config () in
@@ -112,17 +163,12 @@ let () =
             (schemes_of set) in
       if first_signs () then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if resolved () <> None then
+        Option.iter print_endline (resolved ())
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
-        let sent = ref [] in
-        let fetch = Func (fun _ args _ _ ->
-            let headers = getp (getelem args (Num 1.)) "headers" in
-            sent := !sent @ [(text (getelem args (Num 0.)),
-                              List.map (fun k -> (String.lowercase_ascii k, text (getp headers k))) (keysof headers))];
-            jo [("status", Num 200.); ("statusText", Str "OK");
-                ("headers", jo [("content-type", Str "application/json")]);
-                ("json", json_thunk (empty_map ()))]) in
+        let (fetch, sent) = answering 200. "OK" in
         let opts () = jo [("base", Str keyless_base); ("system", jo [("fetch", fetch)])] in
         let names = first_required () in
         if names <> [] then begin
@@ -146,9 +192,10 @@ let () =
               let name = text (getp auth "name") in
               let where = match text (getp auth "in") with "" -> "header" | w -> w in
               List.iter (fun (header, value) ->
+                  let lower = String.lowercase_ascii header in
                   check ("keyless: the header " ^ header ^ " was sent")
-                    (not (header = "authorization" || header = "cookie"
-                          || (where = "header" && name <> "" && header = String.lowercase_ascii name)));
+                    (not (lower = "authorization" || lower = "cookie"
+                          || (where = "header" && name <> "" && lower = String.lowercase_ascii name)));
                   check ("keyless: the header " ^ header ^ " carries a credential") (not (prefixed value)))
                 headers;
               if where = "query" && name <> "" then
@@ -170,17 +217,12 @@ let () =
       let needs = first_needs () in
       if first_signs () then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if resolved () <> None then
+        Option.iter print_endline (resolved ())
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
-        (* What the transport was given last, by lower-cased name. *)
-        let given = ref [] in
-        let fetch = Func (fun _ args _ _ ->
-            let headers = getp (getelem args (Num 1.)) "headers" in
-            given := List.map (fun k -> (String.lowercase_ascii k, text (getp headers k))) (keysof headers);
-            jo [("status", Num 401.); ("statusText", Str "Unauthorized");
-                ("headers", jo [("content-type", Str "application/json")]);
-                ("json", json_thunk (empty_map ()))]) in
+        let (fetch, seen) = answering 401. "Unauthorized" in
         let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
                         ("alias", jo []); ("transform", jo [])] in
         let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
@@ -221,15 +263,18 @@ let () =
             (bare ^ ": auth is switched off for this client");
           print_endline "keyless: 401 with auth off says so"
         end;
-        let keyed = answer (if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
-                            else match Sdk_option.slot_id (first_scheme ()) with
-                              | Some id -> [(id_home id, Str "k1")]
-                              | None -> []) in
+        let keys = if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
+          else match Sdk_option.slot_id (first_scheme ()) with
+            | Some id -> [(id_home id, Str "k1")]
+            | None -> [] in
+        let keyed = answer keys in
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
-        (* The caller's own header under the scheme's name, its first letter
-         * upper case: where it went out, the refusal names no option. A set
-         * of several schemes has no one name. *)
+        (* The caller's own header under the scheme's name, in lower case and
+         * with its first letter upper case: it goes out where the client
+         * places no credential and gives way to the one it places, one header
+         * either way, and the refusal names no option. A set of several
+         * schemes has no one name. *)
         let lone, declared = match first_set () with
           | None -> (true, Noval)
           | Some set ->
@@ -246,23 +291,22 @@ let () =
         else if not lone || where <> "header" || lower = "" then
           print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
         else begin
-          let own = String.capitalize_ascii lower in
-          let prefix = bare ^ ": " in
-          let sent = ref 0 and read = ref 0 and removed = ref 0 in
-          List.iter (fun off ->
-              let said = answer ([("headers", jo [(own, Str "OWN01")])] @ off) in
-              if List.assoc_opt lower !given = Some "OWN01" then begin
-                incr sent;
-                check_str (own ^ " went out, yet the refusal reads: " ^ said) said bare;
-                if said = bare then incr read
-              end else begin
-                incr removed;
-                check said (needs = [] || (String.length said >= String.length prefix
-                                           && String.sub said 0 (String.length prefix) = prefix))
-              end)
-            [[]; [("auth", auth_off ())]];
-          print_endline (Printf.sprintf "keyless: 401 with the caller's own header: sent %d, bare %d%s"
-                           !sent !read (if !removed > 0 then Printf.sprintf ", removed %d" !removed else ""))
+          let sent = ref 0 and replaced = ref 0 and read = ref 0 in
+          List.iter (fun own ->
+              List.iter (fun (way, extra, placed) ->
+                  let said = answer (("headers", jo [(own, Str "OWN01")]) :: extra) in
+                  let wire = last seen in
+                  let label = "keyless: " ^ own ^ " with " ^ way ^ ": " ^ shown wire in
+                  (match values_of wire lower with
+                   | [v] -> check label (placed = (v <> "OWN01"))
+                   | _ -> failwith label);
+                  check_str label said bare;
+                  incr read;
+                  incr (if placed then replaced else sent))
+                [("no key", [], false); ("auth off", [("auth", auth_off ())], false); ("a key", keys, true)])
+            (spellings lower);
+          Printf.printf "keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d\n"
+            !sent !replaced !read
         end
       end)
 
@@ -680,10 +724,12 @@ let keys_of (set : value) : value =
   if set_signs set && has_feature "hmac" then place keys (home_of (path_of "feature.hmac.active")) (Bool true);
   keys
 
-(* The options with the secrets feature off, where this SDK carries it: a
- * model that switches it on exempts every client from the refusal. *)
+(* The options with the secrets and station features off, where this SDK carries
+ * them: a model that switches one on exempts every client from the refusal. *)
 let quietly (options : value) : value =
-  if has_feature "secrets" then place options (home_of (path_of "feature.secrets.active")) (Bool false);
+  List.iter (fun name ->
+      if has_feature name then place options (home_of (path_of ("feature." ^ name ^ ".active"))) (Bool false))
+    ["secrets"; "station"];
   options
 
 (* Whether a client of a set can be built outside test mode. *)
@@ -842,24 +888,18 @@ let () =
         Printf.printf "sets: refused auth.name and auth.prefix for %d set(s) of several schemes\n"
           (List.length several))
 
-(* What one request of a client of these options carried. *)
-let sent_with (options : value) : value =
-  let seen = ref [] in
-  let fetch = Func (fun _ args _ _ ->
-      let headers = getp (getelem args (Num 1.)) "headers" in
-      seen := !seen @ [jo [("url", getelem args (Num 0.));
-                           ("headers", jo (List.map (fun k -> (String.lowercase_ascii k, getp headers k))
-                                             (keysof headers)))]];
-      jo [("status", Num 200.); ("statusText", Str "OK");
-          ("headers", jo [("content-type", Str "application/json")]);
-          ("json", json_thunk (empty_map ()))]) in
+(* A client of these options, and what one direct call of it carried. *)
+let sent_with (options : value) (headers : value) : sdk_client * wire =
+  let (fetch, sent) = answering 200. "OK" in
   let given = match options with Map _ -> clone options | _ -> empty_map () in
   place given (id_home "base") (Str keyless_base);
   place given "system" (jo [("fetch", fetch)]);
   let client = Sdk_client.make (at_path given) in
-  let res = Sdk_client.direct client (jo [("path", Str "/probe"); ("method", Str "GET")]) in
+  let res = Sdk_client.direct client
+      (jo [("path", Str "/probe"); ("method", Str "GET"); ("headers", headers)]) in
   check ("sets: the request failed: " ^ stringify res) (getp res "ok" = Bool true);
-  match !seen with wire :: _ -> wire | [] -> failwith "sets: no request was sent"
+  check_int "sets: one request" (List.length !sent) 1;
+  (client, last sent)
 
 let decode_uri_component (s : string) : string =
   let hex c = match c with
@@ -880,7 +920,7 @@ let decode_uri_component (s : string) : string =
   Buffer.contents buf
 
 (* What one request carries under a scheme, where that scheme places it. *)
-let carried (wire : value) (scheme : value) : string option =
+let carried (wire : wire) (scheme : value) : string option =
   let auth = getp scheme "auth" in
   let where = match text (getp auth "in") with "" -> "header" | w -> w in
   let name = match getp auth "name" with Str n -> n | _ -> "Authorization" in
@@ -889,7 +929,7 @@ let carried (wire : value) (scheme : value) : string option =
     | None -> (s, "") in
   let found =
     if where = "query" then begin
-      let url = text (getp wire "url") in
+      let url = fst wire in
       match String.index_opt url '?' with
       | None -> []
       | Some at ->
@@ -902,9 +942,8 @@ let carried (wire : value) (scheme : value) : string option =
       List.filter_map (fun piece ->
           let (key, v) = split '=' (String.trim piece) in
           if name = key then Some v else None)
-        (String.split_on_char ';' (text (getp (getp wire "headers") "cookie")))
-    else
-      (match getp (getp wire "headers") (String.lowercase_ascii name) with Str v -> [v] | _ -> []) in
+        (String.split_on_char ';' (String.concat "; " (values_of wire "cookie")))
+    else values_of wire name in
   match found with [] -> None | _ -> Some (String.concat ", " found)
 
 let formed (scheme : value) (value : string) : string =
@@ -914,14 +953,16 @@ let formed (scheme : value) (value : string) : string =
     | _ -> "" in
   if prefix = "" then value else prefix ^ " " ^ value
 
+(* Whether each scheme of a set places a credential. *)
+let places_each (set : value) : bool =
+  List.for_all (fun scheme -> List.mem (kind_of_scheme scheme) placing) (schemes_of set)
+
 (* With no feature placing it, each scheme of a set of several sends its own
  * options where the API declares it, whether the set is named or chosen by
  * its values. *)
 let () =
   test "construction.sets: a set of several schemes places each credential where its scheme declares it" (fun () ->
-      let placing s = List.mem (text (getp s "kind")) ["apikey"; "bearer"; "basic"] in
-      match List.filter (fun set ->
-          List.length (schemes_of set) > 1 && List.for_all placing (schemes_of set)) (sets ()) with
+      match List.filter (fun set -> List.length (schemes_of set) > 1 && places_each set) (sets ()) with
       | [] -> set_skip "this SDK declares no set of several schemes that each place a credential"
       | several ->
         let count = ref 0 in
@@ -939,10 +980,10 @@ let () =
                 | [] -> ()) (schemes_of set) own;
             let ways = [with_scheme keys (set_name set)] @ (if chose keys = set_name set then [keys] else []) in
             List.iter (fun options ->
-                let wire = sent_with (quietly options) in
+                let (_, wire) = sent_with (quietly options) Noval in
                 List.iter2 (fun scheme (key, pass) ->
                     let value = if text (getp scheme "kind") = "basic" then base64_encode (key ^ ":" ^ pass) else key in
-                    let label = "sets: " ^ set_name set ^ ": " ^ text (getp scheme "name") ^ ": " ^ stringify wire in
+                    let label = "sets: " ^ set_name set ^ ": " ^ text (getp scheme "name") ^ ": " ^ shown wire in
                     (match carried wire scheme with
                      | Some got -> check_str label got (formed scheme value)
                      | None -> failwith (label ^ ": carried none"));
@@ -950,13 +991,10 @@ let () =
         Printf.printf "sets: placed %d credential(s) of %d set(s) of several schemes, each where its scheme declares it\n"
           !count (List.length several))
 
-(* The message of a request the server refused as unauthorized, for a client of these options. *)
-let answer401 (options : value) : string =
-  let fetch = Func (fun _ _ _ _ ->
-      jo [("status", Num 401.); ("statusText", Str "Unauthorized");
-          ("headers", jo [("content-type", Str "application/json")]);
-          ("body", Str "{}");
-          ("json", json_thunk (empty_map ()))]) in
+(* The message of a request the server refused as unauthorized, and what it
+ * carried, for a client of these options. *)
+let answer401 (options : value) : string * wire =
+  let (fetch, sent) = answering 401. "Unauthorized" in
   let given = match options with Map _ -> clone options | _ -> empty_map () in
   place given (id_home "base") (Str keyless_base);
   place given "system" (jo [("fetch", fetch)]);
@@ -973,12 +1011,154 @@ let answer401 (options : value) : string =
   match ctx.c_result with
   | Some { rt_err = Some e; rt_status; _ } ->
     check_int ("features: the status of " ^ e.err_msg) rt_status 401;
-    e.err_msg
+    (e.err_msg, last sent)
   | _ -> failwith "features: a 401 gave no error"
+
+(* The header a scheme's credential goes in, where it goes in one. *)
+let declared_header (scheme : value) : string option =
+  let auth = getp scheme "auth" in
+  match kind_of_scheme scheme, text (getp auth "in") with
+  | "hmac", _ -> None
+  | _, ("" | "header") ->
+    Some (match text (getp auth "name") with "" -> "Authorization" | name -> name)
+  | _ -> None
+
+let first_headers () : string list =
+  match first_set () with
+  | Some set -> List.filter_map declared_header (schemes_of set)
+  | None -> []
+
+(* auth.name moves the credential of a set of one scheme. The caller's header
+ * under either name goes out where the client places none, and is a value to
+ * clean; both names give way to a credential the client places. *)
+let () =
+  test "construction.a caller's header under a renamed credential" (fun () ->
+      let keyed = credentialed (at_home (getp (Sdk_config.make_config ()) "options")) in
+      let declared = match first_set () with
+        | Some set when List.length (schemes_of set) = 1 && not keyed -> first_headers ()
+        | _ -> [] in
+      match declared with
+      | [] -> print_endline "renamed: skipped, the first set of this SDK places no one header a client could rename"
+      | _ when resolved () <> None -> Option.iter print_endline (resolved ())
+      | name :: _ ->
+        let renamed = "X-App-Id" in
+        let without = [(id_home "auth.active", Bool false)]
+                      :: (if first_required () = [] then [[]] else []) in
+        let sent = ref 0 and replaced = ref 0 in
+        List.iter (fun own ->
+            let options more =
+              let given = empty_map () in
+              List.iter (fun (at, v) -> place given at v)
+                ([(id_home "auth.name", Str renamed);
+                  (id_home "headers", jo [(own, Str "RENAMED01")])] @ more);
+              given in
+            List.iter (fun more ->
+                let (client, wire) = sent_with (options more) Noval in
+                let held = List.filter (fun (_, v) -> substr_contains v "RENAMED01") (snd wire) in
+                check ("renamed: " ^ own ^ ": " ^ shown wire) (List.map fst held = [own]);
+                (match client.cl_rootctx with
+                 | Some root ->
+                   let cleaned = client.cl_utility.u_clean root (jo [("probe", Str "RENAMED01")]) in
+                   check ("renamed: " ^ own ^ " went out unregistered")
+                     (not (substr_contains (stringify cleaned) "RENAMED01"))
+                 | None -> failwith "renamed: a client has no root context");
+                incr sent) without;
+            let keys = List.map (fun path -> (home_of path, Str "KEYED01")) (first_needs ()) in
+            let (_, wire) = sent_with (options keys) Noval in
+            check ("renamed: " ^ own ^ " went out beside the credential: " ^ shown wire)
+              (not (substr_contains (shown wire) "RENAMED01"));
+            check_int ("renamed: " ^ own ^ ": " ^ shown wire) (List.length (values_of wire renamed)) 1;
+            incr replaced) (spellings name @ spellings renamed);
+        Printf.printf "renamed: the caller's header went out %d time(s) and gave way %d time(s)\n"
+          !sent !replaced)
+
+(* A client's header replaces the default of the same name, so one goes out. *)
+let () =
+  test "construction.a client's header replaces a default whatever its case" (fun () ->
+      let defaults = getp (at_home (getp (Sdk_config.make_config ()) "options")) "headers" in
+      List.iter (fun name ->
+          let lower = String.lowercase_ascii name in
+          List.iter (fun own ->
+              let options = jo [("auth", auth_off ()); ("headers", jo [(own, Str "CLIENT01")])] in
+              let (_, wire) = sent_with options Noval in
+              check (own ^ ": " ^ shown wire) (values_of wire name = ["CLIENT01"]))
+            [lower; String.capitalize_ascii lower])
+        (keysof defaults))
+
+(* A direct call's headers replace the client's of the same name, and the credential
+ * it would send there, so one goes out. *)
+let () =
+  test "construction.a direct call's header replaces the client's whatever its case" (fun () ->
+      let off = [("auth", auth_off ())] in
+      let keys = List.map (fun path -> (home_of path, Str "KEYED01")) (first_needs ()) in
+      let keyed = match first_set () with
+        | Some set when List.length (schemes_of set) = 1 -> List.map (fun name -> (name, keys)) (first_headers ())
+        | _ -> [] in
+      List.iter (fun (name, given) ->
+          let lower = String.lowercase_ascii name in
+          let upper = String.capitalize_ascii lower in
+          List.iter (fun (client, call) ->
+              let options = empty_map () in
+              List.iter (fun (at, v) -> place options at v) (("headers", jo [(client, Str "CLIENT01")]) :: given);
+              let (_, wire) = sent_with options (jo [(call, Str "CALL01")]) in
+              check (call ^ " over " ^ client ^ ": " ^ shown wire) (values_of wire name = ["CALL01"]))
+            [(lower, upper); (upper, lower)])
+        (List.map (fun name -> (name, off)) ("x-probe-a" :: first_headers ()) @ keyed))
+
+(* In a set of several, the caller's header stands in for the scheme it names
+ * and goes out beside the credentials of the others. Under the first set's
+ * name it gives way to another set, and goes out where that one sends nothing. *)
+let () =
+  test "construction.sets: a caller's header beside a set" (fun () ->
+      let first = List.map String.lowercase_ascii (first_headers ()) in
+      let shares set = List.exists (fun name -> List.mem (String.lowercase_ascii name) first)
+          (List.filter_map declared_header (schemes_of set)) in
+      let raw = List.filter (fun set -> set_credential set = [] && places_each set) (sets ()) in
+      let several = List.filter (fun set -> List.length (schemes_of set) > 1) raw in
+      let others = List.filter (fun set -> first <> [] && not (shares set)) raw in
+      if List.length several + List.length others = 0 then
+        set_skip "no set of this SDK leaves a header for the caller to set"
+      else if resolved () <> None then Option.iter print_endline (resolved ())
+      else begin
+        let send set own keys =
+          place keys (id_home "headers") (jo [(own, Str "CALLER01")]);
+          answer401 (with_scheme keys (set_name set)) in
+        let beside = ref 0 and dropped = ref 0 and kept = ref 0 in
+        List.iter (fun set ->
+            let held = schemes_of set in
+            List.iteri (fun i scheme ->
+                let rest = List.filteri (fun j _ -> i <> j) held in
+                List.iter (fun own ->
+                    let keys = empty_map () in
+                    List.iter (fun id -> place keys (id_home id) (Str "SETKEY01"))
+                      (List.concat_map slot_ids rest);
+                    let (said, wire) = send set own keys in
+                    let label = "sets: " ^ set_name set ^ ": " ^ own ^ ": " ^ shown wire in
+                    check label (values_of wire own = ["CALLER01"]);
+                    List.iter (fun name ->
+                        check_int (label ^ ": " ^ name) (List.length (values_of wire name)) 1)
+                      (List.filter_map declared_header rest);
+                    check_str label said "request: 401: Unauthorized";
+                    incr beside)
+                  (List.concat_map spellings (Option.to_list (declared_header scheme)))) held) several;
+        List.iter (fun set ->
+            List.iter (fun own ->
+                let (_, wire) = send set own (keys_of set) in
+                check ("sets: " ^ own ^ " beside " ^ set_name set ^ ": " ^ shown wire)
+                  (values_of wire own = []);
+                incr dropped;
+                let (_, wire) = send set own (empty_map ()) in
+                check ("sets: " ^ own ^ " for " ^ set_name set ^ ": " ^ shown wire)
+                  (values_of wire own = ["CALLER01"]);
+                incr kept) (List.concat_map spellings first)) others;
+        Printf.printf "sets: the caller's header went out beside %d credential(s), gave way to %d \
+                       other set(s), and went out for %d that sent none\n" !beside !dropped !kept
+      end)
 
 (* A set whose scheme needs a feature that is off, the signer or the secrets
  * feature that buys a token the caller does not hold, constructs where the
- * project does not require its credential, and an unauthorized answer names it. *)
+ * project does not require its credential, and an unauthorized answer names it.
+ * The caller's own header under the scheme's name goes out in its place. *)
 let () =
   test "construction.sets: a 401 names the feature a set needs that is off" (fun () ->
       let feature_of s = match getp s "feature" with Str f -> Some f | _ -> None in
@@ -987,7 +1167,7 @@ let () =
       match needing with
       | [] -> set_skip "no set of this SDK needs a feature"
       | _ ->
-        let answered = ref 0 and refused = ref 0 in
+        let answered = ref 0 and refused = ref 0 and stood = ref 0 in
         List.iter (fun set ->
             let signs = set_signs set in
             let options = empty_map () in
@@ -1002,11 +1182,23 @@ let () =
               incr refused
             end
             else begin
-              let said = answer401 given in
+              let (said, _) = answer401 given in
               List.iter (fun s -> match feature_of s with
                   | Some feature -> check said (substr_contains said ("the " ^ feature ^ " feature is not active"))
                   | None -> ()) (schemes_of set);
-              incr answered
+              incr answered;
+              let name = match schemes_of set with
+                | [one] when signs -> Some (text (getp (getp one "hmac") "header"))
+                | [one] -> declared_header one
+                | _ -> None in
+              List.iter (fun own ->
+                  let opts = clone given in
+                  place opts (id_home "headers") (jo [(own, Str "CALLER01")]);
+                  let (said, wire) = answer401 opts in
+                  let label = "features: " ^ set_name set ^ ": " ^ shown wire in
+                  check_str label said "request: 401: Unauthorized";
+                  check label (values_of wire own = ["CALLER01"]);
+                  incr stood) (List.concat_map spellings (Option.to_list name))
             end) needing;
-        Printf.printf "features: %d set(s) constructed with a feature off and a 401 named it, %d refused\n"
-          !answered !refused)
+        Printf.printf "features: %d set(s) constructed with a feature off and a 401 named it, %d refused, \
+                       the caller's header sent for one on %d request(s)\n" !answered !refused !stood)

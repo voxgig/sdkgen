@@ -6,11 +6,14 @@ import {
 
 import {
   sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption, credentialIds,
+  exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_c'
 
 
 // C reserved keywords illegal as identifiers.
@@ -198,6 +201,21 @@ function quickClient(model: any, ident: string, showKey: boolean, showSecret: bo
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'NULL' : cOptions([['entity', [[ent.name, [[key, record]]]]]])
+  return {
+    client: `test_sdk(${seed}, NULL)`,
+    arg: null == call || 0 === call.length ? 'NULL' : cOptions(call, true),
+    seeded: null != record,
+  }
+}
+
+
 export {
   cListMatch,
   cLit,
@@ -210,4 +228,5 @@ export {
   cName,
   cVarName,
   formatCValue,
+  testExample,
 }

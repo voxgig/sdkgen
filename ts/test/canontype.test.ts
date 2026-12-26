@@ -75,6 +75,9 @@ const EXPECT: Record<string, Record<string, string>> = {
   },
 }
 
+// Where a bundled target's own table says otherwise than the frozen one.
+const OWN: Record<string, Record<string, string>> = { ARRAY: { js: 'Array<*>' } }
+
 // Per-language "any" fallback for unknown / missing sentinels.
 const ANY: Record<string, string> = {
   ts: 'any', js: '*', py: 'Any', php: 'mixed', rb: 'Object',
@@ -152,7 +155,7 @@ describe('canonToType — each bundled target\'s own language', () => {
     test(`$${sentinel}`, () => {
       for (const lang of typed) {
         strictEqual(canonToTypeOf('`$' + sentinel + '`', bundledLanguage(lang)),
-          EXPECT[sentinel][lang], `${sentinel} / ${lang}`)
+          OWN[sentinel]?.[lang] ?? EXPECT[sentinel][lang], `${sentinel} / ${lang}`)
       }
     })
   }

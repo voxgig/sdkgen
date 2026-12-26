@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -605,6 +606,169 @@ static void concurrent_features() {
   ASSERT_TRUE(problems.empty(), all);
 }
 
+#if __has_include("../feature/timeout.hpp")
+
+static const int ABANDONED_ROUNDS = 10;
+static const std::string HELD_MARK = "x-held";
+
+// Opened once, and waited for by any number of threads.
+class Latch {
+public:
+  void open() { gate.set_value(); }
+  void wait() const { opened.wait(); }
+
+private:
+  std::promise<void> gate;
+  std::shared_future<void> opened = gate.get_future().share();
+};
+using LatchPtr = std::shared_ptr<Latch>;
+
+// Sits between timeout and cost, and holds an attempt until the test lets it
+// go: before it is sent where early, else, by the transport, once it is. The
+// attempt then writes on its call, as a wrapper does.
+class HeldFeature : public BaseFeature {
+public:
+  const bool early;
+  const LatchPtr sent = std::make_shared<Latch>();
+  const LatchPtr released = std::make_shared<Latch>();
+
+  explicit HeldFeature(bool early_) : BaseFeature("held", "0.0.1", true), early(early_) {}
+
+  void init(CtxPtr ctx, const Value&) override {
+    auto inner = ctx->utility->fetcher;
+    ctx->utility->fetcher = [inner, early = early, released = released, ended = ended](
+                                CtxPtr own, const std::string& url, const Value& fetchdef) -> Value {
+      if (early) released->wait();
+      Value res = inner(own, url, fetchdef);
+      own->out.extra[HELD_MARK] = Value(true);
+      map_put(own->ctrl->explain, HELD_MARK, Value(true));
+      map_put(getp(fetchdef, "headers"), HELD_MARK, Value(true));
+      ended->open();
+      return res;
+    };
+  }
+
+  // The caller comes here with its own call once it has an answer or has given
+  // up, and goes on once the attempt is sent, unless that is held.
+  void preResponse(CtxPtr ctx) override {
+    call = ctx;
+    if (!early) sent->wait();
+  }
+
+  // How much of what the attempt wrote the caller's call holds.
+  int marks() const {
+    return (int) call->out.extra.count(HELD_MARK) +
+           (int) !getp(call->ctrl->explain, HELD_MARK).is_undef() +
+           (int) !getp(call->spec->headers, HELD_MARK).is_undef();
+  }
+
+  // Lets an attempt the deadline gave up on finish, and says whether the
+  // caller was told of the deadline.
+  bool land() const {
+    released->open();
+    // Read as the attempt writes, for a race detector to judge.
+    marks();
+    ended->wait();
+    return call->ctrl->err && "timeout" == call->ctrl->err->code;
+  }
+
+private:
+  const LatchPtr ended = std::make_shared<Latch>();
+  CtxPtr call;
+};
+
+// Lists once on a new client whose attempt held holds, and returns the client.
+static std::shared_ptr<ProjectNameSDK> heldList(const std::shared_ptr<HeldFeature>& held,
+                                                const std::string& entity, int ms,
+                                                const FeaturePtr& cost = nullptr) {
+  auto client = featureClient("", vmap(), "", std::make_shared<std::atomic<int>>(0));
+  SdkClient& base = *client;
+  CtxPtr root = client->getRootCtx();
+  auto answer = base.utility->fetcher;
+  base.utility->fetcher = [answer, sent = held->sent, released = held->released](
+                              CtxPtr own, const std::string& url, const Value& fetchdef) -> Value {
+    sent->open();
+    released->wait();
+    return answer(own, url, fetchdef);
+  };
+  // An option holds no feature here, so each joins the client by hand, the
+  // innermost first.
+  for (const FeaturePtr& f : {cost, FeaturePtr(held), FeaturePtr(std::make_shared<TimeoutFeature>())}) {
+    if (!f) continue;
+    base.utility->featureAdd(root, f);
+    f->init(root, vmap({{"active", Value(true)}, {"ms", Value(ms)}, {"unit", Value(1)}}));
+  }
+  client->entityByName(entity)->list(
+    vmap(), vmap({{"explain", vmap()}, {"throw", Value(false)}}));
+  return client;
+}
+
+static std::string heldLister() {
+  return featureLister(featureClient("", vmap(), "", std::make_shared<std::atomic<int>>(0)));
+}
+
+// An attempt the deadline gave up on runs on, on a thread of its own, and
+// nothing it writes then reaches the caller. What an attempt taken in time
+// wrote does.
+static void concurrent_abandoned_attempt_leaves_its_call_alone() {
+  std::string entity = heldLister();
+  if (entity.empty()) {
+    std::cout << "concurrency_test: timeout: skipped, no entity of this SDK lists\n";
+    return;
+  }
+  int told = 0;
+  int seen = 0;
+  for (int round = 0; round < ABANDONED_ROUNDS; round++) {
+    auto held = std::make_shared<HeldFeature>(1 == round % 2);
+    auto client = heldList(held, entity, 5);
+    told += held->land();
+    seen += held->marks();
+  }
+  std::cout << "concurrency_test: timeout: " << ABANDONED_ROUNDS << " abandoned attempt(s), " << seen
+            << " write(s) seen by the caller\n";
+  ASSERT_EQ(ABANDONED_ROUNDS, told, "list(s) that failed with a timeout");
+  ASSERT_EQ(0, seen, "write(s) of an abandoned attempt on its caller's call");
+
+  auto held = std::make_shared<HeldFeature>(false);
+  held->released->open();
+  auto client = heldList(held, entity, 60000);
+  ASSERT_EQ(3, held->marks(), "of the 3 writes of an attempt taken in time");
+}
+
+#if __has_include("../feature/cost.hpp")
+
+// cost files an attempt the deadline gave up on once, under the operation that
+// sent it, whether it was sent before the deadline or after.
+static void concurrent_abandoned_attempt_is_charged_to_its_operation() {
+  std::string entity = heldLister();
+  if (entity.empty()) {
+    std::cout << "concurrency_test: cost: skipped, no entity of this SDK lists\n";
+    return;
+  }
+  int early = 0;
+  int calls = 0;
+  int charged = 0;
+  int direct = 0;
+  for (int round = 0; round < ABANDONED_ROUNDS; round++) {
+    auto held = std::make_shared<HeldFeature>(1 == round % 2);
+    auto cost = std::make_shared<CostFeature>();
+    auto client = heldList(held, entity, 5, cost);
+    early += cost->total.attempts;
+    held->land();
+    calls += cost->total.calls;
+    for (const auto& op : cost->ops) ("_.direct" == op.first ? direct : charged) += (int) op.second.amount;
+  }
+  std::cout << "concurrency_test: cost: " << ABANDONED_ROUNDS << " timed out request(s) charged "
+            << charged << " attempt(s) to their operation, " << direct << " to _.direct\n";
+  ASSERT_EQ(ABANDONED_ROUNDS / 2, early, "attempt(s) sent and charged as the caller gave up on them");
+  ASSERT_EQ(ABANDONED_ROUNDS, calls, "call(s) counted");
+  ASSERT_EQ(ABANDONED_ROUNDS, charged, "attempt(s) charged to their operation");
+  ASSERT_EQ(0, direct, "attempt(s) filed under _.direct");
+}
+
+#endif
+#endif
+
 int main() {
   T_RUN(concurrent_first_requests_succeed);
   T_RUN(concurrent_resolutions_share_one_cached_operation);
@@ -613,5 +777,11 @@ int main() {
   T_RUN(concurrent_basic_requests_survive_registration);
   T_RUN(concurrent_test_mode_requests);
   T_RUN(concurrent_features);
+#if __has_include("../feature/timeout.hpp")
+  T_RUN(concurrent_abandoned_attempt_leaves_its_call_alone);
+#if __has_include("../feature/cost.hpp")
+  T_RUN(concurrent_abandoned_attempt_is_charged_to_its_operation);
+#endif
+#endif
   return sdktest::summary("concurrency_test");
 }

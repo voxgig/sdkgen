@@ -34,7 +34,6 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 function render(spec: { Name: string, suppressed: boolean, wheres: string[], basic: boolean }): string {
   const Name = spec.Name
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -85,21 +84,6 @@ public static partial class SdkUtility
             prefix as string ?? "");
     }
 
-    // The names a scheme's credential may sit under: the declared one and the
-    // client's own; a signature's header, which the hmac feature writes.
-    private static List<(string Where, string Name)> AuthNames(Context ctx, Dictionary<string, object?>? scheme,
-        bool lone)
-    {
-        if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")))
-        {
-            return StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")) is string name && "" != name
-                ? new List<(string, string)> { ("header", name.ToLowerInvariant()) }
-                : new List<(string, string)>();
-        }
-        var at = PlacementOf(ctx, scheme, lone);
-        return new List<(string, string)> { (at.Where, at.Declared), (at.Where, at.Name) };
-    }
-
     // Sets the credential under a name, or with none removes it.
     private static void AuthPlace(Spec spec, string where, string name, string? value)
     {${query ? `
@@ -136,11 +120,8 @@ public static partial class SdkUtility
             return;
         }
 ` : ''}
-        if (null == value)
-        {
-            spec.Headers.Remove(name);
-        }
-        else
+        DropHeaders(spec.Headers, new[] { name });
+        if (null != value)
         {
             spec.Headers[name] = value;
         }
@@ -170,43 +151,11 @@ public static partial class SdkUtility
 ` : ''}
         return SdkOption.SlotOption(ctx, scheme) as string;
     }
-${header ? `
-    // The header names of a set's schemes, declared and the client's own.
-    private static List<string> AuthHeaderNames(Context ctx, List<Dictionary<string, object?>> schemes) =>
-        schemes.SelectMany(scheme => AuthNames(ctx, scheme, 1 == schemes.Count))
-            .Where(at => "header" == at.Where).Select(at => at.Name).ToList();
 
-    // A call's own header under a scheme's name is the caller's credential: each
-    // is registered, since a redirect to another origin drops what the registry knows.
-    private static List<string> OwnHeaders(Context ctx, List<Dictionary<string, object?>> schemes)
-    {
-        var named = AuthHeaderNames(ctx, schemes);
-        var own = new List<string>();
-        void Keep(string name, object? val)
-        {
-            if (null != val && named.Contains(name))
-            {
-                own.Add(name);
-                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(val));
-            }
-        }
-        foreach (var arg in CallArgs(ctx, "header"))
-        {
-            Keep(arg.Wire.ToLowerInvariant(), arg.Val);
-        }
-        foreach (var kv in ctx.Ctrl?.Headers ?? new Dictionary<string, object?>())
-        {
-            Keep(kv.Key.ToLowerInvariant(), kv.Value);
-        }
-        return own;
-    }
+    // Whether one of these header names is one the scheme sends its credential in.
+    private static bool Carries(Context ctx, Dictionary<string, object?> scheme, bool lone, List<string> names) =>
+        SchemeHeaders(ctx, new[] { scheme }, lone).Any(names.Contains);
 
-    // The header names the request carries before this step places a credential:
-    // a caller's header under a scheme's name in another case is not cleared, and
-    // goes out.
-    private static List<string> CarriedHeaders(Context ctx) =>
-        (ctx.Spec?.Headers.Keys ?? Enumerable.Empty<string>()).Select(key => key.ToLowerInvariant()).ToList();
-` : ''}
     // Whether the set's credential went onto this request, kept on the call's
     // context for the error a 401 or 403 becomes, with the feature it needed and
     // lacked. A scheme this step did not place counts as sent where the caller's
@@ -221,8 +170,7 @@ ${header ? `
             return;
         }
         var lone = 1 == SdkOption.SetSchemes(set).Count;
-        var missing = lacking.Where(scheme => !AuthNames(ctx, scheme, lone)
-            .Any(at => "header" == at.Where && carried.Contains(at.Name))).ToList();
+        var missing = lacking.Where(scheme => !Carries(ctx, scheme, lone, carried)).ToList();
         if (0 == missing.Count)
         {
             if (0 == lacking.Count)
@@ -260,70 +208,80 @@ ${header ? `
         var schemes = SdkOption.SetSchemes(set);
         var lone = 1 == schemes.Count;
         var off = SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false;
-        var own = ${header ? 'OwnHeaders(ctx, schemes)' : 'new List<string>()'};
-
-        // Every name the API's first set and this set send under is this step's,
-        // and what it does not send there goes: a credential left under one would
-        // travel beside the set's.
-        var first = SdkOption.SetSchemes((StructUtils.GetProp(ctx.Config, "sets") as System.Collections.IList)?
-            .Cast<object?>().FirstOrDefault());
-        foreach (var scheme in first.Concat(schemes))
+        var own = OwnHeaders(ctx);
+        RegisterHeaders(ctx);
+${query || cookie ? `
+        // Every query parameter and cookie the API's first set and this set send
+        // under is this step's, and what it does not send there goes: a credential
+        // left under one would travel beside the set's.
+        foreach (var at in FirstSchemes(ctx).Select(scheme => PlacementOf(ctx, scheme, false))
+            .Concat(schemes.Select(scheme => PlacementOf(ctx, scheme, lone))))
         {
-            foreach (var at in AuthNames(ctx, scheme, lone && schemes.Contains(scheme)))
+            if ("header" != at.Where)
             {
-                if (!("header" == at.Where && own.Contains(at.Name)))
-                {
-                    AuthPlace(spec, at.Where, at.Name, null);
-                }
+                AuthPlace(spec, at.Where, at.Declared, null);
+                AuthPlace(spec, at.Where, at.Name, null);
             }
         }
-
-        var carried = ${header ? 'CarriedHeaders(ctx)' : 'new List<string>()'};
-        // A call's own header under the scheme's name is its credential.
-        bool OwnCarries(Dictionary<string, object?> scheme) =>
-            AuthNames(ctx, scheme, lone).Any(at => "header" == at.Where && own.Contains(at.Name));
-
+` : ''}
         // A client with auth switched off sends no credential, and is marked
         // before its set is read.
         var marked = off;
-        var lacking = off ? schemes.Where(scheme => !OwnCarries(scheme)).ToList()
-            : new List<Dictionary<string, object?>>();
+        var signed = false;
+        var sends = new List<(AuthPlacement At, string Value)>();
+        var lacking = new List<Dictionary<string, object?>>();
         string? feature = null;
-        foreach (var scheme in off ? new List<Dictionary<string, object?>>() : schemes)
+        foreach (var scheme in schemes)
         {
-            if (OwnCarries(scheme))
+            // A call's own header under the scheme's name is its credential.
+            var owned = Carries(ctx, scheme, lone, own);
+            if (off)
             {
-                marked = true;
+                if (!owned)
+                {
+                    lacking.Add(scheme);
+                }
                 continue;
             }
 
             // The hmac feature writes the signature on each attempt, after this step.
-            if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")))
+            var signs = "hmac".Equals(StructUtils.GetProp(scheme, "kind"));
+            if (signs && SdkOption.FeatureOption(ctx, "hmac", "active") is true)
             {
-                if (SdkOption.FeatureOption(ctx, "hmac", "active") is not true)
-                {
-                    marked = true;
-                    lacking.Add(scheme);
-                    feature ??= "hmac";
-                }
+                signed = true;
                 continue;
             }
 
             marked = true;
+            if (owned)
+            {
+                continue;
+            }
             var at = PlacementOf(ctx, scheme, lone);
-            var cred = SchemeCredential(ctx, scheme);
+            var cred = signs ? null : SchemeCredential(ctx, scheme);
             if (string.IsNullOrEmpty(cred))
             {
                 lacking.Add(scheme);
                 // A token is bought by the secrets feature where the caller holds none.
-                feature ??= "secrets".Equals(StructUtils.GetProp(scheme, "feature")) ? "secrets" : null;
+                feature ??= signs ? "hmac" : "secrets".Equals(StructUtils.GetProp(scheme, "feature")) ? "secrets" : null;
             }
             else
             {
                 // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
                 // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-                AuthPlace(spec, at.Where, at.Name, "header" == at.Where && "" != at.Prefix ? at.Prefix + " " + cred : cred);
+                sends.Add((at, "header" == at.Where && "" != at.Prefix ? at.Prefix + " " + cred : cred));
             }
+        }
+
+        if (signed || 0 < sends.Count)
+        {
+            DropCallerHeaders(ctx, spec.Headers, own, lacking);
+        }
+        // What the caller's own headers carry, read before the credentials go in.
+        var carried = spec.Headers.Keys.Select(key => key.ToLowerInvariant()).ToList();
+        foreach (var (at, value) in sends)
+        {
+            AuthPlace(spec, at.Where, at.Name, value);
         }
 
         if (marked)

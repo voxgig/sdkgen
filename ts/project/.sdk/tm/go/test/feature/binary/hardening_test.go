@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,6 +178,22 @@ func settle(until func() bool) {
 	for i := 0; i < 200 && !until(); i++ {
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// A body whose second read waits until it is let land.
+type heldBody struct {
+	reads int
+	asked chan struct{}
+	land  chan struct{}
+}
+
+func (b *heldBody) Read(buf []byte) (int, error) {
+	b.reads++
+	if 2 == b.reads {
+		close(b.asked)
+		<-b.land
+	}
+	return min(len(buf), 1024), nil
 }
 
 // A body that gives head and then fails with a platform error naming a path.
@@ -1097,6 +1114,39 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 				settle(func() bool { _, closed := caller.state(); return closed })
 				if _, closed := caller.state(); !closed {
 					t.Fatal("the caller's stream was not closed")
+				}
+			})
+
+			add("a read that lands after its call has ended is not reported", func(t *testing.T) {
+				caller := &heldBody{asked: make(chan struct{}), land: make(chan struct{})}
+				read := make(chan struct{})
+				s := scripted(func(_ string, def map[string]any, _ int) (map[string]any, error) {
+					body, _ := def["body"].(io.Reader)
+					go func() {
+						defer close(read)
+						io.CopyN(io.Discard, body, 2048)
+					}()
+					<-caller.asked
+					return jsonAnswer(413, "{}"), nil
+				})
+				client := via(t, s, nil, nil)
+				src, err := client.Binary.Stream(caller, nil)
+				if nil != err {
+					t.Fatal(err)
+				}
+				_, h := handleOf(t, client, write)
+				var reports atomic.Int32
+				_, err = h.Put(bg(), src, nil, map[string]any{"progress": func(map[string]any) { reports.Add(1) }})
+				if perr, ok := err.(*sdk.ProjectNameError); !ok || 413 != perr.Status {
+					t.Fatalf("%v", err)
+				}
+				during := reports.Load()
+				// Reports come at most ten a second.
+				time.Sleep(150 * time.Millisecond)
+				close(caller.land)
+				<-read
+				if 1 != during || 1 != reports.Load() {
+					t.Fatalf("%d report(s) by the end of the call, %d in all", during, reports.Load())
 				}
 			})
 

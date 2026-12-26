@@ -535,6 +535,39 @@ public class FeatureTimeoutTest
         Assert.True(res.Ok, $"expected success: {res.Err}");
     }
 
+    // The attempt the deadline gave up on is priced with no answer to read.
+    [Fact]
+    public void CostNamesTheSourceOfAnAnsweredAttempt()
+    {
+        if (Fh.SkipWithout("timeout", "cost", "retry")) return;
+        var release = new ManualResetEventSlim();
+        var sent = 0;
+        FetcherFunc server = (_, _, _) =>
+        {
+            if (1 == Interlocked.Increment(ref sent))
+            {
+                release.Wait();
+            }
+            return Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+                new Dictionary<string, object?> { ["x-cost"] = "2" });
+        };
+        var f = new CostFeature();
+        var h = Fh.Make(server,
+            (f, new Dictionary<string, object?> { ["header"] = "x-cost", ["perUnit"] = 1, ["unit"] = 5 }),
+            (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 250 }),
+            (new RetryFeature(), new Dictionary<string, object?> { ["retries"] = 1, ["minDelay"] = 0 }));
+        try
+        {
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.True(res.Ok, $"expected the second attempt to answer: {res.Err}");
+            Assert.Equal(("header", 7.0, 2), (f.Last!.Source, f.Last.Amount, f.Last.Attempts));
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
     [Fact]
     public void InactiveDoesNotWrap()
     {

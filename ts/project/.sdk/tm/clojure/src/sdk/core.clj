@@ -1103,6 +1103,87 @@
              :when (and (not= "" cookie) (not (contains? names name)))]
          cookie)))
 
+;; A header name in lower case, whatever the process's locale.
+(defn fold-name [name] (.toLowerCase ^String (str name) java.util.Locale/ROOT))
+
+(defn drop-headers!
+  "Removes the headers of these lower-case names, whatever their own case.
+  headers: a java.util.Map, or nil; names: a collection of strings."
+  [headers names]
+  (when (instance? java.util.Map headers)
+    (let [names (set names)]
+      (doseq [k (vec (.keySet ^java.util.Map headers))
+              :when (contains? names (fold-name k))]
+        (.remove ^java.util.Map headers k)))))
+
+(defn direct-ctrl
+  "The control of a direct call, with the headers it passes beside it over the
+  control's own. fetchargs: a java.util.Map, or nil."
+  [fetchargs]
+  (let [copied (fn [given] (java.util.LinkedHashMap. ^java.util.Map (or (to-map given) {})))
+        ctrl (copied (vs/getprop fetchargs "ctrl"))
+        own (to-map (vs/getprop fetchargs "headers"))]
+    (when own
+      (let [headers (copied (vs/getprop ctrl "headers"))]
+        (drop-headers! headers (map fold-name (.keySet ^java.util.Map own)))
+        (.putAll ^java.util.Map headers own)
+        (.put ^java.util.Map ctrl "headers" headers)))
+    ctrl))
+
+(defn own-headers
+  "The lower-case names of the headers a call passes itself, a set. ctx: the
+  context atom."
+  [ctx]
+  (let [args (for [[_ wire v] (call-args ctx "header") :when (some? v)] wire)
+        call (some-> (oget ctx :ctrl) (oget :headers))
+        given (when (vs/ismap call) (filter #(some? (vs/getprop call %)) (vs/keysof call)))]
+    (into #{} (map fold-name) (concat args given))))
+
+;; The sets of schemes the config declares, in order.
+(defn- declared-sets [ctx]
+  (let [sets (vs/getprop (oget ctx :config) "sets")] (if (vs/islist sets) (vec sets) [])))
+
+;; The schemes of the API's first set.
+(defn- first-schemes [ctx] (set-schemes (first (declared-sets ctx))))
+
+;; The lower-case names of the headers the schemes send a credential in.
+(defn- scheme-headers [ctx schemes lone]
+  (let [asked (when lone (option ctx (OPTION "auth.name")))
+        sent (fn [scheme]
+               (cond
+                 (= "hmac" (vs/getprop scheme "kind")) [(vs/getpath scheme "hmac.header")]
+                 (= "header" (or (not-empty (vs/getpath scheme "auth.in")) "header"))
+                 [(vs/getpath scheme "auth.name") asked]))]
+    (into #{} (comp (mapcat sent) (filter #(and (string? %) (not= "" %))) (map fold-name)) schemes)))
+
+(defn carries?
+  "Whether one of these lower-case header names, a set, is one the scheme
+  sends its credential in."
+  [ctx scheme lone held]
+  (boolean (some held (scheme-headers ctx [scheme] lone))))
+
+;; Beside a credential of the client's, a caller's header under a scheme's name
+;; stays only where the call passes it or its scheme lacks a credential.
+(defn drop-caller-headers! [ctx headers own lacking]
+  (let [schemes (set-schemes (declared-set ctx))
+        lone (= 1 (count schemes))
+        kept (into own (scheme-headers ctx lacking lone))]
+    (drop-headers! headers (remove kept (concat (scheme-headers ctx (first-schemes ctx) false)
+                                                (scheme-headers ctx schemes lone))))))
+
+;; A redirect to another origin drops only the headers the registry knows.
+(defn- register-headers! [ctx]
+  (let [schemes (set-schemes (declared-set ctx))
+        names (into (scheme-headers ctx schemes (= 1 (count schemes)))
+                    (mapcat #(scheme-headers ctx (set-schemes %) false))
+                    (declared-sets ctx))
+        headers (some-> (oget ctx :spec) (oget :headers))]
+    (when (vs/ismap headers)
+      (doseq [k (vs/keysof headers)
+              :let [v (vs/getprop headers k)]
+              :when (and (some? v) (contains? names (fold-name k)))]
+        (ucall ctx :clean-add (vs/stringify v))))))
+
 (defn u-prepare-headers
   "The request headers, a java.util.Map from name to string. ctx: the
   context atom."
@@ -1113,20 +1194,15 @@
         _ (when (vs/ismap call)
             (u-clean-add-sensitive ctx (vs/jm "headers" call))
             (doseq [name (vec (.keySet ^java.util.Map call))]
-              (let [lower (str/lower-case (str name))
-                    v (.get ^java.util.Map call name)]
-                (doseq [k (vec (.keySet ^java.util.Map own))]
-                  (when (and (string? k) (= lower (str/lower-case k)))
-                    (.remove ^java.util.Map own k)))
+              (let [v (.get ^java.util.Map call name)]
+                (drop-headers! own [(fold-name name)])
                 (when (some? v) (.put ^java.util.Map own name v)))))
         out (media-headers (oget ctx :point) own)]
     ;; A header argument replaces a default of the same name, whatever its case.
     (doseq [[_ wire v] (call-args ctx "header")]
       (when (some? v)
-        (let [key (str/lower-case wire)]
-          (doseq [k (vec (.keySet ^java.util.Map out))]
-            (when (and (string? k) (= key (str/lower-case k)))
-              (.remove ^java.util.Map out k)))
+        (let [key (fold-name wire)]
+          (drop-headers! out [key])
           (.put ^java.util.Map out key (vs/stringify v)))))
     ;; A cookie argument travels in the cookie header, form serialized and
     ;; percent-encoded, replacing a cookie of the same name among those the
@@ -1134,7 +1210,7 @@
     (let [sent (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))]
       (when (seq sent)
         (let [names (set (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) sent))
-              given (vec (filter (fn [k] (and (string? k) (= "cookie" (str/lower-case k))))
+              given (vec (filter (fn [k] (and (string? k) (= "cookie" (fold-name k))))
                                  (vec (.keySet ^java.util.Map out))))
               kept (vec (for [k given
                               :let [v (.get ^java.util.Map out k)]
@@ -2171,7 +2247,9 @@
                                                                 (vary-meta (make-error-obj "fetch_transport"
                                                                                            (str "The request failed (" (.getSimpleName (class e)) ")."))
                                                                            assoc :cause e))])
-                                                     (finally (release-sources! ctx))))
+                                                     (finally
+                                                       (when (binary/plan? (oget spec :body)) (binary/plan-over (oget spec :body)))
+                                                       (release-sources! ctx))))
                         ;; A source that failed while the transport read it
                         ;; says why; the transport's own report names only itself.
                         plan (oget spec :body)

@@ -797,6 +797,17 @@ function rawItems(ent: any, opname: string): OpShapeItem[] {
 }
 
 
+// The names a call of the operation sends, less those the model only assumes.
+function opTakes(ent: any, opname: string): string[] {
+  const op = ent?.op?.[opname]
+  const body = 'Data' === OP_SUFFIX[opname] ?
+    bodyItems(op, opname, ent.fields ? each(ent.fields) : [], true)
+      .filter((it: OpShapeItem) => !it.assumed) : matchBodyItems(ent, opname)
+  return [...opTypeParams(op).map(paramItem), ...body, ...carriedItems(selectablePoints(op))]
+    .map((it: OpShapeItem) => it.name)
+}
+
+
 // The type of an operation's request: opRequestShape's members in its order,
 // each as every route decides it, then what else a route takes, so an added
 // member never moves one a positional initializer sets.
@@ -1431,8 +1442,10 @@ export {
   entityPath,
   directRoute,
   opRequestShape,
+  opTakes,
   opTypeShape,
   pointRequestShape,
+  exampleReach,
   exampleRequired,
   entityIdField,
   entityDataIdField,

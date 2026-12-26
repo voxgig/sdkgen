@@ -781,6 +781,38 @@ static inline const char* ct_placed(voxgig_value* scheme) {
   return NULL == at || '\0' == at[0] ? "header" : at;
 }
 
+// The header a scheme's credential goes in; NULL where it goes in none.
+static inline const char* declared_header(voxgig_value* scheme) {
+  const char* name = get_str(getp(scheme, "auth"), "name");
+  if (0 != strcmp(ct_placed(scheme), "header") || v_str_eq(getp(scheme, "kind"), "hmac")) return NULL;
+  return NULL == name || '\0' == name[0] ? "Authorization" : name;
+}
+
+// A header name in lower case, or with its first letter upper case. Malloc'd.
+static inline char* spelled(const char* name, bool upper) {
+  char* out = strdup(name);
+  for (char* c = out; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+  if (upper) out[0] = (char)toupper((unsigned char)out[0]);
+  return out;
+}
+
+// Whether a scheme of each of these sets sends its credential in one header.
+static inline bool shares_header(voxgig_list* one, voxgig_list* other) {
+  bool shares = false;
+  for (size_t i = 0; i < one->len && !shares; i++) {
+    const char* name = declared_header(one->items[i]);
+    char* held = NULL == name ? NULL : spelled(name, false);
+    for (size_t k = 0; NULL != held && k < other->len && !shares; k++) {
+      const char* theirs = declared_header(other->items[k]);
+      char* its = NULL == theirs ? NULL : spelled(theirs, false);
+      shares = NULL != its && 0 == strcmp(held, its);
+      free(its);
+    }
+    free(held);
+  }
+  return shares;
+}
+
 static inline bool ct_holds(voxgig_value* opts, const char* id) {
   voxgig_value* val = NULL;
   return option_lookup(opts, option_path(id), &val) && NULL != val && !voxgig_is_undef(val);

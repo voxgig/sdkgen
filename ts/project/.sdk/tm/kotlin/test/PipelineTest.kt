@@ -700,6 +700,21 @@ class PipelineTest {
     return opts
   }
 
+  // The credential on the request after the auth step, over one already there.
+  private fun placedOver(sdkopts: MutableMap<String, Any?>, cred: AuthCredential?): Any? {
+    val client = plClient(sdkopts)
+    val utility = client.getUtility()
+    val ctx = plCtx(client, utility, null)
+    ctx.spec = AuthCredential.seed(cred)
+    utility.prepareAuth(ctx)
+    return AuthCredential.actual(ctx.spec!!, cred)
+  }
+
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's and goes out; a query or cookie credential is dropped.
+  private fun left(cred: AuthCredential?): Any? =
+    if ("headers" == cred?.bag && "" == cred.pair) "stale" else null
+
   @Test
   fun prepareAuth_guardsMissingSpec() {
     several()
@@ -737,20 +752,15 @@ class PipelineTest {
   }
 
   @Test
-  fun prepareAuth_emptyCredentialDropsHeader() {
+  fun prepareAuth_emptyCredentialPlacesNone() {
     several()
     val sdkopts = authKeyed(authOpts("", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
-    val client = plClient(sdkopts)
-    val utility = client.getUtility()
-    val ctx = plCtx(client, utility, null)
-    ctx.spec = AuthCredential.seed(cred)
-    utility.prepareAuth(ctx)
-    assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+    assertEquals(left(cred), placedOver(sdkopts, cred))
   }
 
   @Test
-  fun prepareAuth_missingCredentialDropsHeader() {
+  fun prepareAuth_missingCredentialPlacesNone() {
     several()
     val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
@@ -760,24 +770,15 @@ class PipelineTest {
       // SDK options carry a configured credential; case not reproducible here.
       return
     }
-    val utility = client.getUtility()
-    val ctx = plCtx(client, utility, null)
-    ctx.spec = AuthCredential.seed(cred)
-    utility.prepareAuth(ctx)
-    assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+    assertEquals(left(cred), placedOver(sdkopts, cred))
   }
 
   @Test
-  fun prepareAuth_authOffDropsHeader() {
+  fun prepareAuth_authOffPlacesNoCredential() {
     several()
     val sdkopts = authKeyed(authOpts("K", fhMap("active", false)))
     val cred = AuthCredential.discover(authScheme(sdkopts))
-    val client = plClient(sdkopts)
-    val utility = client.getUtility()
-    val ctx = plCtx(client, utility, null)
-    ctx.spec = AuthCredential.seed(cred)
-    utility.prepareAuth(ctx)
-    assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+    assertEquals(left(cred), placedOver(sdkopts, cred))
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -789,18 +790,11 @@ class PipelineTest {
     val cred = AuthCredential.discover(null)
     assertTrue(null != cred && "headers" == cred.bag && "" == cred.pair,
       "the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic: $cred")
-    val placed = { key: String, pass: String?, seed: Boolean ->
-      val client = plClient(authOpts(key, fhMap("prefix", "Basic"), pass))
-      val utility = client.getUtility()
-      val ctx = plCtx(client, utility, null)
-      ctx.spec = if (seed) AuthCredential.seed(cred) else authSpec(null)
-      utility.prepareAuth(ctx)
-      AuthCredential.actual(ctx.spec!!, cred)
-    }
-    assertEquals("Basic " + sent(null, "K", "S"), placed("K", "S", false))
-    assertEquals("Basic " + sent(null, "K"), placed("K", null, false))
-    assertEquals("Basic " + sent(null, "K"), placed("K", "", false))
-    assertEquals(null, placed("", "S", true))
+    val placed = { key: String, pass: String? -> placedOver(authOpts(key, fhMap("prefix", "Basic"), pass), cred) }
+    assertEquals("Basic " + sent(null, "K", "S"), placed("K", "S"))
+    assertEquals("Basic " + sent(null, "K"), placed("K", null))
+    assertEquals("Basic " + sent(null, "K"), placed("K", ""))
+    assertEquals(left(cred), placed("", "S"))
   }
 
   // --- makePoint: allow.op ---------------------------------------------------

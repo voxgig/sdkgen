@@ -4,10 +4,12 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption, credentialIds } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption, credentialIds, exampleValue, mockExample } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_rust'
 
 
 // Rust keywords (strict + reserved) that are illegal as an identifier.
@@ -203,6 +205,22 @@ than on every thread.
 `
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'Value::Noval' :
+    rustOptions([['entity', [[ent.name, [[key, record]]]]]], '')
+  return {
+    client: `test_sdk(${seed}, Value::Noval)`,
+    arg: null == call ? 'Value::Noval' : 0 === call.length ? 'Value::empty_map()' : rustOptions(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   THREADS_TEXT,
   rustListMatch,
@@ -214,4 +232,5 @@ export {
   quickClient,
   rustOptions,
   rustVarName,
+  testExample,
 }

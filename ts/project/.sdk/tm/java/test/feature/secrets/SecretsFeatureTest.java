@@ -62,11 +62,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.SecretsFeature;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
@@ -1893,6 +1895,116 @@ public class SecretsFeatureTest {
         + ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
   }
 
+  // ------------------------------------------------------------------
+  // The caller's own header under the credential's name. One that a call
+  // passes is kept, and one of the client's headers option gives way to a
+  // credential the client holds. A query or cookie credential has no header
+  // to set.
+
+  // A header name in lower case, and with its first letter upper case.
+  static List<String> spellings(String name) {
+    String lower = name.toLowerCase(Locale.ROOT);
+    return List.of(lower, lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1));
+  }
+
+  // The values a request carries under a header name, however it is spelled.
+  static List<String> valuesOf(Call call, String name) {
+    return call.headers.entrySet().stream().filter((held) -> name.equalsIgnoreCase(held.getKey()))
+        .map((held) -> String.valueOf(held.getValue())).toList();
+  }
+
+  static final List<String> STATES = List.of("option", "empty", "key", "token");
+
+  static List<String> owned() {
+    return "header".equals(CREDIN) ? spellings(CREDNAME) : List.of();
+  }
+
+  // The options of a client: the key as its option with the feature off, or the
+  // feature on with a chain that resolves nothing, the key, or a refresh token
+  // that buys one.
+  static Map<String, Object> chained(String state) {
+    return switch (state) {
+      case "option" -> with(cred("HELDKEY01", "PASS01"), map("feature", map("secrets", map("active", false))));
+      case "key" -> secretsOpts(List.of(memoryStore("envlike", CREDENV, "HELDKEY01")));
+      case "token" -> exchangeOpts();
+      default -> secretsOpts(List.of());
+    };
+  }
+
+  static Wire refusing() {
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    return wire;
+  }
+
+  // A call giving the header as an argument that its operation declares.
+  static void callByArgument(ProjectNameSDK client, String name) {
+    Utility utility = client.getUtility();
+    Context ctx = utility.makeContext.apply(map(
+        "opname", "load",
+        "point", map("args", map("header", List.of(map("name", "own", "orig", name)))),
+        "reqmatch", map("own", "OWN01")), client.getRootCtx());
+    utility.fetcher.fetch(ctx, BASE + "/thing", map("method", "GET", "headers", map(name, "OWN01")));
+  }
+
+  @Test
+  public void own_aCallsHeaderGoesOutAsPassedAndItsRefusalBuysNothing() {
+    int own = 0;
+    int kept = 0;
+    for (String state : STATES) {
+      for (String name : owned()) {
+        Wire wire = refusing();
+        ProjectNameSDK client = liveClient(wire, chained(state));
+        client.direct(map("path", "/thing", "ctrl", map("headers", map(name, "OWN01"))));
+        client.direct(map("path", "/thing", "headers", map(name, "OWN01")));
+        callByArgument(client, name);
+
+        assertEquals(0, wire.token().size(), state + ": a token was bought");
+        assertEquals(3, wire.api().size(), state + ": a refusal was retried");
+        own += wire.api().size();
+        for (Call call : wire.api()) {
+          assertEquals(List.of("OWN01"), valuesOf(call, name), state + ": " + name + ": " + call.headers);
+          kept++;
+        }
+      }
+    }
+    System.out.println("secrets: the call's own header kept on " + kept + " of " + own + " request(s)");
+  }
+
+  @Test
+  public void own_theClientsHeaderGivesWayToACredentialTheClientHoldsAndToNothingElse() {
+    int sent = 0;
+    int replaced = 0;
+    for (boolean on : new boolean[] {true, false}) {
+      for (String state : STATES) {
+        for (String name : owned()) {
+          Wire wire = refusing();
+          liveClient(wire, with(map("headers", map(name, "OWN01")), on ? map() : map("auth", map("active", false)),
+              chained(state))).direct(map("path", "/thing"));
+
+          boolean held = on && !"empty".equals(state);
+          boolean bought = held && "token".equals(state);
+          String which = (on ? "" : "auth off, ") + state + ": " + name;
+          assertEquals(bought ? 2 : 0, wire.token().size(), which);
+          assertEquals(bought ? 2 : 1, wire.api().size(), which);
+          for (int i = 0; i < wire.api().size(); i++) {
+            Call call = wire.api().get(i);
+            assertEquals(1, valuesOf(call, name).size(), which + ": " + call.headers);
+            if (held) {
+              credentialIs(valuesOf(call, name).get(0), bought ? "ACCESS0" + (1 + i) : "HELDKEY01",
+                  "option".equals(state) ? "PASS01" : "");
+              replaced++;
+            }
+            else {
+              assertEquals("OWN01", valuesOf(call, name).get(0), which);
+              sent++;
+            }
+          }
+        }
+      }
+    }
+    System.out.println("secrets: the client's header sent on " + sent + " request(s), replaced on " + replaced);
+  }
 
   // ------------------------------------------------------------------
   // The sets of schemes this SDK chooses between.
@@ -1910,6 +2022,9 @@ public class SecretsFeatureTest {
     int given;
     int scope;
     int again;
+    int beside;
+    int gave;
+    int alone;
   }
 
   static final Seen SEEN = new Seen();
@@ -1926,6 +2041,9 @@ public class SecretsFeatureTest {
     System.out.println("secrets: " + SEEN.given + " value(s) given in code reached their own scheme, "
         + SEEN.scope + " token request(s) carried their scheme's scope, and " + SEEN.again
         + " set(s) resolved in part were asked again");
+    System.out.println("secrets: the caller's header went out beside " + SEEN.beside
+        + " set(s) resolved in part, gave way to " + SEEN.gave + " other set(s), and went out for "
+        + SEEN.alone + " that resolved none");
   }
 
   // The kinds of scheme that send a key as given, and those that buy a token.
@@ -2143,6 +2261,7 @@ public class SecretsFeatureTest {
     Object named = null == format ? null : format.get("header");
     String header = (named instanceof String && !"".equals(named) ? (String) named : "authorization")
         .toLowerCase(Locale.ROOT);
+    List<Call> signed = new ArrayList<>();
     java.util.function.Function<Map<String, Object>, String> signedBy = (opts) -> {
       Wire wire = new Wire();
       Map<String, Object> feature = map("hmac", map("active", true));
@@ -2159,6 +2278,7 @@ public class SecretsFeatureTest {
           "path", map("prefix", "", "suffix", ""),
           "system", map("fetch", wire, "now", 1664932648L, "nonce", "n0"),
           "feature", feature)).direct(map("path", "/thing"));
+      signed.addAll(wire.api());
       if (wire.api().isEmpty()) {
         return "";
       }
@@ -2176,8 +2296,102 @@ public class SecretsFeatureTest {
     assertFalse("".equals(given), "the signer signed nothing with its key given");
     assertEquals(given, chained, "expected the chain's key to sign as the given key does");
     assertEquals(given, exchanged, "with the exchange on, the signing set did not sign as without it");
+    List<String> beside = new ArrayList<>();
+    for (Call call : signed) {
+      call.headers.forEach((name, value) -> {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (!header.equals(lower) && ("authorization".equals(lower)
+            || List.of("SIGNID01", "SIGNSECRET01", "ACCESS").stream().anyMatch(String.valueOf(value)::contains))) {
+          beside.add(name);
+        }
+      });
+    }
+    assertEquals(3, signed.size(), "expected one request of each client");
+    assertEquals(List.of(), beside, "a header beside the signature carried a credential");
+    System.out.println("secrets: signed " + signed.size() + " request(s) in " + header + ", " + beside.size()
+        + " credential header(s) beside it");
     SEEN.records += 2;
     SEEN.signing++;
+  }
+
+  // The header a scheme sends its credential in; none where it signs, or
+  // places it elsewhere.
+  static String headerOf(Map<String, Object> scheme) {
+    if ("hmac".equals(scheme.get("kind")) || !"header".equals(placement(scheme))) {
+      return "";
+    }
+    Object name = RunnerSupport.walk(scheme, "auth.name");
+    return name instanceof String text && !text.isEmpty() ? text : "Authorization";
+  }
+
+  // As the auth step has it for the options' own credentials: the caller's
+  // header stands in for the scheme it names, and under the first set's name
+  // gives way to another set the chain resolves.
+  @Test
+  public void sets_theCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother() {
+    List<String> first = new ArrayList<>();
+    for (Map<String, Object> scheme : Option.setSchemes(SETS.isEmpty() ? null : SETS.get(0))) {
+      if (!headerOf(scheme).isEmpty()) {
+        first.add(headerOf(scheme));
+      }
+    }
+    List<Map<String, Object>> several = new ArrayList<>();
+    List<Map<String, Object>> others = new ArrayList<>();
+    for (Map<String, Object> set : SETS) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      if (!schemes.stream().allMatch((x) -> RAWKINDS.contains(x.get("kind")))
+          || meetAsEnv(RunnerSupport.setIds(set))) {
+        continue;
+      }
+      if (1 < schemes.size()) {
+        several.add(set);
+      }
+      if (set != SETS.get(0) && !first.isEmpty() && schemes.stream().noneMatch(
+          (x) -> first.stream().anyMatch((name) -> name.equalsIgnoreCase(headerOf(x))))) {
+        others.add(set);
+      }
+    }
+    Assumptions.assumeFalse(several.isEmpty() && others.isEmpty(),
+        "no set of this SDK leaves a header for the caller to set");
+
+    for (Map<String, Object> set : several) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        List<Map<String, Object>> rest = new ArrayList<>(Option.setSchemes(set));
+        rest.remove(scheme);
+        List<String> ids = rest.stream().flatMap((x) -> RunnerSupport.slotIds(x).stream()).toList();
+        for (String own : headerOf(scheme).isEmpty() ? List.<String>of() : spellings(headerOf(scheme))) {
+          Call call = calledWith(set, own, ids);
+          assertEquals(List.of("CALLER01"), valuesOf(call, own), set.get("name") + ": " + call.headers);
+          for (Map<String, Object> other : rest) {
+            assertEquals(formed(other, "CHAINED01"), carried(call, other), set.get("name") + ": " + own);
+          }
+          SEEN.beside++;
+        }
+      }
+    }
+    for (Map<String, Object> set : others) {
+      for (String own : first.stream().flatMap((name) -> spellings(name).stream()).toList()) {
+        Call call = calledWith(set, own, RunnerSupport.setIds(set));
+        assertEquals(List.of(), valuesOf(call, own), set.get("name") + ": beside the set: " + call.headers);
+        SEEN.gave++;
+        call = calledWith(set, own, List.of());
+        assertEquals(List.of("CALLER01"), valuesOf(call, own), set.get("name") + ": " + call.headers);
+        SEEN.alone++;
+      }
+    }
+  }
+
+  // The one request of a client of a set, with the caller's header and a chain
+  // that holds these options.
+  static Call calledWith(Map<String, Object> set, String own, List<String> ids) {
+    Map<String, String> values = new LinkedHashMap<>();
+    for (String id : ids) {
+      values.put(id, "CHAINED01");
+    }
+    Wire wire = new Wire();
+    directOk(setClient(wire, set, map("headers", map(own, "CALLER01")), chain(values)));
+    assertEquals(1, wire.api().size(), String.valueOf(set.get("name")));
+    return wire.api().get(0);
   }
 
   @Test

@@ -20,6 +20,7 @@
 #include "../utility/make_options.hpp"
 #include "../utility/media.hpp"
 #include "../utility/option.hpp"
+#include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "hmac/HmacCrypto.hpp"
 #include "options.hpp"
@@ -364,9 +365,7 @@ private:
     Value given = getp(fetchdef, "headers");
     if (given.is_map()) {
       for (const auto& kv : *given.as_map()) {
-        std::string lk = kv.first;
-        for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
-        if (lk != name) map_put(headers, kv.first, kv.second);
+        if (util::headerLower(kv.first) != name) map_put(headers, kv.first, kv.second);
       }
     }
     map_put(headers, name, Value(value));

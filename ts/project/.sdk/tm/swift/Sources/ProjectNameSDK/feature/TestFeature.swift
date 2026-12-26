@@ -785,7 +785,10 @@ public final class TestFeature: BaseFeature {
     guard let explain = ctx.ctrl.explain else {
       return
     }
-    let test = explain.entries["test"]?.asMap ?? VMap()
+    let test = VMap()
+    if let held = explain.entries["test"]?.asMap {
+      test.entries = held.entries
+    }
     test.entries["slot"] = .map(TestFeature.describeSlot(slot))
     explain.entries["test"] = .map(test)
   }

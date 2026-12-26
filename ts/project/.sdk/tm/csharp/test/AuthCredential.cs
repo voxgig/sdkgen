@@ -69,13 +69,6 @@ internal record AuthCredential(string Bag, string Name, string Pair)
         return null;
     }
 
-    internal static bool Contains(Spec spec, AuthCredential? cred)
-    {
-        if (cred != null) return cred.Container(spec).ContainsKey(cred.Name);
-        Actual(spec, cred);
-        return false;
-    }
-
     internal static Spec Seed(AuthCredential? cred)
     {
         var spec = new Spec(new Dictionary<string, object?>());

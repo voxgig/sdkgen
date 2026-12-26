@@ -67,7 +67,7 @@ const LANG: Language = {
       NUMBER: 'number',
       BOOLEAN: 'boolean',
       NULL: 'null',
-      ARRAY: 'Array',
+      ARRAY: 'Array<*>',
       OBJECT: 'Object',
       ANY: '*',
       BINARY: "Uint8Array|ArrayBuffer|globalThis.Blob|" +

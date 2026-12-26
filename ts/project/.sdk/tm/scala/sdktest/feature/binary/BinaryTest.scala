@@ -1648,6 +1648,50 @@ object SdkBinaryTestMain {
           same("closed", I(1), I(closed.get))
         }
 
+        add("a read that lands after its call has ended is not reported") { s =>
+          val asked = new CountDownLatch(1)
+          val land = new CountDownLatch(1)
+          val landed = new CountDownLatch(1)
+          val held = new InputStream {
+            private var reads = 0
+            override def read(): Int = throw new UnsupportedOperationException()
+            override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+              reads += 1
+              if (2 == reads) {
+                asked.countDown()
+                land.await(30, TimeUnit.SECONDS)
+              }
+              math.min(len, 1024)
+            }
+          }
+          s.answer = (_, _, d) => {
+            val body = d.get("body").asInstanceOf[InputStream]
+            val reading = new Thread(new Runnable {
+              def run(): Unit =
+                try body.readNBytes(2048)
+                catch { case _: java.io.IOException => }
+                finally landed.countDown()
+            })
+            reading.setDaemon(true)
+            reading.start()
+            asked.await(30, TimeUnit.SECONDS)
+            val json: Supplier[Object] = () => null
+            om("status" -> I(413), "statusText" -> "Content Too Large", "headers" -> om("content-type" -> "application/json"),
+              "json" -> json, "body" -> "{}")
+          }
+          val sdk = sclient(s)
+          val reports = new java.util.concurrent.atomic.AtomicInteger()
+          val e = refused(call(handle(sdk, w)._2, "put", sdk.binary.stream(held), null,
+            om("progress" -> ((_: JMap[String, Object]) => { reports.incrementAndGet(); () }))))
+          same("status", I(413), I(e.status))
+          val during = reports.get
+          // Reports come at most ten a second.
+          Thread.sleep(150)
+          land.countDown()
+          landed.await(30, TimeUnit.SECONDS)
+          same("reports", "1, 1", "" + during + ", " + reports.get)
+        }
+
         add("H8: a caller's stream that fails is reported by what failed, never its text") { s =>
           s.answer = readsBody(s)
           val sdk = sclient(s)

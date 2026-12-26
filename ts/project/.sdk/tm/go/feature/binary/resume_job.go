@@ -53,7 +53,7 @@ func (j *resumeJob) KeepPartial() bool                   { return j.transfer.Kee
 func (j *resumeJob) First() any                          { return j.first }
 func (j *resumeJob) Expected() map[string]any            { return expectMap(j.expect) }
 func (j *resumeJob) Sink() any                           { return j.out }
-func (j *resumeJob) Tick()                               { j.transfer.Tick(false) }
+func (j *resumeJob) Tick()                               { j.transfer.Report(false) }
 func (j *resumeJob) Aborted() bool                       { return nil != j.gctx.Err() }
 func (j *resumeJob) Restarted(restarted bool)            { j.transfer.Restarted = &restarted }
 func (j *resumeJob) Coded(answer any) bool               { return "" != core.ContentCoding(answerOf(answer).Headers) }

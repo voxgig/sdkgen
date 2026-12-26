@@ -156,9 +156,46 @@ public final class BodyPlan: CustomStringConvertible {
   public let parts: [Any]
   public let type: String?
 
+  // What the reads of this body leave behind. Only the attempt under way
+  // counts: a read that lands after its request is over changes nothing.
+  private final class Reads {
+    private let lock = NSLock()
+    private var attempt = 0
+    private var failed: Error? = nil
+
+    var failure: Error? {
+      lock.lock()
+      defer { lock.unlock() }
+      return failed
+    }
+
+    func begin(_ change: () -> Void) -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      attempt += 1
+      change()
+      return attempt
+    }
+
+    func count(_ mine: Int, _ change: () -> (() -> Void)?) -> (() -> Void)? {
+      lock.lock()
+      defer { lock.unlock() }
+      return mine == attempt ? change() : nil
+    }
+
+    func fail(_ mine: Int, _ error: Error) {
+      lock.lock()
+      defer { lock.unlock() }
+      if mine == attempt {
+        failed = error
+      }
+    }
+  }
+  private let reads = Reads()
+
   // What a source threw while the transport read it, which the transport
   // reports as its own failure.
-  public var failure: Error? = nil
+  public var failure: Error? { reads.failure }
 
   public init(_ parts: [Any], _ type: String?) {
     self.parts = parts
@@ -187,6 +224,7 @@ public final class BodyPlan: CustomStringConvertible {
   }
 
   public func release() {
+    _ = reads.begin {}
     for part in parts {
       (part as? BinarySourceBase)?.release()
     }
@@ -195,19 +233,29 @@ public final class BodyPlan: CustomStringConvertible {
   // One attempt's body: each chunk counted into the transfer as it is read.
   public func reader(_ ctx: Context) -> () throws -> Data? {
     let transfer = ctx.transfer
-    if let transfer = transfer {
-      transfer.entries["attempt"] = .int((transfer.entries["attempt"]?.asInt ?? 0) + 1)
-      transfer.entries["count"] = .int(0)
+    let reads = self.reads
+    let mine = reads.begin {
+      if let transfer = transfer {
+        transfer.entries["attempt"] = .int((transfer.entries["attempt"]?.asInt ?? 0) + 1)
+        transfer.entries["count"] = .int(0)
+      }
     }
     let parts = self.parts
     var at = 0
     var current: (() throws -> Data?)? = nil
 
     func counted(_ chunk: Data) -> Data {
-      if let transfer = transfer {
+      let report = reads.count(mine) {
+        guard let transfer = transfer else {
+          return nil
+        }
         transfer.entries["count"] = .int((transfer.entries["count"]?.asInt ?? 0) + Int64(chunk.count))
-        (transfer.entries["tick"]?.asNative as? (Bool) -> Void)?(false)
+        let due = transfer.entries["due"]?.asNative as? (Bool) -> (() -> Void)?
+        return due.flatMap { $0(false) }
       }
+      // The caller's callback runs outside the lock: one that waits never
+      // holds up the call.
+      report?()
       return chunk
     }
 
@@ -235,11 +283,11 @@ public final class BodyPlan: CustomStringConvertible {
       }
     }
 
-    return { [weak self] in
+    return {
       do {
         return try next()
       } catch {
-        self?.failure = error
+        reads.fail(mine, error)
         throw error
       }
     }

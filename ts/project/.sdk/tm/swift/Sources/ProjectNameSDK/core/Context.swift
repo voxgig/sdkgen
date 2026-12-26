@@ -161,6 +161,36 @@ public final class Context {
     op = resolveOp(opname)
   }
 
+  // Field for field: what a field holds is shared, but `out` is a value.
+  init(copying live: Context) {
+    id = live.id
+    out = live.out
+    ctrl = live.ctrl
+    meta = live.meta
+    heldClient = live.client
+    owned = live.owned
+    utility = live.utility
+    op = live.op
+    point = live.point
+    config = live.config
+    entopts = live.entopts
+    options = live.options
+    optable = live.optable
+    cleancfg = live.cleancfg
+    opmap = live.opmap
+    response = live.response
+    result = live.result
+    spec = live.spec
+    data = live.data
+    reqdata = live.reqdata
+    match = live.match
+    reqmatch = live.reqmatch
+    sources = live.sources
+    transfer = live.transfer
+    entity = live.entity
+    shared = live.shared
+  }
+
   private func resolveOp(_ opname: String) -> Operation {
     // Cache key `<entity>:<opname>` so two entities with the same op get
     // distinct cached Operations.

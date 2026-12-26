@@ -297,6 +297,9 @@ public class Context
         return Opmap.GetOrAdd(cacheKey, op);
     }
 
+    // Field for field: what a field holds is shared.
+    internal Context Copy() => (Context)MemberwiseClone();
+
     public ProjectNameError MakeError(string code, string msg)
     {
         return new ProjectNameError(code, msg, this);

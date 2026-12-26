@@ -1,6 +1,8 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
+import {
+  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -60,6 +62,12 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
     Content(`# ${model.Name} ${target.title} SDK Reference
 
 Complete API reference for the ${model.Name} ${target.title} SDK.
+
+The examples on this page use this import:
+
+\`\`\`js
+const { ${model.const.Name}SDK } = require('${packageName(model, target.name)}')
+\`\`\`
 
 
 ## ${model.Name}SDK
@@ -238,33 +246,7 @@ const ${eVar} = client.${ent.Name}()
         Content(`
 `)
 
-        // Field operations breakdown
-        const hasFieldOps = fields.some((f: any) => f.op && Object.keys(f.op).length > 0)
-        if (hasFieldOps) {
-          // Only emit columns for operations this entity actually exposes —
-          // never advertise a create/update/remove column the entity lacks.
-          const opcols = ['load', 'list', 'create', 'update', 'patch', 'remove']
-            .filter((op: string) => opnames.includes(op))
-          Content(`### Field Usage by Operation
-
-| Field | ${opcols.join(' | ')} |
-| --- | ${opcols.map(() => '---').join(' | ')} |
-`)
-          each(fields, (field: any) => {
-            const fops = field.op || {}
-            const cols = opcols.map((op: string) => {
-              const fop = fops[op]
-              if (null == fop) return '-'
-              if (fop.active === false) return '-'
-              return 'Yes'
-            })
-            Content(`| \`${field.n}\` | ${cols.join(' | ')} |
-`)
-          })
-
-          Content(`
-`)
-        }
+        ReadmeRefFieldUse({ entity: ent })
       }
 
 
@@ -419,25 +401,28 @@ Return a copy of the entity options.
 `)
       })
 
-      Content(`
+      const off = activeFeatures.filter((f: any) => !f.on)
+      if (0 < off.length) {
+        Content(`
 
 Features are activated via the \`feature\` option:
 
 `)
 
-      Content(`\`\`\`js
+        Content(`\`\`\`js
 const client = new ${model.Name}SDK({
   feature: {
 `)
-      activeFeatures.map((f: any) => {
-        Content(`    ${f.name}: { active: true },
+        off.map((f: any) => {
+          Content(`    ${f.name}: { active: true },
 `)
-      })
-      Content(`  }
+        })
+        Content(`  }
 })
 \`\`\`
 
 `)
+      }
       ReadmeRefFeatures({ target })
     }
 

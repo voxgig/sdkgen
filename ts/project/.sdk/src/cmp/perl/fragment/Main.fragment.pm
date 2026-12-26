@@ -178,12 +178,9 @@ sub prepare {
   my $utility = $self->{_utility};
   $fetchargs = {} unless defined $fetchargs;
 
-  my $ctrl = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {};
-
   my $ctx = $utility->{make_context}->({
     'opname' => 'prepare',
-    'ctrl' => $ctrl,
+    'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
 
   my $path = ProjectNameHelpers::gp($fetchargs, 'path');
@@ -218,12 +215,6 @@ sub prepare {
     'body' => ProjectNameHelpers::gp($fetchargs, 'body'),
     'step' => 'start',
   });
-
-  # Merge user-provided headers.
-  my $uh = ProjectNameHelpers::gp($fetchargs, 'headers');
-  if (Voxgig::Struct::ismap($uh)) {
-    $ctx->{spec}{headers}{$_} = $uh->{$_} for keys %$uh;
-  }
 
   # A raw request has no point to declare its response type, so it asks
   # for the JSON it reads: an API that negotiates on Accept otherwise
@@ -289,13 +280,9 @@ sub _raw_request {
     return { 'ok' => 0, 'err' => $prep_err };
   }
 
-  $fetchargs = {} unless defined $fetchargs;
-  my $ctrl = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'ctrl')) || {};
-
   my $ctx = $utility->{make_context}->({
     'opname' => 'direct',
-    'ctrl' => $ctrl,
+    'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
 
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';

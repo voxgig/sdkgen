@@ -113,20 +113,87 @@ const unjudgedMark = "@@VOXUNJUDGED"
 // readmeSignatures counts the constructions read as a signature, run seeded.
 var readmeSignatures = 0
 
-// A whole argument list that is one name, and the statements that assign one.
+// An argument that is one name, and the statements that assign one.
 var readmeBareName = regexp.MustCompile(\`^\\s*([A-Za-z_]\\w*)\\s*$\`)
 
-// A construction whose whole argument list is one name the block never
-// assigns is a signature, the parameter named under its heading.
+// A construction whose arguments are all names the block never assigns is a
+// signature, the parameters named under its heading.
 func readmeIsSignature(args, block string) bool {
-	m := readmeBareName.FindStringSubmatch(args)
-	if m == nil || m[1] == "nil" || m[1] == "true" || m[1] == "false" {
-		return false
+	for _, arg := range strings.Split(args, ",") {
+		m := readmeBareName.FindStringSubmatch(arg)
+		if m == nil || m[1] == "nil" || m[1] == "true" || m[1] == "false" {
+			return false
+		}
+		name := regexp.QuoteMeta(m[1])
+		assigns := regexp.MustCompile(\`(^|[^\\w.])\` + name + \`(\\s*,\\s*[A-Za-z_]\\w*)*\\s*(:=|=[^=])|\\bvar\\s+\` +
+			name + \`\\b|\\bfunc\\b[^{]*\\(([^)]*[\\s,(])?\` + name + \`\\s+\`)
+		if assigns.MatchString(block) {
+			return false
+		}
 	}
-	name := regexp.QuoteMeta(m[1])
-	assigns := regexp.MustCompile(\`(^|[^\\w.])\` + name + \`(\\s*,\\s*[A-Za-z_]\\w*)*\\s*(:=|=[^=])|\\bvar\\s+\` +
-		name + \`\\b|\\bfunc\\b[^{]*\\(([^)]*[\\s,(])?\` + name + \`\\s+\`)
-	return !assigns.MatchString(block)
+	return true
+}
+
+// readmeCtor is an sdk.New.../sdk.Test... constructor call in a block: its
+// name, its argument list, and where it starts and ends.
+type readmeCtor struct {
+	name  string
+	args  string
+	start int
+	end   int
+}
+
+// readmeCtors finds each constructor call, its argument list matched to the
+// parenthesis that balances it.
+func readmeCtors(src string) []readmeCtor {
+	var found []readmeCtor
+	i := 0
+	for i < len(src) {
+		if !strings.HasPrefix(src[i:], "sdk.New") && !strings.HasPrefix(src[i:], "sdk.Test") {
+			i++
+			continue
+		}
+		// Consume the rest of the identifier (e.g. NewAdviceSlipSDK, TestSDK).
+		j := i + len("sdk.")
+		for j < len(src) && isIdentByte(src[j]) {
+			j++
+		}
+		if j >= len(src) || src[j] != '(' {
+			i = j
+			continue
+		}
+		depth := 0
+		k := j
+		for k < len(src) {
+			switch src[k] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			k++
+			if depth == 0 {
+				break
+			}
+		}
+		if depth != 0 {
+			break
+		}
+		found = append(found, readmeCtor{src[i:j], src[j+1 : k-1], i, k})
+		i = k
+	}
+	return found
+}
+
+// makesMock reports a block that makes a mock client of its own, which runs
+// as printed and so must seed what it loads.
+func makesMock(block string) bool {
+	for _, c := range readmeCtors(block) {
+		if strings.HasPrefix(c.name, "sdk.Test") && !readmeIsSignature(c.args, block) {
+			return true
+		}
+	}
+	return false
 }
 
 var envRead = regexp.MustCompile(\`os\\.(?:Getenv|LookupEnv)\\(\\s*"([^"]+)"\\s*\\)\`)
@@ -278,7 +345,9 @@ type docStat struct {
 
 // TestReadmeGoSnippets is a completeness gate over every \`\`\`go fenced block
 // in the root README.md, go/README.md, and go/REFERENCE.md. Fragments are
-// \`go build\`-checked with a seeded test client injected; complete programs
+// \`go build\`-checked with a seeded test client injected; one that makes a
+// mock client of its own also runs, as printed, as does a file example, and
+// neither may end in a not-found; complete programs
 // are built as-is and their test-mode variant is run with \`go run\`; and per
 // doc, total == compiled + illustration is asserted.
 func TestReadmeGoSnippets(t *testing.T) {
@@ -320,12 +389,14 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 		t.Fatal(err)
 	}
 
+	// Every wrapped fragment, by its path in the work dir without its extension.
 	fragDir := filepath.Join(work, "frag")
 	fragFiles := map[string]string{}
 	var progDirs []string
 	var runDirs []readmeRun
-	var fileDirs []string
-	var fileRuns []readmeRun
+	var blockDirs []string
+	var blockRuns []readmeRun
+	fragCount := 0
 	progCount := 0
 
 	stats := make([]*docStat, len(docs))
@@ -391,26 +462,24 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 				st.compiled++
 				continue
 			}
-			name := "snip" + strconv.Itoa(len(fragFiles))
-			fragFiles[name] = wrapFragment(name, block, modulePath)
+			name := "snip" + strconv.Itoa(fragCount)
+			fragFiles["frag/"+name] = wrapFragment(name, block, modulePath)
+			fragCount++
 			st.compiled++
 			if drivesSession(block) {
 				st.sessionOnly = append(st.sessionOnly, bi+1)
-			} else if fileCall.MatchString(block) {
-				fileName := "file" + strconv.Itoa(len(fileDirs))
-				dir := filepath.Join(work, fileName)
+			} else if fileCall.MatchString(block) || makesMock(block) {
+				blockName := "block" + strconv.Itoa(len(blockDirs))
+				dir := filepath.Join(work, blockName)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "main.go"),
-					[]byte(wrapSource("main", "main", block, modulePath, true)), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				fragFiles[blockName+"/main"] = wrapSource("main", "main", block, modulePath, true)
 				if err := os.WriteFile(filepath.Join(dir, "seed.go"), seedFile("main"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				fileDirs = append(fileDirs, "./"+rel+"/"+fileName)
-				fileRuns = append(fileRuns, readmeRun{"./" + rel + "/" + fileName, d.label, bi + 1, block})
+				blockDirs = append(blockDirs, "./"+rel+"/"+blockName)
+				blockRuns = append(blockRuns, readmeRun{"./" + rel + "/" + blockName, d.label, bi + 1, block})
 				st.executed = append(st.executed, bi+1)
 			}
 		}
@@ -428,7 +497,7 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 		fragPkg = "./" + rel + "/frag"
 	}
 
-	progDirs = append(progDirs, fileDirs...)
+	progDirs = append(progDirs, blockDirs...)
 
 	if len(progDirs) == 0 && fragPkg == "" {
 		t.Fatal("no buildable go snippets across docs")
@@ -445,7 +514,8 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 	var lastOut string
 	for {
 		for name, content := range fragFiles {
-			if err := os.WriteFile(filepath.Join(fragDir, name+".go"), []byte(content), 0o644); err != nil {
+			path := filepath.Join(work, filepath.FromSlash(name)+".go")
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -457,18 +527,18 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 			t.Fatalf("README go snippets did not converge to a clean build:\\n%s", out)
 		}
 		lastOut = out
-		if !applyFixes(out, fragFiles) {
+		if !applyFixes(out, rel, fragFiles) {
 			t.Fatalf("README go snippet failed to compile:\\n%s", out)
 		}
 	}
 
 	// Everything compiled. Now RUN the test-mode variants of the complete
-	// programs and fail on a genuine runtime panic; then the file examples,
-	// against the seed with nothing tolerated.
+	// programs and fail on a genuine runtime panic; then the file examples and
+	// the blocks with a mock client of their own, with nothing tolerated.
 	written := &readmeBuilds{}
 	fail := runProgs(moduleRoot, runDirs, written)
 	if fail == "" {
-		fail = runFiles(binDir, fileRuns, written)
+		fail = runBlocks(binDir, blockRuns, written)
 	}
 	fmt.Printf("readme: built %d as written, %d signatures, %d not evaluable\\n",
 		written.built, readmeSignatures, written.unjudged)
@@ -502,19 +572,20 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 			sessionNote = fmt.Sprintf("; compiled only, as the mock answers no upload session: %v",
 				st.sessionOnly)
 		}
-		fmt.Printf("[readme-go] %s: executed file blocks %v%s\\n", d.label, st.executed, sessionNote)
+		fmt.Printf("[readme-go] %s: executed blocks %v%s\\n", d.label, st.executed, sessionNote)
 	}
 }
 
-// runFiles executes each built file example in a directory of its own, as
-// the current directory, removed afterwards; any failure fails the gate.
-func runFiles(binDir string, runs []readmeRun, written *readmeBuilds) string {
+// runBlocks executes each built file example, and each block that makes its own
+// mock client, in a directory of its own, as the current directory, removed
+// afterwards; any failure fails the gate.
+func runBlocks(binDir string, runs []readmeRun, written *readmeBuilds) string {
 	for _, run := range runs {
 		bin := filepath.Join(binDir, filepath.Base(run.dir))
 		if "windows" == runtime.GOOS {
 			bin += ".exe"
 		}
-		cwd, err := os.MkdirTemp("", "readme-file-")
+		cwd, err := os.MkdirTemp("", "readme-block-")
 		if err != nil {
 			return err.Error()
 		}
@@ -525,7 +596,8 @@ func runFiles(binDir string, runs []readmeRun, written *readmeBuilds) string {
 		os.RemoveAll(cwd)
 		written.read(string(out), run)
 		if err != nil {
-			return "README go file example " + filepath.Base(run.dir) + " failed:\\n" + string(out)
+			return run.label + " go block #" + strconv.Itoa(run.index) + " failed when run:\\n" +
+				string(out) + "\\n" + run.block
 		}
 	}
 	return ""
@@ -534,7 +606,8 @@ func runFiles(binDir string, runs []readmeRun, written *readmeBuilds) string {
 // runProgs executes each test-mode program variant with \`go run\` and reports
 // a panic: a runtime one (nil pointer / nil map / index / interface
 // conversion), or an SDK error other than the not-found a test-mode call gets
-// for a record the mock does not hold. A run-variant that fails to even
+// for a record the mock does not hold, which a program that makes its own mock
+// client may not get either. A run-variant that fails to even
 // compile is skipped — the documented program already passed the strict build
 // check, so a rewrite artefact must not manufacture a false failure.
 var notFoundPanic = regexp.MustCompile(\`(?im)^panic: .*(\\b404\\b|not found)\`)
@@ -569,80 +642,50 @@ func runProgs(moduleRoot string, runs []readmeRun, written *readmeBuilds) string
 					"(nil / type bug in a documented call):\\n" + s
 			}
 		}
-		if !notFoundPanic.MatchString(s) {
+		if makesMock(run.block) || !notFoundPanic.MatchString(s) {
 			return "README go complete program panicked with an error a " +
-				"test-mode call cannot get (only a not-found is expected):\\n" + s
+				"test-mode call cannot get (only a not-found is expected, and " +
+				"none from a mock client the program makes):\\n" + s
 		}
 	}
 	return ""
 }
 
-// rewriteCtorsToTest replaces every sdk.New.../sdk.Test... constructor call
-// in src with a seeded test-mode client, so a documented (possibly live)
+// rewriteCtorsToTest replaces the constructor calls in src with a seeded
+// test-mode client, but for a mock client the block makes itself, which stays
+// as printed. So a documented (possibly live)
 // program runs offline against the mock, and a fragment whose constructor
 // takes undefined placeholder variables still type-checks. An sdk.New...
 // call keeps its second result, a nil error. In a program that runs
 // (asWritten), the SDK's own constructor is first built as written instead,
-// with its arguments, unless it is a signature. Single left-to-right pass with
-// balanced-paren matching; returns the rewritten source and whether any
-// replacement was made.
+// with its arguments, unless it is a signature. Returns the rewritten source
+// and whether it constructs a client.
 func rewriteCtorsToTest(src string, asWritten bool) (string, bool) {
 	repl := "sdk.TestSDK(" + seedRef + ", " + optsRef + ")"
+	ctors := readmeCtors(src)
 	var b strings.Builder
-	changed := false
-	i := 0
-	for i < len(src) {
-		matched := ""
-		if strings.HasPrefix(src[i:], "sdk.New") {
-			matched = "sdk.New"
-		} else if strings.HasPrefix(src[i:], "sdk.Test") {
-			matched = "sdk.Test"
-		}
-		if matched == "" {
-			b.WriteByte(src[i])
-			i++
-			continue
-		}
-		// Consume the rest of the identifier (e.g. NewAdviceSlipSDK, TestSDK).
-		j := i + len(matched)
-		for j < len(src) && isIdentByte(src[j]) {
-			j++
-		}
-		if j >= len(src) || src[j] != '(' {
-			b.WriteString(src[i:j])
-			i = j
-			continue
-		}
-		// Scan the balanced ( ... ) argument list.
-		depth := 0
-		k := j
-		for k < len(src) {
-			switch src[k] {
-			case '(':
-				depth++
-			case ')':
-				depth--
+	at := 0
+	for _, c := range ctors {
+		b.WriteString(src[at:c.start])
+		signature := readmeIsSignature(c.args, src)
+		if strings.HasPrefix(c.name, "sdk.Test") {
+			if signature {
+				b.WriteString(repl)
+			} else {
+				b.WriteString(src[c.start:c.end])
 			}
-			k++
-			if depth == 0 {
-				break
-			}
-		}
-		if asWritten && src[i:j] == ctorName && readmeIsSignature(src[j+1:k-1], src) {
-			readmeSignatures++
-			b.WriteString(repl + ", error(nil)")
-		} else if asWritten && src[i:j] == ctorName {
-			b.WriteString("readmeAsWritten(" + ctorName + ", " + repl + ", " + src[j+1:k])
+		} else if asWritten && c.name == ctorName && !signature {
+			b.WriteString("readmeAsWritten(" + ctorName + ", " + repl + ", " + c.args + ")")
 		} else {
-			b.WriteString(repl)
-			if matched == "sdk.New" {
-				b.WriteString(", error(nil)")
+			if asWritten && c.name == ctorName {
+				readmeSignatures++
 			}
+			b.WriteString(repl + ", error(nil)")
 		}
-		changed = true
-		i = k
+		at = c.end
 	}
-	return b.String(), changed
+	b.WriteString(src[at:])
+	return b.String(), 0 < len(ctors)
 }
 
 func isIdentByte(c byte) bool {
@@ -788,14 +831,20 @@ func stripGoComments(s string) string {
 	return b.String()
 }
 
-// stripImportLines drops any single-line \`import ...\` statement from a
-// fragment. Quick-start fragments carry their own import line (e.g.
-// \`import sdk "..."\`), which is illegal inside the function wrapper; the
-// wrapper re-adds the correct imports itself.
+// stripImportLines drops a fragment's import statements, of one line or a
+// group. An import is illegal inside the function wrapper, which adds those the
+// fragment uses itself.
 func stripImportLines(block string) string {
 	var kept []string
+	group := false
 	for _, line := range strings.Split(block, "\\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "import ") {
+		text := strings.TrimSpace(line)
+		if group {
+			group = ")" != text
+			continue
+		}
+		if strings.HasPrefix(text, "import ") {
+			group = "import (" == text
 			continue
 		}
 		kept = append(kept, line)
@@ -809,7 +858,8 @@ func wrapFragment(name, block, modulePath string) string {
 
 func wrapSource(pkg, name, block, modulePath string, asWritten bool) string {
 	// Drop stray import lines and rewrite constructors to the seeded test
-	// client so placeholder args (options, testopts, ...) type-check.
+	// client so placeholder args (options, testopts, ...) type-check; a mock
+	// client the block makes itself stays as printed.
 	block = stripImportLines(block)
 	if rewritten, ok := rewriteCtorsToTest(block, asWritten); ok {
 		block = rewritten
@@ -866,13 +916,13 @@ func wrapSource(pkg, name, block, modulePath string, asWritten bool) string {
 	return b.String()
 }
 
-func applyFixes(out string, fragFiles map[string]string) bool {
+func applyFixes(out, rel string, fragFiles map[string]string) bool {
 	changed := false
 	for _, line := range strings.Split(out, "\\n") {
 		if !strings.Contains(line, ".go:") {
 			continue
 		}
-		key := snipKeyFromLine(line)
+		key := fragKeyFromLine(line, rel)
 		if key == "" {
 			continue
 		}
@@ -900,13 +950,16 @@ func applyFixes(out string, fragFiles map[string]string) bool {
 	return changed
 }
 
-func snipKeyFromLine(line string) string {
-	i := strings.Index(line, "snip")
+// fragKeyFromLine is the fragment a compiler line names, by its path in the
+// work dir rel without its extension.
+func fragKeyFromLine(line, rel string) string {
+	line = filepath.ToSlash(line)
+	i := strings.Index(line, rel+"/")
 	if i < 0 {
 		return ""
 	}
-	rest := line[i:]
-	j := strings.Index(rest, ".go")
+	rest := line[i+len(rel)+1:]
+	j := strings.Index(rest, ".go:")
 	if j < 0 {
 		return ""
 	}

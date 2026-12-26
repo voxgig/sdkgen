@@ -116,20 +116,30 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     err
   end
 
+  # A rejecting transport still costs an attempt. Without this, a run of
+  # connection-level failures under "retry" (which rescues and tries again)
+  # would be charged nothing at all, and an onBudget "deny" ceiling could
+  # never stop it. So does an attempt that "timeout" interrupts: Ruby raises
+  # nothing there that a rescue of StandardError sees.
   def charge(ctx, url, fetchdef, inner)
-    # A rejecting transport still costs an attempt. Without this, a run of
-    # connection-level failures under "retry" (which rescues and tries again)
-    # would be charged nothing at all, and an onBudget "deny" ceiling could
-    # never stop it.
-    threw = nil
+    res = nil
+    ended = false
     begin
       res, err = inner.call(ctx, url, fetchdef)
-    rescue StandardError => ex
-      threw = ex
-      res = nil
-      err = ex
+      ended = true
+    rescue StandardError
+      ended = true
+      raise
+    ensure
+      _tally(ctx, res, ended)
     end
 
+    return res, err
+  end
+
+  # Prices one attempt and files it. `res` is nil for one that got no answer.
+  # One cut off before it ended names the source only where no other did.
+  def _tally(ctx, res, ended)
     amount, source = _price(ctx, res)
 
     entry = @pending[ctx]
@@ -150,7 +160,7 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     # category would corrupt the split.
     entry["amount"] += amount
     entry[%w[header body].include?(source) ? "reported" : "estimated"] += amount
-    entry["source"] = source
+    entry["source"] = source if ended || "none" == entry["source"]
 
     cost = @client.instance_variable_get(:@_cost)
     @lock.synchronize { cost["total"]["attempts"] += 1 } unless cost.nil?
@@ -163,10 +173,6 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
       _commit(ctx, entry, { "key" => "_.direct", "entity" => "_", "op" => "direct" })
       @pending.delete(ctx)
     end
-
-    raise threw unless threw.nil?
-
-    return res, err
   end
 
   def _new_pending

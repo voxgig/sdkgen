@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleValue, testExample } from './utility_ts'
 
 import { LANG, jsKey, jsObject, jsProp } from './Language_ts'
 
@@ -57,7 +57,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
         isIdField(it) ? idPlaceholder : 'example_' + it.name)}`)
     return 0 === pairs.length ? '{}' : `{ ${pairs.join(', ')} }`
   }
-  const testCallArg = primaryArg('test01')
+  const test = testExample(model, exampleEntity, primaryOp)
   const stateCallArg = primaryArg('example')
   const stateDataLine = dataIdF
     ? `console.log(${jsProp('data', dataIdF)})`
@@ -66,11 +66,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven example lines, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead.
   const testModeExample = 'list' === primaryOp
-    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testCallArg})
+    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${test.arg})
 // ${entityListVar(eVar, LANG)} is an array of ${eName} entities, one per mock record
 console.log(${entityListVar(eVar, LANG)}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
-    ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
+    ? `const ${eVar} = await client.${eName}().${primaryOp}(${test.arg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record
 console.log(${eVar}.data())`
     : `const result = await client.direct({ path: '/api/resource', method: 'GET' })
@@ -163,10 +163,11 @@ console.log(fetchdef.headers)
 
 ### Use test mode
 
-Create a mock client for unit testing \u2014 no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`ts
-const client = ${model.const.Name}SDK.test()
+const client = ${test.client}
 
 ${testModeExample}
 \`\`\`

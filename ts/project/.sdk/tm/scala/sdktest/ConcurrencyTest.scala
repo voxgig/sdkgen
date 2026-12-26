@@ -8,7 +8,9 @@ import java.util.{Map => JMap}
 
 import scala.jdk.CollectionConverters.*
 
-import SCALAPACKAGE.core.{Config, Context, Operation, ProjectNameSDK, SdkEntity, Utility}
+import SCALAPACKAGE.core.{Config, Context, Helpers, Operation, ProjectNameSDK, SdkEntity, SdkError, Utility}
+import SCALAPACKAGE.feature.BaseFeature
+import SCALAPACKAGE.utility.OptionUtility
 
 object SdkConcurrencyTestMain {
 
@@ -193,6 +195,99 @@ object SdkConcurrencyTestMain {
     }
   }
 
+  private val AbandonedRounds = 10
+
+  // Sits between timeout and cost, and holds an attempt until the test lets it
+  // go: before it is sent where early, else, by the transport, once it is. The
+  // attempt then writes on its call, as a wrapper does.
+  private class HeldFeature(val early: Boolean) extends BaseFeature("held", "0.0.1", true) {
+
+    val sent = new CountDownLatch(1)
+    val released = new CountDownLatch(1)
+    private val ended = new CountDownLatch(1)
+    private var call: Context = null
+    private val mark = "x-held"
+
+    override def init(ctx: Context, options: JMap[String, Object]): Unit = {
+      val inner = ctx.utility.fetcher
+      ctx.utility.fetcher = (own, url, fetchdef) => {
+        if (early) released.await()
+        try inner(own, url, fetchdef)
+        finally {
+          written(own, fetchdef.get("headers")).foreach(_.put(mark, "1"))
+          ended.countDown()
+        }
+      }
+    }
+
+    // The caller comes here with its own call once it has an answer or has
+    // given up, and goes on once the attempt is sent, unless that is held.
+    override def preResponse(ctx: Context): Unit = {
+      call = ctx
+      if (!early) sent.await()
+    }
+
+    private def written(ctx: Context, headers: Object): List[JMap[String, Object]] =
+      List(ctx.out, ctx.ctrl.explain, Helpers.toMapAny(headers))
+
+    // How much of what the attempt wrote the caller's call holds.
+    def marks(): Int = written(call, call.spec.headers).count(_.containsKey(mark))
+
+    // Lets an attempt the deadline gave up on finish, and says what the caller
+    // was told.
+    def land(): String = {
+      released.countDown()
+      ended.await()
+      call.ctrl.err match {
+        case err: SdkError => err.code
+        case other => String.valueOf(other)
+      }
+    }
+  }
+
+  // An entity accessor that lists, on an SDK that takes a feature of the test's
+  // own and these options, or why there is none.
+  private def heldLister(options: String*): Either[String, String] = {
+    val lacking = ("extend" +: options).find { id =>
+      val entry = OptionUtility.OPTION.get(id)
+      entry == null || entry.retired != null
+    }
+    lacking.map("this SDK takes no " + _ + " option").toLeft(())
+      .flatMap(_ => concurrentLister(concurrentFeatureClient(null, Plain)).toRight("no entity of this SDK lists"))
+  }
+
+  // Lists once on a new client whose attempt held holds, and returns the client.
+  private def heldList(held: HeldFeature, accessor: String, ms: Int,
+      cost: JMap[String, Object] = null): ProjectNameSDK = {
+    val on = SdkTestSupport.B(true)
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+      held.sent.countDown()
+      held.released.await()
+      concurrentFetch("").apply(url, fetchdef)
+    }
+    val features = List(cost, om("name" -> "held", "active" -> on),
+      om("name" -> "timeout", "active" -> on, "ms" -> SdkTestSupport.I(ms))).filter(_ != null)
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(om(
+      "auth" -> om("active" -> SdkTestSupport.B(false)),
+      "base" -> "http://concurrency.test/api",
+      "system" -> om("fetch" -> fetch),
+      "feature" -> SdkTestSupport.jl(features*),
+      "extend" -> SdkTestSupport.jl(held))))
+    entity(client, accessor).list(null, om("explain" -> om(), "throw" -> SdkTestSupport.B(false)))
+    client
+  }
+
+  // The attempts the client's cost feature charged, at a price of 1 each: those
+  // filed under an operation, and those under _.direct.
+  private def chargedAttempts(client: ProjectNameSDK): (Int, Int) = {
+    val cost = client.features.asScala.find(f => "cost" == f.getName()).get
+    val ops = cost.getClass.getMethod("ops").invoke(cost).asInstanceOf[JMap[String, Object]].asScala
+    val (direct, own) = ops.toList.partition("_.direct" == _._1)
+    def amount(filed: List[(String, Object)]): Int = filed.map((_, bucket) =>
+      bucket.getClass.getMethod("amount").invoke(bucket).asInstanceOf[Number].intValue).sum
+    (amount(own), amount(direct))
+  }
+
   def main(args: Array[String]): Unit = {
     val rep = new SdkTestReport()
 
@@ -362,6 +457,61 @@ object SdkConcurrencyTestMain {
           }
           rep.check("concurrency.testmode", thrown.isEmpty && failed.isEmpty,
             if (thrown.nonEmpty) "threw: " + thrown else "failed: " + failed)
+      }
+    }
+
+    // An attempt the deadline gave up on runs on, on a thread of its own, and
+    // nothing it writes then reaches the caller. What an attempt taken in time
+    // wrote does.
+    rep.scope("concurrency.abandoned.call") {
+      heldLister("feature.timeout.ms") match {
+        case Left(why) => println("timeout: skipped, " + why)
+        case Right(accessor) =>
+          val told = scala.collection.mutable.Set[String]()
+          var seen = 0
+          for (round <- 0 until AbandonedRounds) {
+            val held = new HeldFeature(1 == round % 2)
+            heldList(held, accessor, 5)
+            told += held.land()
+            seen += held.marks()
+          }
+          val line = "timeout: " + AbandonedRounds + " abandoned attempt(s), " + seen +
+            " write(s) seen by the caller"
+          println(line)
+          rep.check("concurrency.abandoned.call", 0 == seen && Set("timeout") == told, line + ", told " + told)
+
+          val held = new HeldFeature(false)
+          held.released.countDown()
+          heldList(held, accessor, 60000)
+          rep.check("concurrency.abandoned.intime", 3 == held.marks(),
+            "the caller sees " + held.marks() + " of the 3 writes of an attempt taken in time")
+      }
+    }
+
+    // cost files an attempt the deadline gave up on once, under the operation
+    // that sent it, whether it was sent before the deadline or after.
+    rep.scope("concurrency.abandoned.cost") {
+      heldLister("feature.timeout.ms", "feature.cost.unit") match {
+        case Left(why) => println("cost: skipped, " + why)
+        case Right(accessor) =>
+          var (charged, direct, early, calls) = (0, 0, 0, 0)
+          for (round <- 0 until AbandonedRounds) {
+            val held = new HeldFeature(1 == round % 2)
+            val client = heldList(held, accessor, 5, om("name" -> "cost",
+              "active" -> SdkTestSupport.B(true), "unit" -> SdkTestSupport.I(1)))
+            early += chargedAttempts(client)._1
+            held.land()
+            calls += concurrentCount(client, "cost", "total.calls")
+            val (own, other) = chargedAttempts(client)
+            charged += own
+            direct += other
+          }
+          val line = "cost: " + AbandonedRounds + " timed out request(s) charged " + charged +
+            " attempt(s) to their operation, " + direct + " to _.direct"
+          println(line)
+          rep.check("concurrency.abandoned.cost",
+            AbandonedRounds == charged && 0 == direct && AbandonedRounds == calls && AbandonedRounds / 2 == early,
+            line + "; " + calls + " call(s), " + early + " attempt(s) charged as the caller gave up")
       }
     }
 

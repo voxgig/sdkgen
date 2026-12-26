@@ -58,6 +58,11 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 // canonical type sentinels via @voxgig/sdkgen canonToType (source of truth:
 // @voxgig/apidef VALID_CANON). Annotations only — no runtime effect. Do not
 // edit by hand.
+//
+// A module, so that no type here meets a global of the same name. Another file
+// names one by its import: import('./${model.const.Name}Types').<Type>
+
+module.exports = {}
 
 `)
 

@@ -7,6 +7,7 @@ const {
   OPTION, allowSet, featurePath, isMap, kindOf, makeOptionTable, refusedOption,
   secretsActive: secretsPlace,
 } = require('./OptionUtility')
+const { dropHeaders } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -135,7 +136,11 @@ function makeOptions(ctx) {
   }
 
   // Cloned: the module-level `config` must not carry one client's options into the next.
-  opts = overlay(struct.clone(cfgopts), opts)
+  const beneath = struct.clone(cfgopts)
+  // A header of the caller's replaces the default of its name in any case.
+  dropHeaders(read(beneath, 'headers'), Object.keys(read(opts, 'headers') ?? {})
+    .map((name) => name.toLowerCase()))
+  opts = overlay(beneath, opts)
   for (const entry of TYPED) {
     if (undefined === walk(opts, entry.path)) {
       place(opts, entry.path, struct.clone(entry.default))

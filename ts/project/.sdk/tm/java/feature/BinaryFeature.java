@@ -26,6 +26,7 @@ import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
 
@@ -197,7 +198,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
   // The progress counter of a transfer this feature made; its presence on a
   // transfer is how the feature knows the transfer is its own.
-  private final class Tick implements Consumer<Boolean> {
+  private final class Tick implements BodyPlan.Tick {
     private final Map<String, Object> transfer;
     private final Consumer<Map<String, Object>> progress;
     private long last = 0;
@@ -212,20 +213,22 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
 
     @Override
-    public void accept(Boolean last) {
+    public Runnable due(boolean last) {
       long now = System.currentTimeMillis();
-      if (this.progress != null
-          && (Boolean.TRUE.equals(last) || PROGRESS_INTERVAL <= now - this.last)) {
-        this.last = now;
-        Map<String, Object> p = new LinkedHashMap<>();
-        p.put("slot", this.transfer.get("slot"));
-        p.put("direction", this.transfer.get("direction"));
-        p.put("count", this.transfer.get("count"));
-        p.put("total", this.transfer.get("total"));
-        p.put("attempt", this.transfer.get("attempt"));
-        Object restarted = this.transfer.get("restarted");
-        p.put("restarted", restarted instanceof Boolean ? restarted
-            : 1 < ((Number) this.transfer.get("attempt")).intValue());
+      if (this.progress == null || !(last || PROGRESS_INTERVAL <= now - this.last)) {
+        return () -> { };
+      }
+      this.last = now;
+      Map<String, Object> p = new LinkedHashMap<>();
+      p.put("slot", this.transfer.get("slot"));
+      p.put("direction", this.transfer.get("direction"));
+      p.put("count", this.transfer.get("count"));
+      p.put("total", this.transfer.get("total"));
+      p.put("attempt", this.transfer.get("attempt"));
+      Object restarted = this.transfer.get("restarted");
+      p.put("restarted", restarted instanceof Boolean ? restarted
+          : 1 < ((Number) this.transfer.get("attempt")).intValue());
+      return () -> {
         // A report to the caller never changes the transfer it reports on.
         try {
           this.progress.accept(p);
@@ -233,7 +236,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         catch (RuntimeException err) {
           // Ignored.
         }
-      }
+      };
     }
   }
 

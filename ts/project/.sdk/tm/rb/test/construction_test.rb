@@ -77,6 +77,17 @@ class ConstructionTest < Minitest::Test
     val.is_a?(String) && !val.empty?
   end
 
+  # The active feature that resolves the credential, in these options.
+  def resolver(options)
+    %w[secrets station].find { |name| true == RUNNER.walk(options, RUNNER.path_of("feature.#{name}.active")) }
+  end
+
+  # A config that starts such a feature leaves the keyless tests nothing to prove.
+  def skip_resolved
+    name = resolver(ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => OFF })).options)
+    skip("keyless: skipped, the #{name} feature resolves the credential") unless name.nil?
+  end
+
   # Options holding a value at each of these paths.
   def holding(paths, value)
     paths.each_with_object({}) { |path, opts| RUNNER.place(opts, path, value) }
@@ -84,6 +95,21 @@ class ConstructionTest < Minitest::Test
 
   def placed(path, value)
     {}.tap { |opts| RUNNER.place(opts, path, value) }
+  end
+
+  # A header name in lower case, and with its first letter upper case.
+  def spellings(name)
+    [name.downcase, name.capitalize]
+  end
+
+  # A request's headers as spelled.
+  def spelled(fetchdef)
+    ((fetchdef || {})["headers"] || {}).map { |k, v| [k.to_s, v.to_s] }
+  end
+
+  # The values a request carries under a header name, however it is spelled.
+  def values_of(given, name)
+    given.select { |key, _| name.casecmp?(key) }.map { |_, value| value }
   end
 
   # The options make_options makes of these under a config, each at its path.
@@ -153,6 +179,8 @@ class ConstructionTest < Minitest::Test
     if ProjectNameUtilities::OPTION["extend"]["retired"].nil?
       assert_kind_of Hash, construct({ "feature" => { "station" => on }, "extend" => [Station.new] })
     end
+    assert_equal "station", resolver(RUNNER.at_path({ "feature" => { "station" => on } }))
+    assert_nil resolver(RUNNER.at_path({ "feature" => { "station" => OFF } }))
   end
 
   def test_construction_names_a_server
@@ -221,6 +249,7 @@ class ConstructionTest < Minitest::Test
     placing = (FIRST.nil? ? [{ "auth" => CONFIGURED["auth"] || {} }] : (FIRST["scheme"] || []))
       .reject { |s| "hmac" == s["kind"] }
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if FIRST_SIGNS
+    skip_resolved
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
     sent = []
@@ -271,12 +300,13 @@ class ConstructionTest < Minitest::Test
     credential = FIRST_REQUIRED
     needs = FIRST_NEEDS
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if FIRST_SIGNS
+    skip_resolved
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
-    # What the transport was given last, by lower-cased name.
-    given = {}
+    # The headers the transport was given last, as spelled.
+    given = []
     fetcher = lambda do |_ctx, _fullurl, fetchdef|
-      given = ((fetchdef || {})["headers"] || {}).to_h { |k, v| [k.to_s.downcase, v.to_s] }
+      given = spelled(fetchdef)
       [{ "status" => 401, "statusText" => "Unauthorized", "headers" => { "content-type" => "application/json" },
          "json" => -> { {} }, "body" => "{}" }, nil]
     end
@@ -311,7 +341,8 @@ class ConstructionTest < Minitest::Test
       assert_equal "#{bare}: auth is switched off for this client", answer.call({ "auth" => OFF })
       puts "keyless: 401 with auth off says so"
     end
-    keyed = answer.call(needs.empty? ? RUNNER.credential("k1") : holding(needs, "k1"))
+    keys = needs.empty? ? RUNNER.credential("k1") : holding(needs, "k1")
+    keyed = answer.call(keys)
     assert_equal bare, keyed
     puts "keyless: 401 with a credential reads #{keyed}"
     # Station places the credential after the auth step, which leaves no mark.
@@ -321,9 +352,10 @@ class ConstructionTest < Minitest::Test
     end
     return unless credential.empty?
 
-    # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal names no option. A set of several
-    # schemes has no one name.
+    # The caller's own header under the scheme's name, in lower case and with its
+    # first letter upper case: it goes out where the client places no credential
+    # and gives way to the one it places, one header either way, and the refusal
+    # names no option. A set of several schemes has no one name.
     lone = FIRST.nil? || (FIRST["scheme"] || []).length == 1
     auth = FIRST.nil? ? nil : ((FIRST["scheme"] || [])[0] || {})["auth"]
     auth = options["auth"] || {} unless auth.is_a?(Hash)
@@ -334,21 +366,23 @@ class ConstructionTest < Minitest::Test
       puts "keyless: 401 with the caller's own header: none, the scheme places no header"
       return
     end
-    own = lower[0].upcase + lower[1..]
-    sent = read = removed = 0
-    [{}, { "auth" => OFF }].each do |off|
-      said = answer.call({ "headers" => { own => "OWN01" } }.merge(off))
-      if "OWN01" == given[lower]
-        sent += 1
-        assert_equal bare, said, "#{own} went out, yet the refusal reads: #{said}"
-        read += 1
+    sent = replaced = read = 0
+    spellings(lower).product([{}, { "auth" => OFF }, keys]).each do |own, opts|
+      which = "#{own} with #{opts}"
+      said = answer.call({ "headers" => { own => "OWN01" } }.merge(opts))
+      values = values_of(given, lower)
+      assert_equal 1, values.length, "#{which}: #{given}"
+      if opts.equal?(keys)
+        refute_equal "OWN01", values[0], "#{which}: not replaced by the credential"
+        replaced += 1
       else
-        removed += 1
-        assert(needs.empty? || said.start_with?("#{bare}: "), said)
+        assert_equal "OWN01", values[0], which
+        sent += 1
       end
+      assert_equal bare, said, which
+      read += 1
     end
-    puts "keyless: 401 with the caller's own header: sent #{sent}, bare #{read}" \
-      "#{removed.positive? ? ", removed #{removed}" : ""}"
+    puts "keyless: 401 with the caller's own header: sent #{sent}, replaced #{replaced}, bare #{read}"
   end
 
   # A client that records each request it sends, by its URL and the probe
@@ -711,10 +745,12 @@ class ConstructionTest < Minitest::Test
     keys
   end
 
-  # The options with the secrets feature off, where this SDK carries it: a
-  # model that switches it on exempts every client from the refusal.
+  # The options with the secrets and station features off, where this SDK carries
+  # them: a model that switches one on exempts every client from the refusal.
   def quietly(options)
-    RUNNER.place(options, RUNNER.path_of("feature.secrets.active"), false) if carries?("secrets")
+    %w[secrets station].each do |name|
+      RUNNER.place(options, RUNNER.path_of("feature.#{name}.active"), false) if carries?(name)
+    end
     options
   end
 
@@ -725,8 +761,9 @@ class ConstructionTest < Minitest::Test
 
   # The message of a request the server refused as unauthorized, for a client
   # of these options.
-  def answer401(options)
-    fetcher = lambda do |_ctx, _fullurl, _fetchdef|
+  def answer401(options, given = [])
+    fetcher = lambda do |_ctx, _fullurl, fetchdef|
+      given.replace(spelled(fetchdef))
       [{ "status" => 401, "statusText" => "Unauthorized", "headers" => { "content-type" => "application/json" },
          "json" => -> { {} }, "body" => "{}" }, nil]
     end
@@ -890,13 +927,134 @@ class ConstructionTest < Minitest::Test
       "each where its scheme declares it"
   end
 
+  # A client of these options, and the headers of its one request as spelled.
+  def headers_of(options, args = {})
+    seen = []
+    fetcher = lambda do |_ctx, _fullurl, fetchdef|
+      seen << spelled(fetchdef)
+      [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
+    end
+    client = ProjectNameSDK.new(RUNNER.at_path(options.merge("base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher })))
+    res = client.direct({ "path" => "/probe", "method" => "GET" }.merge(args))
+    assert_equal true, res["ok"], "the request failed: #{res["err"].inspect}"
+    assert_equal 1, seen.length, "one request"
+    [client, seen[0]]
+  end
+
+  def declared_header(scheme)
+    auth = scheme["auth"] || {}
+    return "" if "hmac" == scheme["kind"] || "header" != (auth["in"] || "header")
+    (auth["name"] || "Authorization").to_s
+  end
+
+  # auth.name moves the credential of a set of one scheme. The caller's header
+  # under either name goes out where the client places none, and is a value to
+  # clean; both names give way to a credential the client places.
+  def test_construction_a_callers_header_under_a_renamed_credential
+    declared = FIRST.nil? || 1 != FIRST["scheme"].length ? "" : declared_header(FIRST["scheme"][0])
+    skip("the first set of this SDK places no one header a client could rename") if declared.empty? || KEYED
+    skip_resolved
+    renamed = "X-App-Id"
+    without = [{ "auth" => { "name" => renamed, "active" => false } }]
+    without << { "auth" => { "name" => renamed } } if FIRST_REQUIRED.empty?
+    sent = replaced = 0
+    (spellings(declared) + spellings(renamed)).each do |own|
+      headers = { own => "RENAMED01" }
+      without.each do |options|
+        client, given = headers_of(options.merge("headers" => headers))
+        assert_equal [[own, "RENAMED01"]], given.select { |_, value| "RENAMED01" == value }
+        cleaned = JSON.generate(client.get_utility.clean.call(client.get_root_ctx, { "probe" => "RENAMED01" }))
+        refute_includes cleaned, "RENAMED01", "#{own} went out unregistered"
+        sent += 1
+      end
+      _, given = headers_of(holding(FIRST_NEEDS, "KEYED01").merge("headers" => headers, "auth" => { "name" => renamed }))
+      refute_includes given.inspect, "RENAMED01", "#{own} went out beside the credential"
+      assert_equal 1, values_of(given, renamed).length, given.inspect
+      replaced += 1
+    end
+    puts "renamed: the caller's header went out #{sent} time(s) and gave way #{replaced} time(s)"
+  end
+
+  # A client's header replaces the default of the same name, so one goes out.
+  def test_construction_a_clients_header_replaces_a_default_whatever_its_case
+    names = (CONFIGURED["headers"] || {}).keys
+    skip("this SDK sends no header by default") if names.empty?
+    names.flat_map { |name| spellings(name) }.each do |own|
+      _, given = headers_of({ "auth" => OFF, "headers" => { own => "CLIENT01" } })
+      assert_equal ["CLIENT01"], values_of(given, own), given.inspect
+    end
+  end
+
+  # A direct call's headers replace the client's of the same name, and the credential
+  # it would send there, so one goes out.
+  def test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case
+    declared = FIRST.nil? ? "" : declared_header(FIRST["scheme"][0])
+    cases = [["x-probe-a", { "auth" => OFF }]]
+    cases << [declared, { "auth" => OFF }] unless declared.empty?
+    cases << [declared, holding(FIRST_NEEDS, "KEYED01")] unless declared.empty? || 1 != FIRST["scheme"].length
+    cases.each do |name, options|
+      spellings(name).permutation(2).each do |own, call|
+        _, given = headers_of(options.merge("headers" => { own => "CLIENT01" }), { "headers" => { call => "CALL01" } })
+        assert_equal ["CALL01"], values_of(given, own), given.inspect
+      end
+    end
+  end
+
+  # In a set of several, the caller's header stands in for the scheme it names
+  # and goes out beside the credentials of the others. Under the first set's
+  # name it gives way to another set, and goes out where that one sends nothing.
+  def test_construction_a_callers_header_beside_a_set
+    raw = SETS.select do |s|
+      (s["credential"] || []).empty? && s["scheme"].all? { |x| %w[apikey bearer basic].include?(x["kind"]) }
+    end
+    several = raw.select { |s| 1 < s["scheme"].length }
+    first = (FIRST.nil? ? [] : FIRST["scheme"]).map { |x| declared_header(x) }.reject(&:empty?)
+    others = raw.reject do |s|
+      s.equal?(FIRST) || s["scheme"].any? { |x| first.any? { |name| name.casecmp?(declared_header(x)) } }
+    end
+    others = [] if first.empty?
+    skip("no set of this SDK leaves a header for the caller to set") if several.empty? && others.empty?
+    skip_resolved
+    given = []
+    send = lambda do |set, own, keys|
+      answer401(keys.merge("auth" => { "scheme" => set["name"] }, "headers" => { own => "CALLER01" }), given)
+    end
+    beside = dropped = kept = 0
+    several.each do |set|
+      set["scheme"].reject { |x| declared_header(x).empty? }.each do |scheme|
+        rest = set["scheme"].reject { |x| x.equal?(scheme) }
+        keys = rest.map { |x| RUNNER.credential("SETKEY01", nil, x) }.reduce({}, :merge)
+        spellings(declared_header(scheme)).each do |own|
+          said = send.call(set, own, keys)
+          assert_equal ["CALLER01"], values_of(given, own), "#{set["name"]}: #{given}"
+          rest.map { |x| declared_header(x) }.reject(&:empty?).each do |name|
+            assert_equal 1, values_of(given, name).length, "#{set["name"]}: #{given}"
+          end
+          assert_equal "request: 401: Unauthorized", said, "#{set["name"]}: #{own}"
+          beside += 1
+        end
+      end
+    end
+    others.product(first.flat_map { |name| spellings(name) }).each do |set, own|
+      send.call(set, own, keys_of(set))
+      assert_empty values_of(given, own), "#{set["name"]}: #{given}"
+      dropped += 1
+      send.call(set, own, {})
+      assert_equal ["CALLER01"], values_of(given, own), "#{set["name"]}: #{given}"
+      kept += 1
+    end
+    puts "sets: the caller's header went out beside #{beside} credential(s), gave way to #{dropped} other set(s), " \
+      "and went out for #{kept} that sent none"
+  end
+
   # A set whose scheme needs a feature that is off, the signer or the secrets
   # feature that buys a token the caller does not hold, constructs where the
   # project does not require its credential, and an unauthorized answer names it.
+  # The caller's own header under the scheme's name goes out in its place.
   def test_construction_a_401_names_the_feature_a_set_needs_that_is_off
     needing = SETS.select { |s| s["scheme"].any? { |x| !x["feature"].nil? } && "" != s["name"] }
     skip("no set of this SDK needs a feature") if needing.empty?
-    named = refused = 0
+    named = refused = stood = 0
     needing.each do |set|
       signs = set["scheme"].any? { |x| "hmac" == x["kind"] }
       options = signs ? holding(RUNNER.set_ids(set).map { |id| self.class.id_path(id) }, "v1") : {}
@@ -914,7 +1072,18 @@ class ConstructionTest < Minitest::Test
         assert_includes said, "the #{scheme["feature"]} feature is not active"
       end
       named += 1
+      one = set["scheme"][0]
+      header = signs ? (one["hmac"] || {})["header"].to_s : declared_header(one)
+      next if 1 < set["scheme"].length || header.empty?
+      spellings(header).each do |own|
+        given = []
+        assert_equal "request: 401: Unauthorized",
+          answer401(options.merge("headers" => { own => "CALLER01" }), given), own
+        assert_equal ["CALLER01"], values_of(given, own)
+        stood += 1
+      end
     end
-    puts "features: #{named} set(s) constructed with a feature off and a 401 named it, #{refused} refused"
+    puts "features: #{named} set(s) constructed with a feature off and a 401 named it, #{refused} refused, " \
+      "the caller's header sent for one on #{stood} request(s)"
   end
 end

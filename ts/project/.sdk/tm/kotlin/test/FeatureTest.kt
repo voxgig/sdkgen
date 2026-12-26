@@ -4,6 +4,9 @@ package KOTLINPACKAGE.sdktest
 // cache, rbac, telemetry, ...), driven through the offline feature-test
 // harness (FeatureHarness). Each block runs only when its feature is present.
 
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 import java.util.function.Function
 import java.util.function.IntConsumer
@@ -360,6 +363,42 @@ class FeatureTest {
     assumeFeatures("timeout")
     val h = fhMake(null, fhF(TimeoutFeature(), fhMap("ms", 0)))
     val res = h.op(fhOp("load"))
+    assertTrue(res.ok, "expected success: ${res.err}")
+  }
+
+  // The attempt the deadline gave up on is priced with no answer to read.
+  @Test
+  fun timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+    assumeFeatures("timeout", "cost", "retry")
+    val release = CountDownLatch(1)
+    val sent = AtomicInteger()
+    val f = CostFeature()
+    val h = fhMake(
+      { _, _, _ ->
+        if (1 == sent.incrementAndGet()) {
+          release.await()
+        }
+        fhResponse(200, fhMap("ok", true), fhMap("x-cost", "2"))
+      },
+      fhF(f, fhMap("header", "x-cost", "perUnit", 1, "unit", 5)),
+      fhF(TimeoutFeature(), fhMap("ms", 250)),
+      fhF(RetryFeature(), fhMap("retries", 1, "minDelay", 0)),
+    )
+    try {
+      val res = h.op(fhOp("load"))
+      assertTrue(res.ok, "expected the second attempt to answer: ${res.err}")
+      assertEquals("header 7.0 2", "${f.last!!.source} ${f.last!!.amount} ${f.last!!.attempts}")
+    } finally {
+      release.countDown()
+    }
+  }
+
+  @Test
+  fun timeout_leavesAnExplainMapNoTransportWrote() {
+    assumeFeatures("timeout")
+    val h = fhMake(null, fhF(TimeoutFeature(), fhMap("ms", 1000)))
+    val res = h.op(fhOp("load").ctrl(
+      fhMap("explain", Collections.unmodifiableMap(fhMap("mark", 1)))))
     assertTrue(res.ok, "expected success: ${res.err}")
   }
 

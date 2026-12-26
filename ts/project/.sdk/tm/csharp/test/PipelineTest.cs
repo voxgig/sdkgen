@@ -848,6 +848,21 @@ public class PipelineTest
         return opts;
     }
 
+    // The credential on the request after the auth step, over one already there.
+    private static object? PlacedOver(Dictionary<string, object?> sdkopts, AuthCredential? cred)
+    {
+        var (client, utility) = PlClient(sdkopts);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Spec = AuthCredential.Seed(cred);
+        utility.PrepareAuth(ctx);
+        return AuthCredential.Actual(ctx.Spec!, cred);
+    }
+
+    // Where no credential is placed, a header under the scheme's name is the
+    // caller's and goes out; a query or cookie credential is dropped.
+    private static object? Left(AuthCredential? cred) =>
+        cred is { Bag: "headers", Pair: "" } ? "stale" : null;
+
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
     {
@@ -889,22 +904,17 @@ public class PipelineTest
     }
 
     [Fact]
-    public void PrepareAuthEmptyCredentialDropsHeader()
+    public void PrepareAuthEmptyCredentialPlacesNone()
     {
         if (Several()) return;
         var sdkopts = AuthKeyed(AuthOpts("", new Dictionary<string, object?> { ["prefix"] = "Bearer" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
-        var (client, utility) = PlClient(sdkopts);
-        var ctx = PlCtx(client, utility, null);
-        ctx.Spec = AuthCredential.Seed(cred);
-        utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
+        Assert.Equal(Left(cred), PlacedOver(sdkopts, cred));
     }
 
     [Fact]
-    public void PrepareAuthMissingCredentialDropsHeader()
+    public void PrepareAuthMissingCredentialPlacesNone()
     {
         if (Several()) return;
         var sdkopts = AuthKeyed(new Dictionary<string, object?>
@@ -913,34 +923,24 @@ public class PipelineTest
         });
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
-        var (client, utility) = PlClient(sdkopts);
-        var options = client.Options();
+        var options = PlClient(sdkopts).Item1.Options();
         if (TestRunner.SlotIds(TestRunner.SchemeOf(TestRunner.AtPath(sdkopts)))
             .Any(id => SdkOption.Walk(options, SdkOption.Path(id)) is string v && "" != v))
         {
             // SDK options carry a configured credential; case not reproducible here.
             return;
         }
-        var ctx = PlCtx(client, utility, null);
-        ctx.Spec = AuthCredential.Seed(cred);
-        utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
+        Assert.Equal(Left(cred), PlacedOver(sdkopts, cred));
     }
 
     [Fact]
-    public void PrepareAuthAuthOffDropsHeader()
+    public void PrepareAuthAuthOffPlacesNoCredential()
     {
         if (Several()) return;
         var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["active"] = false }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
-        var (client, utility) = PlClient(sdkopts);
-        var ctx = PlCtx(client, utility, null);
-        ctx.Spec = AuthCredential.Seed(cred);
-        utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
+        Assert.Equal(Left(cred), PlacedOver(sdkopts, cred));
     }
 
     // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -953,17 +953,11 @@ public class PipelineTest
         var cred = AuthCredential.Discover(null);
         Assert.True(null != cred && "headers" == cred.Bag && "" == cred.Pair,
             "the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic: " + cred);
-        string? Placed(string key, string? pass, bool seed)
-        {
-            var (client, utility) = PlClient(AuthOpts(key, new Dictionary<string, object?> { ["prefix"] = "Basic" }, pass));
-            var ctx = PlCtx(client, utility, null);
-            ctx.Spec = seed ? AuthCredential.Seed(cred) : AuthSpec(null);
-            utility.PrepareAuth(ctx);
-            return AuthCredential.Actual(ctx.Spec!, cred) as string;
-        }
-        Assert.Equal("Basic " + Sent(null, "K", "S"), Placed("K", "S", false));
-        Assert.Equal("Basic " + Sent(null, "K"), Placed("K", null, false));
-        Assert.Equal("Basic " + Sent(null, "K"), Placed("K", "", false));
-        Assert.Null(Placed("", "S", true));
+        object? Placed(string key, string? pass) =>
+            PlacedOver(AuthOpts(key, new Dictionary<string, object?> { ["prefix"] = "Basic" }, pass), cred);
+        Assert.Equal("Basic " + Sent(null, "K", "S"), Placed("K", "S"));
+        Assert.Equal("Basic " + Sent(null, "K"), Placed("K", null));
+        Assert.Equal("Basic " + Sent(null, "K"), Placed("K", ""));
+        Assert.Equal(Left(cred), Placed("", "S"));
     }
 }

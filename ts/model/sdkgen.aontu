@@ -480,7 +480,7 @@ main: kit: option: {
   headers: {
     type: *{ '`$CHILD`': '`$STRING`' } | top
     group: *'request' | string
-    desc: *'Headers sent with every request, keyed by header name.' | string
+    desc: *'Headers sent with every request, keyed by header name. Where the API takes its credential in a header, one of that name, whatever its case, goes out only while the client places no credential there.' | string
   }
   params: {
     type: *{ '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`'] } | top

@@ -4,10 +4,12 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, credentialIds, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, credentialIds, requiredItems, envName, fact, optionPairs, serverVariableOption, exampleValue, mockExample } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_ocaml'
 
 
 // OCaml keywords that are illegal as a lowercase identifier. sdkgen's shared
@@ -191,6 +193,21 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  return {
+    client: null == record ? 'Sdk_client.test ()' :
+      `Sdk_client.test_with (${ocamlOptions([['entity', [[ent.name, [[key, record]]]]]], '  ')}) Noval`,
+    arg: null == call || 0 === call.length ? '(empty_map ())' : `(${ocamlOptions(call)})`,
+    seeded: null != record,
+  }
+}
+
+
 export {
   clean,
   entityModule,
@@ -202,4 +219,5 @@ export {
   ocamlString,
   ocamlVarName,
   quickClient,
+  testExample,
 }

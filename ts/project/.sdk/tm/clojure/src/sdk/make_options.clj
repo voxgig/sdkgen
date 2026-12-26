@@ -419,7 +419,12 @@
         ;; Functions are held out of the copy and the validation, and put back.
         sys-fetch (opt-read opts "system.fetch")
         ;; Cloned: the config's options must not carry one client's options into the next.
-        merged (overlay (vs/clone cfgopts) opts)
+        beneath (vs/clone cfgopts)
+        ;; A header of the caller's replaces the default of its name in any case.
+        own (opt-read opts "headers")
+        _ (drop-headers! (opt-read beneath "headers")
+                         (for [k (vs/keysof own) :when (some? (vs/getprop own k))] (fold-name k)))
+        merged (overlay beneath opts)
         _ (doseq [entry TYPED]
             (when (nil? (walk merged (:path entry)))
               (place! merged (:path entry) (vs/clone (:default entry)))))

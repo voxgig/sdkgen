@@ -47,10 +47,16 @@ class CostPending {
   var estimated: Double = 0.0
   var source: String = "none"
 
-  // Set by prePoint. Its absence means the call never entered the pipeline
-  // (direct/graphql), so charge commits the spend itself.
-  var piped: Boolean = false
+  // Attempts sent and not yet charged, whether the operation has ended and
+  // whether its call is counted. The record changes under the lock alone: an
+  // attempt that `timeout` sent has a thread of its own.
+  var open: Int = 0
+  var closed: Boolean = false
+  var called: Boolean = false
 }
+
+// What a spend is filed under; `action` is null for a call that names none.
+private class CostCall(val key: String, val entity: String, val op: String, val action: String)
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of the
 // feature: money is spent per HTTP ATTEMPT (a retried call is charged again,
@@ -88,6 +94,7 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
   var last: CostRecord = null
 
   private val COST_PENDING_KEY = "cost_pending"
+  private val DIRECT = new CostCall("_.direct", "_", "direct", null)
 
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
     this.client = ctx.client
@@ -117,8 +124,7 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
 
     // Mark the context as running through the pipeline, so charge knows a
     // preDone is coming and does not commit the spend itself.
-    val pending = pendingFor(ctx)
-    pending.piped = true
+    if (pendingOf(ctx) == null) ctx.out.put(COST_PENDING_KEY, new CostPending())
 
     val lim = limit()
     if (lim <= 0) return
@@ -144,6 +150,18 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     var res: Object = null
     var err: RuntimeException = null
 
+    // prePoint's record. direct() and graphql() reach the transport without
+    // dispatching any pipeline hook, so none will file theirs, and an
+    // operation that has ended is filed already: such an attempt is committed
+    // below, or it would never be counted and could run past an onBudget =
+    // "deny" ceiling indefinitely.
+    val op = pendingOf(ctx)
+    val pending = lock.synchronized {
+      val record = if (op == null || op.closed) new CostPending() else op
+      record.open += 1
+      record
+    }
+
     // A throwing transport still costs an attempt. Without this, a run of
     // connection-level failures under `retry` (which catches the throw and
     // tries again) would be charged nothing at all, and an onBudget = "deny"
@@ -151,11 +169,27 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     try res = inner(ctx, url, fetchdef)
     catch { case e: RuntimeException => err = e }
 
+    // An attempt still open when its operation ended was charged then.
+    lock.synchronized {
+      if (!pending.closed) {
+        pending.open -= 1
+        tally(ctx, pending, res)
+      }
+    }
+
+    if (pending ne op) commit(ctx, pending, if (op == null) DIRECT else call(ctx), op)
+
+    if (err != null) throw err
+    res
+  }
+
+  // Adds one attempt, priced by its answer where one was read; runs under the
+  // lock.
+  private def tally(ctx: Context, pending: CostPending, res: Object): Unit = {
     val priced = price(ctx, res)
     val amount = priced._1
     val source = priced._2
 
-    val pending = pendingFor(ctx)
     pending.attempts += 1
 
     // Accumulated here, committed once at preDone. Adding each attempt to
@@ -172,32 +206,12 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     else pending.estimated += amount
     pending.source = source
 
-    lock.synchronized {
-      this.total.attempts += 1
-    }
-
-    // direct() and graphql() reach the transport without dispatching any
-    // pipeline hooks - no prePoint to gate on, and no preDone to commit.
-    // Their spend is committed here instead, or it would never be counted
-    // and could run past an onBudget = "deny" ceiling indefinitely. `piped`
-    // is set by prePoint, so its absence is the signal.
-    if (!pending.piped) {
-      commit(ctx, pending, "_.direct", "_", "direct", null)
-      ctx.out.remove(COST_PENDING_KEY)
-    }
-
-    if (err != null) throw err
-    res
+    this.total.attempts += 1
   }
 
-  private def pendingFor(ctx: Context): CostPending = {
-    ctx.out.get(COST_PENDING_KEY) match {
-      case p: CostPending => p
-      case _ =>
-        val pending = new CostPending()
-        ctx.out.put(COST_PENDING_KEY, pending)
-        pending
-    }
+  private def pendingOf(ctx: Context): CostPending = ctx.out.get(COST_PENDING_KEY) match {
+    case p: CostPending => p
+    case _ => null
   }
 
   // Attribute the operation's spend once the call is finished.
@@ -206,18 +220,32 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
   // A failed operation still spent the money. When the pipeline errors,
   // preDone never runs, so without this the attempts are counted and the
   // spend is not, and a budget could never see the cost of a failed call.
-  // Whichever hook fires first consumes the pending entry, so it commits
+  // Whichever hook fires first closes the pending entry, so it commits
   // exactly once.
   override def preUnexpected(ctx: Context): Unit = finish(ctx, false)
 
   private def finish(ctx: Context, done: Boolean): Unit = {
     if (!this.active) return
 
-    val pending = ctx.out.get(COST_PENDING_KEY) match {
-      case p: CostPending => p
-      case _ => return
+    val pending = pendingOf(ctx)
+    if (pending == null) return
+
+    val ended = lock.synchronized {
+      val before = pending.closed
+      pending.closed = true
+
+      // An attempt the deadline gave up on was sent all the same: charged
+      // here, as one that got no answer. It names the source only where no
+      // other did.
+      val source = pending.source
+      while (0 < pending.open) {
+        pending.open -= 1
+        tally(ctx, pending, null)
+      }
+      if ("none" != source) pending.source = source
+      before
     }
-    ctx.out.remove(COST_PENDING_KEY)
+    if (ended) return
 
     // A FAILED operation that made no attempt never reached the network:
     // prePoint creates the pending entry to mark the context as piped, and
@@ -230,22 +258,26 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     // cost nothing is the whole point of ordering cost inside the cache.
     if (!done && pending.attempts == 0) return
 
+    commit(ctx, pending, call(ctx), null)
+  }
+
+  // What the operation's spend is filed under.
+  private def call(ctx: Context): CostCall = {
     var entity = "_"
     var opname = "_"
     if (ctx.op != null) {
       if (ctx.op.entity != null && !"".equals(ctx.op.entity)) entity = ctx.op.entity
       if (ctx.op.name != null && !"".equals(ctx.op.name)) opname = ctx.op.name
     }
-
-    commit(ctx, pending, Helpers.opFileKey(ctx), entity, opname, Helpers.opAction(ctx))
+    new CostCall(Helpers.opFileKey(ctx), entity, opname, Helpers.opAction(ctx))
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
-  // attribution, and the record. Shared by finish and the raw-request path
-  // in charge, which has no preDone to reach. `key` is what the spend is
-  // filed under.
-  private def commit(ctx: Context, pending: CostPending, key: String, entity: String,
-      opname: String, action: String): Unit = {
+  // attribution, and the record. Shared by finish and by the attempts charge
+  // commits, which have no preDone to reach. `ended` is the operation's own
+  // record, for an attempt sent after its end: it adds its spend, and a call
+  // only where the operation counted none.
+  private def commit(ctx: Context, pending: CostPending, call: CostCall, ended: CostPending): Unit = {
     var amount = pending.amount
     var reported = pending.reported
     var estimated = pending.estimated
@@ -254,7 +286,7 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it - and, being server-stated, the
     // whole amount counts as reported.
-    val body = bodyAmount(ctx)
+    val body = if (ended == null) bodyAmount(ctx) else null
     if (body != null) {
       amount = body.doubleValue()
       reported = amount
@@ -275,21 +307,24 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
       else String.valueOf(ctx.utility.clean(ctx, s))
 
     val record = new CostRecord()
-    record.entity = cs(entity)
-    record.op = cs(opname)
+    record.entity = cs(call.entity)
+    record.op = cs(call.op)
     record.actor = cs(actor)
     record.amount = amount
     record.currency = cs(this.currency)
     record.source = cs(source)
     record.attempts = pending.attempts
-    if (action != null) record.action = cs(action)
+    if (call.action != null) record.action = cs(call.action)
 
     // The spend, its sequence number and the last record change together.
+    val filed = if (ended == null) pending else ended
     lock.synchronized {
+      val calls = if (filed.called) 0 else 1
+      filed.called = true
       spend(amount, reported, estimated)
-      this.total.calls += 1
-      bump(this.ops, key, amount)
-      bump(this.actors, actor, amount)
+      this.total.calls += calls
+      bump(this.ops, call.key, amount, calls)
+      bump(this.actors, actor, amount, calls)
       this.seq += 1
       record.seq = this.seq
       this.last = record
@@ -371,13 +406,13 @@ class CostFeature extends BaseFeature("cost", "0.0.1", true) {
     }
   }
 
-  private def bump(bucket: JMap[String, CostBucket], key: String, amount: Double): Unit = {
+  private def bump(bucket: JMap[String, CostBucket], key: String, amount: Double, calls: Int): Unit = {
     var b = bucket.get(key)
     if (b == null) {
       b = new CostBucket()
       bucket.put(key, b)
     }
-    b.calls += 1
+    b.calls += calls
     b.amount += amount
   }
 

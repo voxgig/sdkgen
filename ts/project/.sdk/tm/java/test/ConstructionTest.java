@@ -7,6 +7,7 @@ package JAVAPACKAGE.sdktest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -247,6 +248,8 @@ public class ConstructionTest {
     if (!extendRetired()) {
       constructed(merged(on, fhMap("extend", List.of(new BaseFeature("station", "0.0.0", true)))));
     }
+    assertEquals("station", resolver(RunnerSupport.atPath(on)));
+    assertNull(resolver(RunnerSupport.atPath(fhMap("feature", fhMap("station", fhMap("active", false))))));
   }
 
   @Test
@@ -736,6 +739,24 @@ public class ConstructionTest {
     return false;
   }
 
+  // The active feature that resolves the credential, in these options, or null.
+  static String resolver(Map<String, Object> options) {
+    for (String name : List.of("secrets", "station")) {
+      if (Boolean.TRUE.equals(RunnerSupport.walk(options, RunnerSupport.pathOf("feature." + name + ".active")))) {
+        return name;
+      }
+    }
+    return null;
+  }
+
+  // A config that starts such a feature leaves the keyless tests nothing to prove.
+  static void skipResolved() {
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", KEYLESS_BASE,
+        "auth", fhMap("active", false))));
+    String name = resolver(client.options());
+    Assumptions.assumeTrue(null == name, "keyless: skipped, the " + name + " feature resolves the credential");
+  }
+
   static Map<String, Object> firstScheme(Map<String, Object> config) {
     Object list = config.get("schemes");
     return list instanceof List && !((List<Object>) list).isEmpty()
@@ -754,6 +775,28 @@ public class ConstructionTest {
     Map<String, Object> first = firstSet();
     return null != first ? RunnerSupport.setIds(first)
         : RunnerSupport.slotIds(firstScheme(Config.makeConfig()));
+  }
+
+  // A header name in lower case, and with its first letter upper case.
+  static List<String> spellings(String name) {
+    String lower = name.toLowerCase(Locale.ROOT);
+    return List.of(lower, lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1));
+  }
+
+  // The values a request carries under a header name, however it is spelled.
+  static List<String> valuesOf(Map<String, Object> headers, String name) {
+    List<String> found = new ArrayList<>();
+    for (Map.Entry<String, Object> header : headers.entrySet()) {
+      if (header.getKey().equalsIgnoreCase(name)) {
+        found.add(String.valueOf(header.getValue()));
+      }
+    }
+    return found;
+  }
+
+  static Map<String, Object> headersIn(Map<String, Object> fetchdef) {
+    Map<String, Object> headers = Helpers.toMapAny(fetchdef.get("headers"));
+    return null == headers ? new LinkedHashMap<>() : new LinkedHashMap<>(headers);
   }
 
   // What the first set is refused without (`credential`) and the options that
@@ -806,6 +849,7 @@ public class ConstructionTest {
     }
     Assumptions.assumeFalse(firstSigns(),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
+    skipResolved();
     Assumptions.assumeFalse(keylessConfigured(options),
         "keyless: skipped, this SDK's config sets a credential");
 
@@ -957,18 +1001,15 @@ public class ConstructionTest {
     List<String> needs = firstPaths("option", "needs");
     Assumptions.assumeFalse(firstSigns(),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
+    skipResolved();
     Assumptions.assumeFalse(keylessConfigured(options),
         "keyless: skipped, this SDK's config sets a credential");
 
-    // What the transport was given last, by lower-cased name.
-    Map<String, String> given = new LinkedHashMap<>();
+    // The headers the transport was given last, as spelled.
+    Map<String, Object> given = new LinkedHashMap<>();
     Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
       given.clear();
-      if (fetchdef.get("headers") instanceof Map) {
-        for (Map.Entry<String, Object> header : ((Map<String, Object>) fetchdef.get("headers")).entrySet()) {
-          given.put(header.getKey().toLowerCase(Locale.ROOT), String.valueOf(header.getValue()));
-        }
-      }
+      given.putAll(headersIn(fetchdef));
       Map<String, Object> res = new LinkedHashMap<>();
       res.put("status", 401);
       res.put("statusText", "Unauthorized");
@@ -1038,9 +1079,10 @@ public class ConstructionTest {
       return;
     }
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option. A set of several
-    // schemes has no one name.
+    // The caller's own header under the scheme's name, in lower case and with its
+    // first letter upper case: it goes out where the client places no credential
+    // and gives way to the one it places, one header either way, and the refusal
+    // names no option. A set of several schemes has no one name.
     List<Map<String, Object>> first = Option.setSchemes(firstSet());
     boolean lone = null == firstSet() || 1 == first.size();
     Map<String, Object> auth = first.isEmpty() ? null : Helpers.toMapAny(first.get(0).get("auth"));
@@ -1058,28 +1100,29 @@ public class ConstructionTest {
       System.out.println("keyless: 401 with the caller's own header: none, the scheme places no header");
       return;
     }
-    String own = lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1);
     int sent = 0;
+    int replaced = 0;
     int read = 0;
-    int removed = 0;
-    for (boolean off : new boolean[] {false, true}) {
-      Map<String, Object> set = fhMap("headers", fhMap(own, "OWN01"));
-      if (off) {
-        set.put("auth", fhMap("active", false));
-      }
-      String said = answer.apply(set);
-      if ("OWN01".equals(given.get(lower))) {
-        sent++;
-        assertEquals(bare, said, own + " went out, yet the refusal reads: " + said);
+    for (String own : spellings(lower)) {
+      for (Map<String, Object> set : List.of(fhMap(), fhMap("auth", fhMap("active", false)), keys)) {
+        String said = answer.apply(merged(set, fhMap("headers", fhMap(own, "OWN01"))));
+        List<String> values = valuesOf(given, lower);
+        assertEquals(1, values.size(), own + " with " + set + ": " + given);
+        assertEquals(keys != set, "OWN01".equals(values.get(0)), own + " with " + set + ": " + given);
+        assertEquals(bare, said, own + " with " + set);
+        if (keys == set) {
+          replaced++;
+        }
+        else {
+          sent++;
+        }
         read++;
-      } else {
-        removed++;
-        assertTrue(needs.isEmpty() || said.startsWith(bare + ": "), said);
       }
     }
-    System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
-        + (0 < removed ? ", removed " + removed : ""));
+    System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", replaced "
+        + replaced + ", bare " + read);
   }
+
   // The options a client of this SDK's own config makes, where the generator
   // sets each. A base of its own leaves the set to the caller and the values.
   static Map<String, Object> chose(Map<String, Object> options) {
@@ -1149,11 +1192,13 @@ public class ConstructionTest {
     return keys;
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   static Map<String, Object> quietly(Map<String, Object> options) {
-    if (generated("secrets")) {
-      RunnerSupport.place(options, RunnerSupport.pathOf("feature.secrets.active"), false);
+    for (String name : List.of("secrets", "station")) {
+      if (generated(name)) {
+        RunnerSupport.place(options, RunnerSupport.pathOf("feature." + name + ".active"), false);
+      }
     }
     return options;
   }
@@ -1178,9 +1223,15 @@ public class ConstructionTest {
     return false;
   }
 
-  // The message of a request the server refused as unauthorized, for a client of these options.
-  static String answer401(Map<String, Object> options) {
+  // The message of a request the server refused as unauthorized, and the headers
+  // it carried as spelled, for a client of these options.
+  record Refusal(String message, Map<String, Object> headers) {}
+
+  static Refusal answer401(Map<String, Object> options) {
+    Map<String, Object> given = new LinkedHashMap<>();
     Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
+      given.clear();
+      given.putAll(headersIn(fetchdef));
       Map<String, Object> res = new LinkedHashMap<>();
       res.put("status", 401);
       res.put("statusText", "Unauthorized");
@@ -1200,7 +1251,7 @@ public class ConstructionTest {
     utility.makeResponse.apply(ctx);
     assertTrue(ctx.result.err instanceof SdkError, options + ": " + ctx.result.err);
     assertEquals(401, ctx.result.status, String.valueOf(options));
-    return ctx.result.err.getMessage();
+    return new Refusal(ctx.result.err.getMessage(), given);
   }
 
   // A set is named by its schemes' declared names joined by +, in any order; a
@@ -1512,9 +1563,201 @@ public class ConstructionTest {
         + " set(s) of several schemes, each where its scheme declares it");
   }
 
+  record Sent(ProjectNameSDK client, Map<String, Object> headers) {}
+
+  // The headers of one request by a client of these options, as spelled.
+  static Sent headersOf(Map<String, Object> options, Map<String, Object> args) {
+    List<Map<String, Object>> seen = new ArrayList<>();
+    Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
+      seen.add(headersIn(fetchdef));
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("status", 200);
+      res.put("ok", true);
+      res.put("json", (Supplier<Object>) LinkedHashMap::new);
+      return res;
+    };
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(merged(options,
+        fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher)))));
+    Map<String, Object> res = client.direct(merged(fhMap("path", "/probe", "method", "GET"), args));
+    assertTrue(Boolean.TRUE.equals(res.get("ok")) && 1 == seen.size(),
+        "the request failed: " + res.get("err") + ", " + seen.size() + " sent");
+    return new Sent(client, seen.get(0));
+  }
+
+  static String declaredHeader(Map<String, Object> scheme) {
+    if ("hmac".equals(scheme.get("kind")) || !"header".equals(where(scheme))) {
+      return "";
+    }
+    Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
+    return null != auth && auth.get("name") instanceof String name && !name.isEmpty()
+        ? name : "Authorization";
+  }
+
+  // auth.name moves the credential of a set of one scheme. The caller's header
+  // under either name goes out where the client places none, and is a value to
+  // clean; both names give way to a credential the client places.
+  @Test
+  public void aCallersHeaderUnderARenamedCredential() {
+    List<Map<String, Object>> first = Option.setSchemes(firstSet());
+    String declared = 1 == first.size() ? declaredHeader(first.get(0)) : "";
+    Assumptions.assumeTrue(!declared.isEmpty() && !keylessConfigured(configured(Config.makeConfig())),
+        "the first set of this SDK places no one header a client could rename");
+    skipResolved();
+    String renamed = "X-App-Id";
+    List<Map<String, Object>> without = new ArrayList<>();
+    without.add(fhMap("auth", fhMap("name", renamed, "active", false)));
+    if (firstPaths("credential", "credential").isEmpty()) {
+      without.add(fhMap("auth", fhMap("name", renamed)));
+    }
+    int sent = 0;
+    int replaced = 0;
+    List<String> names = new ArrayList<>(spellings(declared));
+    names.addAll(spellings(renamed));
+    for (String own : names) {
+      Map<String, Object> headers = fhMap("headers", fhMap(own, "RENAMED01"));
+      for (Map<String, Object> options : without) {
+        Sent got = headersOf(merged(options, headers), fhMap());
+        assertEquals("RENAMED01", got.headers().remove(own), own + " did not go out with " + options);
+        assertFalse(got.headers().toString().contains("RENAMED01"), own + " went out twice: " + got.headers());
+        Object cleaned = got.client().getUtility().clean.apply(got.client().getRootCtx(),
+            fhMap("probe", "RENAMED01"));
+        assertFalse(String.valueOf(cleaned).contains("RENAMED01"), own + " went out unregistered: " + cleaned);
+        sent++;
+      }
+      Map<String, Object> options = merged(holding(firstPaths("option", "needs"), "KEYED01"), headers);
+      RunnerSupport.place(options, "auth.name", renamed);
+      Map<String, Object> given = headersOf(options, fhMap()).headers();
+      assertFalse(given.toString().contains("RENAMED01"), own + " went out beside the credential: " + given);
+      assertEquals(1, valuesOf(given, renamed).size(), own + ": " + given);
+      replaced++;
+    }
+    System.out.println("renamed: the caller's header went out " + sent + " time(s) and gave way "
+        + replaced + " time(s)");
+  }
+
+  // A client's header replaces the default of the same name, so one goes out.
+  @Test
+  public void aClientsHeaderReplacesADefaultWhateverItsCase() {
+    Map<String, Object> defaults = Helpers.toMapAny(configured(Config.makeConfig()).get("headers"));
+    Assumptions.assumeTrue(null != defaults && !defaults.isEmpty(), "this SDK sends no header by default");
+    for (String name : defaults.keySet()) {
+      for (String own : spellings(name)) {
+        Map<String, Object> given = headersOf(
+            fhMap("auth", fhMap("active", false), "headers", fhMap(own, "CLIENT01")), fhMap()).headers();
+        assertEquals(List.of("CLIENT01"), valuesOf(given, name), own + ": " + given);
+      }
+    }
+  }
+
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
+  @Test
+  public void aDirectCallsHeaderReplacesTheClientsWhateverItsCase() {
+    Map<String, Object> off = fhMap("auth", fhMap("active", false));
+    List<Map.Entry<String, Map<String, Object>>> cases = new ArrayList<>(List.of(Map.entry("x-probe-a", off)));
+    List<Map<String, Object>> first = Option.setSchemes(firstSet());
+    if (!first.isEmpty() && !declaredHeader(first.get(0)).isEmpty()) {
+      cases.add(Map.entry(declaredHeader(first.get(0)), off));
+      if (1 == first.size()) {
+        cases.add(Map.entry(declaredHeader(first.get(0)), holding(firstPaths("option", "needs"), "KEYED01")));
+      }
+    }
+    for (Map.Entry<String, Map<String, Object>> one : cases) {
+      String name = one.getKey();
+      List<String> both = spellings(name);
+      for (int i = 0; i < both.size(); i++) {
+        Map<String, Object> given = headersOf(
+            merged(one.getValue(), fhMap("headers", fhMap(both.get(i), "CLIENT01"))),
+            fhMap("headers", fhMap(both.get(1 - i), "CALL01"))).headers();
+        assertEquals(List.of("CALL01"), valuesOf(given, name),
+            both.get(1 - i) + " over " + both.get(i) + ": " + given);
+      }
+    }
+  }
+
+  // In a set of several, the caller's header stands in for the scheme it names
+  // and goes out beside the credentials of the others. Under the first set's
+  // name it gives way to another set, and goes out where that one sends nothing.
+  @Test
+  public void aCallersHeaderBesideASet() {
+    List<String> first = new ArrayList<>();
+    for (Map<String, Object> scheme : Option.setSchemes(firstSet())) {
+      if (!declaredHeader(scheme).isEmpty()) {
+        first.add(declaredHeader(scheme));
+      }
+    }
+    List<Map<String, Object>> several = new ArrayList<>();
+    List<Map<String, Object>> others = new ArrayList<>();
+    List<Map<String, Object>> sets = RunnerSupport.sets();
+    for (Map<String, Object> set : sets) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      if (!setList(set, "credential").isEmpty()
+          || !schemes.stream().allMatch((s) -> RunnerSupport.PLACING.contains(s.get("kind")))) {
+        continue;
+      }
+      if (1 < schemes.size()) {
+        several.add(set);
+      }
+      if (set != sets.get(0) && !first.isEmpty() && schemes.stream().noneMatch(
+          (s) -> first.stream().anyMatch((name) -> name.equalsIgnoreCase(declaredHeader(s))))) {
+        others.add(set);
+      }
+    }
+    Assumptions.assumeTrue(!several.isEmpty() || !others.isEmpty(),
+        "no set of this SDK leaves a header for the caller to set");
+    skipResolved();
+
+    int beside = 0;
+    for (Map<String, Object> set : several) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        List<Map<String, Object>> rest = new ArrayList<>(Option.setSchemes(set));
+        rest.remove(scheme);
+        Map<String, Object> keys = new LinkedHashMap<>();
+        for (Map<String, Object> other : rest) {
+          keys.putAll(RunnerSupport.schemeCredential(other, "SETKEY01"));
+        }
+        for (String own : declaredHeader(scheme).isEmpty() ? List.<String>of()
+            : spellings(declaredHeader(scheme))) {
+          Refusal got = answer401(calling(set, own, keys));
+          assertEquals(List.of("CALLER01"), valuesOf(got.headers(), own), set.get("name") + ": " + got);
+          for (Map<String, Object> other : rest) {
+            if (!declaredHeader(other).isEmpty()) {
+              assertEquals(1, valuesOf(got.headers(), declaredHeader(other)).size(),
+                  set.get("name") + ": beside " + own + ": " + got);
+            }
+          }
+          assertEquals("request: 401: Unauthorized", got.message(), set.get("name") + ": " + own);
+          beside++;
+        }
+      }
+    }
+    int dropped = 0;
+    int kept = 0;
+    for (Map<String, Object> set : others) {
+      for (String name : first) {
+        for (String own : spellings(name)) {
+          Refusal got = answer401(calling(set, own, keysOf(set)));
+          assertEquals(List.of(), valuesOf(got.headers(), own), set.get("name") + ": beside the set: " + got);
+          dropped++;
+          got = answer401(calling(set, own, fhMap()));
+          assertEquals(List.of("CALLER01"), valuesOf(got.headers(), own), set.get("name") + ": " + got);
+          kept++;
+        }
+      }
+    }
+    System.out.println("sets: the caller's header went out beside " + beside + " credential(s), gave way to "
+        + dropped + " other set(s), and went out for " + kept + " that sent none");
+  }
+
+  // The options of a client naming a set, with the caller's header beside its keys.
+  static Map<String, Object> calling(Map<String, Object> set, String own, Map<String, Object> keys) {
+    return naming(merged(keys, fhMap("headers", fhMap(own, "CALLER01"))), set.get("name"));
+  }
+
   // A set whose scheme needs a feature that is off, the signer or the secrets
   // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.
+  // The caller's own header under the scheme's name goes out in its place.
   @Test
   public void a401NamesTheFeatureASetNeedsThatIsOff() {
     List<Map<String, Object>> needing = new ArrayList<>();
@@ -1530,6 +1773,7 @@ public class ConstructionTest {
     Assumptions.assumeTrue(!needing.isEmpty(), "no set of this SDK needs a feature");
     int named = 0;
     int refused = 0;
+    int stood = 0;
     for (Map<String, Object> set : needing) {
       boolean signs = setSigns(set);
       Map<String, Object> options = signs
@@ -1545,7 +1789,7 @@ public class ConstructionTest {
         refused++;
         continue;
       }
-      String said = answer401(options);
+      String said = answer401(options).message();
       for (Map<String, Object> scheme : Option.setSchemes(set)) {
         if (scheme.get("feature") instanceof String feature) {
           assertTrue(said.contains("the " + feature + " feature is not active"),
@@ -1553,8 +1797,20 @@ public class ConstructionTest {
         }
       }
       named++;
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      Object header = signs ? RunnerSupport.walk(schemes.get(0), "hmac.header")
+          : declaredHeader(schemes.get(0));
+      if (1 != schemes.size() || !(header instanceof String name) || name.isEmpty()) {
+        continue;
+      }
+      for (String own : spellings(name)) {
+        Refusal got = answer401(merged(options, fhMap("headers", fhMap(own, "CALLER01"))));
+        assertEquals("request: 401: Unauthorized", got.message(), set.get("name") + ": " + own);
+        assertEquals(List.of("CALLER01"), valuesOf(got.headers(), own), set.get("name") + ": " + got);
+        stood++;
+      }
     }
     System.out.println("features: " + named + " set(s) constructed with a feature off and a 401 named it, "
-        + refused + " refused");
+        + refused + " refused, the caller's header sent for one on " + stood + " request(s)");
   }
 }

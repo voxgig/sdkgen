@@ -647,6 +647,12 @@ a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
 and `swift`) the deadline also follows the caller's own signal, so either
 one ends the request: see [Cancelling a request](#cancelling-a-request).
 
+An attempt that is still running after its deadline has its answer dropped. In
+`go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure`, where
+each attempt runs on a thread of its own, it works on a copy of the call: what
+it writes there, such as the `netsim` entry of `explain`, reaches the call only
+where its answer arrived in time.
+
 **Seam:** transport wrapper. No pipeline hooks.
 
 | Option | Default | Meaning |
@@ -1180,6 +1186,11 @@ loop that would otherwise run until the invoice arrives.
   `PreUnexpected` rather than being lost. Otherwise a run of
   connection-level failures under `retry` would spend real money and record
   nothing, and no budget could stop it.
+- **A call that timed out still costs.** An attempt the [`timeout`](#timeout)
+  feature gave up on is charged as its operation ends, at the price in `rates`
+  or at `unit`, because no answer has priced it. An answer that arrives later
+  changes nothing. An attempt sent after that end, by a `retry` inside the
+  deadline, adds its spend to the same operation and counts no second call.
 - **`direct()` and `graphql()` are counted too.** Those call the transport
   without dispatching pipeline hooks, so their spend is committed at the
   transport seam and attributed to `_.direct`. They are counted, but they
@@ -1857,9 +1868,8 @@ given in code stays out of the chain unless `name` is set.
 **The message of a refusal.** Where the feature is active, a `401` or `403`
 reads as the server sent it, with no ending added to the message. The
 feature places the credential after the auth step, at the transport in most
-targets, so the auth step leaves no mark of whether one went out, and a
-mark written later could be wrong, since an attempt the `timeout` feature
-abandons can keep running with the caller's context on another thread.
+targets, so the auth step, which decides the ending, leaves no mark of whether
+one went out.
 
 **HTTP Basic.** The value the chain resolves, or the access token the
 exchange buys, is the user half of the pair, as the `username` option is.
@@ -1875,6 +1885,19 @@ The request sent again after a refusal carries the new token there, and no
 longer the one refused. A set whose every scheme signs has no place for a
 token, so with the exchange on, its client buys none, and the `hmac` feature
 signs each request.
+
+**A credential header the caller sets.** A call that passes the scheme's
+header itself, as an argument its operation declares, in the `headers` of
+its control argument, or in the `headers` of `direct()`, sends it as passed,
+whatever its case. The feature neither replaces it nor removes it, and buys
+no token when the API refuses it. Where that scheme is the client's whole set, the feature asks the chain
+for nothing on such a call. A header of that name in the client's `headers`
+option goes out while the feature holds no credential for the scheme, and
+with auth off, and gives way to a credential the feature holds.
+
+**A signing scheme.** The signature the [`hmac`](#hmac) feature writes is
+the credential of a scheme that signs, so this feature writes no credential
+header for such a scheme, whatever its chain resolves.
 
 **What `prepare()` shows.** `prepare()` builds the request a call would send
 and runs no transport, so the request it returns carries what the feature
@@ -2228,8 +2251,10 @@ on the transfer and never changes it: one that throws, or returns a promise
 that rejects, is ignored, and the transfer goes on and ends as it would
 have. The SDK never awaits it, and a transfer is cancelled only through the
 `signal`. The last report comes after `info()` holds the transfer's answer.
-`send()` on an upload session takes the same callback by the same rule. A
-cancelled or failed `save` removes its partial file.
+An upload reports nothing once its call has ended, even where the transport
+still had a read of the source under way. `send()` on an upload session takes
+the same callback by the same rule. A cancelled or failed `save` removes its
+partial file.
 
 `stream()` and `open()` complete the operation when the headers arrive and
 hand the body to the caller: `audit`, `metrics` and the explain record see

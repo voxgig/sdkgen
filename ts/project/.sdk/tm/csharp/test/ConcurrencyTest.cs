@@ -8,6 +8,8 @@ using System.Reflection;
 using Xunit;
 
 using ProjectNameSdk;
+using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -425,5 +427,211 @@ public class ConcurrencyTest
         }
         Console.WriteLine("features: ran " + ran + " of " + names.Count);
         Assert.True(0 == failures.Count, string.Join("\n", failures));
+    }
+
+    private const int AbandonedRounds = 10;
+
+    // Sits between timeout and cost, and holds an attempt until the test lets
+    // it go: before it is sent where early, else, by the transport, once it is.
+    // The attempt then writes on its call, as a wrapper does.
+    private sealed class HeldFeature : BaseFeature
+    {
+        private const string Mark = "x-held";
+
+        public readonly bool Early;
+        public readonly ManualResetEventSlim Sent = new();
+        public readonly ManualResetEventSlim Released = new();
+        private readonly ManualResetEventSlim _ended = new();
+        private Context? _call;
+
+        public HeldFeature(bool early)
+        {
+            Name = "held";
+            Early = early;
+        }
+
+        public override void Init(Context ctx, Dictionary<string, object?> options)
+        {
+            var inner = ctx.Utility!.Fetcher;
+            ctx.Utility.Fetcher = (own, url, fetchdef) =>
+            {
+                if (Early)
+                {
+                    Released.Wait();
+                }
+                try
+                {
+                    return inner(own, url, fetchdef);
+                }
+                finally
+                {
+                    foreach (var written in Written(own, fetchdef["headers"]))
+                    {
+                        written![Mark] = "1";
+                    }
+                    _ended.Set();
+                }
+            };
+        }
+
+        // The caller comes here with its own call once it has an answer or has
+        // given up, and goes on once the attempt is sent, unless that is held.
+        public override void PreResponse(Context ctx)
+        {
+            _call = ctx;
+            if (!Early)
+            {
+                Sent.Wait();
+            }
+        }
+
+        private static Dictionary<string, object?>?[] Written(Context ctx, object? headers) =>
+            new[] { ctx.Out, ctx.Ctrl.Explain, headers as Dictionary<string, object?> };
+
+        // How much of what the attempt wrote the caller's call holds.
+        public int Marks() => Written(_call!, _call!.Spec!.Headers).Count(live => live!.ContainsKey(Mark));
+
+        // Lets an attempt the deadline gave up on finish.
+        public void Land()
+        {
+            Released.Set();
+            _ended.Wait();
+            Assert.Equal("timeout", (_call!.Ctrl.Err as ProjectNameError)?.Code);
+        }
+    }
+
+    // An entity accessor that lists, on an SDK that takes a feature of the
+    // test's own and these options; null, saying why, where there is none.
+    private static MethodInfo? HeldLister(string name, params string[] options)
+    {
+        var lacking = options.Prepend("extend")
+            .FirstOrDefault(id => SdkOption.OPTION[id] is null or { Retired: not null });
+        var lister = Lister(FeatureClient("", new(), ""));
+        if (null != lacking || null == lister)
+        {
+            Console.WriteLine(name + ": skipped, " + (null == lacking
+                ? "no entity of this SDK lists"
+                : "this SDK takes no " + lacking + " option"));
+            return null;
+        }
+        return lister;
+    }
+
+    // Lists once on a new client whose attempt held holds, and returns the client.
+    private static ProjectNameSDK HeldList(HeldFeature held, MethodInfo accessor, int ms,
+        Dictionary<string, object?>? cost = null)
+    {
+        var features = new List<object?>
+        {
+            new Dictionary<string, object?> { ["name"] = "held", ["active"] = true },
+            new Dictionary<string, object?> { ["name"] = "timeout", ["active"] = true, ["ms"] = ms },
+        };
+        if (null != cost)
+        {
+            features.Insert(0, cost);
+        }
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["base"] = "http://concurrency.test/api",
+            ["system"] = new Dictionary<string, object?>
+            {
+                ["fetch"] = (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)(
+                    (url, fetchdef) =>
+                    {
+                        held.Sent.Set();
+                        held.Released.Wait();
+                        return ListAnswer("")(url, fetchdef);
+                    }),
+            },
+            ["feature"] = features,
+            ["extend"] = new List<object?> { held },
+        }));
+        ((ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!).List(null,
+            new Dictionary<string, object?>
+            {
+                ["explain"] = new Dictionary<string, object?>(),
+                ["throw"] = false,
+            });
+        return client;
+    }
+
+    // An attempt the deadline gave up on runs on, on a task of its own, and
+    // nothing it writes then reaches the caller. What an attempt taken in time
+    // wrote does.
+    [Fact]
+    public void ConcurrentAbandonedAttemptLeavesItsCallAlone()
+    {
+        var accessor = HeldLister("timeout", "feature.timeout.ms");
+        if (null == accessor)
+        {
+            return;
+        }
+        var seen = 0;
+        for (var round = 0; round < AbandonedRounds; round++)
+        {
+            var held = new HeldFeature(1 == round % 2);
+            HeldList(held, accessor, 5);
+            held.Land();
+            seen += held.Marks();
+        }
+        Console.WriteLine("timeout: " + AbandonedRounds + " abandoned attempt(s), " + seen +
+            " write(s) seen by the caller");
+        Assert.Equal(0, seen);
+
+        var intime = new HeldFeature(false);
+        intime.Released.Set();
+        HeldList(intime, accessor, 60000);
+        Assert.Equal(3, intime.Marks());
+    }
+
+    // The attempts the client's cost feature charged, at a price of 1 each:
+    // those filed under an operation, and those under _.direct.
+    private static (int Own, int Direct) ChargedAttempts(ProjectNameSDK client)
+    {
+        var cost = client.Features.First(f => "cost" == f.GetName());
+        var ops = (System.Collections.IDictionary)cost.GetType().GetField("Ops")!.GetValue(cost)!;
+        var charged = (Own: 0, Direct: 0);
+        foreach (System.Collections.DictionaryEntry op in ops)
+        {
+            var amount = Convert.ToInt32(op.Value!.GetType().GetField("Amount")!.GetValue(op.Value));
+            charged = "_.direct" == (string)op.Key
+                ? (charged.Own, charged.Direct + amount)
+                : (charged.Own + amount, charged.Direct);
+        }
+        return charged;
+    }
+
+    // cost files an attempt the deadline gave up on once, under the operation
+    // that sent it, whether it was sent before the deadline or after.
+    [Fact]
+    public void ConcurrentAbandonedAttemptIsChargedToItsOperation()
+    {
+        var accessor = HeldLister("cost", "feature.timeout.ms", "feature.cost.unit");
+        if (null == accessor)
+        {
+            return;
+        }
+        var charged = 0;
+        var direct = 0;
+        for (var round = 0; round < AbandonedRounds; round++)
+        {
+            var held = new HeldFeature(1 == round % 2);
+            var client = HeldList(held, accessor, 5, new Dictionary<string, object?>
+            {
+                ["name"] = "cost", ["active"] = true, ["unit"] = 1,
+            });
+            var early = ChargedAttempts(client).Own;
+            held.Land();
+            // One already sent is charged as the caller gives up on it.
+            Assert.Equal(held.Early ? 0 : 1, early);
+            Assert.Equal(1, Counted(client, "cost", "Total.Calls"));
+            var filed = ChargedAttempts(client);
+            charged += filed.Own;
+            direct += filed.Direct;
+        }
+        Console.WriteLine("cost: " + AbandonedRounds + " timed out request(s) charged " + charged +
+            " attempt(s) to their operation, " + direct + " to _.direct");
+        Assert.Equal((AbandonedRounds, 0), (charged, direct));
     }
 }

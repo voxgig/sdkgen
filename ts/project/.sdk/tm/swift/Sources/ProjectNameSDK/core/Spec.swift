@@ -38,4 +38,23 @@ public final class Spec {
     if let v = m.entries["url"], let u = v.asString { self.url = u }
     if let v = m.entries["path"], let pa = v.asString { self.path = pa }
   }
+
+  // Field for field: what a field holds is shared.
+  init(copying spec: Spec) {
+    parts = spec.parts
+    headers = spec.headers
+    alias = spec.alias
+    base = spec.base
+    prefix = spec.prefix
+    suffix = spec.suffix
+    params = spec.params
+    query = spec.query
+    step = spec.step
+    method = spec.method
+    body = spec.body
+    url = spec.url
+    path = spec.path
+    authquery = spec.authquery
+    followed = spec.followed
+  }
 }

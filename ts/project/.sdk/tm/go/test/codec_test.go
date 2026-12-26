@@ -940,6 +940,7 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 	// A route with no path parameter names the one record held, so a record
 	// not held is asked of a client that holds none.
 	bare := sdk.TestSDK(map[string]any{"entity": map[string]any{ename: map[string]any{}}}, nil)
+	var explain map[string]any
 	ask := func(row codecMockRow) map[string]any {
 		opname, point := "load", readpoint
 		if "GET" != row.method {
@@ -958,7 +959,7 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 			held = bare
 		}
 		utility := held.GetUtility()
-		ctx := utility.MakeContext(map[string]any{"opname": opname, "ctrl": map[string]any{},
+		ctx := utility.MakeContext(map[string]any{"opname": opname, "ctrl": map[string]any{"explain": explain},
 			"reqmatch": match, "reqdata": match}, held.GetRootCtx())
 		ctx.Op = sdk.NewOperation(map[string]any{"entity": ename, "name": opname, "input": "match"})
 		ctx.Point = point
@@ -1008,6 +1009,24 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 	if 34 != len(etag) || '"' != etag[0] {
 		t.Fatalf("the etag is not strong: %s", etag)
 	}
+
+	// A route with no parameter keeps the explain record it finds, whose map
+	// the caller may be reading.
+	routed := readpoint
+	readpoint = map[string]any{}
+	for name, value := range routed {
+		readpoint[name] = value
+	}
+	readpoint["parts"] = []any{"one"}
+	earlier := map[string]any{"query": "q"}
+	explain = map[string]any{"test": earlier}
+	check(codecMockRow{method: "GET", status: 200, want: "0123456789"})
+	record, _ := explain["test"].(map[string]any)
+	if nil == record["slot"] || "q" != record["query"] || 1 != len(earlier) {
+		t.Fatalf("the explain record is %v, and the one before it %v", record, earlier)
+	}
+	readpoint, explain = routed, nil
+
 	whole := map[string]string{"content-length": "10"}
 	for _, row := range []codecMockRow{
 		{headers: map[string]any{"range": "bytes=2-4"}, status: 206, want: "234",

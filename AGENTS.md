@@ -771,21 +771,38 @@ its `init`. Both place the credential after the auth step, `secrets` at the
 transport in seventeen targets and `station` in its transport wrap; under a
 scheme that signs station places nothing, and the README says only that
 such a client gets no ending. No feature or transport wrapper writes the
-mark: an attempt the `timeout` feature abandons keeps running with the
-caller's context, on another thread in nine targets, so a mark written
-there races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
-if one does. The mark records nothing that changes the request after the
-auth step: a credential a project's own hook adds, a caller-supplied transport,
-the paging follow under a query scheme, and a cross-origin redirect. A
+mark: where the `timeout` feature runs an attempt on another thread, the
+attempt works on its own copy of the call, so a mark written there reaches
+the caller only where the attempt was taken in time.
+`ts/test/credentialmark.test.ts` fails if one does. The mark records nothing
+that changes the request after the auth step: a credential a project's own
+hook adds, a caller-supplied transport, the paging follow under a query
+scheme, and a cross-origin redirect. A
 credential the caller sets in the client's `headers` option under another
 header name, or as a cookie, still gets the ending; under the scheme's own
 header name in any spelling the message is bare, since the auth step leaves no
 mark where the request already carries that header (each target's mark
 helper; a query scheme has no header to look for).
+
+**A request carries the client's own credential where it holds one, else the
+header the caller wrote.** Once a scheme of the set gets a credential of the
+client's, or a signature, every header of the `headers` option named as a
+scheme's of that set or of the API's first set goes, whatever its case, but
+the header of a scheme that got none. With nothing to place, or auth off, the
+step touches no header. A header the call passes itself is never replaced or
+removed, and its refusal buys no token. The `secrets` feature keeps the same
+rules where it places at the transport, through the helpers that sit beside
+each target's `prepare_headers` (ts's `dropCallerHeaders`), so the two cannot
+part.
+
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
 a purchase: N, with none: N`, and the lanes read both; the shared corpus
 cases follow in voxgig/create-sdkgen#85.
+Where the project's own config starts `secrets` or `station`, the client
+those tests build has a credential, so they skip, printing `keyless: skipped,
+the <feature> feature resolves the credential`; a test of that suite that
+needs a refused client switches both features off for it.
 
 A change that makes an existing example, README or test need an edit to
 keep working is a breaking change, whatever it is called. It gets a section
@@ -1312,9 +1329,10 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite, and the value a call passes for a
-  declared credential header), the `secrets` feature (resolved values,
-  bought tokens) and `proxy` (URL userinfo). It holds every credential in
+  `prepareAuth` (the Basic composite, and each value that goes out under a
+  declared scheme's header name, a call's own or the `headers` option's), the
+  `secrets` feature (resolved values, bought tokens) and `proxy` (URL
+  userinfo). It holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:
   `options()` returns what the caller set, and the sweep pins that by
@@ -1387,12 +1405,13 @@ emitted broken source reached the fleet unchallenged.
   undocumented action is an endpoint no reader can call. A file example reads
   what its README test seeds under the values the example passes (`fileSeed`),
   so one that ends in a `404` fails that test.
-- **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift
-  or clojure must COMPILE.** Their ops return entity handles, so an example
-  that treats the result as a record is a type error; a page that never
-  shows an import its blocks need (swift's `Foundation` for `ProcessInfo`,
-  clojure's `require` of an entity namespace) is one too; and their own
-  README suites only check structure. `generatedcompile.test.ts` compiles
+- **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift,
+  clojure, java, kotlin or go must COMPILE.** Their ops return entity
+  handles, so an example that treats the result as a record is a type error;
+  a page that never shows an import its blocks need (swift's `Foundation` for
+  `ProcessInfo`, clojure's `require` of an entity namespace) is one too; and
+  their own README suites only check structure, but for go's, which builds
+  the blocks as well. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
   entity, since a tutorial shows the first and the root README's quick start
@@ -1520,6 +1539,24 @@ emitted broken source reached the fleet unchallenged.
   address is not a key for it either, because a finished call's address is
   reused. The "per-call feature state ends with the call" lane in
   `generatedcompile.test.ts` runs each target's own pin.
+- **An attempt that `timeout` runs on another thread gets its own copy of the
+  call.** go, java, kotlin, scala, csharp, swift, cpp and clojure copy the
+  context, its `out`, the control with its `explain`, and the fetch definition
+  with its headers on the caller's thread, and hand them back only where the
+  attempt's answer is taken in time, so an attempt past its deadline writes
+  nothing the caller can read (#655). The copy is another object, so state a
+  transport wrapper finds by the context itself is not there: it goes on
+  `ctx.out`. It is one level deep: an object a feature keeps on `ctx.out` and
+  changes in the transport, as `cost` does its pending record, is still shared
+  with the attempt, so it changes under the feature's lock. `cost` charges an
+  attempt that is still open when its operation ends there, to that operation.
+  elixir runs the attempt in a process, which the deadline ends; rb and perl
+  interrupt it; ts and js run it on the call's own thread, and the remaining
+  targets wait for it. Swift lists a copy's fields by hand, and
+  `test/attemptcopy.test.ts` fails on one left out. Each concurrency suite
+  prints `timeout: N abandoned attempt(s), 0 write(s) seen by the caller` and
+  `cost: N timed out request(s) charged N attempt(s) to their operation, 0 to
+  _.direct`, which its lane requires.
 - **An elixir call runs in a struct scope, and what the scope made is freed
   when it ends.** The elixir struct port keeps a node as a row in an ETS
   table that nothing collects, so each entity operation, `direct`,

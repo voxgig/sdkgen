@@ -314,7 +314,14 @@ public static partial class SdkUtility
         // replace, so without this one client's options (headers, server, ...)
         // are written into the shared config and inherited by every client
         // constructed afterwards.
-        opts = Overlay(StructUtils.Clone(cfgopts), opts) as Dictionary<string, object?>
+        var beneath = StructUtils.Clone(cfgopts);
+        // A header of the caller's replaces the default of its name in any case.
+        if (OptionRead(beneath, "headers") is Dictionary<string, object?> defaults
+            && OptionRead(opts, "headers") is IDictionary own)
+        {
+            DropHeaders(defaults, own.Keys.Cast<object>().Select(name => Convert.ToString(name) ?? ""));
+        }
+        opts = Overlay(beneath, opts) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
         foreach (var entry in TypedOptions)
         {

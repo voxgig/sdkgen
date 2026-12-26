@@ -605,6 +605,34 @@ inline std::string placed(const sdk::Value& scheme) {
   return at.empty() ? "header" : at;
 }
 
+// The header a scheme's credential goes in; empty where it goes in none.
+inline std::string declaredHeader(const sdk::Value& scheme) {
+  if ("header" != placed(scheme) || "hmac" == sdk::as_str(sdk::mapget(scheme, "kind"))) return "";
+  std::string name = sdk::as_str(sdk::mapget(sdk::mapget(scheme, "auth"), "name"));
+  return name.empty() ? "Authorization" : name;
+}
+
+// A header name in lower case, and with its first letter upper case.
+inline std::vector<std::string> spellings(const std::string& name) {
+  std::string low = name;
+  for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  std::string up = low;
+  up[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(up[0])));
+  return {low, up};
+}
+
+// Whether a scheme of each of these sets sends its credential in one header.
+inline bool sharesHeader(const std::vector<sdk::Value>& one, const std::vector<sdk::Value>& other) {
+  for (const sdk::Value& scheme : one) {
+    std::string name = declaredHeader(scheme);
+    for (const sdk::Value& theirs : other) {
+      std::string its = declaredHeader(theirs);
+      if (!name.empty() && !its.empty() && spellings(name) == spellings(its)) return true;
+    }
+  }
+  return false;
+}
+
 // The schemes of a set.
 inline std::vector<sdk::Value> setSchemes(const sdk::Value& set) {
   sdk::Value held = set.is_map() ? sdk::mapget(set, "scheme") : sdk::Value::undef();

@@ -68,12 +68,6 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
       return null
     }
 
-    fun contains(spec: Spec, cred: AuthCredential?): Boolean {
-      if (null != cred) return cred.container(spec).containsKey(cred.name)
-      actual(spec, cred)
-      return false
-    }
-
     fun seed(cred: AuthCredential?): Spec {
       val spec = Spec(linkedMapOf<String, Any?>())
       if (null != cred) cred.container(spec)[cred.name] = expected(cred, "", "stale")

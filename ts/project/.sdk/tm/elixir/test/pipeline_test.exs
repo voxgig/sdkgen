@@ -942,6 +942,17 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  # Where no credential is placed, a header under the scheme's name is the
+  # caller's and goes out; a query or cookie credential is dropped.
+  defp none_placed(options) do
+    left = auth_placed(options, "stale")
+
+    case auth_cred() do
+      %{where: "headers", pair: ""} -> assert left == "stale"
+      _ -> assert left == nil
+    end
+  end
+
   # A first set of several schemes places each where the API declares it, and
   # takes no auth.prefix.
   @several (case ProjectName.Omni.sets() do
@@ -996,16 +1007,16 @@ defmodule ProjectName.PipelineTest do
       end
     end
 
-    test "prepare_auth an empty credential drops it" do
-      assert auth_placed(credential(auth_opts("Bearer"), ""), "stale") == nil
+    test "prepare_auth an empty credential places none" do
+      none_placed(credential(auth_opts("Bearer"), ""))
     end
 
-    test "prepare_auth auth switched off drops the credential" do
-      assert auth_placed(credential(H.deep(%{"auth" => %{"active" => false}}), "K"), "stale") == nil
+    test "prepare_auth auth switched off places no credential" do
+      none_placed(credential(H.deep(%{"auth" => %{"active" => false}}), "K"))
     end
 
-    test "prepare_auth a missing credential option drops the credential" do
-      assert auth_placed(auth_opts("Bearer"), "stale") == nil
+    test "prepare_auth a missing credential option places none" do
+      none_placed(auth_opts("Bearer"))
     end
 
     # HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -1018,7 +1029,7 @@ defmodule ProjectName.PipelineTest do
             assert placed.("K", "S", nil) == "Basic " <> Base.encode64("K:S")
             assert placed.("K", nil, nil) == "Basic " <> Base.encode64("K:")
             assert placed.("K", "", nil) == "Basic " <> Base.encode64("K:")
-            assert placed.("", "S", "stale") == nil
+            assert placed.("", "S", "stale") == "stale"
           end
 
         _ ->

@@ -125,6 +125,7 @@ bool allows(const Value& set, const std::string& item);
 bool allowed(const Value& names, const std::string& item);
 std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
+Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
                            const Value& sent, SdkErrorPtr failed);
@@ -1056,6 +1057,8 @@ struct CtxOut {
   // Per-call feature state that must end with the call (the c port's
   // ctx_out_extra).
   std::map<std::string, Value> extra;
+  // The same, by feature, for a record a Value cannot hold.
+  std::map<std::string, std::shared_ptr<void>> held;
 };
 
 // ---- Context ----------------------------------------------------------
@@ -1744,12 +1747,9 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   UtilityPtr u = utility;
   Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
 
-  Value ctrl = Helpers::toMapAny(getp(fetchargs, "ctrl"));
-  if (!ctrl.is_map()) ctrl = vmap();
-
   CtxSpec cs;
   cs.setOpname("prepare");
-  cs.ctrlMap = ctrl;
+  cs.ctrlMap = util::directCtrl(fetchargs);
   CtxPtr ctx = u->makeContext(cs, rootctx);
 
   Value pathRaw = getp(fetchargs, "path");
@@ -1788,13 +1788,6 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   map_put(specmap, "body", getp(fetchargs, "body"));
   map_put(specmap, "step", Value("start"));
   ctx->spec = std::make_shared<Spec>(specmap);
-
-  Value uheaders = Helpers::toMapAny(getp(fetchargs, "headers"));
-  if (uheaders.is_map()) {
-    for (const auto& item : Struct::items(uheaders)) {
-      map_put(ctx->spec->headers, pair_key(item).as_string(), pair_val(item));
-    }
-  }
 
   // A raw request has no point to declare its response type, so it asks for
   // the JSON it reads: an API that negotiates on Accept otherwise answers in
@@ -1895,12 +1888,9 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
   UtilityPtr u = utility;
   Value fetchargs = fetchargs_.is_map() ? fetchargs_ : vmap();
 
-  Value ctrl = Helpers::toMapAny(getp(fetchargs, "ctrl"));
-  if (!ctrl.is_map()) ctrl = vmap();
-
   CtxSpec cs;
   cs.setOpname("direct");
-  cs.ctrlMap = ctrl;
+  cs.ctrlMap = util::directCtrl(fetchargs);
   CtxPtr ctx = u->makeContext(cs, rootctx);
 
   Value out = vmap();

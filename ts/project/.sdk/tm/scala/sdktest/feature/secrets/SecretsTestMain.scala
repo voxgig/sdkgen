@@ -197,7 +197,8 @@ object SecretsTestMain {
         call.put("redirect", fetchdef.get("redirect"))
         call.put("ctype", headers.get("content-type"))
         call.put("authz", headers.get("authorization"))
-        // The headers as sent, by lower-cased name.
+        // The headers as spelled, and by lower-cased name.
+        call.put("spelled", new LinkedHashMap[String, Object](headers))
         val lowered = new LinkedHashMap[String, Object]()
         headers.forEach((k, v) => lowered.put(k.toLowerCase(java.util.Locale.ROOT), String.valueOf(v)))
         call.put("headers", lowered)
@@ -288,6 +289,10 @@ object SecretsTestMain {
     val pinned = SdkTestSupport.keyed(opts)
     if (null == pinned) opts else pinned
   }
+
+  // Options with the feature off, whatever the project's model says.
+  private def inactive(opts: (String, Object)*): JMap[String, Object] =
+    jmap((opts :+ ("feature" -> jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))))*)
 
   // The feature options: a chain of one MEMORY store unless a case says
   // otherwise. `memory` rather than `env` because a JVM cannot set its own
@@ -427,14 +432,14 @@ object SecretsTestMain {
   // The feature-inactive baseline: bit-identical behaviour.
 
   private def testInactive(): Unit = {
-    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(jmap(cred("OPTKEY01")*))))
+    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(inactive(cred("OPTKEY01")*))))
     val fetchdef = client.prepare(jmap("path" -> "/"))
     credentialIs("inactive.credential", credentialOf(fetchdef).orNull, "OPTKEY01")
 
     check("inactive.nofeature", null == secretsFeatureOf(client),
-      "no model activation and no extend: the feature must not be installed")
+      "the feature is switched off: it must not be installed")
 
-    val bare = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null)))
+    val bare = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(inactive())))
     val found = credentialOf(bare.prepare(jmap("path" -> "/")))
     check("inactive.nocredential", found.isEmpty,
       "unexpected " + CREDIN + " " + CREDNAME + ": " + found.getOrElse(""))
@@ -1727,13 +1732,113 @@ object SecretsTestMain {
   }
 
   // =========================================================================
+  // The caller's own header under the credential's name. One that a call passes
+  // is kept, and one of the client's headers option gives way to a credential
+  // the client holds. A query or cookie credential has no header to set.
+
+  private val STATES = List("option", "empty", "key", "token")
+
+  // A header name in lower case, and with its first letter upper case.
+  private def spellings(name: String): List[String] = {
+    val lower = name.toLowerCase(java.util.Locale.ROOT)
+    List(lower, lower.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + lower.substring(1))
+  }
+
+  private def owned(): List[String] = if ("header" == CREDIN) spellings(CREDNAME) else Nil
+
+  // The values a request carries under a header name, however it is spelled.
+  private def valuesOf(call: JMap[String, Object], name: String): List[String] =
+    pairs(Helpers.toMapAny(call.get("spelled"))).filter(_._1.equalsIgnoreCase(name)).map(kv => String.valueOf(kv._2))
+
+  // The options of a client: the key as its option with the feature off, or the
+  // feature on with a chain that resolves nothing, the key, or a refresh token
+  // that buys one.
+  private def chained(state: String): List[(String, Object)] = {
+    val feature: JMap[String, Object] = state match {
+      case "option" => jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))
+      case "key" => secretsOpts(memchain(ENVKEY -> "HELDKEY01"))
+      case "token" => exchangeOpts()
+      case _ => secretsOpts(memchain("OTHER" -> "x"))
+    }
+    val held: List[(String, Object)] = if ("option" == state) cred("HELDKEY01", "PASS01") else Nil
+    held ++ List("allow" -> jmap("op" -> jlist("direct")), "feature" -> feature)
+  }
+
+  // A call giving the header as an argument that its operation declares.
+  private def callByArgument(client: ProjectNameSDK, name: String): Unit = {
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(jmap("opname" -> "load",
+      "point" -> jmap("args" -> jmap("header" -> jlist(jmap("name" -> "own", "orig" -> name)))),
+      "reqmatch" -> jmap("own" -> "OWN01")), client.getRootCtx())
+    utility.fetcher(ctx, BASE + "/thing", jmap("method" -> "GET", "headers" -> jmap(name -> "OWN01")))
+  }
+
+  private def testOwnHeaderKept(): Unit = {
+    var own = 0
+    var kept = 0
+    for (state <- STATES; name <- owned()) {
+      val label = "own." + state + "." + name
+      val w = new Wire()
+      w.apistatus = List(401)
+      val client = secretsClient(w, chained(state)*)
+      client.direct(jmap("path" -> "/thing", "ctrl" -> jmap("headers" -> jmap(name -> "OWN01"))))
+      client.direct(jmap("path" -> "/thing", "headers" -> jmap(name -> "OWN01")))
+      callByArgument(client, name)
+
+      eqi(label + ".bought", 0, w.token().length)
+      eqi(label + ".requests", 3, w.api().length)
+      own += w.api().length
+      for (call <- w.api()) {
+        val held = List("OWN01") == valuesOf(call, name)
+        check(label + ".kept", held, "sent " + call.get("spelled"))
+        if (held) kept += 1
+      }
+    }
+    println("secrets: the call's own header kept on " + kept + " of " + own + " request(s)")
+  }
+
+  private def testClientHeaderGivesWay(): Unit = {
+    var sent = 0
+    var replaced = 0
+    for (on <- List(true, false); state <- STATES; name <- owned()) {
+      val label = "given." + (if (on) "" else "off.") + state + "." + name
+      val w = new Wire()
+      w.apistatus = List(401)
+      val auth: List[(String, Object)] = if (on) Nil else List("auth" -> jmap("active" -> java.lang.Boolean.FALSE))
+      val headers: (String, Object) = "headers" -> jmap(name -> "OWN01")
+      val client = secretsClient(w, (chained(state) ++ auth :+ headers)*)
+      client.direct(jmap("path" -> "/thing"))
+
+      val bought = on && "token" == state
+      val held = on && "empty" != state
+      eqi(label + ".bought", if (bought) 2 else 0, w.token().length)
+      eqi(label + ".requests", if (bought) 2 else 1, w.api().length)
+      for ((call, i) <- w.api().zipWithIndex) {
+        val values = valuesOf(call, name)
+        eqi(label + ".once", 1, values.length)
+        if (held) {
+          credentialIs(label + ".replaced", values.mkString(", "),
+            if (bought) "ACCESS0" + (1 + i) else "HELDKEY01", if ("option" == state) "PASS01" else "")
+          replaced += 1
+        }
+        else {
+          eqs(label + ".sent", "OWN01", values.mkString(", "))
+          sent += 1
+        }
+      }
+    }
+    println("secrets: the client's header sent on " + sent + " request(s), replaced on " + replaced)
+  }
+
+  // =========================================================================
   // The sets of schemes this SDK chooses between: the chain is asked for each
   // record of the chosen set by the record's id.
 
   // What the set cases found: records asked, sets of several schemes, Basic
   // sets, signing sets, client sets, refresh tokens asked by their own id and
-  // by the credential's name, values given in code, scopes, and sets asked again.
-  private val setsSeen = Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  // by the credential's name, values given in code, scopes, sets asked again,
+  // and the caller's header beside a set, given way to one, and sent for one.
+  private val setsSeen = Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
   private def setsSummary(): Unit = {
     val n = setsSeen
@@ -1744,6 +1849,8 @@ object SecretsTestMain {
       " set(s), and by the credential's name where that held none in " + n(6))
     println("secrets: " + n(7) + " value(s) given in code reached their own scheme, " + n(8) +
       " token request(s) carried their scheme's scope, and " + n(9) + " set(s) resolved in part were asked again")
+    println("secrets: the caller's header went out beside " + n(10) + " set(s) resolved in part, gave way to " +
+      n(11) + " other set(s), and went out for " + n(12) + " that resolved none")
   }
 
   private def text(v: Object): String = v match { case s: String => s; case _ => null }
@@ -1938,6 +2045,8 @@ object SecretsTestMain {
     val (id, secret) = (slots(0), slots(1))
     val header = Option(Helpers.toMapAny(scheme.get("hmac"))).flatMap(h => Option(text(h.get("header"))))
       .getOrElse("authorization").toLowerCase(java.util.Locale.ROOT)
+    val every = ListBuffer.empty[(String, Object)]
+    var requests = 0
     def signedBy(opts: JMap[String, Object]): String = {
       val sent = new ArrayList[JMap[String, Object]]()
       val fetch: BiFunction[String, JMap[String, Object], Object] =
@@ -1960,7 +2069,11 @@ object SecretsTestMain {
         "allow" -> allow(), "system" -> jmap("fetch" -> fetch, "now" -> java.lang.Long.valueOf(1664932648L),
           "nonce" -> "n0"), "feature" -> feature))
       new ProjectNameSDK(SdkTestSupport.atPath(all)).direct(jmap("method" -> "GET", "path" -> "/thing"))
-      sent.synchronized { if (sent.isEmpty) null else text(sent.get(0).get(header)) }
+      sent.synchronized {
+        requests += sent.size()
+        sent.forEach(headers => every ++= pairs(headers))
+        if (sent.isEmpty) null else text(sent.get(0).get(header))
+      }
     }
 
     val failed = failures.size()
@@ -1977,10 +2090,75 @@ object SecretsTestMain {
         "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
       eqs("sets.signer.exchanged", chained, signedBy(exchanging),
         "with the exchange on, the signing set did not sign as without it")
+      val beside = every.toList.filter { case (name, value) => header != name && ("authorization" == name ||
+        List("SIGNID01", "SIGNSECRET01", "ACCESS").exists(part => String.valueOf(value).contains(part))) }
+      eqi("sets.signer.requests", 3, requests)
+      check("sets.signer.beside", beside.isEmpty, "a header beside the signature carried a credential: " + beside)
+      println("secrets: signed " + requests + " request(s) in " + header + ", " + beside.length +
+        " credential header(s) beside it")
     }
     if (failed == failures.size()) {
       setsSeen(0) += 2
       setsSeen(3) += 1
+    }
+  }
+
+  // The header a scheme sends its credential in; none where it signs, or
+  // places it elsewhere.
+  private def headerOf(scheme: JMap[String, Object]): Option[String] = {
+    val auth = Option(Helpers.toMapAny(scheme.get("auth"))).getOrElse(jmap())
+    if ("hmac" == scheme.get("kind") || "header" != Option(text(auth.get("in"))).getOrElse("header")) None
+    else Some(Option(text(auth.get("name"))).filter(_.nonEmpty).getOrElse("Authorization"))
+  }
+
+  // The one request of a client of a set, with the caller's header and a chain
+  // that holds these options.
+  private def calledWith(label: String, set: JMap[String, Object], own: String,
+      ids: List[String]): Option[JMap[String, Object]] = {
+    val w = new Wire()
+    val client = setClient(w, jmap("auth" -> jmap("scheme" -> set.get("name")), "allow" -> allow(),
+      "headers" -> jmap(own -> "CALLER01"), "feature" -> secretsOpts(memory(ids.map(id => id -> "CHAINED01")*))))
+    okOf(label, client.direct(jmap("path" -> "/thing")))
+    eqi(label + ".calls", 1, w.api().length)
+    w.api().headOption
+  }
+
+  // As the auth step has it for the options' own credentials: the caller's
+  // header stands in for the scheme it names, and under the first set's name
+  // gives way to another set the chain resolves.
+  private def testSetCallerHeader(): Unit = {
+    val sets = SdkTestSupport.sets()
+    val first = sets.take(1).flatMap(set => OptionUtility.setSchemes(set)).flatMap(x => headerOf(x))
+    val raw = sets.filter(set => envNames(set) == SdkTestSupport.setIds(set).length &&
+      OptionUtility.setSchemes(set).forall(x => RAWKINDS.contains(text(x.get("kind")))))
+    val several = raw.filter(set => 1 < OptionUtility.setSchemes(set).length)
+    val others = raw.filter(set => (set ne sets.head) && first.nonEmpty && !OptionUtility.setSchemes(set)
+      .flatMap(x => headerOf(x)).exists(name => first.exists(own => own.equalsIgnoreCase(name))))
+    if (several.isEmpty && others.isEmpty) {
+      return println("SKIP secrets: no set of this SDK leaves a header for the caller to set")
+    }
+    for (set <- several) {
+      val schemes = OptionUtility.setSchemes(set)
+      for (scheme <- schemes; own <- headerOf(scheme).toList.flatMap(name => spellings(name))) {
+        val label = "sets.caller." + set.get("name") + "." + own
+        val rest = schemes.filter(x => x ne scheme)
+        for (call <- calledWith(label, set, own, rest.flatMap(x => SdkTestSupport.slotIds(x)))) {
+          eqs(label, "CALLER01", valuesOf(call, own).mkString(", "))
+          rest.foreach(x => eqs(label + "." + x.get("name"), formed(x, "CHAINED01"), carried(call, x)))
+          setsSeen(10) += 1
+        }
+      }
+    }
+    for (set <- others; own <- first.flatMap(name => spellings(name))) {
+      val label = "sets.caller." + set.get("name") + "." + own
+      for (call <- calledWith(label, set, own, SdkTestSupport.setIds(set))) {
+        eqi(label + ".gave", 0, valuesOf(call, own).length)
+        setsSeen(11) += 1
+      }
+      for (call <- calledWith(label, set, own, Nil)) {
+        eqs(label + ".alone", "CALLER01", valuesOf(call, own).mkString(", "))
+        setsSeen(12) += 1
+      }
     }
   }
 
@@ -2208,10 +2386,13 @@ object SecretsTestMain {
       "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
       "refusalReadsBare" -> testRefusalReadsBare,
+      "ownHeaderKept" -> testOwnHeaderKept,
+      "clientHeaderGivesWay" -> testClientHeaderGivesWay,
       "setRecordsByOwnId" -> testSetRecordsByOwnId,
       "setNameRefused" -> testSetNameRefused,
       "setBasicByIds" -> testSetBasicByIds,
       "setSignerByIds" -> testSetSignerByIds,
+      "setCallerHeader" -> testSetCallerHeader,
       "setClientTokenFirst" -> testSetClientTokenFirst,
       "setRefreshByOwnId" -> testSetRefreshByOwnId,
       "setGivenByOwnName" -> testSetGivenByOwnName,

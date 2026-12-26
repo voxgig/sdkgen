@@ -23,6 +23,27 @@ final class ConstructionTest: XCTestCase {
     }
   }
 
+  // The active feature that resolves the credential, in these options.
+  private func resolver(_ options: VMap) -> String? {
+    ["secrets", "station"].first { .bool(true) == optionWalk(.map(options), featurePath($0, "active")) }
+  }
+
+  // A config that starts such a feature leaves the keyless tests nothing to prove.
+  private func skipResolved() throws {
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(base)), ("auth", off))))
+    if let name = resolver(client.options()) {
+      throw XCTSkip("keyless: skipped, the \(name) feature resolves the credential")
+    }
+  }
+
+  func testAnActiveStationResolvesTheCredential() {
+    func station(_ active: Bool) -> VMap {
+      SdkRunner.atPath(vm(("feature", .map(vm(("station", .map(vm(("active", .bool(active))))))))))
+    }
+    XCTAssertEqual("station", resolver(station(true)))
+    XCTAssertNil(resolver(station(false)))
+  }
+
   // Options holding a value at each of these paths.
   private func holding(_ paths: [String], _ value: Value) -> VMap {
     let opts = VMap()
@@ -78,6 +99,35 @@ final class ConstructionTest: XCTestCase {
     return schemes.contains { "hmac" == kindOf($0) }
   }
 
+  // The header a scheme that places its credential in one declares.
+  private func declaredHeader(_ scheme: VMap) -> String? {
+    if "hmac" == kindOf(scheme) || "header" != (gpath(scheme, "auth", "in").asString ?? "header") {
+      return nil
+    }
+    let name = gpath(scheme, "auth", "name").asString ?? ""
+    return name.isEmpty ? "Authorization" : name
+  }
+
+  // A header name in lower case, and with its first letter upper case.
+  private func spellings(_ name: String) -> [String] {
+    let lower = name.lowercased()
+    return [lower, lower.prefix(1).uppercased() + lower.dropFirst()]
+  }
+
+  // The headers of a request, as spelled.
+  private func headersIn(_ fetchdef: VMap) -> [String: String] {
+    var headers: [String: String] = [:]
+    for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
+      headers[name] = value.asString ?? "\(value)"
+    }
+    return headers
+  }
+
+  // The values a request carries under a header name, however it is spelled.
+  private func valuesOf(_ headers: [String: String], _ name: String) -> [String] {
+    headers.filter { $0.key.lowercased() == name.lowercased() }.map { $0.value }
+  }
+
   func testKeyless() throws {
     let config = SdkConfig.makeConfig()
     let options = SdkRunner.atHome(gp(config, "options").asMap)
@@ -88,6 +138,7 @@ final class ConstructionTest: XCTestCase {
     if firstSigns(config) {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
+    try skipResolved()
     if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
@@ -177,17 +228,15 @@ final class ConstructionTest: XCTestCase {
     if firstSigns(config) {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
+    try skipResolved()
     if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
 
-    // What the transport was given last, by lower-cased name.
+    // The headers the transport was given last, as spelled.
     var given: [String: String] = [:]
     let fetcher: FetcherFunc = { _, _, fetchdef in
-      given = [:]
-      for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
-        given[name.lowercased()] = value.asString ?? "\(value)"
-      }
+      given = self.headersIn(fetchdef)
       let res = VMap()
       res.entries["status"] = .int(401)
       res.entries["statusText"] = .string("Unauthorized")
@@ -236,16 +285,18 @@ final class ConstructionTest: XCTestCase {
         bare + ": auth is switched off for this client")
       print("keyless: 401 with auth off says so")
     }
-    let withKey = try answer(needs.isEmpty ? SdkRunner.credential(.string("k1")) : holding(needs, .string("k1")))
+    let keys = needs.isEmpty ? SdkRunner.credential(.string("k1")) : holding(needs, .string("k1"))
+    let withKey = try answer(keys)
     XCTAssertEqual(withKey, bare)
     print("keyless: 401 with a credential reads " + withKey)
     if !credential.isEmpty {
       return
     }
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option. A set of several
-    // schemes has no one name.
+    // The caller's own header under the scheme's name, in lower case and with its
+    // first letter upper case: it goes out where the client places no credential
+    // and gives way to the one it places, one header either way, and the refusal
+    // names no option. A set of several schemes has no one name.
     let lone = nil == firstSet || 1 == schemesOf(firstSet).count
     let auth = schemesOf(firstSet).first.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
     // The config omits the name where it is the default.
@@ -255,27 +306,21 @@ final class ConstructionTest: XCTestCase {
       print("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
-    let own = lower.prefix(1).uppercased() + lower.dropFirst()
     var sent = 0
+    var replaced = 0
     var read = 0
-    var removed = 0
-    for quiet in [false, true] {
-      let extra = vm(("headers", .map(vm((own, .string("OWN01"))))))
-      if quiet {
-        extra.entries["auth"] = off
-      }
-      let said = try answer(extra)
-      if "OWN01" == given[lower] {
-        sent += 1
-        XCTAssertEqual(said, bare, own + " went out, yet the refusal reads: " + said)
+    for own in spellings(lower) {
+      for (set, holds) in [(VMap(), false), (vm(("auth", off)), false), (keys, true)] {
+        let said = try answer(with(set, "headers", .map(vm((own, .string("OWN01"))))))
+        let values = valuesOf(given, lower)
+        XCTAssertEqual(1, values.count, own + ": \(given)")
+        XCTAssertEqual(holds, "OWN01" != values.first, own + ": \(given)")
+        XCTAssertEqual(bare, said, own + ": \(given)")
+        if "OWN01" == values.first { sent += 1 } else { replaced += 1 }
         if bare == said { read += 1 }
-      } else {
-        removed += 1
-        XCTAssertTrue(needs.isEmpty || said.hasPrefix(bare + ": "), said)
       }
     }
-    print("keyless: 401 with the caller's own header: sent \(sent), bare \(read)"
-      + (0 < removed ? ", removed \(removed)" : ""))
+    print("keyless: 401 with the caller's own header: sent \(sent), replaced \(replaced), bare \(read)")
   }
 
   // Where the model moves or retires an option, a caller setting it at its
@@ -809,11 +854,11 @@ final class ConstructionTest: XCTestCase {
     return keys
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   private func quietly(_ options: VMap) -> VMap {
-    if hasFeature("secrets") {
-      SdkRunner.place(options, SdkRunner.pathOf("feature.secrets.active"), .bool(false))
+    for name in ["secrets", "station"] where hasFeature(name) {
+      SdkRunner.place(options, SdkRunner.pathOf("feature.\(name).active"), .bool(false))
     }
     return options
   }
@@ -828,10 +873,13 @@ final class ConstructionTest: XCTestCase {
        ("params", .list(VList())), ("alias", .map(VMap())), ("transform", .map(VMap())))
   }
 
-  // The message of a request the server refused as unauthorized, for a client of these options.
-  private func answer401(_ options: VMap) throws -> String {
-    let fetcher: FetcherFunc = { _, _, _ in
-      .map(vm(("status", .int(401)), ("statusText", .string("Unauthorized")),
+  // The message of a request the server refused as unauthorized, and the headers
+  // it carried as spelled, for a client of these options.
+  private func answer401(_ options: VMap) throws -> (said: String, headers: [String: String]) {
+    var headers: [String: String] = [:]
+    let fetcher: FetcherFunc = { _, _, fetchdef in
+      headers = self.headersIn(fetchdef)
+      return .map(vm(("status", .int(401)), ("statusText", .string("Unauthorized")),
         ("headers", .map(vm(("content-type", .string("application/json"))))),
         ("json", .nat({ () -> Value in .map(VMap()) } as NativeCall0))))
     }
@@ -847,7 +895,7 @@ final class ConstructionTest: XCTestCase {
     _ = try utility.makeResponse(ctx)
     let said = (ctx.result?.err as? ProjectNameError)?.message ?? ""
     XCTAssertEqual(401, ctx.result?.status, said)
-    return said
+    return (said, headers)
   }
 
   // A set is named by its schemes' declared names joined by +, in any order; a
@@ -978,40 +1026,39 @@ final class ConstructionTest: XCTestCase {
     print("sets: refused auth.name and auth.prefix for \(several.count) set(s) of several schemes")
   }
 
-  // What one request of a client of these options carried.
-  private func sentWith(_ options: VMap) throws -> (url: String, headers: [String: String]) {
+  // The client of these options, and what one direct call of it carried, its
+  // headers as spelled.
+  private func sentWith(_ options: VMap, _ args: VMap = VMap()) throws
+    -> (client: ProjectNameSDK, url: String, headers: [String: String]) {
     var seen: [(url: String, headers: [String: String])] = []
     let fetcher: FetcherFunc = { _, fullurl, fetchdef in
-      var headers: [String: String] = [:]
-      for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
-        headers[name.lowercased()] = value.asString ?? "\(value)"
-      }
-      seen.append((url: fullurl, headers: headers))
+      seen.append((url: fullurl, headers: self.headersIn(fetchdef)))
       return answered()
     }
     let opts = VMap(options.entries)
     opts.entries["base"] = .string(base)
     opts.entries["utility"] = .map(vm(("fetcher", .nat(fetcher))))
-    let res = try ProjectNameSDK(SdkRunner.atPath(opts))
-      .direct(vm(("path", .string("/probe")), ("method", .string("GET"))))
+    let client = try ProjectNameSDK(SdkRunner.atPath(opts))
+    let res = client.direct(with(with(args, "path", .string("/probe")), "method", .string("GET")))
     XCTAssertEqual(Value.bool(true), res.entries["ok"], "the request failed: \(res.entries["err"] ?? .null)")
-    return seen.first ?? (url: "", headers: [:])
+    XCTAssertEqual(1, seen.count, "expected one request")
+    return (client, seen.first?.url ?? "", seen.first?.headers ?? [:])
   }
 
   // What one request carries under a scheme, where that scheme places it.
-  private func carried(_ wire: (url: String, headers: [String: String]), _ scheme: VMap) -> String? {
+  private func carried(_ url: String, _ headers: [String: String], _ scheme: VMap) -> String? {
     let name = gpath(scheme, "auth", "name").asString ?? "Authorization"
     let found: [String]
     switch gpath(scheme, "auth", "in").asString ?? "header" {
     case "query":
-      found = (URLComponents(string: wire.url)?.queryItems ?? []).filter { name == $0.name }.map { $0.value ?? "" }
+      found = (URLComponents(string: url)?.queryItems ?? []).filter { name == $0.name }.map { $0.value ?? "" }
     case "cookie":
-      found = (wire.headers["cookie"] ?? "").split(separator: ";")
+      found = valuesOf(headers, "cookie").joined(separator: "; ").split(separator: ";")
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { $0.hasPrefix(name + "=") }
         .map { String($0.dropFirst(name.count + 1)) }
     default:
-      found = wire.headers[name.lowercased()].map { [$0] } ?? []
+      found = valuesOf(headers, name)
     }
     return found.isEmpty ? nil : found.joined(separator: ", ")
   }
@@ -1054,7 +1101,8 @@ final class ConstructionTest: XCTestCase {
         for (i, scheme) in schemes.enumerated() {
           let value = "basic" == kindOf(scheme)
             ? Data((own[i][0] + ":" + own[i][1]).utf8).base64EncodedString() : own[i][0]
-          XCTAssertEqual(formed(scheme, value), carried(wire, scheme), nameOf(set) + ": " + nameOf(scheme) + ": \(wire)")
+          XCTAssertEqual(formed(scheme, value), carried(wire.url, wire.headers, scheme),
+            nameOf(set) + ": " + nameOf(scheme) + ": " + wire.url + " \(wire.headers)")
           count += 1
         }
       }
@@ -1063,9 +1111,153 @@ final class ConstructionTest: XCTestCase {
       + " each where its scheme declares it")
   }
 
+  // auth.name moves the credential of a set of one scheme. The caller's header
+  // under either name goes out where the client places none, and is a value to
+  // clean; both names give way to a credential the client places.
+  func testACallersHeaderUnderARenamedCredential() throws {
+    let config = SdkConfig.makeConfig()
+    let first = schemesOf(firstSet)
+    guard 1 == first.count, let declared = declaredHeader(first[0]),
+      !setsCredential(SdkRunner.atHome(gp(config, "options").asMap)) else {
+      throw XCTSkip("the first set of this SDK places no one header a client could rename")
+    }
+    try skipResolved()
+    let renamed = "X-App-Id"
+    var without = [vm(("auth", .map(vm(("name", .string(renamed)), ("active", .bool(false))))))]
+    if firstRequired(config).isEmpty {
+      without.append(vm(("auth", .map(vm(("name", .string(renamed)))))))
+    }
+    var sent = 0
+    var replaced = 0
+    for own in spellings(declared) + spellings(renamed) {
+      let headers = Value.map(vm((own, .string("RENAMED01"))))
+      for options in without {
+        let wire = try sentWith(with(options, "headers", headers))
+        XCTAssertEqual("RENAMED01", wire.headers[own], own + " did not go out: \(wire.headers)")
+        XCTAssertEqual(1, wire.headers.values.filter { $0.contains("RENAMED01") }.count,
+          own + " went out twice: \(wire.headers)")
+        let root = wire.client.getRootCtx()
+        let cleaned = wire.client.getUtility().clean(root, .string("sent RENAMED01")).asString ?? ""
+        XCTAssertFalse(cleaned.contains("RENAMED01"), own + " went out unregistered: " + cleaned)
+        sent += 1
+      }
+      let options = with(holding(firstNeeds(config), .string("KEYED01")), "headers", headers)
+      SdkRunner.place(options, "auth.name", .string(renamed))
+      let given = try sentWith(options).headers
+      XCTAssertFalse(given.values.contains { $0.contains("RENAMED01") },
+        own + " went out beside the credential: \(given)")
+      XCTAssertEqual(1, valuesOf(given, renamed).count, own + ": \(given)")
+      replaced += 1
+    }
+    print("renamed: the caller's header went out \(sent) time(s) and gave way \(replaced) time(s)")
+  }
+
+  // A client's header replaces the default of the same name, so one goes out.
+  func testAClientsHeaderReplacesADefaultWhateverItsCase() throws {
+    let options = SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap)
+    guard let defaults = gp(options, "headers").asMap else {
+      throw XCTSkip("this SDK sends no header by default")
+    }
+    for name in defaults.entries.keys {
+      for own in spellings(name) {
+        let headers = try sentWith(
+          vm(("auth", off), ("headers", .map(vm((own, .string("CLIENT01"))))))).headers
+        XCTAssertEqual(["CLIENT01"], valuesOf(headers, name), own + ": \(headers)")
+      }
+    }
+  }
+
+  // A direct call's headers replace the client's of the same name, and the credential
+  // it would send there, so one goes out.
+  func testADirectCallsHeaderReplacesTheClientsWhateverItsCase() throws {
+    let first = schemesOf(firstSet)
+    var cases: [(String, VMap)] = [("x-probe-a", vm(("auth", off)))]
+    for declared in first.prefix(1).compactMap({ declaredHeader($0) }) {
+      cases.append((declared, vm(("auth", off))))
+      if 1 == first.count {
+        cases.append((declared, holding(firstNeeds(SdkConfig.makeConfig()), .string("KEYED01"))))
+      }
+    }
+    for (name, options) in cases {
+      let both = spellings(name)
+      for (client, call) in [(both[0], both[1]), (both[1], both[0])] {
+        let headers = try sentWith(
+          with(options, "headers", .map(vm((client, .string("CLIENT01"))))),
+          vm(("headers", .map(vm((call, .string("CALL01"))))))).headers
+        XCTAssertEqual(["CALL01"], valuesOf(headers, name), call + " over " + client + ": \(headers)")
+      }
+    }
+  }
+
+  // The options of a client naming a set, with the caller's header beside its keys.
+  private func calling(_ set: VMap, _ own: String, _ keys: VMap) -> VMap {
+    with(with(keys, "auth", schemeNamed(nameOf(set))), "headers", .map(vm((own, .string("CALLER01")))))
+  }
+
+  // In a set of several, the caller's header stands in for the scheme it names
+  // and goes out beside the credentials of the others. Under the first set's
+  // name it gives way to another set, and goes out where that one sends nothing.
+  func testACallersHeaderBesideASet() throws {
+    let firsts = schemesOf(firstSet).compactMap { declaredHeader($0) }
+    let names = firsts.map { $0.lowercased() }
+    let placing = sets.filter { (set: VMap) -> Bool in
+      strings(gp(set, "credential")).isEmpty
+        && schemesOf(set).allSatisfy { SdkRunner.PLACING.contains(kindOf($0)) }
+    }
+    let several = placing.filter { 1 < schemesOf($0).count }
+    let others = placing.filter { (set: VMap) -> Bool in
+      nameOf(set) != nameOf(firstSet) && !names.isEmpty
+        && !schemesOf(set).contains { names.contains((declaredHeader($0) ?? "").lowercased()) }
+    }
+    if several.isEmpty && others.isEmpty {
+      throw XCTSkip("no set of this SDK leaves a header for the caller to set")
+    }
+    try skipResolved()
+
+    var beside = 0
+    for set in several {
+      let schemes = schemesOf(set)
+      for scheme in schemes {
+        guard let header = declaredHeader(scheme) else { continue }
+        let rest = schemes.filter { nameOf($0) != nameOf(scheme) }
+        let keys = VMap()
+        for other in rest {
+          for (path, value) in SdkRunner.credential(.string("SETKEY01"), .noval, .map(other)).entries {
+            SdkRunner.place(keys, path, value)
+          }
+        }
+        for own in spellings(header) {
+          let (said, headers) = try answer401(calling(set, own, keys))
+          let seen = nameOf(set) + ": " + own + ": \(headers)"
+          XCTAssertEqual(["CALLER01"], valuesOf(headers, own), seen)
+          for name in rest.compactMap({ declaredHeader($0) }) {
+            XCTAssertEqual(1, valuesOf(headers, name).count, seen)
+          }
+          XCTAssertEqual("request: 401: Unauthorized", said, seen)
+          beside += 1
+        }
+      }
+    }
+    var dropped = 0
+    var kept = 0
+    for set in others {
+      for own in firsts.flatMap({ spellings($0) }) {
+        let gave = try answer401(calling(set, own, keysOf(set))).headers
+        XCTAssertEqual([], valuesOf(gave, own), nameOf(set) + ": beside the set: \(gave)")
+        dropped += 1
+        let alone = try answer401(calling(set, own, VMap())).headers
+        XCTAssertEqual(["CALLER01"], valuesOf(alone, own), nameOf(set) + ": \(alone)")
+        kept += 1
+      }
+    }
+    print("sets: the caller's header went out beside \(beside) credential(s), gave way to \(dropped) other set(s), "
+      + "and went out for \(kept) that sent none")
+  }
+
   // A set whose scheme needs a feature that is off, the signer or the secrets
   // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.
+  // The caller's own header under the scheme's name goes out in its place.
   func testA401NamesTheFeatureASetNeedsThatIsOff() throws {
     let needing = sets.filter { (set: VMap) -> Bool in
       "" != nameOf(set) && schemesOf(set).contains { nil != gp($0, "feature").asString }
@@ -1075,6 +1267,7 @@ final class ConstructionTest: XCTestCase {
     }
     var named = 0
     var refused = 0
+    var stood = 0
     for set in needing {
       let signs = setSigns(set)
       let options = signs ? holding(SdkRunner.setIds(.map(set)).map { optionPath($0) }, .string("v1")) : VMap()
@@ -1088,14 +1281,25 @@ final class ConstructionTest: XCTestCase {
         refused += 1
         continue
       }
-      let said = try answer401(options)
-      for scheme in schemesOf(set) {
+      let schemes = schemesOf(set)
+      let said = try answer401(options).said
+      for scheme in schemes {
         guard let feature = gp(scheme, "feature").asString else { continue }
         XCTAssertTrue(said.contains("the " + feature + " feature is not active"), said)
       }
       named += 1
+      let header = signs ? gpath(schemes[0], "hmac", "header").asString : declaredHeader(schemes[0])
+      guard 1 == schemes.count, let name = header else { continue }
+      for own in spellings(name) {
+        let (bare, headers) = try answer401(with(options, "headers", .map(vm((own, .string("CALLER01"))))))
+        let seen = nameOf(set) + ": " + own + ": \(headers)"
+        XCTAssertEqual("request: 401: Unauthorized", bare, seen)
+        XCTAssertEqual(["CALLER01"], valuesOf(headers, own), seen)
+        stood += 1
+      }
     }
-    print("features: \(named) set(s) constructed with a feature off and a 401 named it, \(refused) refused")
+    print("features: \(named) set(s) constructed with a feature off and a 401 named it, \(refused) refused, "
+      + "the caller's header sent for one on \(stood) request(s)")
   }
 
   // What construction throws for these options, if anything.

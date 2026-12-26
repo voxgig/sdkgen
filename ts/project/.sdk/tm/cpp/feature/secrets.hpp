@@ -636,22 +636,31 @@ private:
 
   // ---- credential injection ---------------------------------------------------
 
+  // Whether the call passes this scheme's header itself.
+  bool owns(const std::vector<std::string>& own, const Value& scheme) const {
+    std::vector<std::string> names = util::schemeHeaders(rootctx(), {scheme}, lone_);
+    return std::any_of(names.begin(), names.end(),
+                       [&own](const std::string& name) { return util::holds(own, name); });
+  }
+
   // prepareAuth runs before the chain is asked here, at the transport, so
   // each scheme of the set whose credential the chain resolved, or the
   // exchange holds, is placed again where prepareAuth places it. A signing
   // scheme is the hmac feature's, which reads the resolved key itself.
   // Nothing is placed with auth off, as prepareAuth places nothing. Answers
   // the URL to send. Called under mu_.
-  std::string place(const std::string& url, const Value& fetchdef) {
+  std::string place(const std::vector<std::string>& own, const std::string& url, const Value& fetchdef) {
     if (authSuppressed()) return url;
-    std::string sent = url;
+    bool signing = is_true(util::featureOption(rootctx(), "hmac", "active"));
+    std::vector<std::string> tokens(schemes_.size());
+    std::vector<Value> lacking;
     for (size_t i = 0; i < schemes_.size(); i++) {
       const Value& scheme = schemes_[i];
       std::string kind = as_str(getp(scheme, "kind"));
-      std::string token;
-      if ("hmac" == kind) {
-        continue;
-      } else if (exchange_ && static_cast<int>(i) == target_) {
+      bool signs = "hmac" == kind;
+      if ((signs && signing) || owns(own, scheme)) continue;
+      std::string& token = tokens[i];
+      if (exchange_ && static_cast<int>(i) == target_) {
         token = cred_;
       } else if ("basic" == kind) {
         Value slot = getp(scheme, "slot");
@@ -659,11 +668,19 @@ private:
         if (0 < held_.count(user) || 0 < held_.count(as_str(getp(slot, "pass")))) {
           token = as_str(util::heldOption(rootctx(), user));
         }
-      } else {
+      } else if (!signs) {
         auto it = held_.find(util::slotId(scheme));
         if (held_.end() != it) token = it->second;
       }
-      if (!token.empty()) sent = replace(sent, fetchdef, scheme, token);
+      if (token.empty()) lacking.push_back(scheme);
+    }
+
+    if (std::any_of(tokens.begin(), tokens.end(), [](const std::string& token) { return !token.empty(); })) {
+      util::dropCallerHeaders(rootctx(), getp(fetchdef, "headers"), own, lacking);
+    }
+    std::string sent = url;
+    for (size_t i = 0; i < schemes_.size(); i++) {
+      if (!tokens[i].empty()) sent = replace(sent, fetchdef, schemes_[i], tokens[i]);
     }
     return sent;
   }
@@ -676,8 +693,9 @@ private:
   }
 
   // A scheme's credential where prepareAuth places it: a set of one scheme
-  // takes the client's auth.name and auth.prefix options. Removed with auth
-  // off, as prepareAuth places none. Answers the URL to send.
+  // takes the client's auth.name and auth.prefix options. With auth off a
+  // query parameter or cookie is removed, as prepareAuth places none. Answers
+  // the URL to send.
   std::string replace(const std::string& url, const Value& fetchdef, const Value& scheme,
                       const std::string& cred) {
     Value auth = getp(scheme, "auth");
@@ -701,17 +719,14 @@ private:
       return url;
     }
 
-    for (auto& c : name) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    if (!token) {
-      map_remove(headers, name);
-      return url;
-    }
+    if (!token) return url;
 
+    util::dropHeaders(headers, {name});
     std::string value = "basic" == as_str(getp(scheme, "kind")) ? pair(scheme, *token) : *token;
     Value prefix = lone_ ? util::option(rootctx(), util::OPTION("auth.prefix")) : getp(auth, "prefix");
     std::string pre = as_str(prefix);
     // An empty prefix (a raw apiKey credential) adds no leading space.
-    map_put(headers, name, Value(pre.empty() ? value : pre + " " + value));
+    map_put(headers, util::headerLower(name), Value(pre.empty() ? value : pre + " " + value));
     return url;
   }
 
@@ -1170,6 +1185,12 @@ private:
 
   Value transport(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                   const Fetcher& inner) {
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    std::vector<std::string> own = util::ownHeaders(ctx);
+    bool owned = 0 <= target_ && owns(own, schemes_[target_]);
+    if (lone_ && owned && initerr_.empty()) return inner(ctx, url, fetchdef);
+
     bool suppressed = false;
     std::string sent = url;
     {
@@ -1199,15 +1220,16 @@ private:
       // Inject the resolved credentials into THIS request (prepareAuth placed
       // them from the options; the chain-resolved values live in feature state
       // instead). A credential in the query rides in the URL sent.
-      sent = place(url, fetchdef);
+      sent = place(own, url, fetchdef);
       suppressed = authSuppressed();
     }
 
     if (!exchange_) return inner(ctx, sent, fetchdef);
 
-    // A refusal of an unauthenticated request is not an expired token, and
-    // retrying would transmit the credential that auth off withholds.
-    if (suppressed) return inner(ctx, sent, fetchdef);
+    // A refusal of an unauthenticated request, or of the call's own credential,
+    // is not an expired token, and retrying would transmit the credential that
+    // auth off withholds.
+    if (suppressed || owned) return inner(ctx, sent, fetchdef);
 
     int max = exchange_->retries;
     int attempt = 0;

@@ -764,9 +764,8 @@ public class CodecTest
                     var sum = System.Security.Cryptography.SHA256.HashData(seed);
                     var etag = "\"" + Convert.ToHexString(sum, 0, 16).ToLowerInvariant() + "\"";
                     var media = (point["response"] as Dictionary<string, object?>)!["media"];
-                    ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
-                    {
-                        var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
+                    ProjectNameSDK Store(Dictionary<string, object?> headers) =>
+                        ProjectNameSDK.TestSDK(new Dictionary<string, object?>
                         {
                             ["entity"] = new Dictionary<string, object?>
                             {
@@ -787,7 +786,9 @@ public class CodecTest
                                 },
                             },
                         }, new Dictionary<string, object?> { ["headers"] = headers });
-                        var ent = Entity(client);
+                    ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
+                    {
+                        var ent = Entity(Store(headers));
                         ent.Data(Params(point));
                         ent.Match(Params(point));
                         return ent;
@@ -850,6 +851,30 @@ public class CodecTest
                     Assert.Equal(412, Read(H(("if-match", "W/" + etag))));
                     Assert.Equal("0123456789", Read(H(("range", "bytes=0-0"), ("if-range", "\"other\""))));
                     Assert.Equal(206, Read(H(("range", "bytes=0-0"), ("if-range", etag))));
+
+                    // A route with no parameter keeps the explain record it finds, whose
+                    // map the caller may be reading.
+                    var store = Store(H());
+                    var earlier = H(("query", "q"));
+                    var explained = new Dictionary<string, object?> { ["test"] = earlier };
+                    var ctx = store.GetUtility().MakeContext(new Dictionary<string, object?>
+                    {
+                        ["opname"] = "load",
+                        ["ctrl"] = new Dictionary<string, object?> { ["explain"] = explained },
+                    }, store.GetRootCtx());
+                    ctx.Op = new Operation(new Dictionary<string, object?>
+                    {
+                        ["entity"] = ename,
+                        ["name"] = "load",
+                        ["input"] = "match",
+                    });
+                    ctx.Point = new Dictionary<string, object?>(point) { ["parts"] = new List<object?> { "one" } };
+                    var answered = store.GetUtility().Fetcher(ctx, "http://mock.test/",
+                        new Dictionary<string, object?> { ["method"] = "GET", ["headers"] = H() });
+                    Assert.Equal(200, ((Dictionary<string, object?>)answered!)["status"]);
+                    Assert.Equal(new[] { "query" }, earlier.Keys);
+                    Assert.Equal(new[] { "query", "slot" },
+                        ((Dictionary<string, object?>)explained["test"]!).Keys.OrderBy(key => key));
 
                     if (writePoint == null)
                     {

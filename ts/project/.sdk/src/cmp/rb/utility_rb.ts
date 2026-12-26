@@ -11,8 +11,11 @@ import {
   fact,
   credentialIds,
   listMatchArg,
+  litFor,
+  mockExample,
   optionPairs,
   serverVariableOption,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -134,11 +137,11 @@ function clean(o: any, dropDefaults?: boolean): any {
 function rbObject(pairs: OptionPairs, indent?: string, step: string = '  '): string {
   if (null == indent) {
     return '{ ' + pairs.map(([k, v]) =>
-      JSON.stringify(k) + ' => ' + (Array.isArray(v) ? rbObject(v) : v)).join(', ') + ' }'
+      stringLiteral(LANG, k) + ' => ' + (Array.isArray(v) ? rbObject(v) : v)).join(', ') + ' }'
   }
   const inner = indent + step
   return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '# ' + note) +
-    '\n' + inner + JSON.stringify(k) + ' => ' + (Array.isArray(v) ? rbObject(v, inner, step) : v) + ',')
+    '\n' + inner + stringLiteral(LANG, k) + ' => ' + (Array.isArray(v) ? rbObject(v, inner, step) : v) + ',')
     .join('') + '\n' + indent + '}'
 }
 
@@ -161,6 +164,21 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    '(' + rbObject([['entity', rbObject([[ent.name, [[key, record]]]])]], '') + ')'
+  return {
+    client: `${model.const.Name}SDK.test${seed}`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : rbObject(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   clean,
   formatRubyHash,
@@ -169,4 +187,5 @@ export {
   quickClient,
   rbListArgs,
   rbObject,
+  testExample,
 }

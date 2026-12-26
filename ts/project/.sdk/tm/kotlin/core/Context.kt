@@ -7,7 +7,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 
 /** Per-operation context threaded through the pipeline and feature hooks. */
 @Suppress("UNCHECKED_CAST")
-class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
+class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) : Cloneable {
 
   var id: String
   var out: MutableMap<String, Any?> = linkedMapOf()
@@ -280,6 +280,9 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
     // the Operation stored first.
     return this.opmap!!.putIfAbsent(cacheKey, op) ?: op
   }
+
+  // Field for field: what a field holds is shared.
+  public override fun clone(): Context = super.clone() as Context
 
   fun makeError(code: String, msg: String): SdkError {
     return SdkError(code, msg, this)

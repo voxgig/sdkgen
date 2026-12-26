@@ -5,7 +5,7 @@ import java.util.concurrent.{ConcurrentHashMap, ThreadLocalRandom}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Per-operation context threaded through the pipeline and feature hooks.
-class Context(ctxmap: JMap[String, Object], basectx: Context) {
+class Context(ctxmap: JMap[String, Object], basectx: Context) extends Cloneable {
 
   var id: String = "C" + (ThreadLocalRandom.current().nextInt(90000000) + 10000000)
   var out: JMap[String, Object] = new LinkedHashMap[String, Object]()
@@ -184,6 +184,9 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     val stored = opmap.putIfAbsent(cacheKey, newop)
     if (stored != null) stored else newop
   }
+
+  // Field for field: what a field holds is shared.
+  override def clone(): Context = super.clone().asInstanceOf[Context]
 
   def makeError(code: String, msg: String): SdkError = new SdkError(code, msg, this)
 

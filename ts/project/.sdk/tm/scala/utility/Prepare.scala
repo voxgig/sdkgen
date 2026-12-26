@@ -138,8 +138,7 @@ object PrepareHeaders {
     if (call != null) {
       Clean.cleanAddSensitive(ctx, java.util.Collections.singletonMap("headers", call))
       call.forEach((name, value) => {
-        val lower = String.valueOf(name).toLowerCase(java.util.Locale.ROOT)
-        own.keySet().removeIf(k => k != null && k.toLowerCase(java.util.Locale.ROOT) == lower)
+        dropHeaders(own, List(String.valueOf(name)))
         if (value != null) own.put(name, value)
       })
     }
@@ -148,9 +147,8 @@ object PrepareHeaders {
 
     // A header argument replaces a default of the same name, whatever its case.
     for ((_, wire, v) <- Param.callArgs(ctx, "header") if v != null) {
-      val key = wire.toLowerCase(java.util.Locale.ROOT)
-      out.keySet().removeIf(k => k != null && k.toLowerCase(java.util.Locale.ROOT) == key)
-      out.put(key, Struct.stringify(v))
+      dropHeaders(out, List(wire))
+      out.put(lower(wire), Struct.stringify(v))
     }
 
     // A cookie argument travels in the cookie header, form serialized and
@@ -196,6 +194,89 @@ object PrepareHeaders {
     }
     kept
   }
+
+  private def lower(name: String): String = name.toLowerCase(java.util.Locale.ROOT)
+
+  // Removes every header of these names, whatever its case.
+  def dropHeaders(headers: JMap[String, Object], names: Seq[String]): Unit = {
+    val drop = names.map(name => lower(name))
+    headers.keySet().removeIf(k => k != null && drop.contains(lower(k)))
+  }
+
+  // The control of a direct call, with the headers it passes beside it over the control's own.
+  def directCtrl(fetchargs: JMap[String, Object]): JMap[String, Object] = {
+    val ctrl = copied(Struct.getprop(fetchargs, "ctrl"))
+    val own = Helpers.toMapAny(Struct.getprop(fetchargs, "headers"))
+    if (own != null) {
+      val headers = copied(ctrl.get("headers"))
+      dropHeaders(headers, own.keySet().toArray(Array.empty[String]).toSeq)
+      headers.putAll(own)
+      ctrl.put("headers", headers)
+    }
+    ctrl
+  }
+
+  private def copied(value: Object): JMap[String, Object] = {
+    val map = Helpers.toMapAny(value)
+    if (map == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](map)
+  }
+
+  // The lower-case names of the headers a call passes itself.
+  def ownHeaders(ctx: Context): List[String] = {
+    val own = scala.collection.mutable.ArrayBuffer[String]()
+    for ((_, wire, v) <- Param.callArgs(ctx, "header") if v != null) own += lower(wire)
+    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
+    if (call != null) call.forEach((name, value) => if (value != null) own += lower(String.valueOf(name)))
+    own.toList
+  }
+
+  // The lower-case names of the headers the schemes send a credential in.
+  def schemeHeaders(ctx: Context, schemes: List[JMap[String, Object]], lone: Boolean): List[String] = {
+    val asked = if (lone) OptionUtility.option(ctx, OptionUtility.OPTION.get("auth.name")) else null
+    val names: List[Object] = schemes.flatMap { scheme =>
+      val auth = scheme.get("auth")
+      if ("hmac" == scheme.get("kind")) List(Struct.getprop(scheme.get("hmac"), "header"))
+      else Struct.getprop(auth, "in") match {
+        case where: String if "header" != where => Nil
+        case _ => List(Struct.getprop(auth, "name"), asked)
+      }
+    }
+    names.collect { case name: String if name.nonEmpty => lower(name) }
+  }
+
+  // Beside a credential of the client's, a caller's header under a scheme's name
+  // stays only where the call passes it or its scheme lacks a credential.
+  def dropCallerHeaders(ctx: Context, headers: JMap[String, Object], own: List[String],
+      lacking: List[JMap[String, Object]]): Unit = {
+    val set = OptionUtility.setSchemes(OptionUtility.declaredSet(ctx))
+    val lone = 1 == set.size
+    val kept = own ++ schemeHeaders(ctx, lacking, lone)
+    val names = schemeHeaders(ctx, firstSchemes(ctx), false) ++ schemeHeaders(ctx, set, lone)
+    dropHeaders(headers, names.filter(name => !kept.contains(name)))
+  }
+
+  // A redirect to another origin drops only the headers the registry knows.
+  def registerHeaders(ctx: Context): Unit = {
+    val set = OptionUtility.setSchemes(OptionUtility.declaredSet(ctx))
+    val names = schemeHeaders(ctx, configSets(ctx).flatMap(each => OptionUtility.setSchemes(each)), false) ++
+      schemeHeaders(ctx, set, 1 == set.size)
+    if (ctx.utility != null && ctx.utility.cleanAdd != null) {
+      ctx.spec.headers.forEach((name, value) =>
+        if (value != null && names.contains(lower(String.valueOf(name)))) {
+          ctx.utility.cleanAdd(ctx, Struct.stringify(value))
+        })
+    }
+  }
+
+  // The schemes of the API's first set.
+  def firstSchemes(ctx: Context): List[JMap[String, Object]] =
+    OptionUtility.setSchemes(configSets(ctx).headOption.orNull)
+
+  private def configSets(ctx: Context): List[Object] =
+    (if (ctx == null || ctx.config == null) null else ctx.config.get("sets")) match {
+      case sets: JList[_] => sets.toArray.toList
+      case _ => Nil
+    }
 
   // The form style of a cookie parameter: a list repeats the name, a map sends
   // its own keys, and every value is percent-encoded.

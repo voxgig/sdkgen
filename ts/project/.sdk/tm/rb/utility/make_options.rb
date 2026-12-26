@@ -387,7 +387,11 @@ module ProjectNameUtilities
     sys_fetch = read(opts, "system.fetch")
 
     # Cloned: the process-wide config must not carry one client's options into the next.
-    merged = overlay(ProjectNameStruct.clone(cfgopts), opts)
+    beneath = ProjectNameStruct.clone(cfgopts)
+    # A header of the caller's replaces the default of its name in any case.
+    own = read(opts, "headers")
+    drop_headers(read(beneath, "headers"), own.keys.map { |name| name.to_s.downcase }) if own.is_a?(Hash)
+    merged = overlay(beneath, opts)
     TYPED_OPTIONS.each do |entry|
       place(merged, entry["path"], ProjectNameStruct.clone(entry["default"])) unless present?(merged, entry["path"])
     end

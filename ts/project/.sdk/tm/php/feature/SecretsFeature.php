@@ -402,6 +402,16 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // transport wraps whatever transport was current at init.
     public function transport(ProjectNameContext $ctx, string $url, array $fetchdef, mixed $inner): array
     {
+        // A call that passes the client's one credential itself needs nothing
+        // resolved or bought for it.
+        $own = ProjectNamePrepareHeaders::ownHeaders($ctx);
+        $owned = null !== $this->target && $this->owns($own, $this->target);
+        if (null === $this->initerr && $this->lone && $owned) {
+            return $inner($ctx, $url, $fetchdef);
+        }
+
+        $before = array_filter($this->schemes, fn (array $scheme): bool => null !== $this->value($scheme));
+
         // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
         // direct, graphql and the exchange retries all come through here,
         // so resolving HERE is what gives the raw paths - which run no
@@ -420,13 +430,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         // Inject each resolved credential into THIS request, where
         // prepare_auth placed it, from the same options auth.prefix so the
-        // two cannot drift. An EMPTY credential removes it: with the feature
-        // active the chain is the authority, and an uncached miss after an
-        // earlier hit (a revoked secret) must stop transmitting the value the
-        // previous hit put there.
-        $url = $this->place_all($ctx, $url, $fetchdef);
+        // two cannot drift. With the feature active the chain is the
+        // authority: an uncached miss after an earlier hit (a revoked secret)
+        // must stop transmitting the value the previous hit put there.
+        $url = $this->place_all($ctx, $own, $before, $url, $fetchdef);
 
-        if (null === $this->exchange) {
+        // A refusal of the call's own credential is not one of an expired token.
+        if (null === $this->exchange || $owned) {
             return $inner($ctx, $url, $fetchdef);
         }
 
@@ -830,29 +840,68 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return is_array($slot) ? $slot : [];
     }
 
-    // Each credential of the set where prepare_auth places it, from what this
-    // feature holds: the token for the scheme that buys one, else the first
-    // that sends a credential, and each other scheme's own records. The hmac
-    // feature writes a signature after this, and a call's own header is the
-    // caller's: prepare_auth left it, and so does this.
-    private function place_all(ProjectNameContext $ctx, string $url, array &$fetchdef): string
+    // Whether a call's own headers hold the one a scheme's credential goes in.
+    private function owns(array $own, array $scheme): bool
     {
-        $own = method_exists('ProjectNamePrepareAuth', 'ownHeaders')
-            ? ProjectNamePrepareAuth::ownHeaders($ctx, $this->schemes) : [];
-        foreach ($this->schemes as $scheme) {
-            if ('hmac' === ($scheme['kind'] ?? null)) {
-                continue;
+        return [] !== array_intersect(
+            ProjectNamePrepareHeaders::schemeHeaders($this->rootctx, [$scheme], $this->lone), $own);
+    }
+
+    // What a scheme's credential is formed from: the token for the scheme that
+    // buys one, else the first that sends a credential, and each other scheme's
+    // own record.
+    private function value(array $scheme): ?string
+    {
+        if (!$this->authon() || 'hmac' === ($scheme['kind'] ?? null)) {
+            return null;
+        }
+        $value = $scheme === $this->target ? $this->cred
+            : ProjectNameOption::heldOption($this->rootctx, ProjectNameOption::slotId($scheme));
+        return is_string($value) && '' !== $value ? $value : null;
+    }
+
+    // Each credential of the set where prepare_auth places it, over the caller's
+    // headers under a scheme's name and beside the call's own. The hmac feature
+    // writes a signature after this.
+    private function place_all(ProjectNameContext $ctx, array $own, array $before, string $url,
+        array &$fetchdef): string
+    {
+        $signing = true === ProjectNameOption::featureOption($this->rootctx, 'hmac', 'active');
+        $schemes = array_filter($this->schemes, fn (array $scheme): bool =>
+            !('hmac' === ($scheme['kind'] ?? null) && $signing) && !$this->owns($own, $scheme));
+        $lacking = array_filter($schemes, fn (array $scheme): bool => null === $this->value($scheme));
+
+        if (is_array($fetchdef['headers'] ?? null)) {
+            $this->retract($ctx, $fetchdef['headers'], array_intersect_key($lacking, $before));
+            if (count($lacking) < count($schemes)) {
+                ProjectNamePrepareHeaders::dropCallerHeaders($this->rootctx, $fetchdef['headers'], $own, $lacking);
             }
-            foreach ([] === $own ? [] : ProjectNamePrepareAuth::names($this->rootctx, $scheme, $this->lone)
-                as [$where, $name]) {
-                if ('header' === $where && in_array($name, $own, true)) {
-                    continue 2;
-                }
+        }
+        foreach ($schemes as $scheme) {
+            if ('hmac' !== ($scheme['kind'] ?? null)) {
+                $url = $scheme === $this->target ? $this->inject($url, $fetchdef, $this->cred)
+                    : $this->inject_scheme($url, $fetchdef, $scheme);
             }
-            $url = $scheme === $this->target ? $this->inject($url, $fetchdef, $this->cred)
-                : $this->inject_scheme($url, $fetchdef, $scheme);
         }
         return $url;
+    }
+
+    // Takes back what prepare_auth placed from a value the chain no longer has,
+    // and the caller's headers that gave way to it go out again.
+    private function retract(ProjectNameContext $ctx, array &$headers, array $schemes): void
+    {
+        if ([] === $schemes) {
+            return;
+        }
+        ProjectNamePrepareHeaders::dropHeaders($headers,
+            ProjectNamePrepareHeaders::schemeHeaders($this->rootctx, $schemes, $this->lone));
+        $names = array_diff(ProjectNamePrepareHeaders::setHeaders($this->rootctx),
+            array_map(fn ($name): string => strtolower((string)$name), array_keys($headers)));
+        foreach (($ctx->utility->prepare_headers)($ctx) as $name => $val) {
+            if (in_array(strtolower((string)$name), $names, true)) {
+                $headers[$name] = $val;
+            }
+        }
     }
 
     // Rebuild the credential from the token where prepare_auth places it,
@@ -888,7 +937,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             $auth['prefix'] ?? null, $value);
     }
 
-    // Sets a credential under a name, or with none removes it.
+    // Sets a credential under a name. With none a query parameter or a cookie is
+    // removed, and the caller's headers stay.
     private function put(string $url, array &$fetchdef, string $where, string $name, mixed $prefix,
         ?string $value): string
     {
@@ -915,14 +965,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return $url;
         }
 
-        // The header prepare_auth writes: its name lower-cased.
         if (null === $value) {
-            unset($fetchdef['headers'][strtolower($name)]);
             return $url;
         }
         $prefix = is_string($prefix) ? $prefix : '';
 
-        // Empty prefix (raw apiKey credential) must not add a leading space.
+        // The header prepare_auth writes: its name lower-cased. An empty prefix
+        // (raw apiKey credential) must not add a leading space.
+        ProjectNamePrepareHeaders::dropHeaders($fetchdef['headers'], [strtolower($name)]);
         $fetchdef['headers'][strtolower($name)] = '' === $prefix ? $value : $prefix . ' ' . $value;
         return $url;
     }

@@ -6,8 +6,9 @@ import Path from 'node:path'
 
 
 // The credential mark is the auth step's alone. A feature that wraps the
-// transport may run on a thread the timeout feature abandons with the call's
-// context, so a mark written there races the caller's error path.
+// transport may run on the copy of the call an attempt gets from the timeout
+// feature, so a mark written there reaches the caller only where that attempt
+// was taken in time.
 
 const SDK = Path.resolve(__dirname, '..', 'project', '.sdk')
 

@@ -72,6 +72,12 @@ local function spread(...)
 end
 
 
+-- Options with the feature off, whatever the project's model says.
+local function inactive(opts)
+  return spread(opts or {}, { feature = { secrets = { active = false } } })
+end
+
+
 -- Where the credential travels, as the scheme places it, and under the
 -- DEFAULT client's auth.name, a header's lower-cased. Read from a default
 -- client because a test's auth switched off leaves no name to read.
@@ -162,13 +168,15 @@ local function make_wire(script)
   w.fetch = function(url, fetchdef)
     local headers = type(fetchdef) == "table" and fetchdef.headers or {}
     local auth = placed(url, headers)
-    local values, lowered = {}, {}
+    local values, lowered, spelled = {}, {}, {}
     for k, v in pairs(headers) do
       values[#values + 1] = tostring(v)
       lowered[string.lower(tostring(k))] = v
+      spelled[tostring(k)] = tostring(v)
     end
     w.calls[#w.calls + 1] = {
       url = url, auth = auth, has = auth ~= nil, values = table.concat(values, "\n"), headers = lowered,
+      spelled = spelled,
       body = fetchdef.body, method = fetchdef.method, redirect = fetchdef.redirect,
       ctype = headers["content-type"], authz = headers["authorization"],
     }
@@ -235,6 +243,22 @@ end
 local function assert_credential(header, token, secret)
   assert.are.equal(credential(token, secret), header,
     "expected the " .. CREDIN .. " " .. CREDNAME .. " to carry " .. token)
+end
+
+
+-- A header name in lower case, and with its first letter upper case.
+local function spellings(name)
+  local lower = string.lower(name)
+  return { lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }
+end
+
+-- The values a request carries under a header name, however it is spelled.
+local function values_of(call, name)
+  local out = {}
+  for k, v in pairs(call.spelled) do
+    if string.lower(k) == string.lower(name) then out[#out + 1] = v end
+  end
+  return out
 end
 
 
@@ -505,16 +529,16 @@ describe("secrets", function()
   describe("inactive", function()
 
     it("the credential option behaves exactly as before", function()
-      local client = sdk.test(nil, keyed(cred("OPTKEY01")))
+      local client = sdk.test(nil, keyed(inactive(cred("OPTKEY01"))))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert_credential(credential_of(fetchdef), "OPTKEY01")
       assert.is_nil(secrets_feature_of(client),
-        "no model activation, no extend: the feature must not be installed")
+        "the feature is switched off: it must not be installed")
     end)
 
     it("no credential option means no credential header", function()
-      local client = sdk.test(nil, keyed())
+      local client = sdk.test(nil, keyed(inactive()))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert.is_nil(credential_of(fetchdef))
@@ -1655,11 +1679,119 @@ describe("secrets", function()
     end)
   end)
 
+  -- The caller's own header under the credential's name: one that a call passes
+  -- is kept, and one of the client's headers option gives way to a credential
+  -- the client holds. A query or cookie credential has no header to set.
+  describe("beside a header the caller set", function()
+
+    local STATES = { "option", "empty", "key", "token" }
+    local OWNED = CREDIN == "header" and spellings(CREDNAME) or {}
+
+    -- A refused client: the key as its option with the feature off, or the
+    -- feature on with a chain that resolves nothing, the key, or a refresh token
+    -- that buys one.
+    local function chained(state, extra)
+      local feature = chain({ { kind = "memory", values = {} } })
+      if state == "option" then
+        feature = { secrets = { active = false } }
+        extra = spread(cred("HELDKEY01", "PASS01"), extra)
+      elseif state == "key" then
+        feature = chain({ memory("HELDKEY01") })
+      elseif state == "token" then
+        feature = chain({ { kind = "memory", values = { REFRESH_TOKEN = "REFRESH01" } } },
+          { name = "refresh_token", exchange = { active = true } })
+      end
+      local w = make_wire({ apistatus = { 401 } })
+      return w, secrets_client(w, spread({ feature = feature }, extra))
+    end
+
+    -- A call giving the header as an argument that its operation declares.
+    local function by_argument(client, name)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({
+        opname = "load",
+        point = { args = { header = { { name = "own", orig = name } } } },
+        reqmatch = { own = "OWN01" },
+      }, client:get_root_ctx())
+      local _, err = utility.fetcher(ctx, "http://secrets.test/api/thing",
+        { method = "GET", headers = { [name] = "OWN01" } })
+      assert.is_nil(err, "the call with a declared " .. name .. " is sent")
+    end
+
+
+    it("a call's own header is kept, and a refusal of it buys no token", function()
+      local own, kept = 0, 0
+      for _, state in ipairs(STATES) do
+        for _, name in ipairs(OWNED) do
+          local label = state .. ", " .. name
+          local w, client = chained(state)
+          client:direct({ path = "/thing", ctrl = { headers = { [name] = "OWN01" } } })
+          client:direct({ path = "/thing", headers = { [name] = "OWN01" } })
+          by_argument(client, name)
+          assert.are.equal(0, #w.token(), label .. ": the tokens bought")
+          assert.are.equal(3, #w.api(), label .. ": the requests sent")
+          for _, call in ipairs(w.api()) do
+            own = own + 1
+            assert.are.same({ "OWN01" }, values_of(call, name), label)
+            kept = kept + 1
+          end
+        end
+      end
+      print("\nsecrets: the call's own header kept on " .. kept .. " of " .. own .. " request(s)")
+    end)
+
+
+    it("a header of the client's gives way to a credential it holds", function()
+      local sent, replaced = 0, 0
+      for _, off in ipairs({ false, true }) do
+        for _, state in ipairs(STATES) do
+          for _, name in ipairs(OWNED) do
+            local label = (off and "auth off, " or "") .. state .. ", " .. name
+            local w, client = chained(state, spread({ headers = { [name] = "OWN01" } },
+              off and { auth = { active = false } } or nil))
+            client:direct({ path = "/thing" })
+            local held = not off and state ~= "empty"
+            local refused = held and state == "token"
+            assert.are.equal(refused and 2 or 0, #w.token(), label .. ": the tokens bought")
+            assert.are.equal(refused and 2 or 1, #w.api(), label .. ": the requests sent")
+            local pass = state == "option" and "PASS01" or ""
+            for i, call in ipairs(w.api()) do
+              local value = held and credential(refused and "ACCESS0" .. i or "HELDKEY01", pass) or "OWN01"
+              assert.are.same({ value }, values_of(call, name), label)
+              if held then replaced = replaced + 1 else sent = sent + 1 end
+            end
+          end
+        end
+      end
+      print("\nsecrets: the client's header sent on " .. sent .. " request(s), replaced on " .. replaced)
+    end)
+
+
+    it("a header of the client's goes out where an uncached chain stops answering", function()
+      for _, name in ipairs(OWNED) do
+        local value = "REVOCABLE01"
+        local w = make_wire()
+        local client = secrets_client(w, {
+          headers = { [name] = "OWN01" },
+          feature = chain({ custom_provider(function(id) return id == CREDID and value or nil end, "revocable") },
+            { cache = false }),
+        })
+        client:direct({ path = "/thing" })
+        value = nil
+        client:direct({ path = "/thing" })
+        client:direct({ path = "/thing" })
+        local seen = {}
+        for i, call in ipairs(w.api()) do seen[i] = values_of(call, name) end
+        assert.are.same({ { credential("REVOCABLE01") }, { "OWN01" }, { "OWN01" } }, seen, name)
+      end
+    end)
+  end)
+
   describe("sets", function()
 
     local seen = {
       records = 0, several = 0, basic = 0, signing = 0, first = 0, refresh = 0, credname = 0,
-      given = 0, scope = 0, again = 0,
+      given = 0, scope = 0, again = 0, beside = 0, gave = 0, alone = 0,
     }
 
     teardown(function()
@@ -1671,6 +1803,9 @@ describe("secrets", function()
       print("secrets: " .. seen.given .. " value(s) given in code reached their own scheme, " ..
         seen.scope .. " token request(s) carried their scheme's scope, and " .. seen.again ..
         " set(s) resolved in part were asked again")
+      print("secrets: the caller's header went out beside " .. seen.beside ..
+        " set(s) resolved in part, gave way to " .. seen.gave .. " other set(s), and went out for " ..
+        seen.alone .. " that resolved none")
     end)
 
 
@@ -1748,6 +1883,7 @@ describe("secrets", function()
       local ids = runner.slot_ids(scheme)
       local header = string.lower(type(scheme.hmac) == "table" and type(scheme.hmac.header) == "string"
         and scheme.hmac.header or "authorization")
+      local signed = {}
       local function signed_by(opts)
         local sent = {}
         local fetch = function(_url, fetchdef)
@@ -1777,6 +1913,7 @@ describe("secrets", function()
         local client = build(false)
         if opts.feature ~= nil and secrets_feature_of(client) == nil then client = build(true) end
         client:direct({ method = "GET", path = "/thing" })
+        for _, headers in ipairs(sent) do signed[#signed + 1] = headers end
         return sent[1] ~= nil and sent[1][header] or nil
       end
 
@@ -1792,8 +1929,98 @@ describe("secrets", function()
       assert.is_true(type(given) == "string" and given ~= "", "the signer signed nothing with its key given")
       assert.are.equal(given, chained)
       assert.are.equal(given, exchanged, "with the exchange on, the signing set did not sign as without it")
+      local beside = 0
+      for _, headers in ipairs(signed) do
+        for name, value in pairs(headers) do
+          local text = tostring(value)
+          if name ~= header and (name == "authorization" or text:find("SIGNID01", 1, true) or
+            text:find("SIGNSECRET01", 1, true) or text:find("ACCESS", 1, true)) then
+            beside = beside + 1
+          end
+        end
+      end
+      assert.are.equal(3, #signed, "one signed request of each client")
+      assert.are.equal(0, beside, "a header beside the signature carries a credential")
+      print("\nsecrets: signed " .. #signed .. " request(s) in " .. header .. ", " .. beside ..
+        " credential header(s) beside it")
       seen.records = seen.records + 2
       seen.signing = seen.signing + 1
+    end)
+
+
+    -- As the auth step has it for the options' own credentials: the caller's
+    -- header stands in for the scheme it names, and under the first set's name
+    -- gives way to another set the chain resolves.
+    it("a caller's header beside a set the chain resolves", function()
+      local function declared(scheme)
+        local auth = type(scheme.auth) == "table" and scheme.auth or {}
+        if scheme.kind == "hmac" or (auth["in"] or "header") ~= "header" then return "" end
+        return auth.name or "Authorization"
+      end
+      local first, named = {}, {}
+      for _, scheme in ipairs(SETS[1] ~= nil and SETS[1].scheme or {}) do
+        if declared(scheme) ~= "" then
+          first[#first + 1] = declared(scheme)
+          named[string.lower(declared(scheme))] = true
+        end
+      end
+      local several, others = {}, {}
+      for i, set in ipairs(SETS) do
+        local keys, shares = distinct(set), false
+        for _, scheme in ipairs(set.scheme) do
+          if not RAWKINDS[scheme.kind] then keys = false end
+          if named[string.lower(declared(scheme))] then shares = true end
+        end
+        if keys and #set.scheme > 1 then several[#several + 1] = set end
+        if keys and #first > 0 and i > 1 and not shares then others[#others + 1] = set end
+      end
+      if #several + #others == 0 then
+        pending("no set of this SDK leaves a header for the caller to set")
+        return
+      end
+
+      local function send(set, name, ids)
+        local values = {}
+        for _, id in ipairs(ids) do values[id] = "CHAINED01" end
+        local w = make_wire()
+        set_client(w, set, { providers = { store(values) } }, { headers = { [name] = "CALLER01" } })
+          :direct({ path = "/thing" })
+        assert.are.equal(1, #w.api(), set.name .. ": one request")
+        return w.api()[1]
+      end
+
+      for _, set in ipairs(several) do
+        for _, scheme in ipairs(set.scheme) do
+          local rest, ids = {}, {}
+          for _, other in ipairs(set.scheme) do
+            if other ~= scheme then
+              rest[#rest + 1] = other
+              for _, id in ipairs(runner.slot_ids(other)) do ids[#ids + 1] = id end
+            end
+          end
+          for _, name in ipairs(declared(scheme) ~= "" and spellings(declared(scheme)) or {}) do
+            local label = set.name .. " with " .. name
+            local call = send(set, name, ids)
+            assert.are.same({ "CALLER01" }, values_of(call, name), label)
+            for _, other in ipairs(rest) do
+              assert.are.equal(formed(other, "CHAINED01"), carried(call, other), label .. ": " .. other.name)
+            end
+            seen.beside = seen.beside + 1
+          end
+        end
+      end
+      for _, set in ipairs(others) do
+        for _, each in ipairs(first) do
+          for _, name in ipairs(spellings(each)) do
+            assert.are.same({}, values_of(send(set, name, runner.set_ids(set)), name),
+              name .. " beside " .. set.name)
+            seen.gave = seen.gave + 1
+            assert.are.same({ "CALLER01" }, values_of(send(set, name, {}), name),
+              name .. " where " .. set.name .. " resolves nothing")
+            seen.alone = seen.alone + 1
+          end
+        end
+      end
     end)
 
 

@@ -54,6 +54,33 @@ public class ConstructionTest
         return new Dictionary<string, object?>(opts) { ["base"] = KeylessBase, ["auth"] = Off() };
     }
 
+    // The active feature that resolves the credential, in these options.
+    private static string? Resolver(Dictionary<string, object?>? options) =>
+        new[] { "secrets", "station" }.FirstOrDefault(name =>
+            Equals(true, SdkOption.Walk(options, SdkOption.FeaturePath(name, "active"))));
+
+    // Why a config that starts such a feature leaves the keyless tests nothing to prove.
+    private static string? Resolved()
+    {
+        var client = new ProjectNameSDK(TestRunner.AtPath(Quiet(new Dictionary<string, object?>())));
+        var name = Resolver(client.Options());
+        return null == name ? null : "keyless: skipped, the " + name + " feature resolves the credential";
+    }
+
+    [Fact]
+    public void AnActiveStationResolvesTheCredential()
+    {
+        static Dictionary<string, object?>? Station(bool active) => TestRunner.AtPath(new()
+        {
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["station"] = new Dictionary<string, object?> { ["active"] = active },
+            },
+        });
+        Assert.Equal("station", Resolver(Station(true)));
+        Assert.Null(Resolver(Station(false)));
+    }
+
     private static Dictionary<string, object?> Answered()
     {
         return new Dictionary<string, object?>
@@ -111,6 +138,25 @@ public class ConstructionTest
         (null != First ? SchemesOf(First) : new List<Dictionary<string, object?>>
             { FirstScheme(config) ?? new Dictionary<string, object?>() }).Any(s => "hmac" == KindOf(s));
 
+    // A header name in lower case, and with its first letter upper case.
+    private static string[] Spellings(string name)
+    {
+        var lower = name.ToLowerInvariant();
+        return new[] { lower, lower.Substring(0, 1).ToUpperInvariant() + lower.Substring(1) };
+    }
+
+    private static Dictionary<string, object?> HeadersIn(Dictionary<string, object?> fetchdef) =>
+        fetchdef.GetValueOrDefault("headers") is Dictionary<string, object?> headers
+            ? new Dictionary<string, object?>(headers) : new Dictionary<string, object?>();
+
+    // The values a request carries under a header name, however it is spelled.
+    private static List<string> ValuesOf(Dictionary<string, object?> headers, string name) =>
+        headers.Where(header => name.Equals(header.Key, StringComparison.OrdinalIgnoreCase))
+            .Select(header => Convert.ToString(header.Value) ?? "").ToList();
+
+    private static string Shown(Dictionary<string, object?> headers) =>
+        string.Join(", ", headers.Select(header => header.Key + "=" + header.Value));
+
     // xunit 2 has no runtime skip, so a skip is a printed reason.
     [Fact]
     public void Keyless()
@@ -125,6 +171,11 @@ public class ConstructionTest
         if (FirstSigns(config))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
+            return;
+        }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
             return;
         }
         if (Keyed(options))
@@ -234,24 +285,22 @@ public class ConstructionTest
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
             return;
         }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
+            return;
+        }
         if (Keyed(options))
         {
             Console.WriteLine("keyless: skipped, this SDK's config sets a credential");
             return;
         }
 
-        // What the transport was given last, by lower-cased name.
-        var given = new Dictionary<string, string>();
+        // The headers the transport was given last, as spelled.
+        var given = new Dictionary<string, object?>();
         var fetcher = (Context _, string _, Dictionary<string, object?> fetchdef) =>
         {
-            given.Clear();
-            if (fetchdef.TryGetValue("headers", out var hraw) && hraw is Dictionary<string, object?> headers)
-            {
-                foreach (var header in headers)
-                {
-                    given[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
-                }
-            }
+            given = HeadersIn(fetchdef);
             return (object?)new Dictionary<string, object?>
             {
                 ["status"] = 401,
@@ -309,7 +358,8 @@ public class ConstructionTest
                 Answer(new Dictionary<string, object?> { ["auth"] = Off() }));
             Console.WriteLine("keyless: 401 with auth off says so");
         }
-        var keyed = Answer(0 < needs.Count ? Holding(needs, "k1") : TestRunner.Credential("k1"));
+        var keys = 0 < needs.Count ? Holding(needs, "k1") : TestRunner.Credential("k1");
+        var keyed = Answer(keys);
         Assert.Equal(bare, keyed);
         Console.WriteLine("keyless: 401 with a credential reads " + keyed);
         if (0 < credential.Count)
@@ -317,9 +367,10 @@ public class ConstructionTest
             return;
         }
 
-        // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal names no option. A set of several
-        // schemes has no one name.
+        // The caller's own header under the scheme's name, in lower case and with its
+        // first letter upper case: it goes out where the client places no credential
+        // and gives way to the one it places, one header either way, and the refusal
+        // names no option. A set of several schemes has no one name.
         var lone = null == First || 1 == SchemesOf(First).Count;
         var auth = (null == First ? null : SchemesOf(First).FirstOrDefault()?.GetValueOrDefault("auth")
                 as Dictionary<string, object?>)
@@ -333,33 +384,35 @@ public class ConstructionTest
             Console.WriteLine("keyless: 401 with the caller's own header: none, the scheme places no header");
             return;
         }
-        var own = lower.Substring(0, 1).ToUpperInvariant() + lower.Substring(1);
-        int sent = 0, read = 0, removed = 0;
-        foreach (var off in new[] { false, true })
+        int sent = 0, replaced = 0, read = 0;
+        foreach (var own in Spellings(lower))
         {
-            var set = new Dictionary<string, object?>
+            foreach (var set in new[]
             {
-                ["headers"] = new Dictionary<string, object?> { [own] = "OWN01" },
-            };
-            if (off)
+                new Dictionary<string, object?>(),
+                new Dictionary<string, object?> { ["auth"] = Off() },
+                keys,
+            })
             {
-                set["auth"] = Off();
-            }
-            var said = Answer(set);
-            if ("OWN01" == given.GetValueOrDefault(lower))
-            {
-                sent++;
-                Assert.True(bare == said, own + " went out, yet the refusal reads: " + said);
+                var said = Answer(With(set, ("headers", new Dictionary<string, object?> { [own] = "OWN01" })));
+                var values = ValuesOf(given, lower);
+                var went = own + " with " + string.Join(", ", set.Keys) + ": " + Shown(given);
+                Assert.True(1 == values.Count, went);
+                Assert.True(ReferenceEquals(keys, set) != ("OWN01" == values[0]), went);
+                Assert.True(bare == said, went + ": " + said);
+                if (ReferenceEquals(keys, set))
+                {
+                    replaced++;
+                }
+                else
+                {
+                    sent++;
+                }
                 read++;
             }
-            else
-            {
-                removed++;
-                Assert.True(0 == needs.Count || said.StartsWith(bare + ": "), said);
-            }
         }
-        Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
-            + (0 < removed ? ", removed " + removed : ""));
+        Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", replaced " + replaced
+            + ", bare " + read);
     }
 
     // Where the model moves or retires an option, a caller setting it at its
@@ -1030,13 +1083,13 @@ public class ConstructionTest
         return keys;
     }
 
-    // The options with the secrets feature off, where this SDK carries it: a model
-    // that switches it on exempts every client from the refusal.
+    // The options with the secrets and station features off, where this SDK carries
+    // them: a model that switches one on exempts every client from the refusal.
     private static Dictionary<string, object?> Quietly(Dictionary<string, object?> options)
     {
-        if (HasFeature("secrets"))
+        foreach (var name in new[] { "secrets", "station" }.Where(HasFeature))
         {
-            TestRunner.Place(options, TestRunner.PathOf("feature.secrets.active"), false);
+            TestRunner.Place(options, TestRunner.PathOf("feature." + name + ".active"), false);
         }
         return options;
     }
@@ -1045,16 +1098,22 @@ public class ConstructionTest
     private static bool Buildable(Dictionary<string, object?> set) =>
         !SetSigns(set) || HasFeature("hmac") || 0 == Strings(set.GetValueOrDefault("credential")).Count;
 
-    // The message of a request the server refused as unauthorized, for a client of these options.
-    private static string Answer401(Dictionary<string, object?> options)
+    // The message of a request the server refused as unauthorized, and the headers
+    // it carried as spelled, for a client of these options.
+    private static (string Said, Dictionary<string, object?> Headers) Answer401(Dictionary<string, object?> options)
     {
-        var fetcher = (Context _, string _, Dictionary<string, object?> _) => (object?)new Dictionary<string, object?>
+        var headers = new Dictionary<string, object?>();
+        var fetcher = (Context _, string _, Dictionary<string, object?> fetchdef) =>
         {
-            ["status"] = 401,
-            ["statusText"] = "Unauthorized",
-            ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
-            ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
-            ["body"] = "{}",
+            headers = HeadersIn(fetchdef);
+            return (object?)new Dictionary<string, object?>
+            {
+                ["status"] = 401,
+                ["statusText"] = "Unauthorized",
+                ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+                ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
+                ["body"] = "{}",
+            };
         };
         var opts = new Dictionary<string, object?>
         {
@@ -1076,7 +1135,7 @@ public class ConstructionTest
         utility.MakeRequest(ctx);
         utility.MakeResponse(ctx);
         Assert.True(401 == ctx.Result?.Status, ctx.Result?.Err?.Message);
-        return ctx.Result!.Err?.Message ?? "";
+        return (ctx.Result!.Err?.Message ?? "", headers);
     }
 
     // A set is named by its schemes' declared names joined by +, in any order; a
@@ -1342,9 +1401,207 @@ public class ConstructionTest
             " set(s) of several schemes, each where its scheme declares it");
     }
 
+    // The headers of one request by a client of these options, as spelled.
+    private static (ProjectNameSDK Client, Dictionary<string, object?> Headers) HeadersOf(
+        Dictionary<string, object?> options, Dictionary<string, object?>? args = null)
+    {
+        var seen = new List<Dictionary<string, object?>>();
+        var fetcher = (Context _, string _, Dictionary<string, object?> fetchdef) =>
+        {
+            seen.Add(HeadersIn(fetchdef));
+            return (object?)Answered();
+        };
+        var client = new ProjectNameSDK(TestRunner.AtPath(With(options, ("base", KeylessBase),
+            ("utility", new Dictionary<string, object?> { ["fetcher"] = fetcher }))));
+        var res = client.Direct(With(args ?? new Dictionary<string, object?>(), ("path", "/probe"), ("method", "GET")));
+        Assert.True(Equals(res.GetValueOrDefault("ok"), true) && 1 == seen.Count,
+            "the request failed: " + res.GetValueOrDefault("err") + ", " + seen.Count + " sent");
+        return (client, seen[0]);
+    }
+
+    private static string DeclaredHeader(Dictionary<string, object?> scheme) =>
+        "hmac" == KindOf(scheme) || "header" != Where(scheme) ? ""
+            : StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "name") is string name && "" != name
+                ? name : "Authorization";
+
+    // auth.name moves the credential of a set of one scheme. The caller's header
+    // under either name goes out where the client places none, and is a value to
+    // clean; both names give way to a credential the client places.
+    [Fact]
+    public void ACallersHeaderUnderARenamedCredential()
+    {
+        var config = SdkConfig.MakeConfig();
+        var first = SchemesOf(First);
+        var declared = 1 == first.Count ? DeclaredHeader(first[0]) : "";
+        if ("" == declared || Keyed(Configured(config)))
+        {
+            Console.WriteLine("renamed: skipped, the first set of this SDK places no one header a client could rename");
+            return;
+        }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
+            return;
+        }
+        const string renamed = "X-App-Id";
+        var without = new List<Dictionary<string, object?>>
+        {
+            new() { ["auth"] = new Dictionary<string, object?> { ["name"] = renamed, ["active"] = false } },
+        };
+        if (0 == FirstRequired(config).Count)
+        {
+            without.Add(new() { ["auth"] = new Dictionary<string, object?> { ["name"] = renamed } });
+        }
+        int sent = 0, replaced = 0;
+        foreach (var own in Spellings(declared).Concat(Spellings(renamed)))
+        {
+            var headers = new Dictionary<string, object?> { [own] = "RENAMED01" };
+            foreach (var options in without)
+            {
+                var (client, went) = HeadersOf(With(options, ("headers", headers)));
+                Assert.True("RENAMED01" == went.GetValueOrDefault(own) as string,
+                    own + " did not go out: " + Shown(went));
+                Assert.True(2 == Shown(went).Split("RENAMED01").Length, own + " went out twice: " + Shown(went));
+                var cleaned = Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent RENAMED01")) ?? "";
+                Assert.True(!cleaned.Contains("RENAMED01"), own + " went out unregistered: " + cleaned);
+                sent++;
+            }
+            var keyed = With(Holding(FirstNeeds(config), "KEYED01"), ("headers", headers));
+            TestRunner.Place(keyed, "auth.name", renamed);
+            var given = HeadersOf(keyed).Headers;
+            Assert.True(!Shown(given).Contains("RENAMED01"), own + " went out beside the credential: " + Shown(given));
+            Assert.True(1 == ValuesOf(given, renamed).Count, own + ": " + Shown(given));
+            replaced++;
+        }
+        Console.WriteLine("renamed: the caller's header went out " + sent + " time(s) and gave way " +
+            replaced + " time(s)");
+    }
+
+    // A client's header replaces the default of the same name, so one goes out.
+    [Fact]
+    public void AClientsHeaderReplacesADefaultWhateverItsCase()
+    {
+        var defaults = Configured(SdkConfig.SharedConfig()).GetValueOrDefault("headers") as Dictionary<string, object?>
+            ?? new Dictionary<string, object?>();
+        foreach (var name in defaults.Keys)
+        {
+            foreach (var own in Spellings(name))
+            {
+                var given = HeadersOf(
+                    new Dictionary<string, object?>
+                    {
+                        ["auth"] = Off(),
+                        ["headers"] = new Dictionary<string, object?> { [own] = "CLIENT01" },
+                    }).Headers;
+                Assert.True("CLIENT01" == string.Join(", ", ValuesOf(given, name)), own + ": " + Shown(given));
+            }
+        }
+    }
+
+    // A direct call's headers replace the client's of the same name, and the credential
+    // it would send there, so one goes out.
+    [Fact]
+    public void ADirectCallsHeaderReplacesTheClientsWhateverItsCase()
+    {
+        var switchedOff = new Dictionary<string, object?> { ["auth"] = Off() };
+        var cases = new List<(string Name, Dictionary<string, object?> Options)> { ("x-probe-a", switchedOff) };
+        foreach (var declared in SchemesOf(First).Take(1).Select(DeclaredHeader).Where(name => "" != name))
+        {
+            cases.Add((declared, switchedOff));
+            if (1 == SchemesOf(First).Count)
+            {
+                cases.Add((declared, Holding(FirstNeeds(SdkConfig.MakeConfig()), "KEYED01")));
+            }
+        }
+        foreach (var (name, options) in cases)
+        {
+            var both = Spellings(name);
+            for (var i = 0; i < both.Length; i++)
+            {
+                var given = HeadersOf(
+                    With(options, ("headers", new Dictionary<string, object?> { [both[i]] = "CLIENT01" })),
+                    new Dictionary<string, object?>
+                    {
+                        ["headers"] = new Dictionary<string, object?> { [both[1 - i]] = "CALL01" },
+                    }).Headers;
+                Assert.True("CALL01" == string.Join(", ", ValuesOf(given, name)),
+                    both[1 - i] + " over " + both[i] + ": " + Shown(given));
+            }
+        }
+    }
+
+    // In a set of several, the caller's header stands in for the scheme it names
+    // and goes out beside the credentials of the others. Under the first set's
+    // name it gives way to another set, and goes out where that one sends nothing.
+    [Fact]
+    public void ACallersHeaderBesideASet()
+    {
+        var first = SchemesOf(First).Select(DeclaredHeader).Where(name => "" != name).ToList();
+        var placing = Sets.Where(set => 0 == Strings(set.GetValueOrDefault("credential")).Count &&
+            SchemesOf(set).All(scheme => TestRunner.Placing.Contains(KindOf(scheme)))).ToList();
+        var several = placing.Where(set => 1 < SchemesOf(set).Count).ToList();
+        var others = placing.Where(set => !ReferenceEquals(First, set) && 0 < first.Count && !SchemesOf(set)
+            .Select(DeclaredHeader).Intersect(first, StringComparer.OrdinalIgnoreCase).Any()).ToList();
+        if (0 == several.Count + others.Count)
+        {
+            Console.WriteLine("sets: skipped, no set of this SDK leaves a header for the caller to set");
+            return;
+        }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
+            return;
+        }
+        int beside = 0, dropped = 0, kept = 0;
+        foreach (var set in several)
+        {
+            var schemes = SchemesOf(set);
+            foreach (var scheme in schemes.Where(each => "" != DeclaredHeader(each)))
+            {
+                var rest = schemes.Where(other => !ReferenceEquals(scheme, other)).ToList();
+                var keys = new Dictionary<string, object?>();
+                foreach (var kv in rest.SelectMany(other => TestRunner.Credential("SETKEY01", null, other)))
+                {
+                    TestRunner.Place(keys, kv.Key, kv.Value);
+                }
+                foreach (var own in Spellings(DeclaredHeader(scheme)))
+                {
+                    var (said, headers) = Answer401(Calling(set, own, keys));
+                    var seen = NameOf(set) + ": " + own + ": " + Shown(headers);
+                    Assert.True("CALLER01" == string.Join(", ", ValuesOf(headers, own)), seen);
+                    Assert.True(rest.Select(DeclaredHeader).Where(name => "" != name)
+                        .All(name => 1 == ValuesOf(headers, name).Count), seen);
+                    Assert.True("request: 401: Unauthorized" == said, seen + ": " + said);
+                    beside++;
+                }
+            }
+        }
+        foreach (var set in others)
+        {
+            foreach (var own in first.SelectMany(Spellings))
+            {
+                var beneath = Answer401(Calling(set, own, KeysOf(set))).Headers;
+                Assert.True(0 == ValuesOf(beneath, own).Count, NameOf(set) + ": beside the set: " + Shown(beneath));
+                dropped++;
+                var alone = Answer401(Calling(set, own, new Dictionary<string, object?>())).Headers;
+                Assert.True("CALLER01" == string.Join(", ", ValuesOf(alone, own)), NameOf(set) + ": " + Shown(alone));
+                kept++;
+            }
+        }
+        Console.WriteLine("sets: the caller's header went out beside " + beside + " credential(s), gave way to " +
+            dropped + " other set(s), and went out for " + kept + " that sent none");
+    }
+
+    // The options of a client naming a set, with the caller's header beside its keys.
+    private static Dictionary<string, object?> Calling(Dictionary<string, object?> set, string own,
+        Dictionary<string, object?> keys) =>
+        With(keys, ("headers", new Dictionary<string, object?> { [own] = "CALLER01" }),
+            ("auth", SchemeNamed(NameOf(set))));
+
     // A set whose scheme needs a feature that is off, the signer or the secrets
     // feature that buys a token the caller does not hold, constructs where the
     // project does not require its credential, and an unauthorized answer names it.
+    // The caller's own header under the scheme's name goes out in its place.
     [Fact]
     public void A401NamesTheFeatureASetNeedsThatIsOff()
     {
@@ -1355,7 +1612,7 @@ public class ConstructionTest
             Console.WriteLine("SKIP A401NamesTheFeatureASetNeedsThatIsOff: no set of this SDK needs a feature");
             return;
         }
-        int named = 0, refused = 0;
+        int named = 0, refused = 0, stood = 0;
         foreach (var set in needing)
         {
             var signs = SetSigns(set);
@@ -1371,15 +1628,30 @@ public class ConstructionTest
                 refused++;
                 continue;
             }
-            var said = Answer401(options);
+            var said = Answer401(options).Said;
             foreach (var scheme in SchemesOf(set).Where(x => null != x.GetValueOrDefault("feature")))
             {
                 Assert.True(said.Contains("the " + scheme["feature"] + " feature is not active"), said);
             }
             named++;
+            var only = SchemesOf(set)[0];
+            var header = signs ? SdkOption.Walk(only, "hmac.header") as string ?? "" : DeclaredHeader(only);
+            if (1 != SchemesOf(set).Count || "" == header)
+            {
+                continue;
+            }
+            foreach (var own in Spellings(header))
+            {
+                var (bare, headers) = Answer401(With(options,
+                    ("headers", new Dictionary<string, object?> { [own] = "CALLER01" })));
+                var seen = NameOf(set) + ": " + own + ": " + Shown(headers);
+                Assert.True("request: 401: Unauthorized" == bare, seen + ": " + bare);
+                Assert.True("CALLER01" == string.Join(", ", ValuesOf(headers, own)), seen);
+                stood++;
+            }
         }
         Console.WriteLine("features: " + named + " set(s) constructed with a feature off and a 401 named it, " +
-            refused + " refused");
+            refused + " refused, the caller's header sent for one on " + stood + " request(s)");
     }
 
     // The SDK's name, as its errors begin.

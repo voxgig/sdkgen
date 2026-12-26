@@ -6,11 +6,14 @@ import {
 
 import {
   canonScalarKey, envName, fact, optionPairs, requiredItems, serverVariableOption, credentialIds,
+  exampleValue, mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
+
+import { LANG } from './Language_cpp'
 
 
 const CPP_RESERVED = new Set<string>([
@@ -159,6 +162,22 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? '' :
+    `vmap({\n    {"entity", ${cppOptionValue([[ent.name, [[key, record]]]])}},\n}), Value::undef()`
+  return {
+    client: `${model.const.Name}SDK::testSDK(${seed})`,
+    arg: null == call ? 'Value::undef()' : 0 === call.length ? 'vmap()' : cppOptionValue(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   CPP_RESERVED,
   cppEntityTest,
@@ -169,4 +188,5 @@ export {
   cppOptionValue,
   cppVarName,
   quickClient,
+  testExample,
 }

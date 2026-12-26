@@ -66,6 +66,17 @@ function idPath(id: string): string {
   return OPTION[id]?.path ?? id
 }
 
+// The active feature that resolves the credential, in these options.
+function resolver(options: any): string | undefined {
+  return ['secrets', 'station'].find((name) => true === walk(options, pathOf('feature.' + name + '.active')))
+}
+
+// Why a config that starts such a feature leaves the keyless tests nothing to prove.
+function resolved(): string | undefined {
+  const name = resolver((new ProjectNameSDK(atPath({ base: BASE, auth: OFF })) as any).options())
+  return null == name ? undefined : 'keyless: skipped, the ' + name + ' feature resolves the credential'
+}
+
 // Options holding a value at each of these paths.
 function holding(paths: string[], value: string): any {
   const opts: any = {}
@@ -109,6 +120,22 @@ function lowered(headers: any): Record<string, string> {
     out[name.toLowerCase()] = String(value)
   }
   return out
+}
+
+// A header name in lower case, and with its first letter upper case.
+function spellings(name: string): string[] {
+  const lower = name.toLowerCase()
+  return [lower, lower.charAt(0).toUpperCase() + lower.slice(1)]
+}
+
+// A request's headers as spelled.
+function spelled(headers: any): [string, string][] {
+  return Object.entries(headers ?? {}).map(([name, value]) => [name, String(value)])
+}
+
+// The values a request carries under a header name, however it is spelled.
+function valuesOf(given: [string, string][], name: string): string[] {
+  return given.filter(([key]) => name.toLowerCase() === key.toLowerCase()).map(([, value]) => value)
 }
 
 function answered(status: number, statusText = 'OK'): Response {
@@ -165,6 +192,8 @@ test('construction: an active station exempts it', (t) => {
   if (null == OPTION.extend.retired) {
     construct({ feature: { station: on }, extend: [{ name: 'station' }] })
   }
+  strictEqual(resolver(atPath({ feature: { station: on } })), 'station')
+  strictEqual(resolver(atPath({ feature: { station: OFF } })), undefined)
 })
 
 
@@ -236,6 +265,10 @@ test('construction: keyless', async (t) => {
   if (FIRST_SIGNS) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
+  }
   if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
@@ -293,14 +326,18 @@ test('construction: keyless 401', async (t) => {
   if (FIRST_SIGNS) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
+  }
   if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
-  // What the transport was given last, by lower-cased name.
-  let given: Record<string, string> = {}
+  // The headers the transport was given last, as spelled.
+  let given: [string, string][] = []
   const fetch = async (_url: any, init: any) => {
-    given = lowered(init?.headers)
+    given = spelled(init?.headers)
     return answered(401, 'Unauthorized')
   }
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
@@ -335,7 +372,8 @@ test('construction: keyless 401', async (t) => {
     strictEqual(await answer({ auth: OFF }), bare + ': auth is switched off for this client')
     console.log('keyless: 401 with auth off says so')
   }
-  const keyed = await answer(0 < needs.length ? holding(needs, 'k1') : credential('k1'))
+  const keys = 0 < needs.length ? holding(needs, 'k1') : credential('k1')
+  const keyed = await answer(keys)
   strictEqual(keyed, bare)
   console.log('keyless: 401 with a credential reads ' + keyed)
   // Station places the credential after the auth step, which leaves no mark.
@@ -348,9 +386,10 @@ test('construction: keyless 401', async (t) => {
     return
   }
 
-  // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal names no option. A set of several
-  // schemes has no one name.
+  // The caller's own header under the scheme's name, in lower case and with its
+  // first letter upper case: it goes out where the client places no credential
+  // and gives way to the one it places, one header either way, and the refusal
+  // names no option. A set of several schemes has no one name.
   const lone = null == FIRST || 1 === FIRST.scheme.length
   const auth = (null == FIRST ? undefined : FIRST.scheme[0].auth) ?? CONFIGURED.auth ?? {}
   // The config omits the name where it is the default.
@@ -359,24 +398,28 @@ test('construction: keyless 401', async (t) => {
     console.log("keyless: 401 with the caller's own header: none, the scheme places no header")
     return
   }
-  const own = lower.charAt(0).toUpperCase() + lower.slice(1)
   let sent = 0
+  let replaced = 0
   let read = 0
-  let removed = 0
-  for (const off of [{}, { auth: OFF }]) {
-    const said = await answer({ headers: { [own]: 'OWN01' }, ...off })
-    if ('OWN01' === given[lower]) {
-      sent++
-      strictEqual(said, bare, own + ' went out, yet the refusal reads: ' + said)
+  for (const own of spellings(lower)) {
+    for (const options of [{}, { auth: OFF }, keys]) {
+      const said = await answer({ headers: { [own]: 'OWN01' }, ...options })
+      const values = valuesOf(given, lower)
+      strictEqual(values.length, 1, own + ' with ' + JSON.stringify(options) + ': ' + JSON.stringify(given))
+      if (keys === options) {
+        ok('OWN01' !== values[0], own + ' was not replaced by the credential')
+        replaced++
+      }
+      else {
+        strictEqual(values[0], 'OWN01', own + ' with ' + JSON.stringify(options))
+        sent++
+      }
+      strictEqual(said, bare, own + ' with ' + JSON.stringify(options) + ': ' + said)
       read++
     }
-    else {
-      removed++
-      ok(0 === needs.length || said.startsWith(bare + ': '), said)
-    }
   }
-  console.log("keyless: 401 with the caller's own header: sent " + sent + ', bare ' + read +
-    (0 < removed ? ', removed ' + removed : ''))
+  console.log("keyless: 401 with the caller's own header: sent " + sent + ', replaced ' + replaced +
+    ', bare ' + read)
 })
 
 
@@ -725,10 +768,12 @@ function keysOf(set: any): any {
   return keys
 }
 
-// The options with the secrets feature off, where this SDK carries it: a model
-// that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 function quietly(options: any): any {
-  if (null != (config as any).feature?.secrets) place(options, pathOf('feature.secrets.active'), false)
+  for (const name of ['secrets', 'station']) {
+    if (null != (config as any).feature?.[name]) place(options, pathOf('feature.' + name + '.active'), false)
+  }
   return options
 }
 
@@ -739,8 +784,11 @@ function buildable(set: any): boolean {
 }
 
 // The message of a request the server refused as unauthorized, for a client of these options.
-async function answer401(options: any): Promise<string> {
-  const fetch = async () => answered(401, 'Unauthorized')
+async function answer401(options: any, given: [string, string][] = []): Promise<string> {
+  const fetch = async (_url: any, init: any) => {
+    given.splice(0, given.length, ...spelled(init?.headers))
+    return answered(401, 'Unauthorized')
+  }
   const client: any = new ProjectNameSDK(atPath({ base: BASE, system: { fetch }, ...options }))
   const utility = client.utility()
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
@@ -927,9 +975,154 @@ test('construction: a set of several schemes places each credential where its sc
 })
 
 
+// The headers of one request by a client of these options, as spelled.
+async function headersOf(options: any, args: any = {}): Promise<{ client: any, given: [string, string][] }> {
+  const seen: [string, string][][] = []
+  const fetch = async (_url: any, init: any) => {
+    seen.push(spelled(init?.headers))
+    return answered(200)
+  }
+  const client = new ProjectNameSDK(atPath({ ...options, base: BASE, system: { fetch } }))
+  const res: any = await client.direct({ path: '/probe', method: 'GET', ...args })
+  ok(res.ok, 'the request failed: ' + res.err?.message)
+  strictEqual(seen.length, 1, 'one request')
+  return { client, given: seen[0] }
+}
+
+function declaredHeader(scheme: any): string {
+  return 'hmac' !== scheme?.kind && 'header' === (scheme?.auth?.in ?? 'header') ?
+    String(scheme?.auth?.name ?? 'Authorization') : ''
+}
+
+
+// auth.name moves the credential of a set of one scheme. The caller's header
+// under either name goes out where the client places none, and is a value to
+// clean; both names give way to a credential the client places.
+test('construction: a caller\'s header under a renamed credential', async (t) => {
+  const declared = 1 === FIRST?.scheme.length ? declaredHeader(FIRST.scheme[0]) : ''
+  if ('' === declared || KEYED) {
+    return t.skip('the first set of this SDK places no one header a client could rename')
+  }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
+  }
+  const renamed = 'X-App-Id'
+  const auth = { name: renamed }
+  const without = [{ auth: { ...auth, active: false } }, ...(0 === FIRST_REQUIRED.length ? [{ auth }] : [])]
+  let sent = 0
+  let replaced = 0
+  for (const own of [declared, renamed].flatMap(spellings)) {
+    const headers = { [own]: 'RENAMED01' }
+    for (const options of without) {
+      const { client, given } = await headersOf({ headers, ...options })
+      deepStrictEqual(given.filter(([, value]) => 'RENAMED01' === value), [[own, 'RENAMED01']])
+      const cleaned = JSON.stringify(client.utility().clean(client._rootctx, { probe: 'RENAMED01' }))
+      ok(!cleaned.includes('RENAMED01'), own + ' went out unregistered: ' + cleaned)
+      sent++
+    }
+    const { given } = await headersOf({ headers, auth, ...holding(FIRST_NEEDS, 'KEYED01') })
+    ok(!JSON.stringify(given).includes('RENAMED01'), own + ' went out beside the credential: ' + JSON.stringify(given))
+    strictEqual(valuesOf(given, renamed).length, 1, JSON.stringify(given))
+    replaced++
+  }
+  console.log('renamed: the caller\'s header went out ' + sent + ' time(s) and gave way ' + replaced + ' time(s)')
+})
+
+
+// A client's header replaces the default of the same name, so one goes out.
+test('construction: a client\'s header replaces a default whatever its case', async (t) => {
+  const names = Object.keys(walk(CONFIGURED, 'headers') ?? {})
+  if (0 === names.length) {
+    return t.skip('this SDK sends no header by default')
+  }
+  for (const own of names.flatMap(spellings)) {
+    const { given } = await headersOf({ auth: OFF, headers: { [own]: 'CLIENT01' } })
+    deepStrictEqual(valuesOf(given, own), ['CLIENT01'], JSON.stringify(given))
+  }
+})
+
+
+// A direct call's headers replace the client's of the same name, and the credential
+// it would send there, so one goes out.
+test('construction: a direct call\'s header replaces the client\'s whatever its case', async () => {
+  const declared = declaredHeader(FIRST?.scheme[0])
+  const cases: [string, any][] = [['x-probe-a', { auth: OFF }]]
+  if ('' !== declared) {
+    cases.push([declared, { auth: OFF }])
+  }
+  if ('' !== declared && 1 === FIRST?.scheme.length) {
+    cases.push([declared, holding(FIRST_NEEDS, 'KEYED01')])
+  }
+  for (const [name, options] of cases) {
+    const [lower, upper] = spellings(name)
+    for (const [client, call] of [[lower, upper], [upper, lower]]) {
+      const { given } = await headersOf({ ...options, headers: { [client]: 'CLIENT01' } },
+        { headers: { [call]: 'CALL01' } })
+      deepStrictEqual(valuesOf(given, name), ['CALL01'], JSON.stringify(given))
+    }
+  }
+})
+
+
+// In a set of several, the caller's header stands in for the scheme it names
+// and goes out beside the credentials of the others. Under the first set's
+// name it gives way to another set, and goes out where that one sends nothing.
+test('construction: a caller\'s header beside a set', async (t) => {
+  const raw = (set: any) => 0 === set.credential.length &&
+    set.scheme.every((x: any) => ['apikey', 'bearer', 'basic'].includes(x.kind))
+  const several = SETS.filter((s) => 1 < s.scheme.length && raw(s))
+  const first = (FIRST?.scheme ?? []).map(declaredHeader).filter((name: string) => '' !== name)
+  const others = SETS.slice(1).filter((s) => raw(s) && 0 < first.length && !s.scheme.some((x: any) =>
+    first.some((name: string) => name.toLowerCase() === declaredHeader(x).toLowerCase())))
+  if (0 === several.length && 0 === others.length) {
+    return t.skip('no set of this SDK leaves a header for the caller to set')
+  }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
+  }
+  const given: [string, string][] = []
+  const send = (set: any, own: string, keys: any) =>
+    answer401({ ...keys, auth: { scheme: set.name }, headers: { [own]: 'CALLER01' } }, given)
+
+  let beside = 0
+  for (const set of several) {
+    for (const scheme of set.scheme.filter((x: any) => '' !== declaredHeader(x))) {
+      const rest = set.scheme.filter((x: any) => scheme !== x)
+      const keys = Object.assign({}, ...rest.map((x: any) => credential('SETKEY01', undefined, x)))
+      for (const own of spellings(declaredHeader(scheme))) {
+        const said = await send(set, own, keys)
+        deepStrictEqual(valuesOf(given, own), ['CALLER01'], set.name + ': ' + JSON.stringify(given))
+        for (const other of rest.filter((x: any) => '' !== declaredHeader(x))) {
+          strictEqual(valuesOf(given, declaredHeader(other)).length, 1, JSON.stringify(given))
+        }
+        strictEqual(said, 'request: 401: Unauthorized', set.name + ': ' + own)
+        beside++
+      }
+    }
+  }
+  let dropped = 0
+  let kept = 0
+  for (const set of others) {
+    for (const own of first.flatMap(spellings)) {
+      await send(set, own, keysOf(set))
+      deepStrictEqual(valuesOf(given, own), [], set.name + ': ' + JSON.stringify(given))
+      dropped++
+      await send(set, own, {})
+      deepStrictEqual(valuesOf(given, own), ['CALLER01'], set.name + ': ' + JSON.stringify(given))
+      kept++
+    }
+  }
+  console.log('sets: the caller\'s header went out beside ' + beside + ' credential(s), gave way to ' +
+    dropped + ' other set(s), and went out for ' + kept + ' that sent none')
+})
+
+
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
+// The caller's own header under the scheme's name goes out in its place.
 test('construction: a 401 names the feature a set needs that is off', async (t) => {
   const needing = SETS.filter((s) => s.scheme.some((x: any) => null != x.feature) && '' !== s.name)
   if (0 === needing.length) {
@@ -937,6 +1130,7 @@ test('construction: a 401 names the feature a set needs that is off', async (t) 
   }
   let named = 0
   let refused = 0
+  let stood = 0
   for (const set of needing) {
     const signs = set.scheme.some((x: any) => 'hmac' === x.kind)
     const keys = signs ? holding(setIds(set).map(idPath), 'v1') : {}
@@ -955,7 +1149,15 @@ test('construction: a 401 names the feature a set needs that is off', async (t) 
       ok(said.includes('the ' + scheme.feature + ' feature is not active'), said)
     }
     named++
+    const header = signs ? set.scheme[0].hmac?.header ?? '' : declaredHeader(set.scheme[0])
+    for (const own of 1 === set.scheme.length && '' !== header ? spellings(header) : []) {
+      const given: [string, string][] = []
+      strictEqual(await answer401({ ...options, headers: { [own]: 'CALLER01' } }, given),
+        'request: 401: Unauthorized', own)
+      deepStrictEqual(valuesOf(given, own), ['CALLER01'], JSON.stringify(given))
+      stood++
+    }
   }
   console.log('features: ' + named + ' set(s) constructed with a feature off and a 401 named it, ' +
-    refused + ' refused')
+    refused + " refused, the caller's header sent for one on " + stood + ' request(s)')
 })

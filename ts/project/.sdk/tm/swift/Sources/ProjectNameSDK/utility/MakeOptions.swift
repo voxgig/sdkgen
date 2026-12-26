@@ -142,7 +142,12 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   // CLONE the config side: `config` is a process-wide singleton
   // (SdkConfig.sharedConfig), and overlay writes into its base, so without
   // this one client's options would be inherited by every client built after.
-  opts = overlay(clone(.map(cfgopts)), .map(opts)).asMap ?? VMap()
+  let beneath = clone(.map(cfgopts)).asMap ?? VMap()
+  // A header of the caller's replaces the default of its name in any case.
+  if let defaults = optionRead(beneath, "headers").asMap, let own = optionRead(opts, "headers").asMap {
+    dropHeaders(defaults, own.entries.filter { !$0.value.isNoval }.map { $0.key })
+  }
+  opts = overlay(.map(beneath), .map(opts)).asMap ?? VMap()
   for entry in TYPED where optionWalk(.map(opts), entry.path).isNoval {
     place(opts, entry.path, clone(entry.dflt))
   }

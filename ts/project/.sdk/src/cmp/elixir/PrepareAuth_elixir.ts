@@ -83,6 +83,7 @@ end
   }
 
   return head + `  alias ${spec.Name}.Option, as: O
+  alias ${spec.Name}.PrepareHeaders, as: P
 
   @cookie_header "cookie"
 
@@ -97,71 +98,68 @@ end
       schemes = O.schemes(set)
       lone = length(schemes) == 1
       off = O.option(ctx, O.entry("auth.active")) == false
-      own = own_headers(ctx, schemes)
+      own = P.own_headers(ctx)
+      P.register_headers(ctx)
 
-      # Every name the API's first set and this set send under is this step's,
-      # and what it does not send there goes: a credential left under one would
-      # travel beside the set's.
-      first = O.schemes(first_set(ctx))
-
-      for {list, mine} <- [{first, false}, {schemes, true}],
+      # Every query parameter and cookie the API's first set and this set send
+      # under is this step's, and what it does not send there goes: a credential
+      # left under one would travel beside the set's.
+      for {list, lone} <- [{P.first_schemes(ctx), false}, {schemes, lone}],
           scheme <- list,
-          {where, name} <- names(ctx, scheme, lone and mine),
-          not (where == "header" and name in own),
-          do: place(spec, where, name, nil)
-
-      carried = carried_headers(spec)
-
-      # A call's own header under the scheme's name is its credential.
-      own_carries = fn scheme ->
-        Enum.any?(names(ctx, scheme, lone), fn {where, name} -> where == "header" and name in own end)
-      end
+          {where, declared, name, _prefix} = placement(ctx, scheme, lone),
+          where != "header",
+          at <- [declared, name],
+          do: place(spec, where, at, nil)
 
       # A client with auth switched off sends no credential, and is marked
       # before its set is read.
-      {marked, lacking, feature} =
-        if off do
-          {true, Enum.reject(schemes, own_carries), nil}
-        else
-          Enum.reduce(schemes, {false, [], nil}, fn scheme, {marked, lacking, feature} ->
-            cond do
-              own_carries.(scheme) ->
-                {true, lacking, feature}
+      {marked, signed, sends, lacking, feature} =
+        Enum.reduce(schemes, {off, false, [], [], nil}, fn scheme, {marked, signed, sends, lacking, feature} ->
+          signs = S.getprop(scheme, "kind") == "hmac"
+          # A call's own header under the scheme's name is its credential.
+          owned = P.carries?(ctx, scheme, lone, own)
 
-              # The hmac feature writes the signature on each attempt, after this step.
-              "hmac" == S.getprop(scheme, "kind") ->
-                if O.feature_option(ctx, "hmac", "active") == true,
-                  do: {marked, lacking, feature},
-                  else: {true, lacking ++ [scheme], feature || "hmac"}
+          cond do
+            off ->
+              {marked, signed, sends, if(owned, do: lacking, else: lacking ++ [scheme]), feature}
 
-              true ->
-                {where, _declared, name, prefix} = placement(ctx, scheme, lone)
+            # The hmac feature writes the signature on each attempt, after this step.
+            signs and O.feature_option(ctx, "hmac", "active") == true ->
+              {marked, true, sends, lacking, feature}
 
-                case credential(ctx, scheme) do
-                  # A token is bought by the secrets feature where the caller holds none.
-                  "" ->
-                    bought = if S.getprop(scheme, "feature") == "secrets", do: "secrets"
-                    {true, lacking ++ [scheme], feature || bought}
+            owned ->
+              {true, signed, sends, lacking, feature}
 
-                  # A raw credential (empty prefix, e.g. an apiKey scheme) goes in
-                  # as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-                  cred ->
-                    value = if where == "header" and prefix != "", do: prefix <> " " <> cred, else: cred
-                    place(spec, where, name, value)
-                    {true, lacking, feature}
-                end
-            end
-          end)
-        end
+            signs ->
+              {true, signed, sends, lacking ++ [scheme], feature || "hmac"}
+
+            true ->
+              {where, _declared, name, prefix} = placement(ctx, scheme, lone)
+
+              case credential(ctx, scheme) do
+                # A token is bought by the secrets feature where the caller holds none.
+                "" ->
+                  bought = if S.getprop(scheme, "feature") == "secrets", do: "secrets"
+                  {true, signed, sends, lacking ++ [scheme], feature || bought}
+
+                # A raw credential (empty prefix, e.g. an apiKey scheme) goes in
+                # as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+                cred ->
+                  value = if where == "header" and prefix != "", do: prefix <> " " <> cred, else: cred
+                  {true, signed, sends ++ [{where, name, value}], lacking, feature}
+              end
+          end
+        end)
+
+      headers = S.getprop(spec, "headers")
+      if signed or sends != [], do: P.drop_caller_headers(ctx, headers, own, lacking)
+      # What the caller's own headers carry, read before the credentials go in.
+      carried = Enum.map(S.keysof(headers), &String.downcase/1)
+      Enum.each(sends, fn {where, name, value} -> place(spec, where, name, value) end)
 
       if marked, do: credential_mark(ctx, set, lacking, carried, feature)
       {spec, nil}
     end
-  end
-
-  defp first_set(ctx) do
-    sets = S.getpath(ctx, "config.sets")
-    if S.islist(sets) and S.size(sets) > 0, do: S.getelem(sets, 0)
   end
 
   # Where a scheme sends its credential, and under what name: {where,
@@ -178,20 +176,6 @@ end
 
   defp fold("header", name), do: String.downcase(name)
   defp fold(_where, name), do: name
-
-  # The names a scheme's credential may sit under: the declared one and the
-  # client's own; a signature's header, which the hmac feature writes.
-  defp names(ctx, scheme, lone) do
-    if "hmac" == S.getprop(scheme, "kind") do
-      case O.walk(scheme, "hmac.header") do
-        name when is_binary(name) and name != "" -> [{"header", String.downcase(name)}]
-        _ -> []
-      end
-    else
-      {where, declared, name, _prefix} = placement(ctx, scheme, lone)
-      [{where, declared}, {where, name}]
-    end
-  end
 
   # Sets the credential under a name, or with none removes it.
   defp place(spec, "query", name, nil), do: S.delprop(S.getprop(spec, "query"), name)
@@ -214,8 +198,11 @@ end
       else: S.setprop(headers, @cookie_header, Enum.join(kept, "; "))
   end
 
-  defp place(spec, _where, name, nil), do: S.delprop(S.getprop(spec, "headers"), name)
-  defp place(spec, _where, name, value), do: S.setprop(S.getprop(spec, "headers"), name, value)
+  defp place(spec, _where, name, value) do
+    headers = S.getprop(spec, "headers")
+    P.drop_headers(headers, [name])
+    S.setprop(headers, name, value)
+  end
 
   # What a scheme sends from its options. The secrets feature resolves at the
   # transport and places what it resolved there, so a value it held for an
@@ -246,37 +233,6 @@ end
   defp text(value) when is_binary(value), do: value
   defp text(_value), do: ""
 
-  # A call's own header under a scheme's name is the caller's credential: each
-  # is registered, since a redirect to another origin drops what the registry knows.
-  defp own_headers(ctx, schemes) do
-    named = for scheme <- schemes, {"header", name} <- names(ctx, scheme, length(schemes) == 1), do: name
-
-    args =
-      for {_name, wire, val} <- ${spec.Name}.Utility.call_args(ctx, "header"),
-          val != nil,
-          do: {String.downcase(wire), val}
-
-    call = S.getpath(ctx, "ctrl.headers")
-
-    given =
-      if S.ismap(call),
-        do: for({key, val} <- ${spec.Name}.Helpers.entries(call), val != nil, do: {String.downcase(to_string(key)), val}),
-        else: []
-
-    for {name, val} <- args ++ given, name in named do
-      ${spec.Name}.Utility.clean_add(ctx, S.stringify(val))
-      name
-    end
-  end
-
-  # The header names the request carries before this step places a credential:
-  # a caller's header under a scheme's name in another case is not cleared, and
-  # goes out.
-  defp carried_headers(spec) do
-    headers = S.getprop(spec, "headers")
-    if S.ismap(headers), do: Enum.map(S.keysof(headers), &String.downcase/1), else: []
-  end
-
   # Whether the set's credential went onto this request, kept on the call's
   # context for the error a 401 or 403 becomes, with the feature it needed and
   # lacked. A scheme this step did not place counts as sent where the caller's
@@ -285,11 +241,7 @@ end
   # perhaps on another thread.
   defp credential_mark(ctx, set, lacking, carried, feature) do
     lone = length(O.schemes(set)) == 1
-
-    missing =
-      Enum.reject(lacking, fn scheme ->
-        Enum.any?(names(ctx, scheme, lone), fn {where, name} -> where == "header" and name in carried end)
-      end)
+    missing = Enum.reject(lacking, &P.carries?(ctx, &1, lone, carried))
 
     cond do
       O.secrets_active?(ctx) ->

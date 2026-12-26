@@ -216,14 +216,9 @@ pub const ProjectNameSDK = struct {
             else => h.omap(),
         };
 
-        const ctrl: Value = switch (h.to_map(h.getp(fetchargs, "ctrl"))) {
-            .object => h.to_map(h.getp(fetchargs, "ctrl")),
-            else => h.omap(),
-        };
-
         const ctx = self.sdkUtility.make_context(CtxSpec{
             .opname = "prepare",
-            .ctrl = ctrl,
+            .ctrl = utility_mod.direct_ctrl(fetchargs),
         }, self.get_root_ctx());
 
         const path = h.get_str(fetchargs, "path") orelse "";
@@ -261,13 +256,6 @@ pub const ProjectNameSDK = struct {
         });
         const spec = Spec.make(specmap);
         ctx.spec = spec;
-
-        // Merge user-provided headers.
-        if (h.getp(fetchargs, "headers") == .object) {
-            const uh = h.getp(fetchargs, "headers");
-            var it = uh.object.iterator();
-            while (it.next()) |kv| h.setp(spec.headers, kv.key_ptr.*, kv.value_ptr.*);
-        }
 
         // A raw request has no point to declare its response type, so it
         // asks for the JSON it reads: an API that negotiates on Accept
@@ -326,18 +314,9 @@ pub const ProjectNameSDK = struct {
             });
         };
 
-        const fetchargs: Value = switch (fetchargs_in) {
-            .object => fetchargs_in,
-            else => h.omap(),
-        };
-        const ctrl: Value = switch (h.to_map(h.getp(fetchargs, "ctrl"))) {
-            .object => h.to_map(h.getp(fetchargs, "ctrl")),
-            else => h.omap(),
-        };
-
         const ctx = self.sdkUtility.make_context(CtxSpec{
             .opname = "direct",
-            .ctrl = ctrl,
+            .ctrl = utility_mod.direct_ctrl(fetchargs_in),
         }, self.get_root_ctx());
 
         const url = h.get_str(fetchdef, "url") orelse "";

@@ -12,6 +12,8 @@ import {
   requiredItems,
   serverVariableOption,
   stringLiteral,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -150,6 +152,22 @@ function quickClient(model: any, options: OptionPairs): string {
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'null' :
+    kotlinOptions([['entity', [[ent.name, [[key, record]]]]]], 'mapOf(', true)
+  return {
+    client: `${model.const.Name}SDK.testSDK(${seed}, null)`,
+    arg: null == call ? 'null' : kotlinOptions(call, 'mapOf('),
+    seeded: null != record,
+  }
+}
+
+
 export {
   kotlinOptions,
   quickClient,
@@ -161,4 +179,5 @@ export {
   kotlinVarName,
   jsonAppendLines,
   projectPath,
+  testExample,
 }

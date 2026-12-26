@@ -443,6 +443,12 @@ sub credential {
 sub transport {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
 
+  # A call that passes the client's one credential itself needs nothing
+  # resolved or bought for it.
+  my @own = ProjectNameUtilities::own_headers($ctx);
+  my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
+  return $inner->($ctx, $url, $fetchdef) if !defined $self->{initerr} && $self->{lone} && $owned;
+
   # FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   # direct(), graphql() and the exchange retries all come through this
   # wrapper, so resolving HERE is what gives the raw paths - which run no
@@ -457,24 +463,50 @@ sub transport {
 
   $self->_renew();
 
-  # Place each credential of the set the chain or the exchange holds, where
-  # prepare_auth placed the scheme's option: prepare_auth runs before this
-  # seam and reads the options, and what is held here never lands in them.
-  # A signing scheme's keys are the signer's to read.
-  if ($self->_authon()) {
-    for my $scheme (@{ $self->{schemes} }) {
-      next if 'hmac' eq ($scheme->{kind} // '');
-      my $id = ProjectNameOption::slot_id($scheme);
-      my $held = defined $self->{target} && $scheme == $self->{target} ? $self->{cred}
-        : defined $id ? $self->{held}{$id} : undef;
-      $url = $self->_reauth($url, $fetchdef, $held, $scheme)
-        if defined $held && !ref $held && '' ne $held;
+  $url = $self->_place(\@own, $url, $fetchdef) if $self->_authon();
+
+  # A refusal of the call's own credential is not one of an expired token.
+  return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange} || $owned;
+
+  return $self->_with_refresh($ctx, $url, $fetchdef, $inner);
+}
+
+
+# Whether a call's own headers hold the one a scheme's credential goes in.
+sub _owns {
+  my ($self, $own, $scheme) = @_;
+  my %own = map { ($_ => 1) } @$own;
+  return scalar grep { $own{$_} }
+    ProjectNameUtilities::scheme_headers($self->{ctx}, [$scheme], $self->{lone});
+}
+
+
+# Place each credential of the set the chain or the exchange holds, where
+# prepare_auth placed the scheme's option: prepare_auth runs before this
+# seam and reads the options, and what is held here never lands in them.
+# A signing scheme's keys are the signer's to read.
+sub _place {
+  my ($self, $own, $url, $fetchdef) = @_;
+  my $signing = ProjectNameHelpers::is_true(
+    ProjectNameOption::feature_option($self->{ctx}, 'hmac', 'active'));
+  my (@held, @lacking);
+  for my $scheme (@{ $self->{schemes} }) {
+    my $signs = 'hmac' eq ($scheme->{kind} // '');
+    next if ($signs && $signing) || $self->_owns($own, $scheme);
+    my $id = ProjectNameOption::slot_id($scheme);
+    my $held = $signs ? undef : defined $self->{target} && $scheme == $self->{target} ? $self->{cred}
+      : defined $id ? $self->{held}{$id} : undef;
+    if (defined $held && !ref $held && '' ne $held) {
+      push @held, [$scheme, $held];
+    }
+    else {
+      push @lacking, $scheme;
     }
   }
 
-  return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange};
-
-  return $self->_with_refresh($ctx, $url, $fetchdef, $inner);
+  ProjectNameUtilities::drop_caller_headers($self->{ctx}, $fetchdef->{headers}, $own, \@lacking) if @held;
+  $url = $self->_reauth($url, $fetchdef, $_->[1], $_->[0]) for @held;
+  return $url;
 }
 
 
@@ -720,6 +752,7 @@ sub _reauth {
   $prefix = '' unless defined $prefix && !ref $prefix;
 
   # Empty prefix (raw apiKey credential) must not add a leading space.
+  ProjectNameUtilities::drop_headers($headers, $name);
   $headers->{ lc $name } = ('' eq $prefix) ? $value : "$prefix $value";
 
   return $url;

@@ -5,7 +5,7 @@ class EntityOperation {
   // EJECT-START
 
   /**
-   * @param {EntityNameCreateData} [reqdata]
+   * @param {import('../ProjectNameTypes').EntityNameCreateData} [reqdata]
    * @param {Object} [ctrl]
    * @returns {Promise<EntyClass>}
    */

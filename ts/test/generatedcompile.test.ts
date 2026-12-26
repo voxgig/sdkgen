@@ -32,7 +32,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
-  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
+  searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
@@ -66,6 +66,7 @@ import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { NUMID_EXPECT, NUMID_PROBES, numidLoaded } from './numidprobes'
+import { exampleProbes, exampleRecords } from './exampleprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
 import { portableLine, recipeArgv, recipeLines } from './makerecipes'
@@ -1018,6 +1019,8 @@ describe('dotnet test failure reports', () => {
 const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault: active: true }\n' +
   'main: kit: config: auth: active: true'
 
+const SECRETS_STARTED = 'main: kit: feature: secrets: config: options: active: true'
+
 
 // Vendored zig that zig fmt would change, by its path in a generated SDK. Each
 // is fixed upstream and arrives with the next checkpoint.
@@ -1773,23 +1776,28 @@ pub fn main() void {
   })
 
 
-  test('typescript: the README example tests fail a file example whose record is not seeded', async () => {
-    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+  for (const [what, dir, extra, unseeded] of [
+    ['a file example whose record is not seeded', 'ts-readme-unseeded-file', matchSlotModel(), unseededFile],
+    ['a mock client that does not seed the record it loads', 'ts-readme-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
+  ] as const) {
+    test('typescript: the README example tests fail ' + what, async () => {
+      ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
-    const sdkroot = Path.join(tmp, 'ts-readme-unseeded-file', 'ts')
-    const files = await generateTo('ts', sdkroot, matchSlotModel(), undefined, { top: true })
-    linkDeps(sdkroot)
-    Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+      const sdkroot = Path.join(tmp, dir, 'ts')
+      const files = await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      linkDeps(sdkroot)
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
 
-    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
-    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+      const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+      ok(built.ok, 'the generated SDK does not build:\n' + built.out)
 
-    const suite = run(process.execPath,
-      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
-      sdkroot, nestedTestEnv())
-    ok(!suite.ok && /threw at runtime: .*\b404\b/.test(suite.out),
-      'the README example tests passed a file example that ends in a 404:\n' + tail(suite.out, 60))
-  })
+      const suite = run(process.execPath,
+        ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+        sdkroot, nestedTestEnv())
+      ok(!suite.ok && /threw at runtime: .*\b404\b/.test(suite.out) && /_none\b/.test(suite.out),
+        'the README example tests passed ' + what + ':\n' + tail(suite.out, 60))
+    })
+  }
 
 
   // Each client a block constructs is built as written too, outside test mode,
@@ -2745,6 +2753,7 @@ describe('auth off', () => {
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
+    ownHeader('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may, but for a
     // set test whose set this SDK lacks, which says so by name.
@@ -2839,6 +2848,7 @@ describe('auth off', () => {
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
+    ownHeader('lua', out)
 
     // A set test is pending, by name, on an SDK with no such set, and the
     // redirect cases are pending without LuaSocket; any other did not run.
@@ -2907,6 +2917,7 @@ describe('auth off', () => {
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
+    ownHeader('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -3017,6 +3028,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     refreshExpiry('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
+    ownHeader('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -3429,6 +3441,7 @@ int main(void) {
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
+    ownHeader('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -3501,6 +3514,7 @@ int main(void) {
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
+    ownHeader('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -3575,6 +3589,7 @@ int main(void) {
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
+    ownHeader('swift', probe.out)
     deepStrictEqual(otherSkips('swift', probe.out, sdkroot), [],
       'swift: secrets cases skipped with auth on:\n' + tail(probe.out))
 
@@ -3732,6 +3747,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
+    ownHeader('csharp', probe.out)
     deepStrictEqual(otherSkips('csharp', probe.out, sdkroot), [],
       'csharp: secrets cases skipped with auth on:\n' + tail(probe.out))
   })
@@ -3786,6 +3802,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
+    ownHeader('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -4290,6 +4307,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
+    ownHeader('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -4360,6 +4378,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
+    ownHeader('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -4598,6 +4617,37 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
   'after a purchase: (\\d+), with none: (\\d+)')
 
+// What a secrets suite prints once a client of a signing scheme has sent its
+// requests: the header the signature went in, and how many others carried a
+// credential.
+const SIGNED_LINE = /secrets: signed (\d+) request\(s\) in (\S+), (\d+) credential header\(s\) beside it/
+
+function signedAlone(target: string, out: string) {
+  const line = SIGNED_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what a signing client sent:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': no request of a signing client reached the wire')
+  strictEqual(line![2], 'x-signature', target + ': the signature did not go in its own header')
+  strictEqual(Number(line![3]), 0, target + ': a header beside the signature carried a credential')
+}
+
+
+// What a secrets suite prints of the caller's own header, in either case: how
+// many calls that passed it sent it alone, and how often one of the client's
+// headers option went out, and gave way to a credential the feature held.
+const OWN_LINE = /secrets: the call's own header kept on (\d+) of (\d+) request\(s\)/
+const CLIENT_LINE = /secrets: the client's header sent on (\d+) request\(s\), replaced on (\d+)/
+
+function ownHeader(target: string, out: string) {
+  const own = OWN_LINE.exec(out)
+  const client = CLIENT_LINE.exec(out)
+  ok(null != own && null != client,
+    target + ': the secrets suite did not say what became of the caller\'s own header:\n' + tail(out))
+  strictEqual(own![1], own![2], target + ': a call\'s own credential header was replaced or removed')
+  deepStrictEqual([own![2], client![1], client![2]].map(Number), [24, 10, 8],
+    target + ': not every case of the caller\'s own header ran')
+}
+
+
 function refusalBare(target: string, out: string) {
   const line = BARE_LINE.exec(out)
   ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
@@ -4767,19 +4817,8 @@ const CORPUS_LANES: CorpusLane[] = [
   {
     target: 'php',
     runner: 'test/FeatureCorpusTest.php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
-    command: () => {
-      const php = toolchain('php')
-      if (null == php) return null
-      const phar = process.env.PHPUNIT
-      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
-        return { bin: php, args: [phar, '--no-configuration', 'test/FeatureCorpusTest.php'] }
-      }
-      const phpunit = toolchain('phpunit')
-      return null == phpunit
-        ? null
-        : { bin: phpunit, args: ['--no-configuration', 'test/FeatureCorpusTest.php'] }
-    },
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/FeatureCorpusTest.php']),
   },
   {
     target: 'perl',
@@ -4916,6 +4955,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
+    ownHeader('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5403,10 +5443,11 @@ const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
 ]
 
 
-// PayConex as its project declares it, the secrets feature on beside the
-// signer. A client of the primary signs, so each suite pins the HTTP Basic
-// alternative, and a token bought on a refusal must be placed as prepareAuth
-// places it for the same options: a Basic pair, not the raw token.
+// PayConex with the secrets feature beside a signer that signs into a header
+// of its own, where a credential sent beside the signature would show. A client
+// of the primary signs, so each suite pins the HTTP Basic alternative, and a
+// token bought on a refusal must be placed as prepareAuth places it for the
+// same options: a Basic pair, not the raw token.
 describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
 
   let tmp = ''
@@ -5423,7 +5464,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
     test(lane.target + ': the secrets suite runs where the primary signs and HTTP Basic is beside it',
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
-        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ON,
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ASIDE,
           ['test', 'log', 'secrets', 'hmac'])
         ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
           lane.target + ': the gated secrets suite was not generated')
@@ -5438,6 +5479,8 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
+        signedAlone(lane.target, out)
+        ownHeader(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
@@ -5577,11 +5620,13 @@ const SET_MODELS: {
       /sets: chose 3 of 3 set\(s\) by their values, 2 by the server/,
       /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's header went out beside 4 credential\(s\), gave way to 4 other set\(s\), and went out for 4 that sent none/,
       /keyless: sent 1 request, no credential/,
       /keyless: 401 names token/,
     ],
     secrets: [
       /secrets: sets asked the chain for 2 record\(s\) of 1 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
+      /secrets: the caller's header went out beside 4 set\(s\) resolved in part, gave way to 4 other set\(s\), and went out for 4 that resolved none/,
     ],
   },
   {
@@ -5593,7 +5638,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
     ],
     secrets: [
       /secrets: sets asked the chain for 4 record\(s\) of 0 set\(s\) of several schemes, 1 Basic set\(s\) and 1 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
@@ -5618,7 +5663,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5633,7 +5678,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5647,6 +5692,8 @@ const SET_MODELS: {
     features: ['test', 'secrets'],
     construction: [
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's header went out beside 4 credential\(s\)/,
+      /features: 4 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 4 request\(s\)/,
     ],
     secrets: [
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
@@ -5824,8 +5871,17 @@ function replaced(target: string, out: string, place: string) {
 
 
 const SECRETS_PLACE_MODELS = [
-  { place: 'query', extra: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }" },
-  { place: 'cookie', extra: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }" },
+  {
+    place: 'query',
+    where: 'with the credential in the query',
+    extra: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }",
+  },
+  {
+    place: 'cookie',
+    where: 'with the credential in the cookie',
+    extra: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }",
+  },
+  { place: 'header', where: 'where the project starts the feature', extra: SECRETS_STARTED },
 ]
 
 describe('a secrets suite re-places a bought token where the scheme carries the credential', () => {
@@ -5841,8 +5897,8 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
   })
 
   for (const lane of SECRETS_SUITE_LANES) {
-    for (const { place, extra } of SECRETS_PLACE_MODELS) {
-      test(lane.target + ': the secrets suite passes with the credential in the ' + place,
+    for (const { place, where, extra } of SECRETS_PLACE_MODELS) {
+      test(lane.target + ': the secrets suite passes ' + where,
         async (t) => {
           const sdkroot = Path.join(tmp, lane.target + '-' + place)
           await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + extra,
@@ -5850,7 +5906,7 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
           ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
             lane.target + ': the gated secrets suite was not generated')
 
-          const out = secretsSuiteOut(t, lane, sdkroot, 'with the credential in the ' + place)
+          const out = secretsSuiteOut(t, lane, sdkroot, where)
           if (undefined === out) return
           replaced(lane.target, out, place)
           removeTree(sdkroot)
@@ -6576,6 +6632,9 @@ const SIGNING_OFF = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n'
 // beside it, and the signer on for every client.
 const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
   'main: kit: feature: hmac: config: options: active: true\n'
+
+// The same signer, signing into a header of its own.
+const SIGNING_ASIDE = SIGNING_ON.replace("header: 'authorization'", "header: 'x-signature'")
 
 // The signer as the API's only scheme: no client of it places a key.
 const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
@@ -9936,11 +9995,28 @@ const CREDNAME_UNKEYED = 'a signing primary with no other scheme, the signer on'
 const CREDNAME_UNKEYED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
   'kotlin', 'rust', 'c', 'elixir', 'ocaml']
 
+// A project whose config starts the secrets feature: the provider's variable
+// is set, so a client built with no credential sends one, or, where the project
+// requires it, is built all the same. The keyless test has nothing to prove
+// there and skips, saying why. Only its step runs.
+const CREDNAME_RESOLVED = 'an API whose project requires the credential, and starts the secrets feature'
+const CREDNAME_RESOLVED_ENV = { DEMO_APIKEY: 'ENVKEY01' }
+
+// Where that step runs the construction suite alone: ocaml's and clojure's run
+// every suite of the SDK.
+const CREDNAME_RESOLVED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
+  'kotlin', 'scala', 'rust', 'c', 'cpp', 'csharp', 'swift', 'zig', 'elixir']
+
+const credNameResolved = (required: string) => `
+main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key'${required} }
+main: kit: feature: secrets: config: options: { active: true, providers: [{ kind: 'env', prefix: 'DEMO_' }] }
+`
+
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -10018,6 +10094,22 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     unkeyed: true,
     lanes: CREDNAME_UNKEYED_LANES,
   },
+  {
+    name: CREDNAME_RESOLVED,
+    extra: credNameResolved(', required: true'),
+    names: 'apikey',
+    features: ['test', 'log', 'secrets'],
+    resolved: true,
+    lanes: CREDNAME_RESOLVED_LANES,
+  },
+  {
+    name: 'an API whose project starts the secrets feature',
+    extra: credNameResolved(''),
+    names: 'apikey',
+    features: ['test', 'log', 'secrets'],
+    resolved: true,
+    lanes: CREDNAME_RESOLVED_LANES,
+  },
 ]
 
 // What each SDK's keyless construction test prints once it has passed: the
@@ -10031,13 +10123,21 @@ const KEYLESS_REFUSED = /keyless: refused without username, password/
 // each value given where an option takes a map, rather than filling defaults.
 const CONTAINER_REFUSED = /construction: refused [1-9]\d* value\(s\) given where a map is expected/
 
+// What it and the 401 test print in place of all that where the config starts
+// the secrets feature, and nothing of what they print once passed.
+const KEYLESS_RESOLVED = /keyless: skipped, the secrets feature resolves the credential/g
+
+function keylessResolved(seen: string): boolean {
+  return 2 <= (seen.match(KEYLESS_RESOLVED) ?? []).length && !/keyless: (sent|refused|401)\b/.test(seen)
+}
+
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
-// often its own header under the scheme's name went out, read bare, or was
-// removed. A header scheme must count two.
+// often its own header under the scheme's name, in either case, went out, gave
+// way to the client's credential, and read bare. A header scheme must count six.
 function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
-  const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
+  const counted = 'sent 4, replaced 2, bare 6'
   const [first, ...rest] = model.names.split(' and ')
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
@@ -10048,6 +10148,14 @@ function keyless401(model: { names: string, required?: boolean, header?: boolean
     ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
       (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
   ]
+}
+
+// What the same suite prints once a client has renamed its credential's header:
+// how often the caller's own, under either name in either case, went out where
+// the client placed no credential, and gave way to one it placed.
+function renamedHeader(model: { required?: boolean }): RegExp {
+  return new RegExp("renamed: the caller's header went out " + (model.required ? 4 : 8) +
+    ' time\\(s\\) and gave way 4 time\\(s\\)')
 }
 
 // The models a lane with no prepareAuth step runs its keyless test under.
@@ -10301,7 +10409,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => pytest(['test/test_construction.py', '-q', '-s']),
+        cmd: () => pytest(['test/test_construction.py', '-q', '-s', '-rs']),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10337,17 +10445,17 @@ const CREDNAME_LANES: CredNameLane[] = [
   },
   {
     target: 'php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     steps: [
       {
         name: 'the pipeline suite',
-        cmd: () => phpunit(['--filter', 'prepare_auth', 'test/PipelineTest.php']),
+        cmd: () => phpunitViaComposer(['--filter', 'prepare_auth', 'test/PipelineTest.php']),
         ran: /OK \([1-9]\d* tests?/,
       },
       {
         name: 'the corpus prepareAuth section',
         corpus: true,
-        cmd: () => phpunit(['--filter', 'test_prepare_auth_basic', 'test/PrimaryUtilityTest.php']),
+        cmd: () => phpunitViaComposer(['--filter', 'test_prepare_auth_basic', 'test/PrimaryUtilityTest.php']),
         // phpunit names a skip's reason only under a flag its versions spell
         // differently, so the test prints it. A primary that encodes or signs
         // the key a case sends as given skips, naming why, as ts's runner does.
@@ -10359,7 +10467,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => phpunit(['test/ConstructionTest.php']),
+        cmd: () => phpunitViaComposer(['test/ConstructionTest.php']),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10789,7 +10897,7 @@ const CREDNAME_LANES: CredNameLane[] = [
   {
     target: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    only: KEYLESS_MODELS,
+    only: [...KEYLESS_MODELS, CREDNAME_RESOLVED],
     steps: [
       {
         name: 'the keyless construction test',
@@ -10997,7 +11105,8 @@ describe('generated auth tests discover the credential name', () => {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
       if (null != lane.only && !lane.only.includes(model.name)) continue
       const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
-        !(model.signs && !step.corpus && !step.builds && !step.pinned))
+        !(model.signs && !step.corpus && !step.builds && !step.pinned) &&
+        !(model.resolved && !step.keyless && !step.builds))
       if (model.signs && !steps.some((step) => step.corpus || step.pinned)) continue
 
     test(lane.target + ': ' + model.name,
@@ -11022,7 +11131,8 @@ describe('generated auth tests discover the credential name', () => {
         for (let at = 0; at < steps.length; at++) {
           const step = steps[at]
           const cmd = cmds[at]!
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+          const ran = run(cmd.bin, cmd.args, sdkroot, !model.resolved ? cmd.env
+            : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
 
           if (ran.unlaunchable) {
             return t.skip(lane.target + ': the toolchain could not be started ' +
@@ -11049,15 +11159,24 @@ describe('generated auth tests discover the credential name', () => {
             ' compares with nil through assert_equal for ' + model.name + ':\n' + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.keyless && model.resolved) {
+            ok(keylessResolved(seen), lane.target + ': ' + step.name + ' did not skip its two ' +
+              'tests, saying that the secrets feature resolves the credential:\n' + tail(ran.out))
+            continue
+          }
           if (step.keyless) {
             const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-            for (const said of keyless401({ ...model, header: /\bin: 'header'/.test(model.extra) })) {
+            const header = /\bin: 'header'/.test(model.extra)
+            for (const said of keyless401({ ...model, header })) {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
+            ok(!header || renamedHeader(model).test(seen), lane.target + ': ' + step.name + ' did not ' +
+              "report the caller's header beside a renamed one (" + renamedHeader(model).source + '):\n' +
+              tail(ran.out))
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
@@ -11258,24 +11377,32 @@ describe('data() without a credential, as the SDK it wraps', () => {
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
   after(() => { if ('' !== tmp) removeTree(tmp) })
 
-  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name) || m.public)) {
+  for (const model of CREDNAME_MODELS.filter((m) =>
+    KEYLESS_MODELS.includes(m.name) || m.public || m.resolved)) {
     test('py-data: data() without a credential, ' + model.name, async (t) => {
       const cmd = pytest(['test/test_keyless.py', '-q', '-s', '-rs'])
       if (null == cmd) return t.skip('no python with pytest here')
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
-      const root = Path.join(tmp, model.required ? 'required' : model.public ? 'public' : 'open')
-      removeTree(root)
+      const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
       await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
-      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
+      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
+        : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
       ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
-      const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
       for (const said of ran.out.match(/keyless: [^\n]*/g) ?? ['no keyless line']) {
         t.diagnostic('py-data: ' + said)
       }
-      ok(line.test(ran.out), 'py-data: data() did not report ' +
-        (model.required ? 'refusing' : 'sending no credential for') +
-        ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      if (model.resolved) {
+        ok(1 === (ran.out.match(KEYLESS_RESOLVED) ?? []).length && !/keyless: (sent|refused)\b/.test(ran.out),
+          'py-data: data() without a credential did not skip, saying that the secrets feature ' +
+          'resolves it:\n' + tail(ran.out))
+      }
+      else {
+        const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+        ok(line.test(ran.out), 'py-data: data() did not report ' +
+          (model.required ? 'refusing' : 'sending no credential for') +
+          ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      }
       for (const exempt of dataExempt(model)) {
         ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
       }
@@ -11476,6 +11603,18 @@ main: kit: info: scheme: {
 main: kit: info: requirement: [ [ 'api_email', 'api_key' ] ]
 main: kit: config: auth: active: true
 `,
+  },
+  // A project that starts the secrets feature: what its chain resolved stays
+  // on the feature, which a client of some targets holds by name.
+  {
+    name: 'header',
+    server: 'the secrets feature started by the project',
+    extra: `
+main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
+` + SECRETS_STARTED,
+    features: [...CLEAN_FEATURES, 'secrets'],
+    dir: '-secrets',
+    records: 3,
   },
   // An API that declares no scheme: the client takes no credential option,
   // and its errors still quote the credential canary.
@@ -12356,6 +12495,14 @@ type ConcurrencyLane = {
 
 type SuiteRun = { build?: 'tsan' | 'race' | 'plain', why?: string, ran: Run }
 
+// What each suite prints of requests whose deadline passed with the attempt
+// still open: the caller sees nothing that attempt wrote, and its cost is
+// charged to the operation that sent it.
+const ABANDONED_WRITES =
+  /\btimeout: [1-9]\d* abandoned attempt\(s\), 0 write\(s\) seen by the caller\s*$/m
+const ABANDONED_COST =
+  /\bcost: ([1-9]\d*) timed out request\(s\) charged \1 attempt\(s\) to their operation, 0 to _\.direct\s*$/m
+
 // Room for a report's access, location, mutex and thread-creation stacks.
 const RACE_REPORT_LINES = 200
 
@@ -12544,10 +12691,12 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 7 tests, 7 checks, 0 failures/,
+    /concurrency_test: 9 tests, 14 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+    ABANDONED_WRITES,
+    ABANDONED_COST,
   ],
   race: CPP_TSAN_REPORT,
 }
@@ -12605,8 +12754,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRequestsSurviveRegistration\b/m,
       /^\s*Passed \S*\.ConcurrencyTestModeTest\.ConcurrentTestModeRequests\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
-      /^\s*Total tests: 6\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
+      /^\s*Total tests: 8\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12628,7 +12781,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentTestModeRequests /m,
       /^--- PASS: TestConcurrentStreams /m,
       /^--- PASS: TestConcurrentFeatures /m,
+      /^--- PASS: TestConcurrentAbandonedAttempt /m,
+      /^--- PASS: TestConcurrentAbandonedCost /m,
       /: features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     race: GO_RACE_REPORT,
   },
@@ -12646,8 +12803,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12663,8 +12822,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="6" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="8" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     report: (sdkroot) => {
       const dir = Path.join(sdkroot, 'build', 'test-results', 'test')
@@ -12686,7 +12847,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     // The concurrency checks, and the shared config check that ends every
     // report.
-    ran: [/CONCURRENCY PASS 7 {2}FAIL 0/, /^features: ran ([1-9]\d*) of \1$/m],
+    ran: [
+      /CONCURRENCY PASS 10 {2}FAIL 0/,
+      /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+    ],
   },
   CPP_CONCURRENCY_LANE,
   // Where no scheme takes the user and the pass, neither is registered. Not a
@@ -12698,10 +12864,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 7 tests, 7 checks, 0 failures/,
+      /concurrency_test: 9 tests, 14 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     race: /^ {2}FAIL \[/,
   },
@@ -12749,8 +12917,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /^concurrency: 5 check\(s\), 0 failed$/m,
+      /^concurrency: 7 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12779,12 +12949,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test concurrent first requests buy one token and are each signed once \(/,
       /\* test concurrent first requests share one failed purchase \(/,
       /\* test the lock server outlives the application of the process that started it \(/,
+      /\* test concurrent: an abandoned attempt leaves its call alone \(/,
+      /\* test concurrent: an abandoned attempt is charged to its operation \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
       /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
       /\block: the server outlived its starter's application$/m,
-      exunitPassed('7'),
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+      exunitPassed('9'),
     ],
   },
   {
@@ -12807,7 +12981,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
-      /Executed 5 tests, with 0 failures/,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+      /Executed 7 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -12918,7 +13094,7 @@ describe('the cpp concurrency lane', () => {
   const RACE = 'WARNING: ThreadSanitizer: data race (pid=8672)'
   const ASLR = 'WARNING: ThreadSanitizer: memory layout is incompatible, possibly due to ' +
     'high-entropy ASLR.'
-  const PASSED = 'concurrency_test: 7 tests, 7 checks, 0 failures'
+  const PASSED = 'concurrency_test: 9 tests, 14 checks, 0 failures'
   const FAILED = 'the concurrency test FAILED against the generated cpp SDK:'
   const failed = (out: string): Run => ({ ok: false, out, unlaunchable: false, timedOut: false })
   const cpp = CONCURRENCY_LANES.find((lane) => 'cpp' === lane.target)!
@@ -13891,6 +14067,8 @@ describe('the feature suite runs from a generated SDK', () => {
       }
       strictEqual(tapRan(ran.out, 'abort'), FEATURE_SUITE_ABORT_TESTS,
         lane.target + ': not every abort test ran in the generated feature suite:\n' + tail(ran.out))
+      ok(ABANDONED_COST.test(ran.out), lane.target +
+        ': no timed out request was charged to its operation:\n' + tail(ran.out))
       strictEqual(tapRan(ran.out, 'action-keys'), FEATURE_SUITE_ACTION_KEY_TESTS,
         lane.target + ': not every action-key test ran in the generated feature suite:\n' +
         tail(ran.out))
@@ -14149,6 +14327,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
+      ownHeader(lane.target, ran.out)
       const skipped = otherSkips(lane.target, ran.out, sdkroot)
       if (null != skipped) {
         deepStrictEqual(skipped, [], lane.target + ': secrets cases skipped with auth on:\n' + tail(ran.out))
@@ -16131,6 +16310,15 @@ function unseededFile(readme: string): string {
   return '\n' + copy + '\n'
 }
 
+// A copy of the README's test-mode example whose mock client holds the record
+// under another key than the one its load names.
+function unseededMock(readme: string): string {
+  const example = /### Use test mode\n[\s\S]*?(```[a-z]+\n[\s\S]*?```)/.exec(readme)?.[1] ?? ''
+  const copy = example.replace('test01', 'test_none')
+  ok(1 < example.split('test01').length - 1, 'the README has no test-mode example that seeds and loads a record:\n' + example)
+  return '\n' + copy + '\n'
+}
+
 
 // Lane rows that fail on a known defect, keyed `<target> <model>`, each with
 // the catalogue id of its fix. A row is pending until that fix lands.
@@ -16291,24 +16479,30 @@ describe('the README examples run for a slug carrying the word client', () => {
           'export job file example', FILE_EXAMPLE)
       })
 
-    // The seed is the suite's own, so a file example that ends in a 404 is a defect.
-    test(lane.target + ': the README examples fail for a file example whose record is not seeded', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target + '-unseeded-file', lane.target)
-      const files = await generateTo(lane.target, sdkroot, matchSlotModel(), undefined,
-        { name: README_SLUG, top: true })
-      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+    // The seed is the suite's own for a file example, and the block's for a mock client it makes.
+    for (const [what, dir, extra, unseeded] of [
+      ['a file example whose record is not seeded', '-unseeded-file', matchSlotModel(), unseededFile],
+      ['a mock client that does not seed the record it loads', '-unseeded-mock', soleOp('load', 'STRING'), unseededMock],
+    ] as const) {
+      test(lane.target + ': the README examples fail for ' + what, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + dir, lane.target)
+        const files = await generateTo(lane.target, sdkroot, extra, undefined,
+          { name: README_SLUG, top: true })
+        Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseeded(String(files['README.md'])))
 
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      if (ran.unlaunchable) {
-        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
-      }
-      ok(!ran.ok && /\b404\b/.test(ran.out), lane.target + ': the README examples passed a file example ' +
-        'that ends in a 404:\n' + tail(ran.out, 60))
-    })
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(!ran.ok && /\b404\b/.test(ran.out) && /_none\b/.test(ran.out),
+          lane.target + ': the README examples passed ' + what +
+          ':\n' + tail(ran.out, 60))
+      })
+    }
 
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
       { todo: README_PENDING[lane.target + ' basic-templated'] }, async (t) => {
@@ -17062,6 +17256,89 @@ function swiftExample(block: DocBlock, i: number, imports: string[]): string {
     ''].join('\n')
 }
 
+// One Java class per block, so no import reaches another block: the page's
+// first imports and the block's own, which are valid at file scope only.
+function javaExample(block: DocBlock, i: number, imports: string[]): string {
+  const isImport = (l: string) => /^import\s+[\w.]+;\s*$/.test(l)
+  const lines = block.code.split('\n')
+  const body = lines.filter((l) => !isImport(l))
+  const given = givenNames(body.join('\n'),
+    (name) => new RegExp('^\\s*[\\w.<>?,\\[\\] ]+\\s' + name + '\\s*=', 'm'))
+  return ['package readme;', '', ...new Set([...imports, ...lines.filter(isImport)]), '',
+    '// ' + block.doc + ':' + block.line,
+    'final class ' + docKey(block.doc) + 'Example' + i + ' {',
+    '  static void run() {',
+    ...given.map((name) => '    ' + ('client' === name
+      ? 'DemoSDK client = DemoSDK.testSDK(null, null);'
+      : 'java.util.Map<String, Object> ' + name + ' = null;')),
+    ...body,
+    '  }',
+    '}',
+    ''].join('\n')
+}
+
+// One Kotlin file per block, as for java.
+function kotlinExample(block: DocBlock, i: number, imports: string[]): string {
+  const isImport = (l: string) => /^import\s+[\w.]+\s*$/.test(l)
+  const lines = block.code.split('\n')
+  const body = lines.filter((l) => !isImport(l))
+  const given = givenNames(body.join('\n'), (name) => new RegExp('\\b(?:val|var)\\s+' + name + '\\b'))
+  return ['package readme', '', ...new Set([...imports, ...lines.filter(isImport)]), '',
+    '// ' + block.doc + ':' + block.line,
+    'fun ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() {',
+    ...given.map((name) => '    ' + ('client' === name
+      ? 'val client = DemoSDK.testSDK(null, null)'
+      : 'val ' + name + ': MutableMap<String, Any?>? = null')),
+    ...body,
+    '}',
+    ''].join('\n')
+}
+
+// A go block's import statements, of one line or a group, and the rest of it.
+function goImports(code: string): { specs: string[], body: string[] } {
+  const specs: string[] = []
+  const body: string[] = []
+  let group = false
+  for (const line of code.split('\n')) {
+    const text = line.trim()
+    if (group) {
+      group = ')' !== text
+      if (group && '' !== text) specs.push(text)
+    }
+    else if (/^import\s/.test(line)) {
+      group = 'import (' === text
+      if (!group) specs.push(text.replace(/^import\s+/, ''))
+    }
+    else {
+      body.push(line)
+    }
+  }
+  return { specs, body }
+}
+
+// go refuses an unused import and an unused variable, so a block that shows no
+// import takes those of its page that it uses, and what a block declares at
+// its top level is kept used.
+function goExample(block: DocBlock, i: number, page: string[]): string {
+  const { specs, body } = goImports(block.code)
+  const code = body.map((l) => l.replace(/\/\/.*$/, '')).join('\n')
+  const used = (spec: string) =>
+    new RegExp('\\b' + /(\w+)"?$/.exec(spec.split(' ')[0])![1] + '\\.').test(code)
+  const imports = 0 < specs.length ? specs : page.filter(used)
+  const declared = [...new Set([...code.matchAll(/^(\w+(?:, \w+)*) :=/gm)]
+    .flatMap((m) => m[1].split(', ')).filter((name) => '_' !== name))]
+  return ['package readme', '',
+    ...(0 === imports.length ? [] : ['import (', ...imports.map((spec) => '    ' + spec), ')', '']),
+    '// ' + block.doc + ':' + block.line,
+    'func ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() {',
+    ...givenNames(code, (name) => new RegExp('^[\\w, ]*\\b' + name + '\\b[\\w, ]* :=', 'm'))
+      .map((name) => '    ' + ('client' === name ? 'client := given()' : 'var ' + name + ' map[string]any')),
+    ...body,
+    ...declared.map((name) => '    _ = ' + name),
+    '}',
+    ''].join('\n')
+}
+
 // A clojure block's top-level forms, each with the comments and blank lines
 // before it, so the forms that load code can be run ahead of the rest.
 function clojureForms(code: string): { lead: string, form: string }[] {
@@ -17147,7 +17424,8 @@ const DOC_LANES: {
   target: string,
   fence: string,
   needs: string,
-  // A build.zig.zon entry is shown in a zig block, and is not zig source.
+  // A block in the language that is no program: a build.zig.zon entry in a
+  // zig block, or go's signature of a function.
   manifest?: (block: DocBlock) => boolean,
   // How the steps of one section join into one program.
   join?: string,
@@ -17437,6 +17715,95 @@ const DOC_LANES: {
       }]
     },
   },
+  {
+    target: 'java',
+    fence: 'java',
+    needs: 'javac',
+    bogus: 'client.noSuchMethod();',
+    handle: /\b(?!client\b)\w+\.binary\(/,
+    compile: (sdkroot, blocks) => {
+      const javac = toolchain('javac')
+      if (null == javac) return null
+      const dir = Path.join(sdkroot, '_readme')
+      Fs.mkdirSync(dir, { recursive: true })
+      for (const doc of DOC_PAGES) {
+        const imports = pageImports(blocks, doc, /^import\s/)
+        blocks.filter((b) => b.doc === doc).forEach((block, i) => {
+          Fs.writeFileSync(Path.join(dir, docKey(doc) + 'Example' + i + '.java'), javaExample(block, i, imports))
+        })
+      }
+      const sources = listFiles(sdkroot, '.java').map((f) => Path.relative(sdkroot, f).split(Path.sep))
+        .filter((parts) => 'test' !== parts[0]).map((parts) => parts.join('/'))
+      Fs.writeFileSync(Path.join(dir, 'sources'), sources.join('\n'))
+      return [{
+        label: 'every java example', bin: javac,
+        args: ['-Xmaxerrs', '1000', '-d', '_readme/classes', '@_readme/sources'],
+      }]
+    },
+  },
+  {
+    target: 'kotlin',
+    fence: 'kotlin',
+    // gradle hangs on windows rather than failing, as the other kotlin lanes note.
+    needs: 'usable gradle',
+    bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
+    compile: (sdkroot, blocks) => {
+      const gradle = toolchain('gradle')
+      if ('win32' === process.platform || null == gradle) return null
+      const dir = Path.join(sdkroot, '_readme')
+      Fs.mkdirSync(dir, { recursive: true })
+      for (const doc of DOC_PAGES) {
+        const imports = pageImports(blocks, doc, /^import\s/)
+        blocks.filter((b) => b.doc === doc).forEach((block, i) => {
+          Fs.writeFileSync(Path.join(dir, docKey(doc) + 'Example' + i + '.kt'), kotlinExample(block, i, imports))
+        })
+      }
+      Fs.appendFileSync(Path.join(sdkroot, 'build.gradle.kts'),
+        '\nsourceSets["main"].kotlin.srcDir("_readme")\n')
+      return [{
+        label: 'every kotlin example', bin: gradle, timeoutMs: 15 * 60 * 1000,
+        args: ['--console=plain', 'compileKotlin'],
+      }]
+    },
+  },
+  {
+    target: 'go',
+    fence: 'go',
+    needs: 'go',
+    manifest: (block) => /^func [^{]*$/.test(block.code.trim()),
+    bogus: 'client.NoSuchMethod()',
+    handle: /\w+\.Binary\(/,
+    compile: (sdkroot, blocks) => {
+      const go = toolchain('go')
+      if (null == go) return null
+      const module = /^module (.+)$/m.exec(Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8'))![1]
+      const packages = ['./_readme/examples']
+      const write = (name: string, source: string) => {
+        const file = Path.join(sdkroot, '_readme', name)
+        Fs.mkdirSync(Path.dirname(file), { recursive: true })
+        Fs.writeFileSync(file, source)
+      }
+      write('examples/given.go', ['package readme', '', 'import sdk "' + module + '"', '',
+        'func given() *sdk.DemoSDK { return sdk.TestSDK(nil, nil) }', ''].join('\n'))
+      for (const doc of DOC_PAGES) {
+        const own = blocks.filter((b) => b.doc === doc)
+        const page = own.map((b) => goImports(b.code).specs).find((specs) => 0 < specs.length) || []
+        own.forEach((block, i) => {
+          const name = docKey(doc).toLowerCase() + '_' + i
+          if (/^package main$/m.test(block.code)) {
+            packages.push('./_readme/' + name)
+            write(name + '/main.go', block.code + '\n')
+          }
+          // Imports alone are the page's, compiled in each example that uses them.
+          else if ('' !== goImports(block.code).body.join('').trim()) {
+            write('examples/' + name + '.go', goExample(block, i, page))
+          }
+        })
+      }
+      return [{ label: 'every go example', bin: go, args: ['build', '-gcflags=-e', ...packages] }]
+    },
+  },
 ]
 
 
@@ -17473,7 +17840,8 @@ function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void
 }
 
 
-describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and clojure examples compile', () => {
+describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure, java, kotlin and go ' +
+  'examples compile', () => {
 
   let tmp = ''
 
@@ -17601,6 +17969,8 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
 // arrives; one without prints what its transport is given.
 type ProbeLane = {
   target: string
+  // The tag of its README's code blocks, where that is not the target's name.
+  fence?: string
   // The name its tests take, where a target has more than one lane.
   label?: string
   ready: () => string | null
@@ -17644,6 +18014,7 @@ const PROBE_LANES: ProbeLane[] = [
   },
   {
     target: 'py',
+    fence: 'python',
     ready: () => null == mediaPython() ? 'no python toolchain' : null,
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.py', probe.source.py)
@@ -17652,6 +18023,7 @@ const PROBE_LANES: ProbeLane[] = [
   },
   {
     target: 'rb',
+    fence: 'ruby',
     ready: () => null == toolchain('ruby') ? 'no ruby toolchain' : null,
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.rb', probe.source.rb)
@@ -18553,6 +18925,31 @@ describe('probes driven through a generated SDK', () => {
       strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
     })
 
+    if (null == lane.label) {
+      test(name + ': both test-mode examples of its READMEs load the record they seed, as printed',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+
+          const sdkroot = Path.join(tmp, name + '-examples', name)
+          await generateTo(lane.target, sdkroot, soleOp('load'), undefined, { top: true })
+          const examples = [
+            readmeBlock(Path.join(sdkroot, '..', 'README.md'), '## Offline unit testing', lane.fence ?? name),
+            readmeBlock(Path.join(sdkroot, 'README.md'), '### Use test mode', lane.fence ?? name),
+          ]
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'example', source: exampleProbes(examples) })
+
+          if (ran.unlaunchable) {
+            return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, name + ': an example failed:\n' + examples.join('\n\n') + '\n' + tail(ran.out, 60))
+          deepStrictEqual(exampleRecords(ran.out), [true, true],
+            name + ': an example printed no record it seeds:\n' + tail(ran.out))
+        })
+    }
+
     test(lane.target + ': a body that is not JSON names its status, type, agent and preview',
       async (t) => {
         const missing = lane.ready()
@@ -19034,19 +19431,8 @@ const CODEC_LANES: CodecLane[] = [
   {
     target: 'php',
     runner: 'test/CodecTest.php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
-    command: () => {
-      const php = toolchain('php')
-      if (null == php) return null
-      const phar = process.env.PHPUNIT
-      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
-        return { bin: php, args: [phar, '--no-configuration', Path.join('test', 'CodecTest.php')] }
-      }
-      const phpunit = toolchain('phpunit')
-      return null == phpunit
-        ? null
-        : { bin: phpunit, args: ['--no-configuration', Path.join('test', 'CodecTest.php')] }
-    },
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer([Path.join('test', 'CodecTest.php')]),
   },
   {
     target: 'go',
@@ -19584,20 +19970,18 @@ const FILEFLOW_LANES: FileFlowLane[] = [
   },
   {
     target: 'php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     prepare: () => null,
     command: () => {
       const php = toolchain('php')
-      if (null == php) return null
-      const phar = process.env.PHPUNIT
-      const phpunit = null != phar && '' !== phar && Fs.existsSync(phar) ? [php, phar] : [toolchain('phpunit')]
-      if (null == phpunit[0]) return null
+      const cmd = phpunitViaComposer([])
+      if (null == php || null == cmd) return null
       // A run per file: an older PHPUnit takes one test file a run.
       return {
         bin: php,
         args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
-          '" --no-configuration " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
-          phpunit.map((p) => "'" + p + "'").join(' '),
+          '" " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
+          [cmd.bin, ...cmd.args].map((p) => "'" + p + "'").join(' '),
           ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
       }
     },
@@ -20643,20 +21027,10 @@ const BINARY_LANES: BinaryLane[] = [
   {
     target: 'php',
     runner: 'test/feature/binary/BinaryTest.php',
-    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     core: /^utility\/Binary\.php$/,
     prepare: () => null,
-    command: () => {
-      const php = toolchain('php')
-      if (null == php) return null
-      const suite = Path.join('test', 'feature', 'binary', 'BinaryTest.php')
-      const phar = process.env.PHPUNIT
-      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
-        return { bin: php, args: [phar, '--no-configuration', suite] }
-      }
-      const phpunit = toolchain('phpunit')
-      return null == phpunit ? null : { bin: phpunit, args: ['--no-configuration', suite] }
-    },
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'binary', 'BinaryTest.php')]),
     probe: (sdkroot) => {
       Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
         "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))

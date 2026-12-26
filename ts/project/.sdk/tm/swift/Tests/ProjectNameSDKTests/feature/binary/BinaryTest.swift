@@ -3087,6 +3087,46 @@ final class BinaryTest: XCTestCase {
           try check(caller.streamStatus == .closed, "the caller's stream was not closed")
         }
 
+        add("a read that lands after its call has ended is not reported") { _ in
+          let asked = DispatchSemaphore(value: 0)
+          let land = DispatchSemaphore(value: 0)
+          let landed = DispatchSemaphore(value: 0)
+          let early: SystemFetch = { _, def in
+            let body = gp(def, "body").asNative as? () throws -> Data?
+            Thread.detachNewThread {
+              _ = try? body?()
+              _ = try? body?()
+              landed.signal()
+            }
+            _ = asked.wait(timeout: .now() + 30)
+            return jsonReply(413, "{}")
+          }
+          let sdk = supplied(early)
+          let reads = Tally()
+          let held: () throws -> Data? = {
+            reads.add()
+            if reads.value == 2 {
+              asked.signal()
+              _ = land.wait(timeout: .now() + 30)
+            }
+            return Data(count: 1024)
+          }
+          let reports = Tally()
+          let progress: (VMap) -> Void = { _ in reports.add() }
+          let err = refused {
+            _ = try handleOf(sdk, write).h.put(try BinarySource.stream(sdk, held), nil,
+              vm(("progress", .nat(progress))))
+          }
+          try check(err?.status == 413, seenIn(err))
+          let during = reports.value
+          // Reports come at most ten a second.
+          Thread.sleep(forTimeInterval: 0.15)
+          land.signal()
+          _ = landed.wait(timeout: .now() + 30)
+          try check(during == 1 && reports.value == 1,
+            "\(during) report(s) by the end of the call, \(reports.value) in all")
+        }
+
         add("H19: a slow transport holds the upload back") { _ in
           let produced = Tally()
           final class Seen {
