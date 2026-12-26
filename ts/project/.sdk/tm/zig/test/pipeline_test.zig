@@ -1359,8 +1359,8 @@ test "construction keyless 401" {
     // and the refusal names no option. A set of several schemes has no one name.
     const first = firstSet();
     const scheme = if (first == .object) fh.schemes_of(first)[0] else h.jo(&.{.{ "auth", h.getp(options, "auth") }});
-    const unnamed = 0 == (h.get_str(h.getp(scheme, "auth"), "name") orelse "").len;
-    if (1 < fh.schemes_of(first).len or (unnamed and 0 == needs.len)) {
+    const sent_name: []const u8 = h.get_str(h.getp(scheme, "auth"), "name") orelse "";
+    if (1 < fh.schemes_of(first).len or (0 == sent_name.len and 0 == needs.len)) {
         std.debug.print("keyless: 401 with the caller's own credential: none, the first set has no one name\n", .{});
         return;
     }
