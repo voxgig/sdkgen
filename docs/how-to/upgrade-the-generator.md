@@ -6685,10 +6685,14 @@ program in another language, for example with `-Duser.language=en` for
 ## Upgrade to 5.7.0
 
 5.7.0 changes how a `ts` or `js` client follows a redirect to a server that
-an operation declares for itself: it keeps the client's credential, as a
-redirect on one origin does, as
-[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server)
-describes.
+an operation declares for itself, and one `rust` call. Most projects need do
+nothing beyond [the safe path](#the-safe-path). Read the part that names
+your project:
+
+| Your project | Read |
+| --- | --- |
+| has a `ts` or `js` SDK of an API that redirects between its servers | [Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server) |
+| sends a raw body from a `rust` SDK | [Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused) |
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -6711,6 +6715,25 @@ drew it. A hop to any other origin goes without them as before, and a
 The operation is still sent to the client's base. A model that an apidef
 older than 11.0.0 built declares no such servers, and the client generated
 from it behaves as before.
+
+### Expect a `rust` raw body that is not bytes to be refused
+
+A `rust` SDK carries bytes as a list of byte values, the whole numbers from
+0 to 255 that `bytes_value` makes, since its `Value` has no type of its own
+for bytes. Before 5.7.0, a raw body given as a list that held any other
+value, such as `256`, `-1` or `1.5`, went out as a request with no body,
+and the call answered as if the body had gone. From 5.7.0 the call fails
+before anything is sent, with the code `binary_source_refused` and a
+message that names the first such item and its index: `The raw body is a
+list, which is sent as bytes, but it holds 256 at index 1, which is not a
+byte (a whole number from 0 to 255).`
+
+The `hmac` feature hashes a body as the transport reads it. Before 5.7.0 a
+`rust` client hashed such a list, or a number or boolean its transport sends
+as nothing, as JSON text. From 5.7.0 it hashes the body the transport sends.
+
+A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
+raw body in every other target, which sends a list as its JSON text.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
