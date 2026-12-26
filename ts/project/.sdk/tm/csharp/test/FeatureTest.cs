@@ -535,6 +535,37 @@ public class FeatureTimeoutTest
         Assert.True(res.Ok, $"expected success: {res.Err}");
     }
 
+    // Many cultures write 1.25 as 1,25, and read 1.25 as 125.
+    [Fact]
+    public void CostFractionsHaveAPoint()
+    {
+        if (Fh.SkipWithout("cost")) return;
+        FetcherFunc server = (_, _, _) => Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+            new Dictionary<string, object?> { ["x-cost"] = "1.25" });
+        var h = Fh.Make(server, (new CostFeature(), new Dictionary<string, object?>
+        {
+            ["header"] = "x-cost", ["perUnit"] = 1, ["budget"] = 2.5, ["onBudget"] = "deny",
+        }));
+        var was = System.Globalization.CultureInfo.CurrentCulture;
+        // Made by hand, since a machine without ICU knows no culture by name.
+        var comma = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        comma.NumberFormat.NumberDecimalSeparator = ",";
+        comma.NumberFormat.NumberGroupSeparator = ".";
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = comma;
+            h.Op(new FhOpSpec { Op = "load" });
+            h.Op(new FhOpSpec { Op = "load" });
+            var res = h.Op(new FhOpSpec { Op = "load" });
+            Assert.Equal("cost_budget", Fh.ErrCode(res.Err));
+            Assert.Contains("Cost budget of 2.5 USD is spent (2.5 USD used)", res.Err!.Message);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = was;
+        }
+    }
+
     // The attempt the deadline gave up on is priced with no answer to read.
     [Fact]
     public void CostNamesTheSourceOfAnAnsweredAttempt()

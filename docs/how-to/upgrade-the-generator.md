@@ -6137,6 +6137,45 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
+## Upgrade to 5.6.0
+
+### Send the same request in every language
+
+Seven targets let the language of the machine change what an SDK sends, reads
+and hides. In German and in many other languages the number 2.5 is written
+`2,5`, and in Turkish and Azerbaijani the small letter of `I` is `ı`, so a name
+in capitals was read as another name. `clojure`, `csharp`, `java` and `scala`
+take their language from the system. `c`, `cpp` and `lua` do so only in a program
+that asks for it, with `setlocale(LC_ALL, "")` or `os.setlocale("")`.
+
+Each of them now folds names, writes and reads numbers, and puts names in order
+in the same way on every machine. These are the changes you can notice:
+
+| Target | Before | Now |
+| --- | --- | --- |
+| `c`, in German | a header given the number 2.5 was sent as `2,5`, and a price of `0.25` in a response header counted as 0 | `2.5`, and 0.25 |
+| `lua`, in German | a query parameter given the number 2.5 was sent as `2,5` | `2.5` |
+| `lua`, in every language | a number in a header or a query had 14 digits at most | as many digits as the number needs |
+| `cpp` and `scala`, in Turkish | the value of a key such as `AUTHORIZATION`, written in capitals, was not masked in logs and errors | masked |
+
+The message that refuses a call over the budget of the `cost` feature now writes
+both amounts with a point in every language. In German, `c`, `cpp`, `csharp`,
+`java` and `lua` wrote a comma. `c`, `cpp` and `lua` also rounded the amounts, in
+every language, and now write them in full. A test of your own that compares the
+whole message can need the new text.
+
+A feature or a component of your own that changes a name's case or writes a
+number still follows the machine. In `c`, `cpp` and `lua`, call the helpers in
+`core/ascii.h`, `core/ascii.hpp` and `utility/ascii.lua` instead. On the JVM pass
+`Locale.ROOT`, and in `csharp` pass `CultureInfo.InvariantCulture`.
+
+The validation library inside a `c`, `cpp`, `lua` or `clojure` SDK still reads
+its own type names by the language of the machine. So in Turkish, no `c`, `lua`
+or `clojure` client can be created, nor a `cpp` client that sets the options of
+a feature. Until a later release brings the corrected library, start such a
+program in another language, for example with `-Duser.language=en` for
+`clojure`, or without its call of `setlocale`.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

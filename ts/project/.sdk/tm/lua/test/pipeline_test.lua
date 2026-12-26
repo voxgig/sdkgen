@@ -610,6 +610,12 @@ describe("pipeline", function()
       assert.are.equal("base-/p", url_for("base-", "p"))
     end)
 
+    -- Many locales write 2.5 as 2,5.
+    it("writes a fraction with a point, whatever the locale", function()
+      assert.are.equal("https://api.test/?rate=2.5", url_for("https://api.test", "", { rate = 2.5 }))
+      assert.are.equal("https://api.test/?rate=0.1", url_for("https://api.test", "", { rate = 0.1 }))
+    end)
+
     -- With no origin in the base, a path that starts with // names a host.
     it("sends a followed link as written, and names no host", function()
       assert.are.equal("http://h/v1//a", url_for("http://h", "/v1//a", nil, true))

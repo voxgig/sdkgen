@@ -1178,6 +1178,20 @@ describe("feature", function()
         assert.are.same({ calls = 1, amount = 1 }, h.client._cost.ops["api_key_scope.list"])
         assert.are.same({ calls = 1, amount = 1 }, h.client._cost.actors["token-bot"])
       end)
+
+      -- Many locales write 1.25 as 1,25.
+      it("cost: a price and a budget keep their point in every locale", function()
+        local h = make_client({ features = {
+          { name = "cost", options = { header = "x-cost", perUnit = 1, budget = 2.5, onBudget = "deny" } },
+        }, server = recording_server(function()
+          return make_response(200, { ok = true }, { ["x-cost"] = "1.25" })
+        end).server })
+        h.op({ op = "load" })
+        h.op({ op = "load" })
+        local res = h.op({ op = "load" })
+        assert.are.equal("cost_budget", res.error.code)
+        assert.is_truthy(res.error.msg:find("Cost budget of 2.5 USD is spent (2.5 USD used)", 1, true))
+      end)
     end
   end)
 
