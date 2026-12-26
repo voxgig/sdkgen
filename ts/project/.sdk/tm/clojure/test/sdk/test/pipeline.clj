@@ -85,6 +85,29 @@
         (t/is-eq (mget manual "status") 301 "manual status"))
       (finally (.stop server 0)))))
 
+;; A file read whose definition the transport is given twice, as a retry and a
+;; renewed token send it: each time the redirect is followed.
+(defn- redirect-again-check []
+  (let [calls (atom [])
+        answer (fn [status headers]
+                 (vs/jm "status" status "statusText" "X" "headers" headers
+                        "json" (fn [] nil) "body" "" "bytes" (fn [] (byte-array 0)) "unreadable" false))
+        fetch (fn [url fetchdef]
+                (swap! calls conj [url (vs/getprop fetchdef "redirect")])
+                [(if (clojure.string/ends-with? url "/landed") (answer 200 (vs/jm)) (answer 302 (vs/jm "location" "/landed"))) nil])
+        sdk (client/make-sdk (t/at-path (vs/jm "base" "http://again.example.test" "auth" (vs/jm "active" false)
+                                               "system" (vs/jm "fetch" fetch))))
+        ctx (make-ctx sdk "load")
+        fetchdef (vs/jm "method" "GET" "headers" (vs/jm) "transfer" (vs/jm "direction" "read"))]
+    (dotimes [_ 2]
+      (let [[res err] ((core/uget ctx :fetcher) ctx "http://again.example.test/file" fetchdef)]
+        (t/is-eq err nil "error")
+        (t/is-eq (mget res "status") 200 "status")))
+    (t/is-eq @calls (vec (mapcat identity (repeat 2 [["http://again.example.test/file" "manual"]
+                                                     ["http://again.example.test/landed" "manual"]])))
+             "hops")
+    (t/is-false (vs/haskey fetchdef "redirect") "the definition given was changed")))
+
 ;; A listener that records each request, and answers it as `answer` says.
 (defn- origin-server ^com.sun.net.httpserver.HttpServer [^java.util.List seen answer]
   (let [server (com.sun.net.httpserver.HttpServer/create (java.net.InetSocketAddress. "127.0.0.1" 0) 0)]
@@ -212,6 +235,7 @@
                     (t/is-true (not (clojure.string/includes? out "GUARDKEY01")) out))))
 
       (chk "fetcher-redirect" redirect-check)
+      (chk "fetcher-redirect-again" redirect-again-check)
       (chk "fetcher-redirect-credential" #(with-origins redirect-credential-check))
       (chk "fetcher-redirect-same-origin" #(with-origins redirect-same-origin-check))
       (chk "fetcher-redirect-body" #(with-origins redirect-body-check))

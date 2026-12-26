@@ -386,8 +386,11 @@ public class ConcurrencyTest
                 continue;
             }
             // A feature can refuse a request by its shape, as validate refuses a
-            // list missing a required parameter: list an entity it accepts.
-            var accepted = Lister(FeatureClient(name, new Dictionary<string, object?>(options), ""));
+            // list missing a required parameter: list an entity it accepts. The
+            // limit of a slow run is left out, as a busy machine passes it.
+            var probed = "slow" == answer ? new Dictionary<string, object?>()
+                : new Dictionary<string, object?>(options);
+            var accepted = Lister(FeatureClient(name, probed, ""));
             if (null == accepted)
             {
                 Console.WriteLine("features: no entity lists with " + name + " active");

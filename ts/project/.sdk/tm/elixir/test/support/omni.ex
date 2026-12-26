@@ -531,8 +531,21 @@ defmodule ProjectName.Omni do
     path = path_of("feature." <> name <> ".active")
 
     case ProjectName.Option.walk(opts, path) do
-      nil -> true == ProjectName.Option.walk(ProjectName.options(ProjectName.test()), path)
+      nil -> started?(path)
       own -> true == own
+    end
+  end
+
+  # Whether a client that sets no option has the feature on, asked once.
+  defp started?(path) do
+    case :persistent_term.get({__MODULE__, :started, path}, nil) do
+      nil ->
+        on = true == ProjectName.Option.walk(ProjectName.options(ProjectName.test()), path)
+        :persistent_term.put({__MODULE__, :started, path}, on)
+        on
+
+      on ->
+        on
     end
   end
 

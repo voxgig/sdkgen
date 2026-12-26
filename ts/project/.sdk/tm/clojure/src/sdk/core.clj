@@ -3506,10 +3506,10 @@
                         (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
         (let [sys-fetch (option ctx (OPTION "system.fetch"))
               ;; A request that moves a file asks any fetch not to follow,
-              ;; and the hop rule decides each redirect, unless the caller set one.
+              ;; and the hop rule decides each redirect, unless the caller set
+              ;; one. Asked in a copy: a retry sends the same definition again.
               governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
               follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
-          (when (and governed (instance? java.util.Map fetchdef)) (.put ^java.util.Map fetchdef "redirect" "manual"))
           (cond
             (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
                                    trust (tls-trust (option ctx (OPTION "tls.fingerprint"))

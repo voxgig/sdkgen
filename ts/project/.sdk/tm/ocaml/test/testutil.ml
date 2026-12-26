@@ -409,10 +409,21 @@ let rec vacant (node : value) (keys : string list) : bool =
      | held -> rest <> [] && vacant held rest)
   | _ -> false
 
+(* The options of a client that sets none, read once. *)
+let started : value option ref = ref None
+
+let started_options () : value =
+  match !started with
+  | Some options -> options
+  | None ->
+    let options = Sdk_helpers.client_options (Sdk_client.test ()) in
+    started := Some options;
+    options
+
 let turned_on (opts : value) (name : string) : bool =
   let keys = String.split_on_char '.' (path_of ("feature." ^ name ^ ".active")) in
   Sdk_helpers.is_true (match Sdk_option.walk opts keys with
-      | Noval | Null -> Sdk_option.walk (Sdk_helpers.client_options (Sdk_client.test ())) keys
+      | Noval | Null -> Sdk_option.walk (started_options ()) keys
       | own -> own)
 
 (* Options at their paths, with the example of each required one a live client

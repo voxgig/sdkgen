@@ -246,8 +246,10 @@ let feature_requests (name : string) (run : feature_run) : bool =
     false
   | cl ->
     (* A feature can refuse a request by its shape, as validate refuses a list
-     * missing a required parameter: list an entity it accepts. *)
-    let probe = feature_client (Some (name, Sdk_helpers.jo (("active", Bool true) :: run.fr_options))) "" in
+     * missing a required parameter: list an entity it accepts. The limit of a
+     * slow run is left out, as a busy machine passes it. *)
+    let probed = if run.fr_answer = "slow" then [] else run.fr_options in
+    let probe = feature_client (Some (name, Sdk_helpers.jo (("active", Bool true) :: probed))) "" in
     match first_lister_on probe with
     | None ->
       print_endline ("features: no entity lists with " ^ name ^ " active");

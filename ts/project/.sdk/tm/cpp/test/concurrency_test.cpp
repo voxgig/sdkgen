@@ -558,9 +558,11 @@ static void concurrent_features() {
       continue;
     }
     // A feature can refuse a request by its shape, as validate refuses a list
-    // missing a required parameter: list an entity it accepts.
+    // missing a required parameter: list an entity it accepts. The limit of a
+    // slow run is left out, as a busy machine passes it.
+    Value probed = "slow" == answer ? vmap() : run.first;
     std::string lister =
-      featureLister(featureClient(name, run.first, "", std::make_shared<std::atomic<int>>(0)));
+      featureLister(featureClient(name, probed, "", std::make_shared<std::atomic<int>>(0)));
     if (lister.empty()) {
       std::cout << "concurrency_test: features: no entity lists with " << name << " active\n";
       continue;

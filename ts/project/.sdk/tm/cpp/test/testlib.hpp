@@ -435,9 +435,11 @@ inline bool vacantAt(const sdk::Value& opts, const std::string& path) {
 inline bool turnedOn(const sdk::Value& opts, const std::string& name) {
   std::string path = pathOf("feature." + name + ".active");
   sdk::Value given = sdk::util::optionWalk(opts, path);
-  return sdk::is_true(sdk::is_nullish(given)
-    ? sdk::util::optionWalk(sdk::ProjectNameSDK::testSDK(sdk::Value::undef(), sdk::Value::undef())->options(), path)
-    : given);
+  if (!sdk::is_nullish(given)) return sdk::is_true(given);
+  // The options of a client that sets none, read once.
+  static const sdk::Value started =
+    sdk::ProjectNameSDK::testSDK(sdk::Value::undef(), sdk::Value::undef())->options();
+  return sdk::is_true(sdk::util::optionWalk(started, path));
 }
 
 inline sdk::Value setOf(const sdk::Value& opts);
