@@ -483,16 +483,13 @@ describe('feature', () => {
       const text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null}'
       const rec = recordingServer(() => makeTexted(text))
       const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
-      const load = () => h.op({ op: 'load', path: '/w/1' })
-      const miss = (await load()).data
-      const hit = await load()
-      for (const seen of [miss, hit.data]) {
-        deepStrictEqual(seen, JSON.parse(text))
-        seen.list[1].deep = seen.id = 'changed'
-        deepStrictEqual((await load()).data, JSON.parse(text), 'a change to one answer reached a later one')
+      for (const which of ['the miss', 'a hit', 'a later hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, JSON.parse(text), which + ' has a change made to an answer before it')
+        strictEqual(await ctx.response.text(), text)
+        data.list[1].deep = data.id = 'changed'
       }
       strictEqual(rec.calls.length, 1)
-      strictEqual(await hit.ctx.response.text(), text)
       for (const entry of h.feature('cache')._store.values()) {
         strictEqual(entry.snapshot.data, undefined, 'the entry holds a parsed body beside the text')
         strictEqual(entry.size, text.length)
@@ -505,14 +502,29 @@ describe('feature', () => {
       const seed = make()
       const rec = recordingServer(() => makeResponse(200, seed))
       const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
-      const load = async () => (await h.op({ op: 'load', path: '/w/1' })).data
-      for (const seen of [await load(), await load()]) {
-        deepStrictEqual(seen, make())
-        seen.list[1].deep = seen.id = 'changed'
+      for (const which of ['the miss', 'a hit', 'a later hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, make(), which + ' has a change made to an answer before it')
+        // A wrapper above the cache may change the body in place.
+        strictEqual(await ctx.response.json(), data, which + ' gives another body at each read')
+        data.list[1].deep = data.id = 'changed'
         deepStrictEqual(seed, make(), 'a change reached the value of the transport')
       }
       seed.id = 'theirs'
-      deepStrictEqual(await load(), make())
+      deepStrictEqual((await h.op({ op: 'load', path: '/w/1' })).data, make())
+      strictEqual(rec.calls.length, 1)
+    })
+
+    test('the cache parses an answer once, as a miss and as a hit', async (t) => {
+      const text = '{"id":"w1"}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      const parse = t.mock.method(JSON, 'parse')
+      for (const which of ['the miss', 'a hit']) {
+        parse.mock.resetCalls()
+        await h.op({ op: 'load', path: '/w/1' })
+        strictEqual(parse.mock.calls.filter((call) => text === call.arguments[0]).length, 1, which)
+      }
       strictEqual(rec.calls.length, 1)
     })
 

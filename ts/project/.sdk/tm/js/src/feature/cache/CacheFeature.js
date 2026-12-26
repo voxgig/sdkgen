@@ -79,7 +79,7 @@ class CacheFeature extends BaseFeature {
     }
 
     if (this._cacheable(res)) {
-      const snapshot = await this._snapshot(res)
+      const { snapshot, data } = await this._snapshot(res)
 
       // A body that is not JSON is not stored, and the replay hands its text
       // on: the operation reports it as it would without the cache.
@@ -93,12 +93,12 @@ class CacheFeature extends BaseFeature {
       const size = (snapshot.reads ? snapshot.text : jsonify(snapshot.data, { indent: 0 })).length
       if (ttl <= 0 || this._maxBytes() < size) {
         this._track('bypass')
-        return this._replay(snapshot)
+        return this._replay(snapshot, data)
       }
 
       this._put(key, { expiry: now + ttl, scope: urlScope(url), size, snapshot })
       this._track('miss')
-      return this._replay(snapshot)
+      return this._replay(snapshot, data)
     }
 
     this._track('bypass')
@@ -141,7 +141,8 @@ class CacheFeature extends BaseFeature {
 
 
   // An entry keeps one form of the body: its text where the transport offers
-  // it, else a copy of the values it handed over.
+  // it, else a copy of the values it handed over. The body beside it is this
+  // answer's own.
   async _snapshot(res) {
     const reads = 'function' === typeof res.text
     let data = undefined
@@ -151,7 +152,7 @@ class CacheFeature extends BaseFeature {
     if (reads) {
       try {
         text = await res.text()
-        parseBody(text)
+        data = parseBody(text)
       }
       catch (err) {
         // Unread, or not JSON: the replay's text() hands the same failure on.
@@ -161,24 +162,35 @@ class CacheFeature extends BaseFeature {
     }
     else {
       try { data = await res.json?.() } catch (_e) { }
-      data = copyValue(data)
     }
     const headers = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
       res.headers.forEach((v, k) => headers[k] = v)
     }
-    return { status: res.status, statusText: res.statusText, headers, reads, text, unread, failed, data }
+    const snapshot = {
+      status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
+      data: reads ? undefined : copyValue(data),
+    }
+    return { snapshot, data: reads ? data : copyValue(data) }
   }
 
 
-  _replay(snapshot) {
+  // A body of one answer's own.
+  _body(snapshot) {
+    return snapshot.failed ? undefined :
+      snapshot.reads ? parseBody(snapshot.text) : copyValue(snapshot.data)
+  }
+
+
+  // Every read of one answer gives the same body: the one parsed already, or
+  // one made of the entry when first asked for.
+  _replay(snapshot, data) {
     const headers = snapshot.headers || {}
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
       body: 'not-used',
-      json: async () => snapshot.failed ? undefined :
-        snapshot.reads ? parseBody(snapshot.text) : copyValue(snapshot.data),
+      json: async () => data ??= this._body(snapshot),
       ...(!snapshot.reads ? {} : {
         text: async () => {
           if (null != snapshot.unread) {

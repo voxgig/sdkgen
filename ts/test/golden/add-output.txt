@@ -1118,7 +1118,7 @@ tm/js/test/codec.test.js b101d2926414
 tm/js/test/construction.test.js f66c6b7ee2b9
 tm/js/test/definition-runner.js 501892fd0ea1
 tm/js/test/exists.test.js ba7655664d5c
-tm/js/test/feature.test.js 1ba04490c05a
+tm/js/test/feature.test.js 988f1316f4d5
 tm/js/test/feature/Corpus.test.js d24ac5556ccb
 tm/js/test/feature/harness.js 5886081d379b
 tm/js/test/filecontent.test.js 4180b10b4e15
@@ -2604,7 +2604,7 @@ tm/ts/test/codec.test.ts 8b6e8b09783c
 tm/ts/test/construction.test.ts 63f818ae0cdb
 tm/ts/test/definition-runner.ts 760a3dec7736
 tm/ts/test/exists.test.ts 0b0e94cf2d76
-tm/ts/test/feature.test.ts 6ce5bf41ef25
+tm/ts/test/feature.test.ts 7399f8e5c529
 tm/ts/test/feature/Corpus.test.ts cdcc0bb28764
 tm/ts/test/feature/harness.ts 22b7d1f83c60
 tm/ts/test/filecontent.test.ts d764cb1c43b2

@@ -546,6 +546,7 @@ describe('feature:cache', () => {
       strictEqual(c.calls.length, 1)
       const res = (await c.h.op({ op: 'load', path: '/w/1' })).ctx.response
       strictEqual(res.text, undefined, 'a replay offers text the transport did not')
+      strictEqual(await res.json(), await res.json(), 'two reads of one answer give two bodies')
     })
 
     test(lang + ': maxBytes bounds the text of the whole store, oldest out first', async () => {
