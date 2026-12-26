@@ -273,7 +273,7 @@ tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj e29328d72bcd
 tm/clojure/test/sdk/test/concurrency.clj 564615a8aa81
-tm/clojure/test/sdk/test/construction.clj b00fdd79461a
+tm/clojure/test/sdk/test/construction.clj 34d304599d09
 tm/clojure/test/sdk/test/feature.clj d195d10b6ced
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 252621b6b1c5
 tm/clojure/test/sdk/test/feature/hmac.clj 8f1e53d1092a
@@ -1699,7 +1699,7 @@ tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
-tm/php/test/ConstructionTest.php 63e9f4f6461f
+tm/php/test/ConstructionTest.php 82ba5cd84d64
 tm/php/test/FeatureCorpusTest.php 1c08c50a47f8
 tm/php/test/FeatureTest.php 4e7e6e07846d
 tm/php/test/FileContentTest.php dc06f07d556f

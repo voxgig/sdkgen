@@ -999,6 +999,20 @@ class ConstructionTest extends TestCase
             . " replaced whole\n");
     }
 
+    // An empty array reads as a list, so an empty map laid over an empty one of
+    // the config's has to stay a map, in either form a caller gives it.
+    public function test_construction_an_empty_map_over_an_empty_map_stays_one(): void
+    {
+        $path = Runner::pathOf('headers');
+        $config = self::config();
+        Runner::place($config['options'], $path, []);
+        foreach ([[], new \stdClass()] as $empty) {
+            $given = self::placed(Runner::pathOf('auth.active'), false);
+            Runner::place($given, $path, $empty);
+            $this->assertSame([], Runner::walk(self::made($given, $config), $path));
+        }
+    }
+
     // Each map an option with a default sits in: an empty one is filled, and a
     // value of another kind is refused, never replaced by the defaults. So is one
     // in place of the feature map that test mode switches the mock on in.
