@@ -794,6 +794,22 @@ if (has_feature('cache')) {
     is(scalar @$calls, 1, 'cache: values are stored');
   }
 
+  # A plain hash has no order that the text could lose.
+  for my $case ([{ 'a' => 2, 'b' => 1 }, 0], [{ 'b' => 1 }, 1], [{ 'a' => 2, 'b' => 1, 'c' => 3 }, 1]) {
+    my ($given, $valued) = @$case;
+    my $names = CORE::join(',', sort keys %$given);
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_texted('{"b":1,"a":2}');
+      $res->{json} = sub { $given };
+      return ($res, undef);
+    });
+    my $h = harness([fspec('cache', 'ttl' => 10000)], server => $server);
+    is_deeply($h->op('path' => '/w/1')->{data}, $given, "cache gives a plain hash of $names: answer $_") for 1, 2;
+    is(scalar @$calls, 1, "cache gives a plain hash of $names: 1 call");
+    is($_->{snapshot}{valued}, $valued, "cache keeps the values of $names beside the text: $valued")
+      for values %{ $h->feature('cache')->{store} };
+  }
+
   for my $case (
     ['in place', sub { $_[0]{json}->()->{name} = 'ours' }],
     ['its own json', sub { $_[0]{json} = sub { Voxgig::Struct::jm('id' => 'w1', 'name' => 'ours') } }],

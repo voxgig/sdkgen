@@ -253,10 +253,11 @@ sub _cache_same {
   return 0 if ref $x ne ref $y;
   if ('HASH' eq ref $x) {
     # A tied hash has an order, a plain one has none.
-    return 0 if ref(tied %$x) ne ref(tied %$y);
+    my $ordered = tied %$x && tied %$y;
+    return 0 if $ordered && ref(tied %$x) ne ref(tied %$y);
     my @names = keys %$x;
-    my @others = keys %$y;
-    return 0 if @names != @others;
+    my @others = $ordered ? keys %$y : grep { exists $y->{$_} } @names;
+    return 0 if @names != @others || @names != keys %$y;
     for my $i (0 .. $#names) {
       return 0 if $names[$i] ne $others[$i]
         || !_cache_same($x->{$names[$i]}, $y->{$names[$i]});

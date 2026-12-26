@@ -106,7 +106,7 @@ sub scripted_fetcher {
     my $body = defined $spec->{body} ? $spec->{body} : {};
 
     if ($spec->{cut}) {
-      my $raw = Voxgig::Struct::stringify($body);
+      my $raw = Voxgig::Struct::jsonify($body, { indent => 0 });
       return ({
         'status'     => $status,
         'statusText' => ($status < 400 ? 'OK' : 'ERR'),
@@ -122,7 +122,7 @@ sub scripted_fetcher {
       'statusText' => ($status < 400 ? 'OK' : 'ERR'),
       'headers'    => { %{ $spec->{headers} || {} } },
       'json'       => sub { $body },
-      'body'       => Voxgig::Struct::stringify($body),
+      'body'       => Voxgig::Struct::jsonify($body, { indent => 0 }),
     }, undef);
   };
 }
