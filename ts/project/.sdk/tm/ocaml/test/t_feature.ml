@@ -918,6 +918,81 @@ let () =
     let has s sub =
       let hl = String.length s and nl = String.length sub in
       let rec go i = if i + nl > hl then false else if String.sub s i nl = sub then true else go (i + 1) in nl = 0 || go 0 in
+    (* What the config says of a list's paging, the answer the list gets, the
+     * requests it sends and the record it leaves. *)
+    let paging_cases = Sdk_json.json_read {|
+[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]
+|} in
+    let items v = match v with List l -> !l | _ -> [] in
+    (* A point as the generated config writes it. *)
+    let paging_point c =
+      let transform = jo [("res", Str "`body.items`")] in
+      (match getp c "page" with
+       | Map _ as page ->
+         let quoted part = (part, Str ("`" ^ vs_str (getp page part) ^ "`")) in
+         setp transform "page" (jo (List.map quoted (keysof page)))
+       | _ -> ());
+      let query = List.map (fun n -> jo [("name", n); ("orig", n); ("kind", Str "query")])
+          (items (getp c "query")) in
+      let point = jo [("kind", Str "http"); ("method", Str "GET");
+                      ("args", jo [("query", ja query)]); ("transform", transform)] in
+      (match getp c "fields" with
+       | List _ as fields -> setp point "method" (Str "POST"); setp point "fields" fields
+       | _ -> ());
+      point in
+    List.iter (fun c ->
+        test ("paging.follows_what_the_config_says: " ^ vs_str (getp c "name")) (fun () ->
+            let said = getp c "headers" in
+            let headers = List.map (fun k -> (k, getp said k)) (keysof said) in
+            let (srv, calls) = recording_server ~reply:(fun _ _ ->
+                (make_response ~headers 200 (getp c "res"), None)) () in
+            let h = make_client ~server:srv [("paging", getp c "options")] in
+            let paging = empty_map () in
+            List.iteri (fun n path ->
+                let point = paging_point c in
+                ignore (op h ~op:"list" ~method_:(get_str_d point "method" "GET") ~path:"/w" ~point
+                          ~body:(clone (getp c "body")) ~ctrl:(jo [("paging", paging)]) ());
+                let call = List.nth !calls n in
+                check_vstr "url" (getp call "url") ("http://api.test" ^ vs_str path);
+                (match List.nth_opt (items (getp c "bodies")) n with
+                 | Some body ->
+                   check "body" (veq (Sdk_json.json_read (vs_str (getp (getp call "fetchdef") "body"))) body)
+                 | None -> ());
+                if n = 0 then
+                  let left = getp c "paging" in
+                  List.iter (fun k -> check k (veq (getp paging k) (getp left k))) (keysof left))
+              (items (getp c "urls")))) (items paging_cases);
     test "paging.stamps_and_reads" (fun () ->
         let (srv, calls) = recording_server ~reply:(fun _ _ ->
             (make_response ~headers:[("x-next-page", Str "2"); ("x-total-count", Str "5"); ("link", Str "</w?page=2>; rel=\"next\"")] 200 (jo [("items", ja [Num 1.; Num 2.])]), None)) () in

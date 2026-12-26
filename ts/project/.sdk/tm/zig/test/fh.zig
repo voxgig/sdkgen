@@ -1188,6 +1188,7 @@ pub const FhOpSpec = struct {
     op: []const u8 = "",
     method: []const u8 = "",
     path: []const u8 = "",
+    point: Value = .{ .null = {} },
     query: Value = .{ .null = {} },
     headers: Value = .{ .null = {} },
     body: Value = .{ .null = {} },
@@ -1306,6 +1307,7 @@ pub const FhHarness = struct {
             .{ "name", h.vstr(opname) },
             .{ "input", h.vstr(fhOpInput(opname)) },
         }));
+        if (o.point == .object) ctx.point = o.point;
         ctx.reqmatch = if (o.reqmatch == .object) o.reqmatch else h.omap();
         ctx.reqdata = if (o.reqdata == .object) o.reqdata else h.omap();
 

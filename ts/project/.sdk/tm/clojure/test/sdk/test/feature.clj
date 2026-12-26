@@ -129,12 +129,13 @@
 (defn h-track [h k] (core/client-track (:client h) k))
 (defn h-feature [h name] (first (filter (fn [f] (= (core/feature-get-name f) name)) @(:features (:client h)))))
 
-(defn h-op [h & {:keys [opname entity method path query headers body ctrl reqmatch reqdata]
+(defn h-op [h & {:keys [opname entity method path point query headers body ctrl reqmatch reqdata]
                  :or {opname "load" entity "widget"}}]
   (let [utility (:utility h) rootctx (:rootctx h)
         method (or method (default-method opname))
         ctx (core/make-context (vs/jm "opname" opname "entity" (fake-entity entity) "ctrl" (or ctrl (vs/jm))
                                       "reqmatch" reqmatch "reqdata" reqdata) rootctx)]
+    (when point (core/oset! ctx :point point))
     (core/feature-hook ctx "PostConstructEntity")
     (try
       (core/feature-hook ctx "PrePoint")
@@ -170,6 +171,54 @@
           (core/oset! (core/oget ctx :ctrl) :err err)
           (core/feature-hook ctx "PreUnexpected")
           {"ok" false "error" err "result" (core/oget ctx :result) "ctx" ctx})))))
+
+(defn- node [v]
+  (cond (map? v) (apply vs/jm (mapcat (fn [[k x]] [k (node x)]) v))
+        (vector? v) (apply vs/jt (map node v))
+        :else v))
+
+;; What the config says of a list's paging, the answer the list gets, the
+;; requests it sends and the record it leaves.
+(def ^:private paging-cases
+  [{"name" "a cursor at another path" "page" {"cursor" "body.meta.after"}
+    "res" {"cursor" "c1" "meta" {"after" "c2"}}
+    "urls" ["/w" "/w?cursor=c2"] "paging" {"cursor" "c2" "hasMore" true}}
+   {"name" "no cursor at its path" "page" {"cursor" "body.meta.after"}
+    "res" {"cursor" "c1" "meta" {"after" ""}}
+    "urls" ["/w"] "paging" {"cursor" nil "hasMore" false}}
+   {"name" "a cursor in the body" "fields" ["about" "cursor" "limit"]
+    "options" {"limit" 5} "body" {"about" "x"} "res" {"next_cursor" "c2"}
+    "urls" ["/w" "/w"] "paging" {"cursor" "c2" "hasMore" true}
+    "bodies" [{"about" "x" "limit" 5} {"about" "x" "cursor" "c2" "limit" 5}]}
+   {"name" "a page number in the body" "fields" ["page"] "res" {"next_page" 2}
+    "urls" ["/w" "/w"] "paging" {"nextPage" 2 "hasMore" true}
+    "bodies" [{"page" 1} {"page" 2}]}
+   {"name" "a more flag that wins over a cursor"
+    "page" {"cursor" "body.page.end" "more" "body.page.more"}
+    "res" {"has_more" true "page" {"end" "c9" "more" false}}
+    "urls" ["/w"] "paging" {"cursor" "c9" "hasMore" false}}
+   {"name" "a total" "page" {"total" "body.meta.count"}
+    "res" {"meta" {"count" 240}}
+    "urls" ["/w?page=1"] "paging" {"totalCount" 240 "hasMore" false}}
+   {"name" "a total the header states" "page" {"total" "body.meta.count"}
+    "headers" {"x-total-count" "5"} "res" {"meta" {"count" 240}}
+    "urls" ["/w?page=1"] "paging" {"totalCount" 5 "hasMore" false}}
+   {"name" "a relative next link at another path" "page" {"next" "body.links.next"}
+    "options" {"next" "url"} "res" {"links" {"next" "?after=2"}}
+    "urls" ["/w?page=1" "/w?after=2"] "paging" {"next" "/w?after=2" "hasMore" true}}
+   {"name" "a route that takes a cursor" "query" ["cursor"]
+    "res" {} "urls" ["/w"] "paging" {"hasMore" false}}
+   {"name" "a route that takes a cursor and a page number" "query" ["cursor" "page"]
+    "res" {} "urls" ["/w?page=1"] "paging" {"hasMore" false}}])
+
+;; A point as the generated config writes it.
+(defn- paging-point [c]
+  (let [page (into {} (map (fn [[part path]] [part (str "`" path "`")]) (get c "page")))
+        point {"kind" "http" "method" "GET"
+               "args" {"query" (mapv (fn [n] {"name" n "orig" n "kind" "query"}) (get c "query"))}
+               "transform" (cond-> {"res" "`body.items`"} (seq page) (assoc "page" page))}
+        fields (get c "fields")]
+    (node (if fields (assoc point "method" "POST" "fields" fields) point))))
 
 ;; The documented hasMore loop, one request per page.
 (defn- paging-walk [reply & opts]
@@ -1159,6 +1208,21 @@
                     (t/is-some (mget (vs/getprop (vs/getprop (nth @calls 0) "fetchdef") "headers") "X-Client-Id") "lazy session"))))
 
     ;; ---- paging ----
+    (doseq [c paging-cases]
+      (check (str "paging-follows-what-the-config-says: " (get c "name")) "paging"
+             (fn [] (let [[server calls] (recording-server
+                                          (fn [_n _fd] [(make-response 200 (node (get c "res")) (node (get c "headers"))) nil]))
+                          h (make-harness [{"name" "paging" "options" (node (get c "options" {}))}] :server server)
+                          paging (vs/jm)]
+                      (doseq [[n path] (map-indexed vector (get c "urls"))]
+                        (let [point (paging-point c)]
+                          (h-op h :opname "list" :method (mget point "method") :path "/w" :point point
+                                :body (node (get c "body")) :ctrl (vs/jm "paging" paging)))
+                        (t/is-eq (str (vs/getprop (nth @calls n) "url")) (str "http://api.test" path) "url")
+                        (when-let [body (get-in c ["bodies" n])]
+                          (t/is-deep (core/json-parse (mget (vs/getprop (nth @calls n) "fetchdef") "body")) (node body) "body"))
+                        (when (zero? n)
+                          (doseq [[k want] (get c "paging")] (t/is-eq (mget paging k) want k))))))))
     (check "paging-stamps-and-reads-headers" "paging"
            (fn [] (let [[server calls] (recording-server
                                         (fn [_n _fd] [(make-response 200 (vs/jm "items" (vs/jt 1 2))

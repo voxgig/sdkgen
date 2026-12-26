@@ -1151,8 +1151,75 @@ class TestClienttrackFeature:
 
 
 # --- paging ---------------------------------------------------------------------
+
+# What the config says of a list's paging, the answer the list gets, the
+# requests it sends and the record it leaves.
+PAGING_CASES = json.loads("""[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]""")
+
+
+# A point as the generated config writes it.
+def paging_point(case):
+    query = [{"name": name, "orig": name, "kind": "query"} for name in case.get("query", [])]
+    transform = {"res": "`body.items`"}
+    if "page" in case:
+        transform["page"] = {part: "`" + path + "`" for part, path in case["page"].items()}
+    point = {"kind": "http", "method": "GET", "args": {"query": query}, "transform": transform}
+    if "fields" in case:
+        point.update(method="POST", fields=case["fields"])
+    return point
+
+
 @pytest.mark.skipif(not has_feature("paging"), reason="paging not in this SDK")
 class TestPagingFeature:
+
+    @pytest.mark.parametrize("case", PAGING_CASES, ids=[case["name"] for case in PAGING_CASES])
+    def test_follows_what_the_config_says(self, case):
+        server, calls = recording_server(lambda _n, _fd: make_response(
+            200, case["res"], case.get("headers")))
+        h = make_client([{"name": "paging", "options": case.get("options")}],
+                        server=server)
+        pg = {}
+        for n, url in enumerate(case["urls"]):
+            point = paging_point(case)
+            body = dict(case["body"]) if "body" in case else None
+            h.op(op="list", method=point["method"], path="/w", point=point, body=body,
+                 ctrl={"paging": pg})
+            assert calls[n]["url"] == "http://api.test" + url
+            if "bodies" in case:
+                assert json.loads(calls[n]["fetchdef"]["body"]) == case["bodies"][n]
+            if 0 == n:
+                assert {part: pg[part] for part in case["paging"]} == case["paging"]
 
     def test_stamps_page_limit_and_reads_header_signals(self):
         server, calls = recording_server(lambda _n, _fd: make_response(

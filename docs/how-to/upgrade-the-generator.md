@@ -6745,6 +6745,29 @@ generated test failed.
 If a test of yours compares a whole mock record of such an entity, add the name
 to what it expects.
 
+### Expect `paging` to follow what the definition says of a list
+
+apidef records where the response of a list keeps its cursor, its "more" flag,
+its next link and its total. The `paging` feature now reads each of them there,
+and only the others under the usual names. In an API that answers with
+`meta.total`, the paging record of a call now holds a `totalCount`.
+
+A cursor, a page size or a page number goes into the request body where the
+list declares a body field of that name. Each went into the query before, where
+such a list does not look for it.
+
+The first call of a list that takes a cursor and declares no page number no
+longer sends `page=1`. A test of yours that expects that parameter there needs
+the expectation removed. Every other list still sends it.
+
+Where a property has another name or another place than those apidef
+recognizes, name it in the project's guide, as
+[the `paging` reference](../reference/features.md#paging) shows.
+
+The paging cases of the shared test corpus now run on a list that is asked for
+by page number. An SDK that has none skips them, and its test output says
+`feature.paging: inert`.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

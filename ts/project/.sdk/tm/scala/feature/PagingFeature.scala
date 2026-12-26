@@ -2,7 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.regex.{Matcher, Pattern}
-import SCALAPACKAGE.core.{Context, SdkClient}
+import SCALAPACKAGE.core.{Context, Result, SdkClient}
 import SCALAPACKAGE.utility.OptionUtility
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -65,24 +65,24 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
 
     val cursor = paging.get("cursor")
     if (cursor != null) {
-      spec.query.put(cursorParam, cursor)
+      PagingFeature.place(ctx, cursorParam).put(cursorParam, cursor)
     } else if (paging.get("next").isInstanceOf[String]
         && !PagingFeature.foreign(paging.get("next").asInstanceOf[String], spec.base)) {
       PagingFeature.follow(spec, paging.get("next").asInstanceOf[String])
-    } else if (spec.query.get(pageParam) == null) {
+    } else {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
       var page = paging.get("nextPage")
       if (page == null) page = paging.get("page")
-      if (page != null) {
-        spec.query.put(pageParam, page)
-      } else {
-        spec.query.put(pageParam, java.lang.Integer.valueOf(FeatureOptions.foptInt(this.options, "startPage", 1)))
+      if (page == null && !PagingFeature.byCursor(ctx.point, cursorParam, pageParam)) {
+        page = java.lang.Integer.valueOf(FeatureOptions.foptInt(this.options, "startPage", 1))
       }
+      PagingFeature.fill(ctx, pageParam, page)
     }
 
-    if (this.options.get("limit") != null && spec.query.get(limitParam) == null) {
-      spec.query.put(limitParam, java.lang.Integer.valueOf(FeatureOptions.foptInt(this.options, "limit", 0)))
+    if (this.options.get("limit") != null) {
+      PagingFeature.fill(ctx, limitParam,
+        java.lang.Integer.valueOf(FeatureOptions.foptInt(this.options, "limit", 0)))
     }
   }
 
@@ -144,9 +144,14 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     val headers = result.headers
     val body = result.body
 
+    // The parts of a page the model finds in the answer. Each is read at its
+    // path alone, and the others under their usual names in the body.
+    val form = PagingFeature.form(ctx.point)
+
     val paging = new LinkedHashMap[String, Object]()
     paging.put("hasMore", java.lang.Boolean.FALSE)
     headerNum(headers, "x-page", paging, "page")
+    num(PagingFeature.at(result, form.get("total")), paging, "totalCount")
     headerNum(headers, "x-total-count", paging, "totalCount")
     headerNum(headers, "x-next-page", paging, "nextPage")
 
@@ -200,25 +205,38 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       case _ =>
     }
 
+    val mode = FeatureOptions.foptStr(this.options, "next", "auto")
+    val next = PagingFeature.mark(PagingFeature.at(result, form.get("next")))
+    if (next != null) {
+      paging.put(if (PagingFeature.isLink(next, mode)) "next" else "cursor", next)
+    }
+    if (form.get("cursor") != null) {
+      paging.remove("cursor")
+      val cursor = PagingFeature.mark(PagingFeature.at(result, form.get("cursor")))
+      if (cursor != null) paging.put("cursor", cursor)
+    }
+    PagingFeature.at(result, form.get("more")) match {
+      case more: java.lang.Boolean =>
+        paging.put("hasMore", more)
+        explicitMore = true
+      case _ =>
+    }
+
     // Body-level signals; snake_case forms are read first so camelCase wins.
     body match {
       case bm0: JMap[_, _] =>
         val bm = bm0.asInstanceOf[JMap[String, Object]]
-        if (bm.get("next") != null) {
-          if (!PagingFeature.isLink(bm.get("next"), FeatureOptions.foptStr(this.options, "next", "auto"))) {
+        if (form.get("next") == null && bm.get("next") != null) {
+          if (PagingFeature.isLink(bm.get("next"), mode)) {
+            paging.putIfAbsent("next", bm.get("next"))
+          } else if (form.get("cursor") == null) {
             paging.put("cursor", bm.get("next"))
-          } else if (paging.get("next") == null) {
-            paging.put("next", bm.get("next"))
           }
         }
-        if (bm.get("next_cursor") != null) {
-          paging.put("cursor", bm.get("next_cursor"))
-        }
-        if (bm.get("cursor") != null) {
-          paging.put("cursor", bm.get("cursor"))
-        }
-        if (bm.get("nextCursor") != null) {
-          paging.put("cursor", bm.get("nextCursor"))
+        if (form.get("cursor") == null) {
+          for (name <- Seq("next_cursor", "cursor", "nextCursor") if bm.get(name) != null) {
+            paging.put("cursor", bm.get(name))
+          }
         }
         if (paging.get("nextPage") == null) {
           var np = bm.get("nextPage")
@@ -229,17 +247,13 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
             case _ =>
           }
         }
-        bm.get("has_more") match {
-          case b: java.lang.Boolean =>
-            paging.put("hasMore", b)
-            explicitMore = true
-          case _ =>
-        }
-        bm.get("hasMore") match {
-          case b: java.lang.Boolean =>
-            paging.put("hasMore", b)
-            explicitMore = true
-          case _ =>
+        for (name <- Seq("has_more", "hasMore") if form.get("more") == null) {
+          bm.get(name) match {
+            case b: java.lang.Boolean =>
+              paging.put("hasMore", b)
+              explicitMore = true
+            case _ =>
+          }
         }
       case _ =>
     }
@@ -318,30 +332,83 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
   }
 
   private def headerNum(headers: JMap[String, Object], name: String,
-      paging: JMap[String, Object], key: String): Unit = {
+      paging: JMap[String, Object], key: String): Unit =
+    num(FeatureOptions.fheaderGet(headers, name), paging, key)
 
-    val v = FeatureOptions.fheaderGet(headers, name)
-    if (v == null) {
-      return
-    }
-    v match {
-      case s: String =>
-        val n = FeatureOptions.fparseInt(s, -1)
-        if (n >= 0) {
-          paging.put(key, java.lang.Integer.valueOf(n))
-        }
-        return
-      case _ =>
-    }
-    v match {
-      case num: java.lang.Number => paging.put(key, java.lang.Integer.valueOf(num.intValue()))
-      case _ =>
-    }
+  private def num(v: Object, paging: JMap[String, Object], key: String): Unit = v match {
+    case s: String =>
+      val n = FeatureOptions.fparseInt(s, -1)
+      if (n >= 0) {
+        paging.put(key, java.lang.Integer.valueOf(n))
+      }
+    case n: java.lang.Number => paging.put(key, java.lang.Integer.valueOf(n.intValue()))
+    case _ =>
   }
 }
 
 
 object PagingFeature {
+  // Where the model says a list on this point puts the parts of a page.
+  def form(point: Object): JMap[String, Object] =
+    Struct.getpath(point, java.util.List.of("transform", "page")) match {
+      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
+      case _ => java.util.Map.of()
+    }
+
+  // What the answer holds at a path the model writes between backticks.
+  def at(result: Result, path: Object): Object = path match {
+    case s: String =>
+      val answer = new LinkedHashMap[String, Object]()
+      answer.put("headers", result.headers)
+      answer.put("body", result.body)
+      Struct.getpath(answer, s.replace("`", ""))
+    case _ => null
+  }
+
+  // A cursor or a link is text or a number. An empty text is none, as a last
+  // page's cursor often is.
+  def mark(value: Object): Object = value match {
+    case n: java.lang.Number => n
+    case s: String if s.nonEmpty => s
+    case _ => null
+  }
+
+  // Where a name travels: in the body where the route's body declares it,
+  // else in the query.
+  def place(ctx: Context, name: String): JMap[String, Object] = {
+    val spec = ctx.spec
+    if (!inBody(ctx.point, name)) return spec.query
+    if (spec.body == null) spec.body = new LinkedHashMap[String, Object]()
+    spec.body match {
+      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
+      case _ => spec.query
+    }
+  }
+
+  def fill(ctx: Context, name: String, value: Object): Unit = {
+    val to = place(ctx, name)
+    if (value != null && to.get(name) == null) to.put(name, value)
+  }
+
+  def inBody(point: Object, name: String): Boolean =
+    Struct.getprop(point, "fields", null) match {
+      case fields: JList[_] => fields.contains(name)
+      case _ => false
+    }
+
+  def declares(point: Object, name: String): Boolean =
+    inBody(point, name) || (Struct.getpath(point, java.util.List.of("args", "query")) match {
+      case query: JList[_] => query.toArray().exists(arg =>
+        name == Struct.getprop(arg, "name", null) || name == Struct.getprop(arg, "orig", null))
+      case _ => false
+    })
+
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  def byCursor(point: Object, cursorParam: String, pageParam: String): Boolean =
+    !declares(point, pageParam) &&
+      (form(point).get("cursor") != null || declares(point, cursorParam))
+
   private val Origin = Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
 
   private def originOf(text: String): String = {

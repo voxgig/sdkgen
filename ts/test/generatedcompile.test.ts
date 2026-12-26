@@ -4913,9 +4913,11 @@ function failureExcerpt(out: string, lines = 40): string {
 }
 
 
+// scala-cli prints its warnings after the error that stopped it.
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
-  return all.length <= lines ? out : all.slice(-lines).join('\n')
+  return all.length <= lines ? out
+    : all.filter((line) => !/^\s*\[warn\]/.test(line)).slice(-lines).join('\n')
 }
 
 
@@ -6615,17 +6617,25 @@ describe('the binary corpus section runs from a generated SDK', () => {
 
 
 // An entity whose operations are each sent as given: { load: 'GET /gauge/{id}' }.
+// A route may declare a query parameter, 'GET /gauge?region', or a body field,
+// 'POST /gauge region'.
 function routedEntity(name: string, routes: Record<string, string>): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
   const op = Object.entries(routes).map(([opname, sent]) => {
-    const [method, path] = sent.split(' ')
+    const [method, target, field] = sent.split(' ')
+    const [path, query] = target.split('?')
     const parts = path.split('/').slice(1)
-    const args = !parts.includes('{id}') ? '{}' :
-      '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+    const args = [
+      !parts.includes('{id}') ? [] :
+        'params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }]',
+      null == query ? [] :
+        `query: [{ k: "query", n: "${query}", or: "${query}", r: false, t: "\`$STRING\`" }]`,
+    ].flat()
     const route = parts.map((part) => '{id}' === part ? '{ var: "id" }' : `{ lit: "${part}" }`)
     return `
   op: ${opname}: { name: "${opname}", points: [ {
-    g: ${args}, m: "${method}", o: "${path}", s: [${route.join(', ')}]
+    g: { ${args.join(', ')} }, m: "${method}", o: "${path}", s: [${route.join(', ')}]${null == field ? '' : `
+    bf: ["${field}"]`}
     t: { req: "\`reqdata\`", res: "\`body\`" }
     rs: { kind: "json", media: "application/json" }
   } ] }`
@@ -6657,7 +6667,7 @@ const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
   .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
 const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
   .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
-const LISTLESS_INERT = ['paging', 'streaming']
+const LISTLESS_INERT: Record<string, string> = { paging: 'list, by page number', streaming: 'list' }
 const LISTLESS_RUN = ['metrics', 'retry']
 
 function noOpLine(name: string, ops: string): RegExp {
@@ -6692,7 +6702,7 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-listless-'))
     const testdir = Path.join(tmp, '.sdk', 'test')
     Fs.mkdirSync(testdir, { recursive: true })
-    const feature = Object.fromEntries([...LISTLESS_INERT, ...LISTLESS_RUN]
+    const feature = Object.fromEntries([...Object.keys(LISTLESS_INERT), ...LISTLESS_RUN]
       .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
     Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
   })
@@ -6707,8 +6717,8 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
         const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), LISTLESS_MODEL)
         if (null == out) return
 
-        for (const name of LISTLESS_INERT) {
-          ok(noOpLine(name, 'list').test(out) && !ranLine(name).test(out),
+        for (const [name, ops] of Object.entries(LISTLESS_INERT)) {
+          ok(noOpLine(name, ops).test(out) && !ranLine(name).test(out),
             lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
         }
         for (const name of LISTLESS_RUN) {
@@ -6734,9 +6744,12 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
 // A cache keeps the answer to a GET alone. All a call without an argument
 // reaches may be writes, or a list sent as a POST may come before one a cache
 // keeps: no case drives an operation that one of its features does not act on.
+// The cases of `paging` script a list asked for by page number, so none drives
+// one that takes a cursor, be it a query parameter or a field of the body.
 const WRITES_MODEL = ['gauge', 'meter'].map((name) =>
-  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('')
-const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search' }) +
+  routedEntity(name, { load: `GET /${name}/{id}`, create: `POST /${name}` })).join('') +
+  routedEntity('tide', { list: 'POST /tide/search?cursor' })
+const MIXED_MODEL = routedEntity('atlas', { list: 'POST /atlas/search cursor' }) +
   routedEntity('beacon', { create: 'POST /beacon' }) +
   routedEntity('comet', { list: 'GET /comet', create: 'POST /comet', update: 'PUT /comet/{id}' }) +
   routedEntity('dune', { list: 'GET /dune' })
@@ -6749,7 +6762,8 @@ describe('the feature corpus drives operations the features of a case act on', (
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-actson-'))
-    const feature = Object.fromEntries(['cache', 'cost'].map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    const feature = Object.fromEntries(['cache', 'cost', 'paging']
+      .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
     for (const model of ['writes', 'mixed']) {
       const testdir = Path.join(tmp, model, '.sdk', 'test')
       Fs.mkdirSync(testdir, { recursive: true })
@@ -6774,8 +6788,10 @@ describe('the feature corpus drives operations the features of a case act on', (
         const out = await corpusOutput(t, lane, Path.join(tmp, 'writes', lane.target), WRITES_MODEL)
         if (null == out) return
 
-        ok(noOpLine('cache', 'GET').test(out) && !ranLine('cache').test(out),
-          lane.target + ': the runner did not say that feature.cache is inert:\n' + tail(out))
+        for (const [name, acts] of [['cache', 'GET'], ['paging', 'list, by page number']]) {
+          ok(noOpLine(name, acts).test(out) && !ranLine(name).test(out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
+        }
         const cases = CORPUS_FIXTURE.feature.cost.basic.set.filter((c: any) => !undriven(c))
         ranOf(t, lane.target, out, 'cost', cases.filter((c: any) => !composes(c, 'cache')))
         for (const kase of cases.filter((c: any) => composes(c, 'cache'))) {
@@ -6790,7 +6806,7 @@ describe('the feature corpus drives operations the features of a case act on', (
         const out = await corpusOutput(t, lane, Path.join(tmp, 'mixed', lane.target), MIXED_MODEL)
         if (null == out) return
 
-        for (const name of ['cache', 'cost']) {
+        for (const name of ['cache', 'cost', 'paging']) {
           ranOf(t, lane.target, out, name,
             CORPUS_FIXTURE.feature[name].basic.set.filter((c: any) => !undriven(c)))
         }
@@ -6836,7 +6852,7 @@ describe('the feature corpus runs from an SDK whose every operation needs an arg
         const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), loadOnlyModel(true))
         if (null == out) return
 
-        ok(noOpLine('paging', 'list').test(out),
+        ok(noOpLine('paging', 'list, by page number').test(out),
           lane.target + ': the runner did not say that feature.paging is inert:\n' + tail(out))
         for (const name of undriven) {
           ok(out.includes('feature.' + name + ': inert (this SDK can drive none of its cases)') &&
@@ -23305,25 +23321,28 @@ describe('per-call feature state ends with the call', () => {
 
 // The targets with no corpus runner pin paging and streaming in their own
 // feature suites: body cursors, body and Link URLs, relative Links, a foreign
-// link ending the walk, `next: cursor`, and a failed result left without a
-// stream. Each named test must be reported as passing, or a trimmed or
-// skipped suite would pass.
+// link ending the walk, `next: cursor`, what the config says of a list, and a
+// failed result left without a stream. Each named test must be reported as
+// passing, or a trimmed or skipped suite would pass.
 const PAGING_STREAMING_TESTS = {
   csharp: ['ForeignLinkEndsTheWalk', 'CursorModeSendsASlashCursor',
     'BodyNextIsSentAsTheCursor', 'BodyNextUrlIsTheNextRequest',
     'LinkNextUrlIsTheNextRequest',
     'QueryOnlyLinkKeepsThePath', 'PathRelativeLinkResolvesAgainstTheRequest',
+    'FollowsWhatTheConfigSays',
     'FailedResultIsNotStreamed', 'EmptyListStreamsNothing'],
   swift: ['testForeignLinkEndsTheWalk', 'testCursorModeSendsASlashCursor',
     'testBodyNextIsSentAsTheCursor', 'testBodyNextUrlIsTheNextRequest',
     'testLinkNextUrlIsTheNextRequest',
     'testQueryOnlyLinkKeepsThePath', 'testPathRelativeLinkResolvesAgainstTheRequest',
+    'testFollowsWhatTheConfigSays',
     'testFailedResultIsNotStreamed', 'testEmptyListStreamsNothing'],
   rust: ['feature_paging_foreign_link_ends_the_walk', 'feature_paging_cursor_mode_sends_a_slash_cursor',
     'feature_paging_body_next_is_sent_as_the_cursor', 'feature_paging_body_next_url_is_the_next_request',
     'feature_paging_link_next_url_is_the_next_request',
     'feature_paging_query_only_link_keeps_the_path',
     'feature_paging_path_relative_link_resolves_against_the_request',
+    'feature_paging_follows_what_the_config_says',
     'feature_streaming_failed_result_is_not_streamed',
     'feature_streaming_empty_list_streams_nothing'],
   c: ['test_paging_foreign_link_ends_the_walk', 'test_paging_cursor_mode_sends_a_slash_cursor',
@@ -23331,38 +23350,45 @@ const PAGING_STREAMING_TESTS = {
     'test_paging_link_next_url_is_the_next_request',
     'test_paging_query_only_link_keeps_the_path',
     'test_paging_path_relative_link_resolves_against_the_request',
+    'test_paging_follows_what_the_config_says',
     'test_streaming_failed_result_is_not_streamed',
     'test_streaming_empty_list_streams_nothing'],
   cpp: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
     'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
     'paging_linkNextUrlIsTheNextRequest',
-    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest',
+    'paging_followsWhatTheConfigSays', 'streaming_failedResultIsNotStreamed',
     'streaming_emptyListStreamsNothing'],
   clojure: ['paging-foreign-link-ends-the-walk', 'paging-cursor-mode-sends-a-slash-cursor',
     'paging-body-next-is-sent-as-the-cursor', 'paging-body-next-url-is-the-next-request',
     'paging-link-next-url-is-the-next-request',
     'paging-query-only-link-keeps-the-path', 'paging-path-relative-link-resolves-against-the-request',
+    'paging-follows-what-the-config-says:',
     'streaming-failed-result-is-not-streamed',
     'streaming-empty-list-streams-nothing'],
   kotlin: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
     'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
     'paging_linkNextUrlIsTheNextRequest',
-    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest',
+    'paging_followsWhatTheConfigSays', 'streaming_failedResultIsNotStreamed',
     'streaming_emptyListStreamsNothing'],
   lua: ['a link to another origin ends the walk', 'next cursor sends a value starting with a slash as the cursor',
     'a body next that is not a URL is sent back as the cursor', 'a body next URL is the next request',
     'a Link next URL is the next request',
     'a query-only Link keeps the path', 'a path-relative Link resolves against the request',
+    'follows what the config says: a cursor in the body',
     'a failed result keeps no stream', 'an empty list streams nothing'],
   elixir: ['paging a link to another origin ends the walk', 'paging next cursor sends a value starting with a slash as the cursor',
     'paging body next that is not a URL is sent back as the cursor',
     'paging body next URL is the next request', 'paging Link next URL is the next request',
     'paging a query-only Link keeps the path', 'paging a path-relative Link resolves against the request',
+    'paging follows what the config says',
     'streaming keeps no stream on a failed result', 'streaming an empty list streams nothing'],
   ocaml: ['paging.foreign_link_ends_the_walk', 'paging.cursor_mode_sends_a_slash_cursor',
     'paging.body_next_is_the_cursor', 'paging.body_next_url_is_the_next_request',
     'paging.link_next_url_is_the_next_request',
     'paging.query_only_link_keeps_the_path', 'paging.path_relative_link_resolves_against_the_request',
+    'paging.follows_what_the_config_says: a cursor in the body',
     'streaming.failed_result_not_streamed',
     'streaming.empty_list_streams_nothing'],
   zig: ['feature paging: a link to another origin ends the walk', 'feature paging: next cursor sends a value starting with a slash as the cursor',
@@ -23370,6 +23396,7 @@ const PAGING_STREAMING_TESTS = {
     'feature paging: a body next URL is the next request', 'feature paging: a Link next URL is the next request',
     'feature paging: a query-only Link keeps the path',
     'feature paging: a path-relative Link resolves against the request',
+    'feature paging: follows what the config says',
     'feature streaming: a failed result keeps no stream', 'feature streaming: an empty list streams nothing'],
 }
 

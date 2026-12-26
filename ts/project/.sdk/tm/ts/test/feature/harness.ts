@@ -136,6 +136,7 @@ function makeClient(spec: {
       ctrl: over.ctrl || {},
       meta: {},
       op: over.op,
+      point: over.point,
       entity: over.entity,
       reqdata: over.reqdata || {},
       reqmatch: over.reqmatch || {},
@@ -219,6 +220,7 @@ function makeClient(spec: {
     op?: string
     method?: string
     path?: string
+    point?: any
     query?: any
     headers?: any
     body?: any
@@ -232,6 +234,7 @@ function makeClient(spec: {
 
     const ctx = makeCtx({
       op: { name: opname, entity, input: opInput(opname) },
+      point: o.point,
       entity: { name: entity },
       ctrl: o.ctrl || {},
       reqdata: o.reqdata,

@@ -1720,6 +1720,115 @@ static FhOpSpec op_list_path(const char* path) {
   FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "list"; o.path = path; return o;
 }
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+static const char* PAGING_CASES =
+  "["
+  "  {\"name\": \"a cursor at another path\", \"page\": {\"cursor\": \"body.meta.after\"},"
+  "    \"res\": {\"cursor\": \"c1\", \"meta\": {\"after\": \"c2\"}},"
+  "    \"urls\": [\"/w\", \"/w?cursor=c2\"], \"paging\": {\"cursor\": \"c2\", \"hasMore\": true}},"
+  "  {\"name\": \"no cursor at its path\", \"page\": {\"cursor\": \"body.meta.after\"},"
+  "    \"res\": {\"cursor\": \"c1\", \"meta\": {\"after\": \"\"}},"
+  "    \"urls\": [\"/w\"], \"paging\": {\"cursor\": null, \"hasMore\": false}},"
+  "  {\"name\": \"a cursor in the body\", \"fields\": [\"about\", \"cursor\", \"limit\"],"
+  "    \"options\": {\"limit\": 5}, \"body\": {\"about\": \"x\"}, \"res\": {\"next_cursor\": \"c2\"},"
+  "    \"urls\": [\"/w\", \"/w\"], \"paging\": {\"cursor\": \"c2\", \"hasMore\": true},"
+  "    \"bodies\": [{\"about\": \"x\", \"limit\": 5}, {\"about\": \"x\", \"cursor\": \"c2\", \"limit\": 5}]},"
+  "  {\"name\": \"a page number in the body\", \"fields\": [\"page\"], \"res\": {\"next_page\": 2},"
+  "    \"urls\": [\"/w\", \"/w\"], \"paging\": {\"nextPage\": 2, \"hasMore\": true},"
+  "    \"bodies\": [{\"page\": 1}, {\"page\": 2}]},"
+  "  {\"name\": \"a more flag that wins over a cursor\","
+  "    \"page\": {\"cursor\": \"body.page.end\", \"more\": \"body.page.more\"},"
+  "    \"res\": {\"has_more\": true, \"page\": {\"end\": \"c9\", \"more\": false}},"
+  "    \"urls\": [\"/w\"], \"paging\": {\"cursor\": \"c9\", \"hasMore\": false}},"
+  "  {\"name\": \"a total\", \"page\": {\"total\": \"body.meta.count\"},"
+  "    \"res\": {\"meta\": {\"count\": 240}},"
+  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"totalCount\": 240, \"hasMore\": false}},"
+  "  {\"name\": \"a total the header states\", \"page\": {\"total\": \"body.meta.count\"},"
+  "    \"headers\": {\"x-total-count\": \"5\"}, \"res\": {\"meta\": {\"count\": 240}},"
+  "    \"urls\": [\"/w?page=1\"], \"paging\": {\"totalCount\": 5, \"hasMore\": false}},"
+  "  {\"name\": \"a relative next link at another path\", \"page\": {\"next\": \"body.links.next\"},"
+  "    \"options\": {\"next\": \"url\"}, \"res\": {\"links\": {\"next\": \"?after=2\"}},"
+  "    \"urls\": [\"/w?page=1\", \"/w?after=2\"], \"paging\": {\"next\": \"/w?after=2\", \"hasMore\": true}},"
+  "  {\"name\": \"a route that takes a cursor\", \"query\": [\"cursor\"],"
+  "    \"res\": {}, \"urls\": [\"/w\"], \"paging\": {\"hasMore\": false}},"
+  "  {\"name\": \"a route that takes a cursor and a page number\", \"query\": [\"cursor\", \"page\"],"
+  "    \"res\": {}, \"urls\": [\"/w?page=1\"], \"paging\": {\"hasMore\": false}}"
+  "]";
+
+// A point as the generated config writes it.
+static voxgig_value* paging_point(voxgig_value* c) {
+  voxgig_value* transform = cmap(1, "res", v_str("`body.items`"));
+  voxgig_value* page = getp(c, "page");
+  if (voxgig_is_map(page)) {
+    voxgig_value* parts = v_map();
+    voxgig_map* m = voxgig_as_map(page);
+    for (size_t i = 0; i < m->len; i++) {
+      char path[64];
+      snprintf(path, sizeof(path), "`%s`", voxgig_as_string(m->entries[i].value));
+      setp(parts, m->entries[i].key, v_str(path));
+    }
+    setp(transform, "page", parts);
+  }
+  voxgig_value* query = v_list();
+  voxgig_value* names = getp(c, "query");
+  for (size_t i = 0; voxgig_is_list(names) && i < voxgig_as_list(names)->len; i++) {
+    voxgig_value* name = voxgig_as_list(names)->items[i];
+    voxgig_list_push(voxgig_as_list(query),
+                     cmap(3, "name", name, "orig", name, "kind", v_str("query")));
+  }
+  voxgig_value* point = cmap(4, "kind", v_str("http"), "method", v_str("GET"),
+                             "args", cmap(1, "query", query), "transform", transform);
+  voxgig_value* fields = getp(c, "fields");
+  if (voxgig_is_list(fields)) {
+    setp(point, "method", v_str("POST"));
+    setp(point, "fields", fields);
+  }
+  return point;
+}
+
+static voxgig_value* rep_paging_case(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, getp((voxgig_value*)ud, "res"), getp((voxgig_value*)ud, "headers"));
+}
+
+static void test_paging_follows_what_the_config_says(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* cases = json_parse(PAGING_CASES);
+  CHECK(voxgig_is_list(cases), "paging: the cases are read");
+  for (size_t i = 0; voxgig_is_list(cases) && i < voxgig_as_list(cases)->len; i++) {
+    voxgig_value* c = voxgig_as_list(cases)->items[i];
+    const char* name = get_str(c, "name");
+    voxgig_value* calls;
+    FhFeat feats[] = {{feature_paging_new(), getp(c, "options")}};
+    FhHarness h = fh_make(fh_recorder(rep_paging_case, c, &calls), feats, 1);
+    voxgig_value* paging = v_map();
+    voxgig_list* urls = voxgig_as_list(getp(c, "urls"));
+    for (size_t n = 0; n < urls->len; n++) {
+      FhOpSpec o = op_list_path("/w");
+      o.point = paging_point(c);
+      o.method = get_str(o.point, "method");
+      o.body = v_clone(getp(c, "body"));
+      o.ctrl = cmap(1, "paging", paging);
+      fh_op(&h, o);
+      char url[64];
+      snprintf(url, sizeof(url), "http://api.test%s", voxgig_as_string(urls->items[n]));
+      CHECK_STR_EQ(rec_url(calls, (int)n), url, name);
+      voxgig_value* bodies = getp(c, "bodies");
+      if (voxgig_is_list(bodies)) {
+        const char* sent = get_str(rec_fetchdef(calls, (int)n), "body");
+        CHECK(sent && v_eq(json_parse(sent), voxgig_as_list(bodies)->items[n]), name);
+      }
+      voxgig_map* record = voxgig_as_map(getp(c, "paging"));
+      for (size_t p = 0; 0 == n && p < record->len; p++) {
+        voxgig_value* got = getp(paging, record->entries[p].key);
+        voxgig_value* want = record->entries[p].value;
+        CHECK(v_is_null(want) ? v_is_noval(got) : v_eq(got, want), name);
+      }
+    }
+  }
+}
+
 static void test_paging_stamps_page_limit_and_reads_headers(void) {
   if (!fh_present("paging")) return;
   voxgig_value* calls;
@@ -2531,6 +2640,7 @@ int main(void) {
   RUN(test_clienttrack_injected_idgen_fixed_session);
   RUN(test_clienttrack_inactive_stamps_nothing);
   // paging
+  RUN(test_paging_follows_what_the_config_says);
   RUN(test_paging_stamps_page_limit_and_reads_headers);
   RUN(test_paging_body_cursor_and_explicit_cursor);
   RUN(test_paging_body_next_is_sent_as_the_cursor);

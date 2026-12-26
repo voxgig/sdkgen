@@ -9,7 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.{Json, OptionUtility}
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -109,6 +109,7 @@ object SdkTestMain {
 
   final class FhOpSpec {
     var entity = ""; var op = ""; var method = ""; var path = ""
+    var point: JMap[String, Object] = null
     var query: JMap[String, Object] = null
     var headers: JMap[String, Object] = null
     var body: Object = null
@@ -121,6 +122,8 @@ object SdkTestMain {
     def withReqdata(d: JMap[String, Object]): FhOpSpec = { reqdata = d; this }
     def withPath(p: String): FhOpSpec = { path = p; this }
     def withMethod(m: String): FhOpSpec = { method = m; this }
+    def withPoint(p: JMap[String, Object]): FhOpSpec = { point = p; this }
+    def withBody(b: Object): FhOpSpec = { body = b; this }
     def withHeaders(h: JMap[String, Object]): FhOpSpec = { headers = h; this }
     def withQuery(q: JMap[String, Object]): FhOpSpec = { query = q; this }
     def withCtrl(c: JMap[String, Object]): FhOpSpec = { ctrl = c; this }
@@ -182,6 +185,7 @@ object SdkTestMain {
       val opdef = new LinkedHashMap[String, Object]()
       opdef.put("entity", entity); opdef.put("name", opname); opdef.put("input", fhOpInput(opname))
       ctx.op = new Operation(opdef)
+      ctx.point = o.point
 
       utility.featureHook(ctx, "PostConstructEntity")
 
@@ -943,7 +947,93 @@ object SdkTestMain {
       h.op(fhOp("load")); check("clienttrack.inactive", rec.headers(0).get("X-Client-Id") == null, "inactive must not stamp") }
   }
 
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves.
+  private val pagingCases = """
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+  """
+
+  // A point as the generated config writes it.
+  private def pagingPoint(c: JMap[String, Object]): JMap[String, Object] = {
+    val transform = om("res" -> "`body.items`")
+    val page = Helpers.toMapAny(c.get("page"))
+    if (page != null) {
+      val parts = om()
+      page.forEach((part, path) => parts.put(part, "`" + path + "`"))
+      transform.put("page", parts)
+    }
+    val query = jl()
+    val names = c.get("query").asInstanceOf[JList[Object]]
+    if (names != null) {
+      names.forEach(name => query.add(om("name" -> name, "orig" -> name, "kind" -> "query")))
+    }
+    val point = om("kind" -> "http", "method" -> "GET", "args" -> om("query" -> query),
+      "transform" -> transform)
+    if (c.get("fields") != null) {
+      point.put("method", "POST")
+      point.put("fields", c.get("fields"))
+    }
+    point
+  }
+
   private def testPaging(): Unit = {
+    val cases = Json.parse(pagingCases).asInstanceOf[JList[JMap[String, Object]]]
+    for (i <- 0 until cases.size) {
+      val c = cases.get(i)
+      val name = "paging." + c.get("name")
+      val rec = new FhRecorder()
+      rec.reply = (n, fd) => fhResponse(200, c.get("res"), Helpers.toMapAny(c.get("headers")))
+      val h = fhMake((x, u, fd) => rec.fetch(x, u, fd),
+        fhF(new PagingFeature(), Helpers.toMapAny(c.get("options"))))
+      val pg = om()
+      val urls = c.get("urls").asInstanceOf[JList[Object]]
+      val bodies = c.get("bodies").asInstanceOf[JList[Object]]
+      for (n <- 0 until urls.size) {
+        val point = pagingPoint(c)
+        val body = Helpers.toMapAny(c.get("body"))
+        h.op(fhOp("list").withMethod(String.valueOf(point.get("method"))).withPath("/w").withPoint(point)
+          .withBody(if (body == null) null else new LinkedHashMap[String, Object](body))
+          .withCtrl(om("paging" -> pg)))
+        eq(name + ".url", "http://api.test" + urls.get(n), rec.url(n))
+        if (bodies != null) {
+          eq(name + ".body", bodies.get(n), Json.parse(String.valueOf(rec.fetchdef(n).get("body"))))
+        }
+        if (0 == n) {
+          Helpers.toMapAny(c.get("paging")).forEach((part, want) => eq(name + "." + part, want, pg.get(part)))
+        }
+      }
+    }
     { val rec = new FhRecorder()
       rec.reply = (n, fd) => fhResponse(200, om("items" -> jl(I(1), I(2))),
         om("x-next-page" -> "2", "x-total-count" -> "5", "link" -> "</w?page=2>; rel=\"next\""))

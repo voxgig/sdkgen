@@ -1865,6 +1865,125 @@ public class FeatureClienttrackTest
 
 public class FeaturePagingTest
 {
+    // What the config says of a list's paging, the answer the list gets, the
+    // requests it sends and the record it leaves.
+    private const string PagingCases = """
+        [
+          {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": "c2"}},
+            "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+          {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+            "res": {"cursor": "c1", "meta": {"after": ""}},
+            "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+          {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+            "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+            "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+            "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+          {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+            "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+            "bodies": [{"page": 1}, {"page": 2}]},
+          {"name": "a more flag that wins over a cursor",
+            "page": {"cursor": "body.page.end", "more": "body.page.more"},
+            "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+            "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+          {"name": "a total", "page": {"total": "body.meta.count"},
+            "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+          {"name": "a total the header states", "page": {"total": "body.meta.count"},
+            "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+            "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+          {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+            "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+            "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+          {"name": "a route that takes a cursor", "query": ["cursor"],
+            "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+          {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+            "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+        ]
+        """;
+
+    private static object? FromJson(object? text) =>
+        StructRunner.ConvertElement(System.Text.Json.JsonDocument.Parse((string)text!).RootElement);
+
+    // A point as the generated config writes it.
+    private static Dictionary<string, object?> PagingPoint(Dictionary<string, object?> c)
+    {
+        var transform = new Dictionary<string, object?> { ["res"] = "`body.items`" };
+        if (c.GetValueOrDefault("page") is Dictionary<string, object?> page)
+        {
+            transform["page"] = page.ToDictionary(part => part.Key, part => (object?)$"`{part.Value}`");
+        }
+        var names = c.GetValueOrDefault("query") as List<object?> ?? new List<object?>();
+        var point = new Dictionary<string, object?>
+        {
+            ["kind"] = "http",
+            ["method"] = "GET",
+            ["args"] = new Dictionary<string, object?>
+            {
+                ["query"] = names.Select(name => (object?)new Dictionary<string, object?>
+                {
+                    ["name"] = name, ["orig"] = name, ["kind"] = "query",
+                }).ToList(),
+            },
+            ["transform"] = transform,
+        };
+        if (c.TryGetValue("fields", out var fields))
+        {
+            point["method"] = "POST";
+            point["fields"] = fields;
+        }
+        return point;
+    }
+
+    [Fact]
+    public void FollowsWhatTheConfigSays()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        foreach (var each in (List<object?>)FromJson(PagingCases)!)
+        {
+            var c = (Dictionary<string, object?>)each!;
+            var name = c["name"];
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) => Fh.Response(200, c["res"],
+                    c.GetValueOrDefault("headers") as Dictionary<string, object?>),
+            };
+            var h = Fh.Make(rec.Fetch, (new PagingFeature(),
+                c.GetValueOrDefault("options") as Dictionary<string, object?>));
+            var pg = new Dictionary<string, object?>();
+            var urls = (List<object?>)c["urls"]!;
+            for (var n = 0; n < urls.Count; n++)
+            {
+                var point = PagingPoint(c);
+                h.Op(new FhOpSpec
+                {
+                    Op = "list",
+                    Method = (string)point["method"]!,
+                    Path = "/w",
+                    Point = point,
+                    Body = c.TryGetValue("body", out var body)
+                        ? new Dictionary<string, object?>((Dictionary<string, object?>)body!) : null,
+                    Ctrl = new Dictionary<string, object?> { ["paging"] = pg },
+                });
+                Assert.Equal($"{name}: http://api.test{urls[n]}", $"{name}: {rec.Url(n)}");
+                if (c.TryGetValue("bodies", out var bodies))
+                {
+                    var sent = rec.Fetchdef(n)["body"];
+                    Assert.True(StructRunner.DeepEqual(((List<object?>)bodies!)[n], FromJson(sent)),
+                        $"{name}: {sent}");
+                }
+                if (0 == n)
+                {
+                    foreach (var (part, want) in (Dictionary<string, object?>)c["paging"]!)
+                    {
+                        var got = pg.GetValueOrDefault(part);
+                        Assert.True(StructRunner.DeepEqual(want, got), $"{name}: {part} is {got}");
+                    }
+                }
+            }
+        }
+    }
+
     [Fact]
     public void StampsPageLimitAndReadsHeaders()
     {

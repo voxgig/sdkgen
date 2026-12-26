@@ -286,7 +286,7 @@ class Harness:
     # entity _run_op: hook, short-circuit, make*, hook, ...).
     # `sources` are binary field values as the lift leaves them; `fetchdef`
     # is what a fetch definition carries beyond the request (transfer, reopen).
-    def op(self, op="load", entity="widget", method=None, path=None,
+    def op(self, op="load", entity="widget", method=None, path=None, point=None,
            query=None, headers=None, body=None, ctrl=None,
            reqmatch=None, reqdata=None, sources=None, fetchdef=None):
         opname = op
@@ -300,6 +300,7 @@ class Harness:
         if self.cleancfg is not None:
             ctx.cleancfg = self.cleancfg
         ctx.sources = sources
+        ctx.point = point or {}
 
         self.feature_hook(ctx, "PostConstructEntity")
 

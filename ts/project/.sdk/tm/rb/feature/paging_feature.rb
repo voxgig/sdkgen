@@ -56,19 +56,20 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
 
     if !paging["cursor"].nil?
-      spec.query[cursor_param] = paging["cursor"]
+      _place(ctx, cursor_param)[cursor_param] = paging["cursor"]
     elsif paging["next"].is_a?(String) && !_foreign?(paging["next"], spec.base)
       _follow(spec, paging["next"])
-    elsif spec.query[page_param].nil?
+    else
       # A record written back by PreResult holds the page just fetched as
       # "page" and the one to fetch as "nextPage", so nextPage wins.
       page = paging["nextPage"].nil? ? paging["page"] : paging["nextPage"]
-      spec.query[page_param] = page.nil? ? (@options["startPage"] || 1) : page
+      if page.nil? && !_by_cursor?(ctx.point, cursor_param, page_param)
+        page = @options["startPage"] || 1
+      end
+      _fill(ctx, page_param, page)
     end
 
-    if !@options["limit"].nil? && spec.query[limit_param].nil?
-      spec.query[limit_param] = @options["limit"]
-    end
+    _fill(ctx, limit_param, @options["limit"])
   end
 
   # Relay pagination: the cursor is the `after` variable (or whatever the
@@ -115,6 +116,10 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     headers = result.headers || {}
     body = result.body
 
+    # The parts of a page the model finds in the answer. Each is read at its
+    # path alone, and the others under their usual names in the body.
+    form = _form(ctx.point)
+
     paging = {
       "page" => _num(_header(headers, "x-page")),
       "totalCount" => _num(_header(headers, "x-total-count")),
@@ -124,6 +129,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
       "foreign" => nil,
       "hasMore" => false,
     }
+    paging["totalCount"] = _num(_mark(_at(result, form["total"]))) if paging["totalCount"].nil?
 
     # Set when the response states hasMore outright, rather than leaving it
     # to be inferred from the presence of a cursor.
@@ -165,28 +171,36 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
       paging["next"] = m[1] if m
     end
 
+    nxt = _mark(_at(result, form["next"]))
+    paging[_link?(nxt) ? "next" : "cursor"] = nxt unless nxt.nil?
+    paging["cursor"] = _mark(_at(result, form["cursor"])) unless form["cursor"].nil?
+    more = _at(result, form["more"])
+    if more == true || more == false
+      paging["hasMore"] = more
+      explicit_more = true
+    end
+
     # Body-level signals; snake_case forms are read first so camelCase wins.
     if body.is_a?(Hash)
-      unless body["next"].nil?
+      if form["next"].nil? && !body["next"].nil?
         if _link?(body["next"])
           paging["next"] = paging["next"] || body["next"]
-        else
+        elsif form["cursor"].nil?
           paging["cursor"] = body["next"]
         end
       end
-      paging["cursor"] = body["next_cursor"] unless body["next_cursor"].nil?
-      paging["cursor"] = body["cursor"] unless body["cursor"].nil?
-      paging["cursor"] = body["nextCursor"] unless body["nextCursor"].nil?
+      if form["cursor"].nil?
+        ["next_cursor", "cursor", "nextCursor"].each do |name|
+          paging["cursor"] = body[name] unless body[name].nil?
+        end
+      end
       if paging["nextPage"].nil?
         np = body["nextPage"].nil? ? body["next_page"] : body["nextPage"]
         paging["nextPage"] = np if np.is_a?(Numeric) || np.is_a?(String)
       end
-      if body["has_more"] == true || body["has_more"] == false
-        paging["hasMore"] = body["has_more"]
-        explicit_more = true
-      end
-      if body["hasMore"] == true || body["hasMore"] == false
-        paging["hasMore"] = body["hasMore"]
+      ["has_more", "hasMore"].each do |name|
+        next unless form["more"].nil? && [true, false].include?(body[name])
+        paging["hasMore"] = body[name]
         explicit_more = true
       end
     end
@@ -227,6 +241,57 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
 
     @client.instance_variable_set(:@_paging, { "last" => paging })
+  end
+
+  # Where the model says a list on this point puts the parts of a page.
+  def _form(point)
+    form = ProjectNameStruct.getpath(point, "transform.page")
+    form.is_a?(Hash) ? form : {}
+  end
+
+  # What the answer holds at a path the model writes between backticks.
+  def _at(result, path)
+    return nil unless path.is_a?(String)
+    ProjectNameStruct.getpath({ "headers" => result.headers, "body" => result.body }, path.delete("`"))
+  end
+
+  # A cursor, a link or a count is text or a number. An empty text is none, as
+  # a last page's cursor often is.
+  def _mark(val)
+    (val.is_a?(Numeric) || val.is_a?(String)) && "" != val ? val : nil
+  end
+
+  # Where a name travels: in the body where the route's body declares it, else
+  # in the query.
+  def _place(ctx, name)
+    spec = ctx.spec
+    return spec.query unless _in_body?(ctx.point, name)
+    spec.body = {} if spec.body.nil?
+    spec.body.is_a?(Hash) ? spec.body : spec.query
+  end
+
+  def _fill(ctx, name, val)
+    place = _place(ctx, name)
+    place[name] = val if !val.nil? && place[name].nil?
+  end
+
+  def _in_body?(point, name)
+    fields = ProjectNameStruct.getprop(point, "fields")
+    fields.is_a?(Array) && fields.include?(name)
+  end
+
+  def _declares?(point, name)
+    query = ProjectNameStruct.getpath(point, "args.query")
+    _in_body?(point, name) || (query.is_a?(Array) ? query : []).any? do |arg|
+      name == ProjectNameStruct.getprop(arg, "name") || name == ProjectNameStruct.getprop(arg, "orig")
+    end
+  end
+
+  # A route that takes or answers a cursor and declares no page number starts
+  # without one, since its server may refuse a parameter it does not declare.
+  def _by_cursor?(point, cursor_param, page_param)
+    !_declares?(point, page_param) &&
+      (!_form(point)["cursor"].nil? || _declares?(point, cursor_param))
   end
 
   PAGING_ORIGIN = %r{\A[a-z][a-z0-9+.-]*://[^/?#]*}i

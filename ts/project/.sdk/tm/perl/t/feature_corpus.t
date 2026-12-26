@@ -304,8 +304,10 @@ sub in_each {
 sub usable_ops {
   my ($want, $acts) = @_;
   my @picked;
-  for my $cand (candidates(build_client({}))) {
+  my $probe = build_client({});
+  for my $cand (candidates($probe)) {
     next unless in_each($cand->{op}, $acts->{ops});
+    next if $acts->{numbered} && !pages_by_number($probe, $cand);
     my $method = method_sent($cand);
     next unless defined $method && in_each($method, $acts->{methods});
     push @picked, $cand;
@@ -963,7 +965,8 @@ sub generated {
 }
 
 # What some features act on: a list for each `ops` option, which names
-# operations, and for each `methods` option, which names request methods.
+# operations, and for each `methods` option, which names request methods. The
+# cases of `paging` script a list that is asked for by page number.
 sub acts_on {
   my (@features) = @_;
   my $config = ProjectNameConfig::make_config()->{feature} || {};
@@ -971,7 +974,28 @@ sub acts_on {
   for my $key ('ops', 'methods') {
     $acts{$key} = [ grep { ref $_ eq 'ARRAY' } map { (($config->{$_} || {})->{options} || {})->{$key} } @features ];
   }
+  $acts{numbered} = (grep { 'paging' eq $_ } @features) && generated('paging') ? 1 : 0;
   return \%acts;
+}
+
+# Whether every endpoint of an operation is asked for by page number and keeps
+# the parts of a page where the cases of `paging` script them.
+sub pages_by_number {
+  my ($client, $op) = @_;
+  my $options = ProjectNameConfig::make_config()->{feature}{paging}{options} || {};
+  my $param = $options->{param} || {};
+  my $page = $param->{page} || 'page';
+  my $cursor = $param->{cursor} || 'cursor';
+  for my $point (points_of($client, $op)) {
+    my $form = ($point->{transform} || {})->{page} || {};
+    my %at = map { my $at = $form->{$_} // ''; $at =~ s/`//g; ($_ => $at) } qw(cursor next more);
+    my %query = map { ($_->{name} // '' => 1, $_->{orig} // '' => 1) } @{ ($point->{args} || {})->{query} || [] };
+    my %body = map { $_ => 1 } @{ $point->{fields} || [] };
+    return 0 unless 'graphql' ne ($point->{kind} // '') && '' eq $at{cursor}
+      && $at{next} =~ /\A(?:body\.next)?\z/ && $at{more} =~ /\A(?:body\.has_more)?\z/
+      && !$body{$page} && !$body{$cursor} && ($query{$page} || !$query{$cursor});
+  }
+  return 1;
 }
 
 my %ACTING;
@@ -1292,8 +1316,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   my @acted_on = map { @$_ } @{ $acts->{ops} }, @{ $acts->{methods} };
   my @usable = acting_ops($name);
   if (@acted_on && !@usable) {
-    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s)',
-      $name, join(', ', @acted_on)));
+    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s%s)',
+      $name, join(', ', @acted_on), $acts->{numbered} ? ', by page number' : ''));
     next;
   }
 

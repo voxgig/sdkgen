@@ -161,7 +161,8 @@ let populate_result (ctx : ctx) (response : value) (fetch_err : sdk_error option
        | _ -> result.rt_err <- Some (ctx_make_error ctx "op_failed" "invalid response"))
 
 let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string option)
-    ?(path : string option) ?(query : value option) ?(headers : (string * value) list option)
+    ?(path : string option) ?(point = Noval) ?(query : value option)
+    ?(headers : (string * value) list option)
     ?(body = Noval) ?(ctrl = Noval) ?(reqmatch = Noval) ?(reqdata = Noval) () : op_result =
   let opname = op in
   let meth = match method_ with Some m -> m | None -> default_method opname in
@@ -171,6 +172,7 @@ let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string opti
       (Some h.h_rootctx) in
   ctx.c_op <- new_operation (jo [("name", Str opname); ("entity", Str entity);
                                  ("input", Str (op_input opname))]);
+  (match point with Map _ -> ctx.c_point <- point | _ -> ());
   (match reqmatch with Map _ -> ctx.c_reqmatch <- reqmatch | _ -> ());
   (match reqdata with Map _ -> ctx.c_reqdata <- reqdata | _ -> ());
   feature_hook_util ctx "PostConstructEntity";

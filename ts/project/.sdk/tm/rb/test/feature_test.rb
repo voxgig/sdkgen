@@ -180,7 +180,7 @@ module ProjectNameFeatureHarness
 
     # Run one operation through the mini pipeline (mirrors the generated
     # entity op fragment: hook, short-circuit, make*, hook, ...).
-    def op(opname: "load", entity: "widget", method: nil, path: nil, query: nil,
+    def op(opname: "load", entity: "widget", method: nil, path: nil, point: nil, query: nil,
            headers: nil, body: nil, ctrl: nil, reqmatch: nil, reqdata: nil)
       method ||= ProjectNameFeatureHarness.default_method(opname)
 
@@ -191,6 +191,7 @@ module ProjectNameFeatureHarness
         "reqmatch" => reqmatch || {},
         "reqdata" => reqdata || {},
       }, @rootctx)
+      ctx.point = point unless point.nil?
 
       fire(ctx, "PostConstructEntity")
 
@@ -1363,6 +1364,71 @@ class FeatureTest < Minitest::Test
 
 
   # === paging ===
+
+  # What the config says of a list's paging, the answer the list gets, the
+  # requests it sends and the record it leaves.
+  PAGING_CASES = JSON.parse(<<~'JSON')
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+  JSON
+
+  # A point as the generated config writes it.
+  def paging_point(c)
+    query = (c["query"] || []).map { |name| { "name" => name, "orig" => name, "kind" => "query" } }
+    transform = { "res" => "`body.items`" }
+    transform["page"] = c["page"].transform_values { |path| "`#{path}`" } if c["page"]
+    point = { "kind" => "http", "method" => "GET", "args" => { "query" => query }, "transform" => transform }
+    c["fields"] ? point.merge("method" => "POST", "fields" => c["fields"]) : point
+  end
+
+  PAGING_CASES.each do |c|
+    define_method("test_paging_#{c["name"].tr(" ", "_")}") do
+      skip_unless_feature("paging")
+      server, calls = H.recording_server { |_n, _fd|
+        [H.make_response(200, c["res"], c["headers"] || {}), nil]
+      }
+      h = harness([fspec("paging", c["options"] || {})], server: server)
+      pg = {}
+      c["urls"].each_with_index do |url, n|
+        point = paging_point(c)
+        h.op(opname: "list", method: point["method"], path: "/w", point: point,
+          body: c["body"]&.dup, ctrl: { "paging" => pg })
+        assert_equal "http://api.test" + url, calls[n]["url"]
+        assert_equal c["bodies"][n], JSON.parse(calls[n]["fetchdef"]["body"]) if c["bodies"]
+        assert_equal c["paging"], pg.slice(*c["paging"].keys) if 0 == n
+      end
+    end
+  end
 
   def test_paging_stamps_page_limit_and_reads_header_signals
     skip_unless_feature("paging")

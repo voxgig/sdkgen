@@ -1361,6 +1361,7 @@ pub struct FhOpSpec {
     pub op: String,
     pub method: String,
     pub path: String,
+    pub point: Value,
     pub query: Value,
     pub headers: Value,
     pub body: Value,
@@ -1380,6 +1381,7 @@ impl Default for FhOpSpec {
             op: String::new(),
             method: String::new(),
             path: String::new(),
+            point: Value::Noval,
             query: Value::Noval,
             headers: Value::Noval,
             body: Value::Noval,
@@ -1531,6 +1533,7 @@ impl FhHarness {
             ("name", Value::str(opname.clone())),
             ("input", Value::str(fh_op_input(&opname))),
         ])));
+        *ctx.point.borrow_mut() = o.point;
         *ctx.reqmatch.borrow_mut() = match o.reqmatch {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),

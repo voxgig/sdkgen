@@ -53,6 +53,56 @@ function releases(answers) {
 }
 
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const PAGING_CASES = [
+  { name: 'a cursor at another path', page: { cursor: 'body.meta.after' },
+    res: { cursor: 'c1', meta: { after: 'c2' } },
+    urls: ['/w', '/w?cursor=c2'], paging: { cursor: 'c2', hasMore: true } },
+  { name: 'no cursor at its path', page: { cursor: 'body.meta.after' },
+    res: { cursor: 'c1', meta: { after: '' } },
+    urls: ['/w'], paging: { cursor: null, hasMore: false } },
+  { name: 'a cursor in the body', fields: ['about', 'cursor', 'limit'],
+    options: { limit: 5 }, body: { about: 'x' }, res: { next_cursor: 'c2' },
+    urls: ['/w', '/w'], paging: { cursor: 'c2', hasMore: true },
+    bodies: [{ about: 'x', limit: 5 }, { about: 'x', cursor: 'c2', limit: 5 }] },
+  { name: 'a page number in the body', fields: ['page'], res: { next_page: 2 },
+    urls: ['/w', '/w'], paging: { nextPage: 2, hasMore: true },
+    bodies: [{ page: 1 }, { page: 2 }] },
+  { name: 'a more flag that wins over a cursor',
+    page: { cursor: 'body.page.end', more: 'body.page.more' },
+    res: { has_more: true, page: { end: 'c9', more: false } },
+    urls: ['/w'], paging: { cursor: 'c9', hasMore: false } },
+  { name: 'a total', page: { total: 'body.meta.count' },
+    res: { meta: { count: 240 } },
+    urls: ['/w?page=1'], paging: { totalCount: 240, hasMore: false } },
+  { name: 'a total the header states', page: { total: 'body.meta.count' },
+    headers: { 'x-total-count': '5' }, res: { meta: { count: 240 } },
+    urls: ['/w?page=1'], paging: { totalCount: 5, hasMore: false } },
+  { name: 'a relative next link at another path', page: { next: 'body.links.next' },
+    options: { next: 'url' }, res: { links: { next: '?after=2' } },
+    urls: ['/w?page=1', '/w?after=2'], paging: { next: '/w?after=2', hasMore: true } },
+  { name: 'a route that takes a cursor', query: ['cursor'],
+    res: {}, urls: ['/w'], paging: { hasMore: false } },
+  { name: 'a route that takes a cursor and a page number', query: ['cursor', 'page'],
+    res: {}, urls: ['/w?page=1'], paging: { hasMore: false } }
+]
+
+
+// A point as the generated config writes it.
+function pagingPoint(c) {
+  const page = {}
+  for (const part of Object.keys(c.page || {})) { page[part] = '`' + c.page[part] + '`' }
+  return {
+    kind: 'http',
+    method: c.fields ? 'POST' : 'GET',
+    args: { query: (c.query || []).map((name) => ({ name, orig: name, kind: 'query' })) },
+    fields: c.fields,
+    transform: { res: '`body.items`', page: c.page ? page : undefined },
+  }
+}
+
+
 // A subtest that drives a second feature (netsim as the simulated network)
 // can only run when this SDK was generated with it: the harness skips
 // absent features, which would leave the scenario unsimulated and the
@@ -874,6 +924,25 @@ describe('feature', () => {
       strictEqual(res.result.paging.cursor, 'abc')
       strictEqual(res.result.paging.hasMore, true)
     })
+
+    for (const c of PAGING_CASES) {
+      test(c.name, async () => {
+        const rec = recordingServer((_n) => makeResponse(200, c.res, c.headers))
+        const h = makeClient({ features: [{ name: 'paging', options: c.options }], server: rec.server })
+        const ctrl = { paging: {} }
+        for (let n = 0; n < c.urls.length; n++) {
+          const point = pagingPoint(c)
+          await h.op({ op: 'list', path: '/w', method: point.method, point, body: c.body && { ...c.body }, ctrl })
+          for (const part of 0 === n ? Object.keys(c.paging) : []) {
+            strictEqual(ctrl.paging[part] ?? null, c.paging[part], part)
+          }
+        }
+        deepStrictEqual(rec.calls.map((call) => call.url), c.urls.map((url) => 'http://api.test' + url))
+        if (c.bodies) {
+          deepStrictEqual(rec.calls.map((call) => JSON.parse(call.fetchdef.body)), c.bodies)
+        }
+      })
+    }
   })
 
 

@@ -23,6 +23,8 @@ import {
   PAYCONEX_FORMAT, PAYCONEX_SCHEME, PAYCONEX_GET, PAYCONEX_POST, RFC4231_2,
 } from './hmacvectors'
 
+import { PAGING_CASES, pagingPoint } from './pagingcases'
+
 
 jsSchema()
 
@@ -1607,6 +1609,25 @@ describe('feature:paging', () => {
     strictEqual(res.result.paging.hasMore, false)
     strictEqual(res.result.paging.cursor, 'c')
   })
+
+  for (const c of PAGING_CASES) {
+    test('follows what the config says: ' + c.name, async () => {
+      const rec = recordingServer(() => makeResponse(200, c.res, c.headers))
+      const h = makeClient({ features: [{ name: 'paging', options: c.options }], server: rec.server })
+      const ctrl: any = { paging: {} }
+      for (let n = 0; n < c.urls.length; n++) {
+        const point = pagingPoint(c)
+        await h.op({ op: 'list', path: '/w', method: point.method, point, body: c.body && { ...c.body }, ctrl })
+        for (const part of 0 === n ? Object.keys(c.paging) : []) {
+          strictEqual(ctrl.paging[part] ?? null, c.paging[part], part)
+        }
+      }
+      deepStrictEqual(rec.calls.map((call: any) => call.url), c.urls.map((url: string) => 'http://api.test' + url))
+      if (c.bodies) {
+        deepStrictEqual(rec.calls.map((call: any) => JSON.parse(call.fetchdef.body)), c.bodies)
+      }
+    })
+  }
 
   test('inactive feature leaves the request and ctrl untouched', async () => {
     const rec = recordingServer(() => makeResponse(200, { items: [], has_more: true }))

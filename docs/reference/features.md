@@ -1245,6 +1245,10 @@ the way back, reads whatever pagination signal the server actually sent
 and normalises it onto `result.paging`, so calling code does not have to
 know which convention this API picked.
 
+Each name goes into the request body where the operation's endpoint declares
+a body field of that name, as a search sent as a `POST` can, and into the
+query otherwise.
+
 Signals understood:
 
 - `Link: <...>; rel="next"`
@@ -1255,6 +1259,28 @@ Signals understood:
 - GraphQL Relay connections, read from the `pageInfo` beside the nodes the
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
+- the places the model records for the list
+
+The model holds those places as `page` in the `transform` of the list's
+endpoint. apidef writes there each part of a page that it recognizes in the
+definition's response, and the project's guide can set one that has another
+name or another place:
+
+```
+guide: entity: trace: path: "/traces/query": op: list: transform: page: {
+  cursor: "`body.next_request.arguments.cursor`"
+}
+```
+
+| Part | Holds |
+| --- | --- |
+| `cursor` | The cursor of the next page. |
+| `more` | `true` or `false`, whether another page follows. |
+| `next` | The next page, a link or a cursor by the `next` option. |
+| `total` | The number of records. An `X-Total-Count` header comes first. |
+
+A part that the model records is read at its place and nowhere else in the
+body. Each other part is read under the usual names.
 
 Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
 
@@ -1285,20 +1311,25 @@ carries it once the call returns. Passing the same control object to the
 next call continues from where the last one stopped, by the first of these
 the record holds:
 
-1. A `cursor` is sent as the cursor parameter.
+1. A `cursor` is sent under the cursor's name.
 2. A `next` link, relative or on the origin of the SDK's `base`, becomes
    the next request: its path and its query replace the operation's own,
    and a credential sent in the query is kept.
-3. A `nextPage` is sent as the page parameter.
+3. A `nextPage` is sent as the page number.
+
+A call with no such record asks for the `start` page, unless its endpoint
+pages by a cursor. That is an endpoint that declares no page number, and
+either declares the cursor's name in its query or its body, or has its cursor
+recorded by the model. Such a call sends no page number.
 
 **Seam:** `PreRequest`, `PreResult`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `param.page` | `'page'` | Query parameter for the page number. |
-| `param.limit` | `'limit'` | Query parameter for the page size. |
-| `param.cursor` | `'cursor'` | Query parameter for a cursor. |
+| `param.page` | `'page'` | Query parameter or body field for the page number. |
+| `param.limit` | `'limit'` | Query parameter or body field for the page size. |
+| `param.cursor` | `'cursor'` | Query parameter or body field for a cursor. |
 | `start` | `1` | First page number. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |

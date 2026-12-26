@@ -53,6 +53,7 @@ import KOTLINPACKAGE.sdktest.FeatureHarness.fhMakeWith
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhOp
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
+import KOTLINPACKAGE.utility.Json
 
 @Suppress("UNCHECKED_CAST")
 class FeatureTest {
@@ -1323,6 +1324,87 @@ class FeatureTest {
   }
 
   // --- paging ---------------------------------------------------------------------
+
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves.
+  private val pagingCases = """
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+  """
+
+  // A point as the generated config writes it.
+  private fun pagingPoint(c: Map<String, Any?>): MutableMap<String, Any?> {
+    val transform = fhMap("res", "`body.items`")
+    (c["page"] as? Map<String, Any?>)?.let { page ->
+      transform["page"] = page.mapValues { "`${it.value}`" }
+    }
+    val query = (c["query"] as? List<Any?> ?: listOf())
+      .map { fhMap("name", it, "orig", it, "kind", "query") }
+    val point = fhMap("kind", "http", "method", "GET", "args", fhMap("query", query),
+      "transform", transform)
+    if (c["fields"] != null) {
+      point["method"] = "POST"
+      point["fields"] = c["fields"]
+    }
+    return point
+  }
+
+  @Test
+  fun paging_followsWhatTheConfigSays() {
+    assumeFeatures("paging")
+    for (c in Json.parse(pagingCases) as List<Map<String, Any?>>) {
+      val name = c["name"] as String
+      val rec = FhRecorder()
+      rec.reply = { _, _ -> fhResponse(200, c["res"], c["headers"] as? Map<String, Any?>) }
+      val h = fhMake(rec::fetch, fhF(PagingFeature(), c["options"] as? MutableMap<String, Any?>))
+      val pg = linkedMapOf<String, Any?>()
+      for ((n, url) in (c["urls"] as List<Any?>).withIndex()) {
+        val point = pagingPoint(c)
+        val body = (c["body"] as? Map<String, Any?>)?.toMutableMap()
+        h.op(fhOp("list").method(point["method"] as String).path("/w").point(point)
+          .body(body).ctrl(fhMap("paging", pg)))
+        assertEquals("http://api.test$url", rec.url(n), name)
+        (c["bodies"] as? List<Any?>)?.let {
+          assertEquals(it[n], Json.parse(rec.fetchdef(n)["body"] as String), name)
+        }
+        if (0 == n) {
+          for ((part, want) in c["paging"] as Map<String, Any?>) {
+            assertEquals(want.toString(), pg[part].toString(), "$name: $part")
+          }
+        }
+      }
+    }
+  }
 
   @Test
   fun paging_stampsPageLimitAndReadsHeaders() {

@@ -188,6 +188,7 @@ type fhOpSpec struct {
 	op      string
 	method  string
 	path    string
+	point   map[string]any
 	query   map[string]any
 	headers map[string]any
 	body     any
@@ -280,6 +281,7 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}, h.rootctx)
 	ctx.Op = sdk.NewOperation(map[string]any{
 		"entity": entity, "name": opname, "input": fhOpInput(opname)})
+	ctx.Point = o.point
 	ctx.Sources = o.sources
 
 	h.utility.FeatureHook(ctx, "PostConstructEntity")
