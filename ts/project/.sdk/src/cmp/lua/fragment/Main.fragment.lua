@@ -424,6 +424,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
       content_length = headers["content-length"]
     end
     local no_body = status == 204 or status == 304 or tostring(content_length) == "0"
+    local events = media.is_event_stream(status, headers)
 
     local json_data = nil
     local body_err = nil
@@ -436,7 +437,7 @@ function ProjectNameSDK:_raw_request(fetchargs)
         end
         -- Non-JSON body: json_data stays nil, status/headers preserved.
       end
-      if vs.getprop(fetched, "unreadable") == true then
+      if vs.getprop(fetched, "unreadable") == true and not events then
         local failed = nil
         if status < 200 or status >= 300 then
           failed = ctx:make_error("request_status",
@@ -458,6 +459,9 @@ function ProjectNameSDK:_raw_request(fetchargs)
     if type(text) == "string" and
         not media.is_binary_response(nil, media.header_value(headers, "content-type")) then
       out.text = text
+      if events and json_data == nil then
+        out.data = text
+      end
     end
     if body_err ~= nil then
       out.err = utility.clean(ctx, body_err)

@@ -10,8 +10,11 @@ use Scalar::Util ();
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
 
 package ProjectNameUtilities;
 
@@ -52,6 +55,11 @@ $REGISTRY{result_body} = sub {
     $result->{body} = $parsed if defined $parsed;
     return $result;
   }
+  if ($result && $response && !$result->{err} && defined($response->{stream} // $response->{body})
+    && _is_event_answer($ctx, $result->{status}, $response->{headers})) {
+    $result->{err} = _read_events($ctx, $response, $result);
+    return $result;
+  }
   if ($result && $response && $response->{json_func}
     && ProjectNameHelpers::rb_truthy($response->{body})) {
     $result->{body} = $response->{json_func}->();
@@ -66,6 +74,144 @@ $REGISTRY{result_body} = sub {
   }
   return $result;
 };
+
+# An event stream where the model gives JSON. A list keeps its error: a stream
+# is no list of records.
+sub _is_event_answer {
+  my ($ctx, $status, $headers) = @_;
+  my $op = ref $ctx->{op} ? $ctx->{op}{name} : undef;
+  return 0 if 'list' eq ($op // '')
+    || 'raw' eq (ProjectNameHelpers::gpath($ctx->{point}, 'response.kind') // '');
+  return is_event_stream($status // 0, $headers);
+}
+
+# An event stream's text as the record. JSON sent under this type is read as
+# JSON. A stream is read once, so its text comes first. Answers the refusal.
+sub _read_events {
+  my ($ctx, $response, $result) = @_;
+  # The parser's own complaint about a stream is not the caller's to read.
+  my $parsed = sub {
+    my ($read) = @_;
+    my $data = eval { local $SIG{__WARN__} = sub { }; $read->() };
+    return Voxgig::Struct::is_jnull($data) ? undef : $data;
+  };
+  my $text;
+  if (!defined $response->{stream} && $response->{json_func}) {
+    $result->{body} = $parsed->($response->{json_func});
+    $text = $response->{body} if defined $result->{body} && !ref $response->{body};
+  }
+  if (!defined $result->{body}) {
+    ($text, my $err) = read_text($ctx, $response);
+    return $err if $err;
+    $result->{body} = $text =~ /\S/ ? $parsed->(sub { Voxgig::Struct::parse_json($text) }) : undef;
+    $result->{body} = { $ProjectNameUtilities::RAW_BODY => $text } unless defined $result->{body};
+  }
+  $result->{text} = $text;
+  return undef;
+}
+
+# Whether the record is an event stream's text, which no response transform
+# reads.
+# (ProjectNameContext $ctx) -> Bool
+sub is_event_record {
+  my ($ctx) = @_;
+  my ($response, $result) = @{$ctx}{qw(response result)};
+  my $text = Voxgig::Struct::ismap($result->{body}) ? $result->{body}{$ProjectNameUtilities::RAW_BODY} : undef;
+  return defined $text && !ref $text && $response
+    && _is_event_answer($ctx, $result->{status}, $response->{headers}) ? 1 : 0;
+}
+
+# The whole body as text, within the bound: (text, undef) or (undef, refusal).
+# (ProjectNameContext $ctx, ProjectNameResponse|undef $response) -> (Str|undef, ProjectNameError|undef)
+sub read_text {
+  my ($ctx, $response) = @_;
+  my ($bytes, $err) = read_bounded($ctx, $response, max_buffer($ctx), 'response_too_large');
+  return $err ? (undef, $err) : (body_text($bytes), undef);
+}
+
+# (Str $bytes) -> Str
+sub body_text {
+  my ($bytes) = @_;
+  utf8::decode($bytes);
+  return $bytes;
+}
+
+my $CHUNK = 65536;
+
+# (ProjectNameContext $ctx) -> Int
+sub max_buffer {
+  my ($ctx) = @_;
+  my $entry = $ProjectNameOption::OPTION{'limit.buffer'};
+  return numeric_option(ProjectNameOption::option($ctx, $entry),
+    numeric_option(ProjectNameOption::walk(ProjectNameSchema::optspec(), $entry->{path}), 16777216));
+}
+
+sub _too_large {
+  my ($ctx, $code, $max, $declared) = @_;
+  return $ctx->make_error($code, 'response: body ' . (defined $declared
+    ? "of $declared bytes exceeds" : 'is longer than') . ' '
+    . $ProjectNameOption::OPTION{'limit.buffer'}{path} . " ($max bytes)");
+}
+
+sub _close_body {
+  my ($body, $response) = @_;
+  close($body) if ref $body && Scalar::Util::openhandle($body);
+  $response->{cancel}->()
+    if 'HASH' eq (Scalar::Util::reftype($response) // '') && ref $response->{cancel} eq 'CODE';
+  return;
+}
+
+# The whole body, refused past the bound: by its declared length before a
+# byte is read, else by the count as it arrives. A file is held to its
+# declared length as well, and a failed read of it is the SDK's. A body is a
+# string, a filehandle, or a coderef answering the next chunk and undef at
+# the end. Answers (bytes, undef) or (undef, error).
+# (ProjectNameContext $ctx, ProjectNameResponse|undef $response, Int $max, Str $code, Bool $file) -> (Str|undef, ProjectNameError|undef)
+sub read_bounded {
+  my ($ctx, $response, $max, $code, $file) = @_;
+  my $body = defined $response->{stream} ? $response->{stream} : $response->{body};
+  my ($length, $unfit) = header_integer($response->{headers}, 'content-length');
+
+  if ($unfit || (defined $length && $max < $length)) {
+    _close_body($body, $response);
+    return (undef, _too_large($ctx, $code, $max, $length));
+  }
+
+  my $next;
+  if (ref $body eq 'CODE') {
+    $next = $body;
+  }
+  elsif (ref $body && Scalar::Util::openhandle($body)) {
+    binmode($body);
+    $next = sub {
+      my $n = read($body, my $chunk, $CHUNK);
+      return $n ? $chunk : undef;
+    };
+  }
+  else {
+    my $whole = defined $body && !ref $body ? $body : '';
+    $next = sub { my $c = $whole; $whole = undef; return $c };
+  }
+
+  my $out = '';
+  while (1) {
+    my $chunk = eval { $next->() };
+    if (my $err = $@) {
+      _close_body($body, $response);
+      return (undef, $file ? body_failure($ctx, $err, length $out, $length) : $err);
+    }
+    last unless defined $chunk;
+    $out .= ProjectNameBinary::to_bytes($chunk);
+    my $over = $max < length $out ? _too_large($ctx, $code, $max)
+      : $file ? length_failure($ctx, length $out, $length, 0) : undef;
+    if ($over) {
+      _close_body($body, $response);
+      return (undef, $over);
+    }
+  }
+  my $short = $file ? length_failure($ctx, length $out, $length, 1) : undef;
+  return $short ? (undef, $short) : ($out, undef);
+}
 
 use constant BODY_PREVIEW_LENGTH => 160;
 

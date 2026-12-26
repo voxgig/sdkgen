@@ -465,7 +465,7 @@ describe('codec: core opens no file', () => {
   test('no perl codec utility opens a file', () => {
     for (const rel of ['utility/binary.pm', 'utility/prepare_body.pm', 'utility/make_point.pm',
       'utility/codec/form.pm', 'utility/codec/multipart.pm', 'utility/codec/raw.pm',
-      'utility/codec/handle.pm']) {
+      'utility/codec/handle.pm', 'utility/result_body.pm']) {
       const src = readFileSync(Path.join(TM, 'perl', rel), 'utf8')
         .replace(/open\(my \$fh, '<:raw', '\/dev\/urandom'\)/g, '')
       ok(!/(?<!->)\b(sys)?open(dir)?\s*\(|\bopen\s+my\b|IO::File|File::Slurp|Path::Tiny|-[ef]\s+\$/
@@ -476,7 +476,7 @@ describe('codec: core opens no file', () => {
   test('no lua codec utility opens a file', () => {
     for (const rel of ['utility/binary.lua', 'utility/prepare_body.lua', 'utility/make_point.lua',
       'utility/codec/form.lua', 'utility/codec/multipart.lua', 'utility/codec/raw.lua',
-      'utility/codec/handle.lua']) {
+      'utility/codec/handle.lua', 'utility/response_body.lua']) {
       const src = readFileSync(Path.join(TM, 'lua', rel), 'utf8')
         .replace(/io\.open\("\/dev\/urandom", "rb"\)/g, '')
       ok(!/\bio\.(open|lines|input)\b|\bos\.(remove|rename)\b|require\(?\s*["']lfs["']/.test(src),
@@ -487,7 +487,7 @@ describe('codec: core opens no file', () => {
   test('no ts or js utility imports fs', () => {
     for (const lang of LANGS) {
       for (const rel of ['BinaryUtility', 'PrepareBodyUtility', 'MakePointUtility',
-        'codec/FormCodec', 'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
+        'ResultBodyUtility', 'codec/FormCodec', 'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
         const src = readFileSync(Path.join(TM, lang, 'src', 'utility', rel + '.' + lang), 'utf8')
         ok(!/['"](node:)?fs(\/promises)?['"]/.test(src), lang + ' ' + rel + ' imports fs')
       }
@@ -516,7 +516,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no rb codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['binary', 'prepare_body', 'make_point', 'codec/form_codec',
+    for (const rel of ['binary', 'prepare_body', 'make_point', 'result_body', 'codec/form_codec',
       'codec/multipart_codec', 'codec/raw_codec', 'codec/handle_codec']) {
       const src = readFileSync(Path.join(TM, 'rb', 'utility', rel + '.rb'), 'utf8')
       ok(!/(^|[^.\w])(File|IO|Dir|Pathname|Kernel|URI)\.(open|read|new|binread|foreach)\b|require\s+['"](fileutils|pathname|open-uri)['"]/m
@@ -525,7 +525,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no php codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['Binary', 'PrepareBody', 'MakePoint', 'codec/FormCodec',
+    for (const rel of ['Binary', 'PrepareBody', 'MakePoint', 'ResultBody', 'codec/FormCodec',
       'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
       const src = readFileSync(Path.join(TM, 'php', 'utility', rel + '.php'), 'utf8')
       ok(!/\b(fopen|file_get_contents|file_put_contents|readfile|file|opendir|scandir|tmpfile|tempnam|SplFileObject|SplFileInfo)\s*\(/
@@ -611,7 +611,7 @@ describe('codec: core opens no file, in go', () => {
   test('no go codec, lift or prepareBody source imports a filesystem package', () => {
     const files = ['core/binary_source.go', 'utility/binary.go', 'utility/prepare_body.go',
       'utility/make_point.go', 'utility/codec/form_codec.go', 'utility/codec/multipart_codec.go',
-      'utility/codec/raw_codec.go', 'utility/codec/handle_codec.go']
+      'utility/codec/raw_codec.go', 'utility/codec/handle_codec.go', 'core/response.go']
     for (const rel of files) {
       const src = readFileSync(Path.join(TM, 'go', rel), 'utf8')
       ok(!/^\s*(\w+\s+)?"(os|io\/fs|io\/ioutil|path\/filepath)"\s*$/m.test(src),
@@ -627,7 +627,7 @@ describe('codec: core opens no file, in py', () => {
   test('no py codec, lift or prepare_body source opens a file', () => {
     const files = ['core/binary_source.py', 'utility/binary.py', 'utility/prepare_body.py',
       'utility/make_point.py', 'utility/codec/form_codec.py', 'utility/codec/multipart_codec.py',
-      'utility/codec/raw_codec.py', 'utility/codec/handle_codec.py']
+      'utility/codec/raw_codec.py', 'utility/codec/handle_codec.py', 'utility/result_body.py']
     for (const rel of files) {
       const src = readFileSync(Path.join(TM, 'py', 'pkg', rel), 'utf8')
       ok(!/^\s*(import|from)\s+(os|io|pathlib|shutil)\b/m.test(src),

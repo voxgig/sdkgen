@@ -8,7 +8,7 @@ from projectname_sdk.utility.option import (
     DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
-from projectname_sdk.utility.media import header_value, is_binary_response
+from projectname_sdk.utility.media import header_value, is_binary_response, is_event_stream
 from projectname_sdk.utility.prepare_headers import direct_ctrl
 from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
@@ -278,6 +278,7 @@ class ProjectNameSDK:
             if isinstance(headers, dict):
                 content_length = headers.get("content-length")
             no_body = status in (204, 304) or str(content_length) == "0"
+            events = is_event_stream(status, headers)
 
             json_data = None
             body_err = None
@@ -290,7 +291,7 @@ class ProjectNameSDK:
                         # Non-JSON body (e.g. text/plain, text/html). Surface
                         # status + headers but leave data as None.
                         json_data = None
-                if vs.getprop(fetched, "unreadable") is True:
+                if vs.getprop(fetched, "unreadable") is True and not events:
                     failed = None if 200 <= status < 300 else ctx.make_error(
                         "request_status",
                         "request: " + str(status) + ": " + str(vs.getprop(fetched, "statusText")))
@@ -308,6 +309,8 @@ class ProjectNameSDK:
             if isinstance(text, str) and \
                     not is_binary_response(None, header_value(headers, "content-type")):
                 out["text"] = text
+                if events and json_data is None:
+                    out["data"] = text
             if body_err is not None:
                 out["err"] = utility.clean(ctx, body_err)
             return out

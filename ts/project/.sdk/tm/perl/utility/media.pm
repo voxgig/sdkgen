@@ -61,6 +61,14 @@ sub header_value {
   return '';
 }
 
+# A server's event stream: text, and no record. A 204 or a 304 has no body.
+# (Int $status, HashRef|undef $headers) -> Bool
+sub is_event_stream {
+  my ($status, $headers) = @_;
+  return 400 > $status && 204 != $status && 304 != $status
+    && header_value($headers, 'content-type') =~ m{\A\s*text/event-stream\s*(?:;|\z)}i ? 1 : 0;
+}
+
 our $MAX_SAFE = 9007199254740991;
 
 # Digits within 2^53 - 1, compared as text so a long one never becomes a
