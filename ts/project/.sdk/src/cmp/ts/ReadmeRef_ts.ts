@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, packageName, requiredItems } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -199,6 +199,13 @@ whose signal has already aborted is not sent. \`stream()\` takes the signal
 as \`callopts.signal\`, and ends when it aborts.
 
 `)
+
+
+    ReadmeRefEvents({
+      target,
+      data: "`data()` as a\n`Record<string, any>`, since the entity's type need not name the key",
+      direct: '`direct()`',
+    })
 
 
     // Entity reference sections

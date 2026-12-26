@@ -1001,6 +1001,151 @@ static void test_make_point_allow_entry_may_name_an_action(void) {
   CHECK(err && strstr(err->msg, "Operation \"load:audio\""), "allow refusal names load:audio");
 }
 
+// =============================================================================
+// event stream
+// =============================================================================
+
+#define EVENTS "text/event-stream"
+#define STREAM "event: ping\ndata: {\"id\": \"e1\"}\n\ndata: [DONE]\n\n"
+
+static int EV_STATUS;
+static const char* EV_TYPE;
+static const char* EV_TEXT;
+
+// Answers as the SDK's own transport does: the JSON value where the text is one.
+static voxgig_value* fx_events(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  voxgig_value* json = json_parse(EV_TEXT);
+  return cmap(6, "status", v_num(EV_STATUS), "statusText", v_str("Said"),
+    "headers", cmap(1, "content-type", v_str(EV_TYPE)), "json", json_thunk(json),
+    "body", v_str(EV_TEXT), "unreadable", v_bool('\0' != EV_TEXT[0] && v_is_noval(json)));
+}
+
+static void ev_answers(voxgig_value* sdkopts, int status, const char* type, const char* text) {
+  pl_client(sdkopts);
+  util_with(fx_events);
+  EV_STATUS = status;
+  EV_TYPE = type;
+  EV_TEXT = text;
+}
+
+static Context* ev_call(const char* opname, voxgig_value* sdkopts, int status, const char* type,
+                        const char* text) {
+  ev_answers(sdkopts, status, type, text);
+  Context* ctx = pl_ctx(v_undef());
+  ctx->op = operation_new(cmap(1, "name", v_str(opname)));
+  ctx->point = cmap(2, "response", cmap(2, "kind", v_str("json"), "media", v_str("application/json")),
+    "transform", cmap(1, "res", v_str("`body.item`")));
+  ctx->spec = req_spec();
+  PNError* err = NULL;
+  make_request_util(ctx, &err);
+  make_response_util(ctx, &err);
+  make_result_util(ctx, &err);
+  CHECK(NULL == err, "the pipeline's steps raise nothing");
+  return ctx;
+}
+
+static bool ev_record_is(Context* ctx, const char* text) {
+  return ctx->result->ok && v_eq(ctx->result->resdata, cmap(1, "$body", v_str(text)));
+}
+
+static void test_event_stream_its_text_is_the_record_which_no_response_transform_reads(void) {
+  const char* ops[] = { "load", "create", "update", "patch", "remove" };
+  for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+    Context* ctx = ev_call(ops[i], v_undef(), 200, EVENTS, STREAM);
+    CHECK(ev_record_is(ctx, STREAM), ops[i]);
+    CHECK_STR_EQ(voxgig_as_string(ctx->result->text), STREAM, ops[i]);
+  }
+}
+
+static void test_event_stream_its_type_counts_in_any_case_and_with_parameters(void) {
+  const char* types[] = { "text/event-stream; charset=utf-8", "TEXT/Event-Stream", "text/event-stream;x=y" };
+  for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+    CHECK(ev_record_is(ev_call("create", v_undef(), 200, types[i], STREAM), STREAM), types[i]);
+  }
+}
+
+static void test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none(void) {
+  CHECK(ev_record_is(ev_call("load", v_undef(), 200, EVENTS, ""), ""), "an empty stream");
+  Context* ctx = ev_call("load", v_undef(), 204, EVENTS, "");
+  CHECK(ctx->result->ok && v_is_noval(ctx->result->resdata), "a 204");
+}
+
+// A server may send plain JSON under this type, which has always given its record.
+static void test_event_stream_a_body_that_is_one_json_value_is_its_record_not_a_text(void) {
+  Context* ctx = ev_call("load", v_undef(), 200, EVENTS, "{\"item\": {\"id\": \"e1\"}}");
+  CHECK(v_eq(ctx->result->resdata, cmap(1, "id", v_str("e1"))), "one JSON value");
+}
+
+static void test_event_stream_a_list_another_type_and_a_failed_status_keep_their_errors(void) {
+  struct { const char* op; int status; const char* type; const char* code; } cases[] = {
+    { "list", 200, EVENTS, "response_content_type" },
+    { "load", 200, "text/html", "response_content_type" },
+    { "load", 200, "text/plain", "response_content_type" },
+    { "load", 401, EVENTS, "request_status" },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    Context* ctx = ev_call(cases[i].op, v_undef(), cases[i].status, cases[i].type, STREAM);
+    PNError* err = ctx->result->err;
+    CHECK(!ctx->result->ok && NULL != err, cases[i].code);
+    if (NULL == err) continue;
+    CHECK_STR_EQ(err->code, cases[i].code, cases[i].type);
+    CHECK(NULL != strstr(err->msg, "body: event: ping"), err->msg);
+  }
+}
+
+static void test_event_stream_it_is_held_to_limit_buffer(void) {
+  char text[66];
+  memset(text, 'x', sizeof(text));
+  text[64] = '\0';
+  voxgig_value* bound = cmap(1, "limit", cmap(1, "buffer", v_num(64)));
+  CHECK(ev_record_is(ev_call("load", bound, 200, EVENTS, text), text), "a text as long as the bound");
+  text[64] = 'x';
+  text[65] = '\0';
+  Context* ctx = ev_call("load", bound, 200, EVENTS, text);
+  CHECK_STR_EQ(NULL == ctx->result->err ? "" : ctx->result->err->code, "response_too_large", "one byte past it");
+}
+
+static void test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file(void) {
+  voxgig_value* clean = cmap(2, "values", clist(1, v_str("PIPELINE-STREAM-a1b2c3d4e5f6")),
+    "mask", v_str("[redacted]"));
+  Context* ctx = ev_call("load", cmap(1, "clean", clean), 200, EVENTS,
+    "data: PIPELINE-STREAM-a1b2c3d4e5f6\n\n");
+  CHECK(v_eq(clean_util(ctx, ctx->result->body), cmap(1, "$body", v_str("data: [redacted]\n\n"))),
+    "the cleaned copy");
+}
+
+static voxgig_value* ev_direct(int status, const char* type, const char* text) {
+  ev_answers(v_undef(), status, type, text);
+  PL_CLIENT->utility->fetcher = PL_UTIL->fetcher;
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(PL_CLIENT, cmap(3, "method", v_str("POST"), "path", v_str("/thing"),
+    "body", cmap(1, "stream", v_bool(true))), &err);
+  CHECK(NULL == err, "a direct call raises nothing");
+  return res;
+}
+
+static void test_event_stream_direct_answers_its_text_as_the_data(void) {
+  const char* texts[] = { STREAM, "" };
+  for (size_t i = 0; i < 2; i++) {
+    voxgig_value* res = ev_direct(200, "text/event-stream; charset=utf-8", texts[i]);
+    CHECK(v_eq(getp(res, "ok"), v_bool(true)) && v_is_noval(getp(res, "err")), "the call is a success");
+    CHECK(v_eq(getp(res, "data"), v_str(texts[i])), "its data");
+    CHECK(v_eq(getp(res, "text"), v_str(texts[i])), "its text");
+  }
+  voxgig_value* one = ev_direct(200, EVENTS, "{\"id\": \"e1\"}");
+  CHECK(v_eq(getp(one, "data"), cmap(1, "id", v_str("e1"))), "one JSON value");
+  struct { int status; const char* type; const char* said; } failed[] = {
+    { 200, "text/html", "expected JSON, got text/html" }, { 401, EVENTS, "request: 401: Said" },
+  };
+  for (size_t i = 0; i < 2; i++) {
+    voxgig_value* res = ev_direct(failed[i].status, failed[i].type, STREAM);
+    const char* said = get_str(res, "err");
+    CHECK(v_eq(getp(res, "ok"), v_bool(false)), failed[i].said);
+    CHECK(NULL != said && NULL != strstr(said, failed[i].said), NULL == said ? "no error" : said);
+  }
+}
+
 int main(void) {
   RUN(test_make_response_guards_missing_spec_response_result);
   RUN(test_make_response_4xx_sets_result_err_and_copies_headers);
@@ -1057,6 +1202,14 @@ int main(void) {
     }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
+  RUN(test_event_stream_its_text_is_the_record_which_no_response_transform_reads);
+  RUN(test_event_stream_its_type_counts_in_any_case_and_with_parameters);
+  RUN(test_event_stream_an_empty_one_is_an_empty_text_and_a_204_has_none);
+  RUN(test_event_stream_a_body_that_is_one_json_value_is_its_record_not_a_text);
+  RUN(test_event_stream_a_list_another_type_and_a_failed_status_keep_their_errors);
+  RUN(test_event_stream_it_is_held_to_limit_buffer);
+  RUN(test_event_stream_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file);
+  RUN(test_event_stream_direct_answers_its_text_as_the_data);
 
   printf("pipeline: %d unit tests run\n", TESTS);
   TEST_SUMMARY("pipeline");

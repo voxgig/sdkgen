@@ -2985,10 +2985,11 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let headers = match getp fetched "headers" with Map _ as m -> m | _ -> empty_map () in
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
+           let events = is_event_stream status headers in
            let json_data = if no_body then Noval
              else (match getp fetched "json" with Func _ as jf -> (try call_json jf with _ -> Noval) | _ -> Noval) in
            let body_err =
-             if not no_body && getp fetched "unreadable" = Bool true then begin
+             if not no_body && not events && getp fetched "unreadable" = Bool true then begin
                let failed = if status >= 200 && status < 300 then None
                  else Some (ctx_make_error ctx "request_status"
                               ("request: " ^ string_of_int status ^ ": " ^ vstring (getp fetched "statusText"))) in
@@ -2999,13 +3000,16 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
              if is_binary_response Noval (vstring (header_ci headers "content-type")) then []
              else if no_body then [("text", Str "")]
              else match getp fetched "body" with Str _ as t -> [("text", t)] | _ -> [] in
+           let data = match json_data, text with
+             | (Noval | Null), [(_, t)] when events -> t
+             | _ -> json_data in
            (match body_err with
             | Some e ->
               jo ([("ok", Bool false); ("status", vint_of status); ("headers", headers);
                    ("data", json_data)] @ text @ [("err", u.u_clean ctx (err_to_value e))])
             | None ->
               jo ([("ok", Bool (status >= 200 && status < 300)); ("status", vint_of status);
-                   ("headers", headers); ("data", json_data)] @ text))
+                   ("headers", headers); ("data", data)] @ text))
          | _ -> jo [("ok", Bool false); ("err", err_to_value (ctx_make_error ctx "direct_invalid" "invalid response type"))]))
 
 (* Raw endpoint access is operator-controllable, like every entity op.

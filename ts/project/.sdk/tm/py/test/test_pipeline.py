@@ -14,7 +14,11 @@
 #   omitted.
 
 import base64
+import http.server
+import importlib.util
+import json
 import re
+import threading
 
 import pytest
 
@@ -1019,6 +1023,146 @@ class TestResultHelpers:
         ctx.result = ProjectNameResult({})
         client._utility.result_body(ctx)
         assert ctx.result.body is None
+
+
+_TEXT = 'event: ping\ndata: {"id": "e1"}\n\ndata: [DONE]\n\n'
+_EVENTS = "text/event-stream"
+
+
+# The client options of each transport: the default, and the opt-in requests
+# transport where requests is installed.
+def _transports():
+    out = [{}]
+    if importlib.util.find_spec("requests") is not None:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+        out.append({"system": {"fetch": requests_fetch}})
+    return out
+
+
+# A server that answers with an event stream where the model gives JSON: its
+# text is the record.
+@pytest.mark.parametrize("transport", _transports())
+class TestEventStream:
+
+    class _Server:
+        def __init__(self, status, ctype, text, parts=1, length=None):
+            self.sent = 0
+            outer = self
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    self.send_response(status)
+                    self.send_header("Content-Type", ctype)
+                    if length is not None:
+                        self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    try:
+                        for _ in range(parts):
+                            self.wfile.write(text.encode("utf-8"))
+                            outer.sent += 1
+                    except OSError:
+                        pass
+
+                def log_message(self, *_args):
+                    pass
+
+            self._http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            self.base = "http://127.0.0.1:%d" % self._http.server_port
+
+        def __enter__(self):
+            threading.Thread(target=self._http.serve_forever, args=(0.01,), daemon=True).start()
+            return self
+
+        def __exit__(self, *_exc):
+            self._http.shutdown()
+            self._http.server_close()
+
+    def _ran(self, transport, opname, server, options=None):
+        client = ProjectNameSDK(at_path({**transport, **(options or {})}))
+        utility = client._utility
+        ctx = _ctx(client, opname=opname)
+        ctx.point = {
+            "response": {"kind": "json", "media": "application/json"},
+            "transform": {"res": "`body.item`"},
+        }
+        with server:
+            ctx.spec = ProjectNameSpec({
+                "base": server.base, "path": "thing", "method": "POST", "headers": {}, "step": "s"})
+            for step in (utility.make_request, utility.make_response, utility.make_result):
+                _, err = step(ctx)
+                assert err is None
+        return ctx
+
+    def test_its_text_is_the_record_which_no_response_transform_reads(self, transport):
+        for opname in ("load", "create", "update", "patch", "remove"):
+            result = self._ran(transport, opname, self._Server(200, _EVENTS, _TEXT)).result
+            assert (result.err, result.ok, result.text) == (None, True, _TEXT)
+            assert result.resdata == {"$body": _TEXT}
+
+    def test_its_type_counts_in_any_case_and_with_parameters(self, transport):
+        for ctype in (_EVENTS + "; charset=utf-8", "TEXT/Event-Stream", _EVENTS + ";x=y"):
+            result = self._ran(transport, "create", self._Server(200, ctype, _TEXT)).result
+            assert result.resdata == {"$body": _TEXT}
+
+    def test_an_empty_one_is_an_empty_text_and_a_204_has_none(self, transport):
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, "")).result
+        assert (result.ok, result.resdata) == (True, {"$body": ""})
+        result = self._ran(transport, "load", self._Server(204, _EVENTS, "")).result
+        assert (result.ok, result.resdata) == (True, None)
+
+    # A server may send plain JSON under this type, which has always given its record.
+    def test_a_body_that_is_one_json_value_is_its_record_not_a_text(self, transport):
+        server = self._Server(200, _EVENTS, '{"item": {"id": "e1"}}')
+        assert self._ran(transport, "load", server).result.resdata == {"id": "e1"}
+
+    def test_a_list_another_type_and_a_failed_status_keep_their_errors(self, transport):
+        for opname, status, ctype, code in (
+                ("list", 200, _EVENTS, "response_content_type"),
+                ("load", 200, "text/html", "response_content_type"),
+                ("load", 200, "text/plain", "response_content_type"),
+                ("load", 401, _EVENTS, "request_status")):
+            result = self._ran(transport, opname, self._Server(status, ctype, _TEXT)).result
+            assert result.ok is False
+            assert result.err.code == code
+            assert "body: event: ping" in str(result.err)
+
+    # The long one ends far past what the sockets hold.
+    def test_it_is_held_to_limit_buffer_and_a_long_one_is_let_go(self, transport):
+        options = {"limit": {"buffer": 64}}
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, "x" * 64), options).result
+        assert result.resdata == {"$body": "x" * 64}
+        server = self._Server(200, _EVENTS, _TEXT * 1024, 1024)
+        result = self._ran(transport, "load", server, options).result
+        assert result.err.code == "response_too_large"
+        assert server.sent < 1024
+
+    def test_one_cut_short_is_an_error_not_a_shorter_text(self, transport):
+        result = self._ran(transport, "load", self._Server(200, _EVENTS, _TEXT, length=500)).result
+        assert result.ok is False
+        assert "IncompleteRead" in str(result.err)
+
+    def test_a_cleaned_copy_masks_a_secret_in_it_and_calls_it_no_file(self, transport):
+        secret = "PIPELINE-STREAM-a1b2c3d4e5f6"
+        ctx = self._ran(transport, "load", self._Server(200, _EVENTS, "data: " + secret + "\n\n"),
+                        {"clean": {"values": [secret], "mask": "[redacted]"}})
+        assert json.dumps(ctx.utility.clean(ctx, ctx.result.body)) == \
+            json.dumps({"$body": "data: [redacted]\n\n"})
+
+    def test_direct_answers_its_text_as_the_data(self, transport):
+        def direct(status, ctype, text):
+            with self._Server(status, ctype, text) as server:
+                client = ProjectNameSDK(at_path({**transport, "base": server.base}))
+                return client.direct({"method": "POST", "path": "thing", "body": {"stream": True}})
+
+        for text in (_TEXT, ""):
+            res = direct(200, _EVENTS + "; charset=utf-8", text)
+            assert (res["ok"], res["data"], res["text"], res.get("err")) == (True, text, text, None)
+        assert direct(200, _EVENTS, '{"id": "e1"}')["data"] == {"id": "e1"}
+        for status, ctype, code in ((200, "text/html", "response_content_type"),
+                                    (401, _EVENTS, "request_status")):
+            res = direct(status, ctype, _TEXT)
+            assert (res["ok"], res["err"].code) == (False, code)
 
 
 class TestFeatureOrder:

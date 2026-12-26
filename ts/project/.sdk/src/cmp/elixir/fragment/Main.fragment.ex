@@ -278,6 +278,7 @@ defmodule ProjectName do
               if S.ismap(headers), do: ProjectName.Feature.header_get(headers, "content-length"), else: nil
 
             no_body = status in [204, 304] or to_string(content_length) == "0"
+            events = Utility.event_stream?(status, headers)
 
             json_data =
               if no_body do
@@ -297,7 +298,7 @@ defmodule ProjectName do
               end
 
             body_err =
-              if not no_body and S.getprop(fetched, "unreadable") == true do
+              if not no_body and not events and S.getprop(fetched, "unreadable") == true do
                 failed =
                   if status >= 200 and status < 300,
                     do: nil,
@@ -309,16 +310,17 @@ defmodule ProjectName do
                   S.getprop(fetchdef, "headers"), failed)
               end
 
-            out =
-              S.jm(["ok", body_err == nil and status >= 200 and status < 300,
-                    "status", status, "headers", headers, "data", json_data])
-
             # Bytes are not text: decoding them would invent characters.
             text = if no_body, do: "", else: S.getprop(fetched, "body")
             ctype = ProjectName.Feature.header_get(headers, "content-type")
+            text = if is_binary(text) and not Utility.binary_response?(nil, ctype), do: text
 
-            if is_binary(text) and not Utility.binary_response?(nil, ctype),
-              do: S.setprop(out, "text", text)
+            out =
+              S.jm(["ok", body_err == nil and status >= 200 and status < 300,
+                    "status", status, "headers", headers,
+                    "data", if(events and json_data == nil, do: text, else: json_data)])
+
+            if text != nil, do: S.setprop(out, "text", text)
 
             if body_err != nil, do: S.setprop(out, "err", Utility.clean(ctx, body_err))
             out

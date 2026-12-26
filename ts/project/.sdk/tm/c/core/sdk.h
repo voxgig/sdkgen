@@ -1230,6 +1230,8 @@ bool media_is_raw_request(voxgig_value* point);
 bool media_is_json_request(voxgig_value* point);
 void media_headers(voxgig_value* point, voxgig_value* headers);
 voxgig_value* media_raw_body(voxgig_value* reqdata);
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+bool media_is_event_stream(int64_t status, voxgig_value* headers);
 voxgig_value* prepare_headers_util(Context* ctx);
 const char* prepare_method_util(Context* ctx); // static string
 voxgig_value* prepare_params_util(Context* ctx);
@@ -1241,6 +1243,15 @@ bool graphql_errors_util(Context* ctx);
 #define GRAPHQL_CONTENT_TYPE "application/json"
 SdkResult* result_basic_util(Context* ctx);
 SdkResult* result_body_util(Context* ctx);
+// An event stream where the model gives JSON. A list keeps its error: a stream
+// is no list of records.
+bool result_is_event_answer(Context* ctx, int64_t status, voxgig_value* headers);
+// Whether the record is an event stream's text, which no response transform reads.
+bool result_is_event_record(Context* ctx);
+// The whole body as text, within limit.buffer; NULL with *err set past it.
+voxgig_value* result_read_text(Context* ctx, PNError** err);
+// A body past its bound, by its declared length or, where that is -1, its count.
+PNError* result_too_large(Context* ctx, const char* code, size_t max, long long declared);
 
 // ---- body codecs (utility/binary.c, utility/codec/*.c) ----------------------
 

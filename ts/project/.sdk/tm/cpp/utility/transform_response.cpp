@@ -1,5 +1,6 @@
 #include "transform_response.hpp"
 
+#include "result_body.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -11,6 +12,11 @@ Value transformResponse(CtxPtr ctx) {
   if (ctx->spec) ctx->spec->step = "resform";
 
   if (!result || !result->ok) return Value::undef();
+
+  if (isEventRecord(ctx)) {
+    result->resdata = result->body;
+    return result->resdata;
+  }
 
   Value transform = Helpers::toMapAny(getp(ctx->point, "transform"));
   if (!transform.is_map()) return Value::undef();

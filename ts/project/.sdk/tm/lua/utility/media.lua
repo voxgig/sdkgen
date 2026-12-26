@@ -80,6 +80,16 @@ function M.header_value(headers, name)
   return ""
 end
 
+-- A server's event stream: text, and no record. A 204 or a 304 has no body.
+---@param status integer
+---@param headers table?
+---@return boolean
+function M.is_event_stream(status, headers)
+  local ctype = ascii.lower((string.match(M.header_value(headers, "content-type"), "^%s*([^;]*)")))
+  return status < 400 and status ~= 204 and status ~= 304
+    and string.gsub(ctype, "%s+$", "") == "text/event-stream"
+end
+
 M.MAX_SAFE = 9007199254740991
 
 -- Digits within 2^53 - 1, compared as text so a long one is never read as a

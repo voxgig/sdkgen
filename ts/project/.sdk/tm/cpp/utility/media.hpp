@@ -16,6 +16,8 @@ bool isJsonMedia(const Value& v);
 bool isTextMedia(const std::string& type);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 bool isRawResponse(const Value& point);
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+bool isEventStream(int status, const Value& headers);
 std::string headerValue(const Value& headers, const std::string& name);
 std::vector<std::string> declaredMedia(const Value& point);
 std::string chosenMedia(const Value& point, const std::string& accept);

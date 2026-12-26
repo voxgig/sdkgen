@@ -90,7 +90,8 @@ Not every raw body is a file. A transcript, a feed or a CSV export is text,
 and the model says so by not marking the body binary. Text needs no slot:
 it travels as a string under `$body` in the record, through the ordinary
 operation, read into memory within `limit.buffer` and refused past it with
-`response_too_large`. Only bytes are slots.
+`response_too_large`. An event stream that a server sends where the API
+declares JSON is read the same way. Only bytes are slots.
 
 ## What is core, and what is the feature
 

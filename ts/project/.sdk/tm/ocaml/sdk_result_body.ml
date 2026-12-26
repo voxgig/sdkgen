@@ -79,6 +79,38 @@ let error_body_text (response : response) : string =
   Sdk_binary.cancel_response response;
   Buffer.contents b
 
+(* An event stream where the model gives JSON. A list keeps its error: a
+ * stream is no list of records. *)
+let is_event_answer (ctx : ctx) (status : int) (headers : value) : bool =
+  ctx.c_op.op_name <> "list"
+  && getp (getp ctx.c_point "response") "kind" <> Str "raw"
+  && is_event_stream status headers
+
+(* An event stream's text as the record. JSON sent under this type is read as
+ * JSON. A stream is read once, so its text comes first. *)
+let read_events (ctx : ctx) (response : response) (result : result) : unit =
+  let streamed = is_callable response.rs_stream in
+  match (if streamed then Noval else try call_json response.rs_json with _ -> Noval) with
+  | Noval | Null ->
+    let text = Sdk_binary.read_text ctx response in
+    result.rt_text <- text;
+    (* The reader takes a word for the literal it starts like: only a map or
+     * a list is JSON here. *)
+    result.rt_body <- (match (if streamed then Sdk_json.json_read (vstring text) else Noval) with
+        | (Map _ | List _) as v -> v
+        | _ -> Sdk_binary.text_record text
+        | exception _ -> Sdk_binary.text_record text)
+  | json ->
+    result.rt_body <- json;
+    (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ())
+
+(* Whether the record is an event stream's text, which no response transform
+ * reads. *)
+let is_event_record (ctx : ctx) (result : result) : bool =
+  match ctx.c_response, getp result.rt_body Sdk_binary.raw_body_key with
+  | Some response, Str _ -> is_event_answer ctx result.rt_status response.rs_headers
+  | _ -> false
+
 let result_body_util (ctx : ctx) : unit =
   match ctx.c_response, ctx.c_result with
   | Some response, Some result
@@ -94,6 +126,11 @@ let result_body_util (ctx : ctx) : unit =
        | v -> result.rt_body <- v
        | exception _ -> ());
     result.rt_text <- Str text
+  | Some response, Some result
+    when result.rt_err = None
+      && (is_callable response.rs_stream || not (is_nullish response.rs_body))
+      && is_event_answer ctx result.rt_status response.rs_headers ->
+    read_events ctx response result
   | Some response, Some result ->
     if is_callable response.rs_json && not (is_noval response.rs_body) then
       result.rt_body <- call_json response.rs_json;

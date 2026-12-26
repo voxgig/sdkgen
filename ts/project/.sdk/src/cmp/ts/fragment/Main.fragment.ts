@@ -7,7 +7,7 @@ import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
 import { noBody, unreadableBody } from './utility/ResultBodyUtility'
-import { headerValue, isBinaryResponse } from './utility/MediaUtility'
+import { headerValue, isBinaryResponse, isEventStream } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { DERIVED, OPTION, allows, featureOption, featurePath, option } from './utility/OptionUtility'
 import { directParams } from './utility/ParamUtility'
@@ -252,6 +252,7 @@ class ProjectNameSDK {
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
       const empty = noBody(status, headers)
+      const events = isEventStream(status, headers)
 
       let json: any = undefined
       let text: any = empty ? '' : undefined
@@ -272,7 +273,7 @@ class ProjectNameSDK {
             throw parseErr
           }
           text = text ?? parseErr.text
-          err = unreadableBody(ctx, {
+          err = events && null != text ? undefined : unreadableBody(ctx, {
             status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
@@ -288,7 +289,7 @@ class ProjectNameSDK {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
-        data: json,
+        data: events && null == json ? text : json,
         ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }
