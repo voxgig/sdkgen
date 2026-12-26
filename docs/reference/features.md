@@ -346,15 +346,17 @@ is not: the redirect response is the answer. In the other targets a `POST`
 answered by a `301`, `302` or `303` becomes a `GET` without the body. Where
 the SDK follows, a request rewritten to `GET` loses its `content-*` headers.
 
-A credential stays on its origin. A hop to another origin goes without the
-`authorization`, `cookie` and `proxy-authorization` headers, and without any
-header the SDK holds as a secret: one whose name `clean.keys` covers, such
-as `x-api-key`, or one whose value holds a registered secret. This does not
-depend on `clean.active`. A request body is not sent on to another origin
-either: a `307` or `308` that points a `PUT` elsewhere is the answer, and
-the body goes nowhere. A hop on the same origin keeps every header. In `go`
-the `Referer` header its client adds, which names the URL the request came
-from, is dropped on a hop to another origin too.
+A credential stays on the API's origins. A hop that changes origin goes
+without the `authorization`, `cookie` and `proxy-authorization` headers, and
+without any header the SDK holds as a secret: one whose name `clean.keys`
+covers, such as `x-api-key`, or one whose value holds a registered secret.
+This does not depend on `clean.active`. In `ts` and `js` a hop between two
+of the API's origins, the client's base and the servers the operation
+declares for itself, keeps those headers. A request body is not sent on to
+another origin either: a `307` or `308` that points a `PUT` elsewhere is the
+answer, and the body goes nowhere. A hop on the same origin keeps every
+header. In `go` the `Referer` header its client adds, which names the URL
+the request came from, is dropped on a hop to another origin too.
 
 In `ts` and `js` this holds outside a browser, where the SDK follows a
 redirect itself. A browser does not show a script where a redirect points,
@@ -2673,8 +2675,10 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin. A hop to another origin goes unsigned and without credentials, and
-so does every later hop, even one that comes back to the first origin. Where
+origin. A hop to another origin goes unsigned, and so does every later hop,
+even one that comes back to the first origin. It goes without credentials,
+except in `ts` and `js` between two of the API's origins, where it keeps them
+and the signature of the request that drew it. Where
 the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing

@@ -3,6 +3,7 @@ const { headerValue, isStream } = require('../../utility/MediaUtility')
 const {
   DERIVED, OPTION, authSet, heldOption, option, slotId,
 } = require('../../utility/OptionUtility')
+const { isBare } = require('../../utility/OriginUtility')
 
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -58,6 +59,9 @@ class HmacFeature extends BaseFeature {
 
 
   async _sign(ctx, url, fetchdef) {
+    if (isBare(fetchdef)) {
+      return fetchdef
+    }
     const format = this._format
     const testmode = true === option(ctx, DERIVED.testmode)
     const scheme = signingScheme(ctx)
