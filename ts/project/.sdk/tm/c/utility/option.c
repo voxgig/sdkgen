@@ -2,8 +2,8 @@
 // builds, and the accessors every read of an option goes through.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,7 +191,7 @@ char* feature_path(const char* name, const char* key) {
   return path;
 }
 
-static bool feature_on(Context* ctx, const char* name) {
+bool feature_on(Context* ctx, const char* name) {
   voxgig_value* active = feature_option(ctx, name, "active");
   bool on = voxgig_is_bool(active) && voxgig_as_bool(active);
   voxgig_release(active);
@@ -530,11 +530,11 @@ voxgig_value* allow_set(voxgig_value* list) {
     if (!voxgig_is_string(l->items[n])) continue;
     const char* s = voxgig_as_string(l->items[n]);
     const char* e = s + strlen(s);
-    while (s < e && isspace((unsigned char)*s)) s++;
-    while (e > s && isspace((unsigned char)e[-1])) e--;
+    while (s < e && ascii_space((unsigned char)*s)) s++;
+    while (e > s && ascii_space((unsigned char)e[-1])) e--;
     if (s < e) {
       char* name = (char*)malloc((size_t)(e - s) + 1);
-      for (size_t i = 0; s + i < e; i++) name[i] = (char)toupper((unsigned char)s[i]);
+      for (size_t i = 0; s + i < e; i++) name[i] = (char)ascii_upper((unsigned char)s[i]);
       name[e - s] = '\0';
       setp(set, name, voxgig_new_bool(true));
       free(name);
@@ -547,7 +547,7 @@ bool allows(voxgig_value* set, const char* item) {
   if (!v_is_map(set) || NULL == item) return false;
   size_t len = strlen(item);
   char* name = (char*)malloc(len + 1);
-  for (size_t i = 0; i <= len; i++) name[i] = (char)toupper((unsigned char)item[i]);
+  for (size_t i = 0; i <= len; i++) name[i] = (char)ascii_upper((unsigned char)item[i]);
   voxgig_value* found = voxgig_map_get(voxgig_as_map(set), name);
   free(name);
   return NULL != found && voxgig_is_bool(found) && voxgig_as_bool(found);

@@ -7,6 +7,8 @@
 
 #include "feature_harness.h" // fh_response + Fetcher helpers + ctest.h
 
+#include "ascii.h"
+
 #include <stdio.h>
 
 static int TESTS = 0;
@@ -305,6 +307,99 @@ static void test_make_request_records_fetchdef_to_ctrl_explain(void) {
   CHECK(!v_is_noval(getp(ctx->ctrl->explain, "fetchdef")), "make_request: explain.fetchdef recorded");
 }
 
+static voxgig_value* ub_arg(const char* kind, const char* name, const char* orig) {
+  return clist(1, cmap(3, "name", v_str(name), "orig", v_str(orig), "kind", v_str(kind)));
+}
+
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+static Spec* undeclared_body_spec(voxgig_value* data, voxgig_value* call, voxgig_value* headers) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->op = operation_new(cmap(2, "name", v_str("update"), "input", v_str("data")));
+  ctx->point = cmap(6,
+    "method", v_str("PUT"),
+    "parts", clist(3, v_str("thing"), v_str("{id}"), v_str("seen")),
+    "params", clist(1, v_str("id")),
+    "args", cmap(4, "params", ub_arg("param", "id", "id"), "header", ub_arg("header", "trace", "X-Trace"),
+                 "query", ub_arg("query", "full", "full"), "path", clist(1, cmap(1, "name", v_str("id")))),
+    "transform", cmap(2, "req", v_str("`reqdata`"), "res", v_str("`body`")),
+    "body", cmap(1, "kind", v_str("none")));
+  ctx->reqdata = data;
+  ctx->ctrl->headers = call;
+  ctx->spec = req_spec();
+  ctx->spec->headers = headers;
+  PNError* err = NULL;
+  ctx->spec->params = prepare_params_util(ctx);
+  ctx->spec->body = prepare_body_util(ctx, &err);
+  CHECK(NULL == err, "prepare_body: no refusal");
+  make_fetch_def_util(ctx, &err);
+  CHECK(NULL == err, "prepare_body: no error from the fetch definition");
+  return ctx->spec;
+}
+
+static void test_prepare_body_undeclared_sends_the_arguments_without_one(void) {
+  Spec* spec = undeclared_body_spec(cmap(3, "id", v_str("t1"), "trace", v_str("a1"), "full", v_bool(true)),
+    v_undef(), cmap(1, "content-type", v_str("application/json")));
+  CHECK(v_is_noval(spec->body), "prepare_body: no body for the arguments alone");
+  CHECK(v_eq(spec->headers, v_map()), "prepare_body: no content type without a body");
+  CHECK(v_eq(spec->params, cmap(1, "id", v_str("t1"))), "prepare_body: the path is filled all the same");
+}
+
+static void test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays(void) {
+  Spec* spec = undeclared_body_spec(cmap(1, "id", v_str("t1")),
+    cmap(1, "Content-Type", v_str("text/plain")), cmap(1, "Content-Type", v_str("text/plain")));
+  CHECK(v_is_noval(spec->body), "prepare_body: no body for a content type alone");
+  CHECK(v_eq(spec->headers, cmap(1, "Content-Type", v_str("text/plain"))),
+        "prepare_body: the call's own content type stays");
+}
+
+static void test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments(void) {
+  Spec* spec = undeclared_body_spec(cmap(3, "id", v_str("t1"), "trace", v_str("a1"), "note", v_str("n")),
+    v_undef(), cmap(1, "content-type", v_str("application/json")));
+  CHECK(v_eq(spec->body, cmap(1, "note", v_str("n"))), "prepare_body: a name beyond the arguments is sent");
+  CHECK(v_eq(spec->headers, cmap(1, "content-type", v_str("application/json"))),
+        "prepare_body: a body keeps its content type");
+}
+
+static voxgig_value* sent_headers(const char* method, voxgig_value* body, BodyPlan* plan,
+                                  voxgig_value* call, voxgig_value* headers) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->ctrl->headers = call;
+  ctx->spec = spec_new(cmap(5, "base", v_str("http://h"), "path", v_str("a"), "method", v_str(method),
+                            "headers", headers, "body", body));
+  ctx->spec->plan = plan;
+  PNError* err = NULL;
+  voxgig_value* fetchdef = make_fetch_def_util(ctx, &err);
+  CHECK(NULL == err, "make_fetch_def: no error");
+  return getp(fetchdef, "headers");
+}
+
+static void test_make_fetch_def_a_delete_without_a_body_states_no_content_type(void) {
+  CHECK(v_eq(sent_headers("DELETE", v_undef(), NULL, v_undef(), cmap(1, "content-type", v_str("application/json"))),
+             v_map()), "make_fetch_def: a DELETE without a body states no content type");
+}
+
+static void test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes(void) {
+  voxgig_value* sent = sent_headers("DELETE", v_undef(), NULL,
+    cmap(1, "Content-Type", v_str("text/plain")), cmap(1, "Content-Type", v_str("text/plain")));
+  CHECK(v_eq(sent, cmap(1, "Content-Type", v_str("text/plain"))),
+        "make_fetch_def: a DELETE without a body keeps the content type its call passes");
+}
+
+static void test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(void) {
+  BodyPlan* plan = body_plan_new(NULL);
+  body_plan_add_bytes(plan, "x", 1);
+  const char* wants[] = {"DELETE", "DELETE", "GET"};
+  for (size_t i = 0; i < 3; i++) {
+    voxgig_value* sent = sent_headers(wants[i], 0 == i ? cmap(1, "x", v_int(1)) : v_undef(), 1 == i ? plan : NULL,
+      v_undef(), cmap(1, "content-type", v_str("application/json")));
+    CHECK_STR_EQ(get_str(sent, "content-type"), "application/json",
+                 "make_fetch_def: a DELETE with a body, streamed or not, and a GET keep that of the client");
+  }
+}
+
 // With no origin in the base, a path that starts with // names a host.
 static void test_make_url_followed_link_is_sent_as_written_and_names_no_host(void) {
   static const char* CASES[][3] = {
@@ -323,6 +418,34 @@ static void test_make_url_followed_link_is_sent_as_written_and_names_no_host(voi
     CHECK(err == NULL, "make_url: no error for a followed link");
     CHECK_STR_EQ(url, CASES[i][2], "make_url: a followed link is sent as written, and names no host");
     free(url);
+  }
+}
+
+// The parameters follow the query a path holds, and its fragment ends the URL.
+static void test_make_url_the_parameters_follow_the_query_a_path_holds(void) {
+  static const char* CASES[][4] = {
+    {"/x?page=2", NULL, NULL, "http://h/x?page=2"},
+    {"/x?page=2", "size", "5", "http://h/x?page=2&size=5"},
+    {"/x?page=2", "api_key", "KEY01", "http://h/x?page=2&api_key=KEY01"},
+    {"/x?page=2#top", "size", "5", "http://h/x?page=2&size=5#top"},
+    {"/x?", "size", "5", "http://h/x?size=5"},
+    {"/x/?next=https://a/b", NULL, NULL, "http://h/x/?next=https://a/b"},
+    {"/x/{id}?user={id}", NULL, NULL, "http://h/x/u1?user=u1"},
+    {"/x?user={name}", NULL, NULL, "url_param_missing"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    voxgig_value* query = NULL == CASES[i][1] ? v_map() : cmap(1, CASES[i][1], v_str(CASES[i][2]));
+    ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str(CASES[i][0]),
+                              "params", cmap(1, "id", v_str("u1")), "query", query));
+    voxgig_list_push(voxgig_as_list(ctx->spec->authquery), v_str("api_key"));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK_STR_EQ(err ? err->code : url, CASES[i][3], CASES[i][0]);
+    CHECK(v_is_noval(getp(ctx->result->resmatch, "api_key")), "make_url: no credential in the match");
+    if (NULL == err) free(url);
   }
 }
 
@@ -620,11 +743,13 @@ static void test_prepare_auth_raw_credential_empty_prefix_as_is(void) {
   free(sent);
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's
+// and goes out.
 static void pl_auth_left(const char* left, const char* what) {
   PlCred cred = pl_auth_credential();
-  if (cred.found && !cred.query && '\0' == cred.pair[0]) CHECK_STR_EQ(left, "stale", what);
+  char want[256];
+  snprintf(want, sizeof(want), "%sstale", cred.pair);
+  if (cred.found) CHECK_STR_EQ(left, want, what);
   else CHECK(NULL == left, what);
 }
 
@@ -658,6 +783,56 @@ static void test_prepare_auth_missing_credential_places_none(void) {
   pl_auth_left(pl_auth_placed(sdkopts, "stale"), "prepare_auth: a missing credential places none");
 }
 
+// What a request holds beside a credential of this name: under another name, the
+// name in the other case, and the name itself, a cookie's in the header as spelled.
+static voxgig_value* pl_seeded(PlCred cred, const char* name, const char* upper, const char* key, const char* own) {
+  char pairs[512];
+  snprintf(pairs, sizeof(pairs), "other=1; %s=2; %s=%s", upper, name, own);
+  if (cred.query) return cmap(3, "other", v_str("1"), upper, v_str("2"), name, v_str(own));
+  if ('\0' != cred.pair[0]) return cmap(1, key, v_str(pairs));
+  return cmap(2, "x-other", v_str("1"), key, v_str(own));
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one. A query argument gives way.
+static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(void) {
+  PlCred cred = pl_auth_credential();
+  if (!cred.found) return;
+  bool cookie = '\0' != cred.pair[0];
+  char name[128], upper[128];
+  snprintf(name, sizeof(name), "%.*s", cookie ? (int)strlen(cred.pair) - 1 : (int)sizeof(name) - 1,
+    cookie ? cred.pair : cred.name);
+  bool low = false;
+  for (const char* c = name; '\0' != *c; c++) low = low || ('a' <= *c && *c <= 'z');
+  for (size_t i = 0; i <= strlen(name); i++) {
+    upper[i] = (char)(low ? ascii_upper((unsigned char)name[i]) : ascii_lower((unsigned char)name[i]));
+  }
+  const char* where = cred.query ? "query" : cookie ? "cookie" : "header";
+  char* sent = pl_sent("K", "");
+  for (int own = 0; own < 2; own++) {
+    voxgig_value* seeded = pl_seeded(cred, name, upper, cookie ? "Cookie" : upper, "stale");
+    pl_client(keyed(pl_opts("K", NULL, pl_auth("")), PLACING));
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = auth_spec(v_undef());
+    if (cred.query) ctx->spec->query = v_clone(seeded);
+    else ctx->spec->headers = v_clone(seeded);
+    ctx->point = cmap(1, "args", cmap(1, where, clist(1, cmap(2, "name", v_str("own"), "orig", v_str(name)))));
+    ctx->reqmatch = own ? cmap(1, "own", v_str("stale")) : v_map();
+    PNError* err = NULL;
+    prepare_auth_util(ctx, &err);
+    CHECK(NULL == err, "prepare_auth: no error");
+    voxgig_value* want = own && !cred.query ? seeded
+      : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
+    char* got = voxgig_jsonify(pl_bag(ctx->spec, cred.query), NULL);
+    char* wanted = voxgig_jsonify(want, NULL);
+    CHECK_STR_EQ(got, wanted, own ? "prepare_auth: what a call passes stays" :
+      "prepare_auth: the credential replaces the caller's");
+    free(got);
+    free(wanted);
+  }
+  free(sent);
+}
+
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
 static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
   PlCred cred = pl_auth_credential();
@@ -686,31 +861,43 @@ static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
 
 // ---- feature order (array form + test-first default) -----------------------
 
-// The config declares each feature named here: make_options refuses any other.
-// The context make_options ran on, which carries the table it built.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other. The context make_options ran on, which
+// carries the table it built.
 static Context* make_opts_feature(voxgig_value* feature) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.client = PL_CLIENT;
   cs.utility = PL_UTIL;
   cs.options = at_path(cmap(1, "feature", feature));
-  cs.config = cmap(2, "options", v_map(), "feature", cmap(4,
+  char* path = path_of("server.name");
+  voxgig_value* named = NULL;
+  voxgig_value* server = cmap(1, "url", v_str("https://order.example.test"));
+  if (option_lookup(cs.options, path, &named)) setp(server, "name", voxgig_retain(named));
+  free(path);
+  cs.config = cmap(3, "options", v_map(), "servers", clist(1, server), "feature", cmap(4,
     "cache", v_map(), "metrics", v_map(), "retry", v_map(), "test", v_map()));
   Context* ctx = make_context_util(cs, NULL);
   make_options_util(ctx, NULL);
   return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 static void order_join(Context* ctx, char* out, size_t n) {
   voxgig_value* order = option_value(ctx, DERIVED.featureorder);
   out[0] = '\0';
   if (v_is_list(order)) {
     voxgig_list* l = voxgig_as_list(order);
     for (size_t i = 0; i < l->len; i++) {
-      if (i > 0) strncat(out, ",", n - strlen(out) - 1);
-      if (v_is_str(l->items[i])) {
-        strncat(out, voxgig_as_string(l->items[i]), n - strlen(out) - 1);
+      if (!v_is_str(l->items[i])) continue;
+      const char* name = voxgig_as_string(l->items[i]);
+      voxgig_value* active = feature_option(ctx, name, "active");
+      if (voxgig_is_bool(active) && voxgig_as_bool(active)) {
+        if ('\0' != out[0]) strncat(out, ",", n - strlen(out) - 1);
+        strncat(out, name, n - strlen(out) - 1);
       }
+      voxgig_release(active);
     }
   }
 }
@@ -822,7 +1009,14 @@ int main(void) {
   RUN(test_make_request_nil_transport_result_becomes_response_error);
   RUN(test_make_request_normal_transport_response_wrapped);
   RUN(test_make_request_records_fetchdef_to_ctrl_explain);
+  RUN(test_prepare_body_undeclared_sends_the_arguments_without_one);
+  RUN(test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays);
+  RUN(test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments);
+  RUN(test_make_fetch_def_a_delete_without_a_body_states_no_content_type);
+  RUN(test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes);
+  RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
+  RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);
@@ -853,6 +1047,7 @@ int main(void) {
       RUN(test_prepare_auth_empty_credential_places_none);
       RUN(test_prepare_auth_switched_off_places_no_credential);
       RUN(test_prepare_auth_missing_credential_places_none);
+      RUN(test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays);
       RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
     }
   }

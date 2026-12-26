@@ -7,8 +7,8 @@
 #define PROJECTNAME_CTEST_H
 
 #include "api.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -177,10 +177,10 @@ static inline bool ct_named(voxgig_value* item) {
   return voxgig_is_map(item) && voxgig_is_string(voxgig_map_get(voxgig_as_map(item), "name"));
 }
 
-// Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
-static inline voxgig_value* ct_moved(voxgig_value* opts, const CtMove* moves) {
-  if (0 == CT_MOVES || !voxgig_is_map(opts)) return opts;
+// A copy of options, changed while a feature list is the map it names.
+static inline voxgig_value* ct_changed(voxgig_value* opts, void (*change)(voxgig_value*, const void*),
+                                       const void* given) {
+  if (!voxgig_is_map(opts)) return opts;
   voxgig_value* out = ct_copied(opts);
   voxgig_value* list = voxgig_map_get(voxgig_as_map(out), "feature");
   list = voxgig_is_list(list) ? voxgig_retain(list) : NULL;
@@ -197,13 +197,7 @@ static inline voxgig_value* ct_moved(voxgig_value* opts, const CtMove* moves) {
     setp(out, "feature", fmap);
     voxgig_release(fmap);
   }
-  for (size_t i = 0; i < CT_MOVES; i++) {
-    voxgig_value* val = NULL;
-    if (ct_take(out, moves[i].from, &val)) {
-      ct_put(out, moves[i].to, val);
-      voxgig_release(val);
-    }
-  }
+  change(out, given);
   if (NULL != list) {
     voxgig_value* fmap = voxgig_map_get(voxgig_as_map(out), "feature");
     voxgig_map* fm = voxgig_is_map(fmap) ? voxgig_as_map(fmap) : NULL;
@@ -244,10 +238,39 @@ static inline voxgig_value* ct_moved(voxgig_value* opts, const CtMove* moves) {
   return out;
 }
 
-// Options a test writes at the generator's paths, at this SDK's model paths.
-static inline voxgig_value* at_path(voxgig_value* opts) {
+// Deepest first, each value leaves the maps it emptied and merges into a map
+// already at its new path.
+static inline void ct_move(voxgig_value* out, const void* given) {
+  const CtMove* moves = (const CtMove*)given;
+  for (size_t i = 0; i < CT_MOVES; i++) {
+    voxgig_value* val = NULL;
+    if (ct_take(out, moves[i].from, &val)) {
+      ct_put(out, moves[i].to, val);
+      voxgig_release(val);
+    }
+  }
+}
+
+static inline voxgig_value* ct_moved(voxgig_value* opts, const CtMove* moves) {
+  return 0 == CT_MOVES ? opts : ct_changed(opts, ct_move, moves);
+}
+
+// Options at their paths, with the example of each required one a live client
+// lacks but those whose ids `left` lists: a feature's only where they, or the
+// model, turn the feature on, and for the scheme the set their own credential
+// chooses.
+static inline voxgig_value* filled(voxgig_value* opts, const char* const* left);
+
+// Options a test writes at the generator's paths, at this SDK's model paths,
+// with nothing added: for a test whose subject is an option left out.
+static inline voxgig_value* as_given(voxgig_value* opts) {
   ct_option_table();
   return ct_moved(opts, CT_TO_PATH);
+}
+
+// The same, with each option this SDK requires that the test leaves out.
+static inline voxgig_value* at_path(voxgig_value* opts) {
+  return filled(as_given(opts), NULL);
 }
 
 // Options this SDK hands back, where the generator sets them.
@@ -480,6 +503,70 @@ static inline char* path_of(const char* name) {
   return ct_join(head->entry->path, name + strlen(head->name) + ('.' == name[strlen(head->name)]));
 }
 
+// Whether a value put at a path would replace none.
+static inline bool ct_vacant(voxgig_value* opts, const char* path) {
+  char* keys[16];
+  size_t n = ct_keys(path, keys);
+  bool vacant = false;
+  for (size_t i = 0; i < n && !vacant && voxgig_is_map(opts); i++) {
+    opts = voxgig_map_get(voxgig_as_map(opts), keys[i]);
+    vacant = NULL == opts;
+  }
+  for (size_t i = 0; i < n; i++) free(keys[i]);
+  return vacant;
+}
+
+static inline bool ct_turned_on(voxgig_value* opts, const char* name) {
+  char id[256];
+  snprintf(id, sizeof(id), "feature.%s.active", name);
+  char* path = path_of(id);
+  voxgig_value* on = NULL;
+  if (!option_lookup(opts, path, &on) || voxgig_is_null(on)) {
+    // The options of a client that sets none, read once.
+    static voxgig_value* started = NULL;
+    if (NULL == started) started = sdk_options(test_sdk(NULL, NULL));
+    on = NULL;
+    option_lookup(started, path, &on);
+  }
+  free(path);
+  return NULL != on && voxgig_is_bool(on) && voxgig_as_bool(on);
+}
+
+static inline bool ct_set_true(voxgig_value* opts, const char* id) {
+  char* path = path_of(id);
+  voxgig_value* on = NULL;
+  bool held = option_lookup(opts, path, &on) && voxgig_is_bool(on) && voxgig_as_bool(on);
+  free(path);
+  return held;
+}
+
+static inline voxgig_value* set_of(voxgig_value* opts);
+
+static inline void ct_fill(voxgig_value* out, const void* given) {
+  const char* const* left = (const char* const*)given;
+  if (ct_set_true(out, "test.active") || ct_set_true(out, "feature.test.active")) return;
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    bool kept = false;
+    for (size_t l = 0; NULL != left && NULL != left[l]; l++) kept = kept || 0 == strcmp(left[l], e->id);
+    if (kept || NULL == e->example || !ct_vacant(out, e->path)) continue;
+    if (NULL != e->feature && !ct_turned_on(out, e->feature)) continue;
+    const char* name = 0 == strcmp("auth.scheme", e->id) ? get_str(set_of(out), "name") : NULL;
+    voxgig_value* val = NULL == name || 0 == strlen(name) ? json_parse(e->example) : v_str(name);
+    ct_put(out, e->path, val);
+    voxgig_release(val);
+  }
+}
+
+static inline voxgig_value* filled(voxgig_value* opts, const char* const* left) {
+  // An example is the value a test that leaves the option out gives.
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    if (NULL == OPTION_ENTRIES[i].example) continue;
+    return ct_changed(NULL == opts || v_is_noval(opts) ? v_map() : opts, ct_fill, left);
+  }
+  return opts;
+}
+
 // A feature's option by the key its source reads, where no id or former path names it.
 static inline const char* ct_by_key(const char* name) {
   for (size_t i = OPTION_COUNT; 0 < i; i--) {
@@ -544,8 +631,8 @@ static inline bool ct_former(const char* name, voxgig_value* value, CtInto into,
         size_t len = strcspn(p, ",");
         const char* s = p;
         const char* e = p + len;
-        while (s < e && isspace((unsigned char)*s)) s++;
-        while (e > s && isspace((unsigned char)e[-1])) e--;
+        while (s < e && ascii_space((unsigned char)*s)) s++;
+        while (e > s && ascii_space((unsigned char)e[-1])) e--;
         if (e > s) {
           char* part = strndup(s, (size_t)(e - s));
           voxgig_list_push(voxgig_as_list(parts), v_str(part));
@@ -557,7 +644,7 @@ static inline bool ct_former(const char* name, voxgig_value* value, CtInto into,
     } else {
       char* end = NULL;
       double num = voxgig_is_int(value) ? (double)voxgig_as_int(value)
-        : voxgig_is_double(value) ? voxgig_as_double(value) : strtod(text, &end);
+        : voxgig_is_double(value) ? voxgig_as_double(value) : voxgig_strtod(text, &end);
       if (!voxgig_is_number(value) && NULL != end && '\0' != *end) num = NAN;
       into(ud, found->id, v_num(num));
     }
@@ -656,7 +743,7 @@ static inline voxgig_value* translated(voxgig_value* opts) {
 }
 
 static inline bool ct_word(char c) {
-  return isalnum((unsigned char)c) || '_' == c || '$' == c;
+  return ascii_alnum((unsigned char)c) || '_' == c || '$' == c;
 }
 
 // Each match of name standing as a whole name replaced: no word character or
@@ -781,36 +868,162 @@ static inline const char* ct_placed(voxgig_value* scheme) {
   return NULL == at || '\0' == at[0] ? "header" : at;
 }
 
-// The header a scheme's credential goes in; NULL where it goes in none.
-static inline const char* declared_header(voxgig_value* scheme) {
+// The name a scheme sends its credential under.
+static inline const char* sent_as(voxgig_value* scheme) {
   const char* name = get_str(getp(scheme, "auth"), "name");
-  if (0 != strcmp(ct_placed(scheme), "header") || v_str_eq(getp(scheme, "kind"), "hmac")) return NULL;
   return NULL == name || '\0' == name[0] ? "Authorization" : name;
+}
+
+static inline voxgig_value* scheme_at(const char* in, const char* name) {
+  return cmap(1, "auth", cmap(2, "in", v_str(in), "name", v_str(name)));
 }
 
 // A header name in lower case, or with its first letter upper case. Malloc'd.
 static inline char* spelled(const char* name, bool upper) {
   char* out = strdup(name);
-  for (char* c = out; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
-  if (upper) out[0] = (char)toupper((unsigned char)out[0]);
+  for (char* c = out; '\0' != *c; c++) *c = (char)ascii_lower((unsigned char)*c);
+  if (upper) out[0] = (char)ascii_upper((unsigned char)out[0]);
   return out;
 }
 
-// Whether a scheme of each of these sets sends its credential in one header.
-static inline bool shares_header(voxgig_list* one, voxgig_list* other) {
-  bool shares = false;
-  for (size_t i = 0; i < one->len && !shares; i++) {
-    const char* name = declared_header(one->items[i]);
-    char* held = NULL == name ? NULL : spelled(name, false);
-    for (size_t k = 0; NULL != held && k < other->len && !shares; k++) {
-      const char* theirs = declared_header(other->items[k]);
-      char* its = NULL == theirs ? NULL : spelled(theirs, false);
-      shares = NULL != its && 0 == strcmp(held, its);
-      free(its);
-    }
-    free(held);
+static inline int way_count(voxgig_value* scheme) {
+  return 0 == strcmp("query", ct_placed(scheme)) ? 1 : 2;
+}
+
+// Options with a value set under a scheme's name for every call, the i-th way:
+// a header or a cookie, in each spelling of the header, or a parameter's default.
+static inline voxgig_value* with_way(voxgig_value* opts, voxgig_value* scheme, const char* value, int i) {
+  const char* name = sent_as(scheme);
+  if (1 == way_count(scheme)) {
+    setp(opts, "params", cmap(1, name, v_str(value)));
+    return opts;
   }
-  return shares;
+  bool cookie = 0 == strcmp("cookie", ct_placed(scheme));
+  char pair[256];
+  snprintf(pair, sizeof(pair), "theme=dark; %s=%s", name, value);
+  char* own = spelled(cookie ? "cookie" : name, 1 == i);
+  setp(opts, "headers", cmap(1, own, v_str(cookie ? pair : value)));
+  free(own);
+  return opts;
+}
+
+// An operation's point that declares the scheme's name as an argument.
+static inline voxgig_value* point_with(voxgig_value* scheme) {
+  voxgig_value* args = cmap(1, "params", v_list());
+  if (NULL != scheme) {
+    const char* in = ct_placed(scheme);
+    voxgig_value* name = v_str(sent_as(scheme));
+    setp(args, in, clist(1, cmap(3, "name", name, "orig", name, "kind", v_str(in))));
+  }
+  return cmap(5,
+    "parts", clist(1, v_str("thing")),
+    "args", args,
+    "params", v_list(),
+    "alias", v_map(),
+    "transform", v_map());
+}
+
+// Whether a scheme of each of these sets sends its credential under one name,
+// a header's in any case.
+static inline bool shares_name(voxgig_list* one, voxgig_list* other) {
+  for (size_t i = 0; i < one->len; i++) {
+    for (size_t k = 0; k < other->len; k++) {
+      if (v_str_eq(getp(one->items[i], "kind"), "hmac")) continue;
+      const char* in = ct_placed(one->items[i]);
+      const char* name = sent_as(one->items[i]);
+      const char* theirs = sent_as(other->items[k]);
+      bool same = 0 == strcmp("header", in) ? 0 == ascii_casecmp(name, theirs) : 0 == strcmp(name, theirs);
+      if (same && 0 == strcmp(in, ct_placed(other->items[k]))) return true;
+    }
+  }
+  return false;
+}
+
+static inline int hex_digit(char c) {
+  if ('0' <= c && c <= '9') return c - '0';
+  if ('a' <= c && c <= 'f') return c - 'a' + 10;
+  if ('A' <= c && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// n bytes of a query, percent-decoded, malloc'd.
+static inline char* pct_decode(const char* text, size_t n) {
+  char* out = (char*)malloc(n + 1);
+  size_t len = 0;
+  for (size_t i = 0; i < n; i++) {
+    if ('%' == text[i] && i + 2 < n && 0 <= hex_digit(text[i + 1]) && 0 <= hex_digit(text[i + 2])) {
+      out[len++] = (char)(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]));
+      i += 2;
+    } else {
+      out[len++] = text[i];
+    }
+  }
+  out[len] = '\0';
+  return out;
+}
+
+// n bytes of text after *found, a malloc'd text or NULL, joined with ", ".
+static inline void found_add(char** found, const char* text, size_t n) {
+  size_t have = NULL == *found ? 0 : strlen(*found) + 2;
+  char* next = (char*)realloc(*found, have + n + 1);
+  if (0 < have) memcpy(next + have - 2, ", ", 2);
+  memcpy(next + have, text, n);
+  next[have + n] = '\0';
+  *found = next;
+}
+
+static inline void found_in_query(char** found, const char* url, const char* name) {
+  const char* at = NULL == url ? NULL : strchr(url, '?');
+  for (const char* pair = NULL == at ? NULL : at + 1; NULL != pair;) {
+    size_t plen = strcspn(pair, "&");
+    size_t klen = strcspn(pair, "=&");
+    char* key = pct_decode(pair, klen);
+    if (0 == strcmp(key, name)) {
+      size_t from = klen < plen ? klen + 1 : plen;
+      char* value = pct_decode(pair + from, plen - from);
+      found_add(found, value, strlen(value));
+      free(value);
+    }
+    free(key);
+    pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+  }
+}
+
+static inline void found_in_cookie(char** found, const char* header, const char* name) {
+  for (const char* piece = header; NULL != piece;) {
+    size_t plen = strcspn(piece, ";");
+    size_t from = 0;
+    while (from < plen && ' ' == piece[from]) from++;
+    size_t to = plen;
+    while (from < to && ' ' == piece[to - 1]) to--;
+    size_t klen = strcspn(piece + from, "=;");
+    if (klen > to - from) klen = to - from;
+    if (strlen(name) == klen && 0 == strncmp(piece + from, name, klen)) {
+      size_t vfrom = from + klen < to ? from + klen + 1 : to;
+      found_add(found, piece + vfrom, to - vfrom);
+    }
+    piece = '\0' == piece[plen] ? NULL : piece + plen + 1;
+  }
+}
+
+// What a request carries under a name where it is placed, a header's name in
+// any case: every copy, joined, so one still holding a refused credential
+// fails. Malloc'd; NULL where none.
+static inline char* found_at(const char* url, voxgig_value* headers, const char* where, const char* name) {
+  char* found = NULL;
+  if (0 == strcmp(where, "query")) {
+    found_in_query(&found, url, name);
+    return found;
+  }
+  bool cookie = 0 == strcmp(where, "cookie");
+  voxgig_map* hm = voxgig_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+    voxgig_value* value = hm->entries[i].value;
+    if (0 != ascii_casecmp(hm->entries[i].key, cookie ? "cookie" : name) || !voxgig_is_string(value)) continue;
+    if (cookie) found_in_cookie(&found, voxgig_as_string(value), name);
+    else found_add(&found, voxgig_as_string(value), strlen(voxgig_as_string(value)));
+  }
+  return found;
 }
 
 static inline bool ct_holds(voxgig_value* opts, const char* id) {

@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -64,7 +64,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '->binary' + ('' === slot ? '' : '(' + perlStringLiteral(slot) + ')')
   const opened = feature ? 'my $client = ' + model.const.Name + 'SDK->new(' +
-    perlObject(optionPairs(model, [['feature.binary.active', '1']])) + ');\n' : ''
+    perlObject(clientPairs(model, target, LANG, [['feature.binary.active', '1']], ['binary'])) + ');\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

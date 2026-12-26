@@ -183,7 +183,7 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
         return $this->_wait($ms, $this->options['sleep'] ?? null, $fetchdef);
     }
 
-    private function _track(ProjectNameContext $_ctx, int $attempt, mixed $res, mixed $err, float $wait): void
+    private function _track(ProjectNameContext $ctx, int $attempt, mixed $res, mixed $err, float $wait): void
     {
         $client = $this->client;
         if (!isset($client->_retry)) {
@@ -193,8 +193,8 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
         $client->_retry['retries'][] = [
             'attempt' => $attempt,
             'status' => is_array($res) ? ($res['status'] ?? null) : null,
-            'error' => ($err instanceof \Throwable) ? $err->getMessage()
-                : (is_string($err) ? $err : null),
+            'error' => ($ctx->utility->clean)($ctx, ($err instanceof \Throwable) ? $err->getMessage()
+                : (is_string($err) ? $err : null)),
             'wait' => $wait,
         ];
     }

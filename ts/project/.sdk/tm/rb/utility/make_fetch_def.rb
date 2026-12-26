@@ -1,6 +1,8 @@
 # ProjectName SDK utility: make_fetch_def
+require_relative 'struct/voxgig_struct'
 require_relative 'media'
 require_relative 'binary'
+require_relative 'prepare_headers'
 require_relative '../core/result'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
@@ -16,6 +18,7 @@ module ProjectNameUtilities
     return nil, err if err
 
     spec.url = url
+    ProjectNameUtilities.drop_unused_type(ctx, spec)
 
     fetchdef = { "url" => url, "method" => spec.method, "headers" => spec.headers }
     fetchdef["transfer"] = ctx.transfer unless ctx.transfer.nil?
@@ -42,6 +45,18 @@ module ProjectNameUtilities
 
     return fetchdef, nil
   }
+
+  # A server may refuse a content type without a body. A GET, where none does,
+  # keeps the client's, and a call that passes a type itself keeps its own.
+  # @param ctx [ProjectNameContext]
+  # @param spec [ProjectNameSpec]
+  # @return [void]
+  def self.drop_unused_type(ctx, spec)
+    bare = spec.body.nil? &&
+      ("DELETE" == spec.method || "none" == ProjectNameStruct.getpath(ctx.point, "body.kind"))
+    return if !bare || own_names(ctx).include?(placed("header", "content-type"))
+    drop_headers(spec.headers, ["content-type"])
+  end
 
   # A body streamed from its sources: sized where every part is, and opened
   # again for another attempt only where every source can be read again.

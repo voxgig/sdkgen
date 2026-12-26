@@ -19,7 +19,7 @@ pub struct ValidateFeature {
     pub active: bool,
     pub add_opts: Option<Value>,
     options: Value,
-    spec: Value,
+    pub spec: Value,
 
     request: bool,
     response: bool,
@@ -85,6 +85,7 @@ impl ValidateFeature {
         data: &Value,
         spec: &Value,
         direction: &str,
+        prior: Vec<String>,
     ) -> Vec<String> {
         let collector = Value::empty_list();
         let injdef = InjectDef {
@@ -97,17 +98,19 @@ impl ValidateFeature {
         // any other failure and let `mode` decide.
         let ran = vs::validate(data, spec, Some(&injdef));
 
-        let mut errs: Vec<String> = Vec::new();
+        let mut found: Vec<String> = Vec::new();
         if let Some(l) = collector.as_list() {
             for e in l.borrow().iter() {
-                errs.push(errmsg(e));
+                found.push(errmsg(e));
             }
         }
-        if errs.is_empty() {
+        if found.is_empty() {
             if let Err(e) = ran {
-                errs.push(e.message);
+                found.push(e.message);
             }
         }
+        let mut errs = prior;
+        errs.extend(found);
 
         if !errs.is_empty() {
             let report = Value::empty_map();
@@ -120,7 +123,7 @@ impl ValidateFeature {
                 Value::list(errs.iter().map(Value::str).collect()),
             );
             setp(&report, "data", data.clone());
-            report_invalid(&self.options, &report);
+            report_invalid(&self.options, &ctx.util().clean(ctx, &report));
         }
 
         errs
@@ -185,8 +188,8 @@ impl Feature for ValidateFeature {
         }
 
         let payload = self.payload(ctx, &opname);
-        let (checked, mut errs) = lifted_content(ctx, &opspec, &payload);
-        errs.extend(self.check(ctx, &payload, &checked, "request"));
+        let (checked, contenterrs) = lifted_content(ctx, &opspec, &payload);
+        let errs = self.check(ctx, &payload, &checked, "request", contenterrs);
         if errs.is_empty() || "report" == self.mode {
             return;
         }
@@ -238,7 +241,7 @@ impl Feature for ValidateFeature {
             // answered 42 where the entity's spec wants a record must not
             // pass this feature silently - struct rejects it with the field
             // it could not find.
-            errs.extend(self.check(ctx, record, &dataspec, "response"));
+            errs.extend(self.check(ctx, record, &dataspec, "response", Vec::new()));
         }
 
         if errs.is_empty() || "report" == self.mode {

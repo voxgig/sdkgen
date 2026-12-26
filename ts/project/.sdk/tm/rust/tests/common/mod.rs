@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use RUSTCRATE::core::helpers::{
     get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
@@ -500,8 +501,14 @@ fn moves(to_path: bool) -> Vec<(String, String)> {
     moves
 }
 
-/// Options a test writes at the generator's paths, at this SDK's model paths.
+/// Options a test writes at the generator's paths, at this SDK's model paths,
+/// with each option this SDK requires that the test leaves out.
 pub fn at_path(opts: &Value) -> Value {
+    filled(&as_given(opts), &[])
+}
+
+/// The same with nothing added: for a test whose subject is an option left out.
+pub fn as_given(opts: &Value) -> Value {
     moved(opts, &moves(true))
 }
 
@@ -652,9 +659,91 @@ fn named(item: &Value) -> Option<String> {
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 fn moved(opts: &Value, moves: &[(String, String)]) -> Value {
-    if moves.is_empty() || !matches!(opts, Value::Map(_)) {
+    if moves.is_empty() {
+        return opts.clone();
+    }
+    changed(opts, |out| {
+        for (from, to) in moves {
+            if let Some(val) = take(out, from) {
+                put(out, to, val);
+            }
+        }
+    })
+}
+
+/// Options at their paths, with the example of each required one a live client
+/// lacks but those at `left`: a feature's only where they, or the model, turn
+/// the feature on, and for the scheme the set their own credential chooses.
+pub fn filled(opts: &Value, left: &[String]) -> Value {
+    // The options the model requires, each with the value a test that leaves it out gives.
+    let asked: Vec<(&OptionEntry, &str)> =
+        OPTION.iter().filter_map(|entry| entry.example.map(|text| (entry, text))).collect();
+    if asked.is_empty() {
+        return opts.clone();
+    }
+    let given = if opts.is_noval() { Value::empty_map() } else { opts.clone() };
+    changed(&given, |out| {
+        if ["test.active", "feature.test.active"].iter().any(|id| Value::Bool(true) == walk(out, &path_of(id))) {
+            return;
+        }
+        for (entry, text) in &asked {
+            if left.iter().any(|path| entry.path == path) || !vacant(out, entry.path)
+                || !entry.feature.map_or(true, |name| turned_on(out, name))
+            {
+                continue;
+            }
+            let set = if "auth.scheme" == entry.id { set_of(out) } else { Value::Noval };
+            let name = get_str(&set, "name").filter(|name| !name.is_empty());
+            put(out, entry.path, name.map_or_else(|| json_parse(text).expect("an example is JSON"), Value::str));
+        }
+    })
+}
+
+// Whether a value put at a path would replace none.
+fn vacant(opts: &Value, path: &str) -> bool {
+    let mut node = opts.clone();
+    for key in path.split('.') {
+        let held = match &node {
+            Value::Map(map) => map.borrow().get(key).cloned(),
+            _ => return false,
+        };
+        match held {
+            Some(next) => node = next,
+            None => return true,
+        }
+    }
+    false
+}
+
+// Whether these options have the feature on; none where they do not say.
+fn switched(opts: &Value, name: &str) -> Option<bool> {
+    match walk(opts, &path_of(&format!("feature.{}.active", name))) {
+        Value::Noval | Value::Null => None,
+        given => Some(Value::Bool(true) == given),
+    }
+}
+
+fn turned_on(opts: &Value, name: &str) -> bool {
+    // The features a client that sets no option has on, read once.
+    static STARTED: OnceLock<Vec<&'static str>> = OnceLock::new();
+    switched(opts, name).unwrap_or_else(|| {
+        let started = STARTED.get_or_init(|| {
+            let options = test_sdk(Value::Noval, Value::Noval).options();
+            OPTION
+                .iter()
+                .filter_map(|entry| entry.feature)
+                .filter(|name| Some(true) == switched(&options, name))
+                .collect()
+        });
+        started.contains(&name)
+    })
+}
+
+// A copy of options, changed while a feature list is the map it names.
+fn changed(opts: &Value, change: impl FnOnce(&Value)) -> Value {
+    if !matches!(opts, Value::Map(_)) {
         return opts.clone();
     }
     let out = vs::clone(opts);
@@ -673,11 +762,7 @@ fn moved(opts: &Value, moves: &[(String, String)]) -> Value {
         }
         setp(&out, "feature", fmap);
     }
-    for (from, to) in moves {
-        if let Some(val) = take(&out, from) {
-            put(&out, to, val);
-        }
-    }
+    change(&out);
     if let Some(list) = flist {
         let fmap = to_map(&getp(&out, "feature"));
         let held = |name: &str| {

@@ -1,8 +1,8 @@
 // transform_request utility (mirrors utility/transform_request.rs).
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -96,9 +96,9 @@ static char* field_ref(voxgig_value* val) {
   if (len < plen + 2 || strncmp(ref, PREFIX, plen) != 0 || ref[len - 1] != '`') return NULL;
   const char* name = ref + plen;
   size_t nlen = len - plen - 1;
-  if (isdigit((unsigned char)name[0])) return NULL;
+  if (ascii_digit((unsigned char)name[0])) return NULL;
   for (size_t i = 0; i < nlen; i++) {
-    if (!(isalnum((unsigned char)name[i]) || name[i] == '_')) return NULL;
+    if (!(ascii_alnum((unsigned char)name[i]) || name[i] == '_')) return NULL;
   }
   char* out = malloc(nlen + 1);
   memcpy(out, name, nlen);

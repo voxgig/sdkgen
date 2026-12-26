@@ -1,11 +1,13 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession, optionPairs, optionPath,
+  entityClassName, entityCollection, fileMethods, entitySession, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { swiftClient, swiftString, swiftVarName } from './utility_swift'
+
+import { LANG } from './Language_swift'
 
 
 type Item = { name: string, code: string }
@@ -58,7 +60,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const file = swiftString(ent.name + '.bin')
 
   const imports = 'import Foundation\nimport ' + Name + 'Sdk\n\n'
-  const switched = feature ? optionPairs(model, [['feature.binary.active', '.bool(true)']]) : []
+  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', '.bool(true)']], ['binary']) : []
   const opened = swiftClient(Name, switched,
     ['client', eVar, 'handle', 'range', 'head', 'info', 'content', 'token'])
   const buffer = optionPath(model, 'limit.buffer')

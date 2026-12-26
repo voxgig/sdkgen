@@ -176,12 +176,11 @@ defmodule ProjectName.Omni do
   defp pin(given, kinds, from) do
     schemes = schemes()
     alone = for set <- sets(), [one] <- [schemes_of(set)], do: S.getprop(one, "name")
-    where = fn scheme -> placement(S.getprop(scheme, "auth")) end
 
     found =
       Enum.find(schemes, fn scheme ->
         S.getprop(scheme, "kind") in kinds and S.getprop(scheme, "name") in alone and
-          where.(scheme) == where.(List.first(schemes))
+          where_of(scheme) == where_of(List.first(schemes))
       end)
 
     if found == nil do
@@ -206,7 +205,87 @@ defmodule ProjectName.Omni do
     if S.islist(found), do: elements(found), else: []
   end
 
-  defp placement(auth), do: S.getprop(auth, "in") || "header"
+  # --- where a scheme sends its credential ---------------------------------
+
+  def where_of(scheme) do
+    where = S.getpath(scheme, "auth.in")
+    if is_binary(where) and where != "", do: where, else: "header"
+  end
+
+  @doc "The name a scheme sends under, which the config omits where it is the default."
+  def sent_as(scheme) do
+    name = S.getpath(scheme, "auth.name")
+    if is_binary(name) and name != "", do: name, else: "Authorization"
+  end
+
+  defp sent_at(scheme) do
+    where = where_of(scheme)
+    {where, if(where == "header", do: String.downcase(sent_as(scheme)), else: sent_as(scheme))}
+  end
+
+  def scheme_at(where, name), do: S.jm(["auth", S.jm(["in", where, "name", name])])
+
+  @doc "The schemes of a set that place a credential, where a signer signs."
+  def placers(set), do: Enum.reject(schemes_of(set), &(S.getprop(&1, "kind") == "hmac"))
+
+  @doc "Whether a scheme of each of these lists sends its credential under one name."
+  def shares_name?(ours, theirs) do
+    names = Enum.map(theirs, &sent_at/1)
+    Enum.any?(ours, &(sent_at(&1) in names))
+  end
+
+  @doc "A header name in lower case, and with its first letter upper case."
+  def spellings(name) do
+    {first, rest} = String.split_at(String.downcase(name), 1)
+    [first <> rest, String.upcase(first) <> rest]
+  end
+
+  @doc """
+  The options that set a value under a scheme's name for every call: a header
+  or a cookie, in each spelling of the header, or a parameter's default.
+  """
+  def ways(scheme, value) do
+    name = sent_as(scheme)
+    spelled = fn header, text -> for own <- spellings(header), do: {"headers", S.jm([own, text])} end
+
+    case where_of(scheme) do
+      "query" -> [{"params", S.jm([name, value])}]
+      "cookie" -> spelled.("cookie", "theme=dark; " <> name <> "=" <> value)
+      _ -> spelled.(name, value)
+    end
+  end
+
+  def shown_way({at, value}), do: at <> " " <> S.stringify(value)
+
+  @doc """
+  What a request carries under a scheme's name where the scheme sends it, every
+  copy joined, so one still holding a refused credential fails; nil for none.
+  """
+  def found_at(url, headers, scheme) do
+    {where, name} = sent_at(scheme)
+    parted = fn text, sep -> String.split(text, sep, parts: 2) ++ [""] end
+    held = fn header -> for {key, value} <- headers, String.downcase(key) == header, do: to_string(value) end
+
+    found =
+      case where do
+        "query" ->
+          for pair <- url |> to_string() |> parted.("?") |> Enum.at(1) |> String.split("&"),
+              [key, value | _] = parted.(pair, "="),
+              URI.decode(key) == name,
+              do: URI.decode(value)
+
+        "cookie" ->
+          for piece <- held.("cookie") |> Enum.join(";") |> String.split(";"),
+              [key, value | _] = parted.(String.trim(piece), "="),
+              key == name,
+              do: value
+
+        _ ->
+          held.(name)
+      end
+
+    if found != [], do: Enum.join(found, ", ")
+  end
 
   # A client that would sign is refused while the signer is off, so where
   # this SDK carries the signer these options switch it on, as a caller would.
@@ -268,7 +347,7 @@ defmodule ProjectName.Omni do
         S.ismap(opts) and ProjectName.Option.present?(opts, at),
         do: put(scope, String.split(at, "."), S.clone(ProjectName.Option.walk(opts, at)))
 
-    chosen = ProjectName.Option.declared_set(ProjectName.get_root_ctx(ProjectName.test(nil, at_path(scope))))
+    chosen = ProjectName.Option.declared_set(ProjectName.get_root_ctx(ProjectName.test(nil, as_given(scope))))
     Enum.find(sets(), &(chosen != nil and S.getprop(&1, "name") == S.getprop(chosen, "name")))
   end
 
@@ -355,8 +434,14 @@ defmodule ProjectName.Omni do
            |> Enum.map(&{&1["path"], &1["home"]})
            |> Enum.sort_by(fn {from, _} -> -length(String.split(from, ".")) end)
 
-  @doc "Options a test writes at the generator's paths, at this SDK's model paths."
-  def at_path(opts), do: moved(opts, @to_path)
+  @doc """
+  Options a test writes at the generator's paths, at this SDK's model paths,
+  with each one this SDK requires that the test leaves out.
+  """
+  def at_path(opts), do: filled(as_given(opts))
+
+  @doc "The same with nothing added: for a test whose subject is an option left out."
+  def as_given(opts), do: moved(opts, @to_path)
 
   @doc "Options this SDK hands back, where the generator sets them."
   def at_home(opts), do: moved(opts, @to_home)
@@ -392,42 +477,105 @@ defmodule ProjectName.Omni do
   end
 
   # Deepest first, each value leaves the maps it emptied and merges into a map
-  # already at its new path. A feature list is moved as the map it names.
+  # already at its new path.
   defp moved(opts, moves) do
     if moves == [] or not S.ismap(opts) do
       opts
     else
-      out = S.clone(opts)
-      list = if S.islist(S.getprop(out, "feature")), do: elements(S.getprop(out, "feature"))
-
-      if list != nil do
-        fmap = S.jm([])
-        for item <- list, named?(item), do: S.setprop(fmap, S.getprop(item, "name"), unnamed(item))
-        S.setprop(out, "feature", fmap)
-      end
-
-      Enum.each(moves, fn {from, to} ->
-        case take(out, String.split(from, ".")) do
-          {:ok, val} -> put(out, String.split(to, "."), val)
-          :none -> nil
-        end
+      changed(opts, fn out ->
+        Enum.each(moves, fn {from, to} ->
+          case take(out, String.split(from, ".")) do
+            {:ok, val} -> put(out, String.split(to, "."), val)
+            :none -> nil
+          end
+        end)
       end)
-
-      if list != nil do
-        fmap = if S.ismap(S.getprop(out, "feature")), do: S.getprop(out, "feature"), else: S.jm([])
-        names = for item <- list, named?(item), do: S.getprop(item, "name")
-
-        given =
-          Enum.map(list, fn item ->
-            if named?(item), do: renamed_feature(S.getprop(item, "name"), S.getprop(fmap, S.getprop(item, "name"))), else: item
-          end)
-
-        added = for name <- S.keysof(fmap), name not in names, do: renamed_feature(name, S.getprop(fmap, name))
-        S.setprop(out, "feature", S.jt(given ++ added))
-      end
-
-      out
     end
+  end
+
+  @doc """
+  Options at their paths, with the example of each required one a live client
+  lacks: a feature's only where they, or the model, turn the feature on, and
+  for the scheme the set their own credential chooses.
+  """
+  def filled(opts) do
+    case names().asked do
+      [] ->
+        opts
+
+      asked ->
+        changed(opts || S.jm([]), fn out ->
+          mocked = Enum.any?(["test.active", "feature.test.active"], &(true == ProjectName.Option.walk(out, path_of(&1))))
+          unless mocked, do: Enum.each(asked, &fill(out, &1))
+        end)
+    end
+  end
+
+  defp fill(out, entry) do
+    path = entry["path"]
+
+    if vacant?(out, String.split(path, ".")) and
+         (entry["feature"] == nil or turned_on?(out, entry["feature"])) do
+      name = if entry["id"] == "auth.scheme", do: S.getprop(set_of(at_home(out)), "name")
+      example = if is_binary(name) and name != "", do: name, else: ProjectName.Helpers.deep(entry["example"])
+      put(out, String.split(path, "."), example)
+    end
+  end
+
+  # Whether a value put at these keys would replace none.
+  defp vacant?(node, [key | keys]) do
+    S.ismap(node) and (key not in S.keysof(node) or (keys != [] and vacant?(S.getprop(node, key), keys)))
+  end
+
+  defp turned_on?(opts, name) do
+    path = path_of("feature." <> name <> ".active")
+
+    case ProjectName.Option.walk(opts, path) do
+      nil -> started?(path)
+      own -> true == own
+    end
+  end
+
+  # Whether a client that sets no option has the feature on, asked once.
+  defp started?(path) do
+    case :persistent_term.get({__MODULE__, :started, path}, nil) do
+      nil ->
+        on = true == ProjectName.Option.walk(ProjectName.options(ProjectName.test()), path)
+        :persistent_term.put({__MODULE__, :started, path}, on)
+        on
+
+      on ->
+        on
+    end
+  end
+
+  # A copy of options, changed while a feature list is the map it names.
+  defp changed(opts, change) do
+    out = S.clone(opts)
+    list = if S.islist(S.getprop(out, "feature")), do: elements(S.getprop(out, "feature"))
+
+    if list != nil do
+      fmap = S.jm([])
+      for item <- list, named?(item), do: S.setprop(fmap, S.getprop(item, "name"), unnamed(item))
+      S.setprop(out, "feature", fmap)
+    end
+
+    change.(out)
+
+    if list != nil do
+      fmap = if S.ismap(S.getprop(out, "feature")), do: S.getprop(out, "feature"), else: S.jm([])
+      names = for item <- list, named?(item), do: S.getprop(item, "name")
+
+      given =
+        Enum.map(list, fn item ->
+          if named?(item), do: renamed_feature(S.getprop(item, "name"), S.getprop(fmap, S.getprop(item, "name"))), else: item
+        end)
+
+      added = for name <- S.keysof(fmap), name not in names, do: renamed_feature(name, S.getprop(fmap, name))
+      S.setprop(out, "feature", S.jt(given ++ added))
+    end
+
+    out
   end
 
   defp named?(item), do: S.ismap(item) and is_binary(S.getprop(item, "name"))
@@ -552,7 +700,10 @@ defmodule ProjectName.Omni do
           into: %{},
           do: {key, entry["id"]}
 
-    %{entries: entries, byname: byname, names: Map.keys(byname), quoted: quoted, bykey: bykey}
+    # The options the model requires, each with the value a test that leaves it out gives.
+    asked = Enum.filter(entries, &Map.has_key?(&1, "example"))
+
+    %{entries: entries, asked: asked, byname: byname, names: Map.keys(byname), quoted: quoted, bykey: bykey}
   end
 
   defp kind_of(nil), do: "null"

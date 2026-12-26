@@ -147,6 +147,7 @@ defmodule ProjectName do
     fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
     ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
     ctx = Context.new(S.jm(["opname", "prepare", "ctrl", ctrl]), get_root_ctx(client))
+    S.setprop(S.getprop(ctx, "out"), "direct", fetchargs)
 
     path0 = H.or_(S.getprop(fetchargs, "path"), "")
     path = if is_binary(path0), do: path0, else: ""
@@ -161,7 +162,7 @@ defmodule ProjectName do
     end
 
     params = Utility.direct_params(ctx, path, H.to_map(S.getprop(fetchargs, "params")))
-    query = H.or_(H.to_map(S.getprop(fetchargs, "query")), S.jm([]))
+    query = H.or_(H.to_map(S.clone(S.getprop(fetchargs, "query"))), S.jm([]))
 
     headers = Utility.prepare_headers(ctx)
 
@@ -257,6 +258,7 @@ defmodule ProjectName do
       _ ->
         ctrl = ProjectName.PrepareHeaders.direct_ctrl(fetchargs)
         ctx = Context.new(S.jm(["opname", "direct", "ctrl", ctrl]), get_root_ctx(client))
+        S.setprop(S.getprop(ctx, "out"), "direct", fetchargs)
 
         url = H.or_(S.getprop(fetchdef, "url"), "")
         {fetched, fetch_err} = Utility.fetcher(ctx, url, fetchdef)

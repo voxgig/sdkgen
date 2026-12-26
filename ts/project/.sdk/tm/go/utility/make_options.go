@@ -248,6 +248,10 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 
 	if !testmode {
 		for _, entry := range requiredOptions {
+			// A feature's option is required only where that feature is active.
+			if "" != entry.Feature && !featureActive(opts, entry.Feature) {
+				continue
+			}
 			if val := core.OptionWalk(opts, entry.Path); nil == val || "" == val {
 				return nil, cleanUtil(cleanctx, core.NewProjectNameError("option_required",
 					sdkname+": the "+entry.Path+" option is required", ctx)).(*core.ProjectNameError)
@@ -1009,4 +1013,9 @@ func cleanOmitAt(m map[string]any, path []string) map[string]any {
 // after the construction check and the auth step.
 func secretsActive(options map[string]any) bool {
 	return core.SecretsActive(&core.Context{Options: options})
+}
+
+// Whether the constructor turns a feature on, asked before there is a table.
+func featureActive(options map[string]any, name string) bool {
+	return true == core.FeatureOption(&core.Context{Options: options}, name, "active")
 }

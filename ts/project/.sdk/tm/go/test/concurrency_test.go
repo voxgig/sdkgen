@@ -458,7 +458,12 @@ func TestConcurrentFeatures(t *testing.T) {
 			}
 			// A feature can refuse a request by its shape, as validate refuses
 			// a list missing a required parameter: list an entity it accepts.
-			probe, err := concurrentFeatureClient(name, concurrentFeature{options: run.options})
+			// The limit of a slow run is left out, as a busy machine passes it.
+			probed := concurrentFeature{options: run.options}
+			if "slow" == run.answer {
+				probed = concurrentFeature{}
+			}
+			probe, err := concurrentFeatureClient(name, probed)
 			lister := ""
 			if nil == err {
 				lister = concurrentLister(probe)

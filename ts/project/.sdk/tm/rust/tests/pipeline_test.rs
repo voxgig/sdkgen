@@ -7,6 +7,7 @@ use std::rc::Rc;
 use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp};
+use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -375,6 +376,127 @@ fn pipeline_make_request_records_fetchdef_to_ctrl_explain() {
     );
 }
 
+// The point is what the generated config holds for an update whose definition
+// declares no body.
+fn undeclared_body_spec(data: Vec<(&str, Value)>, call: Option<Value>) -> Rc<RefCell<Spec>> {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let arg = |kind: &str, name: &str, orig: &str| {
+        ja(vec![jo(vec![
+            ("name", Value::str(name)),
+            ("orig", Value::str(orig)),
+            ("kind", Value::str(kind)),
+        ])])
+    };
+    let args = jo(vec![
+        ("params", arg("param", "id", "id")),
+        ("header", arg("header", "trace", "X-Trace")),
+        ("query", arg("query", "full", "full")),
+        ("path", ja(vec![jo(vec![("name", Value::str("id"))])])),
+    ]);
+    let transform = jo(vec![("req", Value::str("`reqdata`")), ("res", Value::str("`body`"))]);
+    *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+        ("name", Value::str("update")),
+        ("input", Value::str("data")),
+    ])));
+    *ctx.point.borrow_mut() = jo(vec![
+        ("method", Value::str("PUT")),
+        ("parts", ja(vec![Value::str("thing"), Value::str("{id}"), Value::str("seen")])),
+        ("params", ja(vec![Value::str("id")])),
+        ("args", args),
+        ("transform", transform),
+        ("body", jo(vec![("kind", Value::str("none"))])),
+    ]);
+    *ctx.reqdata.borrow_mut() = jo(data);
+    let spec = req_spec();
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec.clone());
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    let params = utility.prepare_params(&ctx);
+    let body = utility.prepare_body(&ctx).ok().expect("no refusal");
+    spec.borrow_mut().params = params;
+    spec.borrow_mut().body = body;
+    utility.make_fetch_def(&ctx).ok().expect("a fetch definition");
+    spec
+}
+
+// The call's own headers, or else the client's.
+fn own_headers(call: &Option<Value>) -> Value {
+    match call {
+        Some(given) => vs::clone(given),
+        None => jo(vec![("content-type", Value::str("application/json"))]),
+    }
+}
+
+fn sent_headers(method: &str, body: Value, plan: Option<BodyPlan>, call: Option<Value>) -> Value {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let spec = req_spec();
+    spec.borrow_mut().method = method.to_string();
+    spec.borrow_mut().body = body;
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec);
+    *ctx.plan.borrow_mut() = plan.map(Rc::new);
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    getp(&utility.make_fetch_def(&ctx).ok().expect("a fetch definition"), "headers")
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_states_no_content_type() {
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, None), jo(vec![]));
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, Some(own())), own());
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one() {
+    let body = jo(vec![("x", Value::Num(1.0))]);
+    assert_eq!(sent_headers("DELETE", body, None, None), own_headers(&None));
+    let plan = BodyPlan::new(vec![PlanPart::Bytes(b"x".to_vec())], None);
+    let streamed = sent_headers("DELETE", Value::Noval, Some(plan), None);
+    assert_eq!(getp(&streamed, "content-type"), Value::str("application/json"));
+    assert_eq!(sent_headers("GET", Value::Noval, None, None), own_headers(&None));
+}
+
+#[test]
+fn pipeline_prepare_body_undeclared_sends_the_arguments_without_one() {
+    let data = vec![
+        ("id", Value::str("t1")),
+        ("trace", Value::str("a1")),
+        ("full", Value::Bool(true)),
+    ];
+    let spec = undeclared_body_spec(data, None);
+    assert!(spec.borrow().body.is_noval());
+    assert_eq!(spec.borrow().headers, jo(vec![]));
+    assert_eq!(spec.borrow().params, jo(vec![("id", Value::str("t1"))]));
+}
+
+#[test]
+fn pipeline_prepare_body_without_one_the_content_type_a_call_passes_itself_stays() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    let spec = undeclared_body_spec(vec![("id", Value::str("t1"))], Some(own()));
+    assert!(spec.borrow().body.is_noval());
+    assert_eq!(spec.borrow().headers, own());
+}
+
+#[test]
+fn pipeline_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments() {
+    let data = vec![
+        ("id", Value::str("t1")),
+        ("trace", Value::str("a1")),
+        ("note", Value::str("n")),
+    ];
+    let spec = undeclared_body_spec(data, None);
+    assert_eq!(spec.borrow().body, jo(vec![("note", Value::str("n"))]));
+    assert_eq!(spec.borrow().headers, jo(vec![("content-type", Value::str("application/json"))]));
+}
+
 // With no origin in the base, a path that starts with // names a host.
 #[test]
 fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
@@ -391,6 +513,40 @@ fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
         *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
         assert_eq!(utility.make_url(&ctx).ok().as_deref(), Some(url));
     }
+}
+
+// The parameters follow the query a path holds, and its fragment ends the URL.
+#[test]
+fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |path: &str, query: Vec<(&str, Value)>| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        let mut spec = Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str(path)),
+            ("params", jo(vec![("id", Value::str("u1"))])),
+            ("query", jo(query)),
+        ]));
+        spec.authquery.push("api_key".to_string());
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(spec)));
+        let result = Rc::new(RefCell::new(SdkResult::new(&jo(vec![]))));
+        *ctx.result.borrow_mut() = Some(result.clone());
+        let url = utility.make_url(&ctx).unwrap_or_else(|e| e.code);
+        assert!(getp(&result.borrow().resmatch, "api_key").is_noval());
+        url
+    };
+    let size = || vec![("size", Value::Num(5.0))];
+    assert_eq!(asked("/x?page=2", vec![]), "http://h/x?page=2");
+    assert_eq!(asked("/x?page=2", size()), "http://h/x?page=2&size=5");
+    assert_eq!(
+        asked("/x?page=2", vec![("api_key", Value::str("KEY01"))]),
+        "http://h/x?page=2&api_key=KEY01"
+    );
+    assert_eq!(asked("/x?page=2#top", size()), "http://h/x?page=2&size=5#top");
+    assert_eq!(asked("/x?", size()), "http://h/x?size=5");
+    assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
+    assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
+    assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
 }
 
 #[test]
@@ -578,8 +734,14 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 
 // --- feature order (array form + test-first default) --------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> {
+    let options = at_path(&jo(vec![("feature", feature)]));
+    let server = jo(vec![
+        ("name", walk(&options, &path_of("server.name"))),
+        ("url", Value::str("https://order.example.test")),
+    ]);
     let generated = ["cache", "metrics", "retry", "test"]
         .iter()
         .map(|name| (*name, Value::empty_map()))
@@ -587,9 +749,10 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
-            options: Some(at_path(&jo(vec![("feature", feature)]))),
+            options: Some(options),
             config: Some(jo(vec![
                 ("options", Value::empty_map()),
+                ("servers", ja(vec![server])),
                 ("feature", jo(generated)),
             ])),
             ..Default::default()
@@ -600,13 +763,15 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     ctx
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 fn feature_order_str(ctx: &Context) -> String {
     match option(ctx, &DERIVED.featureorder) {
         Value::List(l) => l
             .borrow()
             .iter()
             .filter_map(|v| match v {
-                Value::Str(s) => Some(s.clone()),
+                Value::Str(s) if Value::Bool(true) == feature_option(ctx, s, "active") => Some(s.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -884,10 +1049,9 @@ fn pipeline_prepare_auth_raw_credential_empty_prefix_as_is() {
     }
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 fn pl_auth_left() -> Option<Value> {
-    pl_auth_credential().filter(|cred| !cred.query && cred.pair.is_empty()).map(|_| Value::str("stale"))
+    pl_auth_credential().map(|cred| Value::str(format!("{}stale", cred.pair)))
 }
 
 #[test]
@@ -925,6 +1089,49 @@ fn pipeline_prepare_auth_missing_credential_places_none() {
     }
     let placed = pl_auth_placed(sdkopts, Some("stale"));
     assert_eq!(placed, pl_auth_left());
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one. A query argument gives way.
+#[test]
+fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_stays() {
+    if !pl_auth_keyed() {
+        return;
+    }
+    let Some(cred) = pl_auth_credential() else {
+        return;
+    };
+    let name = if cred.pair.is_empty() { cred.name.as_str() } else { &cred.pair[..cred.pair.len() - 1] };
+    let upper = if name == name.to_uppercase() { name.to_lowercase() } else { name.to_uppercase() };
+    let text = |value: String| Value::Str(value);
+    let (place, seeded, wanted) = if cred.query {
+        let bag = |own: &str| jo(vec![("other", Value::str("1")), (&upper, Value::str("2")), (name, Value::str(own))]);
+        ("query", bag("stale"), bag("K"))
+    } else if cred.pair.is_empty() {
+        let bag = |key: &str, own: String| jo(vec![("x-other", Value::str("1")), (key, text(own))]);
+        ("header", bag(&upper, "stale".to_string()), bag(name, pl_sent("K", "")))
+    } else {
+        let bag = |key: &str, own: &str| jo(vec![(key, text(format!("other=1; {}=2; {}{}", upper, cred.pair, own)))]);
+        ("cookie", bag("Cookie", "stale"), bag("cookie", "K"))
+    };
+    let passed = vs::clone(if cred.query { &wanted } else { &seeded });
+    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), passed)] {
+        let sdkopts = keyed(&pl_opts(Some("K"), None, pl_auth("")), &PLACING).unwrap_or(Value::Noval);
+        let (client, utility) = pl_client(sdkopts);
+        let ctx = pl_ctx(&client, &utility, None);
+        let spec = auth_spec(Value::Noval);
+        if cred.query {
+            spec.borrow_mut().query = vs::clone(&seeded);
+        } else {
+            spec.borrow_mut().headers = vs::clone(&seeded);
+        }
+        *ctx.spec.borrow_mut() = Some(spec.clone());
+        let arg = jo(vec![("name", Value::str("own")), ("orig", Value::str(name))]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![(place, ja(vec![arg]))]))]);
+        *ctx.reqmatch.borrow_mut() = given;
+        utility.prepare_auth(&ctx).expect("no error");
+        assert_eq!(pl_bag(&spec, cred.query), want);
+    }
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).

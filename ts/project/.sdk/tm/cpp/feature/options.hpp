@@ -125,10 +125,10 @@ inline NowFn foptNow(const Value& options) {
 inline Value fheaderGet(const Value& headers, const std::string& name) {
   if (!headers.is_map()) return Value::undef();
   std::string lname = name;
-  for (auto& c : lname) c = static_cast<char>(std::tolower((unsigned char)c));
+  for (auto& c : lname) c = ascii::lower(c);
   for (const auto& kv : *headers.as_map()) {
     std::string k = kv.first;
-    for (auto& c : k) c = static_cast<char>(std::tolower((unsigned char)c));
+    for (auto& c : k) c = ascii::lower(c);
     if (k == lname) return kv.second;
   }
   return Value::undef();

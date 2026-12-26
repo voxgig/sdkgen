@@ -6,13 +6,12 @@
 // chunk by chunk, and cancellation is ctrl.signal, checked between chunks.
 
 #include "binary/BinaryFeature.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #define PROGRESS_INTERVAL 100
 #define CHUNK 65536
@@ -115,10 +114,10 @@ static bool reserved_stem(const char* base) {
   static const char* const STEMS[] = { "con", "prn", "aux", "nul", NULL };
   size_t stem = strcspn(base, ".");
   for (const char* const* s = STEMS; *s; s++) {
-    if (3 == stem && 0 == strncasecmp(base, *s, 3)) return true;
+    if (3 == stem && 0 == ascii_ncasecmp(base, *s, 3)) return true;
   }
-  return 4 == stem && (0 == strncasecmp(base, "com", 3) || 0 == strncasecmp(base, "lpt", 3)) &&
-    isdigit((unsigned char)base[3]);
+  return 4 == stem && (0 == ascii_ncasecmp(base, "com", 3) || 0 == ascii_ncasecmp(base, "lpt", 3)) &&
+    ascii_digit((unsigned char)base[3]);
 }
 
 // One UTF-8 character at s: its code point and length, or a length of 0
@@ -244,9 +243,9 @@ static bool disposition_param(const char* header, const char* want, char* out, s
       continue;
     }
     const char* ns = at + 1;
-    while (ns < eq && isspace((unsigned char)*ns)) ns++;
+    while (ns < eq && ascii_space((unsigned char)*ns)) ns++;
     const char* ne = eq;
-    while (ne > ns && isspace((unsigned char)ne[-1])) ne--;
+    while (ne > ns && ascii_space((unsigned char)ne[-1])) ne--;
     const char* i = eq + 1;
     while (' ' == *i || '\t' == *i) i++;
     size_t n = 0;
@@ -259,12 +258,12 @@ static bool disposition_param(const char* header, const char* want, char* out, s
     } else {
       const char* end = strchr(i, ';');
       size_t len = NULL == end ? strlen(i) : (size_t)(end - i);
-      while (0 < len && isspace((unsigned char)i[len - 1])) len--;
+      while (0 < len && ascii_space((unsigned char)i[len - 1])) len--;
       for (size_t k = 0; k < len && n + 1 < cap; k++) out[n++] = i[k];
       at = end;
     }
     out[n] = '\0';
-    if ((size_t)(ne - ns) == strlen(want) && 0 == strncasecmp(ns, want, strlen(want))) return true;
+    if ((size_t)(ne - ns) == strlen(want) && 0 == ascii_ncasecmp(ns, want, strlen(want))) return true;
   }
   return false;
 }
@@ -272,7 +271,7 @@ static bool disposition_param(const char* header, const char* want, char* out, s
 // `utf-8''<percent-encoded>`, decoded strictly: false for another charset, a
 // bad escape or bytes that are not UTF-8.
 static bool extended_value(const char* value, char* out, size_t cap) {
-  if (0 != strncasecmp(value, "utf-8'", 6)) return false;
+  if (0 != ascii_ncasecmp(value, "utf-8'", 6)) return false;
   const char* q = strchr(value + 6, '\'');
   if (NULL == q) return false;
   size_t n = 0;
@@ -327,7 +326,7 @@ static bool digest_value(const char* v, size_t n) {
   if (0 == m || 0 != m % 4) return false;
   for (size_t i = 0; i < m; i++) {
     char c = b[i];
-    bool alpha = isalnum((unsigned char)c) || '+' == c || '/' == c;
+    bool alpha = ascii_alnum((unsigned char)c) || '+' == c || '/' == c;
     bool pad = '=' == c && (i == m - 1 || (i == m - 2 && '=' == b[m - 1]));
     if (!alpha && !pad) return false;
   }
@@ -347,19 +346,19 @@ static bool offered_digest(const char* header, char* algorithm, char** value, bo
     const char* eq = memchr(p, '=', len);
     if (NULL != eq) {
       const char* s = p;
-      while (s < eq && isspace((unsigned char)*s)) s++;
+      while (s < eq && ascii_space((unsigned char)*s)) s++;
       const char* ne = eq;
-      while (ne > s && isspace((unsigned char)ne[-1])) ne--;
+      while (ne > s && ascii_space((unsigned char)ne[-1])) ne--;
       const char* v = eq + 1;
       const char* ve = p + len;
-      while (v < ve && isspace((unsigned char)*v)) v++;
-      while (ve > v && isspace((unsigned char)ve[-1])) ve--;
+      while (v < ve && ascii_space((unsigned char)*v)) v++;
+      while (ve > v && ascii_space((unsigned char)ve[-1])) ve--;
       size_t vl = (size_t)(ve - v);
       if (vl >= sizeof(v256)) vl = sizeof(v256) - 1;
-      if (7 == ne - s && 0 == strncasecmp(s, "sha-512", 7)) {
+      if (7 == ne - s && 0 == ascii_ncasecmp(s, "sha-512", 7)) {
         snprintf(v512, sizeof(v512), "%.*s", (int)vl, v);
         has512 = true;
-      } else if (7 == ne - s && 0 == strncasecmp(s, "sha-256", 7)) {
+      } else if (7 == ne - s && 0 == ascii_ncasecmp(s, "sha-256", 7)) {
         snprintf(v256, sizeof(v256), "%.*s", (int)vl, v);
         has256 = true;
       }
@@ -421,7 +420,7 @@ static bool read_range(voxgig_value* range, BinaryTransfer* t) {
 static void header_set(voxgig_value* headers, const char* name, const char* value) {
   voxgig_map* hm = voxgig_as_map(headers);
   for (size_t j = hm->len; j > 0; j--) {
-    if (0 == strcasecmp(hm->entries[j - 1].key, name)) {
+    if (0 == ascii_casecmp(hm->entries[j - 1].key, name)) {
       voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
       voxgig_delprop(headers, dk);
       voxgig_release(dk);
@@ -658,10 +657,10 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   if (206 == response->status) {
     char cr[128];
     const char* raw = response_header(headers, "content-range");
-    while (isspace((unsigned char)*raw)) raw++;
+    while (ascii_space((unsigned char)*raw)) raw++;
     snprintf(cr, sizeof(cr), "%s", raw);
     size_t n = strlen(cr);
-    while (0 < n && isspace((unsigned char)cr[n - 1])) cr[--n] = '\0';
+    while (0 < n && ascii_space((unsigned char)cr[n - 1])) cr[--n] = '\0';
     TransferRange answered;
     if (!transfer_content_range(cr, &answered) || !transfer_range_answered(t, &answered)) {
       char msg[192];
@@ -1393,7 +1392,7 @@ static void session_answer(BinaryTransfer* t, voxgig_value* headers) {
     char name[128];
     size_t n = 0;
     for (const char* k = m->entries[i].key; '\0' != *k && n + 1 < sizeof(name); k++) {
-      name[n++] = (char)tolower((unsigned char)*k);
+      name[n++] = (char)ascii_lower((unsigned char)*k);
     }
     name[n] = '\0';
     binary_headers_set(&t->session_answer, name, voxgig_as_string(v));

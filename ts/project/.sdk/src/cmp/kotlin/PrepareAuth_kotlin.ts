@@ -77,10 +77,8 @@ fun prepareAuth(ctx: Context): Spec {
 
 ` : '') + `import ${pkg}.core.Context
 import ${pkg}.core.Spec
-` + (cookie ? `
-private const val COOKIE_HEADER = "cookie"
-` : '') + `
-private class AuthPlacement(val where: String, val declared: String, val name: String, val prefix: String)
+
+private class AuthPlacement(val where: String, val name: String, val prefix: String)
 
 // Where a scheme sends its credential, and under what name. A set of one
 // scheme takes the client's auth.name and auth.prefix options, beneath which
@@ -88,43 +86,26 @@ private class AuthPlacement(val where: String, val declared: String, val name: S
 private fun placement(ctx: Context, scheme: Map<String, Any?>?, lone: Boolean): AuthPlacement {
   val auth = scheme?.get("auth") as? Map<*, *>
   val where = auth?.get("in") as? String ?: "header"
-  fun fold(name: String): String = if ("header" == where) name.lowercase() else name
-  val declared = fold(auth?.get("name") as? String ?: "")
   val asked = if (lone) Option.option(ctx, Option.OPTION["auth.name"]) else null
+  val name = if (asked is String && "" != asked) asked else auth?.get("name") as? String ?: ""
   val prefix = if (lone) Option.option(ctx, Option.OPTION["auth.prefix"]) else auth?.get("prefix")
-  return AuthPlacement(where, declared, if (asked is String && "" != asked) fold(asked) else declared,
-    prefix as? String ?: "")
+  return AuthPlacement(where, if ("header" == where) name.lowercase() else name, prefix as? String ?: "")
 }
 
-// Sets the credential under a name, or with none removes it.
-private fun authPlace(spec: Spec, where: String, name: String, value: String?) {
+// Sets the credential under a name.
+private fun authPlace(spec: Spec, where: String, name: String, value: String) {
 ` + (query ? `  if ("query" == where) {
-    if (value == null) {
-      spec.query.remove(name)
-    } else {
-      spec.query[name] = value
-    }
+    spec.query[name] = value
     return
   }
 ` : '') + (cookie ? `  // A cookie has no header of its own: its pair sits in the cookie header.
   // NO PREFIX IN A COOKIE: it carries a bare \`name=value\` pair.
   if ("cookie" == where) {
-    val existing = spec.headers[COOKIE_HEADER]
-    val kept = if (existing is String) cookieKeep(existing, listOf(name)) else mutableListOf()
-    if (value != null) {
-      kept.add("\$name=\$value")
-    }
-    if (kept.isEmpty()) {
-      spec.headers.remove(COOKIE_HEADER)
-    } else {
-      spec.headers[COOKIE_HEADER] = kept.joinToString("; ")
-    }
+    setCookies(spec.headers, sentCookies(spec.headers, listOf(name)) + "\$name=\$value")
     return
   }
 ` : '') + `  dropHeaders(spec.headers, listOf(name))
-  if (value != null) {
-    spec.headers[name] = value
-  }
+  spec.headers[name] = value
 }
 
 // What a scheme sends, from the option of its record. Not the held value, as
@@ -149,14 +130,14 @@ private fun schemeCredential(ctx: Context, scheme: Map<String, Any?>): String? {
 ` : '') + `  return Option.slotOption(ctx, scheme) as? String
 }
 
-// Whether one of these header names is one the scheme sends its credential in.
+// Whether one of these names is one the scheme sends under.
 private fun carries(ctx: Context, scheme: Map<String, Any?>, lone: Boolean, names: List<String>): Boolean =
-  schemeHeaders(ctx, listOf(scheme), lone).any { it in names }
+  schemeNames(ctx, listOf(scheme), lone).any { it in names }
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later and
 // perhaps on another thread.
 private fun credentialMark(ctx: Context, set: Map<String, Any?>?, lacking: List<Map<String, Any?>>,
@@ -198,19 +179,8 @@ fun prepareAuth(ctx: Context): Spec {
   val schemes = Option.setSchemes(set)
   val lone = 1 == schemes.size
   val off = false == Option.option(ctx, Option.OPTION["auth.active"])
-  val own = ownHeaders(ctx)
-  registerHeaders(ctx)
-` + (query || cookie ? `
-  // Every query parameter and cookie the API's first set and this set send
-  // under is this step's, and what it does not send there goes: a credential
-  // left under one would travel beside the set's.
-  for (at in firstSchemes(ctx).map { placement(ctx, it, false) } + schemes.map { placement(ctx, it, lone) }) {
-    if ("header" != at.where) {
-      authPlace(spec, at.where, at.declared, null)
-      authPlace(spec, at.where, at.name, null)
-    }
-  }
-` : '') + `
+  val own = ownNames(ctx)
+
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
   var marked = off
@@ -219,7 +189,7 @@ fun prepareAuth(ctx: Context): Spec {
   val lacking = mutableListOf<Map<String, Any?>>()
   var feature: String? = null
   for (scheme in schemes) {
-    // A call's own header under the scheme's name is its credential.
+    // What a call passes itself under the scheme's name is its credential.
     val owned = carries(ctx, scheme, lone, own)
     if (off) {
       if (!owned) lacking.add(scheme)
@@ -252,10 +222,11 @@ fun prepareAuth(ctx: Context): Spec {
   }
 
   if (signed || sends.isNotEmpty()) {
-    dropCallerHeaders(ctx, spec.headers, own, lacking)
+    spec.query.keys.removeAll(dropCaller(ctx, spec.headers, own, lacking).toSet())
   }
-  // What the caller's own headers carry, read before the credentials go in.
-  val carried = spec.headers.keys.map { it.lowercase() }
+  // What the caller set carries, read before the credentials go in.
+  registerCaller(ctx, own)
+  val carried = sentNames(ctx)
   for ((at, value) in sends) {
     authPlace(spec, at.where, at.name, value)
   }

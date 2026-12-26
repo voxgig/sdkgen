@@ -124,6 +124,7 @@ public final class ProjectNameSDK {
     let fetchargs = fetchargsIn ?? ProjectNameSdk.VMap()
 
     let ctx = utility.makeContext(["opname": "prepare", "ctrl": directCtrl(fetchargs)], rootctx)
+    ctx.out["direct"] = fetchargs
 
     let path = gp(fetchargs, "path").asString ?? ""
     var method = gp(fetchargs, "method").asString ?? ""
@@ -137,7 +138,7 @@ public final class ProjectNameSDK {
     }
 
     let pathParams = directParams(ctx, path, gp(fetchargs, "params").asMap)
-    let query = gp(fetchargs, "query").asMap ?? ProjectNameSdk.VMap()
+    let query = ProjectNameSdk.VMap(gp(fetchargs, "query").asMap?.entries ?? [:])
 
     let headers = utility.prepareHeaders(ctx)
 
@@ -217,6 +218,7 @@ public final class ProjectNameSDK {
     }
 
     let ctx = utility.makeContext(["opname": "direct", "ctrl": directCtrl(fetchargsIn)], rootctx)
+    ctx.out["direct"] = fetchargsIn ?? ProjectNameSdk.VMap()
 
     let url = gp(fetchdef, "url").asString ?? ""
 

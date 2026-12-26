@@ -9,7 +9,7 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, Helpers, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, OptionUtility, PrepareHeaders}
+import SCALAPACKAGE.utility.{Fetcher, MakeUrl, OptionUtility, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -349,9 +349,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
-    val own = PrepareHeaders.ownHeaders(ctx)
+    val own = PrepareHeaders.ownNames(ctx)
     val owned = owns(own, this.target)
-    if (this.lone && owned) return inner(ctx, url, fetchdef)
+    if (this.lone && owned) {
+      PrepareHeaders.registerQuery(this.rootctx, url)
+      return inner(ctx, url, fetchdef)
+    }
     resolve()
     renew()
 
@@ -360,6 +363,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
     val sendurl = place(own, url, fetchdef)
+    PrepareHeaders.registerQuery(this.rootctx, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
     if (!this.xactive || owned) inner(ctx, sendurl, fetchdef)
@@ -537,7 +541,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   }
 
   // Puts what the chain resolved, and the exchange bought, where prepareAuth
-  // placed each scheme's credential: the token held for the scheme it goes
+  // placed each scheme's credential, over what the caller set under a scheme's
+  // name and beside what the call passes: the token held for the scheme it goes
   // to, each other scheme's record. The hmac feature reads a signing scheme's
   // records itself, beneath this wrapper.
   private def place(own: List[String], url: String, fetchdef: JMap[String, Object]): String = {
@@ -554,18 +559,20 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       .map(scheme => (scheme, tokenOf(scheme)))
       .partition { case (_, token) => "" != token }
 
+    if (placed.isEmpty || !authon()) return url
     val headers = headersOf(fetchdef)
-    if (placed.nonEmpty && authon() && headers != null) {
-      PrepareHeaders.dropCallerHeaders(this.rootctx, headers, own, lacking.map(_._1))
-    }
     var sendurl = url
+    for (name <- PrepareHeaders.dropCaller(this.rootctx,
+        if (headers == null) new LinkedHashMap[String, Object]() else headers, own, lacking.map(_._1))) {
+      sendurl = SecretsFeature.requery(sendurl, name, null)
+    }
     for ((scheme, token) <- placed) sendurl = reauth(sendurl, fetchdef, scheme, token)
     sendurl
   }
 
-  // Whether a call's own headers hold the one a scheme's credential goes in.
+  // Whether a call passes a scheme's credential itself.
   private def owns(own: List[String], scheme: JMap[String, Object]): Boolean =
-    scheme != null && PrepareHeaders.schemeHeaders(this.rootctx, List(scheme), this.lone)
+    scheme != null && PrepareHeaders.schemeNames(this.rootctx, List(scheme), this.lone)
       .exists(name => own.contains(name))
 
   private def headersOf(fetchdef: JMap[String, Object]): JMap[String, Object] =
@@ -578,11 +585,6 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // options fixed at construction, neither of which is shared mutable state.
   private def reauth(url: String, fetchdef: JMap[String, Object], scheme: JMap[String, Object],
       token: String): String = {
-    // Auth switched off means NO credential, the same answer prepareAuth
-    // gives. Reached defensively on the exchange path - withrefresh does not
-    // retry at all when auth is off - but this is the function that writes
-    // the credential, so it is where the rule has to hold.
-    val on = authon()
     val auth = if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))
     def authstr(key: String): String = (if (auth == null) null else auth.get(key)) match {
       case s: String => s
@@ -591,14 +593,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     val named = if (this.lone) optstr("auth.name") else ""
     val name = if ("" != named) named else if ("" != authstr("name")) authstr("name") else "Authorization"
     val prefix = if (this.lone) optstr("auth.prefix") else authstr("prefix")
-    val value =
-      if (!on) null else if (scheme != null && "basic" == scheme.get("kind")) pair(scheme, token) else token
+    val value = if (scheme != null && "basic" == scheme.get("kind")) pair(scheme, token) else token
 
     if ("query" == authstr("in")) return SecretsFeature.requery(url, name, value)
     val headers = headersOf(fetchdef)
     if (headers == null) return url
-    if ("cookie" == authstr("in")) SecretsFeature.recookie(headers, name, value)
-    else if (value != null) {
+    if ("cookie" == authstr("in")) {
+      PrepareHeaders.setCookies(headers, PrepareHeaders.sentCookies(headers, List(name)) :+ (name + "=" + value))
+    }
+    else {
       // The header prepareAuth wrote, lower-cased.
       PrepareHeaders.dropHeaders(headers, List(name))
       headers.put(name.toLowerCase(java.util.Locale.ROOT), if ("" == prefix) value else prefix + " " + value)
@@ -875,25 +878,11 @@ object SecretsFeature {
   // the URL with no such pair.
   private def requery(url: String, name: String, token: String): String = {
     val key = Struct.escurl(name)
-    val at = url.indexOf('?')
-    val pairs = if (at < 0) Array.empty[String] else url.substring(at + 1).split("&", -1)
+    val (bare, query, fragment) = MakeUrl.partUrl(url)
+    val pairs = if (query.length < 2) Array.empty[String] else query.substring(1).split("&", -1)
     val first = pairs.indexWhere(pair => key == pair.split("=", 2)(0))
     val kept = ListBuffer.from(pairs.filter(pair => key != pair.split("=", 2)(0)))
     if (token != null) kept.insert(if (first < 0) kept.length else first, key + "=" + Struct.escurl(token))
-    val bare = if (at < 0) url else url.substring(0, at)
-    if (kept.isEmpty) bare else bare + "?" + kept.mkString("&")
-  }
-
-  // The cookie header as prepareAuth's cookie helper writes it: the other
-  // cookies kept in order, the credential's replaced, and no header when
-  // none is left.
-  private def recookie(headers: JMap[String, Object], name: String, token: String): Unit = {
-    val kept = headers.get("cookie") match {
-      case s: String => PrepareHeaders.cookieKeep(s, Seq(name))
-      case _ => scala.collection.mutable.ArrayBuffer.empty[String]
-    }
-    if (token != null) kept += name + "=" + token
-    if (kept.isEmpty) headers.remove("cookie")
-    else headers.put("cookie", kept.mkString("; "))
+    bare + (if (kept.isEmpty) "" else "?" + kept.mkString("&")) + fragment
   }
 }

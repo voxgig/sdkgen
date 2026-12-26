@@ -4,13 +4,12 @@
 // bytes a record of it counts.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #define TRANSFER_CONNECT 10000
 #define TRANSFER_IDLE 30000
@@ -50,8 +49,8 @@ static voxgig_value* binary_options(Context* ctx) {
 }
 
 static int same_text(const char* a, const char* b) {
-  for (; '\0' != *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) {}
-  return tolower((unsigned char)*a) == tolower((unsigned char)*b);
+  for (; '\0' != *a && ascii_lower((unsigned char)*a) == ascii_lower((unsigned char)*b); a++, b++) {}
+  return ascii_lower((unsigned char)*a) == ascii_lower((unsigned char)*b);
 }
 
 // A map's entries in a new map: the values shared.
@@ -86,7 +85,7 @@ static int64_t digits_of(const char* s, size_t n) {
   if (0 == n) return -1;
   int64_t v = 0;
   for (size_t i = 0; i < n; i++) {
-    if (!isdigit((unsigned char)s[i])) return -1;
+    if (!ascii_digit((unsigned char)s[i])) return -1;
   }
   for (size_t i = 0; i < n; i++) {
     if ((TRANSFER_SAFE_MAX - (s[i] - '0')) / 10 < v) return -2;
@@ -97,9 +96,9 @@ static int64_t digits_of(const char* s, size_t n) {
 
 TransferInt transfer_header_integer(voxgig_value* headers, const char* name, int64_t* out) {
   const char* text = response_header(headers, name);
-  while (isspace((unsigned char)*text)) text++;
+  while (ascii_space((unsigned char)*text)) text++;
   size_t n = strlen(text);
-  while (0 < n && isspace((unsigned char)text[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)text[n - 1])) n--;
   int64_t v = digits_of(text, n);
   if (-2 == v) return TRANSFER_INT_UNFIT;
   if (v < 0) return TRANSFER_INT_ABSENT;
@@ -156,11 +155,11 @@ PNError* transfer_body_failure(Context* ctx, PNError* err, int64_t count, int64_
 
 void transfer_essence(const char* type, char* out, size_t cap) {
   const char* t = NULL == type ? "" : type;
-  while (isspace((unsigned char)*t)) t++;
+  while (ascii_space((unsigned char)*t)) t++;
   size_t n = strcspn(t, ";");
-  while (0 < n && isspace((unsigned char)t[n - 1])) n--;
+  while (0 < n && ascii_space((unsigned char)t[n - 1])) n--;
   if (n >= cap) n = cap - 1;
-  for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)t[i]);
+  for (size_t i = 0; i < n; i++) out[i] = (char)ascii_lower((unsigned char)t[i]);
   out[n] = '\0';
 }
 
@@ -171,16 +170,16 @@ void transfer_content_coding(voxgig_value* headers, char* out, size_t cap) {
   while (*p) {
     size_t len = strcspn(p, ",");
     size_t b = 0;
-    while (b < len && isspace((unsigned char)p[b])) b++;
+    while (b < len && ascii_space((unsigned char)p[b])) b++;
     size_t e = len;
-    while (b < e && isspace((unsigned char)p[e - 1])) e--;
-    bool identity = 8 == e - b && 0 == strncasecmp(p + b, "identity", 8);
+    while (b < e && ascii_space((unsigned char)p[e - 1])) e--;
+    bool identity = 8 == e - b && 0 == ascii_ncasecmp(p + b, "identity", 8);
     if (b < e && !identity && o + (e - b) + 3 < cap) {
       if (0 < o) {
         out[o++] = ',';
         out[o++] = ' ';
       }
-      for (size_t i = b; i < e; i++) out[o++] = (char)tolower((unsigned char)p[i]);
+      for (size_t i = b; i < e; i++) out[o++] = (char)ascii_lower((unsigned char)p[i]);
       out[o] = '\0';
     }
     p += len;
@@ -285,7 +284,7 @@ static bool hop_url(const char* url, HopUrl* u) {
   const char* sep = NULL == url ? NULL : strstr(url, "://");
   if (NULL == sep || sep == url || (size_t)(sep - url) >= sizeof(u->scheme)) return false;
   for (size_t i = 0; i < (size_t)(sep - url); i++) {
-    u->scheme[i] = (char)tolower((unsigned char)url[i]);
+    u->scheme[i] = (char)ascii_lower((unsigned char)url[i]);
   }
   const char* auth = sep + 3;
   size_t alen = strcspn(auth, "/?#");
@@ -298,7 +297,7 @@ static bool hop_url(const char* url, HopUrl* u) {
     auth = at + 1;
   }
   if (0 == alen || alen >= sizeof(u->host)) return false;
-  for (size_t i = 0; i < alen; i++) u->host[i] = (char)tolower((unsigned char)auth[i]);
+  for (size_t i = 0; i < alen; i++) u->host[i] = (char)ascii_lower((unsigned char)auth[i]);
   size_t hlen = alen;
   const char* colon = '[' == u->host[0] ? strchr(u->host, ']') : u->host;
   if (NULL != colon) colon = strchr(colon, ':');
@@ -334,14 +333,14 @@ static bool host_listed(Context* ctx, const HopUrl* to, size_t* count) {
   for (size_t i = 0; i < l->len; i++) {
     if (!voxgig_is_string(l->items[i])) continue;
     const char* raw = voxgig_as_string(l->items[i]);
-    while (isspace((unsigned char)*raw)) raw++;
+    while (ascii_space((unsigned char)*raw)) raw++;
     size_t n = strlen(raw);
-    while (0 < n && isspace((unsigned char)raw[n - 1])) n--;
+    while (0 < n && ascii_space((unsigned char)raw[n - 1])) n--;
     if (0 == n) continue;
     (*count)++;
     char name[256];
     if (n >= sizeof(name)) continue;
-    for (size_t j = 0; j < n; j++) name[j] = (char)tolower((unsigned char)raw[j]);
+    for (size_t j = 0; j < n; j++) name[j] = (char)ascii_lower((unsigned char)raw[j]);
     name[n] = '\0';
     if (0 == strcmp(name, to->hostname) || 0 == strcmp(name, to->host)) listed = true;
   }
@@ -393,15 +392,15 @@ PNError* transfer_redirect_refused(Context* ctx, int64_t status, const char* why
 }
 
 static int hexval(char c) {
-  return isdigit((unsigned char)c) ? c - '0' : tolower((unsigned char)c) - 'a' + 10;
+  return ascii_digit((unsigned char)c) ? c - '0' : ascii_lower((unsigned char)c) - 'a' + 10;
 }
 
 static void add_decoded(Context* ctx, const char* s, size_t n) {
   char* out = (char*)malloc(n + 1);
   size_t o = 0;
   for (size_t i = 0; i < n; i++) {
-    if ('%' == s[i] && i + 2 < n && isxdigit((unsigned char)s[i + 1]) &&
-        isxdigit((unsigned char)s[i + 2])) {
+    if ('%' == s[i] && i + 2 < n && ascii_xdigit((unsigned char)s[i + 1]) &&
+        ascii_xdigit((unsigned char)s[i + 2])) {
       out[o++] = (char)(hexval(s[i + 1]) * 16 + hexval(s[i + 2]));
       i += 2;
     } else {

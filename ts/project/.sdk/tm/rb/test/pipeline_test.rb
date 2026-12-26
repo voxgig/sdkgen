@@ -81,17 +81,22 @@ class PipelineTest < Minitest::Test
   # (defaults test-first); make_options records the resolved order in the
   # option table.
 
-  # The config declares each feature named here: make_options refuses any other.
+  # The config declares each feature named here, and the server the options
+  # name: make_options refuses any other. The order is of the active ones, as
+  # the constructor reads it: an option filled in names its feature too.
   def resolve_order(feature)
     ctx = @utility.make_context.call({
       "client" => @client,
       "utility" => @utility,
     }, nil)
     ctx.options = ProjectNameTestRunner.at_path({ "feature" => feature })
+    named = ProjectNameTestRunner.walk(ctx.options, ProjectNameTestRunner.path_of("server.name"))
     ctx.config = { "options" => {},
+                   "servers" => [{ "name" => named, "url" => "https://order.example.test" }],
                    "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
     @utility.make_options.call(ctx)
-    (ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []).join(",")
+    order = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []
+    order.select { |name| ProjectNameUtilities.feature_option(ctx, name, "active") == true }.join(",")
   end
 
   def test_feature_order_map_is_test_first
@@ -560,6 +565,56 @@ class PipelineTest < Minitest::Test
   end
 
 
+  # === prepare_body ===
+
+  # What the generated config holds for an update whose definition declares no body.
+  UNDECLARED_BODY = {
+    "method" => "PUT", "parts" => ["thing", "{id}", "seen"], "params" => ["id"],
+    "args" => {
+      "params" => [{ "name" => "id", "orig" => "id", "kind" => "param" }],
+      "header" => [{ "name" => "trace", "orig" => "X-Trace", "kind" => "header" }],
+      "query" => [{ "name" => "full", "orig" => "full", "kind" => "query" }],
+      "path" => [{ "name" => "id" }],
+    },
+    "transform" => { "req" => "`reqdata`", "res" => "`body`" },
+    "body" => { "kind" => "none" },
+  }.freeze
+
+  def undeclared_body_spec(data, call = nil)
+    ctx = make_ctx(opname: "update")
+    ctx.op = ProjectNameOperation.new({ "name" => "update", "entity" => "x", "input" => "data" })
+    ctx.point = UNDECLARED_BODY
+    ctx.reqdata = data
+    ctx.ctrl.headers = call
+    ctx.spec = spec_of("base" => "http://h", "path" => "a",
+                       "headers" => (call || { "content-type" => "application/json" }).dup)
+    ctx.spec.params = @utility.prepare_params.call(ctx)
+    ctx.spec.body = @utility.prepare_body.call(ctx)
+    _, err = @utility.make_fetch_def.call(ctx)
+    assert_nil err
+    ctx.spec
+  end
+
+  def test_prepare_body_an_operation_that_declares_no_body_sends_its_arguments_without_one
+    spec = undeclared_body_spec({ "id" => "t1", "trace" => "a1", "full" => true })
+    assert_nil spec.body
+    assert_equal({}, spec.headers)
+    assert_equal({ "id" => "t1" }, spec.params)
+  end
+
+  def test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays
+    spec = undeclared_body_spec({ "id" => "t1" }, { "Content-Type" => "text/plain" })
+    assert_nil spec.body
+    assert_equal({ "Content-Type" => "text/plain" }, spec.headers)
+  end
+
+  def test_prepare_body_a_name_beyond_the_arguments_is_sent_as_the_body
+    spec = undeclared_body_spec({ "id" => "t1", "trace" => "a1", "note" => "n" })
+    assert_equal({ "note" => "n" }, spec.body)
+    assert_equal({ "content-type" => "application/json" }, spec.headers)
+  end
+
+
   # === make_fetch_def ===
 
   def test_make_fetch_def_guards_a_missing_spec
@@ -567,6 +622,32 @@ class PipelineTest < Minitest::Test
     ctx.spec = nil
     _, err = @utility.make_fetch_def.call(ctx)
     assert_equal "fetchdef_no_spec", err.code
+  end
+
+  # The headers a request goes out with: the call's own, or else the client's.
+  def sent_headers(method, body = nil, call = nil)
+    ctx = make_ctx
+    ctx.ctrl.headers = call
+    ctx.spec = spec_of("method" => method, "base" => "http://h", "path" => "a", "body" => body,
+                       "headers" => (call || { "content-type" => "application/json" }).dup)
+    fetchdef, err = @utility.make_fetch_def.call(ctx)
+    assert_nil err
+    fetchdef["headers"]
+  end
+
+  def test_make_fetch_def_a_delete_without_a_body_states_no_content_type
+    assert_equal({}, sent_headers("DELETE"))
+  end
+
+  def test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes
+    own = { "Content-Type" => "text/plain" }
+    assert_equal own, sent_headers("DELETE", nil, own)
+  end
+
+  def test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one
+    client = { "content-type" => "application/json" }
+    assert_equal client, sent_headers("DELETE", { "x" => 1 })
+    assert_equal client, sent_headers("GET")
   end
 
   def test_make_fetch_def_serialises_a_hash_body_and_inits_a_missing_result
@@ -597,6 +678,26 @@ class PipelineTest < Minitest::Test
       ctx.spec = spec_of("base" => base, "path" => path, "followed" => true)
       assert_equal [url, nil], @utility.make_url.call(ctx)
     end
+  end
+
+  def test_make_url_the_parameters_follow_the_query_a_path_holds
+    asked = lambda do |path, query = {}|
+      ctx = make_ctx
+      ctx.result = ProjectNameResult.new({})
+      ctx.spec = spec_of("base" => "http://h", "path" => path, "params" => { "id" => "u1" },
+                         "query" => query, "authquery" => ["api_key"])
+      url, err = @utility.make_url.call(ctx)
+      refute (ctx.result.resmatch || {}).key?("api_key")
+      err.nil? ? url : err.code
+    end
+    assert_equal "http://h/x?page=2", asked.call("/x?page=2")
+    assert_equal "http://h/x?page=2&size=5", asked.call("/x?page=2", { "size" => 5 })
+    assert_equal "http://h/x?page=2&api_key=KEY01", asked.call("/x?page=2", { "api_key" => "KEY01" })
+    assert_equal "http://h/x?page=2&size=5#top", asked.call("/x?page=2#top", { "size" => 5 })
+    assert_equal "http://h/x?size=5", asked.call("/x?", { "size" => 5 })
+    assert_equal "http://h/x/?next=https://a/b", asked.call("/x/?next=https://a/b")
+    assert_equal "http://h/x/u1?user=u1", asked.call("/x/{id}?user={id}")
+    assert_equal "url_param_missing", asked.call("/x?user={name}")
   end
 
 
@@ -867,13 +968,12 @@ class PipelineTest < Minitest::Test
     assert_equal found["pair"] + auth_sent("K"), placed
   end
 
-  # Where no credential is placed, a header under the scheme's name is the
-  # caller's and goes out; a query or cookie credential is dropped.
+  # Where no credential is placed, what holds the scheme's name is the caller's and goes out.
   def assert_none_placed(options)
     found = auth_credential
     placed = auth_placed(options, "stale")
-    return assert_equal "stale", placed if !found.nil? && "headers" == found["where"] && "" == found["pair"]
-    assert_nil placed
+    return assert_nil placed if found.nil?
+    assert_equal found["pair"] + "stale", placed
   end
 
   def test_prepare_auth_an_empty_credential_places_none
@@ -889,6 +989,35 @@ class PipelineTest < Minitest::Test
   def test_prepare_auth_a_missing_credential_option_places_no_credential
     skip(SEVERAL) unless SEVERAL.nil?
     assert_none_placed({ "auth" => { "prefix" => "Bearer" } })
+  end
+
+  # A header's name has no case, the header that holds the cookies included; a
+  # cookie's and a query parameter's name has one. A query argument gives way.
+  def test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays
+    skip(SEVERAL) unless SEVERAL.nil?
+    found = auth_credential
+    return if found.nil?
+    kind = "" != found["pair"] ? "cookie" : "query" == found["where"] ? "query" : "header"
+    name = "cookie" == kind ? found["pair"][0..-2] : found["name"]
+    upper = name.upcase == name ? name.downcase : name.upcase
+    seeded = {
+      "header" => { "x-other" => "1", upper => "stale" },
+      "cookie" => { "Cookie" => "other=1; #{upper}=2; #{name}=stale" },
+      "query" => { "other" => "1", upper => "2", name => "stale" },
+    }[kind]
+    wanted = {
+      "header" => { "x-other" => "1", name => auth_sent("K") },
+      "cookie" => { "cookie" => "other=1; #{upper}=2; #{name}=K" },
+      "query" => { "other" => "1", upper => "2", name => "K" },
+    }[kind]
+    [[{}, wanted], [{ "own" => "stale" }, "query" == kind ? wanted : seeded]].each do |given, want|
+      ctx = auth_ctx(cred("K").merge("auth" => { "prefix" => "" }), auth_bags)
+      ctx.point = { "args" => { kind => [{ "name" => "own", "orig" => name }] } }
+      ctx.reqmatch = given
+      bag = auth_bag(ctx.spec, found["where"]).merge!(seeded)
+      @utility.prepare_auth.call(ctx)
+      assert_equal want, bag, given.inspect
+    end
   end
 
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):

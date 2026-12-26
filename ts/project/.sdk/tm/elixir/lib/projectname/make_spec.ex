@@ -3,7 +3,7 @@
 defmodule ProjectName.MakeSpec do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, Spec, Utility}
+  alias ProjectName.{Context, Media, PrepareHeaders, Spec, Utility}
   alias ProjectName.Option, as: O
 
   # Content type every GraphQL-over-HTTP request uses.
@@ -88,8 +88,8 @@ defmodule ProjectName.MakeSpec do
     explain = S.getprop(ctrl, "explain")
     if explain != nil, do: S.setprop(explain, "spec", spec)
 
-    # Whatever prepare_auth sets in the query, under whichever name, is
-    # the credential; a key it leaves as it was is the caller's.
+    # Whatever prepare_auth sets in the query, under whichever name, is a
+    # credential, and so is what the caller sends under a scheme's name.
     query = Map.new(H.entries(S.getprop(spec, "query")))
 
     {spec2, err} = Utility.prepare_auth(ctx)
@@ -97,9 +97,12 @@ defmodule ProjectName.MakeSpec do
     if err != nil do
       {nil, err}
     else
+      names = PrepareHeaders.credential_names(ctx, PrepareHeaders.config_sets(ctx))
+
       authquery =
         for {key, val} <- H.entries(S.getprop(spec2, "query")),
-            not Map.has_key?(query, key) or Map.get(query, key) != val,
+            not Map.has_key?(query, key) or Map.get(query, key) != val or
+              PrepareHeaders.placed("query", key) in names,
             do: key
 
       S.setprop(spec2, "authquery", S.jt(authquery))

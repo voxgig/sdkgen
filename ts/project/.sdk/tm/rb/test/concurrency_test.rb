@@ -305,8 +305,10 @@ class ConcurrencyTest < Minitest::Test
       run = FEATURE_RUNS[name] || {}
       client = feature_client(name, run)
       # A feature can refuse a request by its shape, as validate refuses a
-      # list missing a required parameter: list an entity it accepts.
-      accepted = lister(feature_client(name, { "options" => run["options"] }))
+      # list missing a required parameter: list an entity it accepts. The limit
+      # of a slow run is left out, as a busy machine passes it.
+      probed = "slow" == run["answer"] ? {} : run["options"]
+      accepted = lister(feature_client(name, { "options" => probed }))
       if accepted.nil?
         puts "\nfeatures: no entity lists with #{name} active"
         next

@@ -2,7 +2,7 @@
 import {
   each, entityIdField, entityMatchItems, entitySlots, slotMedia, matchExampleItems,
   requestExampleItems, fileExampleVarName, entityClassName, entityCollection, fileMethods,
-  entitySession, optionPairs, optionPath,
+  entitySession, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -72,7 +72,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
   const opened = feature ? 'const client = new ' + model.Name + 'SDK(' +
-    jsObject(optionPairs(model, [['feature.binary.active', 'true']])) + ')\n' : ''
+    jsObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

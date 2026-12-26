@@ -82,6 +82,10 @@ const LANG: Language = {
     literal: jsQuote,
   },
 
+  value: {
+    map: (pairs) => jsObject(pairs),
+  },
+
   reserved: RESERVED,
   globals: ['console', 'process', 'globalThis'],
 

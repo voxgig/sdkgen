@@ -15,7 +15,6 @@
 #define SDK_TEST_RUNNER_SUPPORT_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -315,7 +314,7 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
       Value lower = vmap();
       for (const auto& kv : *headers.as_map()) {
         std::string lk = kv.first;
-        for (auto& c : lk) c = static_cast<char>(std::tolower((unsigned char)c));
+        for (auto& c : lk) c = ascii::lower(c);
         map_put(lower, lk, kv.second);
       }
       ctx->response->headers = lower;

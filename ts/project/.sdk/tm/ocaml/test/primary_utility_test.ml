@@ -488,7 +488,10 @@ let () =
 
   primary_args "makeOptions" (fun args ->
       let inv = arg args 0 in
-      let c = { (ctx_from cl (jo [])) with c_options = R.getp inv "options" } in
+      (* Test mode, so a case may leave out an option this SDK requires. *)
+      let options = match R.getp inv "options" with Map _ as given -> clone given | _ -> empty_map () in
+      Testutil.place options (Testutil.path_of "test.active") (Bool true);
+      let c = { (ctx_from cl (jo [])) with c_options = options } in
       c.c_config <- R.getp inv "config";
       make_options_util c);
 

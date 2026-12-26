@@ -276,6 +276,11 @@ let set_exchange (cfgfeature : value) (cfgopts : value) (set : value) : value * 
 let secrets_active (ctx : ctx) (options : value) : bool =
   Sdk_option.secrets_active { ctx with c_optable = None; c_client = None; c_options = options }
 
+(* Whether the constructor turns a feature on, asked before there is a table. *)
+let feature_active (ctx : ctx) (options : value) (name : string) : bool =
+  is_true (Sdk_option.feature_option
+             { ctx with c_optable = None; c_client = None; c_options = options } name "active")
+
 (* [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent. *)
 let optional_entry (spec : value) : bool =
   let count = getelem spec (Num 1.0) in
@@ -435,11 +440,14 @@ let make_options_util (ctx : ctx) : value =
   if not (is_noval sys_fetch) then place_at opts "system.fetch" sys_fetch;
   let auth_off = read opts "auth.active" = Bool false in
   let testmode = is_true (read opts "test.active") || is_true (read opts "feature.test.active") in
+  (* A feature's option is required only where that feature is active. *)
   (if not testmode then
      match List.find_opt (fun e ->
          e.oe_required && (match Sdk_option.walk opts e.oe_keys with
              | Noval | Null | Str "" -> true
-             | _ -> false)) (Array.to_list Sdk_option.entries) with
+             | _ -> false)
+         && (match e.oe_feature with Some name -> feature_active ctx opts name | None -> true))
+         (Array.to_list Sdk_option.entries) with
      | Some unset -> ignore (refuse "option_required" (sdkname ^ ": the " ^ unset.oe_path
                                                       ^ " option is required"))
      | None -> ());

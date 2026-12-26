@@ -126,6 +126,7 @@ inline Value retargetAuth(const Value& node, const AuthCredential& cred) {
   return out;
 }
 
-}
-}
-#endif
+}  // namespace fh
+}  // namespace sdk
+
+#endif  // SDK_TEST_AUTH_CREDENTIAL_HPP

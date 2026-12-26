@@ -165,10 +165,10 @@ This escape hatch never throws — branch on \`result.entries["ok"]\`.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`String\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`VMap\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`VMap\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`VMap\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`VMap\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`Value\` | Request body (maps are JSON-serialized). |
 

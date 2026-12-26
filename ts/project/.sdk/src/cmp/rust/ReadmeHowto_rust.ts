@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, clientPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -26,7 +26,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `Value::str(std::env::var("${env}").unwrap_or_default())`])
   const baseClient = `${model.const.Name}SDK::new(` +
-    rustOptions(optionPairs(model, [...credential, ['base', 'Value::str("http://localhost:8080")']]), '') + ')'
+    rustOptions(clientPairs(model, target, LANG, [...credential, ['base', 'Value::str("http://localhost:8080")']]), '') + ')'
 
   const rustcrate = crateIdent(model)
   const entity = getModelPath(model, `main.${KIT}.entity`)

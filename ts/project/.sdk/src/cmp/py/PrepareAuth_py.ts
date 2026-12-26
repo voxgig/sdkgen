@@ -82,11 +82,9 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 from ${spec.pkg}.utility.option import (
     OPTION, declared_set, feature_option, held_option, option, option_at, secrets_active, slot_id)
 from ${spec.pkg}.utility.prepare_headers import (
-    ` + (cookie ? 'cookie_keep, ' : '') + `drop_caller_headers, drop_headers, own_headers, register_headers,
-    scheme_headers)
-` + typed(spec) + (cookie ? `
-COOKIE_HEADER = "cookie"
-` : '') + `
+    drop_caller, drop_headers, own_names, register_caller, scheme_names, sent_names` + (cookie ? `,
+    sent_cookies, set_cookies` : '') + `)
+` + typed(spec) + `
 
 def _placement(ctx: ${spec.Name}Context, scheme: Any, lone: bool) -> dict[str, str]:
     """Where a scheme sends its credential, and under what name. A set of one
@@ -99,42 +97,31 @@ def _placement(ctx: ${spec.Name}Context, scheme: Any, lone: bool) -> dict[str, s
     def fold(name: str) -> str:
         return name.lower() if "header" == where else name
 
-    declared = fold(str(auth.get("name") if auth.get("name") is not None else ""))
+    declared = str(auth.get("name") if auth.get("name") is not None else "")
     asked = option(ctx, OPTION["auth.name"]) if lone else None
     prefix = option(ctx, OPTION["auth.prefix"]) if lone else auth.get("prefix")
     return {
-        "where": where, "declared": declared,
-        "name": fold(asked) if isinstance(asked, str) and "" != asked else declared,
+        "where": where,
+        "name": fold(asked if isinstance(asked, str) and "" != asked else declared),
         "prefix": prefix if isinstance(prefix, str) else "",
     }
 
 
 def _place(ctx: ${spec.Name}Context, where: str, name: str, value: Any) -> None:
-    """Sets the credential under a name, or with none removes it."""
+    """Sets the credential under a name."""
     spec: Any = ctx.spec
 ` + (query ? `
     if "query" == where:
-        if value is None:
-            spec.query.pop(name, None)
-        else:
-            spec.query[name] = value
+        spec.query[name] = value
         return
 ` : '') + (cookie ? `
     # A cookie has no header of its own: its pair sits in the cookie header.
     if "cookie" == where:
-        existing = spec.headers.get(COOKIE_HEADER, "")
-        kept = cookie_keep(existing, [name]) if isinstance(existing, str) else []
-        if value is not None:
-            kept.append(name + "=" + str(value))
-        if 0 == len(kept):
-            spec.headers.pop(COOKIE_HEADER, None)
-        else:
-            spec.headers[COOKIE_HEADER] = "; ".join(kept)
+        set_cookies(spec.headers, sent_cookies(spec.headers, [name]) + [name + "=" + str(value)])
         return
 ` : '') + `
     drop_headers(spec.headers, [name.lower()])
-    if value is not None:
-        spec.headers[name] = value
+    spec.headers[name] = value
 
 
 def _credential(ctx: ${spec.Name}Context, scheme: Any) -> Any:
@@ -162,8 +149,8 @@ def _credential_mark(ctx: ${spec.Name}Context, authset: Any, lacking: list[Any],
                      feature: str | None = None) -> None:
     """Whether the set's credential went onto this request, kept on the call's
     context for the error a 401 or 403 becomes, with the feature it needed and
-    lacked. A scheme this step did not place counts as sent where the caller's
-    own header carries it, and with every one so carried there is no mark. None
+    lacked. A scheme this step did not place counts as sent where what the
+    caller set carries it, and with every one so carried there is no mark. None
     where the secrets or station feature places the credential, later and
     perhaps on another thread."""
     if not isinstance(getattr(ctx, "out", None), dict) or secrets_active(ctx):
@@ -171,7 +158,7 @@ def _credential_mark(ctx: ${spec.Name}Context, authset: Any, lacking: list[Any],
     schemes = vs.getprop(authset, "scheme")
     lone = 1 == (len(schemes) if isinstance(schemes, list) else 0)
     missing = [scheme for scheme in lacking if not any(
-        name in carried for name in scheme_headers(ctx, [scheme], lone))]
+        name in carried for name in scheme_names(ctx, [scheme], lone))]
     if 0 == len(missing):
         if 0 == len(lacking):
             ctx.out["credential"] = {"sent": True}
@@ -206,23 +193,11 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     schemes = schemes if isinstance(schemes, list) else []
     lone = 1 == len(schemes)
     off = option(ctx, OPTION["auth.active"]) is False
-    own = own_headers(ctx)
-    register_headers(ctx)
-${query || cookie ? `
-    # Every query parameter and cookie the API's first set and this set send
-    # under is this step's, and what it does not send there goes: a credential
-    # left under one would travel beside the set's.
-    sets = vs.getprop(ctx.config, "sets")
-    first = vs.getprop(sets[0], "scheme") if isinstance(sets, list) and sets else None
-    for scheme in (first if isinstance(first, list) else []) + schemes:
-        at = _placement(ctx, scheme, lone and any(scheme is s for s in schemes))
-        if "header" != at["where"]:
-            _place(ctx, at["where"], at["declared"], None)
-            _place(ctx, at["where"], at["name"], None)
-` : ''}
+    own = own_names(ctx)
+
     def own_carries(scheme: Any) -> bool:
-        """A call's own header under the scheme's name is its credential."""
-        return any(name in own for name in scheme_headers(ctx, [scheme], lone))
+        """What a call passes itself under the scheme's name is its credential."""
+        return any(name in own for name in scheme_names(ctx, [scheme], lone))
 
     # A client with auth switched off sends no credential, and is marked
     # before its set is read.
@@ -260,10 +235,11 @@ ${query || cookie ? `
                           if "header" == at["where"] and "" != at["prefix"] else cred))
 
     if signed or sends:
-        drop_caller_headers(ctx, spec.headers, own, lacking)
-    # What the caller's own headers carry, read before the credentials go in.
-    headers = getattr(spec, "headers", None)
-    carried = [str(key).lower() for key in headers] if isinstance(headers, dict) else []
+        for name in drop_caller(ctx, spec.headers, own, lacking):
+            spec.query.pop(name, None)
+    # What the caller set carries, read before the credentials go in.
+    register_caller(ctx)
+    carried = sent_names(ctx)
     for at, value in sends:
         _place(ctx, at["where"], at["name"], value)
 

@@ -1307,6 +1307,7 @@ class CleanTest {
       sdk.getUtility().clean(root, "rule PLAINRULE-k7j5h3g1"))
   }
 
+  // In test mode, where a required option is not asked for.
   @Test
   fun theGeneratedConfigsOwnCleanBlockIsHonoured() {
     val cfgclean = linkedMapOf<String, Any?>("keys" to listOf("zzsens"), "values" to listOf("CONFIG-SEEDED-1"))
@@ -1316,7 +1317,8 @@ class CleanTest {
       "config" to linkedMapOf<String, Any?>(
         "options" to RunnerSupport.atPath(linkedMapOf<String, Any?>("clean" to cfgclean))),
       "options" to RunnerSupport.atPath(linkedMapOf<String, Any?>(
-        "clean" to linkedMapOf<String, Any?>("values" to listOf("CALLER-SEEDED-2"))))), null)
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("CALLER-SEEDED-2")),
+        "test" to linkedMapOf<String, Any?>("active" to true)))), null)
     ctx.options = utility.makeOptions(ctx)
 
     assertEquals("a " + mask + " b " + mask,

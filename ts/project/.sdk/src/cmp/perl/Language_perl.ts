@@ -24,9 +24,13 @@ const varName: LanguageCall['varName'] = (name) => camelify(name).toLowerCase()
 const factory: LanguageCall['factory'] = (x) => `$client->${entityName(x.ent)}`
 
 
+const hash = (pairs: [string, string][]): string => 0 === pairs.length ? '{}' :
+  `{ ${pairs.map(([k, v]) => `${literal(k)} => ${v}`).join(', ')} }`
+
+
 const grammar: Grammar = {
   str: literal, int: '1', float: '1', bool: '1', nul: 'undef', arr: '[]', obj: '{}',
-  map: (pairs) => `{ ${pairs.map(([k, v]) => `${literal(k)} => ${v}`).join(', ')} }`,
+  map: hash,
   none: () => '',
 }
 
@@ -37,6 +41,12 @@ const LANG: Language = {
   string: {
     dollar: '\\x{24}',
     literal,
+  },
+
+  value: {
+    truth: (b) => b ? '1' : '0',
+    nul: grammar.nul,
+    map: hash,
   },
 
   words: 'snake',

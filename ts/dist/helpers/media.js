@@ -3,17 +3,25 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAW_BODY = void 0;
 exports.bodyNote = bodyNote;
+exports.declaresNoBody = declaresNoBody;
+exports.fieldsComment = fieldsComment;
 exports.opRawBody = opRawBody;
 exports.opRequestBody = opRequestBody;
 const jostraca_1 = require("jostraca");
 // A point's `rb` and `rs` reach the generated config as `body` and `response`.
 const RAW_BODY = '$body';
 exports.RAW_BODY = RAW_BODY;
+// The definition declares no request body for the point (`nb`). An absent `nb` says nothing.
+function declaresNoBody(pt) {
+    return true === pt?.nb && 'graphql' !== pt.k;
+}
+function activePoints(op) {
+    const points = op?.points ? (0, jostraca_1.each)(op.points) : [];
+    return points.filter((pt) => false !== pt?.a);
+}
 // The bodies an operation's active points declare that are not JSON.
 function opBodies(op) {
-    const points = op?.points ? (0, jostraca_1.each)(op.points) : [];
-    return points
-        .filter((pt) => false !== pt?.a)
+    return activePoints(op)
         .map((pt) => pt?.rb)
         .filter((rb) => null != rb && 'json' !== rb.kind);
 }
@@ -29,11 +37,25 @@ function opRawBody(op) {
 function codeList(types) {
     return types.map((t) => '`' + t + '`').join(', ');
 }
-// The reference note for a body that is not JSON. `values` names what the
-// target accepts as `$body`, `once` the stream among them, `binary: false` a
+function noneDeclared(op) {
+    const points = activePoints(op);
+    return 0 < points.length && points.every(declaresNoBody);
+}
+// The comment that ends an update's example, `open` before it: none where the
+// definition declares no body to put a field in.
+function fieldsComment(op, opname, open, close = '') {
+    return noneDeclared(op) ? '' :
+        open + ('patch' === opname ? 'Only the fields to change' : 'Fields to update') + close + '\n';
+}
+// The reference note for no body, or one that is not JSON. `values` names what
+// the target accepts as `$body`, `once` the stream among them, `binary: false` a
 // target without bytes, `tier` its codec tier, `source` how a caller builds a
 // file part, and `feature: false` an SDK generated without the binary feature.
 function bodyNote(op, target) {
+    if (noneDeclared(op)) {
+        return 'Declares no request body: a call sends one, as JSON, only for a name that is none of ' +
+            'the operation\'s arguments.\n\n';
+    }
     const rb = opRequestBody(op);
     if (null == rb || 'string' !== typeof rb.media) {
         return '';

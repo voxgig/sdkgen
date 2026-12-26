@@ -1,5 +1,6 @@
 package JAVAPACKAGE.core;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -76,7 +77,7 @@ public class Response {
       return new RuntimeException(failed.getMessage() + " (" + detail + ")", failed);
     }
 
-    if (type.isEmpty() || type.toLowerCase().contains("json")) {
+    if (type.isEmpty() || type.toLowerCase(Locale.ROOT).contains("json")) {
       return ctx.makeError("response_json_invalid",
           "response: body is not valid JSON (" + detail + ")");
     }

@@ -404,9 +404,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     {
         // A call that passes the client's one credential itself needs nothing
         // resolved or bought for it.
-        $own = ProjectNamePrepareHeaders::ownHeaders($ctx);
+        $own = ProjectNamePrepareHeaders::ownNames($ctx);
         $owned = null !== $this->target && $this->owns($own, $this->target);
         if (null === $this->initerr && $this->lone && $owned) {
+            ProjectNamePrepareHeaders::registerQuery($this->rootctx, $url);
             return $inner($ctx, $url, $fetchdef);
         }
 
@@ -434,6 +435,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // authority: an uncached miss after an earlier hit (a revoked secret)
         // must stop transmitting the value the previous hit put there.
         $url = $this->place_all($ctx, $own, $before, $url, $fetchdef);
+        ProjectNamePrepareHeaders::registerQuery($this->rootctx, $url);
 
         // A refusal of the call's own credential is not one of an expired token.
         if (null === $this->exchange || $owned) {
@@ -840,11 +842,11 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return is_array($slot) ? $slot : [];
     }
 
-    // Whether a call's own headers hold the one a scheme's credential goes in.
+    // Whether a call passes a scheme's credential itself.
     private function owns(array $own, array $scheme): bool
     {
         return [] !== array_intersect(
-            ProjectNamePrepareHeaders::schemeHeaders($this->rootctx, [$scheme], $this->lone), $own);
+            ProjectNamePrepareHeaders::schemeNames($this->rootctx, [$scheme], $this->lone), $own);
     }
 
     // What a scheme's credential is formed from: the token for the scheme that
@@ -860,9 +862,9 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return is_string($value) && '' !== $value ? $value : null;
     }
 
-    // Each credential of the set where prepare_auth places it, over the caller's
-    // headers under a scheme's name and beside the call's own. The hmac feature
-    // writes a signature after this.
+    // Each credential of the set where prepare_auth places it, over what the
+    // caller set under a scheme's name and beside what the call passes. The hmac
+    // feature writes a signature after this.
     private function place_all(ProjectNameContext $ctx, array $own, array $before, string $url,
         array &$fetchdef): string
     {
@@ -872,36 +874,54 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $lacking = array_filter($schemes, fn (array $scheme): bool => null === $this->value($scheme));
 
         if (is_array($fetchdef['headers'] ?? null)) {
-            $this->retract($ctx, $fetchdef['headers'], array_intersect_key($lacking, $before));
+            $url = $this->retract($ctx, $url, $fetchdef['headers'], array_intersect_key($lacking, $before));
             if (count($lacking) < count($schemes)) {
-                ProjectNamePrepareHeaders::dropCallerHeaders($this->rootctx, $fetchdef['headers'], $own, $lacking);
+                foreach (ProjectNamePrepareHeaders::dropCaller($this->rootctx, $fetchdef['headers'], $own, $lacking)
+                    as $name) {
+                    $url = self::requery($url, $name, null);
+                }
             }
         }
-        foreach ($schemes as $scheme) {
-            if ('hmac' !== ($scheme['kind'] ?? null)) {
-                $url = $scheme === $this->target ? $this->inject($url, $fetchdef, $this->cred)
-                    : $this->inject_scheme($url, $fetchdef, $scheme);
-            }
+        foreach (array_diff_key($schemes, $lacking) as $scheme) {
+            $url = $scheme === $this->target ? $this->inject($url, $fetchdef, $this->cred)
+                : $this->inject_scheme($url, $fetchdef, $scheme);
         }
         return $url;
     }
 
     // Takes back what prepare_auth placed from a value the chain no longer has,
-    // and the caller's headers that gave way to it go out again.
-    private function retract(ProjectNameContext $ctx, array &$headers, array $schemes): void
+    // and what the caller set that gave way to it goes out again.
+    private function retract(ProjectNameContext $ctx, string $url, array &$headers, array $schemes): string
     {
         if ([] === $schemes) {
-            return;
+            return $url;
         }
-        ProjectNamePrepareHeaders::dropHeaders($headers,
-            ProjectNamePrepareHeaders::schemeHeaders($this->rootctx, $schemes, $this->lone));
-        $names = array_diff(ProjectNamePrepareHeaders::setHeaders($this->rootctx),
-            array_map(fn ($name): string => strtolower((string)$name), array_keys($headers)));
-        foreach (($ctx->utility->prepare_headers)($ctx) as $name => $val) {
-            if (in_array(strtolower((string)$name), $names, true)) {
+        $taken = ProjectNamePrepareHeaders::schemeNames($this->rootctx, $schemes, $this->lone);
+        foreach (ProjectNamePrepareHeaders::takeOut($headers, $taken) as $name) {
+            $url = self::requery($url, $name, null);
+        }
+
+        $first = array_slice(ProjectNamePrepareHeaders::configSets($this->rootctx), 0, 1);
+        $back = array_diff(ProjectNamePrepareHeaders::credentialNames($this->rootctx, $first),
+            ProjectNamePrepareHeaders::namesIn($headers, [], $url));
+        $given = ($ctx->utility->prepare_headers)($ctx);
+        foreach ($given as $name => $val) {
+            if (in_array(ProjectNamePrepareHeaders::placed('header', $name), $back, true)) {
                 $headers[$name] = $val;
             }
         }
+        $cookies = array_filter(ProjectNamePrepareHeaders::sentCookies($given, []), fn (string $cookie): bool =>
+            in_array(ProjectNamePrepareHeaders::cookieNames([$cookie])[0], $back, true));
+        if ([] !== $cookies) {
+            ProjectNamePrepareHeaders::setCookies($headers,
+                [...ProjectNamePrepareHeaders::sentCookies($headers, []), ...$cookies]);
+        }
+        foreach (($ctx->utility->prepare_query)($ctx) as $name => $val) {
+            if (in_array(ProjectNamePrepareHeaders::placed('query', $name), $back, true)) {
+                $url = self::requery($url, (string)$name, \Voxgig\Struct\Struct::stringify($val));
+            }
+        }
+        return $url;
     }
 
     // Rebuild the credential from the token where prepare_auth places it,
@@ -910,7 +930,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // auth.name and auth.prefix, another its scheme's own.
     private function inject(string $url, array &$fetchdef, string $token): string
     {
-        $value = $this->authon() && '' !== $token ? ($this->basic ? $this->pair($token) : $token) : null;
+        $value = $this->basic ? $this->pair($token) : $token;
         $name = self::str($this->lone ? $this->opt('auth.name') : null, $this->credname);
         $prefix = $this->lone ? $this->opt('auth.prefix') : $this->prefix;
         return $this->put($url, $fetchdef, $this->where, $name, $prefix, $value);
@@ -922,25 +942,18 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
         $in = $auth['in'] ?? null;
         $where = 'query' === $in || 'cookie' === $in ? $in : 'header';
-        $slot = is_array($scheme['slot'] ?? null) ? $scheme['slot'] : [];
-        $value = null;
-        if ($this->authon() && 'basic' === ($scheme['kind'] ?? null)) {
-            $user = ProjectNameOption::heldOption($this->rootctx, $slot['user'] ?? null);
-            if (is_string($user) && '' !== $user) {
-                $value = $this->basic_pair($user, ProjectNameOption::heldOption($this->rootctx, $slot['pass'] ?? null));
-            }
-        } elseif ($this->authon()) {
-            $held = ProjectNameOption::heldOption($this->rootctx, ProjectNameOption::slotId($scheme));
-            $value = is_string($held) && '' !== $held ? $held : null;
+        $value = (string)$this->value($scheme);
+        if ('basic' === ($scheme['kind'] ?? null)) {
+            $value = $this->basic_pair($value,
+                ProjectNameOption::heldOption($this->rootctx, $scheme['slot']['pass'] ?? null));
         }
         return $this->put($url, $fetchdef, $where, self::str($auth['name'] ?? null, 'Authorization'),
             $auth['prefix'] ?? null, $value);
     }
 
-    // Sets a credential under a name. With none a query parameter or a cookie is
-    // removed, and the caller's headers stay.
+    // Sets a credential under a name.
     private function put(string $url, array &$fetchdef, string $where, string $name, mixed $prefix,
-        ?string $value): string
+        string $value): string
     {
         if ('query' === $where) {
             return self::requery($url, $name, $value);
@@ -950,24 +963,11 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         }
 
         if ('cookie' === $where) {
-            // As prepare_auth's: another cookie the caller set survives.
-            $existing = $fetchdef['headers']['cookie'] ?? '';
-            $kept = is_string($existing)
-                ? ProjectNamePrepareHeaders::cookieKeep($existing, [$name]) : [];
-            if (null !== $value) {
-                $kept[] = $name . '=' . $value;
-            }
-            if ([] === $kept) {
-                unset($fetchdef['headers']['cookie']);
-            } else {
-                $fetchdef['headers']['cookie'] = implode('; ', $kept);
-            }
+            $kept = ProjectNamePrepareHeaders::sentCookies($fetchdef['headers'], [$name]);
+            ProjectNamePrepareHeaders::setCookies($fetchdef['headers'], [...$kept, $name . '=' . $value]);
             return $url;
         }
 
-        if (null === $value) {
-            return $url;
-        }
         $prefix = is_string($prefix) ? $prefix : '';
 
         // The header prepare_auth writes: its name lower-cased. An empty prefix
@@ -1096,10 +1096,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private static function requery(string $url, string $name, ?string $token): string
     {
         $key = \Voxgig\Struct\Struct::escurl($name);
-        $at = strpos($url, '?');
+        [$base, $query, $fragment] = ProjectNameMakeUrl::partUrl($url);
         $first = null;
         $kept = [];
-        foreach (false === $at ? [] : explode('&', substr($url, $at + 1)) as $pair) {
+        foreach (strlen($query) < 2 ? [] : explode('&', substr($query, 1)) as $pair) {
             if ($key === explode('=', $pair, 2)[0]) {
                 $first ??= count($kept);
             } else {
@@ -1109,8 +1109,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         if (null !== $token) {
             array_splice($kept, $first ?? count($kept), 0, [$key . '=' . \Voxgig\Struct\Struct::escurl($token)]);
         }
-        $base = false === $at ? $url : substr($url, 0, $at);
-        return [] === $kept ? $base : $base . '?' . implode('&', $kept);
+        return $base . ([] === $kept ? '' : '?' . implode('&', $kept)) . $fragment;
     }
 
     private static function str(mixed $value, string $dflt): string

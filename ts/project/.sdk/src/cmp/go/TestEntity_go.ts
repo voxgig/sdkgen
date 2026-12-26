@@ -107,7 +107,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     s.s.some((sp: any) => sp.apply === 'TextFieldMark'))
 
   const filetest = dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''
-  const othertests = validateTest(model, entity) + routeTest(model, entity) + filetest
+  const othertests = validateTest(model, props.entity) + routeTest(model, entity) + filetest
 
   // Each package a test reads only on some entities is imported only there.
   // A basic flow always reads core and vs: its create does, and without one

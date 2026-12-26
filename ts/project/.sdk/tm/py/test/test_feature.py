@@ -1553,6 +1553,16 @@ class TestValidateContent:
         assert {"binary$": "bytes", "size": 14} == seen[0]["data"]["audio"]
         assert "SECRET" not in json.dumps(seen, default=str) and "SECRET" not in repr(seen)
 
+    def test_f6_on_invalid_hears_of_a_wrong_file_once_and_masked(self):
+        for mode in ("throw", "report"):
+            for title, count in (("t", 1), (5, 2)):
+                seen = []
+                self._create({"mode": mode, "onInvalid": seen.append}, {"audio": 7},
+                             {"title": title, "password": "hunter22"})
+                assert [count] == [len(r["errs"]) for r in seen], (mode, seen)
+                assert "audio to be file content" in seen[0]["errs"][0]
+                assert "[redacted]" == seen[0]["data"]["password"]
+
 
 @pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
 def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():

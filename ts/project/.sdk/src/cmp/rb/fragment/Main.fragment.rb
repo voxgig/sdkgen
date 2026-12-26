@@ -146,6 +146,8 @@ class ProjectNameSDK
       "opname" => "prepare",
       "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
+    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
+                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
 
     path = ProjectNameStruct.getprop(fetchargs, "path") || ""
     path = "" unless path.is_a?(String)
@@ -160,7 +162,7 @@ class ProjectNameSDK
     end
     params = ProjectNameUtilities.direct_params(ctx, path,
       ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
-    query = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}
+    query = (ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}).dup
     headers = utility.prepare_headers.call(ctx)
 
     base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"]) || ""
@@ -244,6 +246,8 @@ class ProjectNameSDK
       "opname" => "direct",
       "ctrl" => ProjectNameUtilities.direct_ctrl(fetchargs),
     }, @_rootctx)
+    ctx.out["direct"] = { "query" => ProjectNameStruct.getprop(fetchargs, "query"),
+                          "path" => ProjectNameStruct.getprop(fetchargs, "path") }
 
     url = fetchdef["url"] || ""
     fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)

@@ -3,8 +3,10 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionPlan = definitionPlan;
 const apidef_1 = require("@voxgig/apidef");
+const media_1 = require("./media");
 const opShape_1 = require("./opShape");
 const pointPath_1 = require("./pointPath");
+const sentArg_1 = require("./sentArg");
 const resolved_1 = require("./resolved");
 const utility_1 = require("../utility");
 // The operations every target generates a method for. The model may hold
@@ -29,6 +31,11 @@ function definitionPlan(ctx$) {
         (0, utility_1.resolveAuthName)(model) : null;
     const ownCookie = !(0, utility_1.isAuthSuppressed)(model) && 'cookie' === (0, utility_1.resolveAuthIn)(model) ?
         (0, utility_1.resolveAuthName)(model) : null;
+    const credentialArgs = (g) => [
+        ...(g?.header || []).filter((arg) => ownHeader === String(arg.or || arg.n).toLowerCase()),
+        ...(g?.cookie || []).filter((arg) => ownCookie === String(arg.or || arg.n)),
+        ...(g?.query || []).filter((arg) => ownQuery === String(arg.or || arg.n)),
+    ].map((arg) => arg.n);
     const schemes = describedSchemes(model);
     // A model from before apidef recorded media types sends neither header.
     const recorded = recordsMedia(model);
@@ -47,8 +54,8 @@ function definitionPlan(ctx$) {
                 if ('http' !== facts?.protocol)
                     continue;
                 // Points the SDK cannot tell apart are selected by order, not input.
-                const select = point.q || {};
-                const same = points.filter((p) => JSON.stringify(p.q || {}) === JSON.stringify(select));
+                const select = (0, sentArg_1.pointSelect)(point) || {};
+                const same = points.filter((p) => JSON.stringify((0, sentArg_1.pointSelect)(p) || {}) === JSON.stringify(select));
                 if (1 !== same.length)
                     continue;
                 const params = Array.isArray(facts.parameters) ? facts.parameters : [];
@@ -58,11 +65,18 @@ function definitionPlan(ctx$) {
                     const def = params.find((p) => 'path' === p?.in && wire === p?.name);
                     return { name: arg.n, wire, value: scalar(def?.example ?? def?.schema?.example) ?? 'p' + (i + 1) };
                 });
+                // A call's own value can go out in the credential's place, so an argument
+                // under its name is passed only where the call needs it to reach the route.
+                const needs = [...args.map((a) => a.name),
+                    ...(1 < points.length ? select.exist || [] : [])];
+                const ownNames = credentialArgs(point.g);
+                const given = ownNames.some((name) => needs.includes(name));
+                const left = given ? [] : ownNames;
                 // A header argument is sent too, and must arrive as a header under
                 // the definition's name, never in the query.
                 const headers = (point.g?.header || [])
-                    .filter((arg) => false !== arg.a &&
-                    ![ownHeader, 'content-type'].includes(String(arg.or || arg.n).toLowerCase()))
+                    .filter((arg) => false !== arg.a && !left.includes(arg.n) &&
+                    'content-type' !== String(arg.or || arg.n).toLowerCase())
                     .map((arg, i) => {
                     const wire = String(arg.or || arg.n);
                     const def = params.find((p) => 'header' === p?.in &&
@@ -70,10 +84,9 @@ function definitionPlan(ctx$) {
                     const shared = args.find((a) => a.name === arg.n);
                     return { name: arg.n, wire, value: shared?.value ?? scalar(arg.ex ?? def?.example ?? def?.schema?.example) ?? 'h' + (i + 1) };
                 });
-                // A cookie argument is sent too, in the cookie header, never in the
-                // query; the credential cookie is left to the credential.
+                // A cookie argument is sent too, in the cookie header, never in the query.
                 const cookies = (point.g?.cookie || [])
-                    .filter((arg) => false !== arg.a && String(arg.or || arg.n) !== ownCookie)
+                    .filter((arg) => false !== arg.a && !left.includes(arg.n))
                     .map((arg, i) => {
                     const wire = String(arg.or || arg.n);
                     const def = params.find((p) => 'cookie' === p?.in && wire === p?.name);
@@ -82,8 +95,8 @@ function definitionPlan(ctx$) {
                 });
                 const selected = {};
                 for (const key of select.exist || []) {
-                    if (args.some((a) => a.name === key) || headers.some((h) => h.name === key) ||
-                        cookies.some((c) => c.name === key))
+                    if (left.includes(key) || args.some((a) => a.name === key) ||
+                        headers.some((h) => h.name === key) || cookies.some((c) => c.name === key))
                         continue;
                     const def = params.find((p) => key === p?.name);
                     selected[key] = scalar(def?.example ?? def?.schema?.example) ?? 'v1';
@@ -92,9 +105,10 @@ function definitionPlan(ctx$) {
                 // model's spelling fails even where no point selects on it. One that
                 // another point selects on would move the SDK to that point.
                 const elsewhere = new Set(points.filter((p) => p !== point)
-                    .flatMap((p) => p.q?.exist || []));
+                    .flatMap((p) => (0, sentArg_1.pointSelect)(p)?.exist || []));
                 for (const arg of point.g?.query || []) {
-                    if (false === arg.a || undefined !== selected[arg.n] || elsewhere.has(arg.n))
+                    if (false === arg.a || left.includes(arg.n) || undefined !== selected[arg.n] ||
+                        elsewhere.has(arg.n))
                         continue;
                     const shared = cookies.find((c) => c.name === arg.n) ?? headers.find((h) => h.name === arg.n);
                     const def = params.find((p) => 'query' === p?.in && (arg.or || arg.n) === p?.name);
@@ -133,11 +147,12 @@ function definitionPlan(ctx$) {
                     cookies,
                     ...(0 === responseMedia.length ? {} : { responseMedia }),
                     ...(null == rawBody ? {} : { rawBody }),
+                    ...((0, media_1.declaresNoBody)(point) && !declaresBody(facts) ? { noBody: true } : {}),
                     ...(null == slot ? {} : { slot }),
                     query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
                     queryArgs,
                     ...(0 === bodyArgs.length ? {} : { bodyArgs }),
-                    auth: unchecked ? null : credentialSets(facts, schemes, own),
+                    auth: unchecked || given ? null : credentialSets(facts, schemes, own),
                     status: success?.status ?? 200,
                     sample: null != slot || null == media ? null :
                         boundedSample(fitting(sampleOf(media), media.schema)),
@@ -218,6 +233,10 @@ function successMedia(facts) {
         }
     }
     return out;
+}
+function declaresBody(facts) {
+    return null != facts.requestBody ||
+        (facts.parameters || []).some((p) => ['body', 'formData'].includes(p?.in));
 }
 // A request body declared in concrete raw types alone, which no SDK may
 // encode: no JSON, form, multipart or range.

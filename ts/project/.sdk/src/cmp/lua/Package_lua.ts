@@ -6,13 +6,11 @@ import {
   File,
   cmp,
   collectDeps,
-  each,
   pkgDescription,
   keywords,
   repoInfo, packageName,
   fact,
   packageVersion,
-  targetFeatures,
   readerDir,
 } from '@voxgig/sdkgen'
 
@@ -28,62 +26,53 @@ import type {
 
 import { luaString } from './Language_lua'
 
+import { MODULE_FOLDER, luaPackage } from './utility_lua'
 
-// The vendored modules the secrets feature needs whatever its chain names
-// (ts/vendor/routes.json `sekreto/lua` and `plugin/lua`, minus the plugin
-// KINDS, which are listed per active group from the model). Held to the
-// vendored tree by ts/test/generate.test.ts's lua secrets case.
-const SECRETS_CORE_MODULES = [
-  'feature/secrets/sekreto',
-  'feature/secrets/sekreto/addr',
-  'feature/secrets/sekreto/err',
-  'feature/secrets/sekreto/name',
-  'feature/secrets/sekreto/providers',
-  'feature/secrets/sekreto/plugins/crypto',
-  'feature/secrets/sekreto/plugins/httpjson',
-  'feature/secrets/sekreto/plugins/json',
-  'feature/secrets/sekreto/plugins/net',
-  'feature/secrets/sekreto/plugins/support',
-  'feature/secrets/plugin',
-  'feature/secrets/plugin/capability',
-  'feature/secrets/plugin/catalog',
-  'feature/secrets/plugin/config',
-  'feature/secrets/plugin/depend',
-  'feature/secrets/plugin/env',
-  'feature/secrets/plugin/export',
-  'feature/secrets/plugin/graph',
-  'feature/secrets/plugin/host',
-  'feature/secrets/plugin/json',
-  'feature/secrets/plugin/order',
-  'feature/secrets/plugin/point',
-  'feature/secrets/plugin/ref',
-  'feature/secrets/plugin/resolve',
-  'feature/secrets/plugin/types',
-  'feature/secrets/plugin/version',
-]
+
+// The modules the components write, beside the ones copied from the template tree.
+function generatedModules(model: any, target: any): string[] {
+  const entity: any = fact(target, 'phase').entity
+    ? getModelPath(model, `main.${KIT}.entity`, { required: false }) || {} : {}
+
+  return [
+    model.name + '_sdk',
+    model.name + '_types',
+    ...[
+      'config',
+      'config_plugins',
+      'config_shared',
+      'features',
+      'schema',
+      'utility/codec/index',
+      'utility/prepare_auth',
+      ...Object.values(entity).map((one: any) => 'entity/' + one.name + '_entity'),
+    ].map((path) => luaPackage(model) + '/' + path),
+  ].map((path) => path + '.lua')
+}
 
 
 const Package = cmp(async function Package(props: any) {
   const ctx$ = props.ctx$
-  const target = props.target
+  const { target, copied } = props
 
   const model: Model = ctx$.model
 
-  // Rock name is namespaced to model.origin (e.g. "voxgig-sdk"). LuaRocks has
-  // no real namespaces, so the parts are hyphen-joined. The Lua module name
-  // (`${model.name}_sdk`) used by `require` is unchanged.
+  // LuaRocks has no namespaces, so a hyphen joins the origin and the name. The
+  // module `require` takes is `${model.name}_sdk` all the same.
   const rockName = packageName(model, target.name)
   const { repo, repoUrl, issuesUrl } = repoInfo(model)
   const labels = keywords(model).map((k) => `"${k}"`).join(', ')
 
-  // Single source for the version so the rockspec version and the source.tag
-  // `make publish` pushes can never drift apart. With no release tag the
-  // source is the default branch.
+  // One version for the rockspec and for the tag `make publish` pushes. With no
+  // release tag the source is the default branch.
   const rockVersion = packageVersion(model, target.name)
   const tag = fact(target, 'tag')
 
-  File({ name: model.name + '.rockspec' }, () => {
-    Content(`package = "${rockName}"
+  // LuaRocks reads a rockspec only under the rock's name and version.
+  File({ name: `${rockName.toLowerCase()}-${rockVersion}-1.rockspec` }, () => {
+    // Without this line LuaRocks reads format 1.0, which refuses `labels` and `issues_url`.
+    Content(`rockspec_format = "3.0"
+package = "${rockName}"
 version = "${rockVersion}-1"
 source = {
   -- git+https (GitHub dropped git:// in 2022), at the release tag
@@ -113,45 +102,19 @@ dependencies = {
 `)
     }
 
-    const feature = targetFeatures(model, target)
-    let featureModules = `    ["feature.base_feature"] = "feature/base_feature.lua",\n`
-    each(feature, (f: any) => {
-      featureModules +=
-        `    ["feature.${f.name}_feature"] = "feature/${f.name}_feature.lua",\n`
-      if ('station' === f.name) {
-        featureModules +=
-          `    ["feature.station.voxgig_station"] = "feature/station/voxgig_station.lua",\n`
-      }
-      if ('hmac' === f.name) {
-        featureModules +=
-          `    ["feature.hmac.crypto"] = "feature/hmac/crypto.lua",\n`
-      }
-      if ('secrets' === f.name) {
-        const mods = [...SECRETS_CORE_MODULES]
-        each(f.plugin, (plugin: any) => {
-          if (false === plugin.active || null == plugin.active) return
-          for (const one of Object.values(plugin.def?.lua || {})) {
-            mods.push(String(one).replace(/\.lua$/, ''))
-          }
-        })
-        for (const mod of Array.from(new Set(mods)).sort()) {
-          featureModules +=
-            `    ["${mod.replace(/\//g, '.')}"] = "${mod}.lua",\n`
-        }
-      }
-    })
+    // luarocks installs the modules listed here and no other file.
+    const modules = Array.from(new Set<string>([
+      ...copied.filter((path: string) => /\.lua$/.test(path) && !/^test\//.test(path))
+        .map((path: string) => MODULE_FOLDER.test(path) ? luaPackage(model) + '/' + path : path),
+      ...generatedModules(model, target),
+    ])).sort()
 
     Content(`}
 build = {
   type = "builtin",
   modules = {
-    ["${model.name}_sdk"] = "${model.name}_sdk.lua",
-    ["config"] = "config.lua",
-    ["config_shared"] = "config_shared.lua",
-    ["config_plugins"] = "config_plugins.lua",
-    ["schema"] = "schema.lua",
-    ["features"] = "features.lua",
-${featureModules}  }
+${modules.map((path) =>
+      `    ["${path.replace(/\.lua$/, '').replace(/\//g, '.')}"] = "${path}",\n`).join('')}  }
 }
 `)
   })

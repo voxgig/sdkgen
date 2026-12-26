@@ -15,9 +15,10 @@ at whatever path the project's model gives it: the credentials (`apikey`,
 a scheme) and the exchange's `refresh`, `client.id` and `client.secret`. It
 is also any option whose key name is sensitive (a custom auth header, a
 feature credential), every value in `clean.values`, the Basic credential it
-composes, the value a request sends under a scheme's header name, whether a
-call passes it or the `headers` option holds it, every value the `secrets`
-feature resolves or exchanges, and the credentials embedded in a proxy URL.
+composes, the value a request sends under a scheme's name in a header, a
+cookie or the query, whether a call passes it or an option holds it, every
+value the `secrets` feature resolves or exchanges, and the credentials
+embedded in a proxy URL.
 A redirect to another origin reads the same registry, so none of these
 values follows it.
 Only field names count. The keys under `feature` name features, so the
@@ -51,7 +52,9 @@ The `clean` utility applies both layers, and every egress calls it:
   the [`debug` trace](../reference/features.md#debug) counts it. The
   payload stays readable in `spec.body`, masked field by field.
 - The default serialisation of the context, the error and the client.
-- The record each diagnostic feature hands to its sink, buffer, or logger.
+- The record each diagnostic feature hands to its sink, buffer, or logger,
+  and the one `validate` hands to its sink.
+- The error of each failed attempt that `retry` keeps in its record.
 
 Inside the pipeline data stays raw. A hook must see the real header to add
 its own beside it, and a transport wrapper must send the real credential.

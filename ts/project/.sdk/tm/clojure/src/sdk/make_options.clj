@@ -34,11 +34,15 @@
     (when-not (or (str/includes? n "-") (str/includes? n "_"))
       (keyword (str/replace n #"([A-Z])"
                             (fn [[_ c]]
-                              (clojure.core/str "-" (str/lower-case c))))))))
+                              (clojure.core/str "-" (lower c))))))))
 
 ;; An option's value at its path in a map, by its id.
 (defn- opt-read [m id]
   (walk m (or (:path (OPTION id)) id)))
+
+;; Whether the constructor turns a feature on, asked before there is a table.
+(defn- feature-active? [options name]
+  (true? (feature-option (atom {:options options}) name "active")))
 
 ;; Sets a value at a path, making the maps absent on the way. A value on the
 ;; way that is not a map is left for validation to refuse.
@@ -423,7 +427,7 @@
         ;; A header of the caller's replaces the default of its name in any case.
         own (opt-read opts "headers")
         _ (drop-headers! (opt-read beneath "headers")
-                         (for [k (vs/keysof own) :when (some? (vs/getprop own k))] (fold-name k)))
+                         (for [k (vs/keysof own) :when (some? (vs/getprop own k))] (lower k)))
         merged (overlay beneath opts)
         _ (doseq [entry TYPED]
             (when (nil? (walk merged (:path entry)))
@@ -438,10 +442,13 @@
         authoff (false? (opt-read opts "auth.active"))
         testmode (or (true? (opt-read opts "test.active"))
                      (true? (opt-read opts "feature.test.active")))
+        ;; A feature's option is required only where that feature is active.
         _ (when-not testmode
             (when-let [unset (first (filter #(and (:required %)
                                                   (let [v (walk opts (:path %))]
-                                                    (or (nil? v) (= "" v))))
+                                                    (or (nil? v) (= "" v)))
+                                                  (or (nil? (:feature %))
+                                                      (feature-active? opts (:feature %))))
                                             OPTION-ENTRIES))]
               (throw! cleanctx "option_required" (str sdkname ": the " (:path unset)
                                                       " option is required"))))

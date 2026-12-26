@@ -415,11 +415,13 @@ test "primary fetcher getonly guard" {
 }
 
 test "primary new sdk smoke" {
-    // A client with no options is refused where the base URL is templated with
-    // no default, or where the API requires a credential.
+    // A client with no options is refused where the model requires one, where
+    // the base URL is templated with no default, or where the API requires a
+    // credential.
     switch (sdk.new()) {
         .ok => |client| try testing.expect(std.mem.eql(u8, client.mode, "live")),
-        .err => |e| try testing.expect(std.mem.eql(u8, "server_var_required", e.code) or
+        .err => |e| try testing.expect(std.mem.eql(u8, "option_required", e.code) or
+            std.mem.eql(u8, "server_var_required", e.code) or
             std.mem.eql(u8, "auth_required", e.code)),
     }
 }
@@ -723,12 +725,17 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
             // the context, so split them out rather than passing the wrapper.
             const inv = entryarg(args, 0);
             const ctx = try corpusCtx(a, StdJson{ .null = {} });
+            ctx.options = h.omap();
             if (inv == .object) {
                 if (inv.object.get("config")) |c| {
                     ctx.config = try vs.fromStdJson(a, c);
                 }
-                if (inv.object.get("options")) |o| ctx.options = try vs.fromStdJson(a, o);
+                if (inv.object.get("options")) |o| {
+                    if (o == .object) ctx.options = try vs.fromStdJson(a, o);
+                }
             }
+            // Test mode, so a case may leave out an option this SDK requires.
+            fh.place(ctx.options, fh.path_of("test.active"), h.vbool(true), false);
             const v = util.make_options_util(ctx) catch |er| return sdkfail(ctx, em, er);
             po.* = try publishCtx(a, ctx);
             return try vs.toStdJson(a, v);

@@ -29,9 +29,7 @@ type wire = string * (string * string) list
 let answering (status : float) (said : string) : value * wire list ref =
   let sent = ref [] in
   let fetch = Func (fun _ args _ _ ->
-      let headers = getp (getelem args (Num 1.)) "headers" in
-      sent := !sent @ [(text (getelem args (Num 0.)),
-                        List.map (fun k -> (k, text (getp headers k))) (keysof headers))];
+      sent := !sent @ [(text (getelem args (Num 0.)), header_pairs (getp (getelem args (Num 1.)) "headers"))];
       jo [("status", Num status); ("statusText", Str said);
           ("headers", jo [("content-type", Str "application/json")]);
           ("body", Str "{}");
@@ -50,10 +48,15 @@ let values_of (wire : wire) (name : string) : string list =
   List.filter_map (fun (key, v) ->
       if String.lowercase_ascii key = lower then Some v else None) (snd wire)
 
-(* A header name in lower case, and with its first letter upper case. *)
-let spellings (name : string) : string list =
-  let lower = String.lowercase_ascii name in
-  [lower; String.capitalize_ascii lower]
+(* What a request carries under a scheme, where that scheme places it. *)
+let carried (wire : wire) (scheme : value) : string option = found_at (fst wire) (snd wire) scheme
+
+(* Whether a request carries one credential under a scheme, and nowhere this value. *)
+let carries_one ?(but : string option) (wire : wire) (scheme : value) : bool =
+  match carried wire scheme with
+  | Some v -> v <> "" && not (substr_contains v ", ")
+              && not (List.exists (substr_contains (shown wire)) (Option.to_list but))
+  | None -> false
 
 (* Every active option an earlier path became, sorted and joined as the
  * refusal names them. *)
@@ -205,6 +208,54 @@ let () =
         end
       end)
 
+(* Options of these values, each at its path. *)
+let options_of (entries : (string * value) list) : value =
+  let out = empty_map () in
+  List.iter (fun (at, v) -> place out at v) entries;
+  out
+
+(* A key for the first set, which may need no option. *)
+let first_keys (v : string) : (string * value) list =
+  match first_needs (), Sdk_option.slot_id (first_scheme ()) with
+  | [], Some id -> [(id_home id, Str v)]
+  | needs, _ -> List.map (fun name -> (home_of name, Str v)) needs
+
+(* A client, the request it sent, and the message of a refused one. *)
+type answered = { client : sdk_client; wire : wire; said : string }
+
+(* A request the server refuses as unauthorized, for a client of these options.
+ * Its operation declares the scheme's name as an argument, which the match
+ * gives or not. *)
+let answer401 ?(scheme = Noval) ?(given : (string * value) list = []) (options : value) : answered =
+  let (fetch, sent) = answering 401. "Unauthorized" in
+  let opts = match options with Map _ -> clone options | _ -> empty_map () in
+  place opts (id_home "base") (Str keyless_base);
+  place opts "system" (jo [("fetch", fetch)]);
+  let client = Sdk_client.make (at_path opts) in
+  let u = client.cl_utility in
+  let args = jo [("params", ja [])] in
+  (match scheme with
+   | Map _ ->
+     setp args (where_of scheme)
+       (ja [jo [("name", Str (sent_as scheme)); ("orig", Str (sent_as scheme));
+                ("kind", Str (where_of scheme))]])
+   | _ -> ());
+  let point = jo [("parts", ja []); ("args", args); ("params", ja []);
+                  ("alias", jo []); ("transform", jo [])] in
+  let cs = { (Sdk_make_context.default_ctxspec ()) with
+             cs_opname = Some "list"; cs_point = Some point; cs_reqmatch = Some (jo given) } in
+  let ctx = u.u_make_context cs client.cl_rootctx in
+  let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+  step (u.u_make_spec ctx);
+  step (u.u_make_request ctx);
+  step (u.u_make_response ctx);
+  match ctx.c_result with
+  | Some { rt_err = Some e; rt_status; _ } ->
+    check_str ("the code of " ^ e.err_msg) e.err_code "request_status";
+    check_int ("the status of " ^ e.err_msg) rt_status 401;
+    { client; wire = last sent; said = e.err_msg }
+  | _ -> failwith "a 401 gave no error"
+
 (* The keyless client's request answered 401, through the steps an operation
  * takes from its point to its response: the error names the options the
  * scheme takes that the client has not set, and only those. With auth
@@ -222,27 +273,7 @@ let () =
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
-        let (fetch, seen) = answering 401. "Unauthorized" in
-        let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
-                        ("alias", jo []); ("transform", jo [])] in
-        let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
-        let answer extra =
-          let given = jo [("base", Str keyless_base); ("system", jo [("fetch", fetch)])] in
-          List.iter (fun (at, v) -> Sdk_option.place given (String.split_on_char '.' at) v) extra;
-          let client = Sdk_client.make (at_path given) in
-          let u = client.cl_utility in
-          let cs = { (Sdk_make_context.default_ctxspec ()) with
-                     cs_opname = Some "list"; cs_point = Some point } in
-          let ctx = u.u_make_context cs client.cl_rootctx in
-          step (u.u_make_spec ctx);
-          step (u.u_make_request ctx);
-          step (u.u_make_response ctx);
-          match ctx.c_result with
-          | Some { rt_err = Some e; rt_status; _ } ->
-            check_str "keyless: the error's code" e.err_code "request_status";
-            check_int "keyless: the status" rt_status 401;
-            e.err_msg
-          | _ -> failwith "keyless: a 401 gave no error" in
+        let answer extra = (answer401 (options_of extra)).said in
         let bare = "request: 401: Unauthorized" in
         let named = String.concat " and " needs in
         let unset names = ": the " ^ String.concat " and " names
@@ -263,50 +294,36 @@ let () =
             (bare ^ ": auth is switched off for this client");
           print_endline "keyless: 401 with auth off says so"
         end;
-        let keys = if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
-          else match Sdk_option.slot_id (first_scheme ()) with
-            | Some id -> [(id_home id, Str "k1")]
-            | None -> [] in
-        let keyed = answer keys in
+        let keyed = answer (first_keys "k1") in
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
-        (* The caller's own header under the scheme's name, in lower case and
-         * with its first letter upper case: it goes out where the client
-         * places no credential and gives way to the one it places, one header
-         * either way, and the refusal names no option. A set of several
-         * schemes has no one name. *)
-        let lone, declared = match first_set () with
-          | None -> (true, Noval)
-          | Some set ->
-            (match schemes_of set with
-             | [one] -> (true, getp one "auth")
-             | first :: _ -> (false, getp first "auth")
-             | [] -> (true, Noval)) in
-        let auth = match declared with Map _ as m -> m | _ -> getp options "auth" in
-        (* The config omits the name where it is the default. *)
-        let lower = match String.lowercase_ascii (text (getp auth "name")) with
-          | "" when needs <> [] -> "authorization" | n -> n in
-        let where = match text (getp auth "in") with "" -> "header" | w -> w in
+        (* What the caller sets under the scheme's name goes out where the client
+         * places no credential and gives way to the one it places, once either
+         * way, and the refusal names no option. A set of several schemes has no
+         * one name. *)
+        let schemes = match first_set () with Some set -> schemes_of set | None -> [] in
+        let scheme = match schemes with
+          | one :: _ -> one
+          | [] -> jo [("auth", getp options "auth")] in
         if credential <> [] then ()
-        else if not lone || where <> "header" || lower = "" then
-          print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
+        else if 1 < List.length schemes || (needs = [] && getpath_s scheme "auth.name" = Noval) then
+          print_endline "keyless: 401 with the caller's own credential: none, the first set has no one name"
         else begin
           let sent = ref 0 and replaced = ref 0 and read = ref 0 in
-          List.iter (fun own ->
-              List.iter (fun (way, extra, placed) ->
-                  let said = answer (("headers", jo [(own, Str "OWN01")]) :: extra) in
-                  let wire = last seen in
-                  let label = "keyless: " ^ own ^ " with " ^ way ^ ": " ^ shown wire in
-                  (match values_of wire lower with
-                   | [v] -> check label (placed = (v <> "OWN01"))
-                   | _ -> failwith label);
-                  check_str label said bare;
+          List.iter (fun way ->
+              List.iter (fun (state, extra, gives) ->
+                  let got = answer401 ~scheme (options_of (way :: extra)) in
+                  let label = "keyless: " ^ shown_way way ^ " with " ^ state ^ ": " ^ shown got.wire in
+                  check label (if gives then carries_one ~but:"OWN01" got.wire scheme
+                               else carried got.wire scheme = Some "OWN01");
+                  check_str label got.said bare;
                   incr read;
-                  incr (if placed then replaced else sent))
-                [("no key", [], false); ("auth off", [("auth", auth_off ())], false); ("a key", keys, true)])
-            (spellings lower);
-          Printf.printf "keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d\n"
-            !sent !replaced !read
+                  incr (if gives then replaced else sent))
+                [("no key", [], false); ("auth off", [("auth", auth_off ())], false);
+                 ("a key", first_keys "k1", true)])
+            (ways scheme "OWN01");
+          Printf.printf "keyless: 401 with the caller's own %s: sent %d, replaced %d, bare %d\n"
+            (where_of scheme) !sent !replaced !read
         end
       end)
 
@@ -332,9 +349,9 @@ let () =
       check_vstr "shared config: the second client's base" (base_of two) "https://two.example.test";
       check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))
 
-(* Each option the model moved, retired, finds unused or requires: set where it
- * was, set at all, or left unset, construction is refused, naming where it is
- * set now or why it is not used. *)
+(* Each option the model moved, retired or finds unused: set where it was, or
+ * set at all, construction is refused, naming where it is set now or why it is
+ * not used. *)
 let () =
   test "construction.refuses an option where it was" (fun () ->
       let off () = at_path (jo [("auth", auth_off ())]) in
@@ -383,12 +400,98 @@ let () =
           let given = off () in
           ignore (setpath given (Str at) (Str "x"));
           refused given code [said]) unused;
-      let required = List.filter (fun (e : option_entry) -> e.oe_required) entries in
-      (match required with
-       | first :: _ -> refused (off ()) "option_required" ["the " ^ first.oe_path ^ " option is required"]
-       | [] -> ());
-      Printf.printf "options: refused %d moved, %d retired, %d unused, %d required\n"
-        !moved !retired (List.length unused) (List.length required))
+      Printf.printf "options: refused %d moved, %d retired, %d unused\n" !moved !retired (List.length unused))
+
+let active_path (name : string) : string = path_of ("feature." ^ name ^ ".active")
+
+(* Options for a live client that turns each of these features on. *)
+let turning_on ?(testmode = false) (names : string list) : value =
+  let opts = as_given (jo [("base", Str "https://required.example.test"); ("auth", auth_off ())]) in
+  List.iter (fun name -> place opts (active_path name) (Bool true)) names;
+  if testmode then place opts (path_of "test.active") (Bool true);
+  opts
+
+let turning_off (name : string) : value =
+  let opts = turning_on [] in
+  place opts (active_path name) (Bool false);
+  opts
+
+(* The config as a model that turns the feature on leaves it. *)
+let switched_on (name : string) : value =
+  let config = Sdk_config.make_config () in
+  let path = active_path name in
+  let inside = path_of "feature" ^ "." ^ name ^ "." in
+  let n = String.length inside in
+  place config
+    (if starts_with path inside
+     then "feature." ^ name ^ ".options." ^ String.sub path n (String.length path - n)
+     else "options." ^ path)
+    (Bool true);
+  config
+
+(* The options a client makes of these, each at its path, under a config, or
+ * the refusal. *)
+let made_under (options : value) (config : value) : (value, sdk_error) Stdlib.result =
+  let client = Sdk_client.test () in
+  let ctx = client.cl_utility.u_make_context
+      { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "load"; cs_options = Some options }
+      client.cl_rootctx in
+  ctx.c_config <- config;
+  match client.cl_utility.u_make_options ctx with
+  | opts -> Ok opts
+  | exception Sdk_error_exc e -> Error e
+
+(* A client outside test mode has to set a required option, and one of a
+ * feature's only where it turns the feature on, however it does. *)
+let () =
+  test "construction.a required option" (fun () ->
+      match List.filter (fun (e : option_entry) -> e.oe_required) (Array.to_list Sdk_option.entries) with
+      | [] -> print_endline "required: skipped, this SDK requires no option"
+      | required ->
+        let config = Sdk_config.make_config in
+        let names = List.fold_left (fun names (e : option_entry) -> match e.oe_feature with
+            | Some name when name <> "test" && not (List.mem name names) -> names @ [name]
+            | _ -> names) [] required in
+        (* A test client is refused for none, and shows which start with no value. *)
+        let testing names = match made_under (turning_on ~testmode:true names) (config ()) with
+          | Ok opts -> opts
+          | Error e -> failwith ("required: a test client was refused: " ^ e.err_msg) in
+        let held = testing names in
+        let starts = testing [] in
+        let unset = List.filter (fun (e : option_entry) -> match Sdk_option.walk held e.oe_keys with
+            | Noval | Null | Str "" -> true
+            | _ -> false) required in
+        let own = List.filter (fun name ->
+            is_true (Sdk_option.walk starts (String.split_on_char '.' (active_path name)))) names in
+        let refused = ref 0 and created = ref 0 in
+        let judge options config on =
+          let want = List.find_opt (fun (e : option_entry) -> match e.oe_feature with
+              | Some name -> List.mem name on
+              | None -> true) unset in
+          match made_under options config, want with
+          | Ok _, None -> incr created
+          | Ok _, Some e -> failwith ("required: a client without " ^ e.oe_path ^ " was created")
+          | Error err, None -> failwith ("required: a client that needs none was refused: " ^ err.err_msg)
+          | Error err, Some e ->
+            check_str ("required: " ^ err.err_msg) err.err_code "option_required";
+            check ("required: " ^ err.err_msg)
+              (String.ends_with ~suffix:(": the " ^ e.oe_path ^ " option is required") err.err_msg);
+            incr refused in
+        judge (turning_on []) (config ()) own;
+        List.iter (fun name ->
+            let others = List.filter (fun one -> one <> name) own in
+            let on = name :: others in
+            judge (turning_on [name]) (config ()) on;
+            judge (turning_on []) (switched_on name) on;
+            judge (turning_off name) (config ()) others;
+            judge (turning_off name) (switched_on name) others;
+            if active_path name = path_of "feature" ^ "." ^ name ^ ".active" then begin
+              let listed = turning_on [] in
+              place ~replace:true listed (path_of "feature")
+                (ja [jo [("name", Str name); ("active", Bool true)]]);
+              judge listed (config ()) on
+            end) names;
+        Printf.printf "required: refused %d client(s), created %d with its feature off\n" !refused !created)
 
 (* Of several keys a caller may not set, construction names the deepest, and
  * of keys as deep, the first in slot order. *)
@@ -494,7 +597,7 @@ let () =
           Sdk_option.place given (Sdk_option.entry "base").oe_keys (Str keyless_base);
           Sdk_option.place given keys (empty_map ());
           Sdk_option.place given (Sdk_option.entry "auth.active").oe_keys (Bool false);
-          match Sdk_client.make given with
+          match Sdk_client.make (filled given) with
           | exception Sdk_error_exc e -> failwith ("options: an empty " ^ label ^ " is refused: " ^ e.err_msg)
           | client ->
             let opts = client_options client in
@@ -888,63 +991,25 @@ let () =
         Printf.printf "sets: refused auth.name and auth.prefix for %d set(s) of several schemes\n"
           (List.length several))
 
-(* A client of these options, and what one direct call of it carried. *)
-let sent_with (options : value) (headers : value) : sdk_client * wire =
+(* One direct call of a client of these options, given parts of its own. *)
+let directly ?(call : (string * value) list = []) (options : value) : answered =
   let (fetch, sent) = answering 200. "OK" in
-  let given = match options with Map _ -> clone options | _ -> empty_map () in
-  place given (id_home "base") (Str keyless_base);
-  place given "system" (jo [("fetch", fetch)]);
-  let client = Sdk_client.make (at_path given) in
-  let res = Sdk_client.direct client
-      (jo [("path", Str "/probe"); ("method", Str "GET"); ("headers", headers)]) in
+  let opts = match options with Map _ -> clone options | _ -> empty_map () in
+  place opts (id_home "base") (Str keyless_base);
+  place opts "system" (jo [("fetch", fetch)]);
+  let client = Sdk_client.make (at_path opts) in
+  let args = jo [("path", Str "/probe"); ("method", Str "GET")] in
+  List.iter (fun (key, v) -> setp args key v) call;
+  let res = Sdk_client.direct client args in
   check ("sets: the request failed: " ^ stringify res) (getp res "ok" = Bool true);
   check_int "sets: one request" (List.length !sent) 1;
-  (client, last sent)
+  { client; wire = last sent; said = "" }
 
-let decode_uri_component (s : string) : string =
-  let hex c = match c with
-    | '0' .. '9' -> Char.code c - 48
-    | 'a' .. 'f' -> Char.code c - 87
-    | 'A' .. 'F' -> Char.code c - 55
-    | _ -> -1 in
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let rec go i =
-    if i < n then
-      if s.[i] = '%' && i + 2 < n && hex s.[i + 1] >= 0 && hex s.[i + 2] >= 0 then begin
-        Buffer.add_char buf (Char.chr ((hex s.[i + 1] * 16) + hex s.[i + 2]));
-        go (i + 3)
-      end
-      else (Buffer.add_char buf s.[i]; go (i + 1)) in
-  go 0;
-  Buffer.contents buf
-
-(* What one request carries under a scheme, where that scheme places it. *)
-let carried (wire : wire) (scheme : value) : string option =
-  let auth = getp scheme "auth" in
-  let where = match text (getp auth "in") with "" -> "header" | w -> w in
-  let name = match getp auth "name" with Str n -> n | _ -> "Authorization" in
-  let split sep s = match String.index_opt s sep with
-    | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
-    | None -> (s, "") in
-  let found =
-    if where = "query" then begin
-      let url = fst wire in
-      match String.index_opt url '?' with
-      | None -> []
-      | Some at ->
-        List.filter_map (fun pair ->
-            let (key, v) = split '=' pair in
-            if name = decode_uri_component key then Some (decode_uri_component v) else None)
-          (String.split_on_char '&' (String.sub url (at + 1) (String.length url - at - 1)))
-    end
-    else if where = "cookie" then
-      List.filter_map (fun piece ->
-          let (key, v) = split '=' (String.trim piece) in
-          if name = key then Some v else None)
-        (String.split_on_char ';' (String.concat "; " (values_of wire "cookie")))
-    else values_of wire name in
-  match found with [] -> None | _ -> Some (String.concat ", " found)
+(* A value that went out as a credential is one the cleaned copies mask. *)
+let registered (got : answered) (v : string) : bool =
+  match got.client.cl_rootctx with
+  | Some root -> not (substr_contains (stringify (got.client.cl_utility.u_clean root (jo [("probe", Str v)]))) v)
+  | None -> failwith "a client has no root context"
 
 let formed (scheme : value) (value : string) : string =
   let auth = getp scheme "auth" in
@@ -980,7 +1045,7 @@ let () =
                 | [] -> ()) (schemes_of set) own;
             let ways = [with_scheme keys (set_name set)] @ (if chose keys = set_name set then [keys] else []) in
             List.iter (fun options ->
-                let (_, wire) = sent_with (quietly options) Noval in
+                let wire = (directly (quietly options)).wire in
                 List.iter2 (fun scheme (key, pass) ->
                     let value = if text (getp scheme "kind") = "basic" then base64_encode (key ^ ":" ^ pass) else key in
                     let label = "sets: " ^ set_name set ^ ": " ^ text (getp scheme "name") ^ ": " ^ shown wire in
@@ -991,174 +1056,138 @@ let () =
         Printf.printf "sets: placed %d credential(s) of %d set(s) of several schemes, each where its scheme declares it\n"
           !count (List.length several))
 
-(* The message of a request the server refused as unauthorized, and what it
- * carried, for a client of these options. *)
-let answer401 (options : value) : string * wire =
-  let (fetch, sent) = answering 401. "Unauthorized" in
-  let given = match options with Map _ -> clone options | _ -> empty_map () in
-  place given (id_home "base") (Str keyless_base);
-  place given "system" (jo [("fetch", fetch)]);
-  let client = Sdk_client.make (at_path given) in
-  let u = client.cl_utility in
-  let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
-                  ("alias", jo []); ("transform", jo [])] in
-  let cs = { (Sdk_make_context.default_ctxspec ()) with cs_opname = Some "list"; cs_point = Some point } in
-  let ctx = u.u_make_context cs client.cl_rootctx in
-  let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
-  step (u.u_make_spec ctx);
-  step (u.u_make_request ctx);
-  step (u.u_make_response ctx);
-  match ctx.c_result with
-  | Some { rt_err = Some e; rt_status; _ } ->
-    check_int ("features: the status of " ^ e.err_msg) rt_status 401;
-    (e.err_msg, last sent)
-  | _ -> failwith "features: a 401 gave no error"
-
-(* The header a scheme's credential goes in, where it goes in one. *)
-let declared_header (scheme : value) : string option =
-  let auth = getp scheme "auth" in
-  match kind_of_scheme scheme, text (getp auth "in") with
-  | "hmac", _ -> None
-  | _, ("" | "header") ->
-    Some (match text (getp auth "name") with "" -> "Authorization" | name -> name)
-  | _ -> None
-
-let first_headers () : string list =
-  match first_set () with
-  | Some set -> List.filter_map declared_header (schemes_of set)
-  | None -> []
-
-(* auth.name moves the credential of a set of one scheme. The caller's header
+(* auth.name moves the credential of a set of one scheme. What the caller sets
  * under either name goes out where the client places none, and is a value to
  * clean; both names give way to a credential the client places. *)
 let () =
-  test "construction.a caller's header under a renamed credential" (fun () ->
+  test "construction.what a caller sets under a renamed credential" (fun () ->
       let keyed = credentialed (at_home (getp (Sdk_config.make_config ()) "options")) in
       let declared = match first_set () with
-        | Some set when List.length (schemes_of set) = 1 && not keyed -> first_headers ()
+        | Some set when List.length (schemes_of set) = 1 && not keyed -> placers set
         | _ -> [] in
       match declared with
-      | [] -> print_endline "renamed: skipped, the first set of this SDK places no one header a client could rename"
+      | [] -> print_endline "renamed: skipped, the first set of this SDK places no one credential a client could rename"
       | _ when resolved () <> None -> Option.iter print_endline (resolved ())
-      | name :: _ ->
-        let renamed = "X-App-Id" in
+      | own :: _ ->
+        let name = "X-App-Id" in
+        let where = where_of own in
+        let renamed = scheme_at where name in
         let without = [(id_home "auth.active", Bool false)]
                       :: (if first_required () = [] then [[]] else []) in
         let sent = ref 0 and replaced = ref 0 in
-        List.iter (fun own ->
-            let options more =
-              let given = empty_map () in
-              List.iter (fun (at, v) -> place given at v)
-                ([(id_home "auth.name", Str renamed);
-                  (id_home "headers", jo [(own, Str "RENAMED01")])] @ more);
-              given in
-            List.iter (fun more ->
-                let (client, wire) = sent_with (options more) Noval in
-                let held = List.filter (fun (_, v) -> substr_contains v "RENAMED01") (snd wire) in
-                check ("renamed: " ^ own ^ ": " ^ shown wire) (List.map fst held = [own]);
-                (match client.cl_rootctx with
-                 | Some root ->
-                   let cleaned = client.cl_utility.u_clean root (jo [("probe", Str "RENAMED01")]) in
-                   check ("renamed: " ^ own ^ " went out unregistered")
-                     (not (substr_contains (stringify cleaned) "RENAMED01"))
-                 | None -> failwith "renamed: a client has no root context");
-                incr sent) without;
-            let keys = List.map (fun path -> (home_of path, Str "KEYED01")) (first_needs ()) in
-            let (_, wire) = sent_with (options keys) Noval in
-            check ("renamed: " ^ own ^ " went out beside the credential: " ^ shown wire)
-              (not (substr_contains (shown wire) "RENAMED01"));
-            check_int ("renamed: " ^ own ^ ": " ^ shown wire) (List.length (values_of wire renamed)) 1;
-            incr replaced) (spellings name @ spellings renamed);
-        Printf.printf "renamed: the caller's header went out %d time(s) and gave way %d time(s)\n"
-          !sent !replaced)
+        List.iter (fun scheme ->
+            List.iter (fun way ->
+                let answer more = answer401 ~scheme (options_of (way :: (id_home "auth.name", Str name) :: more)) in
+                List.iter (fun more ->
+                    let got = answer more in
+                    let label = "renamed: " ^ shown_way way ^ ": " ^ shown got.wire in
+                    check label (carried got.wire scheme = Some "RENAMED01");
+                    check (label ^ ": went out unregistered") (registered got "RENAMED01");
+                    incr sent) without;
+                let wire = (answer (first_keys "KEYED01")).wire in
+                check ("renamed: " ^ shown_way way ^ " beside the credential: " ^ shown wire)
+                  (carries_one ~but:"RENAMED01" wire renamed);
+                incr replaced) (ways scheme "RENAMED01")) [own; renamed];
+        Printf.printf "renamed: the caller's %s went out %d time(s) and gave way %d time(s)\n"
+          where !sent !replaced)
 
 (* A client's header replaces the default of the same name, so one goes out. *)
 let () =
   test "construction.a client's header replaces a default whatever its case" (fun () ->
       let defaults = getp (at_home (getp (Sdk_config.make_config ()) "options")) "headers" in
       List.iter (fun name ->
-          let lower = String.lowercase_ascii name in
           List.iter (fun own ->
-              let options = jo [("auth", auth_off ()); ("headers", jo [(own, Str "CLIENT01")])] in
-              let (_, wire) = sent_with options Noval in
+              let wire = (directly (jo [("auth", auth_off ()); ("headers", jo [(own, Str "CLIENT01")])])).wire in
               check (own ^ ": " ^ shown wire) (values_of wire name = ["CLIENT01"]))
-            [lower; String.capitalize_ascii lower])
+            (spellings name))
         (keysof defaults))
 
-(* A direct call's headers replace the client's of the same name, and the credential
- * it would send there, so one goes out. *)
+(* What a call passes under a name, itself or as its operation's argument, goes
+ * out in place of the client's and of the credential, and the call is not
+ * changed. A query argument gives way to the credential, and is then no secret. *)
 let () =
-  test "construction.a direct call's header replaces the client's whatever its case" (fun () ->
+  test "construction.what a call passes replaces the client's whatever a header's case" (fun () ->
       let off = [("auth", auth_off ())] in
-      let keys = List.map (fun path -> (home_of path, Str "KEYED01")) (first_needs ()) in
-      let keyed = match first_set () with
-        | Some set when List.length (schemes_of set) = 1 -> List.map (fun name -> (name, keys)) (first_headers ())
-        | _ -> [] in
-      List.iter (fun (name, given) ->
-          let lower = String.lowercase_ascii name in
-          let upper = String.capitalize_ascii lower in
-          List.iter (fun (client, call) ->
-              let options = empty_map () in
-              List.iter (fun (at, v) -> place options at v) (("headers", jo [(client, Str "CLIENT01")]) :: given);
-              let (_, wire) = sent_with options (jo [(call, Str "CALL01")]) in
-              check (call ^ " over " ^ client ^ ": " ^ shown wire) (values_of wire name = ["CALL01"]))
-            [(lower, upper); (upper, lower)])
-        (List.map (fun name -> (name, off)) ("x-probe-a" :: first_headers ()) @ keyed))
+      let cases = match first_set () with
+        | None -> []
+        | Some set ->
+          (match placers set with
+           | [] -> []
+           | one :: _ ->
+             (one, off) :: (if 1 = List.length (schemes_of set) then [(one, first_keys "KEYED01")] else [])) in
+      let sent = ref 0 in
+      List.iteri (fun i (scheme, given) ->
+          let name = sent_as scheme in
+          let clients = ways scheme "CLIENT01" in
+          let calls = if "query" = where_of scheme
+            then [("query", jo [(name, Str "CALL01")]); ("path", Str ("/probe?" ^ name ^ "=CALL01"))]
+            else List.rev (ways scheme "CALL01") in
+          List.iteri (fun j call ->
+              let options = options_of (List.nth clients (j mod List.length clients) :: given) in
+              let passed = shown_way call in
+              let got = directly ~call:[call] options in
+              let label = passed ^ ": " ^ shown got.wire in
+              check label (carried got.wire scheme = Some "CALL01");
+              check_str (label ^ ": the call was changed") (shown_way call) passed;
+              check (label ^ ": went out unregistered") (0 = i || registered got "CALL01");
+              let argued = answer401 ~scheme ~given:[(name, Str "CALL01")] options in
+              let yields = 2 = i && "query" = where_of scheme in
+              check ("an argument: " ^ shown argued.wire)
+                (carried argued.wire scheme = Some (if yields then "KEYED01" else "CALL01"));
+              check "what gave way was registered" (not (yields && registered argued "CALL01"));
+              sent := !sent + (if yields then 1 else 2)) calls)
+        ((scheme_at "header" "x-probe-a", off) :: cases);
+      Printf.printf "call: what a call passed went out %d time(s)\n" !sent)
 
-(* In a set of several, the caller's header stands in for the scheme it names
+(* In a set of several, what the caller sets stands in for the scheme it names
  * and goes out beside the credentials of the others. Under the first set's
  * name it gives way to another set, and goes out where that one sends nothing. *)
 let () =
-  test "construction.sets: a caller's header beside a set" (fun () ->
-      let first = List.map String.lowercase_ascii (first_headers ()) in
-      let shares set = List.exists (fun name -> List.mem (String.lowercase_ascii name) first)
-          (List.filter_map declared_header (schemes_of set)) in
+  test "construction.sets: what a caller sets beside a set" (fun () ->
+      let first = match first_set () with Some set -> placers set | None -> [] in
       let raw = List.filter (fun set -> set_credential set = [] && places_each set) (sets ()) in
       let several = List.filter (fun set -> List.length (schemes_of set) > 1) raw in
-      let others = List.filter (fun set -> first <> [] && not (shares set)) raw in
+      let others = List.filter (fun set -> first <> [] && not (shares_name first (schemes_of set))) raw in
       if List.length several + List.length others = 0 then
-        set_skip "no set of this SDK leaves a header for the caller to set"
+        set_skip "no set of this SDK leaves a name for the caller to set"
       else if resolved () <> None then Option.iter print_endline (resolved ())
       else begin
-        let send set own keys =
-          place keys (id_home "headers") (jo [(own, Str "CALLER01")]);
-          answer401 (with_scheme keys (set_name set)) in
+        let send set scheme (at, v) keys =
+          let opts = clone keys in
+          place opts at v;
+          answer401 ~scheme (with_scheme opts (set_name set)) in
         let beside = ref 0 and dropped = ref 0 and kept = ref 0 in
         List.iter (fun set ->
             let held = schemes_of set in
             List.iteri (fun i scheme ->
                 let rest = List.filteri (fun j _ -> i <> j) held in
-                List.iter (fun own ->
-                    let keys = empty_map () in
-                    List.iter (fun id -> place keys (id_home id) (Str "SETKEY01"))
-                      (List.concat_map slot_ids rest);
-                    let (said, wire) = send set own keys in
-                    let label = "sets: " ^ set_name set ^ ": " ^ own ^ ": " ^ shown wire in
-                    check label (values_of wire own = ["CALLER01"]);
-                    List.iter (fun name ->
-                        check_int (label ^ ": " ^ name) (List.length (values_of wire name)) 1)
-                      (List.filter_map declared_header rest);
-                    check_str label said "request: 401: Unauthorized";
-                    incr beside)
-                  (List.concat_map spellings (Option.to_list (declared_header scheme)))) held) several;
+                let keys = options_of (List.map (fun id -> (id_home id, Str "SETKEY01"))
+                                         (List.concat_map slot_ids rest)) in
+                List.iter (fun way ->
+                    let got = send set scheme way keys in
+                    let label = "sets: " ^ set_name set ^ ": " ^ shown_way way ^ ": " ^ shown got.wire in
+                    check label (carried got.wire scheme = Some "CALLER01");
+                    List.iter (fun other -> check label (carries_one got.wire other)) rest;
+                    check_str label got.said "request: 401: Unauthorized";
+                    incr beside) (ways scheme "CALLER01")) held) several;
         List.iter (fun set ->
-            List.iter (fun own ->
-                let (_, wire) = send set own (keys_of set) in
-                check ("sets: " ^ own ^ " beside " ^ set_name set ^ ": " ^ shown wire)
-                  (values_of wire own = []);
-                incr dropped;
-                let (_, wire) = send set own (empty_map ()) in
-                check ("sets: " ^ own ^ " for " ^ set_name set ^ ": " ^ shown wire)
-                  (values_of wire own = ["CALLER01"]);
-                incr kept) (List.concat_map spellings first)) others;
-        Printf.printf "sets: the caller's header went out beside %d credential(s), gave way to %d \
+            List.iter (fun scheme ->
+                List.iter (fun way ->
+                    let label = "sets: " ^ shown_way way ^ " beside " ^ set_name set ^ ": " in
+                    let wire = (send set scheme way (keys_of set)).wire in
+                    check (label ^ shown wire) (carried wire scheme = None);
+                    incr dropped;
+                    let wire = (send set scheme way (empty_map ())).wire in
+                    check (label ^ "no key: " ^ shown wire) (carried wire scheme = Some "CALLER01");
+                    incr kept) (ways scheme "CALLER01")) first) others;
+        Printf.printf "sets: the caller's credential went out beside %d credential(s), gave way to %d \
                        other set(s), and went out for %d that sent none\n" !beside !dropped !kept
       end)
 
 (* A set whose scheme needs a feature that is off, the signer or the secrets
  * feature that buys a token the caller does not hold, constructs where the
  * project does not require its credential, and an unauthorized answer names it.
- * The caller's own header under the scheme's name goes out in its place. *)
+ * What the caller sets under the scheme's name goes out in its place. *)
 let () =
   test "construction.sets: a 401 names the feature a set needs that is off" (fun () ->
       let feature_of s = match getp s "feature" with Str f -> Some f | _ -> None in
@@ -1182,23 +1211,24 @@ let () =
               incr refused
             end
             else begin
-              let (said, _) = answer401 given in
+              let said = (answer401 given).said in
               List.iter (fun s -> match feature_of s with
                   | Some feature -> check said (substr_contains said ("the " ^ feature ^ " feature is not active"))
                   | None -> ()) (schemes_of set);
               incr answered;
-              let name = match schemes_of set with
-                | [one] when signs -> Some (text (getp (getp one "hmac") "header"))
-                | [one] -> declared_header one
-                | _ -> None in
-              List.iter (fun own ->
-                  let opts = clone given in
-                  place opts (id_home "headers") (jo [(own, Str "CALLER01")]);
-                  let (said, wire) = answer401 opts in
-                  let label = "features: " ^ set_name set ^ ": " ^ shown wire in
-                  check_str label said "request: 401: Unauthorized";
-                  check label (values_of wire own = ["CALLER01"]);
-                  incr stood) (List.concat_map spellings (Option.to_list name))
+              let lone = match schemes_of set with
+                | [one] when signs -> [scheme_at "header" (text (getpath_s one "hmac.header"))]
+                | [one] -> [one]
+                | _ -> [] in
+              List.iter (fun scheme ->
+                  List.iter (fun (at, v) ->
+                      let opts = clone given in
+                      place opts at v;
+                      let got = answer401 ~scheme opts in
+                      let label = "features: " ^ set_name set ^ ": " ^ shown got.wire in
+                      check_str label got.said "request: 401: Unauthorized";
+                      check label (carried got.wire scheme = Some "CALLER01");
+                      incr stood) (ways scheme "CALLER01")) lone
             end) needing;
         Printf.printf "features: %d set(s) constructed with a feature off and a 401 named it, %d refused, \
-                       the caller's header sent for one on %d request(s)\n" !answered !refused !stood)
+                       the caller's credential sent for one on %d request(s)\n" !answered !refused !stood)

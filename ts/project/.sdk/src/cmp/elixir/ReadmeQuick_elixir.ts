@@ -13,7 +13,7 @@ import { LANG, elixirAccessor } from './Language_elixir'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
-  const { ctx$: { model } } = props
+  const { target, ctx$: { model } } = props
   let step = 0
 
   const Name = model.const.Name
@@ -33,7 +33,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

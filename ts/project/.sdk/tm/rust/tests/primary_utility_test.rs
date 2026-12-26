@@ -987,12 +987,15 @@ fn primary_make_options_basic() {
             Value::Map(m) => Some(vs::clone(&Value::Map(m))),
             _ => None,
         };
+        // Test mode, so a case may leave out an option this SDK requires.
+        let options = match getp(&vin, "options") {
+            Value::Map(m) => vs::clone(&Value::Map(m)),
+            _ => Value::empty_map(),
+        };
+        place(&options, &path_of("test.active"), Value::Bool(true), false);
         let ctx = utility.make_context(
             CtxSpec {
-                options: match getp(&vin, "options") {
-                    Value::Map(m) => Some(Value::Map(m)),
-                    _ => None,
-                },
+                options: Some(options),
                 config,
                 client: Some(client.clone()),
                 utility: Some(utility.clone()),
@@ -1603,13 +1606,13 @@ fn primary_transform_response_basic() {
 // keep new_sdk / to_map referenced (parity helpers).
 #[test]
 fn primary_new_sdk_smoke() {
-    // A client with no options is refused where the base URL is templated with
-    // no default, where the API requires a credential, or where it signs and
-    // the client has no signer switched on.
+    // A client with no options is refused where the model requires one, where
+    // the base URL is templated with no default, where the API requires a
+    // credential, or where it signs and the client has no signer switched on.
     match new_sdk() {
         Ok(client) => assert_eq!(*client.mode.borrow(), "live"),
-        Err(err) => assert!(["server_var_required", "auth_required", "hmac_inactive"].contains(&err.code.as_str()),
-            "{}", err.code),
+        Err(err) => assert!(["option_required", "server_var_required", "auth_required", "hmac_inactive"]
+            .contains(&err.code.as_str()), "{}", err.code),
     }
     let _ = to_map(&Value::Noval);
 }

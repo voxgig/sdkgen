@@ -1,7 +1,7 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -70,7 +70,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const switched = feature ? clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary']) : []
   const opened = 'val client = ' + SDK + '(' +
     (0 === switched.length ? 'null' : kotlinOptions(switched, 'mapOf(')) + ')\n'
   const buffer = optionPath(model, 'limit.buffer')

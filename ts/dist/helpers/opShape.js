@@ -57,6 +57,7 @@ const apidef_1 = require("@voxgig/apidef");
 const pointPath_1 = require("./pointPath");
 const canonType_1 = require("./canonType");
 const media_1 = require("./media");
+const sentArg_1 = require("./sentArg");
 const _entityCollCache = new WeakMap();
 function entityCollection(model) {
     if (null == model || 'object' !== typeof model) {
@@ -291,7 +292,7 @@ function routePoint(op) {
     const pt = selectablePoints(op).find((p) => null == p?.q?.['$action'] && !answersBytes(p));
     const params = pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : [];
     const query = pt?.g?.query ? (0, jostraca_1.each)(pt.g.query) : [];
-    return null == pt || query.some((q) => false !== q?.r) ||
+    return null == pt || query.some((q) => mustGive(pt, q)) ||
         (0, pointPath_1.pointPlaceholders)(pt).some((n) => !params.some((p) => n === p?.n)) ? null : pt;
 }
 // The path parameters of an operation's first plain route, each with a test
@@ -382,11 +383,13 @@ function activeArgs(g) {
     }
     return out;
 }
-// The route and query parameters a point requires.
+function mustGive(pt, p) {
+    return false !== p?.r && (0, sentArg_1.isCallerArg)(pt, p);
+}
 function pointRequires(pt) {
     const g = activeArgs(pt?.g);
     const params = [...(g.params || []), ...(g.query || [])];
-    return params.filter((p) => p && null != p.n && false !== p.r).map((p) => p.n);
+    return params.filter((p) => p && null != p.n && mustGive(pt, p)).map((p) => p.n);
 }
 const ANY = '`$ANY`';
 const STRING = '`$STRING`';
@@ -402,8 +405,8 @@ function unionType(have, type) {
     }
     return ['`$ONE`', [...members, type]];
 }
-// Each required only where every point requires it. Typed adds `requiredBy`
-// and a union of differing types.
+// Each required only where every point requires it, and never the client's own
+// credential. Typed adds `requiredBy` and a union of differing types.
 function mergeParams(points, typed) {
     // Keyed by parameter name, which may be `__proto__`.
     const seen = Object.create(null);
@@ -422,15 +425,16 @@ function mergeParams(points, typed) {
             if (p && null != p.n) {
                 // A route parameter stays required beside an optional query
                 // parameter of the same name: the URL cannot be built without it.
-                requiredHere[p.n] = true === requiredHere[p.n] || false !== p.r;
+                requiredHere[p.n] = true === requiredHere[p.n] || mustGive(pt, p);
                 if (!seen[p.n]) {
                     seen[p.n] = { ...p };
                     requiredOnAll[p.n] = 0 === pointIndex;
                     requiredAt[p.n] = [];
                     out.push(seen[p.n]);
                 }
-                else if (typed) {
-                    seen[p.n].t = unionType(seen[p.n].t, p.t);
+                else {
+                    seen[p.n].t = typed ? unionType(seen[p.n].t, p.t) : seen[p.n].t;
+                    seen[p.n].fact = (0, sentArg_1.isCredentialArg)(p) ? seen[p.n].fact : undefined;
                 }
             }
         });
@@ -444,7 +448,7 @@ function mergeParams(points, typed) {
         });
     });
     return out.map((p) => {
-        const r = true === requiredOnAll[p.n];
+        const r = true === requiredOnAll[p.n] && !(0, sentArg_1.isCredentialArg)(p);
         const by = r || !typed ? [] : requiredAt[p.n];
         return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r };
     });
@@ -456,7 +460,7 @@ function carriedItems(points) {
     const carriers = points.map((pt) => {
         const g = activeArgs(pt?.g);
         return { ...pt, g: { params: CARRIED.flatMap((kind) => (g[kind] || [])
-                    .filter((arg) => 'credential' !== arg.fact?.sent)
+                    .filter((arg) => !(0, sentArg_1.isCredentialArg)(arg))
                     .map((arg) => ({ ...arg, k: kind, r: true === arg.r && 'default' !== arg.fact?.sent }))) } };
     });
     return mergeParams(carriers, true)
@@ -523,7 +527,7 @@ function fieldOptional(field, opname, op) {
 // The names a point's request body sends: what it declares (`bf`), every
 // active field where no `bf` is recorded, and never a read-only field.
 function bodyFieldNames(pt, fields) {
-    if (false === pt.bf) {
+    if (false === pt.bf || (0, media_1.declaresNoBody)(pt)) {
         return [];
     }
     const readOnly = fields.filter((f) => true === f.ro).map((f) => f.n);
@@ -533,6 +537,9 @@ function bodyFieldNames(pt, fields) {
 }
 // The record's field for each name a body declares: `bf`, or a form's wire names.
 function declaredFields(pt, fields) {
+    if ((0, media_1.declaresNoBody)(pt)) {
+        return new Map();
+    }
     const own = new Map(fields.map((f) => [f.n, f]));
     if (null != pt?.bf) {
         return new Map((pt.bf || []).map((name) => [name, own.get(name)]));
@@ -686,7 +693,7 @@ function opTakes(ent, opname) {
 // member never moves one a positional initializer sets.
 function opTypeShape(ent, opname) {
     const typed = requestShape(ent, opname, true);
-    const shape = opRequestShape(ent, opname);
+    const shape = declaresCredential(ent?.op?.[opname]) ? typed : opRequestShape(ent, opname);
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
     const body = matchBodyItems(ent, opname);
@@ -702,6 +709,12 @@ function opTypeShape(ent, opname) {
         actions: actionShapes(ent, opname),
     };
 }
+// Where every route requires the client's own credential in the query, the type keeps
+// the order it had when a call had to give that.
+function declaresCredential(op) {
+    const points = selectablePoints(op);
+    return 0 < points.length && points.every((pt) => (activeArgs(pt?.g).query || []).some((q) => false !== q.r && (0, sentArg_1.isCredentialArg)(q)));
+}
 function withMore(items, more) {
     const have = new Set(items.map((it) => it.name));
     return items.concat(more.filter((it) => !have.has(it.name)));
@@ -715,6 +728,9 @@ function paramItem(p) {
     const item = { name: p.n, type: p.t, optional: false === p.r };
     if (null != p.requiredBy) {
         item.requiredBy = p.requiredBy;
+    }
+    if ((0, sentArg_1.isCredentialArg)(p)) {
+        item.credential = true;
     }
     return item;
 }
@@ -869,7 +885,7 @@ function invalidRequest(ent) {
         const checked = Object.create(null);
         opTypeShape(ent, opname).items.forEach((it) => { checked[it.name] = it.type; });
         const mistyped = (it) => mistypedValue(checked[it.name] ?? it.type);
-        const bad = items.find((it) => null != mistyped(it));
+        const bad = items.find((it) => true !== it.credential && null != mistyped(it));
         if (null == bad) {
             continue;
         }

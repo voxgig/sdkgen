@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -67,7 +67,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const uses = 'use ' + crateIdent(model) + '::{jo, Entity, ' + (feature ? Name + 'SDK, ' : '') + 'Value};\n\n'
   const opened = uses + (feature ?
     'let client = ' + Name + 'SDK::new(' +
-    rustOptions(optionPairs(model, [['feature.binary.active', 'Value::Bool(true)']]), '') +
+    rustOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'Value::Bool(true)']], ['binary']), '') +
     ')\n.expect("valid client options");\n' : '')
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'

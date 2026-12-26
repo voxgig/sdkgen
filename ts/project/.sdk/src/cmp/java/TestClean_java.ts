@@ -694,7 +694,7 @@ public class CleanTest {
     Handler handler = new Handler() {
       @Override
       public void publish(LogRecord record) {
-        forms(sinks, "log." + record.getLevel().getName().toLowerCase(), record.getMessage());
+        forms(sinks, "log." + record.getLevel().getName().toLowerCase(java.util.Locale.ROOT), record.getMessage());
       }
 
       @Override
@@ -1808,6 +1808,7 @@ public class CleanTest {
         sdk.getUtility().clean.apply(root, "rule PLAINRULE-k7j5h3g1"));
   }
 
+  // In test mode, where a required option is not asked for.
   @Test
   public void theGeneratedConfigsOwnCleanBlockIsHonoured() {
     Map<String, Object> cfgclean = jm("keys", new ArrayList<Object>(List.of("zzsens")),
@@ -1817,7 +1818,7 @@ public class CleanTest {
         "utility", utility,
         "config", jm("options", RunnerSupport.atPath(jm("clean", cfgclean))),
         "options", RunnerSupport.atPath(jm("clean",
-            jm("values", new ArrayList<Object>(List.of("CALLER-SEEDED-2")))))), null);
+            jm("values", new ArrayList<Object>(List.of("CALLER-SEEDED-2"))), "test", jm("active", true)))), null);
     ctx.options = utility.makeOptions.apply(ctx);
 
     assertEquals("a " + MASK + " b " + MASK,

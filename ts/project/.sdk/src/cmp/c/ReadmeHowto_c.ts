@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
+import { cmp, Content, envName, pickExampleEntity, targetFeatures, cdTarget, directRoute, entityListVar, fact, stringLiteral, clientPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -74,9 +74,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `v_str(getenv("${env}"))`])
-  const fetchClient = cOptions(optionPairs(model, [...credential,
+  const fetchClient = cOptions(clientPairs(model, target, LANG, [...credential,
     ['base', 'v_str("http://localhost:8080")'], ['system.fetch', 'vfn(mock_fetch, NULL)']]))
-  const baseClient = cOptions(optionPairs(model, [...credential,
+  const baseClient = cOptions(clientPairs(model, target, LANG, [...credential,
     ['base', 'v_str("http://localhost:8080")']]))
 
   const ident = cIdent(model)

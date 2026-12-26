@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -163,10 +163,10 @@ Make a direct HTTP request to any API endpoint.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`map[string]any\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs["query"]\` | \`map[string]any\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`map[string]any\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`map[string]any\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`any\` | Request body (maps are JSON-serialized). |
 | \`fetchargs["ctrl"]\` | \`map[string]any\` | Control options (e.g. \`map[string]any{"explain": true}\`). |
@@ -325,12 +325,12 @@ fmt.Println(result.(sdk.Entity).Data())
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`go
 result, err := client.${ent.Name}(nil).${'patch' === opname ? 'Patch' : 'Update'}(map[string]any{
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-}, nil)
+${updateLines}}, nil)
 if err != nil {
     panic(err)
 }

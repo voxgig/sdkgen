@@ -325,45 +325,51 @@ let put (node : value) (path : string) (v : value) : unit =
       go next rest in
   go node (String.split_on_char '.' path)
 
+(* A copy of options, changed while a feature list is the map it names. *)
+let changed (opts : value) (change : value -> unit) : value =
+  let out = clone opts in
+  let named item = match Sdk_helpers.getp item "name" with Str n -> Some n | _ -> None in
+  let flist = match getprop_raw out "feature" with List r -> Some !r | _ -> None in
+  (match flist with
+   | Some items ->
+     let fmap = empty_map () in
+     List.iter (fun item -> match named item with
+         | Some name ->
+           let rest = clone item in
+           ignore (delprop rest (Str "name"));
+           Sdk_helpers.setp fmap name rest
+         | None -> ()) items;
+     Sdk_helpers.setp out "feature" fmap
+   | None -> ());
+  change out;
+  (match flist with
+   | Some items ->
+     let fmap = match getprop_raw out "feature" with Map _ as m -> m | _ -> empty_map () in
+     let held name =
+       let item = Sdk_helpers.jo [("name", Str name)] in
+       (match getprop_raw fmap name with
+        | Map _ as given -> List.iter (fun k -> Sdk_helpers.setp item k (getprop_raw given k)) (keysof given)
+        | _ -> ());
+       item in
+     let listed = List.filter_map named items in
+     let kept = List.map (fun item -> match named item with Some n -> held n | None -> item) items in
+     let rest = List.filter (fun n -> not (List.mem n listed)) (keysof fmap) in
+     Sdk_helpers.setp out "feature" (lst (kept @ List.map held rest))
+   | None -> ());
+  out
+
 (* Deepest first, each value leaves the maps it emptied and merges into a map
- * already at its new path. A feature list is moved as the map it names. *)
+ * already at its new path. *)
 let moved (opts : value) (moves : (string * string) list) : value =
   match opts with
   | Map _ when moves <> [] ->
-    let out = clone opts in
-    let named item = match Sdk_helpers.getp item "name" with Str n -> Some n | _ -> None in
-    let flist = match getprop_raw out "feature" with List r -> Some !r | _ -> None in
-    (match flist with
-     | Some items ->
-       let fmap = empty_map () in
-       List.iter (fun item -> match named item with
-           | Some name ->
-             let rest = clone item in
-             ignore (delprop rest (Str "name"));
-             Sdk_helpers.setp fmap name rest
-           | None -> ()) items;
-       Sdk_helpers.setp out "feature" fmap
-     | None -> ());
-    List.iter (fun (from, to_) -> match take out from with Some v -> put out to_ v | None -> ()) moves;
-    (match flist with
-     | Some items ->
-       let fmap = match getprop_raw out "feature" with Map _ as m -> m | _ -> empty_map () in
-       let held name =
-         let item = Sdk_helpers.jo [("name", Str name)] in
-         (match getprop_raw fmap name with
-          | Map _ as given -> List.iter (fun k -> Sdk_helpers.setp item k (getprop_raw given k)) (keysof given)
-          | _ -> ());
-         item in
-       let listed = List.filter_map named items in
-       let kept = List.map (fun item -> match named item with Some n -> held n | None -> item) items in
-       let rest = List.filter (fun n -> not (List.mem n listed)) (keysof fmap) in
-       Sdk_helpers.setp out "feature" (lst (kept @ List.map held rest))
-     | None -> ());
-    out
+    changed opts (fun out ->
+        List.iter (fun (from, to_) -> match take out from with Some v -> put out to_ v | None -> ()) moves)
   | _ -> opts
 
-(* Options a test writes where the generator sets them, at this SDK's model paths. *)
-let at_path (opts : value) : value = moved opts (moves true)
+(* Options a test writes where the generator sets them, at this SDK's model
+ * paths, with nothing added: for a test whose subject is an option left out. *)
+let as_given (opts : value) : value = moved opts (moves true)
 
 (* Options this SDK hands back, where the generator sets them. *)
 let at_home (opts : value) : value = moved opts (moves false)
@@ -384,11 +390,61 @@ let set_of (opts : value) : value =
          | Noval -> ()
          | v -> put scope at (clone v)) (["auth.scheme"; "server.name"; "base"] @ every_slot ())
    | _ -> ());
-  let held = at_home (Sdk_helpers.client_options (Sdk_client.test_with Noval (at_path scope))) in
+  let held = at_home (Sdk_helpers.client_options (Sdk_client.test_with Noval (as_given scope))) in
   let name = Sdk_helpers.getpath_s held "auth.scheme" in
   match List.find_opt (fun set -> veq (Sdk_helpers.getp set "name") name) (sets ()) with
   | Some set -> set
   | None -> Noval
+
+(* The options the model requires, each with the value a test that leaves it out gives. *)
+let asked : option_entry list =
+  List.filter (fun e -> e.oe_example <> Noval) (Array.to_list Sdk_option.entries)
+
+(* Whether a value put at these keys would replace none. *)
+let rec vacant (node : value) (keys : string list) : bool =
+  match node, keys with
+  | Map _, key :: rest ->
+    (match getprop_raw node key with
+     | Noval -> true
+     | held -> rest <> [] && vacant held rest)
+  | _ -> false
+
+(* The options of a client that sets none, read once. *)
+let started : value option ref = ref None
+
+let started_options () : value =
+  match !started with
+  | Some options -> options
+  | None ->
+    let options = Sdk_helpers.client_options (Sdk_client.test ()) in
+    started := Some options;
+    options
+
+let turned_on (opts : value) (name : string) : bool =
+  let keys = String.split_on_char '.' (path_of ("feature." ^ name ^ ".active")) in
+  Sdk_helpers.is_true (match Sdk_option.walk opts keys with
+      | Noval | Null -> Sdk_option.walk (started_options ()) keys
+      | own -> own)
+
+(* Options at their paths, with the example of each required one a live client
+ * lacks: a feature's only where they, or the model, turn the feature on, and
+ * for the scheme the set their own credential chooses. *)
+let filled (opts : value) : value =
+  if asked = [] then opts else
+    changed (match opts with Map _ -> opts | _ -> empty_map ()) (fun out ->
+        let on id = Sdk_helpers.is_true (Sdk_option.walk out (String.split_on_char '.' (path_of id))) in
+        if not (on "test.active" || on "feature.test.active") then
+          List.iter (fun e ->
+              if vacant out e.oe_keys
+              && (match e.oe_feature with Some name -> turned_on out name | None -> true) then
+                let set = if e.oe_id = "auth.scheme" then set_of (at_home out) else Noval in
+                put out e.oe_path (match Sdk_helpers.getp set "name" with
+                    | Str name when name <> "" -> Str name
+                    | _ -> clone e.oe_example)) asked)
+
+(* Options a test writes where the generator sets them, at this SDK's model
+ * paths, with each one this SDK requires that the test leaves out. *)
+let at_path (opts : value) : value = filled (as_given opts)
 
 (* The scheme of the set a client of these options sends, where that set holds
  * one, as the config's schemes list it; Noval otherwise. *)
@@ -429,6 +485,73 @@ let auth_off () : value = Sdk_helpers.jo [("active", Bool false)]
 let placing = ["apikey"; "bearer"; "basic"]
 let raw = ["apikey"; "bearer"]
 
+let where_of (scheme : value) : string =
+  match Sdk_helpers.getpath_s scheme "auth.in" with Str w when w <> "" -> w | _ -> "header"
+
+(* The name a scheme sends under, which the config omits where it is the default. *)
+let sent_as (scheme : value) : string =
+  match Sdk_helpers.getpath_s scheme "auth.name" with Str n when n <> "" -> n | _ -> "Authorization"
+
+let sent_at (scheme : value) : string * string =
+  let where = where_of scheme and name = sent_as scheme in
+  (where, if "header" = where then String.lowercase_ascii name else name)
+
+let scheme_at (where : string) (name : string) : value =
+  Sdk_helpers.jo [("auth", Sdk_helpers.jo [("in", Str where); ("name", Str name)])]
+
+(* The schemes of a set that place a credential, where a signer signs. *)
+let placers (set : value) : value list =
+  List.filter (fun s -> Sdk_helpers.getp s "kind" <> Str "hmac") (schemes_of set)
+
+(* Whether a scheme of each of these lists sends its credential under one name. *)
+let shares_name (ours : value list) (others : value list) : bool =
+  List.exists (fun s -> List.mem (sent_at s) (List.map sent_at others)) ours
+
+(* A header name in lower case, and with its first letter upper case. *)
+let spellings (name : string) : string list =
+  let lower = String.lowercase_ascii name in
+  [lower; String.capitalize_ascii lower]
+
+(* The options that set a value under a scheme's name for every call: a header
+ * or a cookie, in each spelling of the header, or a parameter's default. *)
+let ways (scheme : value) (v : string) : (string * value) list =
+  let name = sent_as scheme in
+  let spelled header text =
+    List.map (fun own -> ("headers", Sdk_helpers.jo [(own, Str text)])) (spellings header) in
+  match where_of scheme with
+  | "query" -> [("params", Sdk_helpers.jo [(name, Str v)])]
+  | "cookie" -> spelled "cookie" ("theme=dark; " ^ name ^ "=" ^ v)
+  | _ -> spelled name v
+
+let shown_way ((at, v) : string * value) : string = at ^ " " ^ stringify v
+
+(* The headers of a request, as spelled. *)
+let header_pairs (headers : value) : (string * string) list =
+  List.map (fun (name, v) -> (name, match v with Str s -> s | v -> stringify v)) (entries_of headers)
+
+(* What a request carries under a scheme's name where the scheme sends it, every
+ * copy joined, so one still holding a refused credential fails. *)
+let found_at (url : string) (headers : (string * string) list) (scheme : value) : string option =
+  let (where, name) = sent_at scheme in
+  let parted sep text = match String.index_opt text sep with
+    | Some at -> (String.sub text 0 at, String.sub text (at + 1) (String.length text - at - 1))
+    | None -> (text, "") in
+  let held header = List.filter_map (fun (key, v) ->
+      if String.lowercase_ascii key = header then Some v else None) headers in
+  let found = match where with
+    | "query" ->
+      List.filter_map (fun pair ->
+          let (key, v) = parted '=' pair in
+          if Sdk_helpers.pct_decode key = name then Some (Sdk_helpers.pct_decode v) else None)
+        (String.split_on_char '&' (snd (parted '?' url)))
+    | "cookie" ->
+      List.filter_map (fun piece ->
+          let (key, v) = parted '=' (String.trim piece) in
+          if key = name then Some v else None)
+        (List.concat_map (String.split_on_char ';') (held "cookie"))
+    | _ -> held name in
+  if [] = found then None else Some (String.concat ", " found)
+
 (* Why a test of where the credential goes skips: no scheme places one where
  * the client signs, or each that does encodes the key a raw case sends as given. *)
 let unkeyed =
@@ -454,12 +577,10 @@ let pin (given : value) (kinds : string list) (from : string list) : value optio
   let alone = List.filter_map (fun set -> match schemes_of set with
       | [one] -> Some (Sdk_helpers.getp one "name")
       | _ -> None) (sets ()) in
-  let where s = match Sdk_helpers.getp (Sdk_helpers.getp s "auth") "in" with
-    | Str w when w <> "" -> w | _ -> "header" in
-  let primary = match schemes with s :: _ -> where s | [] -> "header" in
+  let primary = match schemes with s :: _ -> where_of s | [] -> "header" in
   match List.find_opt (fun s ->
       List.mem (kind_of_scheme s) kinds && List.exists (veq (Sdk_helpers.getp s "name")) alone
-      && where s = primary) schemes with
+      && where_of s = primary) schemes with
   | None -> None
   | Some scheme ->
     let values = List.map (fun id -> take given (id_home id)) from in

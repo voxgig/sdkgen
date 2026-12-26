@@ -240,7 +240,7 @@
     out))
 
 (defn- slot-header [headers name]
-  (str/trim (str (or (some (fn [item] (when (= name (str/lower-case (str (vs/getprop item 0)))) (vs/getprop item 1)))
+  (str/trim (str (or (some (fn [item] (when (= name (core/lower (str (vs/getprop item 0)))) (vs/getprop item 1)))
                            (or (vs/items headers) []))
                      ""))))
 
@@ -690,7 +690,7 @@
       (when (vs/ismap headers)
         (let [v (atom nil)]
           (doseq [item (or (vs/items headers) [])]
-            (when (= (str/lower-case (str (vs/getprop item 0))) "retry-after")
+            (when (= (core/lower (str (vs/getprop item 0))) "retry-after")
               (reset! v (vs/getprop item 1))))
           (when (some? @v)
             (retry-after-value (str @v) (System/currentTimeMillis))))))))
@@ -740,7 +740,8 @@
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
                     (let [entry (vs/jm "attempt" (inc attempt)
                                        "status" (when (vs/ismap res) (vs/getprop res "status"))
-                                       "error" (when (some? err) (core/err-msg err)) "wait" wait)]
+                                       "error" (when (some? err) (core/ucall ctx :clean (core/err-msg err)))
+                                       "wait" wait)]
                       (locking fa
                         (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                           (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
@@ -890,7 +891,7 @@
 
 (defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret headers]
   (let [pairs (if (instance? java.util.Map headers)
-                (sort (keep (fn [[k v]] (when-let [t (cache-header-text v)] [(str/lower-case (str k)) t]))
+                (sort (keep (fn [[k v]] (when-let [t (cache-header-text v)] [(core/lower (str k)) t]))
                             (seq ^java.util.Map headers)))
                 [])
         mac (doto (javax.crypto.Mac/getInstance "HmacSHA256") (.init secret))]
@@ -901,7 +902,7 @@
 ;; The configured ttl capped by the response's Cache-Control; zero when the
 ;; response may not be stored.
 (defn- cache-lifetime [headers ttl]
-  (let [control (str/lower-case (or (some (fn [[k v]] (when (= "cache-control" (str/lower-case (str k))) (cache-header-text v)))
+  (let [control (core/lower (or (some (fn [[k v]] (when (= "cache-control" (core/lower (str k))) (cache-header-text v)))
                                           (when (instance? java.util.Map headers) (seq ^java.util.Map headers)))
                                     ""))
         directives (map str/trim (str/split control #","))]
@@ -939,7 +940,7 @@
         json? (fn [res]
                 (let [h (vs/getprop res "headers")
                       type (or (when (vs/ismap h)
-                                 (some (fn [item] (when (= "content-type" (str/lower-case (str (vs/getprop item 0))))
+                                 (some (fn [item] (when (= "content-type" (core/lower (str (vs/getprop item 0))))
                                                     (str (vs/getprop item 1))))
                                        (or (vs/items h) [])))
                                "")]
@@ -976,7 +977,7 @@
                                                                       (= scope collection))))
                                                     store)))))))
         through (fn [ctx url fetchdef inner]
-                  (let [method (str/upper-case (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
+                  (let [method (core/upper (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
                         methods (or (opt fa "methods") (vs/jt "GET"))]
                     (cond
                       (some #(= % method) (vec methods))
@@ -1034,15 +1035,15 @@
         mutating? (fn [ctx]
                     (let [methods (or (opt fa "methods") (vs/jt "POST" "PUT" "PATCH" "DELETE"))
                           spec (core/oget ctx :spec)
-                          method (if (and spec (core/oget spec :method)) (str/upper-case (str (core/oget spec :method))) "")]
+                          method (if (and spec (core/oget spec :method)) (core/upper (str (core/oget spec :method))) "")]
                       (if (and (seq method) (some #(= % method) (vec methods))) true
                           (let [opname (when (core/oget ctx :op) (core/op-name (core/oget ctx :op)))
                                 ops (or (opt fa "ops") (vs/jt "create" "update" "remove"))]
                             (boolean (some #(= % opname) (vec ops)))))))
         existing (fn [headers header]
-                   (let [lower (str/lower-case header) v (atom nil)]
+                   (let [lower (core/lower header) v (atom nil)]
                      (doseq [item (or (vs/items headers) [])]
-                       (when (= (str/lower-case (str (vs/getprop item 0))) lower) (reset! v (vs/getprop item 1))))
+                       (when (= (core/lower (str (vs/getprop item 0))) lower) (reset! v (vs/getprop item 1))))
                      @v))
         genkey (fn []
                  (let [kg (opt fa "keygen")]
@@ -1074,9 +1075,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- header-of [headers name]
-  (let [lower (str/lower-case name) v (atom nil)]
+  (let [lower (core/lower name) v (atom nil)]
     (doseq [item (or (vs/items headers) [])]
-      (when (= (str/lower-case (str (vs/getprop item 0))) lower) (reset! v (vs/getprop item 1))))
+      (when (= (core/lower (str (vs/getprop item 0))) lower) (reset! v (vs/getprop item 1))))
     @v))
 
 (defn- to-num [v]
@@ -1096,7 +1097,7 @@
                 (or (some? (re-find paging-origin nxt)) (str/starts-with? nxt "/"))))))
 
 (defn- paging-origin-of [text]
-  (str/lower-case (or (when (string? text) (re-find paging-origin text)) "")))
+  (core/lower (or (when (string? text) (re-find paging-origin text)) "")))
 
 (defn- paging-foreign? [link base]
   (let [origin (paging-origin-of link)]
@@ -1782,11 +1783,11 @@
         ;; the feature's own `redact` list ADDS header names on top of them.
         redact (fn [ctx headers]
                  (if (nil? headers) (vs/jm)
-                     (let [pset (into #{} (map (fn [p] (str/lower-case (str p))) (vec (or (opt fa "redact") []))))
+                     (let [pset (into #{} (map (fn [p] (core/lower (str p))) (vec (or (opt fa "redact") []))))
                            out (vs/jm)]
                        (doseq [item (or (vs/items headers) [])]
                          (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-                           (.put ^java.util.Map out k (if (contains? pset (str/lower-case (str k))) "[redacted]" v))))
+                           (.put ^java.util.Map out k (if (contains? pset (core/lower (str k))) "[redacted]" v))))
                        (core/ucall ctx :clean out))))
         tracing? (fn [] (true? (opt fa "trace")))
         ;; Names, never values: bounded whatever the call carries.
@@ -1967,8 +1968,8 @@
                              s (str (subs kind 0 1) "-" (h) (h) (h))]
                          (subs s 0 (min 20 (count s)))))))
         setk (fn [headers name value]
-               (let [lower (str/lower-case name)]
-                 (when-not (some (fn [k] (= (str/lower-case (str k)) lower)) (or (vs/keysof headers) []))
+               (let [lower (core/lower name)]
+                 (when-not (some (fn [k] (= (core/lower (str k)) lower)) (or (vs/keysof headers) []))
                    (.put ^java.util.Map headers name value))))]
     (swap! fa assoc :session "" :requests 0)
     (swap! fa assoc
@@ -2074,7 +2075,7 @@
                           (if (and (= k "headers") (vs/ismap v))
                             (let [headers (vs/jm)]
                               (doseq [hitem (or (vs/items v) [])]
-                                (.put ^java.util.Map headers (str/lower-case (str (vs/getprop hitem 0))) (vs/getprop hitem 1)))
+                                (.put ^java.util.Map headers (core/lower (str (vs/getprop hitem 0))) (vs/getprop hitem 1)))
                               (.put ^java.util.Map out "headers" headers))
                             (.put ^java.util.Map out k v)))))
                     out))
@@ -2246,7 +2247,7 @@
         ;; One validate call. Errors are COLLECTED, never thrown: vs/validate
         ;; throws on the first failure unless given an `errs` list, and a
         ;; caller fixing a payload wants every problem with it, not the first.
-        check (fn [ctx data spec direction]
+        check (fn [ctx data spec direction prior]
                 (let [errs (vs/jt)]
                   (try
                     (vs/validate data spec (vs/jm "errs" errs))
@@ -2257,15 +2258,17 @@
                       ;; let `mode` decide.
                       (when (zero? (vs/size errs))
                         (.add ^java.util.List errs (str (.getMessage e))))))
-                  (let [msgs (mapv str (vec errs))
+                  (let [msgs (into (vec prior) (map str (vec errs)))
                         cb (opt fa "onInvalid")]
                     (when (and (seq msgs) (fn? cb))
                       ;; A callback receiving every failure, whatever `mode`
                       ;; does with it, so a client can log or count invalid
                       ;; payloads without changing what the SDK returns.
                       (try
-                        (cb (vs/jm "entity" (entname ctx) "op" (opname ctx)
-                                   "direction" direction "errs" errs "data" data))
+                        (cb (core/ucall ctx :clean
+                                        (vs/jm "entity" (entname ctx) "op" (opname ctx)
+                                               "direction" direction
+                                               "errs" (apply vs/jt msgs) "data" data)))
                         (catch RuntimeException _e nil)))
                     msgs)))
         ;; The payload an operation is about to send.
@@ -2327,7 +2330,7 @@
                      opspec (mget (mget (espec ctx) "op") op)]
                  (when (some? opspec)
                    (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op))
-                         errs (into contenterrs (check ctx data checked "request"))]
+                         errs (check ctx data checked "request" contenterrs)]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"
                                                  (str "Invalid " op " request for entity \""
@@ -2364,7 +2367,7 @@
                                         ;; wants a record must not pass
                                         ;; silently.
                                         (check ctx (validate-unwrap record)
-                                               dataspec "response")))
+                                               dataspec "response" [])))
                                     records))]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"
@@ -2403,7 +2406,7 @@
     (or (:path (core/OPTION id)) id)))
 
 (defn- hmac-header-value [headers name]
-  (or (some (fn [[k v]] (when (= name (core/fold-name k)) (if (nil? v) "" (str v))))
+  (or (some (fn [[k v]] (when (= name (core/lower k)) (if (nil? v) "" (str v))))
             (when (instance? java.util.Map headers) (seq headers)))
       ""))
 
@@ -2416,7 +2419,7 @@
           (and (instance? clojure.lang.IDeref spec) (instance? java.io.InputStream (:body @spec))))
       "stream"
       (or (= "multipart" (vs/getpath (core/oget ctx :point) "body.kind"))
-          (str/starts-with? (str/lower-case (hmac-header-value (mget fetchdef "headers") "content-type"))
+          (str/starts-with? (core/lower (hmac-header-value (mget fetchdef "headers") "content-type"))
                             "multipart/"))
       "multipart"
       (nil? body) (byte-array 0)
@@ -2474,7 +2477,7 @@
   (let [out (vs/jm)]
     (when (instance? java.util.Map headers)
       (doseq [[k v] headers]
-        (when (not= name (core/fold-name k)) (.put ^java.util.Map out (str k) v))))
+        (when (not= name (core/lower k)) (.put ^java.util.Map out (str k) v))))
     (.put ^java.util.Map out name value)
     out))
 
@@ -2521,7 +2524,7 @@
                         query (or (.getRawQuery at) "")
                         seam-nonce (when testmode (core/option ctx (core/OPTION "system.nonce")))
                         seam-now (when testmode (core/option ctx (core/OPTION "system.now")))
-                        values {"method" (str/upper-case (let [m (mget fetchdef "method")] (if (string? m) m "GET")))
+                        values {"method" (core/upper (let [m (mget fetchdef "method")] (if (string? m) m "GET")))
                                 "path" (str path (when (and (= "path+query" (mget fmt "path")) (not= "" query))
                                                    (str "?" query)))
                                 "query" query
@@ -2563,7 +2566,7 @@
                           (when (and (instance? java.util.Map cfg)
                                      (not (core/ucall ctx :clean-secret header "")))
                             (.add ^java.util.List (mget cfg "keys")
-                                  (str/lower-case (str/replace header #"[-_]" "")))))
+                                  (core/lower (str/replace header #"[-_]" "")))))
                         (wrap-fetcher! ctx (fn [fctx url fd inner] (sign fctx url fd inner)))
                         ;; The base transport asks it to sign each redirect hop it follows itself:
                         ;; the signed definition, or the refusal's [nil err].

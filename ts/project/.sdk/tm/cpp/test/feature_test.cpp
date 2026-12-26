@@ -375,6 +375,20 @@ static void retry_retriesTransportErrorThenReturnsIt() {
   ASSERT_EQ(*n, 3, "expected 3 attempts");
 }
 
+static void retry_theRecordMasksASecretItsErrorQuotes() {
+  if (!have({"retry"})) return;
+  const std::string secret = "sk-retry-secret-0123456789";
+  FetcherFn server = [secret](CtxPtr ctx, const std::string& url, const Value&) -> Value {
+    throw ctx->makeError("boom", "no answer from " + url + "?key=" + secret);
+  };
+  auto rf = std::make_shared<RetryFeature>();
+  auto h = fhMakeOpts(fhMap({{"clean", fhMap({{"values", vlist({Value(secret)})}})}}), server,
+    {FF(rf, fhMap({{"retries", Value(1)}, {"minDelay", Value(0)}}))});
+  h->op(fhOp("load"));
+  const std::string kept = vs::jsonify(rf->retries, 0);
+  ASSERT_TRUE(kept.find("?key=[redacted]") != std::string::npos, "expected the secret masked, got " + kept);
+}
+
 static void retry_retriesNilTransportResult() {
   if (!have({"retry"})) return;
   auto n = std::make_shared<int>(0);
@@ -467,6 +481,23 @@ static void timeout_msZeroDisables() {
   if (!have({"timeout"})) return;
   auto h = fhMake(nullptr, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(0)}}))});
   ASSERT_TRUE(h->op(fhOp("load")).ok, "expected success");
+}
+
+// Many locales write 1.25 as 1,25, and read 1.25 as 1.
+static void cost_fractionsHaveAPoint() {
+  if (!have({"cost"})) return;
+  FetcherFn server = [](CtxPtr, const std::string&, const Value&) -> Value {
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"x-cost", Value("1.25")}}));
+  };
+  auto h = fhMake(server, {FF(std::make_shared<CostFeature>(), fhMap({{"header", Value("x-cost")},
+      {"perUnit", Value(1)}, {"budget", Value(2.5)}, {"onBudget", Value("deny")}}))});
+  h->op(fhOp("load"));
+  h->op(fhOp("load"));
+  FhOpResult res = h->op(fhOp("load"));
+  ASSERT_EQ(fhErrCode(res.err), std::string("cost_budget"), "expected the third call to be refused");
+  ASSERT_TRUE(res.err && std::string::npos !=
+      std::string(res.err->msg).find("Cost budget of 2.5 USD is spent (2.5 USD used)"),
+      "expected the refusal to name both amounts");
 }
 
 // The attempt the deadline gave up on is priced with no answer to read.
@@ -1854,13 +1885,15 @@ static void transfer_validateBinaryContent() {
   auto h = fhMake(nullptr, {FF(vf, fhMap({}))});
   Value seen = vlist();
   vf->onInvalid = [seen](const Value& report) { seen.as_list()->push_back(report); };
+  Value title = Value("t");
   auto check = [&](bool open, Value lifted, std::shared_ptr<BinarySources> given) -> SdkErrorPtr {
     Value fields = fhMap({{"title", Value("`$STRING`")}, {"audio", Value("`$STRING`")}});
     if (open) map_put(fields, "`$OPEN`", Value(true));
     vf->spec = fhMap({{"episode", fhMap({{"op", fhMap({{"create", fields}})}})}});
     CtxSpec cs;
     cs.setOpname("create");
-    cs.reqdata = fhMap({{"title", Value("t")}});
+    cs.reqdata = fhMap({{"title", title}});
+    if (open) map_put(cs.reqdata, "password", Value("hunter22"));
     CtxPtr ctx = h->utility->makeContext(cs, h->rootctx);
     ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("episode")}, {"name", Value("create")},
       {"input", Value("data")}}));
@@ -1880,6 +1913,22 @@ static void transfer_validateBinaryContent() {
     std::string::npos != f3->msg.find("audio to be file content"), "F3: a number is not content");
   ASSERT_NOTNULL(check(true, vmap(), nullptr), "F4: audio is required");
   ASSERT_TRUE(std::string::npos == vs::jsonify(seen, 0).find("SECRET-AUDIO"), "F5: onInvalid never sees content");
+
+  for (const char* mode : {"throw", "report"}) {
+    for (int count = 1; count <= 2; count++) {
+      vf->mode = mode;
+      title = 1 == count ? Value("t") : Value(5);
+      seen.as_list()->clear();
+      SdkErrorPtr err = check(true, fhMap({{"audio", Value(7)}}), nullptr);
+      ASSERT_TRUE((nullptr == err) == ("report" == vf->mode), "F6: the mode decides the call");
+      ASSERT_EQ((int) seen.as_list()->size(), 1, "F6: onInvalid hears of a wrong file once");
+      const Value report = (*seen.as_list())[0];
+      const List& errs = *getp(report, "errs").as_list();
+      ASSERT_EQ((int) errs.size(), count, "F6: with every error of the call");
+      ASSERT_TRUE(std::string::npos != as_str(errs[0]).find("audio to be file content"), "F6: the file's first");
+      ASSERT_TRUE("[redacted]" == as_str(getp(getp(report, "data"), "password")), "F6: and a masked record");
+    }
+  }
 }
 
 static void transfer_liftRefusesASourceInAPlainField() {
@@ -1931,6 +1980,7 @@ int main() {
   T_RUN(retry_givesUpAfterBudget);
   T_RUN(retry_doesNotRetryNonRetryableStatus);
   T_RUN(retry_retriesTransportErrorThenReturnsIt);
+  T_RUN(retry_theRecordMasksASecretItsErrorQuotes);
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
   T_RUN(retry_inactiveDoesNotWrap);
@@ -1946,6 +1996,7 @@ int main() {
   T_RUN(timeout_fastRequestPasses);
   T_RUN(timeout_msZeroDisables);
   T_RUN(timeout_costNamesTheSourceOfAnAnsweredAttempt);
+  T_RUN(cost_fractionsHaveAPoint);
   T_RUN(timeout_inactiveDoesNotWrap);
 
   T_RUN(ratelimit_throttlesOnceBurstSpent);

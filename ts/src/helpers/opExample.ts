@@ -5,6 +5,7 @@ import {
   ownPoint, selectablePoints, withMore,
 } from './opShape'
 import type { OpShapeItem } from './opShape'
+import { isCredentialArg } from './sentArg'
 import { pointSegments, pointTerminalParam } from './pointPath'
 import { entityListVar, exampleVarName } from './naming'
 import { stringLiteral } from './sourcestring'
@@ -52,11 +53,12 @@ function requiredItems(ent: any, op: string): any[] {
 
 
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
-// A member the model only assumes is never shown as part of the request.
+// A member the model only assumes, and the client's own credential, are never shown.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const needed = requiredItems(ent, op)
   const required = new Set(needed.map((it: any) => it.name))
-  return withMore(opRequestShape(ent, op).items.filter((it: OpShapeItem) => !it.assumed)
+  return withMore(opRequestShape(ent, op).items
+    .filter((it: OpShapeItem) => !it.assumed && !it.credential)
     .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried))
 }
 
@@ -219,7 +221,7 @@ function ownRouteParam(ent: any): string | undefined {
     if (pointTerminalParam(pt)) {
       return lastInPath(pt)
     }
-    const query = (activeArgs(pt?.g).query || []).filter((q: any) => true === q.r)
+    const query = (activeArgs(pt?.g).query || []).filter((q: any) => true === q.r && !isCredentialArg(q))
     if (1 === query.length) {
       return query[0].n
     }

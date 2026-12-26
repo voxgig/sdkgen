@@ -76,13 +76,10 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
-  const body = (cookie ? `const cookieHeader = "cookie"
-
-` : '') + `type placement struct {
-	where    string
-	declared string
-	name     string
-	prefix   string
+  const body = `type placement struct {
+	where  string
+	name   string
+	prefix string
 }
 
 type sentCredential struct {
@@ -106,8 +103,7 @@ func placementOf(ctx *core.Context, scheme map[string]any, lone bool) placement 
 		return name
 	}
 	declared, _ := auth["name"].(string)
-	at := placement{where: where, declared: fold(declared)}
-	at.name = at.declared
+	at := placement{where: where, name: fold(declared)}
 	prefix := auth["prefix"]
 	if lone {
 		if asked, ok := core.Option(ctx, core.OPTION["auth.name"]).(string); ok && "" != asked {
@@ -119,40 +115,23 @@ func placementOf(ctx *core.Context, scheme map[string]any, lone bool) placement 
 	return at
 }
 
-// Sets the credential under a name, or with none removes it.
-func place(ctx *core.Context, where string, name string, value any) {
+// Sets the credential under a name.
+func place(ctx *core.Context, where string, name string, value string) {
 	spec := ctx.Spec
 ${query ? `
 	if "query" == where {
-		if nil == value {
-			delete(spec.Query, name)
-		} else {
-			spec.Query[name] = value
-		}
+		spec.Query[name] = value
 		return
 	}
 ` : ''}${cookie ? `
 	// A cookie has no header of its own: its pair sits in the cookie header.
 	if "cookie" == where {
-		kept := []string{}
-		if existing, ok := spec.Headers[cookieHeader].(string); ok && "" != existing {
-			kept = cookieKeep(existing, map[string]bool{name: true})
-		}
-		if text, ok := value.(string); ok {
-			kept = append(kept, name+"="+text)
-		}
-		if 0 == len(kept) {
-			delete(spec.Headers, cookieHeader)
-		} else {
-			spec.Headers[cookieHeader] = strings.Join(kept, "; ")
-		}
+		SetCookies(spec.Headers, append(SentCookies(spec.Headers, name), name+"="+value))
 		return
 	}
 ` : ''}
 	core.DropHeaders(spec.Headers, strings.ToLower(name))
-	if nil != value {
-		spec.Headers[name] = value
-	}
+	spec.Headers[name] = value
 }
 
 // What a scheme sends from the options. The secrets feature resolves at the
@@ -186,16 +165,16 @@ func optionValue(ctx *core.Context, id string) any {
 	return core.Option(ctx, core.OPTION[id])
 }
 
-// Whether one of these lower-case header names is one the scheme sends under.
+// Whether one of these names is one the scheme sends under.
 func carries(ctx *core.Context, scheme map[string]any, lone bool, names []string) bool {
-	return slices.ContainsFunc(SchemeHeaders(ctx, []map[string]any{scheme}, lone),
+	return slices.ContainsFunc(SchemeNames(ctx, []map[string]any{scheme}, lone),
 		func(name string) bool { return slices.Contains(names, name) })
 }
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later and
 // perhaps on another thread.
 func credentialMark(ctx *core.Context, set map[string]any, lacking []map[string]any,
@@ -259,24 +238,8 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	schemes := core.SetSchemes(set)
 	lone := 1 == len(schemes)
 	off := false == core.Option(ctx, core.OPTION["auth.active"])
-	own := OwnHeaders(ctx)
-	registerHeaders(ctx)
-${query || cookie ? `
-	// Every query parameter and cookie the API's first set and this set send
-	// under is this step's, and what it does not send there goes: a credential
-	// left under one would travel beside the set's.
-	first := []map[string]any{}
-	if sets, _ := ctx.Config["sets"].([]any); 0 < len(sets) {
-		first = core.SetSchemes(core.ToMapAny(sets[0]))
-	}
-	for i, scheme := range append(first, schemes...) {
-		at := placementOf(ctx, scheme, lone && len(first) <= i)
-		if "header" != at.where {
-			place(ctx, at.where, at.declared, nil)
-			place(ctx, at.where, at.name, nil)
-		}
-	}
-` : ''}
+	own := OwnNames(ctx)
+
 	// A client with auth switched off sends no credential, and is marked
 	// before its set is read.
 	marked := off
@@ -285,7 +248,7 @@ ${query || cookie ? `
 	lacking := []map[string]any{}
 	feature := ""
 	for _, scheme := range schemes {
-		// A call's own header under the scheme's name is its credential.
+		// What a call passes itself under the scheme's name is its credential.
 		ownCarries := carries(ctx, scheme, lone, own)
 		if off {
 			if !ownCarries {
@@ -331,13 +294,13 @@ ${query || cookie ? `
 	}
 
 	if signed || 0 < len(sends) {
-		DropCallerHeaders(ctx, spec.Headers, own, lacking)
+		for _, name := range DropCaller(ctx, spec.Headers, own, lacking) {
+			delete(spec.Query, name)
+		}
 	}
-	// What the caller's own headers carry, read before the credentials go in.
-	carried := []string{}
-	for key := range spec.Headers {
-		carried = append(carried, strings.ToLower(key))
-	}
+	// What the caller set carries, read before the credentials go in.
+	registerCaller(ctx, own)
+	carried := sentNames(ctx)
 	for _, send := range sends {
 		place(ctx, send.at.where, send.at.name, send.value)
 	}

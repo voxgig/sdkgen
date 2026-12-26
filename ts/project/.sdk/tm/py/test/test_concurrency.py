@@ -311,7 +311,9 @@ class TestConcurrency:
             client = _feature_client(name, run)
             # A feature can refuse a request by its shape, as validate refuses
             # a list missing a required parameter: list an entity it accepts.
-            lister = _lister(_feature_client(name, {"options": run.get("options")}))
+            # The limit of a slow run is left out, as a busy machine passes it.
+            probed = {} if "slow" == run.get("answer") else run.get("options")
+            lister = _lister(_feature_client(name, {"options": probed}))
             if lister is None:
                 print("features: no entity lists with %s active" % name)
                 continue

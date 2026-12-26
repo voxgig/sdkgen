@@ -67,7 +67,6 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
-  const cleared = query || cookie
 
   return `// prepare_auth utility (mirrors utility/PrepareAuthUtility.ts).
 //
@@ -80,15 +79,12 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-${cookie ? `
-#define COOKIE_HEADER "cookie"
-` : ''}
+
 // Where a scheme sends its credential, under what name, and the value sent
 // there, NULL until this step has one; each but where is malloc'd.
 typedef struct Placement {
   const char* where;
-${cleared ? `  char* declared;
-` : ''}  char* name;
+  char* name;
   char* prefix;
   char* value;
 } Placement;
@@ -127,39 +123,31 @@ static Placement placement(Context* ctx, voxgig_value* scheme, bool lone) {
   const char* declared = text(auth, "name");
   const char* name = voxgig_is_string(asked) && '\\0' != voxgig_as_string(asked)[0]
     ? voxgig_as_string(asked) : declared;
-${cleared ? `  at.declared = strdup(declared);
-` : ''}  at.name = fold ? header_lower(name) : strdup(name);
+  at.name = fold ? header_lower(name) : strdup(name);
   at.prefix = strdup(voxgig_is_string(prefix) ? voxgig_as_string(prefix) : "");
   at.value = NULL;
   return at;
 }
 
 static void placement_free(Placement* at) {
-${cleared ? `  free(at->declared);
-` : ''}  free(at->name);
+  free(at->name);
   free(at->prefix);
   free(at->value);
 }
-${cookie ? COOKIE_HELPER : ''}
-// Sets the credential under a name, or with none removes it. False only when
-// the cookie header could not be allocated.
-static bool place(Spec* spec, const char* where, const char* name, const char* value) {
-${query ? `  if (0 == strcmp("query", where)) {
-    if (NULL == value) {
-      voxgig_value* k = voxgig_new_string(name);
-      voxgig_delprop(spec->query, k);
-      voxgig_release(k);
-    } else {
-      setp(spec->query, name, v_str(value));
-    }
-    return true;
+
+// Sets the credential where its scheme places it.
+static void place(Spec* spec, const Placement* at) {
+${query ? `  if (0 == strcmp("query", at->where)) {
+    setp(spec->query, at->name, v_str(at->value));
+    return;
   }
 ` : ''}${cookie ? `  // A cookie has no header of its own: its pair sits in the cookie header.
-  if (0 == strcmp("cookie", where)) return auth_cookie_set(spec->headers, name, value);
-` : ''}${cleared ? '' : `  (void)where;
-`}  drop_header(spec->headers, name);
-  if (NULL != value) setp(spec->headers, name, v_str(value));
-  return true;
+  if (0 == strcmp("cookie", at->where)) {
+    set_cookie(spec->headers, at->name, at->value);
+    return;
+  }
+` : ''}  drop_header(spec->headers, at->name);
+  setp(spec->headers, at->name, v_str(at->value));
 }
 
 // A record's option. Where ts reads the secrets feature's value first, here
@@ -196,12 +184,12 @@ static char* credential(Context* ctx, voxgig_value* scheme) {${spec.basic ? `
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later and
 // perhaps on another thread.
 static void credential_mark(Context* ctx, voxgig_value* set, voxgig_value** lacking,
-                            size_t nlacking, const HeaderNames* carried, const char* feature) {
+                            size_t nlacking, const voxgig_strvec* carried, const char* feature) {
   if (secrets_active(ctx)) return;
   bool lone = 1 == count_of(getp(set, "scheme"));
   voxgig_value** missing = (voxgig_value**)calloc(nlacking + 1, sizeof(voxgig_value*));
@@ -261,28 +249,8 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
   bool lone = 1 == n;
   voxgig_value* active = option_value(ctx, option_entry("auth.active"));
   bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
-  HeaderNames own = own_headers(ctx);
-  register_headers(ctx);
-${cleared ? `
-  // Every query parameter and cookie the API's first set and this set send
-  // under is this step's, and what it does not send there goes: a credential
-  // left under one would travel beside the set's.
-  voxgig_value* sets = getp(ctx->config, "sets");
-  voxgig_value* each[2] = { 0 < count_of(sets) ? getp(item_of(sets, 0), "scheme") : NULL, schemes };
-  for (int pass = 0; pass < 2; pass++) {
-    for (size_t i = 0; i < count_of(each[pass]); i++) {
-      Placement at = placement(ctx, item_of(each[pass], i), lone && 1 == pass);
-      bool ok = 0 == strcmp("header", at.where) ||
-        (place(spec, at.where, at.declared, NULL) && place(spec, at.where, at.name, NULL));
-      placement_free(&at);
-      if (!ok) {
-        header_names_free(&own);
-        *err = context_make_error(ctx, "auth_alloc", "Could not allocate the cookie header.");
-        return NULL;
-      }
-    }
-  }
-` : ''}
+  voxgig_strvec own = own_names(ctx);
+
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
   bool marked = off;
@@ -294,7 +262,7 @@ ${cleared ? `
   const char* feature = NULL;
   for (size_t i = 0; i < n; i++) {
     voxgig_value* scheme = item_of(schemes, i);
-    // A call's own header under the scheme's name is its credential.
+    // What a call passes itself under the scheme's name is its credential.
     bool owned = scheme_carried(ctx, scheme, lone, &own);
     if (off) {
       if (!owned) lacking[nlacking++] = scheme;
@@ -328,24 +296,31 @@ ${cleared ? `
     free(cred);
   }
 
-  if (signing || 0 < nsends) drop_caller_headers(ctx, spec->headers, &own, lacking, nlacking);
-  // What the caller's own headers carry, read before the credentials go in.
-  HeaderNames carried = { NULL, 0 };
-  voxgig_map* hm = v_is_map(spec->headers) ? voxgig_as_map(spec->headers) : NULL;
-  for (size_t i = 0; NULL != hm && i < hm->len; i++) header_names_add(&carried, hm->entries[i].key);
+  if (signing || 0 < nsends) {
+    voxgig_strvec gone = drop_caller(ctx, spec->headers, &own, lacking, nlacking);
+    for (size_t i = 0; i < gone.len; i++) {
+      voxgig_value* key = voxgig_new_string(gone.data[i]);
+      voxgig_delprop(spec->query, key);
+      voxgig_release(key);
+    }
+    voxgig_strvec_free(&gone);
+  }
+  // What the caller set carries, read before the credentials go in.
+  register_caller(ctx, &own);
+  voxgig_strvec carried = sent_names(ctx);
 
   bool placed = true;
   for (size_t i = 0; i < nsends; i++) {
-    Placement* at = &sends[i];
-    placed = placed && NULL != at->value && place(spec, at->where, at->name, at->value);
-    placement_free(at);
+    placed = placed && NULL != sends[i].value;
+    if (placed) place(spec, &sends[i]);
+    placement_free(&sends[i]);
   }
 
   if (marked) credential_mark(ctx, set, lacking, nlacking, &carried, feature);
   free(sends);
   free(lacking);
-  header_names_free(&own);
-  header_names_free(&carried);
+  voxgig_strvec_free(&own);
+  voxgig_strvec_free(&carried);
   if (!placed) {
     *err = context_make_error(ctx, "auth_alloc", "Could not allocate the credential.");
     return NULL;
@@ -354,52 +329,6 @@ ${cleared ? `
 }
 `
 }
-
-
-// Spliced rather than appended, in a buffer sized to fit the whole header.
-const COOKIE_HELPER = `
-static bool cred_named(const char* name, size_t nlen, void* ud) {
-  const char* cred = (const char*)ud;
-  return strlen(cred) == nlen && 0 == strncmp(cred, name, nlen);
-}
-
-// Rewrite the cookie header with the named pair removed, then set to value
-// when value is not NULL; every other cookie is kept in order. False only
-// when the new header could not be allocated.
-static bool auth_cookie_set(voxgig_value* headers, const char* name, const char* value) {
-  const char* existing = get_str(headers, COOKIE_HEADER);
-  char* kept = NULL == existing ? NULL : cookie_keep(existing, cred_named, (void*)name);
-  size_t klen = NULL == kept ? 0 : strlen(kept);
-  size_t name_len = strlen(name);
-  size_t value_len = NULL == value ? 0 : strlen(value);
-  char* out = (char*)malloc(klen + name_len + value_len + 4);
-  if (NULL == out) {
-    free(kept);
-    return false;
-  }
-  size_t used = klen;
-  if (0 != klen) memcpy(out, kept, klen);
-  free(kept);
-  if (NULL != value) {
-    if (0 != used) { out[used++] = ';'; out[used++] = ' '; }
-    memcpy(out + used, name, name_len);
-    used += name_len;
-    out[used++] = '=';
-    memcpy(out + used, value, value_len);
-    used += value_len;
-  }
-  out[used] = '\\0';
-  if (0 != used) {
-    setp(headers, COOKIE_HEADER, v_str(out));
-  } else {
-    voxgig_value* k = voxgig_new_string(COOKIE_HEADER);
-    voxgig_delprop(headers, k);
-    voxgig_release(k);
-  }
-  free(out);
-  return true;
-}
-`
 
 
 export {

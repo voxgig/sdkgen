@@ -68,33 +68,11 @@ defmodule ProjectName.ConstructionTest do
   # scheme takes that the client has not set, and only those. With auth
   # switched off it says that, and with a credential it reads as it always has.
   test "keyless 401" do
-    config = ProjectName.Config.shared_config()
-    options = Omni.at_home(map_or(S.getprop(config, "options"), S.jm([])))
+    options = Omni.at_home(map_or(S.getprop(ProjectName.Config.shared_config(), "options"), S.jm([])))
     credential = first_required()
     needs = first_needs()
     configured = Omni.credentialed?(options)
-    {fetcher, sent} = answering(401, "Unauthorized")
-
-    point =
-      S.jm(["parts", S.jt([]), "args", S.jm(["params", S.jt([])]), "params", S.jt([]),
-            "alias", S.jm([]), "transform", S.jm([])])
-
-    answer = fn extra ->
-      client = ProjectName.new(Omni.at_path(S.jm(["base", @keyless_base, "utility", S.jm(["fetcher", fetcher])] ++ extra)))
-      utility = ProjectName.get_utility(client)
-      ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(client))
-
-      for step <- ["make_spec", "make_request", "make_response"] do
-        {_, err} = S.getprop(utility, step).(ctx)
-        if err != nil, do: raise(err)
-      end
-
-      result = S.getprop(ctx, "result")
-      err = S.getprop(result, "err")
-      assert "request_status" == if(is_struct(err, ProjectName.Error), do: err.code), inspect(err)
-      assert 401 == S.getprop(result, "status")
-      err.msg
-    end
+    answer = fn extra -> answer401(options_of(extra)).said end
 
     bare = "request: 401: Unauthorized"
     named = Enum.join(needs, " and ")
@@ -122,69 +100,50 @@ defmodule ProjectName.ConstructionTest do
 
           if length(needs) > 1 do
             others = tl(needs)
-            assert bare <> unset.([hd(needs)]) == answer.(Enum.flat_map(others, &[Omni.home_of(&1), "k1"]))
+            assert bare <> unset.([hd(needs)]) == answer.(for(path <- others, do: {Omni.home_of(path), "k1"}))
             IO.puts("keyless: 401 with " <> Enum.join(others, " and ") <> " set names " <> hd(needs))
           end
         end
 
         if [] != needs do
-          assert bare <> ": auth is switched off for this client" == answer.(["auth", Omni.auth_off()])
+          assert bare <> ": auth is switched off for this client" == answer.([{"auth", Omni.auth_off()}])
           IO.puts("keyless: 401 with auth off says so")
         end
 
-        keys =
-          if [] != needs,
-            do: Enum.flat_map(needs, &[Omni.home_of(&1), "k1"]),
-            else: Enum.flat_map(List.wrap(O.slot_id(first_scheme())), &[Omni.id_home(&1), "k1"])
-
-        keyed = answer.(keys)
+        keyed = answer.(first_keys("k1"))
         assert bare == keyed
         IO.puts("keyless: 401 with a credential reads " <> keyed)
 
-        # The caller's own header under the scheme's name, in lower case and with
-        # its first letter upper case: it goes out where the client places no
-        # credential and gives way to the one it places, one header either way,
-        # and the refusal names no option. A set of several schemes has no one name.
-        first = first_set()
-        lone = first == nil or length(Omni.schemes_of(first)) == 1
-        declared = if first != nil, do: S.getprop(hd(Omni.schemes_of(first)), "auth")
-        auth = map_or(declared, map_or(S.getprop(options, "auth"), S.jm([])))
-        # The config omits the name where it is the default.
-        lower =
-          cond do
-            is_binary(S.getprop(auth, "name")) -> String.downcase(S.getprop(auth, "name"))
-            [] != needs -> "authorization"
-            true -> ""
-          end
-        where = S.getprop(auth, "in")
-        where = if is_binary(where) and where != "", do: where, else: "header"
+        # What the caller sets under the scheme's name goes out where the client
+        # places no credential and gives way to the one it places, once either
+        # way, and the refusal names no option. A set of several schemes has no
+        # one name.
+        schemes = Omni.schemes_of(first_set())
+        scheme = List.first(schemes) || S.jm(["auth", S.getprop(options, "auth")])
 
         cond do
           [] != credential ->
             nil
 
-          not lone or "header" != where or "" == lower ->
-            IO.puts("keyless: 401 with the caller's own header: none, the scheme places no header")
+          length(schemes) > 1 or ([] == needs and S.getpath(scheme, "auth.name") == nil) ->
+            IO.puts("keyless: 401 with the caller's own credential: none, the first set has no one name")
 
           true ->
-            ways = [{"no key", [], false}, {"auth off", ["auth", Omni.auth_off()], false}, {"a key", keys, true}]
+            states = [{"no key", [], false}, {"auth off", [{"auth", Omni.auth_off()}], false}, {"a key", first_keys("k1"), true}]
 
-            placed =
-              for own <- spellings(lower), {way, extra, placed} <- ways do
-                said = answer.(["headers", S.jm([own, "OWN01"])] ++ extra)
-                wire = last(sent)
-                label = "#{own} with #{way}: #{inspect(wire)}"
-                values = values_of(wire, lower)
-                assert 1 == length(values), label
-                assert placed == (values != ["OWN01"]), label
-                assert bare == said, label
-                placed
+            gave =
+              for way <- Omni.ways(scheme, "OWN01"), {state, extra, gives} <- states do
+                got = answer401(options_of([way | extra]), scheme)
+                label = "#{Omni.shown_way(way)} with #{state}: #{inspect(got.wire)}"
+                assert if(gives, do: carries_one?(got.wire, scheme, "OWN01"), else: carried(got.wire, scheme) == "OWN01"), label
+                assert bare == got.said, label
+                gives
               end
 
-            replaced = Enum.count(placed, & &1)
+            replaced = Enum.count(gave, & &1)
 
-            IO.puts("keyless: 401 with the caller's own header: sent #{length(placed) - replaced}, " <>
-                      "replaced #{replaced}, bare #{length(placed)}")
+            IO.puts("keyless: 401 with the caller's own #{Omni.where_of(scheme)}: sent #{length(gave) - replaced}, " <>
+                      "replaced #{replaced}, bare #{length(gave)}")
         end
     end
   end
@@ -301,9 +260,9 @@ defmodule ProjectName.ConstructionTest do
     refute String.contains?(ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "CALLTOKEN01"), "CALLTOKEN01")
   end
 
-  # Each option the model moved, retired, finds unused or requires: set where it
-  # was, set at all, or left unset, construction is refused, naming where it is
-  # set now or why it is not used.
+  # Each option the model moved, retired or finds unused: set where it was, or
+  # set at all, construction is refused, naming where it is set now or why it is
+  # not used.
   test "an option where it was is refused" do
     off = fn -> Omni.at_path(S.jm(["auth", Omni.auth_off()])) end
     moves = for entry <- O.entries(), entry["active"] == true, at <- entry["was"] || [], do: at
@@ -342,15 +301,118 @@ defmodule ProjectName.ConstructionTest do
       refused_with(given, "option_unused", said)
     end
 
+    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(unused)} unused")
+    assert moved > 0 and retired > 0
+  end
+
+  defp active_path(name), do: Omni.path_of("feature." <> name <> ".active")
+
+  # Options for a live client that turns each of these features on.
+  defp turning_on(names, testmode \\ false) do
+    opts = Omni.as_given(S.jm(["base", "https://required.example.test", "auth", Omni.auth_off()]))
+    Enum.each(names, &S.setpath(opts, active_path(&1), true))
+    if testmode, do: S.setpath(opts, Omni.path_of("test.active"), true)
+    opts
+  end
+
+  defp turning_off(name) do
+    opts = turning_on([])
+    S.setpath(opts, active_path(name), false)
+    opts
+  end
+
+  # The config as a model that turns the feature on leaves it.
+  defp switched_on(name) do
+    config = ProjectName.Config.make_config()
+    path = active_path(name)
+    inside = Omni.path_of("feature") <> "." <> name <> "."
+
+    at =
+      if String.starts_with?(path, inside),
+        do: "feature." <> name <> ".options." <> String.replace_prefix(path, inside, ""),
+        else: "options." <> path
+
+    S.setpath(config, at, true)
+    config
+  end
+
+  # The options a client makes of these, each at its path, under a config, or
+  # the refusal.
+  defp made_under(options, config) do
+    ctx = ProjectName.Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(ProjectName.test()))
+    S.setprop(ctx, "options", options)
+    S.setprop(ctx, "config", config)
+    {:ok, ProjectName.Utility.make_options(ctx)}
+  rescue
+    err in ProjectName.Error -> {:error, err}
+  end
+
+  # A client outside test mode has to set a required option, and one of a
+  # feature's only where it turns the feature on, however it does.
+  test "a required option" do
     required = Enum.filter(O.entries(), &(&1["required"] == true))
 
-    case required do
-      [first | _] -> refused_with(off.(), "option_required", "the #{first["path"]} option is required")
-      [] -> nil
-    end
+    if required == [] do
+      IO.puts("required: skipped, this SDK requires no option")
+    else
+      config = &ProjectName.Config.make_config/0
+      names = required |> Enum.map(& &1["feature"]) |> Enum.reject(&(&1 in [nil, "test"])) |> Enum.uniq()
 
-    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(unused)} unused, #{length(required)} required")
-    assert moved > 0 and retired > 0
+      # A test client is refused for none, and shows which start with no value.
+      assert {:ok, held} = made_under(turning_on(names, true), config.())
+      assert {:ok, starts} = made_under(turning_on([], true), config.())
+      unset = Enum.filter(required, &(O.walk(held, &1["path"]) in [nil, ""]))
+      own = Enum.filter(names, &(true == O.walk(starts, active_path(&1))))
+
+      judge = fn options, config, on ->
+        want = Enum.find(unset, &(&1["feature"] == nil or &1["feature"] in on))
+
+        case {made_under(options, config), want} do
+          {{:ok, _}, nil} ->
+            :created
+
+          {{:ok, _}, entry} ->
+            flunk("a client without #{entry["path"]} was created")
+
+          {{:error, err}, nil} ->
+            flunk("a client that needs no required option: #{err.msg}")
+
+          {{:error, err}, entry} ->
+            assert "option_required" == err.code, err.msg
+            assert String.ends_with?(err.msg, ": the #{entry["path"]} option is required"), err.msg
+            :refused
+        end
+      end
+
+      judged =
+        Enum.flat_map(names, fn name ->
+          others = List.delete(own, name)
+          on = [name | others]
+
+          listed =
+            if active_path(name) == Omni.path_of("feature") <> "." <> name <> ".active" do
+              opts = turning_on([])
+              S.setpath(opts, Omni.path_of("feature"), S.jt([S.jm(["name", name, "active", true])]))
+              [judge.(opts, config.(), on)]
+            else
+              []
+            end
+
+          [
+            judge.(turning_on([name]), config.(), on),
+            judge.(turning_on([]), switched_on(name), on),
+            judge.(turning_off(name), config.(), others),
+            judge.(turning_off(name), switched_on(name), others)
+          ] ++ listed
+        end)
+
+      seen = [judge.(turning_on([]), config.(), own) | judged]
+
+      IO.puts(
+        "required: refused #{Enum.count(seen, &(&1 == :refused))} client(s), " <>
+          "created #{Enum.count(seen, &(&1 == :created))} with its feature off"
+      )
+    end
   end
 
   # Of several keys a caller may not set, construction names the deepest, and
@@ -560,7 +622,7 @@ defmodule ProjectName.ConstructionTest do
       S.setpath(given, Omni.path_of("base"), @keyless_base)
       S.setpath(given, path, S.jm([]))
       S.setpath(given, Omni.path_of("auth.active"), false)
-      held = ProjectName.options(ProjectName.new(given))
+      held = ProjectName.options(ProjectName.new(Omni.filled(given)))
 
       for entry <- typed, String.starts_with?(entry["path"], path <> ".") do
         got = S.getpath(held, entry["path"])
@@ -825,57 +887,93 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
-  # A client of these options, and what one direct call of it carried.
-  defp sent_with(options, headers \\ nil) do
-    {fetcher, sent} = answering(200, "OK")
+  # Options of these values, each at its path.
+  defp options_of(entries) do
+    out = S.jm([])
+    for {at, value} <- entries, do: S.setpath(out, at, value)
+    out
+  end
+
+  # A key for the first set, which may need no option.
+  defp first_keys(value) do
+    case {first_needs(), O.slot_id(first_scheme())} do
+      {[], id} when id != nil -> [{Omni.id_home(id), value}]
+      {needs, _id} -> for path <- needs, do: {Omni.home_of(path), value}
+    end
+  end
+
+  defp client_of(options, fetcher) do
     given = if S.ismap(options), do: S.clone(options), else: S.jm([])
     S.setpath(given, Omni.id_home("base"), @keyless_base)
     S.setprop(given, "utility", S.jm(["fetcher", fetcher]))
-    client = ProjectName.new(Omni.at_path(given))
-    res = ProjectName.direct(client, S.jm(["path", "/probe", "method", "GET", "headers", headers]))
+    ProjectName.new(Omni.at_path(given))
+  end
+
+  # One direct call of a client of these options, given parts of its own.
+  defp directly(options, call \\ []) do
+    {fetcher, sent} = answering(200, "OK")
+    client = client_of(options, fetcher)
+    args = S.jm(["path", "/probe", "method", "GET"])
+    for {key, value} <- call, do: S.setprop(args, key, value)
+    res = ProjectName.direct(client, args)
     assert true == S.getprop(res, "ok"), "the request failed: " <> inspect(S.getprop(res, "err"))
     assert 1 == length(Agent.get(sent, & &1)), "one request"
-    {client, last(sent)}
+    %{client: client, wire: last(sent)}
+  end
+
+  # A request the server refuses as unauthorized, for a client of these options:
+  # the message, and what it carried. Its operation declares the scheme's name
+  # as an argument, which the match gives or not.
+  defp answer401(options, scheme \\ nil, match \\ []) do
+    {fetcher, sent} = answering(401, "Unauthorized")
+    client = client_of(options, fetcher)
+    utility = ProjectName.get_utility(client)
+    args = S.jm(["params", S.jt([])])
+
+    if scheme != nil do
+      {where, name} = {Omni.where_of(scheme), Omni.sent_as(scheme)}
+      S.setprop(args, where, S.jt([S.jm(["name", name, "orig", name, "kind", where])]))
+    end
+
+    point = S.jm(["parts", S.jt([]), "args", args, "params", S.jt([]), "alias", S.jm([]), "transform", S.jm([])])
+    given = S.jm(["opname", "list", "point", point, "reqmatch", S.jm(match)])
+    ctx = S.getprop(utility, "make_context").(given, ProjectName.get_root_ctx(client))
+
+    for step <- ["make_spec", "make_request", "make_response"] do
+      {_, err} = S.getprop(utility, step).(ctx)
+      if err != nil, do: raise(err)
+    end
+
+    result = S.getprop(ctx, "result")
+    err = S.getprop(result, "err")
+    assert "request_status" == if(is_struct(err, ProjectName.Error), do: err.code), inspect(err)
+    assert 401 == S.getprop(result, "status")
+    %{client: client, wire: last(sent), said: err.msg}
   end
 
   # What one request carries under a scheme, where that scheme places it.
-  defp carried(wire, scheme) do
-    auth = map_or(S.getprop(scheme, "auth"), S.jm([]))
-    where = S.getprop(auth, "in")
-    where = if is_binary(where) and where != "", do: where, else: "header"
-    name = if is_binary(S.getprop(auth, "name")), do: S.getprop(auth, "name"), else: "Authorization"
+  defp carried(wire, scheme), do: Omni.found_at(wire.url, wire.headers, scheme)
 
-    found =
-      case where do
-        "query" ->
-          case String.split(wire.url, "?", parts: 2) do
-            [_, query] ->
-              for pair <- String.split(query, "&"), [key | val] = String.split(pair, "="), name == URI.decode(key),
-                do: URI.decode(Enum.join(val, "="))
+  # Whether a request carries one credential under a scheme, and nowhere this value.
+  defp carries_one?(wire, scheme, but \\ nil) do
+    value = carried(wire, scheme)
 
-            _ ->
-              []
-          end
+    value not in [nil, ""] and not String.contains?(value, ", ") and
+      (but == nil or not String.contains?(inspect(wire), but))
+  end
 
-        "cookie" ->
-          for piece <- String.split(Enum.join(values_of(wire, "cookie"), ";"), ";"),
-              [key | val] = String.split(String.trim(piece), "="),
-              name == key,
-              do: Enum.join(val, "=")
-
-        _ ->
-          values_of(wire, name)
-      end
-
-    if found == [], do: nil, else: Enum.join(found, ", ")
+  # A value that went out as a credential is one the cleaned copies mask.
+  defp registered?(got, value) do
+    cleaned = ProjectName.Utility.clean(ProjectName.get_root_ctx(got.client), value)
+    not String.contains?(cleaned, value)
   end
 
   defp formed(scheme, value) do
-    auth = map_or(S.getprop(scheme, "auth"), S.jm([]))
-    where = S.getprop(auth, "in")
-    where = if is_binary(where) and where != "", do: where, else: "header"
-    prefix = if "header" == where and is_binary(S.getprop(auth, "prefix")), do: S.getprop(auth, "prefix"), else: ""
-    if prefix == "", do: value, else: prefix <> " " <> value
+    prefix = S.getpath(scheme, "auth.prefix")
+
+    if "header" == Omni.where_of(scheme) and is_binary(prefix) and prefix != "",
+      do: prefix <> " " <> value,
+      else: value
   end
 
   # Whether each scheme of a set places a credential.
@@ -905,7 +1003,7 @@ defmodule ProjectName.ConstructionTest do
           ways = if S.getprop(set, "name") == chose(keys), do: ways ++ [keys], else: ways
 
           Enum.reduce(ways, count, fn options, count ->
-            {_client, wire} = sent_with(quietly(options))
+            wire = directly(quietly(options)).wire
 
             Enum.reduce(Enum.zip(schemes, own), count, fn {scheme, {key, pass}}, count ->
               value = if "basic" == S.getprop(scheme, "kind"), do: Base.encode64(key <> ":" <> pass), else: key
@@ -923,92 +1021,45 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
-  # The message of a request the server refused as unauthorized, and what it
-  # carried, for a client of these options.
-  defp answer401(options) do
-    {fetcher, sent} = answering(401, "Unauthorized")
-    given = if S.ismap(options), do: S.clone(options), else: S.jm([])
-    S.setpath(given, Omni.id_home("base"), @keyless_base)
-    S.setprop(given, "utility", S.jm(["fetcher", fetcher]))
-    client = ProjectName.new(Omni.at_path(given))
-    utility = ProjectName.get_utility(client)
-
-    point =
-      S.jm(["parts", S.jt([]), "args", S.jm(["params", S.jt([])]), "params", S.jt([]),
-            "alias", S.jm([]), "transform", S.jm([])])
-
-    ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(client))
-
-    for step <- ["make_spec", "make_request", "make_response"] do
-      {_, err} = S.getprop(utility, step).(ctx)
-      if err != nil, do: raise(err)
-    end
-
-    result = S.getprop(ctx, "result")
-    err = S.getprop(result, "err")
-    assert 401 == S.getprop(result, "status"), inspect(err)
-    {err.msg, last(sent)}
-  end
-
-  # The header a scheme's credential goes in; nil where it goes in none.
-  defp declared_header(scheme) do
-    auth = map_or(S.getprop(scheme, "auth"), S.jm([]))
-    name = S.getprop(auth, "name")
-
-    if S.getprop(scheme, "kind") != "hmac" and (S.getprop(auth, "in") || "header") == "header",
-      do: if(is_binary(name) and name != "", do: name, else: "Authorization")
-  end
-
-  defp declared_headers(schemes), do: schemes |> Enum.map(&declared_header/1) |> Enum.reject(&is_nil/1)
-
-  # auth.name moves the credential of a set of one scheme. The caller's header
+  # auth.name moves the credential of a set of one scheme. What the caller sets
   # under either name goes out where the client places none, and is a value to
   # clean; both names give way to a credential the client places.
-  test "a caller's header under a renamed credential" do
+  test "what a caller sets under a renamed credential" do
     options = Omni.at_home(map_or(S.getprop(ProjectName.Config.shared_config(), "options"), S.jm([])))
-    schemes = Omni.schemes_of(first_set())
-    declared = if length(schemes) == 1 and not Omni.credentialed?(options), do: declared_header(hd(schemes))
+    alone = length(Omni.schemes_of(first_set())) == 1 and not Omni.credentialed?(options)
+    own = if alone, do: List.first(Omni.placers(first_set()))
 
     why =
-      if declared == nil,
-        do: "renamed: skipped, the first set of this SDK places no one header a client could rename",
+      if own == nil,
+        do: "renamed: skipped, the first set of this SDK places no one credential a client could rename",
         else: resolved()
 
     if why do
       IO.puts(why)
     else
-      renamed = "X-App-Id"
-      names = spellings(declared) ++ spellings(renamed)
+      name = "X-App-Id"
+      where = Omni.where_of(own)
+      renamed = Omni.scheme_at(where, name)
       off = [{Omni.id_home("auth.active"), false}]
       without = if [] == first_required(), do: [off, []], else: [off]
-      keys = for path <- first_needs(), do: {Omni.home_of(path), "KEYED01"}
-
-      given = fn own, more ->
-        out = S.jm([])
-        named = [{Omni.id_home("auth.name"), renamed}, {Omni.id_home("headers"), S.jm([own, "RENAMED01"])}]
-        for {at, value} <- named ++ more, do: S.setpath(out, at, value)
-        out
-      end
+      ways = for scheme <- [own, renamed], way <- Omni.ways(scheme, "RENAMED01"), do: {scheme, way}
+      ask = fn {scheme, way}, more -> answer401(options_of([way, {Omni.id_home("auth.name"), name} | more]), scheme) end
 
       sent =
-        for own <- names, more <- without do
-          {client, wire} = sent_with(given.(own, more))
-          held = for {key, value} <- wire.headers, String.contains?(value, "RENAMED01"), do: key
-          assert [own] == held, own <> ": " <> inspect(wire)
-          cleaned = ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "RENAMED01")
-          refute String.contains?(cleaned, "RENAMED01"), own <> " went out unregistered"
-          own
+        for {scheme, way} = asked <- ways, more <- without do
+          got = ask.(asked, more)
+          label = "#{Omni.shown_way(way)}: #{inspect(got.wire)}"
+          assert "RENAMED01" == carried(got.wire, scheme), label
+          assert registered?(got, "RENAMED01"), label <> ": went out unregistered"
         end
 
       replaced =
-        for own <- names do
-          {_client, wire} = sent_with(given.(own, keys))
-          refute String.contains?(inspect(wire), "RENAMED01"), own <> " went out beside the credential: " <> inspect(wire)
-          assert 1 == length(values_of(wire, renamed)), own <> ": " <> inspect(wire)
-          own
+        for {_scheme, way} = asked <- ways do
+          wire = ask.(asked, first_keys("KEYED01")).wire
+          assert carries_one?(wire, renamed, "RENAMED01"), "#{Omni.shown_way(way)} beside the credential: #{inspect(wire)}"
         end
 
-      IO.puts("renamed: the caller's header went out #{length(sent)} time(s) and gave way #{length(replaced)} time(s)")
+      IO.puts("renamed: the caller's #{where} went out #{length(sent)} time(s) and gave way #{length(replaced)} time(s)")
     end
   end
 
@@ -1016,81 +1067,97 @@ defmodule ProjectName.ConstructionTest do
   test "a client's header replaces a default whatever its case" do
     options = Omni.at_home(map_or(S.getprop(ProjectName.Config.shared_config(), "options"), S.jm([])))
 
-    for name <- S.keysof(S.getprop(options, "headers")), own <- spellings(name) do
-      {_client, wire} = sent_with(S.jm(["auth", Omni.auth_off(), "headers", S.jm([own, "CLIENT01"])]))
+    for name <- S.keysof(S.getprop(options, "headers")), own <- Omni.spellings(name) do
+      wire = directly(S.jm(["auth", Omni.auth_off(), "headers", S.jm([own, "CLIENT01"])])).wire
       assert ["CLIENT01"] == values_of(wire, name), "#{own}: #{inspect(wire)}"
     end
   end
 
-  # A direct call's headers replace the client's of the same name, and the credential
-  # it would send there, so one goes out.
-  test "a direct call's header replaces the client's whatever its case" do
-    schemes = Omni.schemes_of(first_set())
-    declared = declared_headers(schemes)
+  # What a call passes under a name, itself or as its operation's argument, goes
+  # out in place of the client's and of the credential, and the call is not
+  # changed. A query argument gives way to the credential, and is then no secret.
+  test "what a call passes replaces the client's whatever a header's case" do
     off = [{"auth", Omni.auth_off()}]
-    keys = for path <- first_needs(), do: {Omni.home_of(path), "KEYED01"}
-    keyed = if length(schemes) == 1, do: Enum.map(declared, &{&1, keys}), else: []
 
-    for {name, given} <- Enum.map(["x-probe-a" | declared], &{&1, off}) ++ keyed,
-        [lower, upper] = spellings(name),
-        {client, call} <- [{lower, upper}, {upper, lower}] do
-      options = S.jm([])
-      for {at, value} <- [{"headers", S.jm([client, "CLIENT01"])} | given], do: S.setpath(options, at, value)
-      {_client, wire} = sent_with(options, S.jm([call, "CALL01"]))
-      assert ["CALL01"] == values_of(wire, name), "#{call} over #{client}: #{inspect(wire)}"
-    end
+    cases =
+      for one <- Enum.take(Omni.placers(first_set()), 1),
+          given <- [off] ++ if(length(Omni.schemes_of(first_set())) == 1, do: [first_keys("KEYED01")], else: []),
+          do: {one, given}
+
+    sent =
+      for {{scheme, given}, i} <- Enum.with_index([{Omni.scheme_at("header", "x-probe-a"), off} | cases]),
+          {call, j} <- Enum.with_index(passing(scheme, "CALL01")) do
+        clients = Omni.ways(scheme, "CLIENT01")
+        options = options_of([Enum.at(clients, rem(j, length(clients))) | given])
+        passed = Omni.shown_way(call)
+        got = directly(options, [call])
+        label = "#{passed}: #{inspect(got.wire)}"
+        assert "CALL01" == carried(got.wire, scheme), label
+        assert passed == Omni.shown_way(call), label <> ": the call was changed"
+        assert i == 0 or registered?(got, "CALL01"), label <> ": went out unregistered"
+        argued = answer401(options, scheme, [Omni.sent_as(scheme), "CALL01"])
+        yields = i == 2 and Omni.where_of(scheme) == "query"
+        want = if yields, do: "KEYED01", else: "CALL01"
+        assert want == carried(argued.wire, scheme), "an argument: " <> inspect(argued.wire)
+        refute yields and registered?(argued, "CALL01"), "what gave way was registered"
+        if yields, do: 1, else: 2
+      end
+
+    IO.puts("call: what a call passed went out #{Enum.sum(sent)} time(s)")
   end
 
-  # In a set of several, the caller's header stands in for the scheme it names
+  # The parts of a direct call that pass a value under a scheme's name.
+  defp passing(scheme, value) do
+    name = Omni.sent_as(scheme)
+
+    if "query" == Omni.where_of(scheme),
+      do: [{"query", S.jm([name, value])}, {"path", "/probe?" <> name <> "=" <> value}],
+      else: Enum.reverse(Omni.ways(scheme, value))
+  end
+
+  # In a set of several, what the caller sets stands in for the scheme it names
   # and goes out beside the credentials of the others. Under the first set's
   # name it gives way to another set, and goes out where that one sends nothing.
-  test "construction sets: a caller's header beside a set" do
-    first = declared_headers(Omni.schemes_of(first_set()))
-    lower = Enum.map(first, &String.downcase/1)
+  test "construction sets: what a caller sets beside a set" do
+    first = Omni.placers(first_set())
     raw = Enum.filter(Omni.sets(), &(set_credential(&1) == [] and places_each?(&1)))
     several = Enum.filter(raw, &(length(Omni.schemes_of(&1)) > 1))
+    others = Enum.reject(raw, &(first == [] or Omni.shares_name?(first, Omni.schemes_of(&1))))
 
-    others =
-      Enum.reject(raw, fn set ->
-        first == [] or Enum.any?(declared_headers(Omni.schemes_of(set)), &(String.downcase(&1) in lower))
-      end)
-
-    why = if several ++ others == [], do: "no set of this SDK leaves a header for the caller to set", else: resolved()
+    why = if several ++ others == [], do: "no set of this SDK leaves a name for the caller to set", else: resolved()
 
     if why do
       set_skip(why)
     else
-      ask = fn set, own, keys ->
-        S.setpath(keys, Omni.id_home("headers"), S.jm([own, "CALLER01"]))
-        answer401(with_scheme(keys, S.getprop(set, "name")))
+      ask = fn set, scheme, {at, value}, keys ->
+        options = with_scheme(keys, S.getprop(set, "name"))
+        S.setpath(options, at, value)
+        answer401(options, scheme)
       end
 
       beside =
         for set <- several,
             {scheme, at} <- Enum.with_index(Omni.schemes_of(set)),
-            name = declared_header(scheme),
-            own <- spellings(name) do
+            way <- Omni.ways(scheme, "CALLER01") do
           rest = List.delete_at(Omni.schemes_of(set), at)
-          keys = S.jm([])
-          for id <- Enum.flat_map(rest, &Omni.slot_ids/1), do: S.setpath(keys, Omni.id_home(id), "SETKEY01")
-          {said, wire} = ask.(set, own, keys)
-          label = "#{S.getprop(set, "name")}: #{own}: #{inspect(wire)}"
-          assert ["CALLER01"] == values_of(wire, own), label
-          for theirs <- declared_headers(rest), do: assert(1 == length(values_of(wire, theirs)), label)
-          assert "request: 401: Unauthorized" == said, label
-          own
+          ids = Enum.flat_map(rest, &Omni.slot_ids/1)
+          got = ask.(set, scheme, way, options_of(Enum.map(ids, &{Omni.id_home(&1), "SETKEY01"})))
+          label = "#{S.getprop(set, "name")}: #{Omni.shown_way(way)}: #{inspect(got.wire)}"
+          assert "CALLER01" == carried(got.wire, scheme), label
+          for theirs <- rest, do: assert(carries_one?(got.wire, theirs), label)
+          assert "request: 401: Unauthorized" == got.said, label
         end
 
       without =
-        for set <- others, own <- Enum.flat_map(first, &spellings/1) do
-          {_said, wire} = ask.(set, own, keys_of(set))
-          assert [] == values_of(wire, own), "#{own} beside #{S.getprop(set, "name")}: #{inspect(wire)}"
-          {_said, wire} = ask.(set, own, S.jm([]))
-          assert ["CALLER01"] == values_of(wire, own), "#{own} for #{S.getprop(set, "name")}: #{inspect(wire)}"
-          own
+        for set <- others, scheme <- first, way <- Omni.ways(scheme, "CALLER01") do
+          label = "#{Omni.shown_way(way)} beside #{S.getprop(set, "name")}: "
+          wire = ask.(set, scheme, way, keys_of(set)).wire
+          assert nil == carried(wire, scheme), label <> inspect(wire)
+          wire = ask.(set, scheme, way, S.jm([])).wire
+          assert "CALLER01" == carried(wire, scheme), label <> "no key: " <> inspect(wire)
         end
 
-      IO.puts("sets: the caller's header went out beside #{length(beside)} credential(s), gave way to " <>
+      IO.puts("sets: the caller's credential went out beside #{length(beside)} credential(s), gave way to " <>
                 "#{length(without)} other set(s), and went out for #{length(without)} that sent none")
     end
   end
@@ -1098,7 +1165,7 @@ defmodule ProjectName.ConstructionTest do
   # A set whose scheme needs a feature that is off, the signer or the secrets
   # feature that buys a token the caller does not hold, constructs where the
   # project does not require its credential, and an unauthorized answer names it.
-  # The caller's own header under the scheme's name goes out in its place.
+  # What the caller sets under the scheme's name goes out in its place.
   test "construction sets: a 401 names the feature a set needs that is off" do
     needing =
       Enum.filter(Omni.sets(), fn set ->
@@ -1124,34 +1191,34 @@ defmodule ProjectName.ConstructionTest do
             refused_by(given, if(signs, do: "hmac_inactive", else: "auth_required"))
             {answered, refused + 1, stood}
           else
-            {said, _wire} = answer401(given)
+            said = answer401(given).said
 
             for s <- Omni.schemes_of(set), [feature] <- [S.getprop(s, "feature")], is_binary(feature) do
               assert String.contains?(said, "the " <> feature <> " feature is not active"), said
             end
 
-            name =
+            lone =
               case Omni.schemes_of(set) do
-                [one] -> if(signs, do: S.getpath(one, "hmac.header"), else: declared_header(one))
-                _ -> nil
+                [one] -> [if(signs, do: Omni.scheme_at("header", S.getpath(one, "hmac.header")), else: one)]
+                _ -> []
               end
 
-            owns = if name == nil, do: [], else: spellings(name)
+            sent =
+              for scheme <- lone, {at, value} <- Omni.ways(scheme, "CALLER01") do
+                options = S.clone(given)
+                S.setpath(options, at, value)
+                got = answer401(options, scheme)
+                label = "#{S.getprop(set, "name")}: #{inspect(got.wire)}"
+                assert "request: 401: Unauthorized" == got.said, label
+                assert "CALLER01" == carried(got.wire, scheme), label
+              end
 
-            for own <- owns do
-              options = S.clone(given)
-              S.setpath(options, Omni.id_home("headers"), S.jm([own, "CALLER01"]))
-              {said, wire} = answer401(options)
-              assert "request: 401: Unauthorized" == said, own <> ": " <> inspect(wire)
-              assert ["CALLER01"] == values_of(wire, own), own <> ": " <> inspect(wire)
-            end
-
-            {answered + 1, refused, stood + length(owns)}
+            {answered + 1, refused, stood + length(sent)}
           end
         end)
 
       IO.puts("features: #{answered} set(s) constructed with a feature off and a 401 named it, #{refused} refused, " <>
-                "the caller's header sent for one on #{stood} request(s)")
+                "the caller's credential sent for one on #{stood} request(s)")
     end
   end
 
@@ -1354,12 +1421,6 @@ defmodule ProjectName.ConstructionTest do
   # The values a request carries under a header name, however it is spelled.
   defp values_of(wire, name) do
     for {key, value} <- wire.headers, String.downcase(key) == String.downcase(name), do: value
-  end
-
-  # A header name in lower case, and with its first letter upper case.
-  defp spellings(name) do
-    {first, rest} = String.split_at(String.downcase(name), 1)
-    [first <> rest, String.upcase(first) <> rest]
   end
 
   defp map_or(value, alt), do: if(S.ismap(value), do: value, else: alt)

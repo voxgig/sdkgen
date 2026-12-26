@@ -1,13 +1,14 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
+const { partUrl } = require('../../utility/MakeUrlUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
 const {
   OPTION, configOption, declaredSet, featurePath, heldOption, option, slotId,
 } = require('../../utility/OptionUtility')
 const { isBare } = require('../../utility/OriginUtility')
 const {
-  cookieKeep, dropHeaders, ownHeaders, schemeHeaders,
+  dropHeaders, ownNames, schemeNames, sentCookies, setCookies,
 } = require('../../utility/PrepareHeadersUtility')
 const { escurl } = require('../../utility/StructUtility')
 const { Sekreto } = require('./sekreto')
@@ -114,12 +115,12 @@ function moved(url, at, res) {
 // holding the token in place of the one the API refused.
 function requery(url, name, token) {
   const key = escurl(name)
-  const at = url.indexOf('?')
-  const pairs = at < 0 ? [] : url.slice(at + 1).split('&')
+  const [base, query, fragment] = partUrl(url)
+  const pairs = query.length < 2 ? [] : query.slice(1).split('&')
   const first = pairs.findIndex((pair) => key === pair.split('=')[0])
   const kept = pairs.filter((pair) => key !== pair.split('=')[0])
   kept.splice(first < 0 ? kept.length : first, 0, key + '=' + escurl(token))
-  return (at < 0 ? url : url.slice(0, at)) + '?' + kept.join('&')
+  return base + '?' + kept.join('&') + fragment
 }
 
 
@@ -390,8 +391,8 @@ class SecretsFeature extends BaseFeature {
 
   _owns(ctx) {
     const target = null == this._target ? [] : [this._target]
-    const own = ownHeaders(ctx)
-    return schemeHeaders(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
+    const own = ownNames(ctx)
+    return schemeNames(this._client._rootctx, target, this._lone).some((name) => own.includes(name))
   }
 
 
@@ -435,9 +436,8 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  // Resolve once, reporting whether a credential came out of it. That
-  // boolean is the whole of what resolve() needs to tell a cacheable HIT
-  // from a miss it must not retain.
+  // Resolve once, reporting whether a credential came out of it: resolve()
+  // keeps a hit and must not retain a miss.
   async _resolveonce() {
     if (null == this._sekreto || !this._authon()) {
       return false
@@ -778,10 +778,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     if ('cookie' === this._where) {
-      const existing = headers.cookie
-      const kept = 'string' === typeof existing ? cookieKeep(existing, [name]) : []
-      kept.push(name + '=' + token)
-      headers.cookie = kept.join('; ')
+      setCookies(headers, [...sentCookies(headers, [name]), name + '=' + token])
       return url
     }
 

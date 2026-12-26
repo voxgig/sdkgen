@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local schema = require("schema")
+local ascii = require("utility.ascii")
 
 local OPTION = schema.OPTION
 
@@ -70,7 +71,7 @@ local function allow_set(list)
   if type(list) == "table" then
     for _, name in ipairs(list) do
       if type(name) == "string" then
-        local upper = string.upper((name:gsub("^%s+", ""):gsub("%s+$", "")))
+        local upper = ascii.upper((name:gsub("^%s+", ""):gsub("%s+$", "")))
         if upper ~= "" then
           set[upper] = true
         end
@@ -82,18 +83,18 @@ end
 
 
 local function allows(set, item)
-  return type(item) == "string" and type(set) == "table" and set[string.upper(item)] == true
+  return type(item) == "string" and type(set) == "table" and set[ascii.upper(item)] == true
 end
 
 
 -- An option's value as ts writes it into a message: a list joined by commas.
 local function listed(val)
   if type(val) ~= "table" then
-    return tostring(val == nil and "" or val)
+    return ascii.text(val == nil and "" or val)
   end
   local parts = {}
   for _, v in ipairs(val) do
-    parts[#parts + 1] = tostring(v)
+    parts[#parts + 1] = ascii.text(v)
   end
   return table.concat(parts, ",")
 end
@@ -372,7 +373,7 @@ local function moved_to(at)
       end
     end
   end
-  table.sort(paths)
+  table.sort(paths, ascii.less)
   return table.concat(paths, " or ")
 end
 

@@ -1,6 +1,7 @@
 # ProjectName SDK test runner
 
 from __future__ import annotations
+import functools
 import os
 import json
 import re
@@ -401,7 +402,13 @@ def _names():
 
 
 def at_path(opts):
-    """Options a test writes at the generator's paths, at this SDK's model paths."""
+    """Options a test writes at the generator's paths, at this SDK's model
+    paths, with each one this SDK requires that the test leaves out."""
+    return filled(as_given(opts))
+
+
+def as_given(opts):
+    """The same with nothing added: for a test whose subject is an option left out."""
     return _moved(opts, _TO_PATH)
 
 
@@ -432,8 +439,65 @@ def _renamed(path, moves):
 
 def _moved(opts, moves):
     """Deepest first, each value leaves the maps it emptied and merges into a
-    map already at its new path. A feature list is moved as the map it names."""
-    if not moves or not isinstance(opts, dict):
+    map already at its new path."""
+    def change(out):
+        for frm, to in moves:
+            found, val = _take(out, frm.split("."))
+            if found:
+                _put(out, to.split("."), val)
+    return _changed(opts, change) if moves else opts
+
+
+# The options the model requires, each with the value a test that leaves it out gives.
+_ASKED = [dict(entry, id=id) for id, entry in OPTION.items() if entry.get("example") is not None]
+
+
+def filled(opts, *left):
+    """Options at their paths, with the example of each required one a live
+    client lacks but those at `left`: a feature's only where they, or the
+    model, turn the feature on, and for the scheme the set their own
+    credential chooses."""
+    def change(out):
+        if any(walk(out, path_of(id)) is True for id in ["test.active", "feature.test.active"]):
+            return
+        for entry in _ASKED:
+            feature = entry.get("feature")
+            if entry["path"] not in left and _vacant(out, entry["path"]) and \
+                    (feature is None or _turned_on(out, feature)):
+                chosen = set_of(out) if "auth.scheme" == entry["id"] else None
+                example = (chosen or {}).get("name") or entry["example"]
+                _put(out, entry["path"].split("."), _copy(example))
+    return _changed({} if opts is None else opts, change) if _ASKED else opts
+
+
+def _vacant(node, path):
+    """Whether a value put at a path would replace none."""
+    for key in path.split("."):
+        if not isinstance(node, dict):
+            return False
+        if key not in node:
+            return True
+        node = node[key]
+    return False
+
+
+@functools.cache
+def _started():
+    """The options of a client that sets none, read once."""
+    from projectname_sdk import ProjectNameSDK
+
+    return ProjectNameSDK.test().options
+
+
+def _turned_on(opts, name):
+    path = path_of("feature." + name + ".active")
+    given = walk(opts, path)
+    return True is (walk(_started(), path) if given is None else given)
+
+
+def _changed(opts, change):
+    """A copy of options, changed while a feature list is the map it names."""
+    if not isinstance(opts, dict):
         return opts
     out = _copy(opts)
     flist = out.get("feature") if isinstance(out.get("feature"), list) else None
@@ -444,10 +508,7 @@ def _moved(opts, moves):
     if flist is not None:
         out["feature"] = {item["name"]: _copy({k: v for k, v in item.items() if "name" != k})
                           for item in flist if named(item)}
-    for frm, to in moves:
-        found, val = _take(out, frm.split("."))
-        if found:
-            _put(out, to.split("."), val)
+    change(out)
     if flist is not None:
         fmap = out.get("feature") if isinstance(out.get("feature"), dict) else {}
         out["feature"] = [

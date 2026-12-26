@@ -13,6 +13,14 @@ module ProjectNameUtilities
   # The options whose type the spec cannot default: lists and integers.
   TYPED_OPTIONS = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry.key?("default") }.freeze
 
+  # Whether the constructor turns a feature on, asked before there is a table.
+  # @param options [Hash]
+  # @param name [String]
+  # @return [Boolean]
+  def self.feature_active?(options, name)
+    feature_option(OptionsOnly.new(options), name, "active") == true
+  end
+
   # The model's options for a feature sit beneath the caller's.
   # @param cfgfeature [Hash, nil]
   # @param feature [Hash, nil]
@@ -410,8 +418,10 @@ module ProjectNameUtilities
 
     testmode = read(opts, "test.active") == true || read(opts, "feature.test.active") == true
 
+    # A feature's option is required only where that feature is active.
     unset = testmode ? nil : OPTION_ENTRIES.find { |entry|
-      entry["required"] == true && [nil, ""].include?(walk(opts, entry["path"]))
+      entry["required"] == true && [nil, ""].include?(walk(opts, entry["path"])) &&
+        (entry["feature"].nil? || feature_active?(opts, entry["feature"]))
     }
     unless unset.nil?
       raise CleanSupport.clean(cleanctx, ctx.make_error("option_required",

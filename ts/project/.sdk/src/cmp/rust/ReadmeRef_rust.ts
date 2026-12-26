@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -168,10 +168,10 @@ escape hatch resolves to \`Ok\` even on a non-2xx response — branch on
 
 | Key | Value type | Description |
 | --- | --- | --- |
-| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. |
+| \`path\` | \`string\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`method\` | \`string\` | HTTP method (default: \`"GET"\`). |
 | \`params\` | \`map\` | Path parameter values. |
-| \`query\` | \`map\` | Query string parameters. |
+| \`query\` | \`map\` | Query string parameters, added after a query in the path. |
 | \`headers\` | \`map\` | Request headers (merged with defaults). |
 | \`body\` | \`any\` | Request body (maps are JSON-serialized). |
 
@@ -299,12 +299,12 @@ let result = client.${method}(Value::Noval).create(jo(vec![
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    (${JSON.stringify(it.name)}, ${rustLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)}),\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)}),\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    // ')
 
             Content(`\`\`\`rust
 let result = client.${method}(Value::Noval).${opname}(jo(vec![
-${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-]), Value::Noval).unwrap();
+${updateLines}]), Value::Noval).unwrap();
 \`\`\`
 
 `)

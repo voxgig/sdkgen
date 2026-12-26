@@ -7,6 +7,7 @@
 local json = require("dkjson")
 local media = require("utility.media")
 local binary = require("utility.binary")
+local ascii = require("utility.ascii")
 
 local MAXDEPTH = 32
 local CIRCULAR = "[circular]"
@@ -76,7 +77,7 @@ end
 
 
 local function normkey(key)
-  return (string.gsub(string.lower(tostring(key)), "[-_]", ""))
+  return (string.gsub(ascii.lower(tostring(key)), "[-_]", ""))
 end
 
 
@@ -266,12 +267,12 @@ local function sorted_keys(tbl)
   table.sort(keys, function(a, b)
     local ta, tb = type(a), type(b)
     if ta ~= tb then
-      return ta < tb
+      return ascii.less(ta, tb)
     end
     if ta == "number" or ta == "string" then
-      return a < b
+      return ascii.less(a, b)
     end
-    return tostring(a) < tostring(b)
+    return ascii.less(tostring(a), tostring(b))
   end)
   return keys
 end
@@ -499,11 +500,7 @@ local function clean_add_sensitive_util(ctx, val, under, depth, seen, parent)
   end
   if t == "string" or t == "number" then
     if under then
-      local text = tostring(val)
-      if math.type(val) == "float" and val == math.floor(val) then
-        text = string.format("%d", val)
-      end
-      clean_add_util(ctx, text)
+      clean_add_util(ctx, ascii.text(val))
     end
     return
   end

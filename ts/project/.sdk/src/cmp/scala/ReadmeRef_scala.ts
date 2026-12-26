@@ -152,10 +152,10 @@ Make a direct HTTP request to any API endpoint. Returns a result
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`String\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Map\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`Map\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Map\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Map\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`Object\` | Request body (maps are JSON-serialized). |
 

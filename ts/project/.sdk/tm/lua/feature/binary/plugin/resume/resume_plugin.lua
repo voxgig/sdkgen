@@ -6,6 +6,7 @@
 
 local xfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local ascii = require("utility.ascii")
 
 local ATTEMPTS = 5
 
@@ -52,13 +53,13 @@ end
 
 local function canonical(value)
   if type(value) ~= "table" then
-    return type(value) .. ":" .. tostring(value)
+    return type(value) .. ":" .. ascii.text(value)
   end
   local keys = {}
   for k in pairs(value) do
     keys[#keys + 1] = k
   end
-  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  table.sort(keys, function(a, b) return ascii.less(tostring(a), tostring(b)) end)
   local parts = {}
   for _, k in ipairs(keys) do
     parts[#parts + 1] = string.format("%q", tostring(k)) .. "=" .. canonical(value[k])
@@ -334,7 +335,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
       end
       local headers = {}
       for name, value in pairs(def.headers or {}) do
-        local lower = string.lower(tostring(name))
+        local lower = ascii.lower(tostring(name))
         if lower ~= "range" and lower ~= "if-range" then
           headers[name] = value
         end

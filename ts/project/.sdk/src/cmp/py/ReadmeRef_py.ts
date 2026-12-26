@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, fieldsComment, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import {
   ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
@@ -156,10 +156,10 @@ Make a direct HTTP request to any API endpoint. Returns a result \`dict\` with \
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`str\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`str\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`str\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`dict\` | Path parameter values. |
-| \`fetchargs["query"]\` | \`dict\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`dict\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`dict\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`any\` | Request body (dicts are JSON-serialized). |
 
@@ -299,12 +299,12 @@ result = client.${ent.Name}().create({
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
               `    ${litString(LANG, it.name)}: ${pyLit(it.type,
-                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
+                it.name === idF ? ent.name + '_id' : it.name)},\n`).join('') +
+              fieldsComment(ent.op[opname], opname, '    # ')
 
             Content(`\`\`\`python
 result = client.${ent.Name}().${opname}({
-${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields to update'}
-})
+${updateLines}})
 \`\`\`
 
 `)

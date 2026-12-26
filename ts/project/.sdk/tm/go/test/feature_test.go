@@ -363,6 +363,20 @@ func TestFeatureRetry(t *testing.T) {
 		}
 	})
 
+	t.Run("the-record-masks-a-secret-its-error-quotes", func(t *testing.T) {
+		const secret = "sk-retry-secret-0123456789"
+		server := func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
+			return nil, fmt.Errorf("no answer from %s?key=%s", url, secret)
+		}
+		rf := feat.NewRetryFeature()
+		h := fhMake(server, fhF(rf, map[string]any{"retries": 1, "minDelay": 0}))
+		h.utility.CleanAdd(h.rootctx, secret)
+		h.op(fhOpSpec{op: "load"})
+		if 1 != len(rf.Retries) || !strings.HasSuffix(fmt.Sprint(rf.Retries[0]["error"]), "?key=[redacted]") {
+			t.Errorf("expected the secret masked in the record, got %v", rf.Retries)
+		}
+	})
+
 	t.Run("honours-server-retry-after", func(t *testing.T) {
 		fhSkipWithout(t, "netsim")
 		clock := &fhClock{}
@@ -2553,6 +2567,31 @@ func TestFeatureValidateContent(t *testing.T) {
 		}
 		if strings.Contains(mustJSON(t, seen), "SECRET") || bytes.Contains([]byte(fmt.Sprint(seen)), []byte("SECRET")) {
 			t.Fatalf("onInvalid received the content: %v", seen)
+		}
+	})
+
+	t.Run("F6-onInvalid-hears-of-a-wrong-file-once-and-masked", func(t *testing.T) {
+		for _, mode := range []string{"throw", "report"} {
+			for title, count := range map[any]int{"t": 1, 5: 2} {
+				seen := []map[string]any{}
+				f := feat.NewValidateFeature()
+				h := fhMake(nil, fhF(f, map[string]any{"mode": mode, "onInvalid": func(report map[string]any) {
+					seen = append(seen, report)
+				}}))
+				h.op(fhOpSpec{entity: "episode", op: "create",
+					reqdata: map[string]any{"title": title, "password": "hunter22"},
+					sources: map[string]any{"audio": 7}})
+				if 1 != len(seen) {
+					t.Fatalf("%s: %d reports", mode, len(seen))
+				}
+				errs, _ := seen[0]["errs"].([]string)
+				if count != len(errs) || !strings.Contains(errs[0], "audio to be file content") {
+					t.Fatalf("%s: errs %v", mode, seen[0]["errs"])
+				}
+				if data, _ := seen[0]["data"].(map[string]any); "[redacted]" != data["password"] {
+					t.Fatalf("%s: password %v", mode, data["password"])
+				}
+			}
 		}
 	})
 }

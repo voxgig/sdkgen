@@ -318,7 +318,7 @@ public partial class BinaryTest
             return got.ToArray();
         }
 
-        private string? DialectOf(string url) => _found.FirstOrDefault(f => url.StartsWith(f.Path))?.Dialect;
+        private string? DialectOf(string url) => _found.FirstOrDefault(f => url.StartsWith(f.Path, StringComparison.Ordinal))?.Dialect;
 
         private static void Answer(NetworkStream stream, int status, List<(string, string)> headers, object? body)
         {
@@ -777,7 +777,7 @@ public partial class BinaryTest
             var err = Refused(() => Sess(ent).Send(SessionContent(7)));
             Check("binary_redirect_refused" == err.Code, err.Code);
             var url = Sess(ent).Token()["url"] as string ?? "";
-            Check(url.StartsWith(net.Other), url);
+            Check(url.StartsWith(net.Other, StringComparison.Ordinal), url);
             Check(!Text(sdk.GetUtility().Clean(sdk.GetRootCtx(), Map(("url", url)))).Contains(url), "the URL was kept");
         });
 
@@ -1327,7 +1327,7 @@ public partial class BinaryTest
             {
                 foreach (var (name, run) in cases)
                 {
-                    var named = name.StartsWith("Send() names");
+                    var named = name.StartsWith("Send() names", StringComparison.Ordinal);
                     if (named == Has(SessionPlugin(ref_)))
                     {
                         continue;

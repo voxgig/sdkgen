@@ -31,8 +31,8 @@
 #include "feature_harness.h" /* test_sdk + Fetcher helpers + ctest.h */
 #include "omni_resolver.h"   /* vendored omni + the voxgig<->omni bridge */
 #include "voxgig_struct.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +77,7 @@ static voxgig_value* mget(voxgig_value* m, const char* k) {
 
 static char* lower_dup(const char* s) {
   char* o = strdup(s ? s : "");
-  for (char* p = o; *p; p++) *p = (char)tolower((unsigned char)*p);
+  for (char* p = o; *p; p++) *p = (char)ascii_lower((unsigned char)*p);
   return o;
 }
 
@@ -600,7 +600,13 @@ static voxgig_value* s_make_options(voxgig_value* a, char** e) {
   voxgig_value* cf = mget(in, "config");
   if (cf) c->config = voxgig_clone(cf);
   voxgig_value* op = mget(in, "options");
-  if (op) c->options = op;
+  if (op) {
+    /* Test mode, so a case may leave out an option this SDK requires. */
+    c->options = voxgig_clone(op);
+    char* mode = path_of("test.active");
+    place(c->options, mode, v_bool(true), false);
+    free(mode);
+  }
   PNError* pe = NULL;
   voxgig_value* r = make_options_util(c, &pe);
   ERRSET(e, pe);

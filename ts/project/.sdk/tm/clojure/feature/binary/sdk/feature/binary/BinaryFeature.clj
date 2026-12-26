@@ -46,7 +46,7 @@
     (loop [text (if (neg? at) "" (subs h at)) acc {}]
       (if-let [[whole nm quoted plain] (re-find #"^\s*;\s*([^=;\s]+)\s*=\s*(?:\"((?:[^\"\\]|\\.)*)\"|([^;]*))" text)]
         (recur (subs text (count whole))
-               (let [k (str/lower-case nm)]
+               (let [k (core/lower nm)]
                  (if (contains? acc k) acc
                      (assoc acc k (if (some? quoted) (str/replace quoted #"\\(.)" "$1") (str/trim plain))))))
         (let [i (.indexOf ^String text ";" 1)]
@@ -78,7 +78,7 @@
 (defn offered-digest [header]
   (let [found (into {} (keep (fn [item]
                                (let [[alg value] (str/split item #"=" 2)]
-                                 (when (some? value) [(str/lower-case (str/trim alg)) (str/trim value)])))
+                                 (when (some? value) [(core/lower (str/trim alg)) (str/trim value)])))
                              (str/split (str header) #",")))]
     (when-let [alg (some #(when (contains? found %) %) DIGESTS)]
       (let [v (get found alg)]

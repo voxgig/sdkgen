@@ -11,6 +11,7 @@ local assert = require("luassert")
 local sdk = require("project-name-_sdk")
 
 local runnerModule = require("test.omni")
+local ascii = require("utility.ascii")
 local makeRunner, nullModifier = runnerModule.makeRunner, runnerModule.nullModifier
 -- Spec entries arrive in the runner's own value model, where a JSON null
 -- is a sentinel rather than a lua nil. The skip guards below have to
@@ -877,7 +878,7 @@ describe("struct", function()
         b = 2,
         ["$UPPER"] = function(inj)
           local path = inj.path
-          return ('' .. tostring(getprop(path, #path - 1))):upper()
+          return ascii.upper(tostring(getprop(path, #path - 1)))
         end
       }
     }), {
@@ -1138,7 +1139,7 @@ describe("struct", function()
       end
     end
     assert.is_true(0 < #groups, "the corpus holds no validate group")
-    table.sort(unrun)
+    table.sort(unrun, ascii.less)
     assert.are.same({}, unrun, "the corpus holds validate groups this runner does not run")
   end)
 

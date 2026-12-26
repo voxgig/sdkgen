@@ -33,6 +33,7 @@ local Response = require("core.response")
 local Operation = require("core.operation")
 local BaseFeature = require("feature.base_feature")
 local ProjectNameError = require("core.error")
+local ascii = require("utility.ascii")
 
 
 -- Resolved against test/omni.lua's own directory, so the suite works from
@@ -283,7 +284,7 @@ local function make_ctx_from_map(ctxmap, ctxclient, ctxutility)
     if type(respmap["headers"]) == "table" then
       local lower_headers = {}
       for k, v in pairs(respmap["headers"]) do
-        lower_headers[string.lower(k)] = v
+        lower_headers[ascii.lower(k)] = v
       end
       ctx.response.headers = lower_headers
     end
@@ -780,7 +781,7 @@ describe("PrimaryUtility", function()
 
   -- A PUT follows nothing. A GET follows, and luasocket sends the body it is given.
   for _, method in ipairs({ "PUT", "GET" }) do
-    ;(has_socket and it or pending)("fetcher-redirect-body-" .. string.lower(method), function()
+    ;(has_socket and it or pending)("fetcher-redirect-body-" .. ascii.lower(method), function()
       local body = "BODY-" .. REDIRECT_SECRET
       local res, err, arrived = redirect_fetch({}, "/out307",
         { method = method, headers = redirect_headers(), body = body })
@@ -949,7 +950,11 @@ describe("PrimaryUtility", function()
       if type(vin) ~= "table" then
         vin = {}
       end
-      local ctx = utility.make_context({ options = vin["options"], config = vin["config"] }, nil)
+      -- Test mode, so a case may leave out an option this SDK requires.
+      local options = {}
+      for k, v in pairs(vin["options"] or {}) do options[k] = v end
+      testrunner.place(options, testrunner.path_of("test.active"), true)
+      local ctx = utility.make_context({ options = options, config = vin["config"] }, nil)
       ctx.client = client
       ctx.utility = utility
       return (utility.make_options(ctx))

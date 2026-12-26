@@ -79,14 +79,20 @@ defmodule ProjectName.PipelineTest do
   # make_options resolves the feature add-order into the table's featureorder
   # slot: a map defaults test-first (so the test mock is the base transport),
   # an explicit array preserves the developer order, and a map without test is
-  # deterministic (names sorted). The config declares each feature named here:
-  # make_options refuses any other.
+  # deterministic (names sorted). The config declares each feature named here,
+  # and the server the options name: make_options refuses any other. The order
+  # is of the active ones, as the constructor reads it: an option filled in
+  # names its feature too.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
-    S.setprop(ctx, "options", Omni.at_path(S.jm(["feature", feature])))
+    options = Omni.at_path(S.jm(["feature", feature]))
+    server = S.jm(["name", O.walk(options, Omni.path_of("server.name")), "url", "https://order.example.test"])
+    S.setprop(ctx, "options", options)
     generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
-    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
-    {Omni.at_home(Utility.make_options(ctx)), H.or_(O.option(ctx, O.derived("featureorder")), [])}
+    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "servers", S.jt([server]), "feature", generated]))
+    opts = Omni.at_home(Utility.make_options(ctx))
+    order = H.or_(O.option(ctx, O.derived("featureorder")), [])
+    {opts, Enum.filter(order, fn name -> O.feature_option(ctx, name, "active") == true end)}
   end
 
   test "feature order: map form is ordered test-first" do
@@ -394,6 +400,41 @@ defmodule ProjectName.PipelineTest do
     after
       :gen_tcp.close(listen)
     end
+  end
+
+  # A file read whose definition the transport is given twice, as a retry and
+  # a renewed token send it: each time the redirect is followed.
+  test "fetcher follows the redirect of a file each time the request is sent" do
+    parent = self()
+
+    answer = fn status, headers ->
+      S.jm(["status", status, "statusText", "X", "headers", S.jm(headers), "json", fn -> nil end, "body", ""])
+    end
+
+    fetch = fn url, fetchdef ->
+      send(parent, {:sent, url, S.getprop(fetchdef, "redirect")})
+      {if(String.ends_with?(url, "/landed"), do: answer.(200, []), else: answer.(302, ["location", "/landed"])), nil}
+    end
+
+    base = "http://again.example.test"
+
+    ctx =
+      make_ctx(
+        ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", Omni.auth_off(), "system", S.jm(["fetch", fetch])]))),
+        "load"
+      )
+
+    fetchdef = S.jm(["method", "GET", "headers", S.jm([]), "transfer", S.jm(["direction", "read"])])
+
+    for _ <- 1..2 do
+      {res, err} = Utility.fetcher(ctx, base <> "/file", fetchdef)
+      assert err == nil
+      assert S.getprop(res, "status") == 200
+      assert_received {:sent, "http://again.example.test/file", "manual"}
+      assert_received {:sent, "http://again.example.test/landed", "manual"}
+    end
+
+    refute S.haskey(fetchdef, "redirect"), "the definition given was changed"
   end
 
   # A listener standing for one origin, closed with the test process. It
@@ -736,6 +777,85 @@ defmodule ProjectName.PipelineTest do
     assert ProjectName.Json.parse(text) == "\u{1F600} \uFFFD \uFFFD \uFFFDA \u00E9\u2603"
   end
 
+  # === prepare_body ===
+
+  # The point is what the generated config holds for an update whose definition
+  # declares no body.
+  defp undeclared_body(data, call \\ nil) do
+    ctx = make_ctx(client(), "update")
+    arg = fn kind, name, orig -> [%{"name" => name, "orig" => orig, "kind" => kind}] end
+
+    S.setprop(ctx, "op", H.deep(%{"name" => "update", "input" => "data"}))
+
+    S.setprop(
+      ctx,
+      "point",
+      H.deep(%{
+        "method" => "PUT",
+        "parts" => ["thing", "{id}", "seen"],
+        "params" => ["id"],
+        "args" => %{
+          "params" => arg.("param", "id", "id"),
+          "header" => arg.("header", "trace", "X-Trace"),
+          "query" => arg.("query", "full", "full"),
+          "path" => [%{"name" => "id"}]
+        },
+        "transform" => %{"req" => "`reqdata`", "res" => "`body`"},
+        "body" => %{"kind" => "none"}
+      })
+    )
+
+    S.setprop(ctx, "reqdata", H.deep(data))
+    body = Utility.prepare_body(ctx)
+    {body, fetched_headers(ctx, "PUT", body, call), S.getprop(Utility.prepare_params(ctx), "id")}
+  end
+
+  # The headers a request goes out with: the call's own, or else the client's.
+  defp fetched_headers(ctx, method, body, call) do
+    if call != nil, do: S.setprop(S.getprop(ctx, "ctrl"), "headers", H.deep(call))
+    headers = call || %{"content-type" => "application/json"}
+    spec = spec_of(%{"base" => "http://h", "path" => "a", "method" => method, "headers" => headers})
+    S.setprop(spec, "body", body)
+    S.setprop(ctx, "spec", spec)
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    Map.new(H.entries(S.getprop(fetchdef, "headers")))
+  end
+
+  test "prepare_body an operation that declares no body sends its arguments without one" do
+    assert undeclared_body(%{"id" => "t1", "trace" => "a1", "full" => true}) == {nil, %{}, "t1"}
+  end
+
+  test "prepare_body without a body, the content type a call passes itself stays" do
+    own = %{"Content-Type" => "text/plain"}
+    assert undeclared_body(%{"id" => "t1"}, own) == {nil, own, "t1"}
+  end
+
+  test "prepare_body a name beyond the arguments is sent as the body" do
+    {body, headers, "t1"} = undeclared_body(%{"id" => "t1", "trace" => "a1", "note" => "n"})
+    assert H.entries(body) == [{"note", "n"}]
+    assert headers == %{"content-type" => "application/json"}
+  end
+
+  # === make_fetch_def ===
+
+  defp sent_headers(method, body \\ nil, call \\ nil),
+    do: fetched_headers(make_ctx(client()), method, H.deep(body), call)
+
+  test "make_fetch_def a DELETE without a body states no content type" do
+    assert sent_headers("DELETE") == %{}
+  end
+
+  test "make_fetch_def a DELETE without a body keeps the content type its call passes" do
+    own = %{"Content-Type" => "text/plain"}
+    assert sent_headers("DELETE", nil, own) == own
+  end
+
+  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET does without one" do
+    assert sent_headers("DELETE", %{"x" => 1}) == %{"content-type" => "application/json"}
+    assert sent_headers("GET") == %{"content-type" => "application/json"}
+  end
+
   # === make_url ===
 
   # With no origin in the base, a path that starts with // names a host.
@@ -749,6 +869,38 @@ defmodule ProjectName.PipelineTest do
       S.setprop(ctx, "result", Result.new(S.jm([])))
       S.setprop(ctx, "spec", spec_of(%{"base" => base, "path" => path, "followed" => true}))
       assert Utility.make_url(ctx) == {url, nil}
+    end
+  end
+
+  test "make_url puts the parameters after the query a path holds, and its fragment last" do
+    for {path, query, want} <- [
+          {"/x?page=2", %{}, "http://h/x?page=2"},
+          {"/x?page=2", %{"size" => 5}, "http://h/x?page=2&size=5"},
+          {"/x?page=2", %{"api_key" => "KEY01"}, "http://h/x?page=2&api_key=KEY01"},
+          {"/x?page=2#top", %{"size" => 5}, "http://h/x?page=2&size=5#top"},
+          {"/x?", %{"size" => 5}, "http://h/x?size=5"},
+          {"/x/?next=https://a/b", %{}, "http://h/x/?next=https://a/b"},
+          {"/x/{id}?user={id}", %{}, "http://h/x/u1?user=u1"},
+          {"/x?user={name}", %{}, "url_param_missing"}
+        ] do
+      ctx = make_ctx(client())
+      S.setprop(ctx, "result", Result.new(S.jm([])))
+
+      S.setprop(
+        ctx,
+        "spec",
+        spec_of(%{
+          "base" => "http://h",
+          "path" => path,
+          "params" => %{"id" => "u1"},
+          "query" => query,
+          "authquery" => ["api_key"]
+        })
+      )
+
+      {url, err} = Utility.make_url(ctx)
+      assert (if err == nil, do: url, else: err.code) == want
+      assert S.getpath(ctx, "result.resmatch.api_key") == nil
     end
   end
 
@@ -942,14 +1094,14 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
-  # Where no credential is placed, a header under the scheme's name is the
-  # caller's and goes out; a query or cookie credential is dropped.
+  # Where no credential is placed, what holds the scheme's name is the caller's
+  # and goes out.
   defp none_placed(options) do
     left = auth_placed(options, "stale")
 
     case auth_cred() do
-      %{where: "headers", pair: ""} -> assert left == "stale"
-      _ -> assert left == nil
+      nil -> assert left == nil
+      cred -> assert left == cred.pair <> "stale"
     end
   end
 
@@ -1017,6 +1169,39 @@ defmodule ProjectName.PipelineTest do
 
     test "prepare_auth a missing credential option places none" do
       none_placed(auth_opts("Bearer"))
+    end
+
+    # A header's name has no case, the header that holds the cookies included; a
+    # cookie's and a query parameter's name has one. A query argument gives way.
+    test "prepare_auth replaces the caller's credential, and what a call passes stays" do
+      with %{} = cred <- auth_cred() do
+        where = if cred.pair != "", do: "cookie", else: String.replace(cred.where, "headers", "header")
+        name = if where == "cookie", do: String.trim_trailing(cred.pair, "="), else: cred.name
+        upper = String.upcase(name)
+        other = if upper == name, do: String.downcase(name), else: upper
+
+        bag = fn key, own ->
+          case where do
+            "query" -> S.jm(["other", "1", other, "2", name, own])
+            "cookie" -> S.jm([key, "other=1; " <> other <> "=2; " <> name <> "=" <> own])
+            _ -> S.jm(["x-other", "1", key, own])
+          end
+        end
+
+        seeded = fn -> bag.(if(where == "cookie", do: "Cookie", else: other), "stale") end
+        replaced = bag.(if(where == "cookie", do: "cookie", else: name), sent("K"))
+
+        for passes <- [false, true] do
+          spec = auth_bags()
+          S.setprop(spec, cred.where, seeded.())
+          ctx = auth_ctx(client(), credential(auth_opts(""), "K"), spec)
+          S.setprop(ctx, "point", S.jm(["args", S.jm([where, S.jt([S.jm(["name", "own", "orig", name])])])]))
+          if passes, do: S.setprop(ctx, "reqmatch", S.jm(["own", "stale"]))
+          Utility.prepare_auth(ctx)
+          wanted = if passes and where != "query", do: seeded.(), else: replaced
+          assert Map.new(H.entries(S.getprop(spec, cred.where))) == Map.new(H.entries(wanted))
+        end
+      end
     end
 
     # HTTP Basic joins the user with a password, which may be empty (RFC 7617).

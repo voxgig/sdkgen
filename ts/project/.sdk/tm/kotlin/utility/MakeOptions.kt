@@ -32,6 +32,11 @@ private val CLEAN_PATHS: List<String> =
 internal fun secretsActive(options: Map<String, Any?>): Boolean =
   Option.secretsActive(Context(linkedMapOf<String, Any?>("options" to options), null))
 
+// Whether the constructor turns a feature on, asked before there is a table.
+private fun featureActive(options: Map<String, Any?>, name: String): Boolean =
+  true == Option.featureOption(
+    Context(linkedMapOf<String, Any?>("options" to options), null), name, "active")
+
 @Suppress("UNCHECKED_CAST")
 fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   val options: MutableMap<String, Any?> = ctx.options ?: linkedMapOf()
@@ -191,8 +196,10 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
   val testmode = true == read(opts, "test.active") || true == read(opts, "feature.test.active")
 
+  // A feature's option is required only where that feature is active.
   val unset = if (testmode) null else Option.ENTRIES.firstOrNull { entry ->
-    entry.required && Option.walk(opts, entry.path).let { it == null || "" == it }
+    entry.required && Option.walk(opts, entry.path).let { it == null || "" == it } &&
+      (entry.feature == null || featureActive(opts, entry.feature))
   }
   if (unset != null) {
     throw cleanWith(cleancfg, SdkError("option_required",

@@ -507,7 +507,7 @@ int main() {
       if (val.is_string()) {
         std::string s = val.as_string();
         for (auto& c : s)
-          c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+          c = sdk::ascii::upper(c);
         return Value(s);
       }
       return val;

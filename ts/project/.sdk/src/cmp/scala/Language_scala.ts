@@ -81,10 +81,14 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
 
 
+const mapOf = (pairs: [string, string][]): string =>
+  javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`), 'java.util.')
+
+
 const grammar: Grammar = {
   str: jsonString, int: '1L', float: '1.0', bool: 'true', nul: 'null',
   arr: 'java.util.List.of()', obj: 'java.util.Map.of()',
-  map: (pairs) => javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`), 'java.util.'),
+  map: mapOf,
   none: () => 'null',
   dropNull: true,
 }
@@ -111,6 +115,14 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal: JSON.stringify,
+  },
+
+  value: {
+    // Boxed, as an Object takes neither a number nor a boolean as it stands.
+    num: (n) => Number.isInteger(n) ? `java.lang.Long.valueOf(${n}L)` : `java.lang.Double.valueOf(${n})`,
+    truth: (b) => 'java.lang.Boolean.' + String(b).toUpperCase(),
+    list: (items) => `java.util.List.of(${items.join(', ')})`,
+    map: mapOf,
   },
 
   call: { varName, factory, grammar },

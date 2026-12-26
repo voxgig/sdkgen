@@ -17,6 +17,9 @@ final class PrepareBody {
   private PrepareBody() {}
 
   static Object prepareBody(Context ctx) {
+    Object kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind");
+    Object body = null;
+
     if ("data".equals(ctx.op.input)) {
       Binary.liftSources(ctx);
 
@@ -31,21 +34,26 @@ final class PrepareBody {
         return Media.rawBody(ctx, raw);
       }
 
-      Object body = ctx.utility.transformRequest.apply(ctx);
+      body = ctx.utility.transformRequest.apply(ctx);
 
-      Object kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind");
       if ("form".equals(kind) || "multipart".equals(kind)) {
         return encodeBody(ctx, (String) kind, body);
       }
-      return body;
+    }
+    else {
+      Object fields = Struct.getprop(ctx.point, "fields");
+      if (fields instanceof List && !((List<?>) fields).isEmpty()) {
+        body = matchBody(ctx, (List<?>) fields);
+      }
     }
 
-    Object fields = Struct.getprop(ctx.point, "fields");
-    if (fields instanceof List && !((List<?>) fields).isEmpty()) {
-      return matchBody(ctx, (List<?>) fields);
-    }
+    return "none".equals(kind) ? undeclaredBody(body) : body;
+  }
 
-    return null;
+  // The definition declares no body, so one goes out only where the call gives
+  // more than the operation's arguments.
+  private static Object undeclaredBody(Object body) {
+    return Struct.isempty(body) ? null : body;
   }
 
   // The encoded body, with its content type replacing any the headers carry:

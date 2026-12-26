@@ -43,9 +43,18 @@ final class MakeOptions {
   // The secrets and station features supply the credential at the transport,
   // after the construction check and the auth step.
   static boolean secretsActive(Map<String, Object> options) {
+    return Option.secretsActive(untabled(options));
+  }
+
+  // Whether the constructor turns a feature on, asked before there is a table.
+  private static boolean featureActive(Map<String, Object> options, String name) {
+    return Boolean.TRUE.equals(Option.featureOption(untabled(options), name, "active"));
+  }
+
+  private static Context untabled(Map<String, Object> options) {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("options", options);
-    return Option.secretsActive(new Context(ctxmap, null));
+    return new Context(ctxmap, null);
   }
 
   private static List<Map<String, Object>> maps(Object list) {
@@ -466,7 +475,9 @@ final class MakeOptions {
     OptionEntry unset = null;
     for (OptionEntry entry : testmode ? List.<OptionEntry>of() : Option.ENTRIES) {
       Object val = Option.walk(opts, entry.path());
-      if (entry.required() && (null == val || "".equals(val))) {
+      // A feature's option is required only where that feature is active.
+      if (entry.required() && (null == val || "".equals(val))
+          && (null == entry.feature() || featureActive(opts, entry.feature()))) {
         unset = entry;
         break;
       }

@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: prepare_method
 
 local vs = require("utility.struct.struct")
+local ascii = require("utility.ascii")
 
 local METHOD_MAP = {
   create = "POST",
@@ -21,7 +22,7 @@ local function prepare_method_util(ctx)
   -- Only fall back to the op-name convention when the point has no method.
   local method = vs.getprop(ctx.point, "method")
   if "string" == type(method) and "" ~= method then
-    return string.upper(method)
+    return ascii.upper(method)
   end
 
   -- No default: an op name outside the convention resolves to no method,

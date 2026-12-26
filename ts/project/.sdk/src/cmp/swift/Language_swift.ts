@@ -97,10 +97,14 @@ const varName: LanguageCall['varName'] = swiftVarName
 const factory: LanguageCall['factory'] = (x) => `client.${entityName(x.ent)}()`
 
 
+const vmap = (pairs: [string, string][]): string => 0 === pairs.length ? 'VMap()' :
+  `VMap([${pairs.map(([k, v]) => `(${literal(k)}, ${v})`).join(', ')}])`
+
+
 const grammar: Grammar = {
   str: (s) => `.string(${literal(s)})`, int: '.int(1)', float: '.double(1.0)', bool: '.bool(true)',
   nul: '.null', arr: '.list([])', obj: '.map(VMap())',
-  map: (pairs) => `VMap([${pairs.map(([k, v]) => `(${literal(k)}, ${v})`).join(', ')}])`,
+  map: vmap,
   none: () => 'nil',
 }
 
@@ -126,6 +130,15 @@ const LANG: Language = {
   string: {
     dollar: '\\u{24}',
     literal,
+  },
+
+  value: {
+    str: grammar.str,
+    num: (n) => `.${Number.isInteger(n) ? 'int' : 'double'}(${n})`,
+    truth: (b) => `.bool(${b})`,
+    nul: grammar.nul,
+    list: (items) => `.list([${items.join(', ')}])`,
+    map: (pairs) => `.map(${vmap(pairs)})`,
   },
 
   call: { varName, factory, grammar },

@@ -2,6 +2,8 @@
 
 import { cmp, Content, entityCacheField } from '@voxgig/sdkgen'
 
+import { luaPackage } from './utility_lua'
+
 
 const MainEntity = cmp(async function MainEntity(props: any) {
   const { entity } = props
@@ -16,7 +18,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 -- Idiomatic facade: client:${entity.Name}():list() / client:${entity.Name}():load({ id = ... })
 -- Entity access is capitalised (PascalCase) for parity with the other SDKs.
 function ${model.const.Name}SDK:${entity.Name}(data)
-  local EntityMod = require("entity.${entity.name}_entity")
+  local EntityMod = require("${luaPackage(model)}.entity.${entity.name}_entity")
   if data == nil then
     if self._${field} == nil then
       self._${field} = EntityMod.new(self, nil)

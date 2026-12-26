@@ -10,7 +10,6 @@
 #define SDK_FEATURE_BINARY_HPP
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <map>
@@ -35,7 +34,7 @@ namespace binaryfeature {
 constexpr long long PROGRESS_INTERVAL = 100;
 
 inline std::string lower(std::string s) {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto& c : s) c = ascii::lower(c);
   return s;
 }
 
@@ -50,7 +49,7 @@ inline bool reservedStem(const std::string& base) {
   std::string stem = lower(base.substr(0, base.find('.')));
   if ("con" == stem || "prn" == stem || "aux" == stem || "nul" == stem) return true;
   return 4 == stem.size() && ("com" == stem.substr(0, 3) || "lpt" == stem.substr(0, 3)) &&
-    std::isdigit(static_cast<unsigned char>(stem[3]));
+    ascii::digit(stem[3]);
 }
 
 // One UTF-8 character at s[i]: its length, 0 where the bytes are not UTF-8.
@@ -210,7 +209,7 @@ inline bool digestValue(const std::string& v) {
   if (b.empty() || 0 != b.size() % 4) return false;
   for (std::size_t i = 0; i < b.size(); i++) {
     char c = b[i];
-    bool alpha = std::isalnum(static_cast<unsigned char>(c)) || '+' == c || '/' == c;
+    bool alpha = ascii::alnum(c) || '+' == c || '/' == c;
     bool pad = '=' == c && (i == b.size() - 1 || (i == b.size() - 2 && '=' == b.back()));
     if (!alpha && !pad) return false;
   }

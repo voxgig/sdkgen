@@ -327,8 +327,9 @@ class ${Name}CleanTest < Minitest::Test
     }],
     ["notfound", ->(_url, _fd) { [Sweep.response(404, { "error" => "no such record" }), nil] }],
     ["server", ->(_url, _fd) { [Sweep.response(500, { "error" => "boom" }), nil] }],
+    # The URL of a client whose key goes in the query.
     ["transport", ->(url, _fd) {
-      [nil, RuntimeError.new("socket hang up (URL was: \\"#{url}\\")")]
+      [nil, RuntimeError.new("socket hang up (URL was: \\"#{url}?key=#{CANARY['credential']}\\")")]
     }],
     # The SDK's own error, its code quoting a registered value.
     ["coded", ->(_url, _fd) { [nil, ${Name}Error.new("coded failure", code: "denied_#{CANARY['credential']}")] }],
@@ -387,6 +388,7 @@ class ${Name}CleanTest < Minitest::Test
     feature["cost"] = { "active" => true, "sink" => capture.call("cost") } if has_feature?("cost")
     feature["metrics"] = { "active" => true } if has_feature?("metrics")
     feature["clienttrack"] = { "active" => true } if has_feature?("clienttrack")
+    feature["retry"] = { "active" => true, "count" => 1, "delay" => { "min" => 0 } } if has_feature?("retry")
     feature
   end
 
@@ -541,6 +543,7 @@ class ${Name}CleanTest < Minitest::Test
         errors[key] = err unless err.nil?
         explains[key] = ctrl["explain"] unless ctrl["explain"].nil?
         sinks.concat(Sweep.forms("sdk", sdk))
+        sinks.concat(Sweep.forms("retry", sdk.instance_variable_get(:@_retry)))
       end
     end
 
@@ -613,13 +616,15 @@ class ${Name}CleanTest < Minitest::Test
     sinks.concat(Sweep.forms("named", named))
 
     # The generated config's own clean block is read beside the caller's,
-    # and is not changed by it.
+    # and is not changed by it. In test mode, where a required option is not
+    # asked for.
     util = hooked.get_utility
     cfgclean = { "keys" => ["zzsens"], "values" => [CANARY["config"]] }
     cfgctx = util.make_context.call({
       "utility" => util,
       "config" => { "options" => ${Name}TestRunner.at_path({ "clean" => cfgclean }) },
-      "options" => ${Name}TestRunner.at_path({ "clean" => { "values" => [CANARY["value"]] } }),
+      "options" => ${Name}TestRunner.at_path({
+        "clean" => { "values" => [CANARY["value"]] }, "test" => { "active" => true } }),
     }, nil)
     cfgctx.options = util.make_options.call(cfgctx)
     seeded = util.clean.call(cfgctx, "config #{CANARY['config']} caller #{CANARY['value']}")
@@ -693,6 +698,13 @@ class ${Name}CleanTest < Minitest::Test
 
     coded = errors["coded/throw"]
     assert coded.is_a?(${Name}Error) && coded.code == "denied_#{MASK}", coded.inspect
+
+    if has_feature?("retry")
+      retried = make_sdk(SCENARIOS[3], [])
+      drive(retried, target, {}, [])
+      kept = retried.instance_variable_get(:@_retry)["retries"][0]["error"]
+      assert kept.include?("?key=#{MASK}"), "the retry record reads: #{kept}"
+    end
 
     assert_equal "kind PLAINSETTING-q8w2e4r6", fplain
     assert_equal "token #{MASK}", ftoken

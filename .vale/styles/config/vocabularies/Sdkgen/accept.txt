@@ -144,11 +144,14 @@ Slidev
 Univec
 loopback
 Packagist
+Fastify
+rockspec
 Xdebug
 Gradle
 MSBuild
 accessor
 accessors
+[Nn]amespaces?
 backquoted
 codec
 codecs

@@ -7,8 +7,8 @@
 // environment variables. Hosts matching `noProxy` bypass the proxy.
 
 #include "sdk.h"
+#include "ascii.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,8 +26,8 @@ static char* percent_decode(const char* s) {
   char* out = (char*)malloc(n + 1);
   size_t o = 0;
   for (size_t i = 0; i < n; i++) {
-    if ('%' == s[i] && i + 2 < n && isxdigit((unsigned char)s[i + 1]) &&
-        isxdigit((unsigned char)s[i + 2])) {
+    if ('%' == s[i] && i + 2 < n && ascii_xdigit((unsigned char)s[i + 1]) &&
+        ascii_xdigit((unsigned char)s[i + 2])) {
       char hex[3] = { s[i + 1], s[i + 2], '\0' };
       out[o++] = (char)strtol(hex, NULL, 16);
       i += 2;
@@ -93,9 +93,9 @@ static char* first_env(const char** names, size_t n) {
 }
 
 static char* trim_dup(const char* s) {
-  while (*s && isspace((unsigned char)*s)) s++;
+  while (*s && ascii_space((unsigned char)*s)) s++;
   const char* end = s + strlen(s);
-  while (end > s && isspace((unsigned char)*(end - 1))) end--;
+  while (end > s && ascii_space((unsigned char)*(end - 1))) end--;
   size_t len = (size_t)(end - s);
   char* out = (char*)malloc(len + 1);
   memcpy(out, s, len);

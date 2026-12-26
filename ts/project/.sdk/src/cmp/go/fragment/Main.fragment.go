@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -189,6 +190,7 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		"opname": "prepare",
 		"ctrl":   DirectCtrl(fetchargs),
 	}, sdk.rootctx)
+	ctx.Out["direct"] = map[string]any{"query": fetchargs["query"], "path": fetchargs["path"]}
 
 	path, _ := vs.GetProp(fetchargs, "path").(string)
 	method, _ := vs.GetProp(fetchargs, "method").(string)
@@ -204,10 +206,8 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 	}
 
 	params := utility.DirectParams(ctx, path, ToMapAny(vs.GetProp(fetchargs, "params")))
-	query := ToMapAny(vs.GetProp(fetchargs, "query"))
-	if query == nil {
-		query = map[string]any{}
-	}
+	query := map[string]any{}
+	maps.Copy(query, ToMapAny(vs.GetProp(fetchargs, "query")))
 
 	headers := utility.PrepareHeaders(ctx)
 
@@ -291,6 +291,7 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 		"opname": "direct",
 		"ctrl":   DirectCtrl(fetchargs),
 	}, sdk.rootctx)
+	ctx.Out["direct"] = map[string]any{"query": fetchargs["query"], "path": fetchargs["path"]}
 
 	url, _ := fetchdef["url"].(string)
 	fetched, fetchErr := utility.Fetcher(ctx, url, fetchdef)

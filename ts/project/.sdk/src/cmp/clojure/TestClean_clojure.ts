@@ -153,13 +153,13 @@ function render(model: any, entity: any[], auth: {
      (cond-> []
        (str/includes? text needle) (conj "text")
        (str/includes? values (str/join "," marker)) (conj "byte values")
-       (str/includes? (str/lower-case flat) (apply str (map #(format "%02x" %) marker))) (conj "hex")
+       (str/includes? (core/lower flat) (apply str (map #(format "%02x" %) marker))) (conj "hex")
        (str/includes? flat (b64 needle)) (conj "base64")))))
 
 ;; Header maps keep the caller's spelling; the assertion should not care.
 (defn- header [m name]
   (when (instance? java.util.Map m)
-    (some (fn [k] (when (= (str/lower-case (str k)) (str/lower-case (str name)))
+    (some (fn [k] (when (= (core/lower (str k)) (core/lower (str name)))
                     (.get ^java.util.Map m k)))
           (vec (.keySet ^java.util.Map m)))))
 
@@ -220,9 +220,11 @@ function render(model: any, entity: any[], auth: {
     :respond (fn [_url _fd] [(response 404 (vs/jm "error" "no such record") {}) nil])}
    {:name "server"
     :respond (fn [_url _fd] [(response 500 (vs/jm "error" "boom") {}) nil])}
+   ;; The URL of a client whose key goes in the query.
    {:name "transport"
     :respond (fn [url _fd] [nil (core/make-error-obj "transport"
-                                                     (str "socket hang up (URL was: \\"" url "\\")"))])}
+                                                     (str "socket hang up (URL was: \\"" url "?key="
+                                                          (:credential CANARY) "\\")"))])}
    ;; The SDK's own error, its code quoting a registered value.
    {:name "coded"
     :respond (fn [_url _fd] [nil (core/make-error-obj (str "denied_" (:credential CANARY)) "coded failure")])}
@@ -278,6 +280,7 @@ function render(model: any, entity: any[], auth: {
     (on "cost" "sink" (capture "cost"))
     (on "metrics")
     (on "clienttrack")
+    (on "retry" "count" 1 "delay" (vs/jm "min" 0))
     feature))
 
 (defn- clean-opts [cleanopts]
@@ -492,7 +495,7 @@ ${candidates(entity)}
 (defn- scripted-fetch [far slot hops]
   (fn [url fetchdef]
     (swap! hops conj url)
-    (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))]
+    (let [method (core/upper (str (or (vs/getprop fetchdef "method") "GET")))]
       (if (str/starts-with? url (str "https://" CAP-HOST "/"))
         (let [transfer (vs/getprop fetchdef "transfer")]
           ((:answer far) url slot (and (= "GET" method) (vs/ismap transfer)
@@ -556,7 +559,8 @@ ${candidates(entity)}
               (when err (swap! errors assoc key err))
               (when-let [ex (vs/getprop ctrl "explain")] (swap! explains assoc key ex))
               (swap! sinks into (forms "sdk" sdk))
-              (swap! sinks conj {:name "sdk:slots" :text (pr-str (into {} sdk))})))
+              (swap! sinks conj {:name "sdk:slots" :text (pr-str (into {} sdk))})
+              (swap! sinks into (forms "retry" (core/client-track sdk "_retry")))))
           ;; A name given at run time replaces the declared one: the match
           ;; leaves out whichever name prepare-auth placed. A set of several
           ;; schemes takes no name.
@@ -605,9 +609,11 @@ ${candidates(entity)}
               (swap! errors assoc (str "direct/" (:name scenario)) (vs/getprop raw "err"))
               (swap! sinks into (forms "direct" (vs/getprop raw "err")))))
           ;; The generated config's own clean block is read beside the
-          ;; caller's, and is not changed by it.
+          ;; caller's, and is not changed by it. In test mode, where a required
+          ;; option is not asked for.
           (let [config (vs/jm "options" (t/at-path (vs/jm "clean" (vs/jm "keys" (vs/jt "zzsens") "values" (vs/jt (:config CANARY))))))
-                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (vs/jt (:value CANARY)))))})
+                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (vs/jt (:value CANARY)))
+                                                                        "test" (vs/jm "active" true)))})
                 _ (core/oset! cfgctx :options (core/u-make-options cfgctx))
                 seeded (core/u-clean cfgctx (str "config " (:config CANARY) " caller " (:value CANARY)))]
             (swap! sinks conj {:name "config-clean" :text (str seeded)})
@@ -682,6 +688,12 @@ ${candidates(entity)}
           (doseq [key ["coded/throw" "codedhook"]]
             (t/is-eq (:code (core/ex->sdk (get @errors key))) (str "denied_" MASK)
                      (str key ": the error keeps its code, masked")))
+          (when (feature/feature-present? "retry")
+            (let [sdk (make-sdk (nth SCENARIOS 3) (atom []) nil)
+                  _ (drive sdk target (vs/jm) (atom []))
+                  retries (vs/getprop (core/client-track sdk "_retry") "retries")
+                  kept (str (vs/getprop (vs/getelem retries 0) "error"))]
+              (t/is-true (str/includes? kept (str "?key=" MASK)) (str "the retry record reads: " kept))))
           (t/is-eq (:code (get @errors "direct/transport")) "transport" "direct() returns the fetcher's error")
           (t/is-eq (:code (get @errors "direct/coded")) (str "denied_" MASK)
                    "direct() returns the fetcher's error, its code masked")
