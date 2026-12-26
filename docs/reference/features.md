@@ -346,15 +346,19 @@ is not: the redirect response is the answer. In the other targets a `POST`
 answered by a `301`, `302` or `303` becomes a `GET` without the body. Where
 the SDK follows, a request rewritten to `GET` loses its `content-*` headers.
 
-A credential stays on its origin. A hop to another origin goes without the
-`authorization`, `cookie` and `proxy-authorization` headers, and without any
-header the SDK holds as a secret: one whose name `clean.keys` covers, such
-as `x-api-key`, or one whose value holds a registered secret. This does not
-depend on `clean.active`. A request body is not sent on to another origin
-either: a `307` or `308` that points a `PUT` elsewhere is the answer, and
-the body goes nowhere. A hop on the same origin keeps every header. In `go`
-the `Referer` header its client adds, which names the URL the request came
-from, is dropped on a hop to another origin too.
+A credential stays on the API's origins. A hop that changes origin goes
+without the `authorization`, `cookie` and `proxy-authorization` headers, and
+without any header the SDK holds as a secret: one whose name `clean.keys`
+covers, such as `x-api-key`, or one whose value holds a registered secret.
+This does not depend on `clean.active`. In `ts` and `js` a hop between two
+of the API's origins keeps those headers. They are the client's base and the
+servers the operation declares for itself; a `direct()` call counts the
+client's base, or, on a client without one, the origin of the URL it was
+given. A request body is not sent on to
+another origin either: a `307` or `308` that points a `PUT` elsewhere is the
+answer, and the body goes nowhere. A hop on the same origin keeps every
+header. In `go` the `Referer` header its client adds, which names the URL
+the request came from, is dropped on a hop to another origin too.
 
 In `ts` and `js` this holds outside a browser, where the SDK follows a
 redirect itself. A browser does not show a script where a redirect points,
@@ -1064,7 +1068,10 @@ attributes the running total to the operation's
 The price of an attempt comes from the first source that answers:
 
 1. **A response header** — `header` names it, `price` converts the
-   reported figure to money. Read per attempt.
+   reported figure to money. Read per attempt, and in `ts` and `js` never
+   from an answer on another origin than the
+   [API's](#redirects-are-followed), so a redirect elsewhere cannot set the
+   price.
 2. **The rate table** — `rates`, looked up by the
    [operation keys](#operation-keys), most specific first, as
    [`rbac`](#rbac) looks up its rules.
@@ -1266,11 +1273,16 @@ cursors can start with `/`, and `'url'` reads every one as a link.
 A relative link is resolved against the URL of the request that returned
 it, by the rules of RFC 3986: `?page=2` keeps that request's path,
 `items?page=2` replaces its last segment, and the record holds the result
-as a path and query.
+as a path and query. In `ts` and `js`, where that request had followed a
+link to another of the API's servers than the one the operation is sent
+to, the record holds the whole URL, so the next page is asked of the same
+server.
 
 A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there
-and the caller can see where the server pointed.
+and the caller can see where the server pointed. In `ts` and `js` a link to
+one of the servers the operation declares for itself is followed as well,
+on that server.
 
 The request keeps the link's path as the server wrote it, with any double
 slash in it. Where `base` names no host, as `/api` does in a web page, the URL
@@ -2673,8 +2685,10 @@ meet, since they sign with SHA-256 alone.
 **Redirects.** Where the SDK follows a redirect itself, it signs each hop
 again, with a new nonce and timestamp, over the hop's own method, path, and
 body, but only while every request of the chain is on the first request's
-origin. A hop to another origin goes unsigned and without credentials, and
-so does every later hop, even one that comes back to the first origin. Where
+origin, or in `ts` and `js` on the
+[API's origins](#redirects-are-followed). A hop off them goes unsigned and
+without credentials, and so does every later hop, even one that comes back.
+Where
 the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing

@@ -7,6 +7,7 @@ import { headerValue, isStream } from '../../utility/MediaUtility'
 import {
   DERIVED, OPTION, authSet, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
+import { bareOf } from '../../utility/OriginUtility'
 
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -62,6 +63,9 @@ class HmacFeature extends BaseFeature {
 
 
   async _sign(this: any, ctx: any, url: string, fetchdef: any): Promise<any> {
+    if (null != bareOf(ctx, url, fetchdef)) {
+      return fetchdef
+    }
     const format = this._format
     const testmode = true === option(ctx, DERIVED.testmode)
     const scheme = signingScheme(ctx)

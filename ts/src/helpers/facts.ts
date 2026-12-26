@@ -927,6 +927,7 @@ export {
   namedSet,
   refuseRootPlan,
   unsignedDigests,
+  variableDefault,
   warnCredentialNames,
   warnDroppedSets,
   warnSetFeatures,

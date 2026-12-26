@@ -273,6 +273,24 @@ function pathFields(opname, pt, kept, alias) {
         .filter((name) => null != name && !kept.includes(name) && !reqform.includes('`reqdata.' + name + '`'))
         .map((name) => ({ name }));
 }
+// A point's own servers (apidef's `sv`), shaped as the config gives the
+// client's, with the URL as declared where its variables were filled.
+function pointServers(pt) {
+    const servers = (Array.isArray(pt.sv) ? pt.sv : [])
+        .filter((server) => 'string' === typeof server?.url && '' !== server.url)
+        .map((server) => {
+        const declared = server.variables ?? {};
+        const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name));
+        return {
+            url: server.url,
+            ...('string' === typeof server.template && '' !== server.template ?
+                { template: server.template } : {}),
+            ...(0 === names.length ? {} :
+                { variables: Object.fromEntries(names.map((name) => [name, (0, facts_1.variableDefault)(declared[name])])) }),
+        };
+    });
+    return 0 === servers.length ? undefined : servers;
+}
 // A query argument's style and explode, where not OpenAPI's form and exploded.
 function querySerialization(arg) {
     const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form';
@@ -314,6 +332,7 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
                     body: (0, media_1.declaresNoBody)(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
                     fields: (0, opShape_1.matchBodyFields)(opname, pt),
+                    servers: pointServers(pt),
                 };
             }),
         };
