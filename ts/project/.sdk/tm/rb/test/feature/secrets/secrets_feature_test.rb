@@ -1193,7 +1193,7 @@ class SecretsFeatureTest < Minitest::Test
         }
         # The scheme the stub reads, which a refresh value alone would not choose
         # where a scheme of its own holds it.
-        opts["auth"] = { "scheme" => SCHEME["name"] } unless SCHEME.nil?
+        opts["auth"] = { "scheme" => SCHEME["name"] } unless SCHEME.nil? || SCHEME["name"].to_s.empty?
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
         ProjectNameTestRunner.extended_client(keyed(opts))
       end

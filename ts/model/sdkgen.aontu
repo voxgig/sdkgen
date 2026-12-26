@@ -300,7 +300,9 @@ main: kit: feature: &: {
 
 # An option a caller sets, keyed by its id. `path` is where a caller sets it,
 # and is the id where empty. A record's own defaults are the weaker kind, so a
-# record below may give a default a project can still replace.
+# record below may give a default a project can still replace. `example` is what
+# the documents and the generated tests give an option a project requires where
+# neither its default nor the plainest value of its type serves; null for none.
 main: kit: option: &: {
   name: key()
   active: **true | boolean
@@ -467,12 +469,14 @@ main: kit: option: {
   'path.prefix': {
     was: *['prefix'] | [&: string]
     default: *'' | top
+    example: *'/' | top
     group: *'endpoint' | string
     desc: *'A path added before every request path.' | string
   }
   'path.suffix': {
     was: *['suffix'] | [&: string]
     default: *'' | top
+    example: *'/' | top
     group: *'endpoint' | string
     desc: *'A path added after every request path.' | string
   }
@@ -490,6 +494,7 @@ main: kit: option: {
 
   'system.fetch': {
     type: *'`$ANY`' | top
+    example: *null | top
     group: *'transport' | string
     desc: *'A transport function the client sends every request through, in place of its own.' | string
   }
@@ -510,12 +515,14 @@ main: kit: option: {
   }
   'tls.fingerprint': {
     default: *'' | top
+    example: *'0000000000000000000000000000000000000000000000000000000000000000' | top
     group: *'transport' | string
     desc: *'The SHA-256 fingerprint of the one server certificate to trust.' | string
   }
   'limit.buffer': {
     was: *['maxBuffer'] | [&: string]
     type: *['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`'] | top
+    example: *16777216 | top
     group: *'transport' | string
     desc: *'The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB.' | string
   }

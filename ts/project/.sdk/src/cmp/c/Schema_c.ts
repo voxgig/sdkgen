@@ -57,6 +57,7 @@ const Schema = cmp(async function Schema(props: any) {
       ...(null == entry.unused ? [] : [`.unused = ${text(entry.unused)}`]),
       ...(null == entry.earlier ? [] : [`.earlier = &EARLIER_${entry.slot}`]),
       ...(undefined === entry.default ? [] : [`.dflt = ${text(JSON.stringify(entry.default))}`]),
+      ...(undefined === entry.example ? [] : [`.example = ${text(JSON.stringify(entry.example))}`]),
       ...(null == entry.feature ? [] : [`.feature = ${text(entry.feature)}`, `.key = ${text(entry.key)}`]),
     ]
     return '  { ' + fields.join(', ') + ' },\n'

@@ -35,7 +35,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   const shown = null != exampleEntity && null != entityPrimaryOp(exampleEntity)
 

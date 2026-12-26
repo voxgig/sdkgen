@@ -5,7 +5,9 @@ import { each } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
 import { SdkGenError } from '../utility'
-import { anyOf, byExampleSpec, oneUnionPaths, optionalSpec, sentinel } from './canonSpec'
+import {
+  anyOf, byExampleSpec, oneUnionPaths, optionalSpec, plainValue, sentinel,
+} from './canonSpec'
 import { schemaFile } from './shipped'
 import { validate } from '../vendor/StructUtility'
 
@@ -19,6 +21,9 @@ type OptionRecord = {
   was: string[]
   type?: any
   default?: any
+  // What a document's example and a generated test give the option where the
+  // model requires it and no client starts it; null for a value no JSON can write.
+  example?: any
   required: boolean
   secret: boolean
   group: string
@@ -72,6 +77,7 @@ type OptionEntry = {
   unused?: string
   earlier?: Earlier
   default?: any
+  example?: any
   feature?: string
   key?: string
 }
@@ -244,6 +250,9 @@ function declaredRecord(id: string, rec: any): OptionRecord {
   if (undefined !== rec.default) {
     out.default = clone(rec.default)
   }
+  if (undefined !== rec.example) {
+    out.example = clone(rec.example)
+  }
   const required = rec.when?.required?.desc
   if ('string' === typeof required && '' !== required) {
     out.when = { required: { desc: required } }
@@ -296,6 +305,9 @@ function overridden(base: OptionRecord, rec: any): OptionRecord {
   }
   if (undefined !== own.default) {
     out.default = own.default
+  }
+  if (undefined !== own.example) {
+    out.example = own.example
   }
   if (undefined !== own.when) {
     out.when = own.when
@@ -372,6 +384,9 @@ function featureRecords(feat: any): OptionRecord[] {
     }
     else if ('active' === key) {
       rec.default = false
+    }
+    if (undefined !== own.example) {
+      rec.example = clone(own.example)
     }
     const retyped = retypedOf(own.retyped)
     if (undefined !== retyped) {
@@ -559,14 +574,42 @@ function checkRecord(rec: OptionRecord): void {
     throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.')
   }
   checkedSpec('sdkgen options: option `' + rec.name + '`', recordSpec(rec), rec.path)
-  if (undefined === rec.type || undefined === rec.default) {
-    return
+  const checked = {
+    default: undefined === rec.type ? undefined : rec.default,
+    example: rec.example ?? undefined,
   }
-  const { errs } = structValidate({ value: rec.default }, { value: rec.type })
-  if (0 < errs.length) {
-    throw refusal('option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
-      ' does not validate against the type: ' + errs.join(' '))
+  for (const [field, value] of Object.entries(checked)) {
+    if (undefined === value) {
+      continue
+    }
+    const { errs } = structValidate({ value }, { value: recordSpec(rec) })
+    if (0 < errs.length) {
+      throw refusal('option `' + rec.name + '`: the ' + field + ' ' + JSON.stringify(value) +
+        ' does not validate against the type: ' + errs.join(' '))
+    }
   }
+}
+
+
+// What an example gives an option a client starts without: what the record or
+// the API names for it, its default, or the plainest value its type takes.
+function exampleOf(rec: OptionRecord, named?: any): any {
+  if (null === rec.example) {
+    return undefined
+  }
+  const own = [rec.example, named, rec.default].find((val) => !unset(val))
+  if (undefined !== own) {
+    return clone(own)
+  }
+  const value = plainValue(recordSpec(rec), rec.path)
+  return unset(value) || 0 < structValidate({ value }, { value: recordSpec(rec) }).errs.length ?
+    undefined : value
+}
+
+
+// The values the required check takes for an option nobody set.
+function unset(val: any): boolean {
+  return [undefined, null, ''].includes(val)
 }
 
 
@@ -978,6 +1021,9 @@ function tableEntries(
     else if (null == rec.feature && undefined !== rec.type && undefined !== rec.default) {
       entry.default = clone(rec.default)
     }
+    if (entry.required && undefined !== rec.example) {
+      entry.example = clone(rec.example)
+    }
     const earlier = rec.active ? earlierForm(rec, free, under) : undefined
     if (undefined !== earlier) {
       entry.earlier = earlier
@@ -1229,6 +1275,7 @@ export {
   activeFeatures,
   assembleOptionSpec,
   checkedSpec,
+  exampleOf,
   featureOptions,
   featureRecords,
   featureSpec,
@@ -1246,5 +1293,6 @@ export {
   schemeSlots,
   shippedPath,
   startingOptions,
+  unset,
   tableEntries,
 }

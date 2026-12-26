@@ -452,9 +452,9 @@ local function named(item)
   return plain(item) and type(item.name) == "string"
 end
 
--- A feature list is moved as the map it names.
-local function moved(opts, moves)
-  if #moves == 0 or not plain(opts) then return opts end
+-- A copy of options, changed while a feature list is the map it names.
+local function changed(opts, change)
+  if not plain(opts) then return opts end
   local out = copy(opts)
   local list = (plain(out.feature) and vs.islist(out.feature)) and out.feature or nil
   if list ~= nil then
@@ -468,10 +468,7 @@ local function moved(opts, moves)
     end
     out.feature = fmap
   end
-  for _, move in ipairs(moves) do
-    local found, val = take(out, keys_of(move[1]))
-    if found then put(out, keys_of(move[2]), val) end
-  end
+  change(out)
   if list ~= nil then
     local fmap = plain(out.feature) and out.feature or {}
     local rebuilt, listed = {}, {}
@@ -500,8 +497,24 @@ local function moved(opts, moves)
   return out
 end
 
--- Options a test writes at the generator's paths, at this SDK's model paths.
+local function moved(opts, moves)
+  if #moves == 0 then return opts end
+  return changed(opts, function(out)
+    for _, move in ipairs(moves) do
+      local found, val = take(out, keys_of(move[1]))
+      if found then put(out, keys_of(move[2]), val) end
+    end
+  end)
+end
+
+-- Options a test writes at the generator's paths, at this SDK's model paths,
+-- with each one this SDK requires that the test leaves out.
 function runner.at_path(opts)
+  return runner.filled(runner.as_given(opts))
+end
+
+-- The same with nothing added: for a test whose subject is an option left out.
+function runner.as_given(opts)
   return moved(opts, TO_PATH)
 end
 
@@ -688,6 +701,51 @@ function runner.place(node, path, value, replace)
     value = out
   end
   node[last] = value
+end
+
+-- Whether a value put at a path would replace none.
+local function vacant(node, path)
+  for _, key in ipairs(keys_of(path)) do
+    if not plainmap(node) then return false end
+    node = node[key]
+    if node == nil then return true end
+  end
+  return false
+end
+
+local function turned_on(opts, name)
+  local path = runner.path_of("feature." .. name .. ".active")
+  local on = runner.walk(opts, path)
+  if on == nil then
+    on = runner.walk(require("project-name-_sdk").test(nil, nil):options(), path)
+  end
+  return on == true
+end
+
+-- Options at their paths, with the example of each required one a live client
+-- lacks but those at `left`: a feature's only where they, or the model, turn
+-- the feature on, and for the scheme the set their own credential chooses.
+function runner.filled(opts, ...)
+  index()
+  local asked, left = {}, {}
+  for _, entry in ipairs(ENTRIES) do
+    if entry.example ~= nil then asked[#asked + 1] = entry end
+  end
+  if #asked == 0 then return opts end
+  for _, path in ipairs({ ... }) do left[path] = true end
+  return changed(opts == nil and {} or opts, function(out)
+    for _, id in ipairs({ "test.active", "feature.test.active" }) do
+      if runner.walk(out, runner.path_of(id)) == true then return end
+    end
+    for _, entry in ipairs(asked) do
+      if not left[entry.path] and vacant(out, entry.path)
+        and (entry.feature == nil or turned_on(out, entry.feature)) then
+        local set = entry.id == "auth.scheme" and runner.set_of(out) or nil
+        local name = set ~= nil and set.name ~= "" and set.name or nil
+        put(out, keys_of(entry.path), copy(name or entry.example))
+      end
+    end
+  end)
 end
 
 -- The options that give a scheme, the first set's by default, a credential:

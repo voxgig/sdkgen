@@ -28,6 +28,7 @@ const term_1 = require("./term");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
 const option_1 = require("./option");
+const optspec_1 = require("./optspec");
 const credential_1 = require("./credential");
 const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
@@ -132,6 +133,7 @@ function applyFacts(model) {
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
     kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));
     (0, option_1.placeClientOptspec)(kit, kit.fact.optspec);
+    (0, optspec_1.placeExamples)(model);
     kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, kit.fact.sets, options));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));

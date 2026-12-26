@@ -1012,6 +1012,7 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. Moving it refuses nothing at the former path unless `was` lists that path. |
 | `type` | any | — | A `struct.validate` spec for the value. The options tables of the README and the REFERENCE print it. |
 | `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. A client option has a `type` or a `default`. An option of a feature starts from [the feature's own config](#feature-options-are-records-too), so there a `default` types the option and changes no client. |
+| `example` | any | — | What the documents and the generated tests give the option where the project requires it, as [below](#what-an-example-gives-a-required-option). `null` says that no value can be written, as for a function. |
 | `was` | list | `[]` | Paths the option was set at before. A constructor refuses a caller who sets one with `option_moved`, naming the path the option is set at now. A path that another of the client's options is set at stays that option's. A project's list replaces the base model's, so a project that moves an option lists each earlier path, the base model's included. |
 | `retyped` | map | — | A type the option had before: `from`, the kind of such a value (`string`, `number` or `null`), `was`, an example of it, and `form`, the same value in the option's type. A constructor refuses a value of that kind with `option_retyped`, quoting both examples. |
 | `required` | boolean | `false` | Whether a caller must set the option. A constructor refuses a client with no value for it, with `option_required`, unless the client is in test mode. An option of a feature is required only of a client that has the feature on. The flag refuses no client where [each starts with a value](#a-required-option-every-client-starts-with). Generation refuses the flag on a credential a security scheme reads, since [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) requires a credential. |
@@ -1223,6 +1224,39 @@ string with `default: ''`, or an option of any type with a `type` alone, such as
 no alternative for an option left out, as that one, makes validation refuse the
 client instead, with `options_invalid` and in test mode too.
 
+### What an example gives a required option
+
+A client that a document builds sets each option it is refused without, so the
+first call of a README runs as it is written. The generated tests give each live
+client the same value where they set none of their own. That value is the first
+of:
+
+- the record's `example`, unless it is an empty string,
+- for `server.name`, `auth.scheme` and `auth.name`, the first name the API
+  declares,
+- a `default` that is not empty,
+- the plainest value the `type` takes: the option's path in angle brackets for
+  text, `1` for a number, `false`, an empty list or an empty map, and the first
+  alternative of a union.
+
+Where every client already starts with a value for the option, no client is
+refused without it: the documents leave it out, and the tests give that value.
+
+Give a record an `example` where the plainest value is one your API refuses:
+
+```aontu
+main: kit: option: region: {
+  type: '`$STRING`', required: true, example: 'eu-west-1'
+  desc: 'The region the account is in.'
+}
+```
+
+An option with no value a model can hold, such as `system.fetch` or a `logger`,
+is left out of both, so a project that requires one passes it in documents and
+tests of its own. The client options table marks each option that a client is
+refused without as required, and a feature's section names what the feature asks
+for.
+
 ### What the fact pass refuses
 
 Generation stops with an error that starts `sdkgen options:` and names the
@@ -1234,8 +1268,8 @@ record, when:
 - a path runs through a record, or a part of a record's `type`, that is
   not a map, or lies under a feature that declares `strict: false`;
 - a record has neither a `type` nor a `default`;
-- a record's `default` does not validate against its `type`, checked with
-  the struct port the generator vendors;
+- a record's `default` or `example` does not validate against its `type`,
+  checked with the struct port the generator vendors;
 - a path lies under a record, or a part of a record's `type`, whose keys a
   caller chooses: a map that declares `` `$CHILD` `` or `` `$OPEN` ``, such
   as `headers`;

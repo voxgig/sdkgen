@@ -35,6 +35,13 @@ static std::vector<std::string> probeIds() {
   return ids;
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+static std::string probeServer() {
+  std::string name = as_str(util::OPTION("server.name")->example);
+  return name.empty() ? "production" : name;
+}
+
 static Value configWith(const std::string& base, const Value& variables, const Value& servers) {
   Value creds = vlist();
   for (const std::string& id : probeIds()) creds.as_list()->push_back(Value(sdktest::pathOf(id)));
@@ -49,7 +56,7 @@ static Value configWith(const std::string& base, const Value& variables, const V
 
 static Value constructConfig() {
   return configWith("https://{region}.api.example.test", vmap({{"region", Value("eu")}}), vlist({
-    vmap({{"name", Value("production")}, {"url", Value("https://{region}.api.example.test")},
+    vmap({{"name", Value(probeServer())}, {"url", Value("https://{region}.api.example.test")},
           {"variables", vmap({{"region", Value("eu")}})}}),
     vmap({{"name", Value("sandbox")}, {"url", Value("https://sandbox.example.test")}})}));
 }
@@ -68,8 +75,10 @@ static Value constructRawIn(const Value& config, const Value& options) {
 }
 
 
+// A base or a scheme filled in here would replace the config's.
 static Value constructIn(const Value& config, const Value& options) {
-  return sdktest::atHome(constructRawIn(config, sdktest::atPath(options)));
+  return sdktest::atHome(constructRawIn(config, sdktest::filled(sdktest::asGiven(options),
+    {sdktest::pathOf("base"), sdktest::pathOf("auth.scheme")})));
 }
 
 static Value construct(const Value& options) { return constructIn(constructConfig(), options); }
@@ -235,18 +244,18 @@ static void server_names() {
   };
   ASSERT_EQ_VAL(base(vmap({{"server", named("sandbox")}})), Value("https://sandbox.example.test"),
                 "a name gives that server's URL");
-  ASSERT_EQ_VAL(base(vmap({{"server", named("production")}})), Value("https://eu.api.example.test"),
+  ASSERT_EQ_VAL(base(vmap({{"server", named(probeServer())}})), Value("https://eu.api.example.test"),
                 "a named server's own variables fill its URL");
   ASSERT_EQ_VAL(base(vmap({{"server", named("sandbox")}, {"base", Value("http://localhost:9000")}})),
                 Value("http://localhost:9000"), "a literal base wins");
   ASSERT_EQ_VAL(base(vmap()), Value("https://eu.api.example.test"), "no server gives the first");
   ASSERT_EQ_VAL(base(vmap({{"server", vmap({{"variable", vmap({{"region", Value("us")}})}})}})),
                 Value("https://us.api.example.test"), "a variable fills the URL");
-  Value made = construct(vmap({{"auth", off()}, {"server", named("production")}}));
+  Value made = construct(vmap({{"auth", off()}, {"server", named(probeServer())}}));
   ASSERT_EQ_VAL(at(made, "server.variable"), vmap({{"region", Value("eu")}}),
                 "the named server's variables are the client's");
   refusedWith(vmap({{"auth", off()}, {"server", named("prod")}}), "server_unknown", "'prod'", false,
-              "production, sandbox");
+              probeServer() + ", sandbox");
   refusedWith(vmap({{"auth", off()}, {"server", named("prod")}, {"test", active(true)}}),
               "server_unknown", "'prod'");
 }
@@ -257,7 +266,7 @@ static const char* TENANTED_URL = "https://{tenant}.example.test/{region}";
 static Value tenanted() {
   Value variables = vmap({{"tenant", Value("")}, {"region", Value("eu")}});
   return configWith(TENANTED_URL, variables, vlist({
-    vmap({{"name", Value("tenanted")}, {"url", Value(TENANTED_URL)}, {"variables", Struct::clone(variables)}})}));
+    vmap({{"name", Value(probeServer())}, {"url", Value(TENANTED_URL)}, {"variables", Struct::clone(variables)}})}));
 }
 
 static Value variable(const Value& pairs) { return vmap({{"variable", pairs}}); }
@@ -953,7 +962,7 @@ static std::string activePath(const std::string& name) { return sdktest::pathOf(
 
 // Options for a live client that turns each of these features on.
 static Value turningOn(const std::vector<std::string>& names, bool testmode = false) {
-  Value opts = sdktest::atPath(vmap({{"base", Value("https://required.example.test")}, {"auth", off()}}));
+  Value opts = sdktest::asGiven(vmap({{"base", Value("https://required.example.test")}, {"auth", off()}}));
   for (const std::string& name : names) sdktest::placeAt(opts, activePath(name), Value(true));
   if (testmode) sdktest::placeAt(opts, sdktest::pathOf("test.active"), Value(true));
   return opts;

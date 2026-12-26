@@ -79,12 +79,15 @@ describe("pipeline", function()
     -- or a map (defaults test-first); make_options records the resolved order
     -- in the option table.
 
-    -- The config declares each feature named here: make_options refuses any other.
+    -- The config declares each feature named here, and the server the options
+    -- name: make_options refuses any other.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
       ctx.options = runner.at_path({ feature = feature })
-      ctx.config = { options = {}, feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
+      local named = runner.walk(ctx.options, runner.path_of("server.name"))
+      ctx.config = { options = {}, servers = { { name = named, url = "https://order.example.test" } },
+        feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
       ctx.utility.make_options(ctx)
       return table.concat(optionmod.option(ctx, optionmod.DERIVED.featureorder), ",")
     end
@@ -105,7 +108,7 @@ describe("pipeline", function()
 
     it("map form with no test orders deterministically", function()
       assert.are.equal("cache,retry", resolve({
-        retry = { active = true, jitter = false },
+        retry = { active = true },
         cache = { active = true },
       }))
     end)

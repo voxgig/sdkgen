@@ -910,7 +910,8 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
-	// The config declares each feature named here: makeOptions refuses any other.
+	// The config declares each feature named here, and the server the options
+	// name: makeOptions refuses any other.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -918,9 +919,12 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"utility": utility,
 		}, client.GetRootCtx())
 		ctx.Options = atPath(map[string]any{"feature": feature})
-		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
-			"cache": map[string]any{}, "metrics": map[string]any{},
-			"retry": map[string]any{}, "test": map[string]any{}}}
+		server := map[string]any{
+			"name": walk(ctx.Options, pathOf("server.name")), "url": "https://order.example.test"}
+		ctx.Config = map[string]any{"options": map[string]any{}, "servers": []any{server},
+			"feature": map[string]any{
+				"cache": map[string]any{}, "metrics": map[string]any{},
+				"retry": map[string]any{}, "test": map[string]any{}}}
 		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -950,7 +954,7 @@ func TestPipelineFeatureOrder(t *testing.T) {
 
 	t.Run("map-form-no-test-deterministic", func(t *testing.T) {
 		got := resolve(map[string]any{
-			"retry": map[string]any{"active": true, "jitter": false},
+			"retry": map[string]any{"active": true},
 			"cache": map[string]any{"active": true},
 		})
 		if got != "cache,retry" {

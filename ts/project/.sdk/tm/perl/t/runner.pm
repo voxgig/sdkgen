@@ -272,7 +272,7 @@ sub live_observe {
 
 # Each option the model sets elsewhere than the generator: from where, to where.
 # Read on first use, so this file loads where no schema.pm is generated.
-my ($OPTION, @TO_PATH, @TO_HOME);
+my ($OPTION, @TO_PATH, @TO_HOME, @ASKED);
 
 sub option_table {
   return $OPTION if defined $OPTION;
@@ -281,6 +281,8 @@ sub option_table {
   my @moved = grep { defined $_->{home} } map { $OPTION->{$_} } sort keys %$OPTION;
   @TO_PATH = deepest(map { [$_->{home}, $_->{path}] } @moved);
   @TO_HOME = deepest(map { [$_->{path}, $_->{home}] } @moved);
+  # Those the model requires, each with the value a test that leaves it out gives.
+  @ASKED = grep { defined $OPTION->{$_}{example} } sort keys %$OPTION;
   return $OPTION;
 }
 
@@ -290,8 +292,12 @@ sub deepest {
   return @moves[ sort { $depth[$b] <=> $depth[$a] || $a <=> $b } 0 .. $#moves ];
 }
 
-# Options a test writes at the generator's paths, at this SDK's model paths.
-sub at_path { option_table(); return moved($_[0], \@TO_PATH) }
+# Options a test writes at the generator's paths, at this SDK's model paths,
+# with each one this SDK requires that the test leaves out.
+sub at_path { return filled(as_given($_[0])) }
+
+# The same with nothing added: for a test whose subject is an option left out.
+sub as_given { option_table(); return moved($_[0], \@TO_PATH) }
 
 # Options this SDK hands back, where the generator sets them.
 sub at_home { option_table(); return moved($_[0], \@TO_HOME) }
@@ -495,10 +501,61 @@ sub renamed {
 }
 
 # Deepest first, each value leaves the maps it emptied and merges into a map
-# already at its new path. A feature list is moved as the map it names.
+# already at its new path.
 sub moved {
   my ($opts, $moves) = @_;
-  return $opts unless @$moves && 'HASH' eq ref $opts;
+  return $opts unless @$moves;
+  return changed($opts, sub {
+    my ($out) = @_;
+    for my $move (@$moves) {
+      my ($found, $val) = take($out, [split /\./, $move->[0]]);
+      put($out, [split /\./, $move->[1]], $val) if $found;
+    }
+  });
+}
+
+# Options at their paths, with the example of each required one a live client
+# lacks but those at `@left`: a feature's only where they, or the model, turn
+# the feature on, and for the scheme the set their own credential chooses.
+sub filled {
+  my ($opts, @left) = @_;
+  option_table();
+  return $opts unless @ASKED;
+  my %left = map { $_ => 1 } grep { defined } @left;
+  return changed($opts // {}, sub {
+    my ($out) = @_;
+    return if grep { ProjectNameHelpers::is_true(walk($out, path_of($_))) } 'test.active', 'feature.test.active';
+    for my $id (@ASKED) {
+      my $entry = $OPTION->{$id};
+      next if $left{ $entry->{path} } || !vacant($out, $entry->{path});
+      next unless !defined $entry->{feature} || turned_on($out, $entry->{feature});
+      my $name = 'auth.scheme' eq $id ? (set_of($out) // {})->{name} // '' : '';
+      put($out, [split /\./, $entry->{path}], copied('' eq $name ? $entry->{example} : $name));
+    }
+  });
+}
+
+# Whether a value put at a path would replace none.
+sub vacant {
+  my ($node, $path) = @_;
+  for my $key (split /\./, $path) {
+    return 0 unless 'HASH' eq ref $node;
+    return 1 unless exists $node->{$key};
+    $node = $node->{$key};
+  }
+  return 0;
+}
+
+sub turned_on {
+  my ($opts, $name) = @_;
+  my $path = path_of("feature.$name.active");
+  return ProjectNameHelpers::is_true(walk($opts, $path) // walk(ProjectNameSDK->test->options, $path));
+}
+
+# A copy of options, changed while a feature list is the map it names.
+sub changed {
+  my ($opts, $change) = @_;
+  return $opts unless 'HASH' eq ref $opts;
   my $out = copied($opts);
   my $named = sub { 'HASH' eq ref $_[0] && defined $_[0]{name} && !ref $_[0]{name} };
   my $flist = 'ARRAY' eq ref $out->{feature} ? $out->{feature} : undef;
@@ -509,10 +566,7 @@ sub moved {
       ($_->{name} => \%item);
     } grep { $named->($_) } @$flist };
   }
-  for my $move (@$moves) {
-    my ($found, $val) = take($out, [split /\./, $move->[0]]);
-    put($out, [split /\./, $move->[1]], $val) if $found;
-  }
+  $change->($out);
   if (defined $flist) {
     my $fmap = 'HASH' eq ref $out->{feature} ? $out->{feature} : {};
     my $held = sub { 'HASH' eq ref $fmap->{$_[0]} ? %{ $fmap->{$_[0]} } : () };

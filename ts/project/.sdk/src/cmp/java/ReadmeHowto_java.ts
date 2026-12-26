@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, clientPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -23,7 +23,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // the null an unset variable reads as, so a block holding one is a map.
   const required: string[] = fact(model.main[KIT], 'auth').credential
   const [credId, secretId] = credentialIds(model)
-  const fetchOptions = optionPairs(model, [
+  const fetchOptions = clientPairs(model, target, LANG, [
     ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
       .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),

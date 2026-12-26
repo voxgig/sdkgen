@@ -7,6 +7,7 @@ exports.OPTION_GROUPS = void 0;
 exports.activeFeatures = activeFeatures;
 exports.assembleOptionSpec = assembleOptionSpec;
 exports.checkedSpec = checkedSpec;
+exports.exampleOf = exampleOf;
 exports.featureOptions = featureOptions;
 exports.featureRecords = featureRecords;
 exports.featureSpec = featureSpec;
@@ -24,6 +25,7 @@ exports.schemeBound = schemeBound;
 exports.schemeSlots = schemeSlots;
 exports.shippedPath = shippedPath;
 exports.startingOptions = startingOptions;
+exports.unset = unset;
 exports.tableEntries = tableEntries;
 const node_fs_1 = __importDefault(require("node:fs"));
 const aontu_1 = require("aontu");
@@ -154,6 +156,9 @@ function declaredRecord(id, rec) {
     if (undefined !== rec.default) {
         out.default = clone(rec.default);
     }
+    if (undefined !== rec.example) {
+        out.example = clone(rec.example);
+    }
     const required = rec.when?.required?.desc;
     if ('string' === typeof required && '' !== required) {
         out.when = { required: { desc: required } };
@@ -202,6 +207,9 @@ function overridden(base, rec) {
     }
     if (undefined !== own.default) {
         out.default = own.default;
+    }
+    if (undefined !== own.example) {
+        out.example = own.example;
     }
     if (undefined !== own.when) {
         out.when = own.when;
@@ -273,6 +281,9 @@ function featureRecords(feat) {
         }
         else if ('active' === key) {
             rec.default = false;
+        }
+        if (undefined !== own.example) {
+            rec.example = clone(own.example);
         }
         const retyped = retypedOf(own.retyped);
         if (undefined !== retyped) {
@@ -433,14 +444,38 @@ function checkRecord(rec) {
         throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.');
     }
     checkedSpec('sdkgen options: option `' + rec.name + '`', recordSpec(rec), rec.path);
-    if (undefined === rec.type || undefined === rec.default) {
-        return;
+    const checked = {
+        default: undefined === rec.type ? undefined : rec.default,
+        example: rec.example ?? undefined,
+    };
+    for (const [field, value] of Object.entries(checked)) {
+        if (undefined === value) {
+            continue;
+        }
+        const { errs } = structValidate({ value }, { value: recordSpec(rec) });
+        if (0 < errs.length) {
+            throw refusal('option `' + rec.name + '`: the ' + field + ' ' + JSON.stringify(value) +
+                ' does not validate against the type: ' + errs.join(' '));
+        }
     }
-    const { errs } = structValidate({ value: rec.default }, { value: rec.type });
-    if (0 < errs.length) {
-        throw refusal('option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
-            ' does not validate against the type: ' + errs.join(' '));
+}
+// What an example gives an option a client starts without: what the record or
+// the API names for it, its default, or the plainest value its type takes.
+function exampleOf(rec, named) {
+    if (null === rec.example) {
+        return undefined;
     }
+    const own = [rec.example, named, rec.default].find((val) => !unset(val));
+    if (undefined !== own) {
+        return clone(own);
+    }
+    const value = (0, canonSpec_1.plainValue)(recordSpec(rec), rec.path);
+    return unset(value) || 0 < structValidate({ value }, { value: recordSpec(rec) }).errs.length ?
+        undefined : value;
+}
+// The values the required check takes for an option nobody set.
+function unset(val) {
+    return [undefined, null, ''].includes(val);
 }
 // Where a caller sets an active option must be a place of its own, reached
 // through maps, outside any map whose keys a caller chooses, in words.
@@ -788,6 +823,9 @@ function tableEntries(records, features, target, off = new Map(), bound = new Se
         // The spec holds a type, so the default a caller's absent value takes is here.
         else if (null == rec.feature && undefined !== rec.type && undefined !== rec.default) {
             entry.default = clone(rec.default);
+        }
+        if (entry.required && undefined !== rec.example) {
+            entry.example = clone(rec.example);
         }
         const earlier = rec.active ? earlierForm(rec, free, under) : undefined;
         if (undefined !== earlier) {

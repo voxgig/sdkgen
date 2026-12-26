@@ -39,7 +39,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   const apikeyImport = showKey ? `import os\n` : ''
-  const ctor = quickClient(model, showKey, showSecret)
+  const ctor = quickClient(model, target, showKey, showSecret)
 
   Content(`\`\`\`python
 ${apikeyImport}from ${model.const.Name.toLowerCase()}_sdk import ${model.const.Name}SDK

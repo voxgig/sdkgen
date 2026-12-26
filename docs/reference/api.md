@@ -282,6 +282,23 @@ out. `jsObject(pairs, indent?)` prints the pairs as a JavaScript object
 literal: on one line, or, given an `indent`, one key per line, each note a
 comment on the line before its key.
 
+### `clientPairs(model, target, language, values, on?, write?) → OptionPairs`
+
+What a client that a document builds outside test mode passes: `values`, as
+`optionPairs` takes them, then each option that
+[`requiredOptions`](#requiredoptionsmodel-target-on--id-value) lists and
+`values` leaves out, its value written in the `language`. `on` names the
+features the example switches on. `write` wraps the text of each value added, as
+`(code) => ({ code })` does for `optionMap`.
+
+### `requiredOptions(model, target, on?) → [id, value][]`
+
+The options a live client of `target` is refused without, by id, each with the
+value [an example gives it](./model.md#what-an-example-gives-a-required-option).
+An option of a feature is among them where the model starts the feature or `on`
+names it. One with no value to write is left out; the `required` fact lists
+those too.
+
 ### `credentialIds(model) → string[]`
 
 The ids of the options the primary security scheme reads, its credential's
@@ -584,7 +601,8 @@ What a target's language and wording modules build an example from:
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and
-  `str` that write a key and a string value. It is `''` for no pairs.
+  `str` that write a key and a string value. A value given as `{ code }` is
+  printed as it is. The result is `''` for no pairs.
 
 ### Wording helpers
 
@@ -672,8 +690,9 @@ order: one per record the target carries, active or not, each with its
 `active`, `required` and `secret` flags. An entry the model moves also holds
 the generator's path for it, as `home`. An entry whose option is off also
 holds the value read in its place, as `default`, and `retired`, the record's
-`reason`, where the generator has the option on. A feature's option names
-the feature and the key its source reads. The
+`reason`, where the generator has the option on. A required entry holds the
+value the generated tests give it, as `example`, where there is one. A
+feature's option names the feature and the key its source reads. The
 [model reference](./model.md#targets-that-read-options-through-the-table)
 says what construction does with each.
 

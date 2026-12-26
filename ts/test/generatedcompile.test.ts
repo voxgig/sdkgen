@@ -34,7 +34,7 @@ import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, soleOp, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
-  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
+  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, REQUIRED_OPTIONS, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
@@ -7484,10 +7484,18 @@ main: kit: option: {
 }
 `
 
-// The moved corpus lane's one required option. A credential a declared scheme
-// takes is the auth switch's to require, so it is not one; the hmac case's live
-// client sets this option, and the whole suite's live clients do not.
-const MOVED_REQUIRED = `main: kit: option: 'auth.scheme': required: true\n`
+// What the project of the moved lanes requires as well: an option of the project
+// or the base model for each kind of value, the choice of a scheme, and options
+// of features. A credential a declared scheme takes is the auth switch's to
+// require, so it is not one.
+const MOVED_REQUIRED = REQUIRED_OPTIONS + `
+main: kit: option: {
+  'auth.scheme': required: true
+  'feature.clienttrack.headers': required: true
+  'feature.log.level': required: true
+  'feature.retry.jitter': required: true
+}
+`
 
 // The moved-options lane runs every option case.
 const OPTION_MOVED: Record<string, number | string[]> = { rename: 2, was: 2, required: 2 }
@@ -7523,7 +7531,7 @@ describe('the corpus runs from an SDK whose options moved', () => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
           lane.target, sdkroot, corpusModel(lane.target) + MOVED_OPTIONS + MOVED_REQUIRED,
-          CORPUS_FEATURES)
+          [...CORPUS_FEATURES, 'clienttrack'])
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files, OPTION_MOVED)
@@ -10252,11 +10260,11 @@ main: kit: feature: secrets: config: options: { active: true, providers: [{ kind
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 // `refuses` counts the clients the construction suite refuses for want of a
-// feature's required option: the feature on by the caller's switch, by the
-// config's, and by the list form where the switch sits in the feature's entry.
+// required option, and those it creates with the option's feature off: one for
+// each way to turn the feature on, the list form where its entry has the switch.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: number,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: [number, number],
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -10269,14 +10277,16 @@ main: kit: option: {
 `,
     names: 'apikey',
     features: ['test', 'log', 'retry'],
-    refuses: 3,
+    refuses: [3, 3],
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
+main: kit: option: 'limit.buffer': required: true
 `,
     names: 'username and password',
+    refuses: [1, 0],
   },
   {
     name: 'a credential carried as a cookie',
@@ -10328,7 +10338,7 @@ main: kit: option: {
     names: 'username and password',
     required: true,
     features: ['test', 'log', 'retry'],
-    refuses: 2,
+    refuses: [2, 3],
   },
   {
     name: CREDNAME_SIGNING,
@@ -11432,9 +11442,10 @@ describe('generated auth tests discover the credential name', () => {
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
-            const option = 'required: refused ' + model.refuses + ' client(s), created 3 with its feature off'
+            const [refused, created] = model.refuses ?? []
+            const option = `required: refused ${refused} client(s), created ${created} with its feature off`
             ok(null == model.refuses || seen.includes(option), lane.target + ': ' + step.name +
-              " did not report refusing a client without a feature's required option only where the " +
+              " did not report refusing a client without a required option, a feature's only where the " +
               'feature is on (' + option + '):\n' + tail(ran.out))
             ok(!STATION_KEYLESS.includes(lane.target) || STATION_BARE.test(seen), lane.target + ': ' +
               step.name + ' did not report a 401 with station active (' + STATION_BARE.source + '):\n' +
@@ -11628,6 +11639,11 @@ function dataExempt(model: { public?: boolean }): RegExp[] {
 
 describe('data() without a credential, as the SDK it wraps', () => {
 
+  // A project that requires options, one of them of a feature its model turns on.
+  const ASKED = REQUIRED_OPTIONS + `
+main: kit: option: 'feature.log.level': required: true
+main: kit: feature: log: config: options: active: true
+`
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
@@ -11641,7 +11657,7 @@ describe('data() without a credential, as the SDK it wraps', () => {
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
       const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
-      await generateBeside(['py', 'py-data'], root, model.extra,
+      await generateBeside(['py', 'py-data'], root, model.extra + ASKED,
         [...new Set([...(model.features ?? ['test', 'log']), 'secrets'])])
       const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
         : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
@@ -18269,6 +18285,9 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     if ('basic-open' === shape) {
       ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
         lane.target + ': the examples build the client with a key no call they make needs')
+      const unset = ['0.5', 'buffer', 'count', 'eu-west-1', 'ratio', 'sandbox', 'shard', 'span', 'tags', 'weight']
+        .filter((word) => !code.includes(word))
+      deepStrictEqual(unset, [], lane.target + ': no example sets these of the options the project requires')
     }
 
     check?.(blocks)
@@ -18289,9 +18308,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
   }
 
   // The last two: a load parameter and a create field named a"b\c, and Basic
-  // with every call open, whose quick starts make the client without the key.
+  // with every call open, whose quick starts make the client without the key, in
+  // a project that requires an option of each kind.
   const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
-    ['basic-open', BASIC_OPEN]]
+    ['basic-open', BASIC_OPEN + REQUIRED_OPTIONS]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
       await docLane(t, lane, shape, extra)
@@ -22626,12 +22646,13 @@ describe('the consumer targets move files through the SDK they wrap', () => {
     const nofs = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-nofs'),
       CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
     const root = Path.join(tmp, 'data')
-    const files = await generateFiles(['py', 'py-data'], root, FILES_MODEL)
+    const files = await generateFiles(['py', 'py-data'], root,
+      FILES_MODEL + "\nmain: kit: option: 'limit.buffer': required: true")
     const dir = Path.join(root, 'py-data')
     const DRIVER = `import json, os, sys
 sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
 from demo_data import data
-ad = data(base_url=os.environ["DEMO_BASE"])
+ad = data(base_url=os.environ["DEMO_BASE"], limit={"buffer": 1048576})
 if "methods" == sys.argv[1]:
     print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
     sys.exit(0)
@@ -24136,7 +24157,7 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
     test(lane.target + ': make test passes against a client whose options moved', async (t) => {
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
-      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS)
+      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS + MOVED_REQUIRED)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))

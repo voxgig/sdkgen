@@ -982,13 +982,15 @@ func TestCleanSweep(t *testing.T) {
 	}
 
 	// The generated config's own clean block is read beside the caller's,
-	// and is not changed by it.
+	// and is not changed by it. In test mode, where a required option is not
+	// asked for.
 	cfgclean := map[string]any{"keys": []any{"zzsens"}, "values": []any{cleanCanary["config"]}}
 	util := probe.GetUtility()
 	cfgctx := &core.Context{
 		Utility: util,
 		Config:  map[string]any{"options": atPath(map[string]any{"clean": cfgclean})},
-		Options: atPath(map[string]any{"clean": map[string]any{"values": []any{cleanCanary["value"]}}}),
+		Options: atPath(map[string]any{"clean": map[string]any{"values": []any{cleanCanary["value"]}},
+			"test": map[string]any{"active": true}}),
 	}
 	cfgopts, err := util.MakeOptions(cfgctx)
 	if err != nil {

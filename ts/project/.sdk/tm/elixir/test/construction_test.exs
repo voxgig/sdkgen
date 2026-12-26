@@ -309,7 +309,7 @@ defmodule ProjectName.ConstructionTest do
 
   # Options for a live client that turns each of these features on.
   defp turning_on(names, testmode \\ false) do
-    opts = Omni.at_path(S.jm(["base", "https://required.example.test", "auth", Omni.auth_off()]))
+    opts = Omni.as_given(S.jm(["base", "https://required.example.test", "auth", Omni.auth_off()]))
     Enum.each(names, &S.setpath(opts, active_path(&1), true))
     if testmode, do: S.setpath(opts, Omni.path_of("test.active"), true)
     opts
@@ -622,7 +622,7 @@ defmodule ProjectName.ConstructionTest do
       S.setpath(given, Omni.path_of("base"), @keyless_base)
       S.setpath(given, path, S.jm([]))
       S.setpath(given, Omni.path_of("auth.active"), false)
-      held = ProjectName.options(ProjectName.new(given))
+      held = ProjectName.options(ProjectName.new(Omni.filled(given)))
 
       for entry <- typed, String.starts_with?(entry["path"], path <> ".") do
         got = S.getpath(held, entry["path"])

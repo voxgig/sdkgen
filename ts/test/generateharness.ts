@@ -2504,6 +2504,19 @@ const BASIC_QUERY = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'query', name: 'api_key' }
 `
 
+const REQUIRED_OPTIONS = `
+main: kit: option: {
+  'limit.buffer': required: true
+  ratio: { type: '\`$NUMBER\`', required: true, example: 0.5 }
+  region: { type: '\`$STRING\`', required: true, example: 'eu-west-1' }
+  sandbox: { type: '\`$BOOLEAN\`', required: true }
+  shard: { type: '\`$INTEGER\`', required: true }
+  span: { type: { from: '\`$STRING\`', count: '\`$INTEGER\`' }, required: true }
+  tags: { type: '\`$MAP\`', required: true }
+  zones: { type: '\`$LIST\`', required: true, example: ['west', { name: 'east', weight: 2 }] }
+}
+`
+
 // Named to sort before every other entity, and only created.
 const CREATE_FIRST = `
 main: kit: entity: acid: {
@@ -3434,6 +3447,7 @@ export {
   DOC_MODELS,
   BASIC_TEMPLATED,
   BASIC_QUERY,
+  REQUIRED_OPTIONS,
   OWNED_TARGET,
   OPLESS_ENTITY,
   CREATE_ONLY_ENTITY,

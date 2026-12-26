@@ -28,18 +28,20 @@ function pickLeadTarget(sdkTargets) {
     return sdkTargets[0];
 }
 // What the constructor needs, at the options' paths: the credential where the
-// quick start shows one, and each server variable the URL has no default for.
-function clientNeeds(model) {
+// quick start shows one, each server variable the URL has no default for, and
+// each option the model requires.
+function clientNeeds(ctx$, target) {
+    const { model } = ctx$;
     const auth = (0, facts_1.fact)(model.main[types_1.KIT], 'auth');
     const key = (0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.key;
     const svars = (0, facts_1.fact)(model.main[types_1.KIT], 'server').filter((v) => v.required);
     const [first, second] = Object.values(auth.slot ?? {});
-    return (0, optionkey_1.optionPairs)(model, [
+    return (0, optionkey_1.clientPairs)(model, target, (0, targetLanguage_1.targetLanguage)(ctx$, target), [
         ...(key && null != first ? [[first, '...']] : []),
         ...(key && auth.secret && null != second ? [[second, '...']] : []),
         ...(0 === svars.length ? [] :
             [[(0, optionkey_1.serverVariableOption)(model), svars.map((v) => [v.name, '...'])]]),
-    ]);
+    ], [], (code) => ({ code }));
 }
 const ReadmeTopTitle = (0, component_1.cmp)(function ReadmeTopTitle(props) {
     const { model, tagline, apiSummary, websiteLine, metaSourceLine } = props.s;
@@ -195,12 +197,14 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         // In the language of the target whose rank is lowest among those that
         // write the example; with none, no example at all.
         const writer = sdkTargets
-            .map((t) => ({ intro: (0, targetLanguage_1.targetWording)(ctx$, t).intro, fence: (0, targetLanguage_1.targetLanguage)(ctx$, t).fence ?? '' }))
+            .map((t) => ({
+            target: t, intro: (0, targetLanguage_1.targetWording)(ctx$, t).intro, fence: (0, targetLanguage_1.targetLanguage)(ctx$, t).fence ?? '',
+        }))
             .filter((w) => null != w.intro)
             .sort((a, b) => a.intro.rank - b.intro.rank)[0];
         const snippet = null == writer ? '' : writer.intro.example({
             model, Name: model.Name, entity: exEnt, op: (0, opShape_1.entityPrimaryOp)(exEnt),
-            idF: (0, opShape_1.entityIdField)(exEnt), needs: clientNeeds(model),
+            idF: (0, opShape_1.entityIdField)(exEnt), needs: clientNeeds(ctx$, writer.target),
         });
         const exBlock = '' === snippet ? '.' :
             `:\n\n\`\`\`${writer.fence}\n${snippet}\n\`\`\``;

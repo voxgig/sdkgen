@@ -71,6 +71,11 @@ public class ConstructionTest {
     return required;
   }
 
+  // The first of the servers the tests declare, by the name this SDK's own has
+  // where it requires one.
+  static final String NAMED = Option.OPTION.get("server.name").example() instanceof String name
+      ? name : "production";
+
   // The probe's config, each key of `over` replacing the config's own.
   static Map<String, Object> config(Map<String, Object> over) {
     Map<String, Object> config = fhMap(
@@ -80,7 +85,7 @@ public class ConstructionTest {
             "base", "https://{region}.api.example.test",
             "server", fhMap("variable", fhMap("region", "eu")))),
         "servers", List.of(
-            fhMap("name", "production", "url", "https://{region}.api.example.test",
+            fhMap("name", NAMED, "url", "https://{region}.api.example.test",
                 "variables", fhMap("region", "eu")),
             fhMap("name", "sandbox", "url", "https://sandbox.example.test")));
     if (null != PROBE_SCHEME) {
@@ -96,8 +101,10 @@ public class ConstructionTest {
     return constructWith(options, null);
   }
 
+  // A base or a scheme filled in here would replace the config's.
   static Map<String, Object> constructWith(Map<String, Object> options, Map<String, Object> over) {
-    return constructAt(RunnerSupport.atPath(options), over);
+    return constructAt(RunnerSupport.filled(RunnerSupport.asGiven(options),
+        RunnerSupport.pathOf("base"), RunnerSupport.pathOf("auth.scheme")), over);
   }
 
   // Options already at this SDK's paths.
@@ -257,7 +264,7 @@ public class ConstructionTest {
     assertEquals("https://sandbox.example.test",
         constructed(merged(fhMap("server", fhMap("name", "sandbox")), authOff())).get("base"));
     assertEquals("https://eu.api.example.test",
-        constructed(merged(fhMap("server", fhMap("name", "production")), authOff())).get("base"));
+        constructed(merged(fhMap("server", fhMap("name", NAMED)), authOff())).get("base"));
     assertEquals("http://localhost:9000", constructed(merged(fhMap("server", fhMap("name", "sandbox"),
         "base", "http://localhost:9000"), authOff())).get("base"));
     assertEquals("https://eu.api.example.test", constructed(authOff()).get("base"));
@@ -267,7 +274,7 @@ public class ConstructionTest {
         constructed(merged(fhMap("server", fhMap("name", "sandbox")), authOff())), "server.name"));
     for (Map<String, Object> extra : List.of(fhMap(), fhMap("test", fhMap("active", true)))) {
       refused(merged(fhMap("server", fhMap("name", "prod")), extra, authOff()),
-          "server_unknown", "'prod'", "production, sandbox");
+          "server_unknown", "'prod'", NAMED + ", sandbox");
     }
     refused(merged(fhMap("server", fhMap("name", 5)), authOff()), "options_invalid",
         RunnerSupport.pathOf("server.name"));
@@ -335,7 +342,7 @@ public class ConstructionTest {
 
   // Options for a live client that turns each of these features on.
   static Map<String, Object> turningOn(List<String> names) {
-    Map<String, Object> opts = RunnerSupport.atPath(merged(fhMap("base", "https://required.example.test"),
+    Map<String, Object> opts = RunnerSupport.asGiven(merged(fhMap("base", "https://required.example.test"),
         authOff()));
     for (String name : names) {
       RunnerSupport.place(opts, activePath(name), true);
@@ -628,7 +635,7 @@ public class ConstructionTest {
   public void theFormNowConstructs() {
     Map<String, Object> features = new LinkedHashMap<>();
     if (hasOption("feature.retry.count")) {
-      features.put("retry", fhMap("active", true, "count", 3, "delay", fhMap("max", 9), "jitter", false));
+      features.put("retry", fhMap("active", true, "count", 3, "delay", fhMap("max", 9)));
     }
     if (hasOption("feature.netsim.latency")) {
       features.put("netsim", fhMap("latency", fhMap("min", 1, "max", 2)));
@@ -676,7 +683,7 @@ public class ConstructionTest {
         RunnerSupport.walk(constructed(authOff()), "allow.method"));
     if (hasOption("feature.retry.statuses")) {
       Map<String, Object> opts = RunnerSupport.atHome(constructWith(merged(authOff(), fhMap("feature",
-          fhMap("retry", fhMap("active", true, "statuses", List.of(503), "jitter", false)))), sdkFeatures()));
+          fhMap("retry", fhMap("active", true, "statuses", List.of(503))))), sdkFeatures()));
       assertEquals(List.of(503), RunnerSupport.walk(opts, "feature.retry.statuses"));
     }
     Map<String, Object> over = fhMap("options", RunnerSupport.atPath(fhMap(

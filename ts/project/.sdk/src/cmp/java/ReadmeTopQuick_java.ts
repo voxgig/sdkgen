@@ -25,7 +25,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
-  const options = quickOptions(model, showKey, showSecret)
+  const options = quickOptions(model, target, showKey, showSecret)
 
   const primary = entityPrimaryOp(exampleEntity)
   const written = null == primary || 'list' === primary || 'load' === primary ? null : {

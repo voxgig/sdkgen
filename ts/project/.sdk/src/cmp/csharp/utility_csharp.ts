@@ -11,7 +11,7 @@ import {
   requiredItems,
   envName,
   fact,
-  optionPairs,
+  clientPairs,
   serverVariableOption,
   exampleValue,
   mockExample,
@@ -260,13 +260,14 @@ function csOptionMap(pairs: OptionPairs, indent: number = 0,
 
 
 // The options a quick start's client is given: its credential read from the
-// environment where the start shows one, and each server variable the URL has
-// no default for.
-function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+// environment where the start shows one, each server variable the URL has no
+// default for, and each option the model requires.
+function quickOptions(model: any, target: any, showKey: boolean,
+  showSecret: boolean): OptionPairs {
   const env = (name: string) => `Environment.GetEnvironmentVariable("${envName(model)}_${name}")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [first, second] = credentialIds(model)
-  return optionPairs(model, [
+  return clientPairs(model, target, LANG, [
     ...(showKey && null != first ? [[first, env('APIKEY')] as [string, any]] : []),
     ...(showSecret && null != second ? [[second, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),

@@ -8,7 +8,7 @@ import {
 
 import {
   targetFeatures, canonScalarKey, requiredItems, envName, exampleValue, fact, credentialIds,
-  mockExample, optionPairs, serverVariableOption,
+  mockExample, clientPairs, serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -103,11 +103,11 @@ function perlObject(pairs: OptionPairs, indent?: string, step: string = '    '):
 }
 
 
-// The constructor refuses a templated URL it has no value for.
-function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+// The constructor refuses a client without a server variable or an option it requires.
+function quickClient(model: any, target: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
-  const pairs = optionPairs(model, [
+  const pairs = clientPairs(model, target, LANG, [
     ...(showKey && null != credId ?
       [[credId, `$ENV{'${envName(model)}_APIKEY'}`] as [string, any]] : []),
     ...(showSecret && null != secretId ?

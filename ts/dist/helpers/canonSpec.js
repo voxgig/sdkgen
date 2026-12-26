@@ -8,6 +8,7 @@ exports.canonToSpec = canonToSpec;
 exports.isAnyOf = isAnyOf;
 exports.oneUnionPaths = oneUnionPaths;
 exports.optionalSpec = optionalSpec;
+exports.plainValue = plainValue;
 exports.entityDataSpec = entityDataSpec;
 exports.entityOpSpec = entityOpSpec;
 exports.entitySpecs = entitySpecs;
@@ -67,6 +68,39 @@ function optionalSpec(spec) {
         return spec;
     }
     return anyOf([...alternatives(spec), S_NIL]);
+}
+// The plainest value of each kind a sentinel names. One it lists no value for
+// takes none that JSON can write, as a function does.
+const PLAIN = {
+    [S_STRING]: (name) => '<' + name + '>',
+    [S_ANY]: (name) => '<' + name + '>',
+    [sentinel('INTEGER')]: () => 1,
+    [sentinel('NUMBER')]: () => 1,
+    [sentinel('DECIMAL')]: () => 1,
+    [sentinel('BOOLEAN')]: () => false,
+    [sentinel('LIST')]: () => [],
+    [sentinel('MAP')]: () => ({}),
+};
+// The plainest value a spec takes, text as `<name>`; undefined for none.
+function plainValue(spec, name) {
+    if ('string' === typeof spec) {
+        return '' === spec ? '<' + name + '>' : /^`\$/.test(spec) ? PLAIN[spec]?.(name) : spec;
+    }
+    if (Array.isArray(spec)) {
+        const [op, ...rest] = spec;
+        if (S_NOF === op || S_EXACT === op) {
+            return (S_NOF === op ? rest.slice(1).map((alt) => plainValue(alt, name)) : rest)
+                .find((val) => null != val && '' !== val);
+        }
+        return sentinel('CHILD') === op ? [] :
+            spec.map((item, i) => plainValue(item, specPath(name, i)));
+    }
+    if (null != spec && 'object' === typeof spec) {
+        return Object.fromEntries(Object.entries(spec).filter(([key]) => !key.startsWith('`$'))
+            .map(([key, val]) => [key, plainValue(val, specPath(name, key))])
+            .filter(([, val]) => null != val));
+    }
+    return spec;
 }
 function specPath(path, step) {
     return '' === path ? String(step) : path + '.' + step;

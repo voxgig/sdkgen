@@ -624,8 +624,11 @@ class PrimaryUtilityTest < Minitest::Test
   def test_make_options_basic
     subject = lambda do |vin|
       vin = {} unless vin.is_a?(Hash)
+      # Test mode, so a case may leave out an option this SDK requires.
+      options = (vin["options"] || {}).dup
+      ProjectNameTestRunner.place(options, ProjectNameTestRunner.path_of("test.active"), true)
       ctx = @utility.make_context.call({
-        "options" => vin["options"],
+        "options" => options,
         "config" => vin["config"],
       }, nil)
       ctx.client = @client

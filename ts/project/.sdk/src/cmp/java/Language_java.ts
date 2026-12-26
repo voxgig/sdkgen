@@ -76,9 +76,13 @@ const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RE
 const factory: LanguageCall['factory'] = (x) => `client.${varName(x.ent.name)}(null)`
 
 
+const mapOf = (pairs: [string, string][]): string =>
+  javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`))
+
+
 const grammar: Grammar = {
   str: jsonString, int: '1L', float: '1.0', bool: 'true', nul: 'null', arr: 'List.of()', obj: 'Map.of()',
-  map: (pairs) => javaMapOf(pairs.map(([k, v]) => `${jsonString(k)}, ${v}`)),
+  map: mapOf,
   none: () => 'null',
   dropNull: true,
 }
@@ -105,6 +109,13 @@ const LANG: Language = {
   string: {
     dollar: '\\u0024',
     literal: JSON.stringify,
+  },
+
+  value: {
+    num: (n) => Number.isInteger(n) ? n + 'L' : String(n),
+    // In full, since a page that shows a client need not import it.
+    list: (items) => `java.util.List.of(${items.join(', ')})`,
+    map: mapOf,
   },
 
   call: { varName, factory, grammar },

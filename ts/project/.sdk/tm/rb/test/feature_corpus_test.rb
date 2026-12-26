@@ -136,7 +136,9 @@ class FeatureCorpusTest < Minitest::Test
     server_variables(opts)
     place(opts, path_of("feature"), scripted(kase["feature"]), true)
     place(opts, path_of("utility"), { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }, true)
-    ProjectNameSDK.new(opts)
+    # Outside test mode each required option is set, but the one a refusal names.
+    left = kase["refused"].to_s[/the (\S+) option is required/, 1]
+    ProjectNameSDK.new(ProjectNameTestRunner.filled(opts, left))
   end
 
   # A live client is refused without a server variable its base URL names and
@@ -325,7 +327,8 @@ class FeatureCorpusTest < Minitest::Test
   # A `refused` case builds no client: construction fails, naming the text.
   def refusal(kase, label)
     begin
-      build_client({ "feature" => sinks(kase["feature"], []), "options" => kase["options"] })
+      build_client({ "feature" => sinks(kase["feature"], []), "options" => kase["options"],
+                     "refused" => kase["refused"] })
     rescue StandardError => e
       assert e.message.include?(kase["refused"]),
              "#{label}: refused with #{e.message.inspect}, which does not name #{kase['refused']}"
@@ -606,9 +609,10 @@ class FeatureCorpusTest < Minitest::Test
   end
 
   # #WAS and #NOW: a former path of one option alone, and the path that
-  # option is set at now; #RETIRED: an option that is retired; #REQUIRED: one
-  # that is required. Each is one a case's options can hold: none is in the
-  # feature or utility map, which its client is given whole.
+  # option is set at now; #RETIRED: an option that is retired; #REQUIRED: a
+  # required one that a test client, which is refused for none, starts without.
+  # Each is one a case's options can hold: none is in the feature or utility
+  # map, which its client is given whole.
   def option_tokens
     whole = [path_of("feature"), path_of("utility")]
     held = ->(path) { whole.none? { |at| path == at || path.start_with?(at + ".") } }
@@ -626,7 +630,11 @@ class FeatureCorpusTest < Minitest::Test
     end
     retired = entries.find { |e| !e["retired"].nil? && held.call(e["path"]) }
     tokens["#RETIRED"] = retired["path"] unless retired.nil?
-    required = entries.find { |e| e["active"] == true && e["required"] == true && held.call(e["path"]) }
+    start = ProjectNameSDK.test(nil, nil).options
+    required = entries.find do |e|
+      e["active"] == true && e["required"] == true && e["feature"].nil? && held.call(e["path"]) &&
+        [nil, ""].include?(ProjectNameTestRunner.walk(start, e["path"]))
+    end
     tokens["#REQUIRED"] = required["path"] unless required.nil?
     tokens
   end

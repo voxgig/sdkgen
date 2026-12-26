@@ -59,6 +59,10 @@ my @FIRST_NEEDS = defined $FIRST ? map { id_path($_) } @{ listed($FIRST, 'option
   : @{ listed($PRIMARY, 'needs') // listed($REAL, 'needs') // [] };
 my $FIRST_SIGNS = signing(defined $FIRST ? schemes_of($FIRST) : grep { defined } $PRIMARY);
 
+# The first of the servers the tests declare, by the name this SDK's own has
+# where it requires one.
+my $NAMED = ProjectNameTestRunner::option_table()->{'server.name'}{example} // 'production';
+
 my $CONFIG = {
   'main' => { 'name' => 'Probe' },
   'feature' => { 'secrets' => {}, 'test' => {} },
@@ -67,7 +71,7 @@ my $CONFIG = {
     'server' => { 'variable' => { 'region' => 'eu' } },
   }),
   'servers' => [
-    { 'name' => 'production', 'url' => 'https://{region}.api.example.test',
+    { 'name' => $NAMED, 'url' => 'https://{region}.api.example.test',
       'variables' => { 'region' => 'eu' } },
     { 'name' => 'sandbox', 'url' => 'https://sandbox.example.test' },
   ],
@@ -175,9 +179,13 @@ sub made {
   return wantarray ? ($opts, $ctx) : $opts;
 }
 
+# The same, given and answered where the generator sets each option. A base or a
+# scheme filled in here would replace the config's.
 sub construct {
   my ($options, $config) = @_;
-  my ($opts, $ctx) = made($AS_GIVEN ? $options : ProjectNameTestRunner::at_path($options), $config);
+  my ($opts, $ctx) = made($AS_GIVEN ? $options : ProjectNameTestRunner::filled(
+    ProjectNameTestRunner::as_given($options), map { ProjectNameTestRunner::path_of($_) } 'base', 'auth.scheme'),
+    $config);
   $opts = ProjectNameTestRunner::at_home($opts);
   return wantarray ? ($opts, $ctx) : $opts;
 }
@@ -242,7 +250,7 @@ SKIP: {
 
 for my $case (
   [{ 'server' => { 'name' => 'sandbox' } }, 'https://sandbox.example.test', 'a name'],
-  [{ 'server' => { 'name' => 'production' } }, 'https://eu.api.example.test', 'a templated name'],
+  [{ 'server' => { 'name' => $NAMED } }, 'https://eu.api.example.test', 'a templated name'],
   [{ 'server' => { 'name' => 'sandbox' }, 'base' => 'http://localhost:9000' }, 'http://localhost:9000',
     'base wins'],
   [{}, 'https://eu.api.example.test', 'no server'],
@@ -253,7 +261,7 @@ for my $case (
 }
 
 refused({ %$OFF, 'server' => { 'name' => 'prod' } }, 'server_unknown', 'an unknown server',
-  "'prod'", 'production, sandbox');
+  "'prod'", "$NAMED, sandbox");
 refused({ %$OFF, 'server' => { 'name' => 'prod' }, 'test' => { 'active' => 1 } }, 'server_unknown',
   'an unknown server in test mode');
 refused({ %$OFF, 'server' => { 'name' => 5 } }, 'options_invalid', 'a server name of another type',
@@ -397,7 +405,7 @@ SKIP: {
   my $at = sub { return ProjectNameTestRunner::path_of("feature.$_[0].active") };
   my $given = sub {
     my ($on, $testmode) = @_;
-    my $opts = ProjectNameTestRunner::at_path({ 'base' => $BASE, %$OFF });
+    my $opts = ProjectNameTestRunner::as_given({ 'base' => $BASE, %$OFF });
     ProjectNameTestRunner::place($opts, $_, $true)
       for (map { $at->($_) } @$on), ($testmode ? $table->{'test.active'}{path} : ());
     return $opts;
@@ -487,7 +495,7 @@ SKIP: {
   is_deeply(construct({ %$OFF, 'clean' => { 'keys' => ['k'] } })->{clean}{keys}, ['k'],
     'a clean list replaces its default');
   my $config = { %$CONFIG, 'options' => { %{ $CONFIG->{options} },
-    %{ ProjectNameTestRunner::at_path({ 'allow' => { 'method' => ['GET', 'POST', 'PUT'] } }) } } };
+    %{ ProjectNameTestRunner::as_given({ 'allow' => { 'method' => ['GET', 'POST', 'PUT'] } }) } } };
   is_deeply(construct({ %$OFF, 'allow' => { 'method' => ['DELETE'] } }, $config)->{allow}{method},
     ['DELETE'], "a list replaces the project's own");
   is_deeply(construct($OFF, $config)->{allow}{method}, ['GET', 'POST', 'PUT'],

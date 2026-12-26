@@ -56,12 +56,16 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
 (* make_options resolves the feature add-order into the option table: a map
    defaults test-first (so the test mock is the base transport), an explicit
    array preserves the developer order, and a map without test is
-   deterministic (names sorted). The config declares each feature named here:
-   make_options refuses any other. Answers the order and the options. *)
+   deterministic (names sorted). The config declares each feature named here,
+   and the server the options name: make_options refuses any other. Answers the
+   order and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
-  let ctx = { (mk_ctx cl "load") with c_options = at_path (jo [("feature", feature)]) } in
-  ctx.c_config <- jo [("options", empty_map ());
+  let options = at_path (jo [("feature", feature)]) in
+  let server = jo [("name", Sdk_option.walk options (String.split_on_char '.' (path_of "server.name")));
+                   ("url", Str "https://order.example.test")] in
+  let ctx = { (mk_ctx cl "load") with c_options = options } in
+  ctx.c_config <- jo [("options", empty_map ()); ("servers", ja [server]);
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
   let opts = cl.cl_utility.u_make_options ctx in
@@ -84,7 +88,7 @@ let () =
       check_vbool "test active" (getpath_s o "feature.test.active") true);
 
   test "feature_order.map_no_test_deterministic" (fun () ->
-      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true); ("jitter", Bool false)]);
+      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true)]);
                                           ("cache", jo [("active", Bool true)])]) in
       check_str "order" order "cache,retry");
 

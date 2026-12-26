@@ -78,14 +78,20 @@ public class PipelineTest {
   }
 
   // resolveOpts runs makeOptions over an options.feature value (map or list).
-  // The config declares each feature named here: makeOptions refuses any other.
+  // The config declares each feature named here, and the server the options
+  // name: makeOptions refuses any other.
   static Resolved resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("feature", feature);
+    options = RunnerSupport.atPath(options);
+    Map<String, Object> server = new LinkedHashMap<>();
+    server.put("name", RunnerSupport.walk(options, RunnerSupport.pathOf("server.name")));
+    server.put("url", "https://order.example.test");
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    cfg.put("servers", List.of(server));
     Map<String, Object> generated = new LinkedHashMap<>();
     for (String name : List.of("cache", "metrics", "retry", "test")) {
       generated.put(name, new LinkedHashMap<>());
@@ -94,7 +100,7 @@ public class PipelineTest {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", RunnerSupport.atPath(options));
+    ctxmap.put("options", options);
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
     return new Resolved(utility.makeOptions.apply(ctx), ctx);
@@ -147,7 +153,6 @@ public class PipelineTest {
   void featureOrderMapNoTestIsSorted() {
     Map<String, Object> retry = new LinkedHashMap<>();
     retry.put("active", true);
-    retry.put("jitter", false);
     Map<String, Object> cache = new LinkedHashMap<>();
     cache.put("active", true);
     Map<String, Object> feature = new LinkedHashMap<>();

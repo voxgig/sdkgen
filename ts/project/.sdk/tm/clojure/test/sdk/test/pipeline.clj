@@ -582,12 +582,17 @@
       ;; map defaults test-first (so the test mock is the base transport), an
       ;; explicit array preserves the developer order, and a map without test
       ;; is deterministic (names sorted). The config declares each feature
-      ;; named here: make-options refuses any other.
+      ;; named here, and the server the options name: make-options refuses any
+      ;; other.
       (let [resolve-order
             (fn [feature]
-              (let [ctx (make-ctx sdk "load")]
-                (core/oset! ctx :options (t/at-path (vs/jm "feature" feature)))
+              (let [ctx (make-ctx sdk "load")
+                    options (t/at-path (vs/jm "feature" feature))
+                    server (vs/jm "name" (t/walk options (t/path-of "server.name"))
+                                  "url" "https://order.example.test")]
+                (core/oset! ctx :options options)
                 (core/oset! ctx :config (vs/jm "options" (vs/jm)
+                                               "servers" (vs/jt server)
                                                "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
                                                                 "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
@@ -602,7 +607,7 @@
                       (t/is-eq (vs/getpath o "feature.metrics.active") true "metrics normalized")
                       (t/is-eq (vs/getpath o "feature.test.active") true "test normalized"))))
         (chk "feature-order-no-test-deterministic"
-             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true "jitter" false)
+             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true)
                                                                  "cache" (vs/jm "active" true)))]
                       (t/is-deep order ["cache" "retry"] "sorted")))))
 

@@ -54,14 +54,26 @@ func placingKind(kind any) bool {
 	return false
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+var probeServer = namedServer()
+
+func namedServer() string {
+	if name, _ := core.OPTION["server.name"].Example.(string); "" != name {
+		return name
+	}
+	return "production"
+}
+
 func constructOptions(options map[string]any) (map[string]any, error) {
 	return constructWith(options, nil)
 }
 
 // constructWith builds the options over the probe's config, each key of
-// `over` replacing the config's own.
+// `over` replacing the config's own. A base or a scheme filled in here would
+// replace that config's.
 func constructWith(options map[string]any, over map[string]any) (map[string]any, error) {
-	return constructAt(atPath(options), over)
+	return constructAt(filled(asGiven(options), pathOf("base"), pathOf("auth.scheme")), over)
 }
 
 // constructAt builds options already at this SDK's paths.
@@ -76,7 +88,7 @@ func constructAt(options map[string]any, over map[string]any) (map[string]any, e
 			"server": map[string]any{"variable": map[string]any{"region": "eu"}},
 		}),
 		"servers": []any{
-			map[string]any{"name": "production", "url": "https://{region}.api.example.test",
+			map[string]any{"name": probeServer, "url": "https://{region}.api.example.test",
 				"variables": map[string]any{"region": "eu"}},
 			map[string]any{"name": "sandbox", "url": "https://sandbox.example.test"},
 		},
@@ -260,7 +272,7 @@ func TestConstructionNamesAServer(t *testing.T) {
 		base    string
 	}{
 		{map[string]any{"server": map[string]any{"name": "sandbox"}}, "https://sandbox.example.test"},
-		{map[string]any{"server": map[string]any{"name": "production"}}, "https://eu.api.example.test"},
+		{map[string]any{"server": map[string]any{"name": probeServer}}, "https://eu.api.example.test"},
 		{map[string]any{"server": map[string]any{"name": "sandbox"}, "base": "http://localhost:9000"},
 			"http://localhost:9000"},
 		{map[string]any{}, "https://eu.api.example.test"},
@@ -278,7 +290,7 @@ func TestConstructionNamesAServer(t *testing.T) {
 	}
 	for _, extra := range []map[string]any{{}, {"test": map[string]any{"active": true}}} {
 		constructRefused(t, merged(map[string]any{"server": map[string]any{"name": "prod"}}, extra, authOff()),
-			"server_unknown", "'prod'", "production, sandbox")
+			"server_unknown", "'prod'", probeServer+", sandbox")
 	}
 	constructRefused(t, merged(map[string]any{"server": map[string]any{"name": 5}}, authOff()),
 		"options_invalid", pathOf("server.name"))
@@ -341,7 +353,7 @@ func TestConstructionARequiredOption(t *testing.T) {
 	sort.Slice(required, func(i, j int) bool { return required[i].Slot < required[j].Slot })
 	at := func(name string) string { return pathOf("feature." + name + ".active") }
 	given := func(testmode bool, on ...string) map[string]any {
-		opts := atPath(merged(map[string]any{"base": "https://required.example.test"}, authOff()))
+		opts := asGiven(merged(map[string]any{"base": "https://required.example.test"}, authOff()))
 		for _, name := range on {
 			place(opts, at(name), true)
 		}
@@ -624,7 +636,7 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 	t.Run("the form now constructs", func(t *testing.T) {
 		features := map[string]any{}
 		if hasOption("feature.retry.count") {
-			features["retry"] = map[string]any{"active": true, "count": 3, "delay": map[string]any{"max": 9}, "jitter": false}
+			features["retry"] = map[string]any{"active": true, "count": 3, "delay": map[string]any{"max": 9}}
 		}
 		if hasOption("feature.netsim.latency") {
 			features["netsim"] = map[string]any{"latency": map[string]any{"min": 1, "max": 2}}
@@ -688,7 +700,7 @@ func TestConstructionAListReplacesItsDefault(t *testing.T) {
 	}
 	if hasOption("feature.retry.statuses") {
 		opts, err := constructWith(merged(authOff(), map[string]any{"feature": map[string]any{
-			"retry": map[string]any{"active": true, "statuses": []any{503}, "jitter": false}}}), sdkFeatures())
+			"retry": map[string]any{"active": true, "statuses": []any{503}}}}), sdkFeatures())
 		if got := list(atHome(opts), "feature.retry.statuses"); nil != err || "[503]" != got {
 			t.Errorf("feature.retry.statuses: %s %v", got, err)
 		}

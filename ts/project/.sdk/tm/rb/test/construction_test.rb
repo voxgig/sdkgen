@@ -50,6 +50,10 @@ class ConstructionTest < Minitest::Test
   FIRST_SIGNS = (FIRST.nil? ? (ProjectNameConfig.shared_config["schemes"] || []).first(1) : (FIRST["scheme"] || []))
     .any? { |s| "hmac" == s["kind"] }
 
+  # The first of the servers the tests declare, by the name this SDK's own has
+  # where it requires one.
+  NAMED = ProjectNameUtilities::OPTION["server.name"]["example"] || "production"
+
   CONFIG = {
     "main" => { "name" => "Probe" },
     "feature" => { "secrets" => {}, "test" => {} },
@@ -58,7 +62,7 @@ class ConstructionTest < Minitest::Test
       "server" => { "variable" => { "region" => "eu" } },
     }),
     "servers" => [
-      { "name" => "production", "url" => "https://{region}.api.example.test",
+      { "name" => NAMED, "url" => "https://{region}.api.example.test",
         "variables" => { "region" => "eu" } },
       { "name" => "sandbox", "url" => "https://sandbox.example.test" },
     ],
@@ -140,9 +144,11 @@ class ConstructionTest < Minitest::Test
     utility.make_options.call(ctx)
   end
 
-  # The same, given and answered where the generator sets each option.
+  # The same, given and answered where the generator sets each option. A base or
+  # a scheme filled in here would replace the config's.
   def construct(options)
-    RUNNER.at_home(made(RUNNER.at_path(options)))
+    left = [RUNNER.path_of("base"), RUNNER.path_of("auth.scheme")]
+    RUNNER.at_home(made(RUNNER.filled(RUNNER.as_given(options), *left)))
   end
 
   def refused(options, code, *words)
@@ -204,14 +210,14 @@ class ConstructionTest < Minitest::Test
   def test_construction_names_a_server
     [
       [{ "server" => { "name" => "sandbox" } }, "https://sandbox.example.test"],
-      [{ "server" => { "name" => "production" } }, "https://eu.api.example.test"],
+      [{ "server" => { "name" => NAMED } }, "https://eu.api.example.test"],
       [{ "server" => { "name" => "sandbox" }, "base" => "http://localhost:9000" }, "http://localhost:9000"],
       [{}, "https://eu.api.example.test"],
       [{ "server" => { "variable" => { "region" => "us" } } }, "https://us.api.example.test"],
     ].each do |options, base|
       assert_equal base, construct(options.merge("auth" => OFF))["base"], options.inspect
     end
-    refused({ "auth" => OFF, "server" => { "name" => "prod" } }, "server_unknown", "'prod'", "production, sandbox")
+    refused({ "auth" => OFF, "server" => { "name" => "prod" } }, "server_unknown", "'prod'", "#{NAMED}, sandbox")
     refused({ "auth" => OFF, "server" => { "name" => "prod" }, "test" => { "active" => true } }, "server_unknown")
   end
 
@@ -567,7 +573,7 @@ class ConstructionTest < Minitest::Test
     config = ProjectNameConfig.shared_config
     at = ->(name) { RUNNER.path_of("feature.#{name}.active") }
     given = lambda do |on, testmode = false|
-      opts = RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => OFF })
+      opts = RUNNER.as_given({ "base" => KEYLESS_BASE, "auth" => OFF })
       paths = on.map(&at) + (testmode ? [ProjectNameUtilities::OPTION["test.active"]["path"]] : [])
       paths.each { |path| RUNNER.place(opts, path, true) }
       opts

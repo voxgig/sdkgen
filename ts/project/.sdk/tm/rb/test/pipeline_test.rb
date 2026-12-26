@@ -81,14 +81,17 @@ class PipelineTest < Minitest::Test
   # (defaults test-first); make_options records the resolved order in the
   # option table.
 
-  # The config declares each feature named here: make_options refuses any other.
+  # The config declares each feature named here, and the server the options
+  # name: make_options refuses any other.
   def resolve_order(feature)
     ctx = @utility.make_context.call({
       "client" => @client,
       "utility" => @utility,
     }, nil)
     ctx.options = ProjectNameTestRunner.at_path({ "feature" => feature })
+    named = ProjectNameTestRunner.walk(ctx.options, ProjectNameTestRunner.path_of("server.name"))
     ctx.config = { "options" => {},
+                   "servers" => [{ "name" => named, "url" => "https://order.example.test" }],
                    "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
     @utility.make_options.call(ctx)
     (ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []).join(",")
@@ -110,7 +113,7 @@ class PipelineTest < Minitest::Test
 
   def test_feature_order_no_test_deterministic
     assert_equal "cache,retry", resolve_order({
-      "retry" => { "active" => true, "jitter" => false },
+      "retry" => { "active" => true },
       "cache" => { "active" => true },
     })
   end

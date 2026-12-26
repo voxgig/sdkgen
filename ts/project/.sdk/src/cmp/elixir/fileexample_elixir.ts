@@ -1,6 +1,6 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileExampleVarName,
-  entityCollection, fileMethods, entitySession, optionPairs, optionPath,
+  entityCollection, fileMethods, entitySession, clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -51,7 +51,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const handle = (slot: string) =>
     mod + '.binary(' + eVar + ('' === slot ? '' : ', ' + elixirString(slot)) + ')'
   const opened = feature ? 'sdk = ' + Name + '.new(' + Name + '.Helpers.deep(' +
-    elixirOptions(optionPairs(model, [['feature.binary.active', 'true']])) + '))\n' : ''
+    elixirOptions(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + '))\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')

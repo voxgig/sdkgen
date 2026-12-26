@@ -61,10 +61,14 @@ const factory: LanguageCall['factory'] = (x) => {
 }
 
 
+const jo = (pairs: [string, string][]): string => 0 === pairs.length ? 'Value::empty_map()' :
+  `jo(vec![${pairs.map(([k, v]) => `(${jsonString(k)}, ${v})`).join(', ')}])`
+
+
 const grammar: Grammar = {
   str: (s) => `Value::str(${jsonString(s)})`, int: 'Value::Num(1.0)', float: 'Value::Num(1.0)',
   bool: 'Value::Bool(true)', nul: 'Value::Null', arr: 'Value::empty_list()', obj: 'Value::empty_map()',
-  map: (pairs) => `jo(vec![${pairs.map(([k, v]) => `(${jsonString(k)}, ${v})`).join(', ')}])`,
+  map: jo,
   none: () => 'Value::Noval',
 }
 
@@ -101,6 +105,15 @@ const LANG: Language = {
   string: {
     dollar: '\\u{24}',
     literal,
+  },
+
+  value: {
+    str: (s) => `Value::str(${literal(s)})`,
+    num: (n) => `Value::Num(${Number.isInteger(n) ? n + '.0' : n})`,
+    truth: (b) => `Value::Bool(${b})`,
+    nul: grammar.nul,
+    list: (items) => 0 === items.length ? grammar.arr : `Value::list(vec![${items.join(', ')}])`,
+    map: jo,
   },
 
   words: 'snake',

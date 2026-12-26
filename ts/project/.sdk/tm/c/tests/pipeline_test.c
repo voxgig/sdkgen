@@ -819,15 +819,21 @@ static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
 
 // ---- feature order (array form + test-first default) -----------------------
 
-// The config declares each feature named here: make_options refuses any other.
-// The context make_options ran on, which carries the table it built.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other. The context make_options ran on, which
+// carries the table it built.
 static Context* make_opts_feature(voxgig_value* feature) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.client = PL_CLIENT;
   cs.utility = PL_UTIL;
   cs.options = at_path(cmap(1, "feature", feature));
-  cs.config = cmap(2, "options", v_map(), "feature", cmap(4,
+  char* path = path_of("server.name");
+  voxgig_value* named = NULL;
+  voxgig_value* server = cmap(1, "url", v_str("https://order.example.test"));
+  if (option_lookup(cs.options, path, &named)) setp(server, "name", voxgig_retain(named));
+  free(path);
+  cs.config = cmap(3, "options", v_map(), "servers", clist(1, server), "feature", cmap(4,
     "cache", v_map(), "metrics", v_map(), "retry", v_map(), "test", v_map()));
   Context* ctx = make_context_util(cs, NULL);
   make_options_util(ctx, NULL);
@@ -877,7 +883,7 @@ static void test_feature_order_array_is_explicit(void) {
 static void test_feature_order_map_no_test_is_sorted(void) {
   pl_client(v_undef());
   Context* ctx = make_opts_feature(cmap(2,
-    "retry", cmap(2, "active", v_bool(true), "jitter", v_bool(false)),
+    "retry", cmap(1, "active", v_bool(true)),
     "cache", cmap(1, "active", v_bool(true))));
   char buf[128];
   order_join(ctx, buf, sizeof(buf));

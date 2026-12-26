@@ -34,6 +34,12 @@ const LANG: Language = {
     literal: JSON.stringify,
   },
 
+  value: {
+    truth: (b) => b ? 'True' : 'False',
+    nul: 'None',
+    map: (pairs) => `{${pairs.map(([k, v]) => `${JSON.stringify(k)}: ${v}`).join(', ')}}`,
+  },
+
   example: {
     nul: 'None',
     truth: 'True',

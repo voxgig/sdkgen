@@ -703,9 +703,17 @@ public static class TestRunner
             .ToList();
     }
 
-    // Options a test writes at the generator's paths, at this SDK's model paths.
+    // Options a test writes at the generator's paths, at this SDK's model paths,
+    // with each one this SDK requires that the test leaves out.
     [return: NotNullIfNotNull(nameof(opts))]
     public static Dictionary<string, object?>? AtPath(Dictionary<string, object?>? opts)
+    {
+        return Filled(AsGiven(opts));
+    }
+
+    // The same with nothing added: for a test whose subject is an option left out.
+    [return: NotNullIfNotNull(nameof(opts))]
+    public static Dictionary<string, object?>? AsGiven(Dictionary<string, object?>? opts)
     {
         return Moved(opts, ToPath);
     }
@@ -999,14 +1007,82 @@ public static class TestRunner
     }
 
     // Deepest first, each value leaves the maps it emptied and merges into a map
-    // already at its new path. A feature list is moved as the map it names.
+    // already at its new path.
     private static Dictionary<string, object?>? Moved(Dictionary<string, object?>? opts,
         List<(string From, string To)> moves)
     {
-        if (0 == moves.Count || null == opts)
+        return 0 == moves.Count || null == opts ? opts : Changed(opts, out_ =>
+        {
+            foreach (var (from, to) in moves)
+            {
+                if (Take(out_, from.Split('.'), out var val))
+                {
+                    Put(out_, to.Split('.'), val);
+                }
+            }
+        });
+    }
+
+    // The options the model requires, each with the value a test that leaves it out gives.
+    private static readonly List<KeyValuePair<string, OptionEntry>> Asked = SdkSchema.Option
+        .Where(kv => null != kv.Value.Example).OrderBy(kv => kv.Value.Slot).ToList();
+
+    // Options at their paths, with the example of each required one a live client
+    // lacks: a feature's only where they, or the model, turn the feature on, and
+    // for the scheme the set their own credential chooses.
+    [return: NotNullIfNotNull(nameof(opts))]
+    public static Dictionary<string, object?>? Filled(Dictionary<string, object?>? opts)
+    {
+        if (0 == Asked.Count)
         {
             return opts;
         }
+        return Changed(opts ?? new Dictionary<string, object?>(), out_ =>
+        {
+            if (new[] { "test.active", "feature.test.active" }.Any(id => SdkOption.Walk(out_, PathOf(id)) is true))
+            {
+                return;
+            }
+            foreach (var (id, entry) in Asked.Select(kv => (kv.Key, kv.Value)))
+            {
+                if (Vacant(out_, entry.Path) && (null == entry.Feature || TurnedOn(out_, entry.Feature)))
+                {
+                    var name = "auth.scheme" == id ? StructUtils.GetProp(SetOf(out_), "name") as string : null;
+                    Put(out_, entry.Path.Split('.'), Copy(string.IsNullOrEmpty(name) ? entry.Example : name));
+                }
+            }
+        });
+    }
+
+    // Whether a value put at a path would replace none.
+    private static bool Vacant(Dictionary<string, object?> opts, string path)
+    {
+        object? node = opts;
+        foreach (var key in path.Split('.'))
+        {
+            if (node is not Dictionary<string, object?> map)
+            {
+                return false;
+            }
+            if (!map.TryGetValue(key, out node))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TurnedOn(Dictionary<string, object?> opts, string name)
+    {
+        var path = PathOf("feature." + name + ".active");
+        return (SdkOption.Walk(opts, path)
+            ?? SdkOption.Walk(ProjectNameSDK.TestSDK(null, null).Options(), path)) is true;
+    }
+
+    // A copy of options, changed while a feature list is the map it names.
+    private static Dictionary<string, object?> Changed(Dictionary<string, object?> opts,
+        Action<Dictionary<string, object?>> change)
+    {
         var out_ = (Dictionary<string, object?>)Copy(opts)!;
         var list = out_.GetValueOrDefault("feature") as List<object?>;
         if (null != list)
@@ -1023,13 +1099,7 @@ public static class TestRunner
             }
             out_["feature"] = named;
         }
-        foreach (var (from, to) in moves)
-        {
-            if (Take(out_, from.Split('.'), out var val))
-            {
-                Put(out_, to.Split('.'), val);
-            }
-        }
+        change(out_);
         if (null != list)
         {
             var fmap = out_.GetValueOrDefault("feature") as Dictionary<string, object?>

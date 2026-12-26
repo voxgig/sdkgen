@@ -589,7 +589,7 @@ public class ConstructionTest
     // Options for a live client that turns each of these features on.
     private static Dictionary<string, object?> TurningOn(IEnumerable<string> names, bool testmode = false)
     {
-        var opts = TestRunner.AtPath(Quiet(new Dictionary<string, object?>()))!;
+        var opts = TestRunner.AsGiven(Quiet(new Dictionary<string, object?>()))!;
         foreach (var name in names)
         {
             TestRunner.Place(opts, ActivePath(name), true);
@@ -750,7 +750,6 @@ public class ConstructionTest
         {
             var statuses = SdkOption.FeaturePath("retry", "statuses");
             var opts = Placed(SdkOption.FeaturePath("retry", "active"), true);
-            TestRunner.Place(opts, SdkOption.FeaturePath("retry", "jitter"), false);
             TestRunner.Place(opts, statuses, new List<object?> { 503 });
             Assert.Equal(new List<string> { "503" }, Listed(Made(opts, statuses)));
         }
@@ -775,7 +774,7 @@ public class ConstructionTest
             var empty = Placed(TestRunner.PathOf("base"), KeylessBase);
             TestRunner.Place(empty, path, new Dictionary<string, object?>());
             TestRunner.Place(empty, TestRunner.PathOf("auth.active"), false);
-            var resolved = new ProjectNameSDK(empty).Options();
+            var resolved = new ProjectNameSDK(TestRunner.Filled(empty)).Options();
             foreach (var entry in typed.Where(entry => entry.Path.StartsWith(path + ".")))
             {
                 Assert.Equal(StructUtils.Jsonify(entry.Default, 0),
