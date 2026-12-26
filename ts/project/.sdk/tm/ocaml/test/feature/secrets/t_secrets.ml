@@ -1055,7 +1055,7 @@ let () =
       let url_of c = match getp c "url" with Str u -> u | _ -> "" in
       let on_origin u = String.starts_with ~prefix:"http://secrets.test/" u in
       (* The API call, compared without the query a credential may ride in. *)
-      let api u = base ^ "/thing" = List.hd (String.split_on_char '?' u) in
+      let api u = String.ends_with ~suffix:"/thing" (List.hd (String.split_on_char '?' u)) in
       (* Each case: the status, the Location, and the url the exchange is asked
        * again at; a Location of a query alone keeps the path that answered. *)
       let cases = [(307, "/api/moved/token", Some moved); (308, moved, Some moved);

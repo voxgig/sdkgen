@@ -44,13 +44,28 @@ func deepest(moves [][2]string) [][2]string {
 // AtPath moves options a test writes at the generator's paths to this SDK's
 // model paths, with each one this SDK requires that the test leaves out.
 func AtPath(opts map[string]any) map[string]any {
-	return Filled(AsGiven(opts))
+	return Filled(cleared(AsGiven(opts)))
 }
 
 // AsGiven is AtPath with nothing added: for a test whose subject is an option
 // left out.
 func AsGiven(opts map[string]any) map[string]any {
 	return moved(opts, toPath)
+}
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+func cleared(opts map[string]any) map[string]any {
+	retired := slices.DeleteFunc(slices.Clone(entries), func(opt option) bool { return nil == opt.entry.Retired })
+	if 0 == len(retired) {
+		return opts
+	}
+	return changed(opts, func(out map[string]any) {
+		for _, opt := range retired {
+			if val := Walk(out, opt.entry.Path); false == val || "" == val {
+				take(out, strings.Split(opt.entry.Path, "."))
+			}
+		}
+	})
 }
 
 // AtHome gives options this SDK hands back where the generator sets them.

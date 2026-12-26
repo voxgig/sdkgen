@@ -3,6 +3,12 @@
 import time
 
 from projectname_sdk import ProjectNameSDK
+from test.runner import at_path
+
+
+# A project may start retry for every client, whose next attempt would succeed.
+def once():
+    return at_path({"feature": {"retry": {"active": False}}})
 
 
 # Network-behaviour simulation over the offline mock transport. The `test`
@@ -18,18 +24,18 @@ class TestNetsim:
         assert res["ok"] is False, "offline network must fail the call"
 
     def test_a_simulated_failure_surfaces_its_status(self):
-        sdk = ProjectNameSDK.test({"net": {"fail": {"times": 1, "status": 503}}})
+        sdk = ProjectNameSDK.test({"net": {"fail": {"times": 1, "status": 503}}}, once())
         res = sdk.direct({"path": "/ping"})
         assert res["ok"] is False
         assert res["status"] == 503, "simulated failure status is surfaced"
 
     def test_the_mock_offers_no_text(self):
         for opts in (None, {"net": {"fail": {"times": 1, "status": 503}}}):
-            res = ProjectNameSDK.test(opts).direct({"path": "/ping"})
+            res = ProjectNameSDK.test(opts, once()).direct({"path": "/ping"})
             assert "text" not in res, "a test-mode result has no text"
 
     def test_error_times_simulation_yields_a_connection_error(self):
-        sdk = ProjectNameSDK.test({"net": {"error": {"times": 1}}})
+        sdk = ProjectNameSDK.test({"net": {"error": {"times": 1}}}, once())
         res = sdk.direct({"path": "/ping"})
         assert res["ok"] is False
         assert res.get("err") is not None

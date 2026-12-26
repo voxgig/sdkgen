@@ -155,8 +155,10 @@ def _slots():
     return out
 
 
+# The listener finds a file by its route, to which a project may add a prefix.
 def _client(base, opts=None, sdkopts=None):
-    return ProjectNameSDK(at_path(dict({"auth": {"active": False}, **(sdkopts or {})}, base=base,
+    plain = {"auth": {"active": False}, "path": {"prefix": "", "suffix": ""}}
+    return ProjectNameSDK(at_path(dict({**plain, **(sdkopts or {})}, base=base,
                                        feature={"binary": dict(opts or {}, active=True)})))
 
 

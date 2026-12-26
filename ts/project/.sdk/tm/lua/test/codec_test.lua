@@ -1245,10 +1245,12 @@ describe("binary: limits", function()
     end)
   end
 
+  -- With retry off: another attempt would find the stream spent.
   it("L4: an upload the server never reads fails its idle limit", function()
     local started = require("socket").gettime()
     local _, err = fetch({ idle = 100 }, "/stall-upload", { method = "PUT",
-      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } })
+      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } },
+      { retry = { active = false } })
     timeout(err, "idle", 100)
     assert.is_true(require("socket").gettime() - started < 10)
   end)

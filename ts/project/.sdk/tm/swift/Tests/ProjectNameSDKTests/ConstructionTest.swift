@@ -789,9 +789,11 @@ final class ConstructionTest: XCTestCase {
       sent.append(([fullurl.hasPrefix(base) ? "base" : fullurl] + probes).joined(separator: " "))
       return answered()
     }
+    // A project may start cache for every client, which would answer the repeats.
     let client = try ProjectNameSDK(SdkRunner.atPath(vm(
       ("base", .string(base)), ("auth", off),
       ("headers", .map(vm(("x-probe-a", .string("1"))))),
+      ("feature", .map(vm(("cache", off)))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
     func call() {
       let res = client.direct(vm(("path", .string("/probe")), ("method", .string("GET"))))

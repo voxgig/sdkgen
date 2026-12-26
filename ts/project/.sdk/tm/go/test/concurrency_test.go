@@ -22,12 +22,22 @@ const concurrencyRounds = 200
 const concurrencyWidth = 8
 const concurrencyOps = 32
 
+// A project may start these for every client: a cache would answer some of
+// these requests, and a rate limit would hold them.
+func bare() map[string]any {
+	return map[string]any{
+		"cache":     map[string]any{"active": false},
+		"ratelimit": map[string]any{"active": false},
+	}
+}
+
 // concurrencyClient is a live client whose transport answers at once.
 func concurrencyClient() *sdk.ProjectNameSDK {
 	return newClient(atPath(map[string]any{
-		"auth":  map[string]any{"active": false},
-		"base":  "http://concurrency.test/api",
-		"allow": map[string]any{"op": []any{"direct"}},
+		"auth":    map[string]any{"active": false},
+		"base":    "http://concurrency.test/api",
+		"feature": bare(),
+		"allow":   map[string]any{"op": []any{"direct"}},
 		"system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
 				return map[string]any{
@@ -270,8 +280,9 @@ func TestConcurrentStreams(t *testing.T) {
 	hook := &streamOptionsHook{
 		BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "streamoptions", Active: true}}
 	client, err := extendedClient(map[string]any{
-		"auth": map[string]any{"active": false},
-		"base": "http://concurrency.test/api",
+		"auth":    map[string]any{"active": false},
+		"base":    "http://concurrency.test/api",
+		"feature": bare(),
 		"system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
 				return map[string]any{
@@ -410,17 +421,19 @@ func concurrentCount(client *sdk.ProjectNameSDK, name, path string) int {
 // concurrentFeatureClient is a live client with the named feature active, or
 // with none where name is "".
 func concurrentFeatureClient(name string, run concurrentFeature) (*sdk.ProjectNameSDK, error) {
+	features := bare()
 	opts := map[string]any{
-		"auth":   map[string]any{"active": false},
-		"base":   "http://concurrency.test/api",
-		"system": map[string]any{"fetch": concurrentFetch(run.answer)},
+		"auth":    map[string]any{"active": false},
+		"base":    "http://concurrency.test/api",
+		"system":  map[string]any{"fetch": concurrentFetch(run.answer)},
+		"feature": features,
 	}
 	if "" != name {
 		options := map[string]any{"active": true}
 		for k, v := range run.options {
 			options[k] = v
 		}
-		opts["feature"] = map[string]any{name: options}
+		features[name] = options
 	}
 	return sdk.NewProjectNameSDK(atPath(opts))
 }
@@ -577,12 +590,13 @@ func heldLister(t *testing.T, options ...string) string {
 }
 
 // heldList lists once on a new client whose attempt held holds, and returns
-// the client.
+// the client. A project may start retry, which would send another.
 func heldList(t *testing.T, held *heldFeature, accessor string, ms int, cost map[string]any) *sdk.ProjectNameSDK {
 	t.Helper()
 	features := []any{
 		map[string]any{"name": "held", "active": true},
 		map[string]any{"name": "timeout", "active": true, "ms": ms},
+		map[string]any{"name": "retry", "active": false},
 	}
 	if nil != cost {
 		features = append([]any{cost}, features...)

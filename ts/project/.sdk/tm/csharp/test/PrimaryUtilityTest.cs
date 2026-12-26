@@ -73,6 +73,19 @@ public class PrimaryUtilityTest
         }
     }
 
+    // What a case that gives no option expects: this SDK's own defaults, which
+    // its project may set.
+    private static Dictionary<string, object?> OwnDefaults(Dictionary<string, object?> outm, object? spec)
+    {
+        var own = new Dictionary<string, object?>();
+        foreach (var (key, value) in outm)
+        {
+            var given = (spec as Dictionary<string, object?>)?.GetValueOrDefault(key);
+            own[key] = value is Dictionary<string, object?> node ? OwnDefaults(node, given) : given;
+        }
+        return own;
+    }
+
     // The options a case gives, by id or by an earlier path, where this SDK sets
     // them, with what makeOptions returns; an error naming an option by an
     // earlier name names it by today's.
@@ -106,7 +119,11 @@ public class PrimaryUtilityTest
                     if ("makeOptions" == name && kase.GetValueOrDefault("match") is Dictionary<string, object?> match
                         && match.GetValueOrDefault("out") is Dictionary<string, object?> outm)
                     {
-                        match["out"] = TestRunner.Translated(outm);
+                        var vin = kase.GetValueOrDefault("in") as Dictionary<string, object?>;
+                        var given = new[] { vin, vin?.GetValueOrDefault("config") as Dictionary<string, object?> }
+                            .Any(holder => holder?.GetValueOrDefault("options") is Dictionary<string, object?> { Count: > 0 });
+                        var expected = TestRunner.Translated(outm)!;
+                        match["out"] = given ? expected : OwnDefaults(expected, SdkSchema.Optspec);
                     }
                     if (kase.GetValueOrDefault("err") is string err)
                     {
@@ -522,7 +539,12 @@ public class PrimaryUtilityTest
         var bse = "http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         try
         {
-            var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = bse, ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
+            // A project may start cache for every client, which would answer the second.
+            var off = new Dictionary<string, object?> { ["active"] = false };
+            var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["base"] = bse, ["auth"] = off, ["feature"] = new Dictionary<string, object?> { ["cache"] = off },
+            }));
             var liveUtility = liveClient.GetUtility();
             var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
             {

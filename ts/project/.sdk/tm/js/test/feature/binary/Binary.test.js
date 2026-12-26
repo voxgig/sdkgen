@@ -115,9 +115,11 @@ function lacking(block, why) {
 }
 
 
+// The listener finds a file by its route, to which a project may add a prefix.
 function client(base, opts = {}, sdkopts = {}) {
   return new ProjectNameSDK(atPath({
-    base, auth: { active: false }, ...sdkopts, feature: { binary: { active: true, ...opts } },
+    base, auth: { active: false }, path: { prefix: '', suffix: '' }, ...sdkopts,
+    feature: { ...sdkopts.feature, binary: { active: true, ...opts } },
   }))
 }
 
@@ -2193,10 +2195,13 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       strictEqual(h.info().digest?.verified, has('digest'))
     })
 
+    // A project may start retry for every client: one body serves one attempt.
+    const once = { feature: { retry: { active: false } } }
+
     add('H7: an error answer to a file point is read to 64 KiB, the rest cancelled', async () => {
       const body = counted(1024, 1024)
       const s = scripted(() => answer(500, { 'content-type': 'application/json' }, body.stream))
-      const err = await refused(handle(via(s.fetch), read).h.bytes())
+      const err = await refused(handle(via(s.fetch, {}, once), read).h.bytes())
       strictEqual(err.status, 500)
       ok(body.seen.pulls <= 64 + 3, 'pulled ' + body.seen.pulls + ' chunks of the error body')
     })
@@ -2243,7 +2248,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           reply = () => resolve(answer(200, typed(), body.stream))
           if ('at the lapse' === shape) def.signal?.addEventListener('abort', reply, { once: true })
         }))
-        const err = await refused(handle(via(s.fetch, { connect: 20 }), read).h.bytes())
+        const err = await refused(handle(via(s.fetch, { connect: 20 }, once), read).h.bytes())
         strictEqual(err.code, 'timeout', shape + ': ' + err.message)
         if ('after the lapse' === shape) reply()
         await settle(() => 0 < released)

@@ -21,6 +21,11 @@ import JAVAPACKAGE.core.ProjectNameSDK;
 
 public class NetsimTest {
 
+  // A project may start retry for every client, whose next attempt would succeed.
+  private static Map<String, Object> once() {
+    return RunnerSupport.atPath(fhMap("feature", fhMap("retry", fhMap("active", false))));
+  }
+
   @Test
   public void offlineSimulationFailsRequest() {
     ProjectNameSDK client = ProjectNameSDK.testSDK(fhMap(
@@ -32,7 +37,7 @@ public class NetsimTest {
   @Test
   public void aSimulatedFailureSurfacesItsStatus() {
     ProjectNameSDK client = ProjectNameSDK.testSDK(fhMap(
-        "net", fhMap("fail", fhMap("times", 1, "status", 503))), null);
+        "net", fhMap("fail", fhMap("times", 1, "status", 503))), once());
     Map<String, Object> res = client.direct(fhMap("path", "/ping"));
     assertEquals(false, res.get("ok"), "expected failed call: " + res);
     assertEquals(503, res.get("status"), "expected simulated 503");
@@ -42,7 +47,7 @@ public class NetsimTest {
   public void mockOffersNoText() {
     for (ProjectNameSDK client : new ProjectNameSDK[] {
         ProjectNameSDK.testSDK(),
-        ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), null)}) {
+        ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), once())}) {
       Map<String, Object> res = client.direct(fhMap("path", "/ping"));
       assertTrue(!res.containsKey("text"), "a test-mode result has no text: " + res);
     }

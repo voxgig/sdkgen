@@ -63,6 +63,12 @@ defmodule ProjectName.ConcurrencyTest do
     for {_, err} <- outcomes, nil != err, do: err
   end
 
+  # A project may start these for every client: a cache would answer some of
+  # these requests, and a rate limit would hold them.
+  defp bare(more \\ []) do
+    S.jm(["cache", S.jm(["active", false]), "ratelimit", S.jm(["active", false])] ++ more)
+  end
+
   # A live client whose transport answers at once.
   defp live_client do
     fetch = fn _url, _fetchdef ->
@@ -80,6 +86,7 @@ defmodule ProjectName.ConcurrencyTest do
           "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
           "allow", S.jm(["op", S.jt(["direct"])]),
+          "feature", bare(),
           "system", S.jm(["fetch", fetch])
         ])
       )
@@ -228,7 +235,7 @@ defmodule ProjectName.ConcurrencyTest do
           "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
           "system", S.jm(["fetch", feature_fetch(answer)]),
-          "feature", if(nil == name, do: S.jm([]), else: S.jm([name, options]))
+          "feature", bare(if(nil == name, do: [], else: [name, options]))
         ])
       )
     )
@@ -400,7 +407,8 @@ defmodule ProjectName.ConcurrencyTest do
 
   # Lists once on a new client whose transport reports each attempt it is sent
   # and, where hold, answers none. Returns the client, the marks its caller
-  # reported, and the attempt's process: nil where none was sent.
+  # reported, and the attempt's process: nil where none was sent. A project may
+  # start retry, which would send another.
   defp held_list(entname, ms, hold, cost) do
     test = self()
 
@@ -412,7 +420,11 @@ defmodule ProjectName.ConcurrencyTest do
 
     features =
       if(cost, do: [S.jm(["name", "cost", "active", true, "unit", 1])], else: []) ++
-        [S.jm(["name", "held", "active", true]), S.jm(["name", "timeout", "active", true, "ms", ms])]
+        [
+          S.jm(["name", "held", "active", true]),
+          S.jm(["name", "timeout", "active", true, "ms", ms]),
+          S.jm(["name", "retry", "active", false])
+        ]
 
     client =
       ProjectName.new(
@@ -570,7 +582,7 @@ defmodule ProjectName.ConcurrencyTest do
             "base", "http://concurrency.test/api",
             "system", S.jm(["fetch", fetch]),
             "feature",
-            S.jm([
+            bare([
               "hmac", S.jm(["active", true]),
               "secrets", S.jm(["active", true, "exchange", exchange])
             ])
@@ -596,7 +608,7 @@ defmodule ProjectName.ConcurrencyTest do
               "refresh", "CONCURRENCY-REFRESH",
               "base", "http://concurrency.test/api",
               "system", S.jm(["fetch", fetch]),
-              "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
+              "feature", bare(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
             ]
         )
       )

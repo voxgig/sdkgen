@@ -589,6 +589,18 @@ fn primaryRunner() !omnirun.Runner {
     return run;
 }
 
+// What a case that gives no option expects: this SDK's own defaults, which
+// its project may set.
+fn ownDefaults(out: Value, spec: Value) Value {
+    const own = h.omap();
+    var it = out.object.iterator();
+    while (it.next()) |kv| {
+        const given = h.getp(spec, kv.key_ptr.*);
+        h.setp(own, kv.key_ptr.*, if (kv.value_ptr.* == .object) ownDefaults(kv.value_ptr.*, given) else given);
+    }
+    return own;
+}
+
 // The corpus names options by id or by a path they were set at, some in an
 // earlier form: each case's options in today's, at this SDK's paths, with
 // what make_options returns, and an error naming an option by a former name.
@@ -619,6 +631,13 @@ fn translatedCorpus(run: *omnirun.Runner) !void {
                 if (std.mem.eql(u8, section.key_ptr.*, "makeOptions")) {
                     if (jptr(jptr(kase, "match"), "out")) |out| {
                         if (out.* == .object) out.* = try translatedJson(a, out.*);
+                        const vin = jptr(kase, "in");
+                        const given = for ([_]?*StdJson{ jptr(vin, "options"), jptr(jptr(vin, "config"), "options") }) |opts| {
+                            if (opts) |o| if (o.* == .object and 0 < o.*.object.count()) break true;
+                        } else false;
+                        if (!given and out.* == .object) {
+                            out.* = try vs.toStdJson(a, ownDefaults(try vs.fromStdJson(h.A(), out.*), sdk.schema.shared_optspec()));
+                        }
                     }
                 }
                 if (jptr(kase, "err")) |err| {

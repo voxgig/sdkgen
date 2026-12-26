@@ -586,7 +586,7 @@ public final class RunnerSupport {
   // Options a test writes at the generator's paths, at this SDK's model paths,
   // with each one this SDK requires that the test leaves out.
   public static Map<String, Object> atPath(Map<String, Object> opts) {
-    return filled(asGiven(opts));
+    return filled(cleared(asGiven(opts)));
   }
 
   // The same with nothing added: for a test whose subject is an option left out.
@@ -954,6 +954,21 @@ public final class RunnerSupport {
         Object val = take(out, move[0].split("\\.", -1));
         if (ABSENT != val) {
           put(out, move[1].split("\\.", -1), val);
+        }
+      }
+    });
+  }
+
+  private static final List<String> RETIRED = ENTRIES.stream()
+      .filter((opt) -> null != opt.entry().retired()).map((opt) -> opt.entry().path()).toList();
+
+  // Options less each retired one they only clear, which this SDK refuses in any form.
+  private static Map<String, Object> cleared(Map<String, Object> opts) {
+    return RETIRED.isEmpty() || null == opts ? opts : changed(opts, (out) -> {
+      for (String path : RETIRED) {
+        Object val = walk(out, path);
+        if (Boolean.FALSE.equals(val) || "".equals(val)) {
+          take(out, path.split("\\.", -1));
         }
       }
     });

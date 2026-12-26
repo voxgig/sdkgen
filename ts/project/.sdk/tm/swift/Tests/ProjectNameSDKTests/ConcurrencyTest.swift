@@ -63,6 +63,7 @@ final class ConcurrencyTest: XCTestCase {
       ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
       ("allow", .map(vm(("op", .list(VList([.string("direct")])))))),
+      ("feature", .map(bare())),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
   }
 
@@ -261,19 +262,29 @@ final class ConcurrencyTest: XCTestCase {
     }
   }
 
+  // A project may start these for every client: a cache would answer some of
+  // these requests, and a rate limit would hold them.
+  private static func bare() -> VMap {
+    vm(
+      ("cache", .map(vm(("active", .bool(false))))),
+      ("ratelimit", .map(vm(("active", .bool(false))))))
+  }
+
   // A live client with the named feature active, or with none where name is "".
   private static func featureClient(_ name: String, _ run: FeatureRun) throws -> ProjectNameSDK {
     let options = vm(
       ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
       ("system", .map(vm(("fetch", .nat(featureFetch(run.answer)))))))
+    let features = bare()
     if name != "" {
       let feature = vm(("active", .bool(true)))
       for (key, value) in run.options {
         feature.entries[key] = value
       }
-      options.entries["feature"] = .map(vm((name, .map(feature))))
+      features.entries[name] = .map(feature)
     }
+    options.entries["feature"] = .map(features)
     return try ProjectNameSDK(SdkRunner.atPath(options))
   }
 
@@ -387,7 +398,8 @@ final class ConcurrencyTest: XCTestCase {
   // records it holds, which a list marks as it reads them.
   func testConcurrentTestModeRequestsSucceed() throws {
     let seeded = { (name: String) throws -> ProjectNameSDK in
-      try ProjectNameSDK.testSDK(vm(("entity", .map(vm((name, .map(vm(("c1", .map(VMap()))))))))), nil)
+      try ProjectNameSDK.testSDK(vm(("entity", .map(vm((name, .map(vm(("c1", .map(VMap()))))))))),
+        SdkRunner.atPath(vm(("feature", .map(ConcurrencyTest.bare())))))
     }
     var found: (make: (ProjectNameSDK) -> ProjectNameEntityBase, name: String)? = nil
     for name in CodecEntities.entities.keys.sorted() {
@@ -516,6 +528,7 @@ final class ConcurrencyTest: XCTestCase {
   }
 
   // Lists once on a new client whose attempt held holds, and returns the client.
+  // A project may start retry, which would send another.
   private static func heldList(
     _ held: HeldFeature, _ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ ms: Int, _ cost: VMap? = nil
   ) throws -> ProjectNameSDK {
@@ -527,6 +540,7 @@ final class ConcurrencyTest: XCTestCase {
     let features: [VMap] = (cost.map { [$0] } ?? []) + [
       vm(("name", .string("held")), ("active", .bool(true))),
       vm(("name", .string("timeout")), ("active", .bool(true)), ("ms", .int(Int64(ms)))),
+      vm(("name", .string("retry")), ("active", .bool(false))),
     ]
     let client = try ProjectNameSDK(SdkRunner.atPath(vm(
       ("auth", .map(vm(("active", .bool(false))))),

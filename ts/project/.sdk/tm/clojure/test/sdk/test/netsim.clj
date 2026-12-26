@@ -10,6 +10,9 @@
 
 (defn- mget [m k] (when (instance? java.util.Map m) (.get ^java.util.Map m k)))
 
+;; A project may start retry for every client, whose next attempt would succeed.
+(defn- once [] (t/at-path (vs/jm "feature" (vs/jm "retry" (vs/jm "active" false)))))
+
 (defn run [rec]
   (t/run-check rec "netsim-offline-fails"
     (fn [] (let [sdk (client/test-sdk (vs/jm "net" (vs/jm "offline" true)) nil)
@@ -18,13 +21,13 @@
              (t/is-some (mget res "err") "err present"))))
 
   (t/run-check rec "netsim-fail-status"
-    (fn [] (let [sdk (client/test-sdk (vs/jm "net" (vs/jm "fail" (vs/jm "times" 1 "status" 503))) nil)
+    (fn [] (let [sdk (client/test-sdk (vs/jm "net" (vs/jm "fail" (vs/jm "times" 1 "status" 503))) (once))
                  res (client/direct sdk (vs/jm "path" "/ping"))]
              (t/is-eq (mget res "ok") false "not ok")
              (t/is-eq (mget res "status") 503 "503"))))
 
   (t/run-check rec "netsim-error-times-conn"
-    (fn [] (let [sdk (client/test-sdk (vs/jm "net" (vs/jm "error" (vs/jm "times" 1))) nil)
+    (fn [] (let [sdk (client/test-sdk (vs/jm "net" (vs/jm "error" (vs/jm "times" 1))) (once))
                  res (client/direct sdk (vs/jm "path" "/ping"))]
              (t/is-eq (mget res "ok") false "not ok")
              (t/is-true (boolean (re-find #"(?i)connection error" (core/err-msg (mget res "err")))) "conn error"))))
@@ -79,7 +82,7 @@
                (t/is-eq (read-all (f nil (answer) transfer)) ["abcdefghij" nil] "spent")))))
   (t/run-check rec "netsim-mock-offers-no-text"
     (fn [] (doseq [testopts [nil (vs/jm "net" (vs/jm "fail" (vs/jm "times" 1 "status" 503)))]]
-             (let [res (client/direct (client/test-sdk testopts nil) (vs/jm "path" "/ping"))]
+             (let [res (client/direct (client/test-sdk testopts (once)) (vs/jm "path" "/ping"))]
                (t/is-true (not (.containsKey ^java.util.Map res "text"))
                           "a test-mode result has no text")))))
   nil)

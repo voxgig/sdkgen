@@ -1578,6 +1578,8 @@ func TestSecretsExchangeLetsGo(t *testing.T) {
 		client := secretsClient(makewire(), map[string]any{
 			"allow":  map[string]any{"op": []any{"direct"}},
 			"system": map[string]any{"fetch": counting},
+			// The project may give every client a prefix, which the paths below leave out.
+			"path": map[string]any{"prefix": ""},
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
 				"exchange": exchange,

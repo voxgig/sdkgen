@@ -600,8 +600,10 @@ class ConstructionTest extends TestCase
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
                 'json' => function () { return []; }, 'body' => '{}'], null];
         };
+        // A project may start cache for every client, which would answer the repeats.
         $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF,
-            'headers' => ['x-probe-a' => '1'], 'utility' => ['fetcher' => $fetcher]]));
+            'headers' => ['x-probe-a' => '1'], 'feature' => ['cache' => self::OFF],
+            'utility' => ['fetcher' => $fetcher]]));
         $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
 
         $call = function () use ($client, $point): void {

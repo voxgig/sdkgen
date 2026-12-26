@@ -443,8 +443,9 @@ local function lacking(block, why)
 end
 
 
+-- The listener finds a file by its route, to which a project may add a prefix.
 local function client(base, opts, sdkopts)
-  local options = { base = base, auth = { active = false } }
+  local options = { base = base, auth = { active = false }, path = { prefix = "", suffix = "" } }
   for k, v in pairs(sdkopts or {}) do
     options[k] = v
   end

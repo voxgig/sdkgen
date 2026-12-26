@@ -10,7 +10,9 @@ final class NetsimTest: XCTestCase {
   private func directPing(_ net: VMap) throws -> VMap {
     let testopts = VMap()
     testopts.entries["net"] = .map(net)
-    let client = try ProjectNameSDK.testSDK(testopts, nil)
+    // A project may start retry for every client, whose next attempt would succeed.
+    let client = try ProjectNameSDK.testSDK(testopts,
+      SdkRunner.atPath(vm(("feature", .map(vm(("retry", .map(vm(("active", .bool(false)))))))))))
     let args = VMap()
     args.entries["path"] = .string("/ping")
     return client.direct(args)

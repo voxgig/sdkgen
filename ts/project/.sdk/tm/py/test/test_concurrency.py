@@ -44,6 +44,9 @@ FEATURE_RUNS = {
     "timeout": {"options": {"ms": 1}, "answer": "slow", "count": "count"},
 }
 FEATURE_ROUNDS = 50
+# A project may start these for every client: a cache would answer some of
+# these requests, and a rate limit would hold them.
+BARE = {"cache": {"active": False}, "ratelimit": {"active": False}}
 
 
 # Runs body on WIDTH threads released together, and returns what they raised.
@@ -81,6 +84,7 @@ def _live_client():
         "base": "http://concurrency.test/api",
         "allow": {"op": ["direct"]},
         "system": {"fetch": fetch},
+        "feature": BARE,
     }))
 
 
@@ -135,9 +139,10 @@ def _feature_client(name, run):
         "auth": {"active": False},
         "base": "http://concurrency.test/api",
         "system": {"fetch": _feature_fetch(run.get("answer"))},
+        "feature": dict(BARE),
     }
     if name is not None:
-        options["feature"] = {name: dict(run.get("options") or {}, active=True)}
+        options["feature"][name] = dict(run.get("options") or {}, active=True)
     return ProjectNameSDK(at_path(options))
 
 
@@ -353,7 +358,7 @@ class TestConcurrency:
     # records it holds, which a list marks as it reads them.
     def test_concurrent_test_mode_requests_succeed(self):
         def seeded(name):
-            return ProjectNameSDK.test({"entity": {name: {"c1": {}}}}, None)
+            return ProjectNameSDK.test({"entity": {name: {"c1": {}}}}, at_path({"feature": BARE}))
 
         found = None
         for name, accessor in sorted(_accessors(ProjectNameSDK.test(None, None)).items()):

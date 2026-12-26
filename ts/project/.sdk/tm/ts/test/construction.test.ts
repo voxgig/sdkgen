@@ -428,8 +428,9 @@ test('construction: a write into the options changes no request', async () => {
     sent.push(new URL(String(url)).host + ' ' + probe.sort().join(','))
     return answered(200)
   }
+  // A project may start cache for every client, which would answer the repeats.
   const client: any = new ProjectNameSDK(atPath({ base: BASE, auth: OFF,
-    headers: { 'x-probe-a': '1' }, system: { fetch } }))
+    headers: { 'x-probe-a': '1' }, system: { fetch }, feature: { cache: OFF } }))
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
 
   const call = async () => {

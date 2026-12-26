@@ -1869,14 +1869,16 @@ sub operate {
   print STDERR "secrets: the client's $CREDIN sent on $count{sent} request(s), replaced on $count{replaced}\n";
 
   # An uncached chain that no longer has the value: what the client sets goes
-  # out again.
+  # out again. A project may start cache for every client, which would answer
+  # the repeat.
   for my $way (@ways) {
     clear_env();
     my $value = 'REVOCABLE01';
     my $stub = counting_fetch();
-    my $sdk = secrets_sdk($stub, { 'cache' => 0, 'providers' => [{
-      'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
-    }] }, $way);
+    my $sdk = live_sdk($stub, { %$way, 'feature' => { 'cache' => { 'active' => 0 },
+      'secrets' => { 'active' => 1, 'cache' => 0, 'providers' => [{
+        'lookup' => sub { $CREDID eq $_[0] ? $value : undef }, 'describe' => sub { 'revocable:test' },
+      }] } } });
     operate($sdk, $owned);
     $value = undef;
     operate($sdk, $owned) for 1 .. 2;

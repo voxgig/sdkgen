@@ -309,8 +309,10 @@ class ConstructionTest {
       linkedMapOf<String, Any?>("status" to 200, "ok" to true,
         "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
     }
+    // A project may start cache for every client, which would answer the repeats.
     val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base,
       "auth" to off, "headers" to linkedMapOf<String, Any?>("x-probe-a" to "1"),
+      "feature" to linkedMapOf<String, Any?>("cache" to off),
       "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))))
     val call = {
       val res = client.direct(linkedMapOf<String, Any?>("path" to "/probe", "method" to "GET"))

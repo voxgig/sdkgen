@@ -105,14 +105,18 @@ function translated(kase: any): any {
 }
 
 
-// A case's features, with the mock transport off where the case names no
-// test feature itself, so test mode answers from the case's script.
+// A case's features, and off where the case does not name it: the mock
+// transport, so test mode answers from the case's script, and each feature the
+// project starts for every client.
 function scripted(feature: any): any {
-  if (null == (config as any).feature?.test || (null != feature && !Array.isArray(feature)) ||
-    (feature || []).some((item: any) => 'test' === item?.name)) {
-    return feature
-  }
-  return [...(feature || []), { name: 'test', active: false }]
+  const carried: any = (config as any).feature || {}
+  const listed = null == feature || Array.isArray(feature)
+  const named = listed ? (feature || []).map((item: any) => item?.name) : Object.keys(feature)
+  const off = Object.keys(carried).filter((name) => !named.includes(name) &&
+    ('test' === name ? listed : true === carried[name]?.options?.active))
+  if (0 === off.length) { return feature }
+  return listed ? [...(feature || []), ...off.map((name) => ({ name, active: false }))] :
+    { ...feature, ...Object.fromEntries(off.map((name) => [name, { active: false }])) }
 }
 
 

@@ -8,8 +8,14 @@
 
 require "minitest/autorun"
 require_relative "../ProjectName_sdk"
+require_relative "runner"
 
 class NetsimTest < Minitest::Test
+  # A project may start retry for every client, whose next attempt would succeed.
+  def once
+    ProjectNameTestRunner.at_path({ "feature" => { "retry" => { "active" => false } } })
+  end
+
   def test_offline_simulation_fails_the_request
     sdk = ProjectNameSDK.test({ "net" => { "offline" => true } }, nil)
     res = sdk.direct({ "path" => "/ping" })
@@ -18,7 +24,7 @@ class NetsimTest < Minitest::Test
   end
 
   def test_fail_status_simulation_surfaces_the_error_status
-    sdk = ProjectNameSDK.test({ "net" => { "fail" => { "times" => 1, "status" => 503 } } }, nil)
+    sdk = ProjectNameSDK.test({ "net" => { "fail" => { "times" => 1, "status" => 503 } } }, once)
     res = sdk.direct({ "path" => "/ping" })
     assert_equal false, res["ok"]
     assert_equal 503, res["status"], "simulated failure status is surfaced"
@@ -26,13 +32,13 @@ class NetsimTest < Minitest::Test
 
   def test_the_mock_offers_no_text
     [nil, { "net" => { "fail" => { "times" => 1, "status" => 503 } } }].each do |opts|
-      res = ProjectNameSDK.test(opts, nil).direct({ "path" => "/ping" })
+      res = ProjectNameSDK.test(opts, once).direct({ "path" => "/ping" })
       refute res.key?("text"), "a test-mode result has no text"
     end
   end
 
   def test_error_times_simulation_yields_a_connection_error
-    sdk = ProjectNameSDK.test({ "net" => { "error" => { "times" => 1 } } }, nil)
+    sdk = ProjectNameSDK.test({ "net" => { "error" => { "times" => 1 } } }, once)
     res = sdk.direct({ "path" => "/ping" })
     assert_equal false, res["ok"]
     assert_match(/connection error/i, res["err"].to_s)

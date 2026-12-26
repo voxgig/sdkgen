@@ -26,6 +26,17 @@ using namespace sdk;
 using namespace sdk::fh;
 namespace res = sdk::resolver;
 
+// What a case that gives no option expects: this SDK's own defaults, which
+// its project may set.
+static Value ownDefaults(const Value& out, const Value& spec) {
+  Value own = vmap();
+  for (const auto& kv : *out.as_map()) {
+    Value given = getp(spec, kv.first);
+    map_put(own, kv.first, kv.second.is_map() ? ownDefaults(kv.second, given) : given);
+  }
+  return own;
+}
+
 // The options a case gives, by id or by a former path, where this SDK sets
 // them, with what makeOptions returns; an error naming an option by a former
 // name names it by today's.
@@ -50,7 +61,15 @@ static Value translatedCorpus() {
           if (opts.is_map()) map_put(holder, "options", sdktest::translated(opts));
         }
         Value out = Struct::getpath(kase, {"match", "out"});
-        if ("makeOptions" == name && out.is_map()) map_put(getp(kase, "match"), "out", sdktest::translated(out));
+        if ("makeOptions" == name && out.is_map()) {
+          bool given = false;
+          for (const Value& holder : {getp(kase, "in"), Struct::getpath(kase, {"in", "config"})}) {
+            Value opts = getp(holder, "options");
+            given = given || (opts.is_map() && !opts.as_map()->empty());
+          }
+          out = sdktest::translated(out);
+          map_put(getp(kase, "match"), "out", given ? out : ownDefaults(out, sharedOptspec()));
+        }
         Value err = getp(kase, "err");
         if (err.is_string()) map_put(kase, "err", Value(sdktest::renamedText(err.as_string())));
       }

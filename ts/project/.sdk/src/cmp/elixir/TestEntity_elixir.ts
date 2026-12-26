@@ -59,9 +59,11 @@ const TestEntity = cmp(function TestEntity(props: any) {
     Json.parse(File.read!(${JSON.stringify(fixture)}))
   end
 
+  # Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
   defp mk_sdk do
     existing = H.or_(S.getpath(fixture(), "existing"), S.jm([]))
-    ${Name}.test(S.jm(["entity", existing]))
+    held = S.jm(["feature", S.jm(["rbac", S.jm(["permissions", S.jt(["*"])]), "validate", S.jm(["active", false])])])
+    ${Name}.test(S.jm(["entity", existing]), ${Name}.Omni.at_path(held))
   end`] : []),
     ...(hasLoad ? [`
   defp first_id do
@@ -149,7 +151,8 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
     Enum.to_list(${Name}.EntityBase.stream(${Name}.${accessor}(${Name}.test(offline)), "list", nil, quiet))
 
     if ${Name}.FeatureHarness.has_feature("rbac") do
-      denied = ${Name}.test(nil, ${Name}.Omni.at_path(S.jm(["feature", S.jm(["rbac", S.jm(["active", true, "deny", true])])])))
+      rules = S.jm(["${entity.name}.list", "nobody"])
+      denied = ${Name}.test(nil, ${Name}.Omni.at_path(S.jm(["feature", S.jm(["rbac", S.jm(["active", true, "rules", rules])])])))
 
       err =
         assert_raise ${Name}.Error, fn ->

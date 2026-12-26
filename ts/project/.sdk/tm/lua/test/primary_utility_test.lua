@@ -69,6 +69,17 @@ local function omnival(val)
 end
 
 
+-- What a case that gives no option expects: this SDK's own defaults, which
+-- its project may set.
+local function defaults(out, spec)
+  local own = ou.map({})
+  for key, val in pairs(out) do
+    if ou.ismap(val) then own[key] = defaults(val, spec[key]) else own[key] = spec[key] end
+  end
+  return own
+end
+
+
 -- The options a case gives, by id or by a former path, where this SDK sets
 -- them, with what make_options returns; an error naming an option by a former
 -- name names it by today's.
@@ -96,7 +107,9 @@ local function translated_corpus(corpus)
           end
         end
         if "makeOptions" == name and ou.ismap(at(kase, { "match", "out" })) then
-          kase.match.out = translated(kase.match.out)
+          local out = translated(kase.match.out)
+          local given = next(at(kase, { "in", "options" }) or {}) or next(at(kase, { "in", "config", "options" }) or {})
+          kase.match.out = given and out or defaults(out, require("schema").OPTSPEC)
         end
         if type(kase.err) == "string" then
           kase.err = testrunner.renamed_text(kase.err)
@@ -614,7 +627,9 @@ describe("PrimaryUtility", function()
     local child = assert(io.popen(string.format("%q %q", lua, script)))
     local base = "http://127.0.0.1:" .. assert(child:read("*l"))
 
-    local live_client = sdk.new(testrunner.at_path({ base = base, auth = { active = false } }))
+    -- A project may start cache for every client, which would answer the second.
+    local live_client = sdk.new(testrunner.at_path({ base = base, auth = { active = false },
+      feature = { cache = { active = false } } }))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "load",

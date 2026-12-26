@@ -874,8 +874,10 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
+	// A project may start cache for every client, which would answer the repeats.
 	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase, "auth": map[string]any{"active": false},
-		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher}}))
+		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher},
+		"feature": map[string]any{"cache": map[string]any{"active": false}}}))
 	if nil != err {
 		t.Fatal(err)
 	}

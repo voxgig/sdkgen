@@ -850,12 +850,14 @@ final class BinaryTest: XCTestCase {
     return none ? "this SDK declares no binary slot, only upload sessions" : nil
   }
 
+  // The listener finds a file by its route, to which a project may add a prefix.
   static func client(_ net: Server, _ opts: VMap? = nil, _ sdkopts: VMap? = nil) -> ProjectNameSDK {
     let binary = vm(("active", .bool(true)))
     for (key, value) in opts?.entries ?? [:] {
       binary.entries[key] = value
     }
     let options = vm(("base", .string(net.base)), ("auth", .map(vm(("active", .bool(false))))),
+      ("path", .map(vm(("prefix", .string("")), ("suffix", .string(""))))),
       ("feature", .map(vm(("binary", .map(binary))))))
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value

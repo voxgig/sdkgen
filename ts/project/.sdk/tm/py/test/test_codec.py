@@ -997,8 +997,9 @@ def test_binary_limits():
                 _body(res)
             timed_out(stalled.value, "idle", 1000)
 
-        # L4 an upload the server never reads stops within idle.
-        _c, at = _live(base, {"idle": 100})
+        # L4 an upload the server never reads stops within idle. With retry off:
+        # another attempt would find its stream spent.
+        _c, at = _live(base, {"idle": 100}, {"retry": {"active": False}})
         _res, err = _fetch(at(), base + "/stall-upload", "PUT", endless(), _write())
         timed_out(err, "idle", 100)
 

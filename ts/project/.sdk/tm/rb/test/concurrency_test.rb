@@ -44,6 +44,9 @@ class ConcurrencyTest < Minitest::Test
     "timeout" => { "options" => { "ms" => 1 }, "answer" => "slow", "count" => "count" },
   }.freeze
   FEATURE_ROUNDS = 20
+  # A project may start these for every client: a cache would answer some of
+  # these requests, and a rate limit would hold them.
+  BARE = { "cache" => { "active" => false }, "ratelimit" => { "active" => false } }.freeze
   LISTS = 100
 
   # Runs the block on WIDTH threads, released once every one is waiting, and
@@ -107,6 +110,7 @@ class ConcurrencyTest < Minitest::Test
              "json" => lambda { { "ok" => true } } }, nil]
         },
       },
+      "feature" => BARE,
     }))
   end
 
@@ -225,8 +229,9 @@ class ConcurrencyTest < Minitest::Test
       "auth" => { "active" => false },
       "base" => "http://concurrency.test/api",
       "system" => { "fetch" => feature_fetch(run["answer"]) },
+      "feature" => BARE,
     }
-    options["feature"] = { name => (run["options"] || {}).merge("active" => true) } unless name.nil?
+    options["feature"] = BARE.merge(name => (run["options"] || {}).merge("active" => true)) unless name.nil?
     ProjectNameSDK.new(ProjectNameTestRunner.at_path(options))
   end
 
@@ -353,7 +358,10 @@ class ConcurrencyTest < Minitest::Test
   # Requests at once on one test-mode client: the mock serves each from the
   # records it holds, which a list marks as it reads them.
   def test_concurrent_test_mode_requests_succeed
-    seeded = ->(name) { ProjectNameSDK.test({ "entity" => { name => { "c1" => {} } } }, nil) }
+    seeded = lambda do |name|
+      ProjectNameSDK.test({ "entity" => { name => { "c1" => {} } } },
+        ProjectNameTestRunner.at_path({ "feature" => BARE }))
+    end
     found = accessors(ProjectNameSDK.test(nil, nil)).sort.find do |name, accessor|
       1 == seeded.call(name).public_send(accessor).list.length
     rescue StandardError

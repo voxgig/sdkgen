@@ -225,8 +225,25 @@ inline sdk::Value filled(const sdk::Value& opts, const std::vector<std::string>&
 // with nothing added: for a test whose subject is an option left out.
 inline sdk::Value asGiven(const sdk::Value& opts) { return movedOptions(opts, optionMoves(true)); }
 
+// Options less each retired one they only clear, which this SDK refuses in any form.
+inline sdk::Value cleared(const sdk::Value& opts) {
+  std::vector<std::string> retired;
+  for (const sdk::OptionEntry* entry : sdk::util::optionEntries()) {
+    if (!sdk::is_nullish(entry->retired)) retired.push_back(entry->path);
+  }
+  if (retired.empty()) return opts;
+  return changedOptions(opts, [&](const sdk::Value& out) {
+    for (const std::string& path : retired) {
+      sdk::Value val = sdk::util::optionWalk(out, path);
+      if ((val.is_bool() && !val.as_bool()) || (val.is_string() && val.as_string().empty())) {
+        takeAt(out, pathKeys(path));
+      }
+    }
+  });
+}
+
 // The same, with each option this SDK requires that the test leaves out.
-inline sdk::Value atPath(const sdk::Value& opts) { return filled(asGiven(opts)); }
+inline sdk::Value atPath(const sdk::Value& opts) { return filled(cleared(asGiven(opts))); }
 
 // Options this SDK hands back, where the generator sets them.
 inline sdk::Value atHome(const sdk::Value& opts) { return movedOptions(opts, optionMoves(false)); }

@@ -70,6 +70,13 @@ let () = test "concurrent resolutions share one cached operation" (fun () ->
 let clean_str (cl : sdk_client) (text : string) : string =
   match cl.cl_utility.u_clean (root_of cl) (Str text) with Str s -> s | v -> stringify v
 
+(* A project may start these for every client: a cache would answer some of
+ * these requests, and a rate limit would hold them. The features a client
+ * names itself come after, and win. *)
+let bare (features : (string * value) list) : string * value =
+  let off = Sdk_helpers.jo [("active", Bool false)] in
+  ("feature", Sdk_helpers.jo (("cache", off) :: ("ratelimit", off) :: features))
+
 (* A live client whose transport answers at once. *)
 let live_client () : sdk_client =
   let fetch = Func (fun _ _ _ _ ->
@@ -80,6 +87,7 @@ let live_client () : sdk_client =
       ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
       ("allow", Sdk_helpers.jo [("op", lst [Str "direct"])]);
+      bare [];
       ("system", Sdk_helpers.jo [("fetch", fetch)])]))
 
 (* Registers thread n's secrets, then counts the thread out of registering. *)
@@ -203,10 +211,8 @@ let feature_client (feature : (string * value) option) (answer : string) : sdk_c
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo ([
       ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
-      ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)])]
-      @ (match feature with
-          | Some (name, options) -> [("feature", Sdk_helpers.jo [(name, options)])]
-          | None -> []))))
+      ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)]);
+      bare (Option.to_list feature)])))
 
 let entity_names () : string list =
   keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "entity")
@@ -412,9 +418,9 @@ let signing_client (scheme : string) (fetch : value) : sdk_client =
       ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
-      ("feature", Sdk_helpers.jo [
+      bare [
           ("hmac", Sdk_helpers.jo [("active", Bool true)]);
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])] in
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])]] in
   Sdk_client.make (Testutil.at_path
                      (Testutil.bound ~key:"concurrency-signing-id" ~pass:"concurrency-signing-key" given))
 
@@ -427,8 +433,7 @@ let buying_client (set : string) (fetch : value) : sdk_client =
       ("refresh", Str "CONCURRENCY-REFRESH");
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
-      ("feature", Sdk_helpers.jo [
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])])))
+      bare [("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])]])))
 
 (* Rounds of first requests at once, each round on two new clients: the
  * requests of one are each resolved and signed once and buy nothing, and those

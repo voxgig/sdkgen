@@ -229,15 +229,26 @@ module ProjectNameTestRunner
   # The options the model requires, each with the value a test that leaves it out gives.
   ASKED = ProjectNameUtilities::OPTION.select { |_, entry| entry.key?("example") }.freeze
 
+  RETIRED = ProjectNameUtilities::OPTION.each_value.reject { |entry| entry["retired"].nil? }
+    .map { |entry| entry["path"] }.freeze
+
   # Options a test writes at the generator's paths, at this SDK's model paths,
   # with each one this SDK requires that the test leaves out.
   def self.at_path(opts)
-    filled(as_given(opts))
+    filled(cleared(as_given(opts)))
   end
 
   # The same with nothing added: for a test whose subject is an option left out.
   def self.as_given(opts)
     moved(opts, TO_PATH)
+  end
+
+  # Options less each retired one they only clear, which this SDK refuses in any form.
+  def self.cleared(opts)
+    return opts if RETIRED.empty?
+    changed(opts) do |out|
+      RETIRED.each { |path| take(out, path.split(".")) if [false, ""].include?(walk(out, path)) }
+    end
   end
 
   # Options this SDK hands back, where the generator sets them.

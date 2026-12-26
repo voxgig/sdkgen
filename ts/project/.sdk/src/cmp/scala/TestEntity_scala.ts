@@ -168,7 +168,9 @@ function setupSource(ctx$: any, SDK: string, entity: any, EntityName: string,
           "${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${EntityName}TestData.json"))
 ${fixtureIdentity(entity)}      val options = new LinkedHashMap[String, Object]()
       options.put("entity", entityData.get("existing"))
-      val client = ${SDK}.testSDK(options, null)
+      // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+      val client = ${SDK}.testSDK(options, SdkTestSupport.atPath(
+        om("feature" -> om("rbac" -> om("permissions" -> jl("*")), "validate" -> om("active" -> B(false))))))
 
       val idmap = new LinkedHashMap[String, Object]()
 ` + Object.keys(idmapObj).map((key) => `      idmap.put("${key}", "${idmapObj[key]}")
@@ -676,7 +678,7 @@ function failureScopes(SDK: string, entity: ModelEntity, accessor: string): stri
 
       if (hasFeature("rbac")) {
         val denied = ${SDK}.testSDK(null, SdkTestSupport.atPath(
-          om("feature" -> om("rbac" -> om("active" -> B(true), "deny" -> B(true))))))
+          om("feature" -> om("rbac" -> om("active" -> B(true), "rules" -> om("${entity.name}.list" -> "nobody"))))))
         val denyerr = try {
           denied.${accessor}(null).stream("list", null, null).toList
           null

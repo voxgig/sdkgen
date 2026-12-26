@@ -394,9 +394,11 @@ class ConstructionTest < Minitest::Test
       [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
     end
     # A base of the client's own: a write into the constant would move the
-    # expected URL with it.
+    # expected URL with it. A project may start cache for every client,
+    # which would answer the repeats, or add a prefix to every path.
     client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE.dup, "auth" => OFF,
-      "headers" => { "x-probe-a" => "1" }, "utility" => { "fetcher" => fetcher } }))
+      "path" => { "prefix" => "", "suffix" => "" }, "headers" => { "x-probe-a" => "1" },
+      "feature" => { "cache" => OFF }, "utility" => { "fetcher" => fetcher } }))
     point = { "parts" => [], "args" => { "params" => [] }, "params" => [], "alias" => {}, "transform" => {} }
     urls = nil
     call = lambda do

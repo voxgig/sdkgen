@@ -517,7 +517,8 @@ std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& ti
                                     const Value&) -> Value { return Value(CLOCK); }));
   Value b = vmap({ { "now", now } });
   for (const auto& kv : *binary.as_map()) map_put(b, kv.first, kv.second);
-  Value feature = vmap({ { "binary", b } });
+  // With retry off: another attempt would find an upload's stream spent.
+  Value feature = vmap({ { "binary", b }, { "retry", vmap({ { "active", Value(false) } }) } });
   if (timeout.is_map()) {
     Value t = vmap({ { "now", now } });
     for (const auto& kv : *timeout.as_map()) map_put(t, kv.first, kv.second);

@@ -1812,12 +1812,13 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # An uncached chain that no longer has the value: what gave way to it goes
-  # out again.
+  # out again. A project may start cache for every client, which would answer
+  # the repeat.
   def test_what_the_client_sets_goes_out_again_where_an_uncached_chain_stops_answering
     SecretsFeatureTest.ways(OWNED, "OWN01").each do |way|
       value = "REVOCABLE01"
       wire = Wire.new
-      client = secrets_client(wire, way.merge("feature" => { "secrets" => {
+      client = secrets_client(wire, way.merge("feature" => { "cache" => OFF, "secrets" => {
         "active" => true, "cache" => false, "providers" => [CustomProvider.new { |id| CREDID == id ? value : nil }],
       } }))
       operate(client, OWNED)

@@ -171,11 +171,21 @@
                  (let [[found val] (take! out (str/split from #"\."))]
                    (when found (put! out (str/split to #"\.") val))))))))
 
-(declare as-given filled)
+(declare as-given filled walk)
+
+;; Options less each retired one they only clear, which this SDK refuses in any form.
+(defn- cleared [opts]
+  (let [paths (keep #(when (some? (:retired %)) (:path %)) (vals core/OPTION))]
+    (if (or (empty? paths) (not (instance? java.util.Map opts)))
+      opts
+      (changed opts
+               (fn [out]
+                 (doseq [path paths :when (contains? #{false ""} (walk out path))]
+                   (take! out (str/split path #"\."))))))))
 
 ;; Options a test writes at the generator's paths, at this SDK's model paths,
 ;; with each one this SDK requires that the test leaves out.
-(defn at-path [opts] (filled (as-given opts)))
+(defn at-path [opts] (filled (cleared (as-given opts))))
 
 ;; The same with nothing added: for a test whose subject is an option left out.
 (defn as-given [opts] (moved opts TO-PATH))

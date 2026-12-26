@@ -546,7 +546,10 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 					}
 					return answer(200, typed(nil), body), nil
 				})
-				_, h := handleOf(t, via(t, s, map[string]any{"connect": 20}, nil), read)
+				// A project may start retry for every client: one body serves one attempt.
+				once := map[string]any{"feature": map[string]any{
+					"binary": map[string]any{"active": true, "connect": 20}, "retry": map[string]any{"active": false}}}
+				_, h := handleOf(t, via(t, s, nil, once), read)
 				_, err := h.Bytes(bg(), nil, nil)
 				close(returned)
 				refused(t, err, "timeout")

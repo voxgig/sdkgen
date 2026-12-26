@@ -574,9 +574,10 @@ class TransferTest {
     })
   }
 
+  // With retry off: another attempt would find the stream spent.
   @Test
   fun anUploadTheServerDoesNotReadFailsItsIdleLimit() {
-    val client = client(map("idle", 100))
+    val client = clientWith(map("binary", map("idle", 100), "retry", map("active", false)))
     val pulled = AtomicInteger()
     timesOut("idle", 100) {
       fetch(ctx(client, false), "$limitbase/stall-upload", fetchdef("PUT", endless(pulled), "write"))

@@ -331,6 +331,7 @@ fn merge(into: Value, from: Value) void {
     while (it.next()) |kv| h.setp(into, kv.key_ptr.*, kv.value_ptr.*);
 }
 
+// The listener finds a file by its route, to which a project may add a prefix.
 fn client(opts: Value, sdkopts: Value) *sdk.SDK {
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
@@ -338,6 +339,7 @@ fn client(opts: Value, sdkopts: Value) *sdk.SDK {
         .{ "auth", fh.auth_off() },
         .{ "base", h.vstr(BASE) },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
+        .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
@@ -1209,7 +1211,11 @@ fn run(c: Case) !void {
         },
         .limit_upload => {
             setFault("stall-upload", null);
-            const e = try ent(client(h.jo(&.{.{ "idle", h.vnum(100) }}), none), s);
+            // With retry off: another attempt would find the stream spent.
+            const e = try ent(client(none, h.jo(&.{.{ "feature", h.jo(&.{
+                .{ "binary", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "idle", h.vnum(100) } }) },
+                .{ "retry", h.jo(&.{.{ "active", h.vbool(false) }}) },
+            }) }})), s);
             const Endless = struct {
                 fn read(_: *anyopaque, buf: []u8) sdk.binary.ReadResult {
                     @memset(buf, 'z');

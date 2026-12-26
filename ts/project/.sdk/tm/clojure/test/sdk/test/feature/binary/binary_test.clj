@@ -86,11 +86,13 @@
 
 (defn- ens [ename sym] (requiring-resolve (symbol (str "sdk.entity." ename) sym)))
 
+;; The listener finds a file by its route, to which a project may add a prefix.
 (defn- sdk
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
   ([base opts sdkopts]
-   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]] sdkopts
+   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]
+                                              ["path" (jmap [["prefix" ""] ["suffix" ""]])]] sdkopts
                                              [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]]))))))
 
 (defn- handle-of [c slot]

@@ -1191,9 +1191,11 @@ static void a_write_into_the_options_changes_no_request() {
     sent->push_back(line);
     return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
   };
+  // A project may start cache for every client, which would answer the repeats.
   auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
     {"base", Value(KEYLESS_BASE)}, {"auth", off()},
     {"headers", vmap({{"x-probe-a", Value("1")}})},
+    {"feature", vmap({{"cache", off()}})},
     {"system", vmap({{"fetch", Value(fetch)}})}})));
   auto call = [&]() {
     Value res = client->direct(vmap({{"path", Value("/probe")}, {"method", Value("GET")}}));

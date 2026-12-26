@@ -4,6 +4,7 @@
   (:require [sdk.core :as core]
             [sdk.client :as client]
             [sdk.config :as config]
+            [sdk.schema :as schema]
             [sdk.testutil :as t]
             [sdk.test.omni :as omni]
             [voxgig.struct :as vs]
@@ -177,6 +178,14 @@
                           "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}" "every digit")))))
     nil))
 
+;; What a case that gives no option expects: this SDK's own defaults, which
+;; its project may set.
+(defn- own-defaults [^Map out ^Map spec]
+  (let [own (java.util.LinkedHashMap.)]
+    (doseq [[k v] (vec (seq out))]
+      (.put own k (if (instance? Map v) (own-defaults v (.get spec k)) (.get spec k))))
+    own))
+
 ;; The options a case gives, by id or by a former path, where this SDK sets
 ;; them, with what make-options returns; an error naming an option by a former
 ;; name names it by today's.
@@ -195,7 +204,10 @@
         (.put ^Map holder "options" (t/translated (.get ^Map holder "options"))))
       (let [match (.get ^Map kase "match")]
         (when (and (= "makeOptions" name) (instance? Map match) (some? (.get ^Map match "out")))
-          (.put ^Map match "out" (t/translated (.get ^Map match "out")))))
+          (let [out (t/translated (.get ^Map match "out"))
+                given (some #(let [opts (t/walk kase %)] (and (instance? Map opts) (seq opts)))
+                            ["in.options" "in.config.options"])]
+            (.put ^Map match "out" (if given out (own-defaults out (core/json-parse schema/optspec-data)))))))
       (when (string? (.get ^Map kase "err"))
         (.put ^Map kase "err" (t/renamed-text (.get ^Map kase "err"))))))
   spec)

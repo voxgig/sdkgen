@@ -87,9 +87,11 @@ int main(void) {
   CHECK_INT_EQ(to_int(getp(rres, "status")), 200, "retry: final status 200");
   CHECK_INT_EQ(CALLS, 3, "retry: transport called three times");
 
-  // 4. test mode: the mock offers no text, so a result has none.
+  // 4. test mode: the mock offers no text, so a result has none. A project may
+  // start retry for every client, whose next attempt would succeed.
   ProjectNameSDK* mocks[2] = {
-    t, test_sdk(cmap(1, "net", cmap(1, "fail", cmap(2, "times", v_num(1), "status", v_num(503)))), NULL)};
+    t, test_sdk(cmap(1, "net", cmap(1, "fail", cmap(2, "times", v_num(1), "status", v_num(503)))),
+      at_path(cmap(1, "feature", cmap(1, "retry", cmap(1, "active", v_bool(false))))))};
   for (int i = 0; i < 2; i++) {
     PNError* merr = NULL;
     voxgig_value* mres = sdk_direct(mocks[i],

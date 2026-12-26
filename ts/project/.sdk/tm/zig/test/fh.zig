@@ -169,12 +169,29 @@ fn moves(to_path: bool) []const Move {
 /// Options a test writes at the generator's paths, at this SDK's model paths,
 /// with each one this SDK requires that the test leaves out.
 pub fn at_path(opts: Value) Value {
-    return filled(as_given(opts));
+    return filled(cleared(as_given(opts)));
 }
 
 /// The same with nothing added: for a test whose subject is an option left out.
 pub fn as_given(opts: Value) Value {
     return moved(opts, moves(true));
+}
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+fn cleared(opts: Value) Value {
+    if (opts != .object) return opts;
+    for (sdk.option.OPTION) |*entry| {
+        if (null != entry.retired) return changed(opts, {}, clear);
+    }
+    return opts;
+}
+
+fn clear(_: void, out: Value) void {
+    for (sdk.option.OPTION) |*entry| {
+        if (null == entry.retired) continue;
+        const val = sdk.option.walk(out, entry.path);
+        if (h.veq(val, h.vbool(false)) or h.veq(val, h.vstr(""))) _ = take(out, entry.path);
+    }
 }
 
 /// Options this SDK hands back, where the generator sets them.

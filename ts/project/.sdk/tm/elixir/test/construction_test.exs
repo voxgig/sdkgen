@@ -170,10 +170,12 @@ defmodule ProjectName.ConstructionTest do
              "json", fn -> S.jm([]) end]), nil}
     end
 
+    # A project may start cache for every client, which would answer the repeats.
     client =
       ProjectName.new(
         Omni.at_path(
           S.jm(["base", @keyless_base, "auth", Omni.auth_off(), "headers", S.jm(["x-probe-a", "1"]),
+                "feature", S.jm(["cache", S.jm(["active", false])]),
                 "utility", S.jm(["fetcher", fetcher])])
         )
       )

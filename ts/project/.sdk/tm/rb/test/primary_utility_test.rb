@@ -74,6 +74,12 @@ class PrimaryUtilityTest < Minitest::Test
 
   TRANSLATED = {}
 
+  # What a case that gives no option expects: this SDK's own defaults, which
+  # its project may set.
+  def defaults(out, spec)
+    out.to_h { |key, val| [key, val.is_a?(Hash) ? defaults(val, spec[key]) : spec[key]] }
+  end
+
   # The options a case gives, by id or by a former path, where this SDK sets
   # them, with what make_options returns; an error naming an option by a
   # former name names it by today's. The corpus is frozen and shared, so this
@@ -96,7 +102,11 @@ class PrimaryUtilityTest < Minitest::Test
               end
             end
             matched = at.call(kase, %w[match out])
-            kase["match"]["out"] = ProjectNameTestRunner.translated(matched) if name == "makeOptions" && !matched.nil?
+            if name == "makeOptions" && !matched.nil?
+              expected = ProjectNameTestRunner.translated(matched)
+              given = [%w[in options], %w[in config options]].any? { |keys| !(at.call(kase, keys) || {}).empty? }
+              kase["match"]["out"] = given ? expected : defaults(expected, ProjectNameSchema::OPTSPEC)
+            end
             kase["err"] = ProjectNameTestRunner.renamed_text(kase["err"]) if kase["err"].is_a?(String)
           end
         end
@@ -337,7 +347,9 @@ class PrimaryUtilityTest < Minitest::Test
       end
     end
     base = "http://127.0.0.1:#{server.addr[1]}"
-    live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false } }))
+    # A project may start cache for every client, which would answer the second.
+    live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false },
+      "feature" => { "cache" => { "active" => false } } }))
     live_utility = live_client.get_utility
     ctx = live_utility.make_context.call({
       "opname" => "load",

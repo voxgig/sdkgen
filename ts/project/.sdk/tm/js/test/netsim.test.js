@@ -4,6 +4,11 @@ const { equal, ok } = require('node:assert')
 
 
 const { ProjectNameSDK } = require('..')
+const { atPath } = require('./utility/index')
+
+
+// A project may start retry for every client, whose next attempt would succeed.
+const once = () => atPath({ feature: { retry: { active: false } } })
 
 
 // Network-behaviour simulation over the offline mock transport. The `test`
@@ -20,7 +25,7 @@ describe('netsim', () => {
   })
 
   test('a simulated failure surfaces its status', async () => {
-    const sdk = ProjectNameSDK.test({ net: { fail: { times: 1, status: 503 } } })
+    const sdk = ProjectNameSDK.test({ net: { fail: { times: 1, status: 503 } } }, once())
     const res = await sdk.direct({ path: '/ping' })
     equal(res.ok, false)
     equal(res.status, 503, 'simulated failure status is surfaced')
@@ -29,7 +34,7 @@ describe('netsim', () => {
   test('the mock offers no text', async () => {
     const plain = await ProjectNameSDK.test().direct({ path: '/ping' })
     equal(plain.text, undefined, 'a test-mode result has no text')
-    const failed = await ProjectNameSDK.test({ net: { fail: { times: 1, status: 503 } } })
+    const failed = await ProjectNameSDK.test({ net: { fail: { times: 1, status: 503 } } }, once())
       .direct({ path: '/ping' })
     equal(failed.text, undefined, 'a simulated failure has no text')
   })

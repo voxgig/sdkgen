@@ -35,6 +35,14 @@ class ConcurrencyTest {
   private val width = 8
   private val ops = 32
 
+  // A project may start these for every client: a cache would answer some of
+  // these requests, and a rate limit would hold them.
+  private fun bare(): MutableMap<String, Any?> =
+    linkedMapOf<String, Any?>(
+      "cache" to linkedMapOf<String, Any?>("active" to false),
+      "ratelimit" to linkedMapOf<String, Any?>("active" to false),
+    )
+
   // A live client whose transport answers at once.
   private fun liveClient(): ProjectNameSDK {
     val fetch = BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ ->
@@ -49,6 +57,7 @@ class ConcurrencyTest {
       "auth" to mapOf("active" to false),
       "base" to "http://concurrency.test/api",
       "allow" to linkedMapOf<String, Any?>("op" to listOf("direct")),
+      "feature" to bare(),
       "system" to linkedMapOf<String, Any?>("fetch" to fetch),
     )))
   }
@@ -283,15 +292,17 @@ class ConcurrencyTest {
   // A live client with the named feature active, or with none where name is
   // null.
   private fun concurrentFeatureClient(name: String?, run: ConcurrentFeature): ProjectNameSDK {
+    val features = bare()
     val opts = linkedMapOf<String, Any?>(
       "auth" to mapOf("active" to false),
       "base" to "http://concurrency.test/api",
       "system" to linkedMapOf<String, Any?>("fetch" to concurrentFetch(run.answer)),
+      "feature" to features,
     )
     if (null != name) {
       val options = linkedMapOf<String, Any?>("active" to true)
       run.options?.let { options.putAll(it) }
-      opts["feature"] = linkedMapOf<String, Any?>(name to options)
+      features[name] = options
     }
     return ProjectNameSDK(RunnerSupport.atPath(opts))
   }
@@ -378,7 +389,8 @@ class ConcurrencyTest {
       seed[entity(plain, accessor).name] =
         linkedMapOf<String, Any?>("c1" to linkedMapOf<String, Any?>("id" to "c1"))
     }
-    val client = ProjectNameSDK.testSDK(linkedMapOf<String, Any?>("entity" to seed), null)
+    val client = ProjectNameSDK.testSDK(linkedMapOf<String, Any?>("entity" to seed),
+      RunnerSupport.atPath(linkedMapOf<String, Any?>("feature" to bare())))
     val accessor = accessors().firstOrNull { null == concurrentLoad(client, it) }
     assumeTrue(null != accessor, "no entity of this SDK loads a seeded record")
 
@@ -470,6 +482,7 @@ class ConcurrencyTest {
   }
 
   // Lists once on a new client whose attempt held holds, and returns the client.
+  // A project may start retry, which would send another.
   private fun heldList(
     held: HeldFeature, accessor: String, ms: Int, cost: Map<String, Any?>? = null,
   ): ProjectNameSDK {
@@ -486,6 +499,7 @@ class ConcurrencyTest {
         cost,
         linkedMapOf<String, Any?>("name" to "held", "active" to true),
         linkedMapOf<String, Any?>("name" to "timeout", "active" to true, "ms" to ms),
+        linkedMapOf<String, Any?>("name" to "retry", "active" to false),
       ),
       "extend" to listOf(held),
     )))

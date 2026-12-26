@@ -35,6 +35,8 @@ const NAMES = Object.keys(BYNAME)
 // The options the model requires, each with the value a test that leaves it out gives.
 const ASKED = ENTRIES.filter((e) => undefined !== e.example)
 
+const RETIRED = ENTRIES.filter((e) => null != e.retired)
+
 // The earlier names a message can quote: camel-cased or dotted, never a word.
 const QUOTED = NAMES.filter((name) => name !== BYNAME[name].id && /[A-Z.]/.test(name))
   .sort((a, b) => b.length - a.length)
@@ -50,7 +52,7 @@ for (const entry of ENTRIES.filter((e) => e.active && null != e.feature)) {
 // Options a test writes at the generator's paths, at this SDK's model paths,
 // with each one this SDK requires that the test leaves out.
 function atPath(opts) {
-  return filled(asGiven(opts))
+  return filled(cleared(asGiven(opts)))
 }
 
 
@@ -94,6 +96,16 @@ function moved(opts, moves) {
       if (undefined !== val) {
         put(out, to.split('.'), val)
       }
+    }
+  })
+}
+
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+function cleared(opts) {
+  return 0 === RETIRED.length ? opts : changed(opts, (out) => {
+    for (const { path } of RETIRED) {
+      if ([false, ''].includes(walk(out, path))) { take(out, path.split('.')) }
     }
   })
 }

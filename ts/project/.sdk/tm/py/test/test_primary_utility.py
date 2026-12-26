@@ -41,7 +41,7 @@ from test.omni import CtxView, _enrich, makeRunner
 from test.runner import (
     at_home, at_path, credential, keyed, path_of, place, RAW, renamed_text, translated, UNKEYED,
     UNRAW)
-from projectname_sdk.schema import OPTION
+from projectname_sdk.schema import OPTION, OPTSPEC
 from projectname_sdk.core.utility_type import ProjectNameUtility
 
 
@@ -59,6 +59,13 @@ def _transports():
         from projectname_sdk.utility.requests_fetch import requests_fetch
         out.append({"system": {"fetch": requests_fetch}})
     return out
+
+
+def _defaults(out, spec):
+    """What a case that gives no option expects: this SDK's own defaults, which
+    its project may set."""
+    return {key: _defaults(val, spec[key]) if isinstance(val, dict) else spec[key]
+            for key, val in out.items()}
 
 
 def _translated_corpus(corpus):
@@ -85,7 +92,8 @@ def _translated_corpus(corpus):
                         holder["options"] = translated(holder["options"])
                 out = at(kase, ["match", "out"])
                 if "makeOptions" == name and out is not None:
-                    kase["match"]["out"] = translated(out)
+                    given = at(kase, ["in", "options"]) or at(kase, ["in", "config", "options"])
+                    kase["match"]["out"] = translated(out) if given else _defaults(translated(out), OPTSPEC)
                 if isinstance(kase.get("err"), str):
                     kase["err"] = renamed_text(kase["err"])
 
@@ -456,7 +464,9 @@ class TestPrimaryUtility:
         base = "http://127.0.0.1:%d" % server.server_address[1]
         try:
             for transport in _transports():
-                live_client = ProjectNameSDK(at_path(dict(transport, base=base, auth={"active": False})))
+                # A project may start cache for every client, which would answer the second.
+                live_client = ProjectNameSDK(at_path(dict(transport, base=base, auth={"active": False},
+                                                          feature={"cache": {"active": False}})))
                 live_utility = live_client._utility
                 ctx = live_utility.make_context({
                     "opname": "load",
@@ -607,7 +617,8 @@ class TestPrimaryUtility:
 
         def fetch(via, tls=None, extra=None):
             transport_module._pool_close()
-            options = dict(extra or {}, base="https://127.0.0.1:%d" % port, auth={"active": False})
+            options = dict(extra or {}, base="https://127.0.0.1:%d" % port, auth={"active": False},
+                           feature={"retry": {"active": False}})
             if tls is not None:
                 options["tls"] = tls
             live_client = ProjectNameSDK(at_path(options))

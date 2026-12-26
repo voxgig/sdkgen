@@ -478,6 +478,7 @@ Value fetchValue() {
 
 // ---- clients and handles -------------------------------------------------------
 
+// The listener finds a file by its route, to which a project may add a prefix.
 std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
                                        const Value& sdkopts = Value::undef()) {
   Value binary = vmap({ { "active", Value(true) } });
@@ -486,6 +487,7 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   }
   Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", vmap({ { "active", Value(false) } }) },
     { "system", vmap({ { "fetch", fetchValue() } }) },
+    { "path", vmap({ { "prefix", Value("") }, { "suffix", Value("") } }) },
     { "feature", vmap({ { "binary", binary } }) } });
   if (sdkopts.is_map()) {
     for (const auto& kv : *sdkopts.as_map()) map_put(all, kv.first, kv.second);

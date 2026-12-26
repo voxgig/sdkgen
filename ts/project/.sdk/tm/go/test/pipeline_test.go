@@ -510,6 +510,7 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 				return fhHeld(200, body), errors.New("read: connection reset by peer")
 			},
 		},
+		"feature": map[string]any{"retry": map[string]any{"active": false}},
 	}))
 	res, err := client.Direct(map[string]any{"path": "/thing"})
 	if nil != err || true == res["ok"] {

@@ -504,12 +504,27 @@ fn moves(to_path: bool) -> Vec<(String, String)> {
 /// Options a test writes at the generator's paths, at this SDK's model paths,
 /// with each option this SDK requires that the test leaves out.
 pub fn at_path(opts: &Value) -> Value {
-    filled(&as_given(opts), &[])
+    filled(&cleared(&as_given(opts)), &[])
 }
 
 /// The same with nothing added: for a test whose subject is an option left out.
 pub fn as_given(opts: &Value) -> Value {
     moved(opts, &moves(true))
+}
+
+// Options less each retired one they only clear, which this SDK refuses in any form.
+fn cleared(opts: &Value) -> Value {
+    let retired: Vec<&str> = OPTION.iter().filter(|entry| entry.retired.is_some()).map(|entry| entry.path).collect();
+    if retired.is_empty() {
+        return opts.clone();
+    }
+    changed(opts, |out| {
+        for path in retired {
+            if [Value::Bool(false), Value::str("")].contains(&walk(out, path)) {
+                take(out, path);
+            }
+        }
+    })
 }
 
 /// Options this SDK hands back, where the generator sets them.

@@ -75,24 +75,27 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * A case's features, with the mock transport off where the case names no
-     * test feature itself, so test mode answers from the case's script.
+     * A case's features, and off where the case does not name it: the mock
+     * transport, so test mode answers from the case's script, and each feature
+     * the project starts for every client.
      */
     private static function scripted(mixed $feature): mixed
     {
-        $carried = ProjectNameConfig::shared_config()['feature'] ?? null;
-        if (!is_array($carried) || !array_key_exists('test', $carried)) {
-            return $feature;
-        }
-        if (null !== $feature && !(is_array($feature) && array_is_list($feature))) {
-            return $feature;
-        }
-        foreach ($feature ?? [] as $item) {
-            if (is_array($item) && 'test' === ($item['name'] ?? null)) {
-                return $feature;
+        $listed = null === $feature || (is_array($feature) && array_is_list($feature));
+        $named = $listed ? array_column($feature ?? [], 'name') : array_keys((array) $feature);
+        $out = (array) $feature;
+        foreach ((array) (ProjectNameConfig::shared_config()['feature'] ?? []) as $name => $own) {
+            $on = 'test' === $name ? $listed : true === ($own['options']['active'] ?? null);
+            if (!$on || in_array($name, $named, true)) {
+                continue;
+            }
+            if ($listed) {
+                $out[] = ['name' => $name, 'active' => false];
+            } else {
+                $out[$name] = ['active' => false];
             }
         }
-        return array_merge($feature ?? [], [['name' => 'test', 'active' => false]]);
+        return [] === $out ? $feature : $out;
     }
 
     private static function corpus(): array

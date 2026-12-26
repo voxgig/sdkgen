@@ -740,13 +740,15 @@ static const char* arrived_header(size_t i, const char* name, char* out, size_t 
 
 static char BASE[64];
 
+// The listener finds a file by its route, to which a project may add a prefix.
 static ProjectNameSDK* client(voxgig_value* opts, voxgig_value* sdkopts) {
   voxgig_value* binary = cmap(1, "active", v_bool(true));
   if (voxgig_is_map(opts)) {
     voxgig_map* m = voxgig_as_map(opts);
     for (size_t i = 0; i < m->len; i++) setp(binary, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(3, "base", v_str(BASE), "auth", cmap(1, "active", v_bool(false)), "feature", cmap(1, "binary", binary));
+  voxgig_value* all = cmap(4, "base", v_str(BASE), "auth", cmap(1, "active", v_bool(false)), "feature", cmap(1, "binary", binary),
+    "path", cmap(2, "prefix", v_str(""), "suffix", v_str("")));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);

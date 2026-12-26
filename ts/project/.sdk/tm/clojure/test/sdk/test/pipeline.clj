@@ -71,7 +71,9 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false))))
+            ;; A project may start cache for every client, which would answer the second.
+            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                                   "feature" (vs/jm "cache" (vs/jm "active" false)))))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))

@@ -154,16 +154,22 @@ sub translated {
 }
 
 
-# A case's features, with the mock transport off where the case names no
-# test feature itself, so test mode answers from the case's script.
+# A case's features, and off where the case does not name it: the mock
+# transport, so test mode answers from the case's script, and each feature the
+# project starts for every client.
 sub scripted {
   my ($feature) = @_;
-  my $features = ProjectNameConfig::make_config()->{feature};
-  return $feature
-    if !(Voxgig::Struct::ismap($features) && defined $features->{test})
-    || (defined $feature && !Voxgig::Struct::islist($feature))
-    || grep { Voxgig::Struct::ismap($_) && 'test' eq ($_->{name} // '') } @{ $feature || [] };
-  return [ @{ $feature || [] }, { 'name' => 'test', 'active' => Voxgig::Struct::JFALSE() } ];
+  my $carried = ProjectNameConfig::make_config()->{feature} || {};
+  my $listed = !defined $feature || Voxgig::Struct::islist($feature);
+  my %named = map { $_ => 1 } $listed
+    ? map { Voxgig::Struct::ismap($_) ? ($_->{name} // '') : () } @{ $feature || [] } : keys %$feature;
+  my @off = grep {
+    !$named{$_} && ('test' eq $_ ? $listed : ($carried->{$_}{options} || {})->{active})
+  } sort keys %$carried;
+  return $feature unless @off;
+  my $no = Voxgig::Struct::JFALSE();
+  return $listed ? [ @{ $feature || [] }, map { +{ 'name' => $_, 'active' => $no } } @off ]
+    : { %$feature, map { $_ => { 'active' => $no } } @off };
 }
 
 

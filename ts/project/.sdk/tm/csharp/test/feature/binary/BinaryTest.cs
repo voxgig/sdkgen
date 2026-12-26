@@ -506,6 +506,7 @@ public partial class BinaryTest
         _out.WriteLine(line);
     }
 
+    // The listener finds a file by its route, to which a project may add a prefix.
     private static ProjectNameSDK Client(Listener net, Dictionary<string, object?>? opts = null,
         Dictionary<string, object?>? sdkopts = null)
     {
@@ -518,6 +519,7 @@ public partial class BinaryTest
         {
             ["base"] = net.Base,
             ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+            ["path"] = new Dictionary<string, object?> { ["prefix"] = "", ["suffix"] = "" },
             ["feature"] = new Dictionary<string, object?> { ["binary"] = binary },
         };
         foreach (var kv in sdkopts ?? new Dictionary<string, object?>())

@@ -124,8 +124,12 @@ struct ${entity.Name}Setup {
   long long now = 0;
 };
 
-static ${entity.Name}Setup ${evar}_basic_setup(const Value& extra) {
+static ${entity.Name}Setup ${evar}_basic_setup(const Value& given) {
   load_env_local();
+  // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  Value extra = given.is_map() ? given
+    : vmap({{"feature", vmap({{"rbac", vmap({{"permissions", vlist({Value("*")})}})},
+        {"validate", vmap({{"active", Value(false)}})}})}});
 
   std::string entity_data_file = "${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${entity.Name}TestData.json";
   Value entity_data = vs::parse_json(read_file(entity_data_file));
@@ -404,7 +408,9 @@ static void ${evar}_entity_file() {
     std::cout << "file: ${flow.name} skipped live: it runs in unit mode only\\n";
     return;
   }
-  auto fsdk = ${ProjectName}SDK::testSDK(${testopts}, Value::undef());
+  // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+  auto fsdk = ${ProjectName}SDK::testSDK(${testopts}, sdktest::atPath(vmap({{"feature",
+    vmap({{"rbac", vmap({{"permissions", vlist({Value("*")})}})}, {"validate", vmap({{"active", Value(false)}})}})}})));
   std::shared_ptr<TestFeature> seeder;
   for (const auto& f : fsdk->features) {
     if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) seeder = t;
@@ -483,7 +489,7 @@ static void ${evar}_entity_stream_error() {
     std::string code;
     try {
       ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"feature", vmap({{"rbac",
-          vmap({{"active", Value(true)}, {"deny", Value(true)}})}})}})))->${method}()
+          vmap({{"active", Value(true)}, {"rules", vmap({{"${entity.name}.list", Value("nobody")}})}})}})}})))->${method}()
           ->stream("list", Value::undef(), Value::undef());
     } catch (const SdkErrorPtr& err) {
       code = err->code;

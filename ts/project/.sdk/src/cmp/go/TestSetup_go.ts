@@ -80,6 +80,11 @@ type entitySetupSpec struct {
 
 func setupEntity(spec entitySetupSpec, extra map[string]any) *entityTestSetup {
 	loadEnvLocal()
+	// Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+	if nil == extra {
+		extra = map[string]any{"feature": map[string]any{
+			"rbac": map[string]any{"permissions": []any{"*"}}, "validate": map[string]any{"active": false}}}
+	}
 
 	_, filename, _, _ := runtime.Caller(0)
 	dir := filepath.Dir(filename)

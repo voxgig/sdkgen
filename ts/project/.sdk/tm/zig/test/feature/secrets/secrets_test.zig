@@ -1395,7 +1395,7 @@ const Mover = struct {
         const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
         const fetchdef = arg.array.data.items[1];
         if (!std.mem.startsWith(u8, url, "http://api.test/")) self.elsewhere += 1;
-        if (std.mem.endsWith(u8, sans_query(url), "/api/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
+        if (std.mem.endsWith(u8, sans_query(url), "/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
         try self.calls.append(h.A(), try std.fmt.allocPrint(h.A(), "{s} {s} {s} {s}", .{
             url,
             h.get_str(fetchdef, "method") orelse "",

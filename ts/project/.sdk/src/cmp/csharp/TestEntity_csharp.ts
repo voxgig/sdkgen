@@ -380,6 +380,15 @@ ${liveExcludedLines(plan).map((line) => '            Console.WriteLine(' + forma
         Dictionary<string, object?>? extra)
     {
         TestRunner.LoadEnvLocal();
+        // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+        extra ??= new Dictionary<string, object?>
+        {
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["rbac"] = new Dictionary<string, object?> { ["permissions"] = new List<object?> { "*" } },
+                ["validate"] = new Dictionary<string, object?> { ["active"] = false },
+            },
+        };
 
         var entityDataFile = Path.Combine(TestRunner.TestDir(),
             "..", "${ctx$.stdrep.SDKREL}", ".sdk", "test", "entity", "${entity.name}",
@@ -1164,7 +1173,8 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
         if (Fh.HasFeature("rbac"))
         {
             var denied = ${Name}SDK.TestSDK(null, TestRunner.AtPath(
-                ${map('["feature"] = ' + map('["rbac"] = ' + map('["active"] = true, ["deny"] = true')))}));
+                ${map('["feature"] = ' + map('["rbac"] = ' + map('["active"] = true, ["rules"] = ' +
+                  map(`["${entity.name}.list"] = "nobody"`))))}));
             var denyerr = await Assert.ThrowsAnyAsync<${Name}Error>(async () =>
             {
                 await foreach (var _ in denied.${Entity}().Stream("list", null, null)) { }

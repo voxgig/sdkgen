@@ -658,8 +658,10 @@ int main(void) {
   char base[64];
   char url[256];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
-    "allow", cmap(1, "op", clist(1, v_str("direct"))))), NULL);
+  // A project may start cache for every client, which would answer the second redirect.
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(4, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
+    "allow", cmap(1, "op", clist(1, v_str("direct"))),
+    "feature", cmap(1, "cache", cmap(1, "active", v_bool(false))))), NULL);
   PNError* err = NULL;
 
   // A GET with a query, and what the transport put on the wire.
@@ -1097,7 +1099,10 @@ int main(void) {
   }
 
   snprintf(url, sizeof(url), "%s/stall-upload", lbase);
-  ProjectNameSDK* stalled = stream_client(binary_opts(lbase, cmap(1, "idle", v_num(100))));
+  // With retry off: another attempt would find the stream spent.
+  voxgig_value* once = binary_opts(lbase, cmap(1, "idle", v_num(100)));
+  setp(getp(once, "feature"), "retry", cmap(1, "active", v_bool(false)));
+  ProjectNameSDK* stalled = stream_client(once);
   if (NULL == stalled) {
     printf("transport: L4 (an upload the server never reads) skipped: %s\n", UNKEYED);
   } else {

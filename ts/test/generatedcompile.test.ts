@@ -7625,8 +7625,9 @@ main: kit: option: {
 
 // What the project of the moved lanes requires as well: an option of the project
 // or the base model for each kind of value, the choice of a scheme, and options
-// of features, one of which the model turns on. A credential a declared scheme
-// takes is the auth switch's to require, so it is not one.
+// of features. A credential a declared scheme takes is the auth switch's to
+// require, so it is not one. The model starts clienttrack, rbac and retry, which
+// a suite allows for wherever it counts requests or scripts an answer.
 const MOVED_REQUIRED = REQUIRED_OPTIONS + `
 main: kit: option: {
   'auth.scheme': required: true
@@ -7635,10 +7636,12 @@ main: kit: option: {
   'feature.rbac.realm': required: true
   'feature.retry.jitter': required: true
 }
+main: kit: feature: clienttrack: config: options: active: true
 main: kit: feature: rbac: {
   config: { options: active: true, optspec: realm: '\`$STRING\`' }
   option: realm: desc: 'The realm the permissions belong to.'
 }
+main: kit: feature: retry: config: options: active: true
 `
 
 // The moved-options lane runs every option case.
@@ -24416,7 +24419,7 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
       const shows = lane.ran
       ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
       const ran = await wholeSuite(
-        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_REQUIRED)
+        t, { ...lane, twice: false }, tmp, MOVED_OPTIONS + MOVED_REQUIRED + CODEC_MODEL)
       if (null == ran) return
       ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))

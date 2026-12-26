@@ -1109,9 +1109,10 @@ sub drain {
       $timeout->(fails_with(sub { drain($res) }), 'idle', 1000, $path);
     }
 
+    # With retry off: another attempt would find the stream spent.
     my $started = Time::HiRes::time();
     ($res, $err) = $fetch->({ idle => 100 }, '/stall-upload', { method => 'PUT',
-      body => sub { 'u' x 65536 }, transfer => { direction => 'write' } });
+      body => sub { 'u' x 65536 }, transfer => { direction => 'write' } }, retry => { active => 0 });
     $timeout->($err, 'idle', 100, 'L4');
     ok(Time::HiRes::time() - $started < 10, 'L4: no drain');
 

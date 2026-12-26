@@ -563,7 +563,7 @@ object RunnerSupport {
 
   // Options a test writes at the generator's paths, at this SDK's model paths,
   // with each one this SDK requires that the test leaves out.
-  fun atPath(opts: Map<String, Any?>): MutableMap<String, Any?> = filled(asGiven(opts))
+  fun atPath(opts: Map<String, Any?>): MutableMap<String, Any?> = filled(cleared(asGiven(opts)))
 
   // The same with nothing added: for a test whose subject is an option left out.
   fun asGiven(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_PATH)
@@ -762,6 +762,17 @@ object RunnerSupport {
         if (ABSENT !== value) {
           put(out, to.split("."), value)
         }
+      }
+    }
+
+  private val RETIRED: List<String> = Option.OPTION.values.filter { null != it.retired }.map { it.path }
+
+  // Options less each retired one they only clear, which this SDK refuses in any form.
+  private fun cleared(opts: Map<String, Any?>): Map<String, Any?> =
+    if (RETIRED.isEmpty()) opts else changed(opts) { out ->
+      for (path in RETIRED) {
+        val value = Option.walk(out, path)
+        if (false == value || "" == value) take(out, path.split("."))
       }
     }
 

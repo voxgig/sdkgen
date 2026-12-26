@@ -668,8 +668,11 @@
     (.start server)
     [server pool]))
 
+;; With retry off: another attempt would find an upload's stream spent.
 (defn- limits-sdk [base limits]
-  (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false) "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits)))))))
+  (client/make-sdk (t/at-path (vs/jm "base" base "auth" (vs/jm "active" false)
+                                     "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits))
+                                                      "retry" (vs/jm "active" false))))))
 
 (defn- run-limits [rec]
   (let [[server ^java.util.concurrent.ExecutorService pool] (limits-listener)

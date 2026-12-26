@@ -341,6 +341,8 @@ ${liveExcludedLines(plan).map((line) =>
     Content(`function ${entity.name}_basic_setup($extra)
 {
     Runner::load_env_local();
+    // Where the project starts rbac or validate: this caller holds every permission, and its new record names no id.
+    $extra ??= ["feature" => ["rbac" => ["permissions" => ["*"]], "validate" => ["active" => false]]];
 
     $entity_data_file = __DIR__ . '/../${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${entity.Name}TestData.json';
     $entity_data_source = file_get_contents($entity_data_file);
@@ -1054,7 +1056,8 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
 
         $cfg = ${Name}Config::shared_config();
         if (isset($cfg["feature"]["rbac"])) {
-            $denied = ${Name}SDK::test(null, Runner::atPath(["feature" => ["rbac" => ["active" => true, "deny" => true]]]));
+            $denied = ${Name}SDK::test(null, Runner::atPath(["feature" => ["rbac" => ["active" => true,
+                "rules" => ["${entity.name}.list" => "nobody"]]]]));
             $denyerr = null;
             try {
                 iterator_to_array($denied->${accessor}(null)->stream("list", null, null), false);
@@ -1102,7 +1105,8 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
         // Test mode with the mock transport off, so the caller's fetcher answers.
         $client = new ${Name}SDK(Runner::atPath([
             "test" => ["active" => true],
-            "feature" => ["test" => ["active" => false], "cost" => ["active" => true, "unit" => 1]],
+            "feature" => ["test" => ["active" => false], "retry" => ["active" => false],
+                "cost" => ["active" => true, "unit" => 1]],
             "utility" => ["fetcher" => function ($ctx, $url, $fetchdef) {
                 throw new \\RuntimeException('${entity.name} transport failed');
             }],

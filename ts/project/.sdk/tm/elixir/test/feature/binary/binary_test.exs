@@ -307,9 +307,10 @@ defmodule ProjectName.BinaryFeatureTest do
 
   defp select(slot), do: if(slot.action == nil, do: [], else: [{"$action", slot.action}])
 
+  # The listener finds a file by its route, to which a project may add a prefix.
   defp client(base, opts \\ [], sdkopts \\ []) do
     ProjectName.new(ProjectName.Omni.at_path(
-      jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
+      jmap([{"base", base}, {"auth", ProjectName.Omni.auth_off()}, {"path", jmap([{"prefix", ""}, {"suffix", ""}])} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}])))
   end
 
   defp handle(client, slot) do

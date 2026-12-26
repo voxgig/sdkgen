@@ -442,9 +442,20 @@ let filled (opts : value) : value =
                     | Str name when name <> "" -> Str name
                     | _ -> clone e.oe_example)) asked)
 
+(* Options less each retired one they only clear, which this SDK refuses in any form. *)
+let cleared (opts : value) : value =
+  let retired = List.filter (fun e -> Option.is_some e.oe_retired) (Array.to_list Sdk_option.entries) in
+  match opts with
+  | Map _ when retired <> [] ->
+    changed opts (fun out ->
+        List.iter (fun e -> match Sdk_option.walk out e.oe_keys with
+            | Bool false | Str "" -> ignore (take out e.oe_path)
+            | _ -> ()) retired)
+  | _ -> opts
+
 (* Options a test writes where the generator sets them, at this SDK's model
  * paths, with each one this SDK requires that the test leaves out. *)
-let at_path (opts : value) : value = filled (as_given opts)
+let at_path (opts : value) : value = filled (cleared (as_given opts))
 
 (* The scheme of the set a client of these options sends, where that set holds
  * one, as the config's schemes list it; Noval otherwise. *)

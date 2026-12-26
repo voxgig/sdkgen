@@ -57,6 +57,12 @@ public class ConcurrencyTest {
     return new ArrayList<>(Arrays.asList(items));
   }
 
+  // A project may start these for every client: a cache would answer some of
+  // these requests, and a rate limit would hold them.
+  static Map<String, Object> bare() {
+    return map("cache", map("active", false), "ratelimit", map("active", false));
+  }
+
   // A live client whose transport answers at once.
   static ProjectNameSDK liveClient() {
     BiFunction<String, Map<String, Object>, Map<String, Object>> fetch =
@@ -69,6 +75,7 @@ public class ConcurrencyTest {
         "auth", map("active", false),
         "base", "http://concurrency.test/api",
         "allow", map("op", List.of("direct")),
+        "feature", bare(),
         "system", map("fetch", fetch))));
   }
 
@@ -348,16 +355,18 @@ public class ConcurrencyTest {
   // A live client with the named feature active, or with none where name is
   // null.
   static ProjectNameSDK concurrentFeatureClient(String name, ConcurrentFeature run) {
+    Map<String, Object> features = bare();
     Map<String, Object> opts = map(
         "auth", map("active", false),
         "base", "http://concurrency.test/api",
-        "system", map("fetch", concurrentFetch(run.answer())));
+        "system", map("fetch", concurrentFetch(run.answer())),
+        "feature", features);
     if (null != name) {
       Map<String, Object> options = map("active", true);
       if (null != run.options()) {
         options.putAll(run.options());
       }
-      opts.put("feature", map(name, options));
+      features.put(name, options);
     }
     return new ProjectNameSDK(RunnerSupport.atPath(opts));
   }
@@ -455,7 +464,8 @@ public class ConcurrencyTest {
     for (String accessor : accessors()) {
       seed.put(entity(plain, accessor).getName(), map("c1", map("id", "c1")));
     }
-    ProjectNameSDK client = ProjectNameSDK.testSDK(map("entity", seed), null);
+    ProjectNameSDK client = ProjectNameSDK.testSDK(
+        map("entity", seed), RunnerSupport.atPath(map("feature", bare())));
     String found = null;
     for (String accessor : accessors()) {
       if (null == concurrentLoad(client, accessor)) {
@@ -585,11 +595,13 @@ public class ConcurrencyTest {
   }
 
   // Lists once on a new client whose attempt held holds, and returns the client.
+  // A project may start retry, which would send another.
   static ProjectNameSDK heldList(HeldFeature held, String accessor, int ms,
       Map<String, Object> cost) {
     List<Object> features = list(
         map("name", "held", "active", true),
-        map("name", "timeout", "active", true, "ms", ms));
+        map("name", "timeout", "active", true, "ms", ms),
+        map("name", "retry", "active", false));
     if (null != cost) {
       features.add(0, cost);
     }

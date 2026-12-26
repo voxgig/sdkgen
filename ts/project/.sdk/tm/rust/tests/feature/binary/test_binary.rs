@@ -384,6 +384,7 @@ fn has(plugin: &str) -> bool {
     }
 }
 
+// The listener finds a file by its route, to which a project may add a prefix.
 fn client(net: &Net, opts: Value, sdkopts: Value) -> codec_entities::Client {
     client_at(&net.base, opts, sdkopts)
 }
@@ -395,7 +396,8 @@ fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client 
             setp(&binary, k, v.clone());
         }
     }
-    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))])), ("feature", jo(vec![("binary", binary)]))]);
+    let all = jo(vec![("base", Value::str(base)), ("auth", jo(vec![("active", Value::Bool(false))])), ("feature", jo(vec![("binary", binary)])),
+        ("path", jo(vec![("prefix", Value::str("")), ("suffix", Value::str(""))]))]);
     if let Value::Map(m) = &sdkopts {
         for (k, v) in m.borrow().iter() {
             setp(&all, k, v.clone());

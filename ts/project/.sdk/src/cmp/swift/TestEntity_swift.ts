@@ -88,7 +88,8 @@ ${freedTest(Name, entity)}`)
 
     if ${entity.Name}EntityTest.hasFeature("rbac") {
       let denied = try ${Name}SDK.testSDK(nil, SdkRunner.atPath(
-        vm(("feature", .map(vm(("rbac", .map(vm(("active", .bool(true)), ("deny", .bool(true)))))))))))
+        vm(("feature", .map(vm(("rbac", .map(vm(("active", .bool(true)),
+          ("rules", .map(vm(("${entity.name}.list", .string("nobody"))))))))))))))
       var denyerr: Error? = nil
       do { _ = try denied.${entity.Name}().stream("list", VMap(), nil) } catch { denyerr = error }
       XCTAssertEqual((denyerr as? ${Name}Error)?.code, "rbac_denied",

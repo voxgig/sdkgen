@@ -221,8 +221,10 @@ let slots () =
   points := List.map (fun s -> (s.s_url, s.s_point)) (!read @ !write);
   (!read, !write, !multipart)
 
+(* The listener finds a file by its route, to which a project may add a prefix. *)
 let client ?(opts = []) ?(sdk = []) () : sdk_client =
   make_client (jo ([("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
+                        ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let handle (cl : sdk_client) (s : slot) : entity_obj * binary_handle =
@@ -800,8 +802,9 @@ let limit_fetch = Func (fun _ args _ _ ->
 let limit_client ?(timeout = []) opts =
   clock := 0.;
   let now = Func (fun _ _ _ _ -> Num !clock) in
+  (* With retry off: another attempt would find an upload's stream spent. *)
   make_client (jo [("base", Str "http://limits.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", limit_fetch)]);
-                       ("feature", jo ([("binary", jo (("now", now) :: opts))]
+                       ("feature", jo ([("binary", jo (("now", now) :: opts)); ("retry", jo [("active", Bool false)])]
                                        @ (if timeout = [] then [] else [("timeout", jo (("now", now) :: timeout))])))])
 
 let exchange ?(transfer = true) ?(body = Noval) cl path =
@@ -1127,7 +1130,9 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
      add "H7: an error answer to a file point is read to 64 KiB, the rest cancelled" (fun () ->
          script := (fun _ _ _ -> reply ~status:500 ~text:"Server Error" "application/json"
                        (List.init 40 (fun _ -> String.make 8192 ' ')));
-         let (_, h) = handle (sclient ()) r in
+         (* A project may start retry for every client: one body serves one attempt. *)
+         let once = [("feature", jo [("binary", jo [("active", Bool true)]); ("retry", jo [("active", Bool false)])])] in
+         let (_, h) = handle (sclient ~sdk:once ()) r in
          let e = refused (fun () -> h.bh_bytes ()) in
          check "500" (err_status e = 500);
          check ("pulled " ^ string_of_int !pulled) (!pulled = 8);

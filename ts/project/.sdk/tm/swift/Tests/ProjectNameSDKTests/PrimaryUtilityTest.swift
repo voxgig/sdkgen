@@ -69,6 +69,21 @@ final class PrimaryUtilityTest: XCTestCase {
     utility = client.getUtility()
   }
 
+  // What a case that gives no option expects: this SDK's own defaults, which
+  // its project may set.
+  private static func ownDefaults(_ out: VMap, _ spec: Value) -> VMap {
+    let own = VMap()
+    for (key, value) in out.entries {
+      let given = gp(spec, key)
+      if let node = value.asMap {
+        own.entries[key] = .map(ownDefaults(node, given))
+      } else {
+        own.entries[key] = given
+      }
+    }
+    return own
+  }
+
   // The options a case gives, by id or by an earlier path, where this SDK sets
   // them, with what makeOptions returns; an error naming an option by an
   // earlier name names it by today's.
@@ -84,7 +99,12 @@ final class PrimaryUtilityTest: XCTestCase {
       if "makeOptions" == name, let match = kase.entries["match"]?.asMap,
         let out = match.entries["out"]?.asMap
       {
-        match.entries["out"] = .map(SdkRunner.translated(out))
+        let expected = SdkRunner.translated(out)
+        let vin = kase.entries["in"]?.asMap
+        let given = [vin, vin?.entries["config"]?.asMap].contains {
+          !($0?.entries["options"]?.asMap?.entries.isEmpty ?? true)
+        }
+        match.entries["out"] = .map(given ? expected : ownDefaults(expected, SdkSchema.optspec))
       }
       if let err = kase.entries["err"]?.asString {
         kase.entries["err"] = .string(SdkRunner.renamedText(err))
@@ -524,6 +544,8 @@ final class PrimaryUtilityTest: XCTestCase {
     let opts = VMap()
     opts.entries["auth"] = .map(vm(("active", .bool(false))))
     opts.entries["base"] = .string(base)
+    // A project may start cache for every client, which would answer the second.
+    opts.entries["feature"] = .map(vm(("cache", .map(vm(("active", .bool(false)))))))
     let liveClient = try ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(

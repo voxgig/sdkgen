@@ -366,7 +366,9 @@ func TestPrimaryUtility(t *testing.T) {
 		}))
 		defer server.Close()
 
-		liveClient := newClient(atPath(map[string]any{"base": server.URL, "auth": map[string]any{"active": false}}))
+		// A project may start cache for every client, which would answer the second.
+		liveClient := newClient(atPath(map[string]any{"base": server.URL, "auth": map[string]any{"active": false},
+			"feature": map[string]any{"cache": map[string]any{"active": false}}}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "load",
@@ -1422,6 +1424,19 @@ func codecLatin1(body any) any {
 	return string(runes)
 }
 
+// What a case that gives no option expects: this SDK's own defaults, which
+// its project may set.
+func ownDefaults(out, spec map[string]any) map[string]any {
+	for key, val := range out {
+		if node, ok := val.(map[string]any); ok {
+			out[key] = ownDefaults(node, core.ToMapAny(spec[key]))
+		} else {
+			out[key] = spec[key]
+		}
+	}
+	return out
+}
+
 // The options a case gives, by id or by a former path, where this SDK sets
 // them, with what MakeOptions returns; an error naming an option by a former
 // name names it by today's.
@@ -1448,6 +1463,10 @@ func translatedCorpus(spec map[string]any) {
 				if match := core.ToMapAny(kase["match"]); "makeOptions" == name && nil != match["out"] {
 					if out, ok := match["out"].(map[string]any); ok {
 						match["out"] = translated(out)
+						given := len(core.ToMapAny(in["options"])) + len(core.ToMapAny(core.ToMapAny(in["config"])["options"]))
+						if 0 == given {
+							match["out"] = ownDefaults(translated(out), core.OPTSPEC)
+						}
 					}
 				}
 				if text, ok := kase["err"].(string); ok {

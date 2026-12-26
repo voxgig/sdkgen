@@ -763,5 +763,7 @@ let () =
           let res = Sdk_client.direct cl (jo [("path", Str "/ping")]) in
           check "no text" (is_noval (getp res "text")))
         [Sdk_client.test ();
+         (* A project may start retry for every client, whose next attempt would succeed. *)
          Sdk_client.test_with
-           (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])]) Noval])
+           (jo [("net", jo [("fail", jo [("times", Num 1.); ("status", Num 503.)])])])
+           (at_path (jo [("feature", jo [("retry", jo [("active", Bool false)])])]))])

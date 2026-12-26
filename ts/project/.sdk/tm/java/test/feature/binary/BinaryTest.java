@@ -112,11 +112,13 @@ public class BinaryTest {
     return PLUGINS.contains(plugin);
   }
 
+  // The listener finds a file by its route, to which a project may add a prefix.
   static ProjectNameSDK client(Map<String, Object> opts, Map<String, Object> sdkopts) {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
+    options.put("path", new LinkedHashMap<>(Map.of("prefix", "", "suffix", "")));
     options.putAll(sdkopts);
     options.put("base", "".equals(base) ? "http://127.0.0.1:1" : base);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));

@@ -851,8 +851,10 @@ object CodecJoins {
     if (err.timeout == null) "none" else String.valueOf(err.timeout.get("kind")) + " " + err.timeout.get("ms")
 
   private def limitCases(): Seq[CodecCase] = {
+    // With retry off: another attempt would find an upload's stream spent.
     def client(opts: (String, Object)*): ProjectNameSDK =
-      new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> limitsBase, "auth" -> om("active" -> java.lang.Boolean.FALSE), "feature" -> om("binary" -> om(opts*)))))
+      new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> limitsBase, "auth" -> om("active" -> java.lang.Boolean.FALSE),
+        "feature" -> om("binary" -> om(opts*), "retry" -> om("active" -> java.lang.Boolean.FALSE)))))
     def get(c: ProjectNameSDK, path: String, transfer: Boolean = true): Object = {
       val fetchdef = om("method" -> "GET")
       if (transfer) fetchdef.put("transfer", om("direction" -> "read"))

@@ -1653,8 +1653,10 @@ func codecLimits(t *testing.T) {
 		})
 	}
 
+	// With retry off: another attempt would find the stream spent.
 	t.Run("L4 an upload the server never reads stops within idle", func(t *testing.T) {
-		_, at := codecLive(t, server.URL, map[string]any{"idle": 100})
+		_, at := codecLiveWith(t, server.URL, map[string]any{
+			"binary": map[string]any{"idle": 100}, "retry": map[string]any{"active": false}})
 		endless := io.MultiReader(strings.NewReader(""), codecEndless{})
 		_, err := codecFetch(at(), server.URL+"/stall-upload", "PUT", endless,
 			&core.Transfer{Slot: "file", Direction: "write"}, nil)

@@ -15,6 +15,15 @@ namespace ProjectNameSdk.Test;
 
 public class NetsimTest
 {
+    // A project may start retry for every client, whose next attempt would succeed.
+    private static Dictionary<string, object?>? Once() => TestRunner.AtPath(new Dictionary<string, object?>
+    {
+        ["feature"] = new Dictionary<string, object?>
+        {
+            ["retry"] = new Dictionary<string, object?> { ["active"] = false },
+        },
+    });
+
     [Fact]
     public void OfflineSimulationFailsRequest()
     {
@@ -35,7 +44,7 @@ public class NetsimTest
             {
                 ["fail"] = new Dictionary<string, object?> { ["times"] = 1, ["status"] = 503 },
             },
-        }, null);
+        }, Once());
         var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/ping" });
         Assert.True(Equals(res["ok"], false), "expected failed call");
         Assert.Equal(503, Helpers.ToInt(res["status"]));
@@ -79,7 +88,7 @@ public class NetsimTest
                 {
                     ["fail"] = new Dictionary<string, object?> { ["times"] = 1, ["status"] = 503 },
                 },
-            }, null),
+            }, Once()),
         };
         foreach (var client in clients)
         {
