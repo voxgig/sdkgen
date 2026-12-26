@@ -259,8 +259,9 @@
                                      (= :cancel as) (doto (.put "cancel" (fn [] (.close ^java.io.Closeable in)))))))
                         sent (fn [reply]
                                (let [released (atom 0)
-                                     sdk (client/make-sdk (vs/jm "base" "http://direct.test/api" "auth" nil
-                                                                 "utility" (vs/jm "fetcher" (fn [_ _ _] (reply released)))))]
+                                     sdk (client/make-sdk (t/at-path (vs/jm "base" "http://direct.test/api"
+                                                                            "auth" (vs/jm "active" false)
+                                                                            "utility" (vs/jm "fetcher" (fn [_ _ _] (reply released))))))]
                                  (client/direct sdk (vs/jm "path" "/thing"))
                                  @released))]
                     (t/is-eq {"no content" (sent (fn [r] [(answer 204 r) nil]))
