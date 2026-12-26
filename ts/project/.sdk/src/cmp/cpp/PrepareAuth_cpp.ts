@@ -68,7 +68,6 @@ type AuthSpec = {
 
 
 function render(spec: AuthSpec): string {
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -106,16 +105,14 @@ SpecPtr prepareAuth(CtxPtr ctx) {
   return NOTE + `
 #include "prepare_auth.hpp"
 
-#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "clean.hpp"
 #include "option.hpp"
-${header ? `#include "param.hpp"
-` : ''}${cookie ? `#include "prepare_headers.hpp"
-` : ''}#include "../core/sdk.hpp"
+#include "prepare_headers.hpp"
+#include "../core/sdk.hpp"
 
 namespace sdk {
 namespace util {
@@ -130,8 +127,6 @@ struct Placement {
   std::string prefix;
 };
 
-using Named = std::vector<std::pair<std::string, std::string>>;
-
 std::string text(const Value& val, const std::string& key) {
   Value found = getp(val, key);
   return found.is_string() ? found.as_string() : "";
@@ -142,36 +137,19 @@ std::vector<Value> listOf(const Value& val, const std::string& key) {
   return found.is_list() ? *found.as_list() : std::vector<Value>{};
 }
 
-// ASCII rules, as a field name is ASCII: std::tolower follows the C locale.
-std::string lower(std::string s) {
-  for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-  return s;
-}
-
 // A set of one scheme takes the client's auth.name and auth.prefix options,
 // beneath which make-options sets the scheme's own.
 Placement placement(const CtxPtr& ctx, const Value& scheme, bool lone) {
   Value auth = getp(scheme, "auth");
   std::string where = text(auth, "in");
   if (where.empty()) where = "header";
-  auto fold = [&where](const std::string& name) { return "header" == where ? lower(name) : name; };
+  auto fold = [&where](const std::string& name) { return "header" == where ? headerLower(name) : name; };
   std::string declared = fold(text(auth, "name"));
   Value asked = lone ? option(ctx, OPTION("auth.name")) : Value::undef();
   Value prefix = lone ? option(ctx, OPTION("auth.prefix")) : getp(auth, "prefix");
   return {where, declared,
           asked.is_string() && !asked.as_string().empty() ? fold(asked.as_string()) : declared,
           prefix.is_string() ? prefix.as_string() : ""};
-}
-
-// The names a scheme's credential may sit under: the declared one and the
-// client's own; a signature's header, which the hmac feature writes.
-Named names(const CtxPtr& ctx, const Value& scheme, bool lone) {
-  if ("hmac" == text(scheme, "kind")) {
-    std::string name = text(getp(scheme, "hmac"), "header");
-    return name.empty() ? Named{} : Named{{"header", lower(name)}};
-  }
-  Placement at = placement(ctx, scheme, lone);
-  return {{at.where, at.declared}, {at.where, at.name}};
 }
 ${cookie ? `
 // The cookie header without the named pair, then with it again when a value
@@ -204,11 +182,8 @@ ${query ? `  if ("query" == where) {
     return;
   }
 ` : ''}${query || cookie ? '' : `  (void)where;
-`}  if (value.is_undef()) {
-    map_remove(spec->headers, name);
-  } else {
-    map_put(spec->headers, name, value);
-  }
+`}  dropHeaders(spec->headers, {name});
+  if (!value.is_undef()) map_put(spec->headers, name, value);
 }
 
 // A record's option. Where ts reads the secrets feature's value first, here
@@ -237,50 +212,13 @@ std::string credential(const CtxPtr& ctx, const Value& scheme) {${spec.basic ? `
   Value cred = given(ctx, slotId(scheme));
   return cred.is_string() ? cred.as_string() : "";
 }
-${header ? `
-// The header names of a set's schemes, declared and the client's own.
-std::vector<std::string> headerNames(const CtxPtr& ctx, const std::vector<Value>& schemes) {
-  std::vector<std::string> out;
-  for (const Value& scheme : schemes) {
-    for (const auto& at : names(ctx, scheme, 1 == schemes.size())) {
-      if ("header" == at.first) out.push_back(at.second);
-    }
-  }
-  return out;
-}
 
-// A call's own header under a scheme's name is the caller's credential: each
-// is registered, since a redirect to another origin drops what the registry knows.
-std::vector<std::string> ownHeaders(const CtxPtr& ctx, const std::vector<Value>& schemes) {
-  std::vector<std::string> named = headerNames(ctx, schemes);
-  std::vector<std::string> own;
-  auto keep = [&](const std::string& name, const Value& val) {
-    if (!is_nullish(val) && named.end() != std::find(named.begin(), named.end(), name)) {
-      own.push_back(name);
-      cleanAdd(ctx, Value(Struct::stringify(val)));
-    }
-  };
-  for (const auto& arg : callArgs(ctx, "header")) keep(lower(arg.wire), arg.val);
-  Value call = ctx->ctrl ? ctx->ctrl->headers : Value::undef();
-  if (call.is_map()) {
-    for (const auto& kv : *call.as_map()) keep(lower(kv.first), kv.second);
+// Whether one of these header names is one the scheme sends its credential in.
+bool carries(const CtxPtr& ctx, const Value& scheme, bool lone, const std::vector<std::string>& names) {
+  for (const auto& name : schemeHeaders(ctx, {scheme}, lone)) {
+    if (holds(names, name)) return true;
   }
-  return own;
-}
-
-// The header names the request carries before this step places a credential:
-// a caller's header under a scheme's name in another case is not cleared, and
-// goes out.
-std::vector<std::string> carriedHeaders(const SpecPtr& spec) {
-  std::vector<std::string> out;
-  if (spec->headers.is_map()) {
-    for (const auto& kv : *spec->headers.as_map()) out.push_back(lower(kv.first));
-  }
-  return out;
-}
-` : ''}
-bool contains(const std::vector<std::string>& list, const std::string& item) {
-  return list.end() != std::find(list.begin(), list.end(), item);
+  return false;
 }
 
 // Whether the set's credential went onto this request, kept on the call's
@@ -297,11 +235,7 @@ void credentialMark(const CtxPtr& ctx, const Value& set, const std::vector<Value
   bool lone = 1 == listOf(set, "scheme").size();
   std::vector<Value> missing;
   for (const Value& scheme : lacking) {
-    bool held = false;
-    for (const auto& at : names(ctx, scheme, lone)) {
-      held = held || ("header" == at.first && contains(carried, at.second));
-    }
-    if (!held) missing.push_back(scheme);
+    if (!carries(ctx, scheme, lone, carried)) missing.push_back(scheme);
   }
   if (missing.empty()) {
     if (lacking.empty()) ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
@@ -324,7 +258,7 @@ void credentialMark(const CtxPtr& ctx, const Value& set, const std::vector<Value
   for (const auto& need : needs) {
     listed.as_list()->push_back(Value(need));
     Value value = optionAt(ctx, need);
-    if (contains(theirs, need) && (!value.is_string() || value.as_string().empty())) {
+    if (holds(theirs, need) && (!value.is_string() || value.as_string().empty())) {
       unset.as_list()->push_back(Value(need));
     }
   }
@@ -350,71 +284,67 @@ SpecPtr prepareAuth(CtxPtr ctx) {
   bool lone = 1 == schemes.size();
   Value active = option(ctx, OPTION("auth.active"));
   bool off = active.is_bool() && !active.as_bool();
-  std::vector<std::string> own${header ? ' = ownHeaders(ctx, schemes)' : ''};
-
-  // Every name the API's first set and this set send under is this step's,
-  // and what it does not send there goes: a credential left under one would
-  // travel beside the set's.
-  std::vector<std::pair<Value, bool>> each;
-  Value sets = getp(ctx->config, "sets");
-  if (sets.is_list() && !sets.as_list()->empty()) {
-    for (const Value& scheme : listOf((*sets.as_list())[0], "scheme")) each.push_back({scheme, false});
-  }
-  for (const Value& scheme : schemes) each.push_back({scheme, true});
-  for (const auto& item : each) {
-    for (const auto& at : names(ctx, item.first, lone && item.second)) {
-      if (!("header" == at.first && contains(own, at.second))) place(spec, at.first, at.second, Value::undef());
+  std::vector<std::string> own = ownHeaders(ctx);
+  registerHeaders(ctx);
+${query || cookie ? `
+  // Every query parameter and cookie the API's first set and this set send
+  // under is this step's, and what it does not send there goes: a credential
+  // left under one would travel beside the set's.
+  std::vector<Value> sets = listOf(ctx->config, "sets");
+  std::vector<Value> first = sets.empty() ? std::vector<Value>{} : listOf(sets[0], "scheme");
+  for (const auto& each : {std::make_pair(first, false), std::make_pair(schemes, lone)}) {
+    for (const Value& scheme : each.first) {
+      Placement at = placement(ctx, scheme, each.second);
+      if ("header" == at.where) continue;
+      place(spec, at.where, at.declared, Value::undef());
+      place(spec, at.where, at.name, Value::undef());
     }
   }
-
-  std::vector<std::string> carried${header ? ' = carriedHeaders(spec)' : ''};
-  // A call's own header under the scheme's name is its credential.
-  auto ownCarries = [&](const Value& scheme) {
-    for (const auto& at : names(ctx, scheme, lone)) {
-      if ("header" == at.first && contains(own, at.second)) return true;
-    }
-    return false;
-  };
-
+` : ''}
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
   bool marked = off;
+  bool signing = false;
+  std::vector<std::pair<Placement, std::string>> sends;
   std::vector<Value> lacking;
   std::string feature;
   for (const Value& scheme : schemes) {
+    // A call's own header under the scheme's name is its credential.
+    bool owned = carries(ctx, scheme, lone, own);
     if (off) {
-      if (!ownCarries(scheme)) lacking.push_back(scheme);
-      continue;
-    }
-    if (ownCarries(scheme)) {
-      marked = true;
+      if (!owned) lacking.push_back(scheme);
       continue;
     }
 
     // The hmac feature writes the signature on each attempt, after this step.
-    if ("hmac" == text(scheme, "kind")) {
-      if (!is_true(featureOption(ctx, "hmac", "active"))) {
-        marked = true;
-        lacking.push_back(scheme);
-        if (feature.empty()) feature = "hmac";
-      }
+    bool signs = "hmac" == text(scheme, "kind");
+    if (signs && is_true(featureOption(ctx, "hmac", "active"))) {
+      signing = true;
       continue;
     }
 
     marked = true;
-    Placement at = placement(ctx, scheme, lone);
-    std::string cred = credential(ctx, scheme);
+    if (owned) continue;
+    std::string cred = signs ? "" : credential(ctx, scheme);
     if (cred.empty()) {
       lacking.push_back(scheme);
       // A token is bought by the secrets feature where the caller holds none.
-      if (feature.empty() && "secrets" == text(scheme, "feature")) feature = "secrets";
-    } else {
-      // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
-      // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-      place(spec, at.where, at.name,
-            Value("header" == at.where && !at.prefix.empty() ? at.prefix + " " + cred : cred));
+      if (feature.empty()) feature = signs ? "hmac" : "secrets" == text(scheme, "feature") ? "secrets" : "";
+      continue;
     }
+    // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+    // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+    Placement at = placement(ctx, scheme, lone);
+    sends.push_back({at, "header" == at.where && !at.prefix.empty() ? at.prefix + " " + cred : cred});
   }
+
+  if (signing || !sends.empty()) dropCallerHeaders(ctx, spec->headers, own, lacking);
+  // What the caller's own headers carry, read before the credentials go in.
+  std::vector<std::string> carried;
+  if (spec->headers.is_map()) {
+    for (const auto& kv : *spec->headers.as_map()) carried.push_back(headerLower(kv.first));
+  }
+  for (const auto& send : sends) place(spec, send.first.where, send.first.name, Value(send.second));
 
   if (marked) {
     credentialMark(ctx, set, lacking, carried, feature);
