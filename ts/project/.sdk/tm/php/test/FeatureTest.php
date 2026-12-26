@@ -945,7 +945,7 @@ class FeatureTest extends TestCase
                 $seen++;
                 return $want;
             };
-            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'maxBytes' => 100]]],
+            $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'size' => ['max' => 100]]]],
                 fn (): array => [$res, null]);
             [$out] = ($h->utility->fetcher)($h->rootctx, 'http://api.test/w/1', ['method' => 'GET']);
             $this->assertSame($reads, $seen, $what);
@@ -964,7 +964,7 @@ class FeatureTest extends TestCase
             $calls++;
             return [FtHarness::texted('"' . str_repeat('x', $sizes[str_replace('http://api.test', '', $url)] - 2) . '"'), null];
         };
-        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'maxBytes' => 100]]], $server);
+        $h = new FtHarness([['name' => 'cache', 'options' => ['ttl' => 10000, 'size' => ['max' => 100]]]], $server);
         foreach ([
             ['/a', 1, 40], ['/b', 2, 80],
             // The oldest goes, and the two newest stay.

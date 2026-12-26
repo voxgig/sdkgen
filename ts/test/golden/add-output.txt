@@ -266,7 +266,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj b4e92420a921
-tm/clojure/src/sdk/features.clj d34d104172d8
+tm/clojure/src/sdk/features.clj 280c624e26fc
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -274,7 +274,7 @@ tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj e29328d72bcd
 tm/clojure/test/sdk/test/concurrency.clj ab4ea8f08e66
 tm/clojure/test/sdk/test/construction.clj 34d304599d09
-tm/clojure/test/sdk/test/feature.clj 1828e95036f3
+tm/clojure/test/sdk/test/feature.clj f7f41aefc856
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 252621b6b1c5
 tm/clojure/test/sdk/test/feature/hmac.clj 8f1e53d1092a
 tm/clojure/test/sdk/test/feature/secrets.clj 89a16e720254
@@ -683,7 +683,7 @@ tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs a565ba4eaa5b
 tm/elixir/test/construction_test.exs dc699e95b30b
-tm/elixir/test/feature_test.exs db592e5f9875
+tm/elixir/test/feature_test.exs 425bd122f210
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
@@ -1118,7 +1118,7 @@ tm/js/test/codec.test.js b101d2926414
 tm/js/test/construction.test.js f66c6b7ee2b9
 tm/js/test/definition-runner.js 501892fd0ea1
 tm/js/test/exists.test.js ba7655664d5c
-tm/js/test/feature.test.js 6aeb5c30e75c
+tm/js/test/feature.test.js a4a337575279
 tm/js/test/feature/Corpus.test.js fda334a4df51
 tm/js/test/feature/harness.js b719a29f1f24
 tm/js/test/filecontent.test.js 4180b10b4e15
@@ -1458,7 +1458,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml 1f4963016155
+tm/ocaml/sdk_features.ml 9d3aa7c14eac
 tm/ocaml/sdk_fetcher.ml fe674f71b94d
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml f4f3d28ea49b
@@ -1506,7 +1506,7 @@ tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/primary_utility_test.ml c6ec5c0f25f4
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml 7d8c18f4a6ff
-tm/ocaml/test/t_feature.ml 21d0dd917ea1
+tm/ocaml/test/t_feature.ml e714a2333989
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
 tm/ocaml/test/t_pipeline.ml 8f50a74a82c6
 tm/ocaml/test/t_transfer.ml 91271c05b668
@@ -1579,7 +1579,7 @@ tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 2dffeb9dafdc
 tm/perl/t/construction.t 9915be452851
-tm/perl/t/feature.t 25c1d8ec23c9
+tm/perl/t/feature.t 554256aab8b5
 tm/perl/t/feature_corpus.t 1d322800b59d
 tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t f037bc9ef11b
@@ -1701,7 +1701,7 @@ tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
 tm/php/test/ConstructionTest.php 82ba5cd84d64
 tm/php/test/FeatureCorpusTest.php dcc97fe287fd
-tm/php/test/FeatureTest.php 3d10034bc972
+tm/php/test/FeatureTest.php 68ed5ec993a8
 tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php 5fac5c3737cc
 tm/php/test/Omni.php d7f82c29bdf2
@@ -1874,7 +1874,7 @@ tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py ea5c637b452c
 tm/py/test/test_concurrency.py cf569e5f31ef
 tm/py/test/test_construction.py 697c2c080dd3
-tm/py/test/test_feature.py 079dc97c08cb
+tm/py/test/test_feature.py 7dac1e5602f1
 tm/py/test/test_feature_corpus.py 9a4f7d3db194
 tm/py/test/test_filecontent.py 73d331536504
 tm/py/test/test_netsim.py eec1f6242928
@@ -1978,7 +1978,7 @@ tm/rb/test/codec_test.rb 3150efa8815b
 tm/rb/test/concurrency_test.rb c10bc290bc9b
 tm/rb/test/construction_test.rb 74cdc9c85c54
 tm/rb/test/feature_corpus_test.rb 90ec136f66fb
-tm/rb/test/feature_test.rb 1d823a1c3d10
+tm/rb/test/feature_test.rb e823e3580719
 tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb 120f49b89dab
 tm/rb/test/omni.rb 048321855200
@@ -2236,7 +2236,7 @@ tm/scala/core/Utility.scala d2a90a6c3b80
 tm/scala/feature/AuditFeature.scala 2d2f307292d0
 tm/scala/feature/BaseFeature.scala 0c6439fca620
 tm/scala/feature/BinaryFeature.scala e7a3da181c78
-tm/scala/feature/CacheFeature.scala 711344c22b06
+tm/scala/feature/CacheFeature.scala f55381e14a18
 tm/scala/feature/ClienttrackFeature.scala 89debe3f6606
 tm/scala/feature/CostFeature.scala 4e7d5e38701a
 tm/scala/feature/DebugFeature.scala fd4c7b6fdbfb
@@ -2305,7 +2305,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala f885a8e011c2
-tm/scala/sdktest/SdkTestMain.scala 42c3d773db21
+tm/scala/sdktest/SdkTestMain.scala 6947da8a1594
 tm/scala/sdktest/SdkTestSupport.scala 78cc6b35b66b
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2604,7 +2604,7 @@ tm/ts/test/codec.test.ts 8b6e8b09783c
 tm/ts/test/construction.test.ts 63f818ae0cdb
 tm/ts/test/definition-runner.ts 760a3dec7736
 tm/ts/test/exists.test.ts 0b0e94cf2d76
-tm/ts/test/feature.test.ts 698bb3f9c4f5
+tm/ts/test/feature.test.ts 4f1b980d6039
 tm/ts/test/feature/Corpus.test.ts 3f54fd6c1c8b
 tm/ts/test/feature/harness.ts e1f2a0252629
 tm/ts/test/filecontent.test.ts d764cb1c43b2
@@ -2702,7 +2702,7 @@ tm/zig/feature/binary/plugin/session-rufh/rufh.zig 8e46086ed7e3
 tm/zig/feature/binary/plugin/session-tus/tus.zig 27896c476dc4
 tm/zig/feature/binary/plugin/stream/stream.zig 299763b8f9fb
 tm/zig/feature/binary/session.zig c4ee9efe09e2
-tm/zig/feature/cache.zig 8b92f94648c7
+tm/zig/feature/cache.zig 9720ee610155
 tm/zig/feature/clienttrack.zig c83ed2b08d81
 tm/zig/feature/cost.zig aa8e82edd307
 tm/zig/feature/debug.zig a2393b464907
@@ -2785,7 +2785,7 @@ tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
 tm/zig/test/feature/secrets/secrets_test.zig 3c69da24ee0c
-tm/zig/test/feature_test.zig 66ee8f3142d6
+tm/zig/test/feature_test.zig bb4b964c0d91
 tm/zig/test/fh.zig c51d23e2e881
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590

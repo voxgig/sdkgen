@@ -976,7 +976,7 @@ func TestFeatureCache(t *testing.T) {
 			c.res["json"] = func() any { reads++; return want }
 			f := feat.NewCacheFeature()
 			h := fhMake(func(*sdk.Context, string, map[string]any) (any, error) { return c.res, nil },
-				fhF(f, map[string]any{"ttl": 10000, "maxBytes": 100}))
+				fhF(f, map[string]any{"ttl": 10000, "size": map[string]any{"max": 100}}))
 			res, _ := h.utility.Fetcher(h.rootctx, "http://api.test/w/1", map[string]any{"method": "GET"})
 			if reads != c.reads {
 				t.Errorf("%s: read %d times, want %d", c.name, reads, c.reads)
@@ -997,7 +997,7 @@ func TestFeatureCache(t *testing.T) {
 		h := fhMake(func(_ *sdk.Context, url string, _ map[string]any) (any, error) {
 			calls++
 			return fhTexted("\"" + strings.Repeat("x", sizes[strings.TrimPrefix(url, "http://api.test")]-2) + "\""), nil
-		}, fhF(f, map[string]any{"ttl": 10000, "maxBytes": 100}))
+		}, fhF(f, map[string]any{"ttl": 10000, "size": map[string]any{"max": 100}}))
 		for i, c := range []struct {
 			path  string
 			calls int

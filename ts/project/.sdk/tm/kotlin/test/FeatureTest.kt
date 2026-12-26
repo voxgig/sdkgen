@@ -696,7 +696,7 @@ class FeatureTest {
       var seen = 0
       res["json"] = Supplier<Any?> { seen++; want }
       val f = CacheFeature()
-      val h = fhMake({ _, _, _ -> res }, fhF(f, fhMap("ttl", 10000, "maxBytes", 100)))
+      val h = fhMake({ _, _, _ -> res }, fhF(f, fhMap("ttl", 10000, "size", fhMap("max", 100))))
       val out = h.utility.fetcher(h.rootctx, "http://api.test/w/1", fhMap("method", "GET")) as Map<String, Any?>
       assertEquals(reads, seen, "times the json was read: $what")
       assertEquals(want, (out["json"] as Supplier<*>).get(), what)
@@ -714,7 +714,7 @@ class FeatureTest {
     val h = fhMake({ _, url, _ ->
       calls++
       fhTexted("\"" + "x".repeat(sizes[url.replace("http://api.test", "")]!! - 2) + "\"")
-    }, fhF(f, fhMap("ttl", 10000, "maxBytes", 100)))
+    }, fhF(f, fhMap("ttl", 10000, "size", fhMap("max", 100))))
     val steps = listOf(
       Triple("/a", 1, 40L), Triple("/b", 2, 80L),
       // The oldest goes, and the two newest stay.

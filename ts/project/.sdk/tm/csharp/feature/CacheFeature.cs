@@ -161,7 +161,7 @@ public class CacheFeature : BaseFeature
             };
             lock (_lock)
             {
-                if (MaxBytes() < entry.Size)
+                if (SizeMax() < entry.Size)
                 {
                     Bypass++;
                 }
@@ -225,7 +225,7 @@ public class CacheFeature : BaseFeature
     {
         Drop(key);
         var max = FoptInt(_options, "max", 256);
-        while (_order.Count > 0 && (_store.Count >= max || MaxBytes() < Size + entry.Size))
+        while (_order.Count > 0 && (_store.Count >= max || SizeMax() < Size + entry.Size))
         {
             Drop(_order[0]);
         }
@@ -243,9 +243,9 @@ public class CacheFeature : BaseFeature
         }
     }
 
-    private double MaxBytes()
+    private double SizeMax()
     {
-        return FoptNum(_options, "maxBytes", 33554432);
+        return FoptNum(FoptMap(_options, "size"), "max", 33554432);
     }
 
     // The configured ttl capped by the response's Cache-Control; zero when the
@@ -310,7 +310,7 @@ public class CacheFeature : BaseFeature
         }
         var rm = (Dictionary<string, object?>)res!;
         return rm.GetValueOrDefault("unreadable") is not true && Json(rm) &&
-            !(rm.GetValueOrDefault("body") is string text && MaxBytes() < text.Length);
+            !(rm.GetValueOrDefault("body") is string text && SizeMax() < text.Length);
     }
 
     private static bool Json(Dictionary<string, object?> res)

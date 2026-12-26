@@ -730,7 +730,7 @@ public class FeatureTest {
       });
       CacheFeature f = new CacheFeature();
       FhHarness h = fhMake((ctx, url, fetchdef) -> answer,
-          fhF(f, fhMap("ttl", 10000, "maxBytes", 100)));
+          fhF(f, fhMap("ttl", 10000, "size", fhMap("max", 100))));
       Object out = h.utility.fetcher.fetch(h.rootctx, "http://api.test/w/1", fhMap("method", "GET"));
       assertEquals(reads, seen.get(), "times the json was read, of " + res.get("body"));
       assertEquals(want, ((Supplier<Object>) ((Map<String, Object>) out).get("json")).get());
@@ -748,7 +748,7 @@ public class FeatureTest {
     FhHarness h = fhMake((ctx, url, fetchdef) -> {
       calls.incrementAndGet();
       return fhTexted("\"" + "x".repeat(sizes.get(url.replace("http://api.test", "")) - 2) + "\"", null);
-    }, fhF(f, fhMap("ttl", 10000, "maxBytes", 100)));
+    }, fhF(f, fhMap("ttl", 10000, "size", fhMap("max", 100))));
     Object[][] steps = {
       {"/a", 1, 40L}, {"/b", 2, 80L},
       // The oldest goes, and the two newest stay.

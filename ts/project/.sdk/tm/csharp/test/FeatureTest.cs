@@ -1036,7 +1036,7 @@ public class FeatureCacheTest
             var h = Fh.Make((_, _, _) => res, (f, new Dictionary<string, object?>
             {
                 ["ttl"] = 10000,
-                ["maxBytes"] = 100,
+                ["size"] = new Dictionary<string, object?> { ["max"] = 100 },
             }));
             var answer = (Dictionary<string, object?>)h.Utility.Fetcher(h.Rootctx, "http://api.test/w/1",
                 new Dictionary<string, object?> { ["method"] = "GET" })!;
@@ -1064,7 +1064,11 @@ public class FeatureCacheTest
         {
             calls++;
             return Fh.Texted("\"" + new string('x', sizes[url["http://api.test".Length..]] - 2) + "\"");
-        }, (f, new Dictionary<string, object?> { ["ttl"] = 10000, ["maxBytes"] = 100 }));
+        }, (f, new Dictionary<string, object?>
+        {
+            ["ttl"] = 10000,
+            ["size"] = new Dictionary<string, object?> { ["max"] = 100 },
+        }));
         var steps = new (string Path, int Calls, long Size)[]
         {
             ("/a", 1, 40), ("/b", 2, 80),

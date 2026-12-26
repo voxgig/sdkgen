@@ -103,7 +103,7 @@ sub through {
   if ($ttl > 0) {
     my ($snapshot, $data) = _snapshot($res);
     my $size = _cache_size($snapshot);
-    if ($size > $self->_max_bytes) {
+    if ($size > $self->_size_max) {
       $self->_track('bypass');
     }
     else {
@@ -148,7 +148,7 @@ sub _put {
   $self->_drop($key);
   my $max = defined $self->{options}{max} ? $self->{options}{max} : 256;
   while (@{ $self->{order} }
-      && (@{ $self->{order} } >= $max || $self->{size} + $entry->{size} > $self->_max_bytes)) {
+      && (@{ $self->{order} } >= $max || $self->{size} + $entry->{size} > $self->_size_max)) {
     $self->_drop($self->{order}[0]);
   }
   push @{ $self->{order} }, $key;
@@ -165,9 +165,11 @@ sub _drop {
   return;
 }
 
-sub _max_bytes {
+sub _size_max {
   my ($self) = @_;
-  return defined $self->{options}{maxBytes} ? $self->{options}{maxBytes} : 33554432;
+  my $size = $self->{options}{size};
+  my $max = Voxgig::Struct::ismap($size) ? $size->{max} : undef;
+  return defined $max ? $max : 33554432;
 }
 
 # The system's random source where it has one; otherwise Perl's own rand,
@@ -235,7 +237,7 @@ sub _cacheable {
     && Scalar::Util::looks_like_number($status);
   return 0 unless $status >= 200 && $status < 300;
   my $body = $res->{body};
-  return 0 if defined $body && !ref $body && length($body) > $self->_max_bytes;
+  return 0 if defined $body && !ref $body && length($body) > $self->_size_max;
   return _json($res);
 }
 

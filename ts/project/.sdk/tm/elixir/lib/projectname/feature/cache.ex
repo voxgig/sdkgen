@@ -85,7 +85,7 @@ defmodule ProjectName.Feature.Cache do
                     snapshot: :erlang.term_to_binary(S.keep(snap))}
 
           F.locked(f, fn ->
-            if size > max_bytes(opts) do
+            if size > size_max(opts) do
               track(f, "bypass")
             else
               put(f, opts, key, entry)
@@ -131,7 +131,7 @@ defmodule ProjectName.Feature.Cache do
   # Runs under the lock. The oldest entries go first.
   defp put(f, opts, key, entry) do
     {entries, size} =
-      evict(drop(store(f), key), option(opts, "max", 256), max_bytes(opts) - entry.size)
+      evict(drop(store(f), key), option(opts, "max", 256), size_max(opts) - entry.size)
 
     store(f, {entries ++ [{key, entry}], size + entry.size})
   end
@@ -156,7 +156,7 @@ defmodule ProjectName.Feature.Cache do
     end
   end
 
-  defp max_bytes(opts), do: option(opts, "maxBytes", 33_554_432)
+  defp size_max(opts), do: option(S.getprop(opts, "size"), "max", 33_554_432)
 
   defp header_text(nil), do: nil
   defp header_text(v) when is_binary(v), do: v
@@ -265,7 +265,7 @@ defmodule ProjectName.Feature.Cache do
     status = if S.ismap(res), do: S.getprop(res, "status"), else: nil
 
     is_number(status) and status >= 200 and status < 300 and S.getprop(res, "unreadable") != true and
-      json?(res) and byte_size(text(res) || "") <= max_bytes(opts)
+      json?(res) and byte_size(text(res) || "") <= size_max(opts)
   end
 
   defp text(res) do

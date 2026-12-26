@@ -816,7 +816,7 @@ defmodule ProjectName.FeatureTest do
         end)
 
         server = fn _ctx, _url, _fd -> {res, nil} end
-        h = harness([fspec("cache", %{"ttl" => 10000, "maxBytes" => 100})], %{server: server})
+        h = harness([fspec("cache", %{"ttl" => 10000, "size" => %{"max" => 100}})], %{server: server})
         fetcher = S.getprop(h.utility, "fetcher")
         {out, err} = fetcher.(h.rootctx, "http://api.test/w/1", S.jm(["method", "GET"]))
         assert err == nil, what
@@ -838,7 +838,7 @@ defmodule ProjectName.FeatureTest do
           {FH.make_texted("\"" <> String.duplicate("x", long - 2) <> "\""), nil}
         end)
 
-      h = harness([fspec("cache", %{"ttl" => 10000, "maxBytes" => 100})], %{server: server})
+      h = harness([fspec("cache", %{"ttl" => 10000, "size" => %{"max" => 100}})], %{server: server})
       cache = FH.feature(h, "cache")
 
       for {path, wanted, total} <- [

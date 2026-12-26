@@ -138,7 +138,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
       entry.size = sizeOf(snapshot)
       entry.snapshot = snapshot
       synchronized(this.lock) {
-        if (maxBytes() < entry.size) {
+        if (sizeMax() < entry.size) {
           this.bypass++
         } else {
           put(key, entry)
@@ -195,7 +195,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     }
     val rm = res as Map<*, *>
     val text = rm["body"] as? String
-    return rm["unreadable"] != true && json(res) && (text == null || text.length <= maxBytes())
+    return rm["unreadable"] != true && json(res) && (text == null || text.length <= sizeMax())
   }
 
   private fun json(res: Any?): Boolean {
@@ -235,7 +235,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     drop(key)
     val max = FeatureOptions.foptInt(this.options, "max", 256)
     while (this.store.isNotEmpty() &&
-      (this.store.size >= max || maxBytes() < this.size + entry.size)) {
+      (this.store.size >= max || sizeMax() < this.size + entry.size)) {
       drop(this.store.keys.first())
     }
     this.store[key] = entry
@@ -249,7 +249,8 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     }
   }
 
-  private fun maxBytes(): Long = FeatureOptions.foptNum(this.options, "maxBytes", 33554432.0).toLong()
+  private fun sizeMax(): Long =
+    FeatureOptions.foptNum(FeatureOptions.foptMap(this.options, "size"), "max", 33554432.0).toLong()
 
   companion object {
     private val SAFE_METHODS = listOf("GET", "HEAD")

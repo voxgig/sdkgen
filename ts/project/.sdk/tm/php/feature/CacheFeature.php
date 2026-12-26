@@ -93,7 +93,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         if ($ttl > 0) {
             [$snapshot, $data] = self::snapshot($res);
             $size = self::size($snapshot);
-            if ($size > $this->_maxBytes()) {
+            if ($size > $this->_sizeMax()) {
                 $this->_track('bypass');
             } else {
                 $this->_put($key, [
@@ -142,7 +142,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         $this->_drop($key);
         $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 256;
         while (count($this->store) > 0
-            && (count($this->store) >= $max || $this->size + $entry['size'] > $this->_maxBytes())) {
+            && (count($this->store) >= $max || $this->size + $entry['size'] > $this->_sizeMax())) {
             $this->_drop((string)array_key_first($this->store));
         }
         $this->store[$key] = $entry;
@@ -155,9 +155,11 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
         unset($this->store[$key]);
     }
 
-    private function _maxBytes(): int
+    private function _sizeMax(): int
     {
-        return is_numeric($this->options['maxBytes'] ?? null) ? (int)$this->options['maxBytes'] : 33554432;
+        $size = $this->options['size'] ?? null;
+        $max = is_array($size) ? $size['max'] ?? null : null;
+        return is_numeric($max) ? (int)$max : 33554432;
     }
 
     // The configured ttl capped by the response's Cache-Control; zero when
@@ -216,7 +218,7 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             return false;
         }
         $body = $res['body'] ?? null;
-        return !(is_string($body) && strlen($body) > $this->_maxBytes()) && $this->_json($res);
+        return !(is_string($body) && strlen($body) > $this->_sizeMax()) && $this->_json($res);
     }
 
     private function _json(array $res): bool

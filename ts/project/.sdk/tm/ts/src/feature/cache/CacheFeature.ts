@@ -89,7 +89,7 @@ class CacheFeature extends BaseFeature {
       const ttl = cacheLifetime(snapshot.headers,
         null == this._options.ttl ? 5000 : this._options.ttl)
       const size = (snapshot.reads ? snapshot.text : jsonify(snapshot.data, { indent: 0 })).length
-      if (ttl <= 0 || this._maxBytes() < size) {
+      if (ttl <= 0 || this._sizeMax() < size) {
         this._track('bypass')
         return this._replay(snapshot, data)
       }
@@ -211,7 +211,7 @@ class CacheFeature extends BaseFeature {
     this._drop(key)
     const max = null == this._options.max ? 256 : this._options.max
     while (0 < this._store.size &&
-      (max <= this._store.size || this._maxBytes() < this._size + entry.size)) {
+      (max <= this._store.size || this._sizeMax() < this._size + entry.size)) {
       this._drop(this._store.keys().next().value)
     }
     this._store.set(key, entry)
@@ -228,8 +228,8 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  _maxBytes(this: any): number {
-    return null == this._options.maxBytes ? 33554432 : this._options.maxBytes
+  _sizeMax(this: any): number {
+    return this._options.size?.max ?? 33554432
   }
 
 

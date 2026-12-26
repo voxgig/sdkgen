@@ -756,7 +756,7 @@ static void cache_handsOnUnreadWhatItWillNotStore() {
     Value res = c.res;
     auto f = std::make_shared<CacheFeature>();
     auto h = fhMake([res](CtxPtr, const std::string&, const Value&) { return res; },
-                    {FF(f, fhMap({{"ttl", Value(10000)}, {"maxBytes", Value(100)}}))});
+                    {FF(f, fhMap({{"ttl", Value(10000)}, {"size", fhMap({{"max", Value(100)}})}}))});
     Value out = h->utility->fetcher(h->rootctx, "http://api.test/w/1", fhMap({{"method", Value("GET")}}));
     ASSERT_EQ(*seen, c.reads, "times the json was read: " + c.what);
     ASSERT_EQ_VAL(readJson(out), want, c.what);
@@ -774,7 +774,7 @@ static void cache_boundsTheTextOfTheStore() {
     calls++;
     return fhTexted("\"" + std::string(sized(url.substr(std::string("http://api.test").size())) - 2, 'x') + "\"",
                     Value::undef());
-  }, {FF(f, fhMap({{"ttl", Value(10000)}, {"maxBytes", Value(100)}}))});
+  }, {FF(f, fhMap({{"ttl", Value(10000)}, {"size", fhMap({{"max", Value(100)}})}}))});
   struct Step { std::string path; int calls; size_t total; };
   const std::vector<Step> steps = {
     {"/a", 1, 40}, {"/b", 2, 80},

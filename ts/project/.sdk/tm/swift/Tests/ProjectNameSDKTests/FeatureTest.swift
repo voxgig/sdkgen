@@ -894,7 +894,7 @@ final class FeatureCacheTest: XCTestCase {
       res.asMap?.entries["json"] = .nat(counted)
       let f = CacheFeature()
       let server: FetcherFunc = { _, _, _ in res }
-      let h = Fh.make(server, (f, vm(("ttl", .int(10000)), ("maxBytes", .int(100)))))
+      let h = Fh.make(server, (f, vm(("ttl", .int(10000)), ("size", .map(vm(("max", .int(100))))))))
       let answer = try h.utility.fetcher(
         h.rootctx, "http://api.test/w/1", vm(("method", .string("GET"))))
       XCTAssertEqual(seen, reads, what)
@@ -914,7 +914,7 @@ final class FeatureCacheTest: XCTestCase {
       return Fh.texted("\"" + String(repeating: "x", count: size - 2) + "\"")
     }
     let f = CacheFeature()
-    let h = Fh.make(server, (f, vm(("ttl", .int(10000)), ("maxBytes", .int(100)))))
+    let h = Fh.make(server, (f, vm(("ttl", .int(10000)), ("size", .map(vm(("max", .int(100))))))))
     let steps: [(path: String, calls: Int, size: Int)] = [
       ("/a", 1, 40), ("/b", 2, 80),
       // The oldest goes, and the two newest stay.
