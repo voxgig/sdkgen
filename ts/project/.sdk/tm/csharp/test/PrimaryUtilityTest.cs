@@ -13,6 +13,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -1236,8 +1237,8 @@ public class PrimaryUtilityTest
         var authClient = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(setupOpts));
         var authUtility = authClient.GetUtility();
 
-        // The probe asks prepareAuth under the scheme this client was pinned to.
-        var scheme = (setupOpts.GetValueOrDefault("auth") as Dictionary<string, object?>)?.GetValueOrDefault("scheme");
+        // The probe asks prepareAuth under the scheme this client chose.
+        var scheme = SdkOption.Walk(authClient.Options(), TestRunner.PathOf("auth.scheme"));
         runsection("prepareAuth", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], authClient, authUtility);

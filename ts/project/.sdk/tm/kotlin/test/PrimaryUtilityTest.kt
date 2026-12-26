@@ -34,6 +34,7 @@ import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.defaultHttpFetch
 
 @Suppress("UNCHECKED_CAST")
@@ -1068,8 +1069,8 @@ class PrimaryUtilityTest {
     val authClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts!!))
     val authUtility = authClient.getUtility()
 
-    // The probe asks prepareAuth under the scheme this client was pinned to.
-    val scheme = Helpers.toMapAny(setupOpts!!["auth"])?.get("scheme")
+    // The probe asks prepareAuth under the scheme this client chose.
+    val scheme = Option.walk(authClient.options(), RunnerSupport.pathOf("auth.scheme"))
     runsection("prepareAuth", scheme) { args ->
       val ctx = OmniResolver.omniCtx(args[0], authClient, authUtility)
       // The client's own option table, scheme and all.

@@ -361,7 +361,7 @@ tm/cpp/test/netsim_test.cpp b5a5a6598a44
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
 tm/cpp/test/pipeline_test.cpp 41a5f67e7b66
-tm/cpp/test/primary_utility_test.cpp 219c389d1cbe
+tm/cpp/test/primary_utility_test.cpp dacc830ab50e
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
@@ -531,7 +531,7 @@ tm/csharp/test/NetsimTest.cs f42f02d86a0d
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 8bf4a91ace4c
-tm/csharp/test/PrimaryUtilityTest.cs 362a81672279
+tm/csharp/test/PrimaryUtilityTest.cs 16b3402dfc9e
 tm/csharp/test/Runner.cs 7e70024517d6
 tm/csharp/test/SharedConfigTest.cs 679dba883350
 tm/csharp/test/StructUtilityTest.cs 9defb6992ef5
@@ -1227,7 +1227,7 @@ tm/kotlin/test/NetsimTest.kt 3aa713430616
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt ee496680ed03
-tm/kotlin/test/PrimaryUtilityTest.kt ffc565c58583
+tm/kotlin/test/PrimaryUtilityTest.kt 881c363c435e
 tm/kotlin/test/RunnerSupport.kt e319c4ffcef4
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
 tm/kotlin/test/SharedConfigTest.kt 11050d8009a3

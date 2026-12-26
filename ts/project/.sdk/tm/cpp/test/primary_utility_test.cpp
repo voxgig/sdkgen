@@ -126,9 +126,8 @@ static void runsection(const std::string& name, const res::Subject& subject,
       std::cout << "  SKIP [prepareAuth]: " << as_str(authopts) << "\n";
       return;
     }
-    Value scheme = Value::undef();
-    sdktest::lookupAt(authopts, sdktest::pathOf("auth.scheme"), &scheme);
-    auto cred = authCredential(scheme);
+    // The probe asks prepareAuth under the scheme a client of these options chooses.
+    auto cred = authCredential(mapget(sdktest::schemeOf(authopts), "name"));
     if (cred.name.empty()) {
       sdktest::record_fail(name, "prepareAuth placed no credential in headers or query");
       return;
