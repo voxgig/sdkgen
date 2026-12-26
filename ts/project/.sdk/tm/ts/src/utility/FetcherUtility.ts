@@ -6,7 +6,7 @@ import {
   cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
 import { OPTION, featureOption, option } from './OptionUtility'
-import { apiOrigin, bareRefusal, isBare, markBare, originOf } from './OriginUtility'
+import { apiOrigin, bareChecked, isBare, markBare, originOf } from './OriginUtility'
 
 
 // Outside a browser a request without an agent carries the project's
@@ -174,9 +174,9 @@ async function followRedirects(
     }
 
     // A signature covers one request, so a hop is signed afresh while the
-    // chain is on its first origin; once it has left, no hop is signed, and
-    // a bare request never is.
-    left = left || cross
+    // chain stays on the API's origins; once it has left them, no hop is
+    // signed, and a bare request never is.
+    left = left || leaves
     const signer = isBare(def) ? undefined : (ctx.client as any)?._signer
     const signed = left || null == signer ? nextdef : await signer(ctx, next, nextdef)
     await cancelBody(res)
@@ -378,14 +378,12 @@ async function fetcher(
   fetchdef: Record<string, any>
 ): Promise<Response | Error> {
 
-  const bare = isBare(fetchdef)
-  if (bare) {
-    const changed = bareRefusal(ctx, fetchdef)
-    if (changed) {
-      return changed
-    }
-    fetchdef = { ...fetchdef, headers: { ...fetchdef.bare }, credentials: 'omit' }
+  const checked = bareChecked(ctx, fullurl, fetchdef)
+  if (checked instanceof Error) {
+    return checked
   }
+  fetchdef = checked
+  const bare = isBare(fetchdef)
 
   if ('live' !== ctx.client._mode) {
     return ctx.error('fetch_mode_block', 'Request blocked by mode: "' + ctx.client._mode +
@@ -473,7 +471,18 @@ async function bareRequest(ctx: Context, url: string, spec: {
   if (isStream(fetchdef.body)) {
     fetchdef.duplex = 'half'
   }
-  return ctx.utility.fetcher(ctx, url, markBare(fetchdef))
+  const record = markBare(url, fetchdef).bare
+  const calls: any[] = ctx.out.bare = Array.isArray(ctx.out.bare) ? ctx.out.bare : []
+  calls.push(record)
+  try {
+    return await ctx.utility.fetcher(ctx, url, fetchdef)
+  }
+  finally {
+    const at = calls.indexOf(record)
+    if (0 <= at) {
+      calls.splice(at, 1)
+    }
+  }
 }
 
 
