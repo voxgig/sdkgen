@@ -12,6 +12,15 @@ defmodule ProjectName.TransformResponse do
     point = S.getprop(ctx, "point")
     if spec != nil, do: S.setprop(spec, "step", "resform")
 
+    if S.getprop(result, "ok") == true and ProjectName.ResultBody.event_record?(ctx) do
+      S.setprop(result, "resdata", S.getprop(result, "body"))
+      S.getprop(result, "body")
+    else
+      transformed(result, point)
+    end
+  end
+
+  defp transformed(result, point) do
     if result == nil or S.getprop(result, "ok") != true do
       nil
     else

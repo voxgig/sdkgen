@@ -319,6 +319,15 @@ static void answer(int c) {
     for (;;) {
       if (write(c, chunk, 7 + 65536 + 2) <= 0) return;
     }
+  } else if (0 == strcmp(path, "/events")) {
+    // Goes on for seconds, so a client that reads it whole waits for its end.
+    struct timespec pause = { 0, 20000000 };
+    say(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+    for (int i = 0; i < 500; i++) {
+      if (write(c, "b\r\ndata: one\n\n\r\n", 16) <= 0) return;
+      nanosleep(&pause, NULL);
+    }
+    say(c, "0\r\n\r\n");
   } else if (0 == strcmp(path, "/truncated")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
       "{\"short\":");
@@ -781,6 +790,24 @@ int main(void) {
   unreadable = false;
   CHECK(get_bool(res, "unreadable", &unreadable) && unreadable,
     "a JSON document cut short is not read as the part that arrived");
+
+  // An operation reads an event stream no further than limit.buffer, then lets it go.
+  ProjectNameSDK* bounded = projectname_sdk_new(at_path(cmap(3, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false)), "limit", cmap(1, "buffer", v_num(64)))), NULL);
+  CtxSpec events;
+  memset(&events, 0, sizeof(events));
+  events.opname = "load";
+  events.client = bounded;
+  events.utility = sdk_get_utility(bounded);
+  events.point = cmap(1, "response", cmap(1, "kind", v_str("json")));
+  snprintf(url, sizeof(url), "%s/events", base);
+  err = NULL;
+  time_t from = time(NULL);
+  res = http_fetch(make_context_util(events, NULL), url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  bool overflow = false;
+  CHECK(NULL == err && get_bool(res, "overflow", &overflow) && overflow, "an event stream past the bound");
+  CHECK(time(NULL) - from < 5, "an event stream past the bound is let go");
 
   // The failures, each a fetch_transport error.
   snprintf(url, sizeof(url), "http://127.0.0.1:%d/length", closed_port());

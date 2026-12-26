@@ -1,7 +1,14 @@
 
 import { Context, Response, Result } from '../types'
+import { OPTSPEC } from '../Schema'
 
-import { headerValue, isBinaryResponse } from './MediaUtility'
+import { isBytes, toBytes } from './BinaryUtility'
+import {
+  RAW_BODY, headerInteger, headerValue, isBinaryResponse, isEventStream, isStream,
+} from './MediaUtility'
+import { OPTION, option } from './OptionUtility'
+import { getpath } from './StructUtility'
+import { bodyFailure, lengthFailure, numericOption } from './TransferUtility'
 
 
 const PREVIEW_LENGTH = 160
@@ -39,16 +46,17 @@ async function resultBody(ctx: Context): Promise<Result | undefined> {
     }
     else if (response && response.json && null != response.body) {
       try {
-        const json = await response.json()
-        result.body = json
-        result.text = await bodyText(response)
+        const events = eventAnswer(ctx) ? await eventText(ctx, response) : undefined
+        result.body = null == events ? await response.json() : eventBody(events)
+        result.text = events ?? await bodyText(response)
       }
       catch (err: any) {
         if ('SyntaxError' !== err?.name) {
           if (true === ctx.ctrl?.signal?.aborted) {
             throw err
           }
-          result.err = result.err ?? bodyReadError(ctx, result, err)
+          result.err = result.err ??
+            ('response_too_large' === err?.code ? err : bodyReadError(ctx, result, err))
           return result
         }
         result.text = await bodyText(response)
@@ -64,6 +72,162 @@ async function resultBody(ctx: Context): Promise<Result | undefined> {
   }
 
   return result
+}
+
+
+// An event stream where the model gives JSON. A list keeps its error: a
+// stream is no list of records.
+function eventAnswer(ctx: Context): boolean {
+  return null == ctx.result?.err && 'list' !== ctx.op?.name &&
+    'raw' !== ctx.point?.response?.kind &&
+    isEventStream(ctx.result?.status, ctx.response?.headers)
+}
+
+
+// Undefined where the transport offers JSON alone. An event stream need not
+// end, so one the platform holds unread stops at the bound; a transport's own
+// text() may differ from its body, and is asked.
+async function eventText(ctx: Context, response: Response): Promise<string | undefined> {
+  const platform = (globalThis as any).Response?.prototype.text
+  return response.text?.(async (res: any) => readText(ctx,
+    platform === res.text && !res.bodyUsed ? res : { body: await res.text() }))
+}
+
+
+// A server may send JSON under this type: that is read as JSON.
+function eventBody(text: string): any {
+  try {
+    return JSON.parse(text) ?? { [RAW_BODY]: text }
+  }
+  catch (_e) {
+    return { [RAW_BODY]: text }
+  }
+}
+
+
+// Whether the record is an event stream's text, which no response transform reads.
+function eventRecord(ctx: Context): boolean {
+  return eventAnswer(ctx) && 'string' === typeof ctx.result?.body?.[RAW_BODY]
+}
+
+
+// The whole body as text, within the bound.
+async function readText(ctx: Context, response: any): Promise<string> {
+  const bytes = await readBounded(ctx, response, maxBuffer(ctx), 'response_too_large')
+  return new TextDecoder().decode(bytes)
+}
+
+
+function maxBuffer(ctx: Context): number {
+  return numericOption(option(ctx, OPTION['limit.buffer']),
+    numericOption(getpath(OPTSPEC, OPTION['limit.buffer'].path), 16777216))
+}
+
+
+async function cancel(body: any): Promise<void> {
+  try {
+    await body?.cancel?.()
+  }
+  catch (_e) { }
+}
+
+
+function tooLarge(ctx: Context, code: string, max: number, declared?: number): Error {
+  return ctx.error(code, 'response: body ' + (null == declared ? 'is longer than' :
+    'of ' + declared + ' bytes exceeds') + ' ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
+}
+
+
+// The whole body, refused past the bound: by its declared length before a
+// byte is read, else by the count as it arrives. A file is held to its
+// declared length as well, and a failed read of it is the SDK's.
+async function readBounded(ctx: Context, response: any, max: number, code: string,
+  file = false): Promise<Uint8Array> {
+  const body = response?.body
+  const stated = headerInteger(response?.headers, 'content-length')
+  const declared = null === stated ? Infinity : stated
+
+  if (null != declared && max < declared) {
+    await cancel(body)
+    throw tooLarge(ctx, code, max, null === stated ? undefined : declared)
+  }
+
+  const chunks: Uint8Array[] = []
+  let count = 0
+  let refused: any = undefined
+  const take = async (chunk: any) => {
+    const bytes = 'string' === typeof chunk || isBytes(chunk) ? toBytes(chunk) :
+      toBytes(String(chunk))
+    count += bytes.byteLength
+    if (max < count) {
+      throw (refused = tooLarge(ctx, code, max))
+    }
+    const over = file ? lengthFailure(ctx, count, stated ?? undefined, false) : undefined
+    if (null != over) {
+      throw (refused = over)
+    }
+    chunks.push(bytes)
+  }
+
+  try {
+    await readAll(ctx, body, response, take, max, code)
+  }
+  catch (err) {
+    throw file && err !== refused ? bodyFailure(ctx, err, count, stated ?? undefined) : err
+  }
+  const short = file ? lengthFailure(ctx, count, stated ?? undefined, true) : undefined
+  if (null != short) {
+    throw short
+  }
+
+  const out = new Uint8Array(count)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
+}
+
+
+async function readAll(ctx: Context, body: any, response: any, take: (chunk: any) => Promise<void>,
+  max: number, code: string): Promise<void> {
+  if ('undefined' !== typeof ReadableStream && body instanceof ReadableStream) {
+    const reader = body.getReader()
+    try {
+      for (; ;) {
+        const { done, value } = await reader.read()
+        if (done) {
+          break
+        }
+        await take(value)
+      }
+    }
+    catch (err) {
+      await reader.cancel().catch(() => undefined)
+      throw err
+    }
+  }
+  else if (isStream(body)) {
+    for await (const chunk of body) {
+      await take(chunk)
+    }
+  }
+  else if ('undefined' !== typeof Blob && body instanceof Blob) {
+    if (max < body.size) {
+      throw tooLarge(ctx, code, max, body.size)
+    }
+    await take(new Uint8Array(await body.arrayBuffer()))
+  }
+  else if (null != body) {
+    await take(body)
+  }
+  else if ('function' === typeof response?.text) {
+    const text = await response.text()
+    if (null != text) {
+      await take(text)
+    }
+  }
 }
 
 
@@ -177,7 +341,12 @@ function preview(ctx: Context, text: unknown): string {
 
 
 export {
+  cancel,
+  eventRecord,
+  maxBuffer,
   noBody,
+  readBounded,
+  readText,
   resultBody,
   unreadableBody,
 }

@@ -44,6 +44,15 @@ module ProjectNameUtilities
     pair ? pair[1].to_s : ""
   end
 
+  # A server's event stream: text, and no record. A 204 or a 304 has no body.
+  # @param status [Integer]
+  # @param headers [Hash, nil]
+  # @return [Boolean]
+  def self.event_stream?(status, headers)
+    status < 400 && ![204, 304].include?(status) &&
+      "text/event-stream" == header_value(headers, "content-type").split(";").first.to_s.strip.downcase
+  end
+
   # The declared JSON type alone, else every declared type in the model's
   # order; nil when no success response declares a body.
   # Every response type a point declares, in model order.

@@ -10,6 +10,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/result_body.pm"));
 
 package ProjectNameUtilities;
 
@@ -23,6 +24,7 @@ $REGISTRY{transform_response} = sub {
   my $point = $ctx->{point};
   $spec->{step} = 'resform' if $spec;
   return undef if !$result || !$result->{ok};
+  return $result->{resdata} = $result->{body} if is_event_record($ctx);
   my $transform = ProjectNameHelpers::to_map(ProjectNameHelpers::gp($point, 'transform'));
   return undef unless $transform;
   my $resform = ProjectNameHelpers::gp($transform, 'res');

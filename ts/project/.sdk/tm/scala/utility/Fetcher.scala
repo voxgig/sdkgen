@@ -1,6 +1,7 @@
 package SCALAPACKAGE.utility
 
-import java.io.{ByteArrayInputStream, IOException, UncheckedIOException}
+import java.io.{BufferedInputStream, ByteArrayInputStream, FilterInputStream, IOException, InputStream,
+  InputStreamReader, UncheckedIOException}
 import java.net.{InetSocketAddress, ProxySelector, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.{Charset, StandardCharsets}
@@ -10,6 +11,7 @@ import javax.net.ssl.{SSLContext, TrustManager, TrustManagerFactory, X509TrustMa
 import java.util.zip.{GZIPInputStream, Inflater, InflaterInputStream}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.{BiFunction, Function => JFunction, Supplier}
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
@@ -401,12 +403,15 @@ object Fetcher {
       case _ => clientFor(fetchdef, trust).send(reqb.build(), handler)
     }
 
+    // Closed once the answer is whole: the client fails one whose body closes before.
+    val opened = new AtomicReference[InputStream]()
     val resp: HttpResponse[_ <: Object] =
       try {
         if (raw) send(HttpResponse.BodyHandlers.ofInputStream())
-        else send(decodedText())
+        else send(decodedText(ctx, opened))
       }
       catch { case e: Exception => throw new RuntimeException("fetch: " + e.getMessage, e) }
+      finally ResultBody.cancel(opened.get())
 
     val headers = new LinkedHashMap[String, Object]()
     val hit = resp.headers().map().entrySet().iterator()
@@ -459,18 +464,47 @@ object Fetcher {
   // The body as text, as BodyHandlers.ofString reads it, once a gzip or
   // deflate Content-Encoding is undone: HttpClient decodes none, and a server
   // may compress its answer whatever the request asked for.
-  def decodedText(): HttpResponse.BodyHandler[String] = (info: HttpResponse.ResponseInfo) => {
-    val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
-    val charset = charsetOf(info.headers().firstValue("content-type").orElse(""))
-    HttpResponse.BodySubscribers.mapping[Array[Byte], String](
-      HttpResponse.BodySubscribers.ofByteArray(),
-      (bytes: Array[Byte]) =>
-        try new String(decodeBody(bytes, encoding), charset)
-        catch {
-          case e: IOException =>
-            throw new UncheckedIOException(
-              "response body is not valid " + encoding + " data: " + e.getMessage, e)
-        })
+  private def decodedText(ctx: Context, opened: AtomicReference[InputStream]): HttpResponse.BodyHandler[String] =
+    (info: HttpResponse.ResponseInfo) => {
+      val encoding = info.headers().firstValue("content-encoding").orElse("").trim.toLowerCase(java.util.Locale.ROOT)
+      val ctype = info.headers().firstValue("content-type").orElse("")
+      val charset = charsetOf(ctype)
+      if (ctx != null && ctx.point != null &&
+          ResultBody.isEventAnswer(ctx, info.statusCode(), java.util.Map.of("content-type", ctype))) {
+        val max = Media.maxBuffer(ctx)
+        HttpResponse.BodySubscribers.mapping[InputStream, String](
+          HttpResponse.BodySubscribers.ofInputStream(),
+          (in: InputStream) => { opened.set(in); eventText(in, encoding, charset, max) })
+      }
+      else HttpResponse.BodySubscribers.mapping[Array[Byte], String](
+        HttpResponse.BodySubscribers.ofByteArray(),
+        (bytes: Array[Byte]) =>
+          try new String(decodeBody(bytes, encoding), charset)
+          catch {
+            case e: IOException =>
+              throw new UncheckedIOException(
+                "response body is not valid " + encoding + " data: " + e.getMessage, e)
+          })
+    }
+
+  // An event stream need not end: this stops just past the bound, and the
+  // result step refuses the text by what is over. A reader waits for more
+  // where its stream has more available, as an inflater always says it has.
+  private def eventText(in: InputStream, encoding: String, charset: Charset, max: Long): String = {
+    val out = new java.lang.StringBuilder()
+    val chunk = new Array[Char](8192)
+    try {
+      val reader = new InputStreamReader(new FilterInputStream(decodedStream(in, encoding)) {
+        override def available(): Int = 0
+      }, charset)
+      var n = 0
+      while (0 <= n && out.length() <= max) {
+        n = reader.read(chunk)
+        if (0 < n) out.append(chunk, 0, n)
+      }
+    }
+    catch { case e: IOException => throw new UncheckedIOException(e.getMessage, e) }
+    out.toString
   }
 
   private def headerLong(headers: Object, name: String): Long = headers match {
@@ -486,26 +520,28 @@ object Fetcher {
     case _ => -1L
   }
 
-  // A body read as it arrives, a gzip or deflate Content-Encoding undone.
-  private def decodedStream(in: java.io.InputStream, encoding: String): java.io.InputStream =
-    if ("gzip" == encoding || "x-gzip" == encoding) new GZIPInputStream(in)
-    else if ("deflate" == encoding) new InflaterInputStream(in)
-    else in
+  // A body read as it arrives, a gzip or deflate Content-Encoding undone, so
+  // a bound counts the body the caller gets. An empty one is empty. Deflate is
+  // zlib-wrapped, or raw as some servers send it.
+  private def decodedStream(in: InputStream, encoding: String): InputStream = {
+    val gzip = "gzip" == encoding || "x-gzip" == encoding
+    if (!gzip && "deflate" != encoding) return in
+    val buffered = new BufferedInputStream(in)
+    buffered.mark(2)
+    val head = buffered.readNBytes(2)
+    buffered.reset()
+    if (head.isEmpty) buffered
+    else if (gzip) new GZIPInputStream(buffered)
+    else {
+      val zlib = head.length > 1 && (head(0) & 0x0f) == 8 &&
+        (((head(0) & 0xff) << 8) | (head(1) & 0xff)) % 31 == 0
+      new InflaterInputStream(buffered, new Inflater(!zlib))
+    }
+  }
 
-  // Deflate is zlib-wrapped, or raw as some servers send it.
   def decodeBody(bytes: Array[Byte], encoding: String): Array[Byte] = {
-    if (bytes == null || bytes.isEmpty) return if (bytes == null) Array.emptyByteArray else bytes
-    if ("gzip" == encoding || "x-gzip" == encoding) {
-      val in = new GZIPInputStream(new ByteArrayInputStream(bytes))
-      try return in.readAllBytes() finally in.close()
-    }
-    if ("deflate" == encoding) {
-      val zlib = bytes.length > 1 && (bytes(0) & 0x0f) == 8 &&
-        (((bytes(0) & 0xff) << 8) | (bytes(1) & 0xff)) % 31 == 0
-      val in = new InflaterInputStream(new ByteArrayInputStream(bytes), new Inflater(!zlib))
-      try return in.readAllBytes() finally in.close()
-    }
-    bytes
+    val in = decodedStream(new ByteArrayInputStream(if (bytes == null) Array.emptyByteArray else bytes), encoding)
+    try in.readAllBytes() finally in.close()
   }
 
   def charsetOf(contentType: String): Charset = {

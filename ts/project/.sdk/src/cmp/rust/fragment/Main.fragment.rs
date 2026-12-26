@@ -325,7 +325,8 @@ impl ProjectNameSDK {
                 }
             };
 
-            let body_err = if !no_body && getp(&fetched, "unreadable") == Value::Bool(true) {
+            let events = crate::utility::media::is_event_stream(status, &headers);
+            let body_err = if !no_body && !events && getp(&fetched, "unreadable") == Value::Bool(true) {
                 let failed = if (200..300).contains(&status) {
                     None
                 } else {
@@ -346,6 +347,11 @@ impl ProjectNameSDK {
                 _ if no_body => Some(String::new()),
                 Value::Str(text) => Some(text),
                 _ => None,
+            };
+            let json_data = if events && (json_data.is_noval() || json_data.is_null()) {
+                text.clone().map_or(json_data, Value::Str)
+            } else {
+                json_data
             };
 
             let mut out = vec![

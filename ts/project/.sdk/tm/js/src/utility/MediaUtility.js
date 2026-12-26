@@ -43,6 +43,18 @@ function isBinaryResponse(point, type) {
 }
 
 
+// A server's event stream: text, and no record. A 204 or a 304 has no body.
+/**
+ * @param {any} status
+ * @param {any} headers
+ * @returns {boolean}
+ */
+function isEventStream(status, headers) {
+  return status < 400 && 204 !== status && 304 !== status && 'text/event-stream' ===
+    headerValue(headers, 'content-type').split(';')[0].trim().toLowerCase()
+}
+
+
 // A header's value, from a map in any spelling or from a Headers object.
 /**
  * @param {any} headers
@@ -295,6 +307,7 @@ module.exports = {
   declaredMedia,
   headerValue,
   isBinaryResponse,
+  isEventStream,
   isJsonMedia,
   isJsonRequest,
   isRawRequest,

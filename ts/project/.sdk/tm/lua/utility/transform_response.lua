@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
+local response_body = require("utility.response_body")
 
 ---@param ctx ProjectNameContext
 ---@return any
@@ -16,6 +17,11 @@ local function transform_response_util(ctx)
 
   if result == nil or not result.ok then
     return nil
+  end
+
+  if response_body.is_event_record(ctx) then
+    result.resdata = result.body
+    return result.resdata
   end
 
   local transform = helpers.to_map(vs.getprop(point, "transform"))

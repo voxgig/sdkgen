@@ -171,8 +171,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           rawRequestBody(facts) : undefined
         const slot = byteSlot(op, point, slots, rawBody)
 
-        // Only a match has a query: a create, update or patch sends its input as the body,
-        // but for one through a slot's handle.
+        // Only a match has a query: a create, update or patch has one through a slot's handle alone.
         const queryArgs = BODY_OPS.includes(op) && null == slot ? [] :
           (point.g?.query || [])
             .filter((arg: any) => undefined !== selected[arg.n] &&

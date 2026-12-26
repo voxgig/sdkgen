@@ -152,7 +152,7 @@ defmodule ${Name}.HeapTest do
       seen
     else
       case :ets.lookup(:vox_struct_heap, id) do
-        [{_, contents, _}] -> reach(contents, MapSet.put(seen, id))
+        [row] -> reach(elem(row, 1), MapSet.put(seen, id))
         _ -> seen
       end
     end
@@ -169,8 +169,11 @@ defmodule ${Name}.HeapTest do
 
   defp reach(_, seen), do: seen
 
-  defp rows_since(mark),
-    do: MapSet.new(:ets.select(:vox_struct_heap, [{{:"$1", :_, :_}, [{:>, :"$1", mark}], [:"$1"]}]))
+  # A row starts with its id and its contents, whatever the library puts after them.
+  defp rows_since(mark) do
+    any = fn size -> put_elem(Tuple.duplicate(:_, size), 0, :"$1") end
+    MapSet.new(:ets.select(:vox_struct_heap, for(n <- 3..4, do: {any.(n), [{:>, :"$1", mark}], [:"$1"]})))
+  end
 
   defp mark, do: :erlang.unique_integer([:positive, :monotonic])
 

@@ -19,6 +19,11 @@ func transformResponseUtil(ctx *core.Context) any {
 		return nil
 	}
 
+	if eventRecord(ctx) {
+		result.Resdata = result.Body
+		return result.Resdata
+	}
+
 	transform := core.ToMapAny(vs.GetProp(point, "transform"))
 	if transform == nil {
 		return nil

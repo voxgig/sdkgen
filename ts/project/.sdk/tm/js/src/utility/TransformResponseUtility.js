@@ -1,3 +1,5 @@
+const { eventRecord } = require('./ResultBodyUtility')
+
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
 /**
@@ -22,7 +24,8 @@ function transformResponse(ctx) {
 
   try {
     const resform = point.transform.res
-    const resdata = isfunc(resform) ? resform(ctx) : transform(ctx.result, resform)
+    const resdata = eventRecord(ctx) ? result.body :
+      isfunc(resform) ? resform(ctx) : transform(ctx.result, resform)
     result.resdata = resdata
     return resdata
   }

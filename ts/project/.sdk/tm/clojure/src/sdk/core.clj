@@ -1039,6 +1039,13 @@
 (defn binary-response? [point media]
   (or (true? (mget (mget point "response") "binary")) (not (text-media? media))))
 
+(declare essence header)
+
+;; A server's event stream: text, and no record. A 204 or a 304 has no body.
+(defn event-stream? [status headers]
+  (and (number? status) (< status 400) (not (contains? #{204 304} (long status)))
+       (= "text/event-stream" (essence (header headers "content-type")))))
+
 ;; The declared JSON type alone, else every declared type in the model's
 ;; order; nil when no success response declares a body.
 (defn accept-of [point]
@@ -2518,7 +2525,39 @@
 
 (declare json-body)
 
-(declare header cancel-body error-preview)
+(declare cancel-body error-preview read-text text-record)
+
+;; An event stream where the model gives JSON. A list keeps its error: a
+;; stream is no list of records.
+(defn- event-answer? [ctx status headers]
+  (and (not= "list" (op-name (oget ctx :op)))
+       (not= "raw" (vs/getprop (vs/getprop (oget ctx :point) "response") "kind"))
+       (event-stream? status headers)))
+
+;; An event stream's text as the record. JSON sent under this type is read as
+;; JSON. A stream is read once, so its text comes first.
+(defn- read-events [ctx response result]
+  (let [streamed (some? (oget response :stream))
+        body (oget response :body)
+        json (when-not streamed (oget response :json))
+        given (when json (try (json) (catch Exception _ nil)))]
+    (if (some? given)
+      (do (oset! result :body given)
+          (when (string? body) (oset! result :text body)))
+      (let [[text err] (read-text ctx response)
+            parsed (when (and streamed (nil? err)) (try (json-parse text) (catch Exception _ nil)))]
+        (if err
+          (oset! result :err err)
+          (do (oset! result :body (if (some? parsed) parsed (text-record text)))
+              (oset! result :text text)))))))
+
+;; Whether the record is an event stream's text, which no response transform
+;; reads.
+(defn- event-record? [ctx]
+  (let [response (oget ctx :response) result (oget ctx :result)]
+    (and response
+         (string? (mget (oget result :body) RAW-BODY))
+         (event-answer? ctx (oget result :status) (oget response :headers)))))
 
 (defn u-result-body
   "Reads the response body onto the result. ctx: the context atom. Returns
@@ -2526,11 +2565,19 @@
   [ctx]
   (let [response (oget ctx :response) result (oget ctx :result)
         raw (get (uget ctx :codec) "raw")]
-    (if (and result response (fn? raw)
-             (= "raw" (vs/getprop (vs/getprop (oget ctx :point) "response") "kind"))
-             (nil? (oget result :err)) (nil? (oget response :err))
-             (number? (oget result :status)) (< (oget result :status) 400))
+    (cond
+      (and result response (fn? raw)
+           (= "raw" (vs/getprop (vs/getprop (oget ctx :point) "response") "kind"))
+           (nil? (oget result :err)) (nil? (oget response :err))
+           (number? (oget result :status)) (< (oget result :status) 400))
       (raw ctx)
+
+      (and result response (nil? (oget result :err))
+           (or (some? (oget response :stream)) (some? (oget response :body)))
+           (event-answer? ctx (oget result :status) (oget response :headers)))
+      (read-events ctx response result)
+
+      :else
       (do (when (and result response (number? (oget result :status)) (<= 400 (oget result :status))
                      (some? (oget response :stream))
                      (binary-response? (oget ctx :point) (header (oget response :headers) "content-type")))
@@ -2582,19 +2629,22 @@
   [ctx]
   (let [spec (oget ctx :spec) result (oget ctx :result) point (oget ctx :point)]
     (when spec (oset! spec :step "resform"))
-    (if (or (nil? result) (not (oget result :ok))) nil
-        (let [transform (to-map (vs/getprop point "transform"))]
-          (if (nil? transform) nil
-              (let [resform (vs/getprop transform "res")]
-                (if (nil? resform) nil
-                    (let [resdata (vs/transform
-                                   (vs/jm "ok" (oget result :ok) "status" (oget result :status)
-                                          "statusText" (oget result :status-text) "headers" (oget result :headers)
-                                          "body" (oget result :body) "err" (oget result :err)
-                                          "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
-                                   resform)]
-                      (oset! result :resdata resdata)
-                      resdata))))))))
+    (cond
+      (or (nil? result) (not (oget result :ok))) nil
+      (event-record? ctx) (oset! result :resdata (oget result :body))
+      :else
+      (let [transform (to-map (vs/getprop point "transform"))]
+        (if (nil? transform) nil
+            (let [resform (vs/getprop transform "res")]
+              (if (nil? resform) nil
+                  (let [resdata (vs/transform
+                                 (vs/jm "ok" (oget result :ok) "status" (oget result :status)
+                                        "statusText" (oget result :status-text) "headers" (oget result :headers)
+                                        "body" (oget result :body) "err" (oget result :err)
+                                        "resdata" (oget result :resdata) "resmatch" (oget result :resmatch))
+                                 resform)]
+                    (oset! result :resdata resdata)
+                    resdata))))))))
 
 (defn u-make-response
   "Runs the response hooks and reads the response. ctx: the context atom.
@@ -2854,6 +2904,71 @@
     (when (fn? c) (try (c) (catch Throwable _ nil)))
     (when (instance? java.io.Closeable in) (try (.close ^java.io.Closeable in) (catch Throwable _ nil)))
     nil))
+
+(defn- body-too-large [ctx code max declared]
+  (ctx-error ctx code (str "response: body " (if (nil? declared) "is longer than" (str "of " declared " bytes exceeds"))
+                           " " (:path (OPTION "limit.buffer")) " (" max " bytes)")))
+
+;; The transport's bytes where it kept them beside the text it decoded; a
+;; body that arrives in chunks is a stream or a sequence of chunks.
+(defn- body-chunks [response]
+  (let [read (oget response :bytes)
+        stream (oget response :stream)
+        body (cond (some? stream) stream (fn? read) (read) :else (oget response :body))]
+    (cond
+      (nil? body) []
+      (bytes? body) [body]
+      (string? body) [(.getBytes ^String body "UTF-8")]
+      (instance? java.io.InputStream body)
+      (let [^java.io.InputStream in body
+            step (fn step [] (lazy-seq (let [buf (byte-array 8192) n (.read in buf)]
+                                         (when (pos? n) (cons (java.util.Arrays/copyOf buf n) (step))))))]
+        (step))
+      ;; One chunk at a time: a chunked seq would pull past the bound.
+      :else ((fn step [cs] (lazy-seq (when-let [cs (seq cs)]
+                                       (let [c (first cs)]
+                                         (cons (if (bytes? c) c (.getBytes (str c) "UTF-8")) (step (rest cs)))))))
+             body))))
+
+;; [bytes nil] or [nil err]: refused by the declared length before a byte is
+;; pulled, else by the count as it arrives. A file (`strict`) is also held to
+;; its declared length, and a read that fails is truncated.
+(defn read-bounded
+  ([ctx response max code] (read-bounded ctx response max code false))
+  ([ctx response max code strict]
+   (let [declared (header-integer (oget response :headers) "content-length")
+         length (when (and strict (integer? declared)) declared)]
+     (cond
+       (= :unfit declared)
+       (do (cancel-body response) [nil (ctx-error ctx code "response: body declares a length that does not fit a safe integer")])
+
+       (and (integer? declared) (< max declared))
+       (do (cancel-body response) [nil (body-too-large ctx code max declared)])
+
+       :else
+       (let [out (java.io.ByteArrayOutputStream.)
+             pull (fn [cs n] (try [(seq cs) nil]
+                                  (catch Throwable e [nil (body-failure ctx e n length)])))]
+         (loop [cs (body-chunks response) n 0]
+           (let [[s err] (pull cs n)]
+             (cond
+               err (do (cancel-body response) [nil err])
+               s (let [^bytes c (first s)
+                       n (+ n (alength c))]
+                   (cond
+                     (length-failure ctx n length false) (do (cancel-body response) [nil (length-failure ctx n length false)])
+                     (< max n) (do (cancel-body response) [nil (body-too-large ctx code max nil)])
+                     :else (do (.write out c 0 (alength c)) (recur (rest s) n))))
+               :else (if-let [e (length-failure ctx n length true)]
+                       [nil e]
+                       [(.toByteArray out) nil])))))))))
+
+;; The whole body as text, within the bound: [text nil] or [nil err].
+(defn read-text [ctx response]
+  (let [[bs err] (read-bounded ctx response (buffer-max ctx) "response_too_large")]
+    (if err [nil err] [(String. ^bytes bs "UTF-8") nil])))
+
+(defn text-record [text] (vs/jm RAW-BODY text))
 
 (defn- input-chunks [^java.io.InputStream in]
   (lazy-seq

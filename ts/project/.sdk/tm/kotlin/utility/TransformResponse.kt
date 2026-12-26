@@ -15,6 +15,11 @@ fun transformResponse(ctx: Context): Any? {
     return null
   }
 
+  if (ResultBody.isEventRecord(ctx)) {
+    result.resdata = result.body
+    return result.resdata
+  }
+
   val transform = Helpers.toMapAny(Struct.getprop(ctx.point, "transform"))
     ?: return null
 

@@ -3,7 +3,7 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
-import SCALAPACKAGE.utility.{OptionUtility, PrepareHeaders}
+import SCALAPACKAGE.utility.{Media, OptionUtility, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -329,15 +329,19 @@ abstract class SdkClient(options0: JMap[String, Object]) {
           case _ =>
         }
         val noBody = status == 204 || status == 304 || "0" == contentLength
+        val events = Media.isEventStream(status, headers)
 
         var jsonData: Object = null
         var bodyErr: RuntimeException = null
         if (!noBody) {
           Struct.getprop(fm, "json") match {
-            case jf: Supplier[_] => jsonData = jf.asInstanceOf[Supplier[Object]].get()
+            case jf: Supplier[_] =>
+              jsonData =
+                try jf.asInstanceOf[Supplier[Object]].get()
+                catch { case _: RuntimeException if events => null }
             case _ =>
           }
-          if (java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable")) {
+          if (java.lang.Boolean.TRUE == Struct.getprop(fm, "unreadable") && !events) {
             val failed = if (status >= 200 && status < 300) null else ctx.makeError(
               "request_status", "request: " + status + ": " + Struct.getprop(fm, "statusText"))
             bodyErr = Response.unreadableBody(ctx, status, headers, Struct.getprop(fm, "body"),
@@ -352,7 +356,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         // Bytes are not text: decoding them would invent characters.
         val text: Object = if (noBody) "" else Struct.getprop(fm, "body")
         val bytes = Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))
-        if (text.isInstanceOf[String] && !bytes) out.put("text", text)
+        if (text.isInstanceOf[String] && !bytes) {
+          out.put("text", text)
+          if (events && jsonData == null) out.put("data", text)
+        }
         if (bodyErr != null) out.put("err", cleanErr(ctx, bodyErr))
         out
       case _ =>

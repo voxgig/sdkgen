@@ -19,10 +19,11 @@ class Response {
 
 
 // The body as the transport read it, once; undefined where it offers no text.
+// The first caller may read it itself, to a bound of its own.
 function readText(resmap) {
   let read
   return 'function' === typeof resmap.text ?
-    () => read = read || Promise.resolve(resmap.text()) :
+    (reader) => read = read || Promise.resolve(null == reader ? resmap.text() : reader(resmap)) :
     async () => undefined
 }
 

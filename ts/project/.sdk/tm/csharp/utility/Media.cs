@@ -18,6 +18,13 @@ public static partial class SdkUtility
         return m == "application/json" || m == "text/json" || m.EndsWith("+json", StringComparison.Ordinal);
     }
 
+    // A server's event stream: text, and no record. A 204 or a 304 has no body.
+    internal static bool IsEventStream(int status, object? headers)
+    {
+        return status < 400 && 204 != status && 304 != status &&
+            "text/event-stream" == Essence(Response.HeaderValue(headers, "content-type"));
+    }
+
     // Every response type a point declares, in model order.
     internal static List<string> DeclaredMedia(object? point)
     {

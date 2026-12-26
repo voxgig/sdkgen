@@ -269,6 +269,7 @@ class ProjectNameSDK
       # skip JSON parsing — calling json() on an empty body errors.
       content_length = headers.is_a?(Hash) ? headers["content-length"] : nil
       no_body = status == 204 || status == 304 || content_length.to_s == "0"
+      events = ProjectNameUtilities.event_stream?(status, headers)
 
       json_data = nil
       body_err = nil
@@ -282,7 +283,7 @@ class ProjectNameSDK
             json_data = nil
           end
         end
-        if true == ProjectNameStruct.getprop(fetched, "unreadable")
+        if true == ProjectNameStruct.getprop(fetched, "unreadable") && !events
           failed = status >= 200 && status < 300 ? nil : ctx.make_error("request_status",
             "request: #{status}: #{ProjectNameStruct.getprop(fetched, 'statusText')}")
           body_err = ProjectNameUtilities::UnreadableBody.call(ctx, status, headers,
@@ -301,6 +302,7 @@ class ProjectNameSDK
       if text.is_a?(String) &&
           !ProjectNameUtilities.binary_response?(nil, ProjectNameUtilities.header_value(headers, "content-type"))
         out["text"] = text
+        out["data"] = ProjectNameUtilities.body_text(text) if events && json_data.nil?
       end
       out["err"] = utility.clean.call(ctx, body_err) unless body_err.nil?
       return out

@@ -431,7 +431,7 @@ sub _send_once {
   my $json_body;
   my $unreadable = 0;
   if (defined $content && $content =~ /\S/) {
-    my $parsed = eval { $json_body = Voxgig::Struct::parse_json($content); 1 };
+    my $parsed = eval { local $SIG{__WARN__} = sub { }; $json_body = Voxgig::Struct::parse_json($content); 1 };
     $unreadable = 1 unless $parsed;
   }
   my $captured = $json_body;

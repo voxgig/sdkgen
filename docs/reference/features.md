@@ -760,7 +760,7 @@ request was answered within `ttl` milliseconds. Only successful (2xx)
 responses to cacheable methods are stored. A body that is not JSON is never
 stored: it passes through, so the operation raises the same
 `response_content_type` or `response_json_invalid` error it raises without
-the cache.
+the cache, or gives the text of an event stream.
 
 The store is bounded twice, by its number of entries (`max`) and by the
 text of the bodies it holds (`size.max`). An answer that would pass either
@@ -1483,6 +1483,11 @@ and an empty list yields none, without error.
 `callopts.signal`, which cancels the request as well as ending the
 iteration. It sends no request body of its own: a `body` in `callopts` is
 not read.
+
+What the feature streams is the records of an answer that has arrived. It
+reads no event stream from a server: an answer of the type
+`text/event-stream` gives its whole text at once, as
+[Event streams](./model.md#event-streams) describes.
 
 ## `rbac`
 

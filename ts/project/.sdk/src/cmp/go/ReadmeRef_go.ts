@@ -1,7 +1,7 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, fieldsComment, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import {
-  ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
+  ReadmeRefEvents, ReadmeRefFeatures, ReadmeRefFieldUse, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers,
 } from '@voxgig/sdkgen'
 
 import {
@@ -181,6 +181,13 @@ same parameters as \`Direct()\`.
 **Returns:** \`(map[string]any, error)\`
 
 `)
+
+
+    ReadmeRefEvents({
+      target,
+      data: '`Data()`, since the model\nstruct that a `...Typed` variant returns need not name the key',
+      direct: '`Direct()`',
+    })
 
 
     publishedEntities.map((ent: any) => {

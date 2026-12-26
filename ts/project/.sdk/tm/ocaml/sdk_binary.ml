@@ -365,6 +365,73 @@ let item_text (v : value) : string =
   | Bool b -> if b then "true" else "false"
   | _ -> json_encode v
 
+let default_max_buffer = 16777216
+
+let max_buffer (ctx : ctx) : int =
+  let limit = Sdk_option.entry "limit.buffer" in
+  numeric_option (Sdk_option.option ctx limit)
+    (numeric_option (Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys) default_max_buffer)
+
+let body_too_large (code : string) (max : int) (declared : int option) : exn =
+  Body_error (mk_error code
+                ("response: body " ^
+                 (match declared with
+                  | Some n -> "of " ^ string_of_int n ^ " bytes exceeds"
+                  | None -> "is longer than") ^
+                 " " ^ Sdk_option.path "limit.buffer" ^ " (" ^ string_of_int max ^ " bytes)"))
+
+(* What system.fetch returned as the body: a string, a list of chunks, or a
+ * reader called for each next chunk until it answers none. Refused past the
+ * bound by its declared length before a chunk is taken, else by the count.
+ * A file is held to its declared length as well, and a failed read of it is
+ * the SDK's. *)
+let read_bounded ?(file = false) (response : response) (max : int) (code : string) : string =
+  let stated = header_integer response.rs_headers "content-length" in
+  (match stated with
+   | Unfit -> cancel_response response; raise (body_too_large code max None)
+   | Declared n when max < n -> cancel_response response; raise (body_too_large code max (Some n))
+   | _ -> ());
+  let length = match stated with Declared n -> Some n | _ -> None in
+  let out = Buffer.create 256 in
+  let refusal = ref None in
+  let fail e = refusal := Some e; raise e in
+  let take chunk =
+    let bytes = match chunk with Str s -> s | v -> item_text v in
+    if max < Buffer.length out + String.length bytes then fail (body_too_large code max None);
+    Buffer.add_string out bytes;
+    if file then
+      match length_failure (Buffer.length out) length false with
+      | Some e -> fail (Body_error e)
+      | None -> () in
+  (try
+     match (match response.rs_stream with Func _ as f -> f | _ -> response.rs_body) with
+     | Noval | Null -> ()
+     | List r -> List.iter take !r
+     | Func _ as reader ->
+       let rec loop () =
+         match call_vfn reader Noval with
+         | Noval | Null -> ()
+         | chunk -> take chunk; loop () in
+       loop ()
+     | v -> take v
+   with e ->
+     cancel_response response;
+     match !refusal with
+     | Some r when r == e -> raise e
+     | _ when file -> raise (Body_error (body_failure e (Buffer.length out) length))
+     | _ -> raise e);
+  if file then
+    (match length_failure (Buffer.length out) length true with
+     | Some e -> raise (Body_error e)
+     | None -> ());
+  Buffer.contents out
+
+(* The whole body as text, within the bound. *)
+let read_text (ctx : ctx) (response : response) : value =
+  Str (read_bounded response (max_buffer ctx) "response_too_large")
+
+let text_record (text : value) : value = jo [(raw_body_key, text)]
+
 (* The values a form or multipart body carries, in wire order: the fields the
  * model declares, in its order, then any other key of the data, in code
  * point order. An array repeats its field per item, or is one value joined
