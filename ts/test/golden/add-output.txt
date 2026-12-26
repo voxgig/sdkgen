@@ -612,7 +612,7 @@ src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts 984eaee1f1c7
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
-src/cmp/elixir/TestHeap_elixir.ts b980eb9a075b
+src/cmp/elixir/TestHeap_elixir.ts 4c2d36283fda
 src/cmp/elixir/Test_elixir.ts 040d2a29b389
 src/cmp/elixir/Wording_elixir.ts c063f7a496b1
 src/cmp/elixir/app_elixir.ts dd25f7267ad8
