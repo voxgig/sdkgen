@@ -2020,7 +2020,9 @@ fn let_go_by_the_retry(wire: &Wire) -> String {
             if w.istoken(&url) {
                 return call_vfn(&inner, arg);
             }
-            asked.borrow_mut().push((url.trim_start_matches(BASE).to_string(), released.borrow().clone()));
+            let path = url.trim_start_matches(BASE);
+            let path = path.split('?').next().unwrap_or(path).to_string();
+            asked.borrow_mut().push((path, released.borrow().clone()));
             let out = call_vfn(&inner, arg);
             let n = released.borrow().len();
             released.borrow_mut().push(0);
@@ -2029,15 +2031,24 @@ fn let_go_by_the_retry(wire: &Wire) -> String {
             out
         })
     };
-    let client = sdk_with(
-        wire,
-        vec![
-            ("name", Value::str("refresh_token")),
-            providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
-            exchange(vec![]),
-        ],
-        vec![("system", jo(vec![("fetch", fetch)]))],
-    );
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+        ("base", Value::str(BASE)),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
+        ("system", jo(vec![("fetch", fetch)])),
+        (
+            "feature",
+            jo(vec![(
+                "secrets",
+                jo(vec![
+                    ("active", Value::Bool(true)),
+                    ("name", Value::str("refresh_token")),
+                    providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
+                    exchange(vec![]),
+                ]),
+            )]),
+        ),
+    ])))
+    .unwrap();
     let rootctx = client.get_root_ctx();
     let utility = rootctx.util();
     let ctx = utility.make_context(
