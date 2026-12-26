@@ -150,6 +150,7 @@ class ProjectNameSDK {
       opname: 'prepare',
       ctrl: directCtrl(fetchargs),
     }, this._rootctx)
+    ctx.out.direct = { query: fetchargs.query, path: fetchargs.path }
 
     const method = String(fetchargs.method || 'GET').toUpperCase()
 
@@ -166,7 +167,7 @@ class ProjectNameSDK {
       path: fetchargs.path || '',
       method,
       params: directParams(ctx, fetchargs.path, fetchargs.params),
-      query: fetchargs.query || {},
+      query: { ...fetchargs.query },
       headers: prepareHeaders(ctx),
       body: fetchargs.body,
       step: 'start',
@@ -228,6 +229,7 @@ class ProjectNameSDK {
       opname: 'direct',
       ctrl: directCtrl(fetchargs),
     }, this._rootctx)
+    ctx.out.direct = { query: fetchargs?.query, path: fetchargs?.path }
 
     try {
       if (true === fetchdef.signal?.aborted) {

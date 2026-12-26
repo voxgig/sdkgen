@@ -8,13 +8,14 @@ package sdktest
 import (
 	"encoding/base64"
 	"fmt"
-	"maps"
 	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	vs "github.com/voxgig/struct"
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
@@ -880,15 +881,54 @@ func spellings(name string) []string {
 	return []string{lower, strings.ToUpper(lower[:1]) + lower[1:]}
 }
 
-// The values a request carries under a header name, however it is spelled.
-func valuesOf(headers map[string]any, name string) []string {
-	found := []string{}
-	for key, value := range headers {
-		if strings.EqualFold(key, name) {
-			found = append(found, fmt.Sprint(value))
+// Each header of a request, by lower-cased name, a name spelled twice joined.
+func lowered(fetchdef map[string]any) map[string]string {
+	given := core.ToMapAny(fetchdef["headers"])
+	out := map[string]string{}
+	for _, key := range vs.KeysOf(given) {
+		name, value := strings.ToLower(key), fmt.Sprint(given[key])
+		if prior, has := out[name]; has {
+			value = prior + ", " + value
 		}
+		out[name] = value
 	}
-	return found
+	return out
+}
+
+func whereOf(scheme map[string]any) string {
+	if where, _ := core.ToMapAny(scheme["auth"])["in"].(string); "" != where {
+		return where
+	}
+	return "header"
+}
+
+// The config omits the name where it is the default.
+func nameOf(scheme map[string]any) string {
+	if name, _ := core.ToMapAny(scheme["auth"])["name"].(string); "" != name {
+		return name
+	}
+	return "Authorization"
+}
+
+func schemeAt(where string, name string) map[string]any {
+	return map[string]any{"auth": map[string]any{"in": where, "name": name}}
+}
+
+// The options that set a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+func ways(scheme map[string]any, value string) []map[string]any {
+	name := nameOf(scheme)
+	switch whereOf(scheme) {
+	case "query":
+		return []map[string]any{{"params": map[string]any{name: value}}}
+	case "cookie":
+		name, value = "cookie", "theme=dark; "+name+"="+value
+	}
+	out := []map[string]any{}
+	for _, header := range spellings(name) {
+		out = append(out, map[string]any{"headers": map[string]any{header: value}})
+	}
+	return out
 }
 
 // What the first set is refused without (`credential`) and the options that
@@ -959,13 +999,7 @@ func TestConstructionKeyless(t *testing.T) {
 
 	var sent []keylessRequest
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
-		headers := map[string]string{}
-		if given, ok := fetchdef["headers"].(map[string]any); ok {
-			for name, value := range given {
-				headers[strings.ToLower(name)] = fmt.Sprint(value)
-			}
-		}
-		sent = append(sent, keylessRequest{url: fullurl, headers: headers})
+		sent = append(sent, keylessRequest{url: fullurl, headers: lowered(fetchdef)})
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
@@ -1052,46 +1086,9 @@ func TestConstructionKeyless401(t *testing.T) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
-	// The headers the transport was given last, as spelled.
-	given := map[string]any{}
-	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
-		given = maps.Clone(core.ToMapAny(fetchdef["headers"]))
-		return map[string]any{"status": 401, "statusText": "Unauthorized",
-			"headers": map[string]any{"content-type": "application/json"},
-			"json":    func() any { return map[string]any{} }}, nil
-	})
-	point := map[string]any{"parts": []any{}, "args": map[string]any{"params": []any{}},
-		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
-
 	answer := func(set map[string]any) string {
 		t.Helper()
-		opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
-		for name, value := range set {
-			opts[name] = value
-		}
-		client, err := sdk.NewProjectNameSDK(atPath(opts))
-		if nil != err {
-			t.Fatalf("%v: expected a client, got %v", set, err)
-		}
-		utility := client.GetUtility()
-		ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point}, client.GetRootCtx())
-		if _, err := utility.MakeSpec(ctx); nil != err {
-			t.Fatal(err)
-		}
-		if _, err := utility.MakeRequest(ctx); nil != err {
-			t.Fatal(err)
-		}
-		if _, err := utility.MakeResponse(ctx); nil != err {
-			t.Fatal(err)
-		}
-		perr, _ := ctx.Result.Err.(*sdk.ProjectNameError)
-		if nil == perr || "request_status" != perr.Code {
-			t.Fatalf("%v: expected a request_status error, got %#v", set, ctx.Result.Err)
-		}
-		if 401 != ctx.Result.Status {
-			t.Fatalf("%v: expected status 401, got %d", set, ctx.Result.Status)
-		}
-		return perr.Msg
+		return answer401(t, set, nil, nil).said
 	}
 
 	bare := "request: 401: Unauthorized"
@@ -1158,52 +1155,42 @@ func TestConstructionKeyless401(t *testing.T) {
 		return
 	}
 
-	// The caller's own header under the scheme's name, in lower case and with its
-	// first letter upper case: it goes out where the client places no credential
-	// and gives way to the one it places, one header either way, and the refusal
-	// names no option. A set of several schemes has no one name.
-	first := core.SetSchemes(firstSet())
-	lone := nil == firstSet() || 1 == len(first)
-	var auth map[string]any
-	if 0 < len(first) {
-		auth = core.ToMapAny(first[0]["auth"])
+	// What the caller sets under the scheme's name goes out where the client
+	// places no credential and gives way to the one it places, once either way,
+	// and the refusal names no option. A set of several schemes has no one name.
+	scheme := map[string]any{"auth": options["auth"]}
+	schemes := core.SetSchemes(firstSet())
+	if 0 < len(schemes) {
+		scheme = schemes[0]
 	}
-	if nil == auth {
-		auth, _ = options["auth"].(map[string]any)
-	}
-	name, _ := auth["name"].(string)
-	where, _ := auth["in"].(string)
-	// The config omits the name where it is the default.
-	if "" == name && 0 < len(needs) {
-		name = "authorization"
-	}
-	lower := strings.ToLower(name)
-	if !lone || ("" != where && "header" != where) || "" == lower {
-		fmt.Println("keyless: 401 with the caller's own header: none, the scheme places no header")
+	if 1 < len(schemes) || (nil == core.ToMapAny(scheme["auth"])["name"] && 0 == len(needs)) {
+		fmt.Println("keyless: 401 with the caller's own credential: none, the first set has no one name")
 		return
 	}
 	sent, replaced, read := 0, 0, 0
-	for _, own := range spellings(lower) {
-		for _, options := range []map[string]any{{}, {"auth": map[string]any{"active": false}}, set} {
-			said := answer(merged(options, map[string]any{"headers": map[string]any{own: "OWN01"}}))
-			values := valuesOf(given, lower)
-			keyed := 0 < len(options) && nil == options["auth"]
-			if 1 != len(values) || keyed == ("OWN01" == values[0]) {
-				t.Fatalf("%s with %v: %v", own, options, given)
-			}
-			if keyed {
+	for _, way := range ways(scheme, "OWN01") {
+		for i, options := range []map[string]any{{}, authOff(), set} {
+			got := answer401(t, merged(options, way), scheme, nil)
+			value := carried(got.wire, scheme)
+			if 2 == i {
+				if "" == value || strings.Contains(value, "OWN01") || strings.Contains(value, ", ") {
+					t.Fatalf("%v with %v: %+v", way, options, got.wire)
+				}
 				replaced++
 			} else {
+				if "OWN01" != value {
+					t.Fatalf("%v with %v: %+v", way, options, got.wire)
+				}
 				sent++
 			}
-			if bare != said {
-				t.Fatalf("%s with %v: %q", own, options, said)
+			if bare != got.said {
+				t.Fatalf("%v with %v: %q", way, options, got.said)
 			}
 			read++
 		}
 	}
-	fmt.Printf("keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d\n",
-		sent, replaced, read)
+	fmt.Printf("keyless: 401 with the caller's own %s: sent %d, replaced %d, bare %d\n",
+		whereOf(scheme), sent, replaced, read)
 }
 
 // The options a client of this SDK's own config makes, where the generator
@@ -1306,13 +1293,20 @@ func buildable(set map[string]any) bool {
 	return !setSigns(set) || generated("hmac") || 0 == len(setList(set, "credential"))
 }
 
-// The message of a request the server refused as unauthorized, and the headers
-// it carried as spelled, for a client of these options.
-func answer401(t *testing.T, options map[string]any) (string, map[string]any) {
+type refusal struct {
+	client *sdk.ProjectNameSDK
+	wire   keylessRequest
+	said   string
+}
+
+// A request the server refuses as unauthorized, for a client of these options:
+// what it sent, and the message. Its operation declares the scheme's name as an
+// argument, which the match gives or not.
+func answer401(t *testing.T, options map[string]any, scheme map[string]any, match map[string]any) refusal {
 	t.Helper()
-	given := map[string]any{}
+	var wire keylessRequest
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
-		given = maps.Clone(core.ToMapAny(fetchdef["headers"]))
+		wire = keylessRequest{url: fullurl, headers: lowered(fetchdef)}
 		return map[string]any{"status": 401, "statusText": "Unauthorized",
 			"headers": map[string]any{"content-type": "application/json"},
 			"json":    func() any { return map[string]any{} }}, nil
@@ -1323,9 +1317,15 @@ func answer401(t *testing.T, options map[string]any) (string, map[string]any) {
 		t.Fatalf("%v: expected a client, got %v", options, err)
 	}
 	utility := client.GetUtility()
-	point := map[string]any{"parts": []any{}, "args": map[string]any{"params": []any{}},
+	args := map[string]any{"params": []any{}}
+	if nil != scheme {
+		args[whereOf(scheme)] = []any{map[string]any{
+			"name": nameOf(scheme), "orig": nameOf(scheme), "kind": whereOf(scheme)}}
+	}
+	point := map[string]any{"parts": []any{}, "args": args,
 		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
-	ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point}, client.GetRootCtx())
+	ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point, "reqmatch": match},
+		client.GetRootCtx())
 	if _, err := utility.MakeSpec(ctx); nil != err {
 		t.Fatal(err)
 	}
@@ -1336,10 +1336,10 @@ func answer401(t *testing.T, options map[string]any) (string, map[string]any) {
 		t.Fatal(err)
 	}
 	perr, _ := ctx.Result.Err.(*sdk.ProjectNameError)
-	if nil == perr || 401 != ctx.Result.Status {
+	if nil == perr || "request_status" != perr.Code || 401 != ctx.Result.Status {
 		t.Fatalf("%v: expected a 401, got %d %#v", options, ctx.Result.Status, ctx.Result.Err)
 	}
-	return perr.Msg, given
+	return refusal{client: client, wire: wire, said: perr.Msg}
 }
 
 // A set is named by its schemes' declared names joined by +, in any order; a
@@ -1565,13 +1565,7 @@ func sentWith(t *testing.T, options map[string]any) keylessRequest {
 	t.Helper()
 	seen := []keylessRequest{}
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
-		headers := map[string]string{}
-		if given, ok := fetchdef["headers"].(map[string]any); ok {
-			for name, value := range given {
-				headers[strings.ToLower(name)] = fmt.Sprint(value)
-			}
-		}
-		seen = append(seen, keylessRequest{url: fullurl, headers: headers})
+		seen = append(seen, keylessRequest{url: fullurl, headers: lowered(fetchdef)})
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
@@ -1589,14 +1583,9 @@ func sentWith(t *testing.T, options map[string]any) keylessRequest {
 
 // What one request carries under a scheme, where that scheme places it.
 func carried(wire keylessRequest, scheme map[string]any) string {
-	auth := core.ToMapAny(scheme["auth"])
-	where, _ := auth["in"].(string)
-	name, named := auth["name"].(string)
-	if !named {
-		name = "Authorization"
-	}
+	name := nameOf(scheme)
 	found := []string{}
-	switch where {
+	switch whereOf(scheme) {
 	case "query":
 		if parsed, err := url.Parse(wire.url); nil == err {
 			found = append(found, parsed.Query()[name]...)
@@ -1678,12 +1667,12 @@ func TestConstructionASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDecla
 		count, len(several))
 }
 
-// The headers of one request by a client of these options, as spelled.
-func headersOf(t *testing.T, options map[string]any, args map[string]any) (*sdk.ProjectNameSDK, map[string]any) {
+// What one direct call of a client of these options sent.
+func directly(t *testing.T, options map[string]any, args map[string]any) (*sdk.ProjectNameSDK, keylessRequest) {
 	t.Helper()
-	seen := []map[string]any{}
+	seen := []keylessRequest{}
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
-		seen = append(seen, maps.Clone(core.ToMapAny(fetchdef["headers"])))
+		seen = append(seen, keylessRequest{url: fullurl, headers: lowered(fetchdef)})
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
@@ -1699,28 +1688,42 @@ func headersOf(t *testing.T, options map[string]any, args map[string]any) (*sdk.
 	return client, seen[0]
 }
 
-func declaredHeader(scheme map[string]any) string {
-	auth := core.ToMapAny(scheme["auth"])
-	where, _ := auth["in"].(string)
-	if "hmac" == scheme["kind"] || ("" != where && "header" != where) {
-		return ""
-	}
-	if name, _ := auth["name"].(string); "" != name {
-		return name
-	}
-	return "Authorization"
+// The schemes of a set that place a credential, where a signer signs.
+func placers(set map[string]any) []map[string]any {
+	return slices.DeleteFunc(slices.Clone(core.SetSchemes(set)),
+		func(s map[string]any) bool { return "hmac" == s["kind"] })
 }
 
-// auth.name moves the credential of a set of one scheme. The caller's header
+// Whether both schemes send under one name in one place.
+func alike(one map[string]any, two map[string]any) bool {
+	if "header" == whereOf(one) && "header" == whereOf(two) {
+		return strings.EqualFold(nameOf(one), nameOf(two))
+	}
+	return whereOf(one) == whereOf(two) && nameOf(one) == nameOf(two)
+}
+
+// A value that went out as a credential is one the cleaned copies mask.
+func registered(client *sdk.ProjectNameSDK, value string) bool {
+	cleaned := client.GetUtility().Clean(client.GetRootCtx(), map[string]any{"probe": value})
+	return !strings.Contains(fmt.Sprint(cleaned), value)
+}
+
+// A key for the first set, which may need no option.
+func firstKeys(value string) map[string]any {
+	if needs := firstPaths("option", "needs"); 0 < len(needs) {
+		return holding(needs, value)
+	}
+	return credential(value)
+}
+
+// auth.name moves the credential of a set of one scheme. What the caller sets
 // under either name goes out where the client places none, and is a value to
 // clean; both names give way to a credential the client places.
-func TestConstructionACallersHeaderUnderARenamedCredential(t *testing.T) {
-	declared := ""
-	if first := core.SetSchemes(firstSet()); 1 == len(first) {
-		declared = declaredHeader(first[0])
-	}
-	if "" == declared || keylessConfigured(atHome(core.ToMapAny(sdk.MakeConfig()["options"]))) {
-		t.Skip("the first set of this SDK places no one header a client could rename")
+func TestConstructionWhatACallerSetsUnderARenamedCredential(t *testing.T) {
+	declared := placers(firstSet())
+	if 1 != len(declared) || 1 != len(core.SetSchemes(firstSet())) ||
+		keylessConfigured(atHome(core.ToMapAny(sdk.MakeConfig()["options"]))) {
+		t.Skip("the first set of this SDK places no one credential a client could rename")
 	}
 	skipResolved(t)
 	const renamed = "X-App-Id"
@@ -1728,34 +1731,32 @@ func TestConstructionACallersHeaderUnderARenamedCredential(t *testing.T) {
 	if 0 == len(firstPaths("credential", "credential")) {
 		without = append(without, map[string]any{"auth": map[string]any{"name": renamed}})
 	}
-	keys := holding(firstPaths("option", "needs"), "KEYED01")
+	where := whereOf(declared[0])
+	moved := schemeAt(where, renamed)
 	sent, replaced := 0, 0
-	for _, own := range append(spellings(declared), spellings(renamed)...) {
-		headers := map[string]any{"headers": map[string]any{own: "RENAMED01"}}
-		for _, options := range without {
-			client, given := headersOf(t, merged(options, headers), nil)
-			if "RENAMED01" != given[own] {
-				t.Fatalf("%s did not go out with %v: %v", own, options, given)
+	for _, scheme := range []map[string]any{declared[0], moved} {
+		for _, way := range ways(scheme, "RENAMED01") {
+			for _, options := range without {
+				got := answer401(t, merged(options, way), scheme, nil)
+				if "RENAMED01" != carried(got.wire, scheme) {
+					t.Fatalf("%v did not go out with %v: %+v", way, options, got.wire)
+				}
+				if !registered(got.client, "RENAMED01") {
+					t.Fatalf("%v went out unregistered", way)
+				}
+				sent++
 			}
-			delete(given, own)
-			if strings.Contains(fmt.Sprint(given), "RENAMED01") {
-				t.Fatalf("%s went out twice: %v", own, given)
+			options := merged(firstKeys("KEYED01"), way)
+			place(options, "auth.name", renamed)
+			got := answer401(t, options, scheme, nil)
+			value := carried(got.wire, moved)
+			if strings.Contains(fmt.Sprint(got.wire), "RENAMED01") || "" == value || strings.Contains(value, ", ") {
+				t.Fatalf("%v went out beside the credential: %+v", way, got.wire)
 			}
-			cleaned := client.GetUtility().Clean(client.GetRootCtx(), map[string]any{"probe": "RENAMED01"})
-			if strings.Contains(fmt.Sprint(cleaned), "RENAMED01") {
-				t.Fatalf("%s went out unregistered: %v", own, cleaned)
-			}
-			sent++
+			replaced++
 		}
-		options := merged(keys, headers)
-		place(options, "auth.name", renamed)
-		_, given := headersOf(t, options, nil)
-		if strings.Contains(fmt.Sprint(given), "RENAMED01") || 1 != len(valuesOf(given, renamed)) {
-			t.Fatalf("%s went out beside the credential: %v", own, given)
-		}
-		replaced++
 	}
-	fmt.Printf("renamed: the caller's header went out %d time(s) and gave way %d time(s)\n", sent, replaced)
+	fmt.Printf("renamed: the caller's %s went out %d time(s) and gave way %d time(s)\n", where, sent, replaced)
 }
 
 // A client's header replaces the default of the same name, so one goes out.
@@ -1766,129 +1767,140 @@ func TestConstructionAClientsHeaderReplacesADefaultWhateverItsCase(t *testing.T)
 	}
 	for name := range defaults {
 		for _, own := range spellings(name) {
-			_, given := headersOf(t, map[string]any{"auth": map[string]any{"active": false},
-				"headers": map[string]any{own: "CLIENT01"}}, nil)
-			if values := valuesOf(given, name); 1 != len(values) || "CLIENT01" != values[0] {
-				t.Errorf("%s: %v", own, given)
+			_, wire := directly(t, merged(authOff(), map[string]any{"headers": map[string]any{own: "CLIENT01"}}), nil)
+			if "CLIENT01" != wire.headers[strings.ToLower(name)] {
+				t.Errorf("%s: %+v", own, wire)
 			}
 		}
 	}
 }
 
-// A direct call's headers replace the client's of the same name, and the credential
-// it would send there, so one goes out.
-func TestConstructionADirectCallsHeaderReplacesTheClientsWhateverItsCase(t *testing.T) {
+// What a call passes under a name, itself or as its operation's argument, goes
+// out in place of the client's and of the credential, and the call is not changed.
+func TestConstructionWhatACallPassesReplacesTheClientsWhateverAHeadersCase(t *testing.T) {
 	type sending struct {
-		name    string
+		scheme  map[string]any
 		options map[string]any
 	}
-	off := map[string]any{"auth": map[string]any{"active": false}}
-	cases := []sending{{"x-probe-a", off}}
-	if first := core.SetSchemes(firstSet()); 0 < len(first) && "" != declaredHeader(first[0]) {
-		cases = append(cases, sending{declaredHeader(first[0]), off})
-		if 1 == len(first) {
-			cases = append(cases, sending{declaredHeader(first[0]), holding(firstPaths("option", "needs"), "KEYED01")})
+	cases := []sending{{schemeAt("header", "x-probe-a"), authOff()}}
+	first := placers(firstSet())
+	if 0 < len(first) {
+		cases = append(cases, sending{first[0], authOff()})
+		if 1 == len(core.SetSchemes(firstSet())) {
+			cases = append(cases, sending{first[0], firstKeys("KEYED01")})
 		}
 	}
-	for _, one := range cases {
-		both := spellings(one.name)
-		for i := range both {
-			_, given := headersOf(t, merged(one.options, map[string]any{"headers": map[string]any{both[i]: "CLIENT01"}}),
-				map[string]any{"headers": map[string]any{both[1-i]: "CALL01"}})
-			if values := valuesOf(given, one.name); 1 != len(values) || "CALL01" != values[0] {
-				t.Errorf("%s over %s with %v: %v", both[1-i], both[i], one.options, given)
-			}
+	sent := 0
+	for i, one := range cases {
+		name := nameOf(one.scheme)
+		calls := ways(one.scheme, "CALL01")
+		slices.Reverse(calls)
+		if "query" == whereOf(one.scheme) {
+			calls = []map[string]any{{"query": map[string]any{name: "CALL01"}}, {"path": "/probe?" + name + "=CALL01"}}
 		}
+		clients := ways(one.scheme, "CLIENT01")
+		for j, call := range calls {
+			given := merged(one.options, clients[j%len(clients)])
+			passed := fmt.Sprint(call)
+			client, wire := directly(t, given, call)
+			if "CALL01" != carried(wire, one.scheme) {
+				t.Errorf("%s with %v: %+v", passed, given, wire)
+			}
+			if passed != fmt.Sprint(call) {
+				t.Errorf("the call %s was changed: %v", passed, call)
+			}
+			if 0 < i && !registered(client, "CALL01") {
+				t.Errorf("%s went out unregistered", passed)
+			}
+			argued := answer401(t, given, one.scheme, map[string]any{name: "CALL01"})
+			if "CALL01" != carried(argued.wire, one.scheme) {
+				t.Errorf("an argument with %v: %+v", given, argued.wire)
+			}
+			sent += 2
+		}
+	}
+	if !t.Failed() {
+		fmt.Printf("call: what a call passed went out %d time(s)\n", sent)
 	}
 }
 
-// In a set of several, the caller's header stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
-func TestConstructionACallersHeaderBesideASet(t *testing.T) {
+func TestConstructionWhatACallerSetsBesideASet(t *testing.T) {
 	raw := func(set map[string]any) bool {
 		return 0 == len(setList(set, "credential")) &&
 			!slices.ContainsFunc(core.SetSchemes(set), func(s map[string]any) bool { return !placingKind(s["kind"]) })
 	}
-	first := []string{}
-	for _, scheme := range core.SetSchemes(firstSet()) {
-		if name := declaredHeader(scheme); "" != name {
-			first = append(first, name)
-		}
-	}
+	first := placers(firstSet())
 	several, others := []map[string]any{}, []map[string]any{}
 	for i, set := range configSets() {
 		if raw(set) && 1 < len(core.SetSchemes(set)) {
 			several = append(several, set)
 		}
 		shares := slices.ContainsFunc(core.SetSchemes(set), func(s map[string]any) bool {
-			return slices.ContainsFunc(first, func(name string) bool { return strings.EqualFold(name, declaredHeader(s)) })
+			return slices.ContainsFunc(first, func(one map[string]any) bool { return alike(one, s) })
 		})
 		if 0 < i && raw(set) && 0 < len(first) && !shares {
 			others = append(others, set)
 		}
 	}
 	if 0 == len(several)+len(others) {
-		t.Skip("no set of this SDK leaves a header for the caller to set")
+		t.Skip("no set of this SDK leaves a name for the caller to set")
 	}
 	skipResolved(t)
-	send := func(set map[string]any, own string, keys map[string]any) (string, map[string]any) {
+	send := func(set map[string]any, way map[string]any, keys map[string]any, scheme map[string]any) refusal {
 		t.Helper()
-		return answer401(t, naming(merged(keys, map[string]any{"headers": map[string]any{own: "CALLER01"}}), set["name"]))
+		return answer401(t, naming(merged(keys, way), set["name"]), scheme, nil)
 	}
 
 	beside, dropped, kept := 0, 0, 0
 	for _, set := range several {
 		for i, scheme := range core.SetSchemes(set) {
-			name := declaredHeader(scheme)
-			if "" == name {
-				continue
-			}
 			rest := slices.Delete(slices.Clone(core.SetSchemes(set)), i, i+1)
 			keys := map[string]any{}
 			for _, other := range rest {
 				keys = merged(keys, schemeCredential(other, "SETKEY01", nil))
 			}
-			for _, own := range spellings(name) {
-				said, given := send(set, own, keys)
-				if values := valuesOf(given, own); 1 != len(values) || "CALLER01" != values[0] {
-					t.Fatalf("%v: %s: %v", set["name"], own, given)
+			for _, way := range ways(scheme, "CALLER01") {
+				got := send(set, way, keys, scheme)
+				if "CALLER01" != carried(got.wire, scheme) {
+					t.Fatalf("%v: %v: %+v", set["name"], way, got.wire)
 				}
 				for _, other := range rest {
-					if name := declaredHeader(other); "" != name && 1 != len(valuesOf(given, name)) {
-						t.Fatalf("%v: %s beside %s: %v", set["name"], name, own, given)
+					if value := carried(got.wire, other); "" == value || strings.Contains(value, ", ") {
+						t.Fatalf("%v: %v beside %v: %+v", set["name"], other["name"], way, got.wire)
 					}
 				}
-				if "request: 401: Unauthorized" != said {
-					t.Fatalf("%v: %s: %s", set["name"], own, said)
+				if "request: 401: Unauthorized" != got.said {
+					t.Fatalf("%v: %v: %s", set["name"], way, got.said)
 				}
 				beside++
 			}
 		}
 	}
 	for _, set := range others {
-		for _, name := range first {
-			for _, own := range spellings(name) {
-				if _, given := send(set, own, keysOf(set)); 0 != len(valuesOf(given, own)) {
-					t.Fatalf("%v: %s beside the set: %v", set["name"], own, given)
+		for _, scheme := range first {
+			for _, way := range ways(scheme, "CALLER01") {
+				if got := send(set, way, keysOf(set), scheme); "" != carried(got.wire, scheme) {
+					t.Fatalf("%v: %v beside the set: %+v", set["name"], way, got.wire)
 				}
 				dropped++
-				_, given := send(set, own, nil)
-				if values := valuesOf(given, own); 1 != len(values) || "CALLER01" != values[0] {
-					t.Fatalf("%v: %s: %v", set["name"], own, given)
+				if got := send(set, way, nil, scheme); "CALLER01" != carried(got.wire, scheme) {
+					t.Fatalf("%v: %v: %+v", set["name"], way, got.wire)
 				}
 				kept++
 			}
 		}
 	}
-	fmt.Printf("sets: the caller's header went out beside %d credential(s), gave way to %d other set(s), "+
+	fmt.Printf("sets: the caller's credential went out beside %d credential(s), gave way to %d other set(s), "+
 		"and went out for %d that sent none\n", beside, dropped, kept)
 }
 
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
-// The caller's own header under the scheme's name goes out in its place.
+// What the caller sets under the scheme's name goes out in its place.
 func TestConstructionA401NamesTheFeatureASetNeedsThatIsOff(t *testing.T) {
 	needing := []map[string]any{}
 	for _, set := range configSets() {
@@ -1922,7 +1934,7 @@ func TestConstructionA401NamesTheFeatureASetNeedsThatIsOff(t *testing.T) {
 			refused++
 			continue
 		}
-		said, _ := answer401(t, options)
+		said := answer401(t, options, nil, nil).said
 		for _, scheme := range core.SetSchemes(set) {
 			if feature, ok := scheme["feature"].(string); ok &&
 				!strings.Contains(said, "the "+feature+" feature is not active") {
@@ -1931,22 +1943,22 @@ func TestConstructionA401NamesTheFeatureASetNeedsThatIsOff(t *testing.T) {
 		}
 		named++
 		schemes := core.SetSchemes(set)
-		header := declaredHeader(schemes[0])
+		scheme := schemes[0]
 		if signs {
-			header, _ = core.ToMapAny(schemes[0]["hmac"])["header"].(string)
+			header, _ := core.ToMapAny(schemes[0]["hmac"])["header"].(string)
+			scheme = schemeAt("header", header)
 		}
-		if 1 != len(schemes) || "" == header {
+		if 1 != len(schemes) || (signs && nil == core.ToMapAny(schemes[0]["hmac"])["header"]) {
 			continue
 		}
-		for _, own := range spellings(header) {
-			said, given := answer401(t, merged(options, map[string]any{"headers": map[string]any{own: "CALLER01"}}))
-			values := valuesOf(given, own)
-			if "request: 401: Unauthorized" != said || 1 != len(values) || "CALLER01" != values[0] {
-				t.Fatalf("%v: %s: %s: %v", set["name"], own, said, given)
+		for _, way := range ways(scheme, "CALLER01") {
+			got := answer401(t, merged(options, way), scheme, nil)
+			if "request: 401: Unauthorized" != got.said || "CALLER01" != carried(got.wire, scheme) {
+				t.Fatalf("%v: %v: %s: %+v", set["name"], way, got.said, got.wire)
 			}
 			stood++
 		}
 	}
 	fmt.Printf("features: %d set(s) constructed with a feature off and a 401 named it, %d refused, "+
-		"the caller's header sent for one on %d request(s)\n", named, refused, stood)
+		"the caller's credential sent for one on %d request(s)\n", named, refused, stood)
 }
