@@ -15,9 +15,10 @@ at whatever path the project's model gives it: the credentials (`apikey`,
 a scheme) and the exchange's `refresh`, `client.id` and `client.secret`. It
 is also any option whose key name is sensitive (a custom auth header, a
 feature credential), every value in `clean.values`, the Basic credential it
-composes, the value a request sends under a scheme's header name, whether a
-call passes it or the `headers` option holds it, every value the `secrets`
-feature resolves or exchanges, and the credentials embedded in a proxy URL.
+composes, the value a request sends under a scheme's name in a header, a
+cookie or the query, whether a call passes it or an option holds it, every
+value the `secrets` feature resolves or exchanges, and the credentials
+embedded in a proxy URL.
 A redirect to another origin reads the same registry, so none of these
 values follows it.
 Only field names count. The keys under `feature` name features, so the

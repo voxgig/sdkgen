@@ -1886,14 +1886,16 @@ longer the one refused. A set whose every scheme signs has no place for a
 token, so with the exchange on, its client buys none, and the `hmac` feature
 signs each request.
 
-**A credential header the caller sets.** A call that passes the scheme's
-header itself, as an argument its operation declares, in the `headers` of
-its control argument, or in the `headers` of `direct()`, sends it as passed,
-whatever its case. The feature neither replaces it nor removes it, and buys
-no token when the API refuses it. Where that scheme is the client's whole set, the feature asks the chain
-for nothing on such a call. A header of that name in the client's `headers`
-option goes out while the feature holds no credential for the scheme, and
-with auth off, and gives way to a credential the feature holds.
+**A credential the caller sets.** A call can pass the scheme's credential
+itself, in the header, the cookie or the query parameter that the scheme
+names: as an argument its operation declares, in the `headers` of its control
+argument or of `direct()`, or in the `query` or the path of `direct()`. It
+goes out as passed. The feature neither replaces it nor removes it, and buys
+no token when the API refuses it. Where that scheme is the client's whole set,
+the feature asks the chain for nothing on such a call. A value of that name in
+the client's `headers` or `params` option goes out while the feature holds no
+credential for the scheme, and with auth off, and gives way to a credential
+the feature holds.
 
 **A signing scheme.** The signature the [`hmac`](#hmac) feature writes is
 the credential of a scheme that signs, so this feature writes no credential

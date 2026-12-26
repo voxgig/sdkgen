@@ -209,7 +209,8 @@ static void set_cookies(voxgig_value* headers, const voxgig_strvec* cookies) {
   char* joined = NULL;
   size_t len = 0;
   for (size_t i = 0; i < cookies->len; i++) join_part(&joined, &len, "; ", cookies->data[i]);
-  if (NULL != joined) setp(headers, "cookie", voxgig_new_string_take(joined, len));
+  if (NULL != joined) setp(headers, "cookie", voxgig_new_string(joined));
+  free(joined);
 }
 
 void set_cookie(voxgig_value* headers, const char* name, const char* value) {

@@ -257,7 +257,6 @@ function registerCaller(ctx: Context): void {
 
 export {
   prepareHeaders,
-  cookieKeep,
   credentialNames,
   directCtrl,
   dropCaller,
