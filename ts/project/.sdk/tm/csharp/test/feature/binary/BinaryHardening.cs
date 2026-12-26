@@ -125,7 +125,7 @@ public partial class BinaryTest
     }
 
     private static ProjectNameSDK Via(Script s, Dictionary<string, object?>? opts = null,
-        Dictionary<string, object?>? features = null)
+        Dictionary<string, object?>? features = null, Dictionary<string, object?>? sdkopts = null)
     {
         var binary = new Dictionary<string, object?> { ["active"] = true };
         foreach (var kv in opts ?? new Dictionary<string, object?>())
@@ -137,13 +137,13 @@ public partial class BinaryTest
         {
             feature[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        return new ProjectNameSDK(TestRunner.AtPath(Merge(new Dictionary<string, object?>
         {
             ["base"] = "http://api.test",
             ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["feature"] = feature,
             ["system"] = Map(("fetch", (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)s.Fetch)),
-        }));
+        }, sdkopts ?? Map())));
     }
 
     // A body that counts what its reader pulled, and whether it was closed.
@@ -1433,9 +1433,12 @@ public partial class BinaryTest
                     var err = Refused(() => h.Save(Path.Combine(dir, "a.bin"), Map(("keepPartial", true))));
                     Check(Equals(7000L, err.Resume?.GetValueOrDefault("offset")), Text(err.Resume));
                     Check(!ErrText(err).Contains(dir), "the error names a path");
-                    Check(Text(h.Token()) == Text(err.Resume), Text(h.Token()) + " " + Text(err.Resume));
+                    // The error masks a credential that the token's match holds.
+                    var token = h.Token()!;
+                    var shown = new Dictionary<string, object?>(err.Resume!) { ["match"] = token["match"] };
+                    Check(Text(token) == Text(shown), Text(token) + " " + Text(shown));
                     h.Save(Path.Combine(dir, "b.bin"));
-                    Check(Text(h.Token()) == Text(err.Resume), "a later save dropped the token");
+                    Check(Text(h.Token()) == Text(token), "a later save dropped the token");
                     h.Save(Path.Combine(dir, "a.bin"), Map(("resume", err.Resume)));
                     Check(File.ReadAllBytes(Path.Combine(dir, "a.bin")).SequenceEqual(full), "the file differs");
                     Check(h.Token() == null, Text(h.Token()));

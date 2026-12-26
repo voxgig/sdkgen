@@ -40,14 +40,20 @@ private func pointParams(_ point: VMap) -> [String] {
 
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever paramUtil would find it, any other key
-// in the call's argument or the entity's selector.
+// in the call's argument, the entity's selector or what a handle's call takes.
 private func pointHas(_ ctx: Context, _ reqselector: VMap, _ selector: VMap, _ point: VMap,
   _ key: String) -> Bool {
   if pointParams(point).contains(key) {
     return !isNil(paramValue(ctx, point, key))
   }
-  return !isNil(getprop(.map(reqselector), .string(key))) ||
-    !isNil(getprop(.map(selector), .string(key)))
+  if !isNil(getprop(.map(reqselector), .string(key))) || !isNil(getprop(.map(selector), .string(key))) {
+    return true
+  }
+  return ["query", "header", "cookie"].contains { kind in
+    declaredArgs(point, kind).contains { arg in
+      gp(arg, "name").asString == key && !isNil(handleArg(ctx, point, kind, arg))
+    }
+  }
 }
 
 // How many of a point's path parameters the call's own argument names, under
@@ -344,7 +350,8 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     let rest = route.hasPrefix("/") ? route.dropFirst() : Substring(route)
     url = spec.base + "/" + String(spec.base.isEmpty ? rest.drop(while: { "/" == $0 }) : rest)
   }
-  let resmatch = VMap()
+  let handled = throughHandle(ctx)
+  let resmatch = handled ? VMap(ctx.match.entries) : VMap()
 
   // Sent with the request, never recorded as the entity's match.
   let authquery = spec.authquery
@@ -400,7 +407,7 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
         url += qsep + pair
         qsep = "&"
       }
-      if !authquery.contains(key) {
+      if !handled && !authquery.contains(key) {
         resmatch.entries[key] = val
       }
     }

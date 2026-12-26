@@ -94,7 +94,11 @@ local function make_url_util(ctx)
   if spec.followed then
     url = spec.base .. "/" .. string.gsub(route, spec.base == "" and "^/+" or "^/", "")
   end
+  local handled = helpers.through_handle(ctx)
   local resmatch = {}
+  for key, val in pairs(handled and type(ctx.match) == "table" and ctx.match or {}) do
+    resmatch[key] = val
+  end
 
   -- Sent with the request, never recorded as the entity's match.
   local authquery = {}
@@ -163,7 +167,7 @@ local function make_url_util(ctx)
           url = url .. qsep .. pair
           qsep = "&"
         end
-        if not authquery[key] then
+        if not handled and not authquery[key] then
           resmatch[key] = val
         end
       end

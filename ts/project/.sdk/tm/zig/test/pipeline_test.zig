@@ -1266,6 +1266,10 @@ fn probeClient(options: Value, fetch: Value) !*sdk.SDK {
 // Its operation declares the scheme's name as an argument, which the match
 // gives or not.
 fn answer401(options: Value, scheme: Value, match: Value) !Asked {
+    return refusedCall(options, scheme, .{ .reqmatch = match });
+}
+
+fn refusedCall(options: Value, scheme: Value, given: sdk.CtxSpec) !Asked {
     const rec = h.A().create(Keyless401Fetch) catch unreachable;
     rec.* = .{ .given = h.vnull() };
     const client = try probeClient(options, h.callable(@ptrCast(rec), Keyless401Fetch.call));
@@ -1276,17 +1280,16 @@ fn answer401(options: Value, scheme: Value, match: Value) !Asked {
         h.setp(args, at.where, h.ja(&.{arg}));
     }
     const utility = client.get_utility();
-    const ctx = utility.make_context(sdk.CtxSpec{
-        .opname = "list",
-        .point = h.jo(&.{
-            .{ "parts", h.olist() },
-            .{ "args", args },
-            .{ "params", h.olist() },
-            .{ "alias", h.omap() },
-            .{ "transform", h.omap() },
-        }),
-        .reqmatch = match,
-    }, client.get_root_ctx());
+    var call = given;
+    call.opname = "list";
+    call.point = h.jo(&.{
+        .{ "parts", h.olist() },
+        .{ "args", args },
+        .{ "params", h.olist() },
+        .{ "alias", h.omap() },
+        .{ "transform", h.omap() },
+    });
+    const ctx = utility.make_context(call, client.get_root_ctx());
     _ = try utility.make_spec(ctx);
     _ = try utility.make_request(ctx);
     _ = try utility.make_response(ctx);
@@ -1513,6 +1516,13 @@ test "construction keyless: what a call passes replaces the client's whatever a 
             try expectCarried(argued.wire, scheme, if (yields) "KEYED01" else "CALL01");
             const cleaned = sdk.utilmod.clean_str_util(argued.client.get_root_ctx(), "CALL01");
             if (yields) try testing.expectEqualStrings("CALL01", cleaned);
+            // Through a binary handle, what the entity's match holds is the call's own.
+            const transfer = h.jo(&.{ .{ "slot", h.vstr("") }, .{ "direction", h.vstr("write") } });
+            const filed = try refusedCall(given, scheme, .{
+                .mtch = h.jo(&.{.{ name, h.vstr("HELD01") }}),
+                .ctrl = h.jo(&.{.{ "transfer", transfer }}),
+            });
+            try expectCarried(filed.wire, scheme, if (yields) "KEYED01" else "HELD01");
             sent += if (yields) @as(usize, 1) else 2;
         }
     }

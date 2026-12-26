@@ -752,6 +752,27 @@ let validate_feature () : feature =
 
   let entity_spec ctx = getp !spec (entname ctx) in
 
+  (* A call through a handle takes its arguments from the entity's match, which
+   * may hold one under the name it is sent by. One the spec does not name is
+   * the slot's own: it is left out, for strict to find no unknown key. *)
+  let handle_payload ctx opspec out =
+    List.iter (fun kind ->
+        List.iter (fun arg ->
+            let v = handle_arg ctx ctx.c_point kind arg in
+            if given v then begin
+              ignore (delprop out (getp arg "orig"));
+              ignore (delprop out (getp arg "name"));
+              let name = get_str_d arg "name" "" in
+              if given (getp opspec name) then setp out name v
+            end)
+          (declared_args ctx.c_point kind))
+      ["query"; "header"; "cookie"];
+    List.iter (fun arg ->
+        let name = get_str_d arg "name" "" in
+        let v = param_value ctx ctx.c_point name in
+        if given v then setp out name v)
+      (declared_args ctx.c_point "params") in
+
   (* The payload an operation is about to send.
    *
    * TWO SLOTS, AND THE OP PICKS. A body op (create/update/patch) carries the
@@ -759,7 +780,7 @@ let validate_feature () : feature =
    * (load/list/remove) carries it in c_reqmatch over c_match. So reading
    * c_reqdata for every op would check a load against the entity's STALE
    * stored match and reject it for the id the caller had just supplied. *)
-  let payload ctx opname =
+  let payload ctx opname opspec =
     let body = opname = "create" || opname = "update" || opname = "patch" in
     let base = if body then ctx.c_data else ctx.c_match in
     let req = if body then ctx.c_reqdata else ctx.c_reqmatch in
@@ -768,6 +789,7 @@ let validate_feature () : feature =
         match src with
         | Map m -> List.iter (fun (k, v) -> ignore (setp out k v)) m.entries
         | _ -> ()) [base; req];
+    if through_handle ctx then handle_payload ctx opspec out;
     (* `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the record,
      * and under `strict` every custom-action call would be rejected for the
      * one key that made it reachable. *)
@@ -823,7 +845,7 @@ let validate_feature () : feature =
         let opname = ctx.c_op.op_name in
         let opspec = getp (getp (entity_spec ctx) "op") opname in
         if not (is_nullish opspec) then begin
-          let data = payload ctx opname in
+          let data = payload ctx opname opspec in
           let (opspec, contenterrs) = lifted_content ctx opspec data in
           let errs = contenterrs @ check ctx data opspec in
           if errs <> [] && !mode <> "report" then

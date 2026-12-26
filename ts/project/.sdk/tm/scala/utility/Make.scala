@@ -130,11 +130,13 @@ object MakePoint {
 
   // Whether the call or its entity holds a select.exist key of a point: one
   // of the point's path parameters wherever param finds it, any other key in
-  // the call's argument or the entity's selector.
+  // the call's argument, the entity's selector or what a handle's call takes.
   private def pointHas(ctx: Context, reqselector: JMap[String, Object], selector: JMap[String, Object],
     point: JMap[String, Object], key: String): Boolean =
     if (ParamDef.list(point).exists(pd => key == pd.name)) Param.paramValue(ctx, point, key) != null
-    else Struct.getprop(reqselector, key, null) != null || Struct.getprop(selector, key, null) != null
+    else Struct.getprop(reqselector, key, null) != null || Struct.getprop(selector, key, null) != null ||
+      Seq("query", "header", "cookie").exists(kind => Param.declaredArgs(point, kind).exists(arg =>
+        key == Struct.getprop(arg, "name", null) && Param.handleArg(ctx, point, kind, arg) != null))
 
   // How many of a point's path parameters the call's own argument names,
   // under the parameter's name or the point's alias for it.
@@ -583,7 +585,9 @@ object MakeUrl {
       url = url + "/"
     }
 
+    val handled = Param.throughHandle(ctx)
     val resmatch = new LinkedHashMap[String, Object]()
+    if (handled && ctx.matchData != null) resmatch.putAll(ctx.matchData)
 
     // Sent with the request, never recorded as the entity's match.
     val authquery: JList[String] =
@@ -629,7 +633,7 @@ object MakeUrl {
           url += qsep + pair
           qsep = "&"
         }
-        if (!authquery.contains(key)) resmatch.put(key, v)
+        if (!handled && !authquery.contains(key)) resmatch.put(key, v)
       }
     }
 

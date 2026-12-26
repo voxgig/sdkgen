@@ -2233,6 +2233,24 @@
                         msg))]
         [spec data errs]))))
 
+;; A call through a handle takes its arguments from the entity's match, which
+;; may hold one under the name it is sent by. One the spec does not name is
+;; the slot's own: it is left out, for strict to find no unknown key.
+(defn- validate-handle! [ctx spec ^java.util.Map out]
+  (let [point (core/oget ctx :point)]
+    (doseq [kind ["query" "header" "cookie"]
+            arg (core/declared-args point kind)
+            :let [name (vs/getprop arg "name")
+                  v (core/handle-arg ctx point kind arg)]
+            :when (some? v)]
+      (.remove out (vs/getprop arg "orig"))
+      (.remove out name)
+      (when (some? (mget spec name)) (.put out name v)))
+    (doseq [{:keys [name]} (core/param-defs point)
+            :let [v (core/param-value ctx point name)]
+            :when (some? v)]
+      (.put out name v))))
+
 (defn validate-feature []
   (let [fa (new-feature "validate" false "0.0.1")
         entname (fn [ctx]
@@ -2279,7 +2297,7 @@
         ;; `match`. So reading `reqdata` for every op would check a
         ;; `load({id})` against the entity's STALE stored match and reject it
         ;; for the id the caller had just supplied.
-        payload (fn [ctx op]
+        payload (fn [ctx op opspec]
                   (let [body (contains? #{"create" "update" "patch"} op)
                         base (core/oget ctx (if body :data :match))
                         req (core/oget ctx (if body :reqdata :reqmatch))
@@ -2288,6 +2306,7 @@
                       (when (vs/ismap src)
                         (doseq [k (vec (vs/keysof src))]
                           (.put ^java.util.Map out k (mget src k)))))
+                    (when (core/through-handle? ctx) (validate-handle! ctx opspec out))
                     ;; `$action` SELECTS A CUSTOM ENDPOINT; it is not a field
                     ;; of the record, and under `strict` every custom-action
                     ;; call would be rejected for the one key that made it
@@ -2329,7 +2348,7 @@
                (let [op (opname ctx)
                      opspec (mget (mget (espec ctx) "op") op)]
                  (when (some? opspec)
-                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op))
+                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op opspec))
                          errs (check ctx data checked "request" contenterrs)]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"

@@ -477,7 +477,7 @@ fn has(plugin: []const u8) bool {
 
 fn ent(c: *sdk.SDK, s: Slot) !ents.CodecEntity {
     const e = ents.entity(c, s.entity) orelse return error.NoEntity;
-    e.set(e.ptr, params(s.point));
+    e.set(e.ptr, heldBy(s));
     return e;
 }
 
@@ -1288,7 +1288,7 @@ var said_no_slot = false;
 fn noSlot() error{SkipZigTest} {
     if (!said_no_slot) {
         std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
-        for ([_][]const u8{ "", "store ", "resume ", "session ", "hardening ", "transport " }) |block| {
+        for ([_][]const u8{ "", "store ", "arguments ", "resume ", "session ", "hardening ", "transport " }) |block| {
             std.debug.print("binary: {s}ran 0 case(s), 0 failed\n", .{block});
         }
     }
@@ -1496,6 +1496,10 @@ fn runStore(c: StoreCase) !void {
             const data = fmt("stored\x00\xff{s}", .{s.slot});
             const cl = offline(c.read, null);
             const e = try ent(cl, s);
+            // An entity whose match serves the slot's read too.
+            const both = heldBy(c.read);
+            merge(both, heldBy(s));
+            _ = e.matchv(e.ptr, both);
             if (c.which == .put) {
                 _ = try okOf(e.xbytes.?(e.ptr, s.slot, none, .{}));
                 const before = (e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).etag orelse "";
@@ -1587,6 +1591,10 @@ const Script = struct {
     body: []const u8 = "",
     // A body the script hands over as a stream, with its pulls and its cancel.
     counted: ?*Counted = null,
+    // For argReply: the slot whose file it answers, null for a record, and
+    // where each answer in turn is cut short.
+    slot: ?Slot = null,
+    cuts: []const usize = &.{},
 
     fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
         const self: *Script = @ptrCast(@alignCast(p));
@@ -3553,9 +3561,13 @@ fn hH26() !void {
     const token = x.@"resume" orelse return fail("no token on the error", .{});
     try eqNum(token.offset, 7000, "offset");
     try check(std.mem.indexOf(u8, x.to_json(), dir) == null, "the error names a path");
-    try check(sameToken((try tokenOf(e)) orelse return fail("no token kept", .{}), token), "token() is not the error's");
+    const raw = (try tokenOf(e)) orelse return fail("no token kept", .{});
+    // The error masks a credential that the token's match holds.
+    var unmasked = token;
+    unmasked.match = raw.match;
+    try check(sameToken(raw, unmasked), "token() is not the error's");
     _ = try okOf(e.xsave.?(e.ptr, hr.?.slot, join(dir, "b.bin"), h.vnull(), .{}));
-    try check(sameToken((try tokenOf(e)) orelse return fail("the token was dropped", .{}), token), "another save dropped the token");
+    try check(sameToken((try tokenOf(e)) orelse return fail("the token was dropped", .{}), raw), "another save dropped the token");
     _ = try okOf(e.xsaveResume.?(e.ptr, hr.?.slot, join(dir, "a.bin"), &token, h.vnull(), .{}));
     try check(eql(readFile(join(dir, "a.bin")), kfull()), "the file is not whole");
     try check((try tokenOf(e)) == null, "the token outlived its partial");
@@ -3864,6 +3876,557 @@ fn tH38() !void {
     _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");
     try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seed), "the next read is not whole");
+}
+
+// Each call through a slot's handle takes the query, header and cookie
+// arguments of its endpoint from the entity's match. The fetch is scripted:
+// it keeps what each request carried of them.
+const KINDS = [_][]const u8{ "query", "header", "cookie" };
+
+// Headers that a transfer, or a feature that is on, sends by itself.
+const SET_HEADERS = [_][]const u8{
+    "accept",       "accept-encoding", "content-digest", "content-length",
+    "content-type", "cookie",          "idempotency-key", "if-match",
+    "if-none-match", "if-range",       "range",          "repr-digest",
+    "traceparent",  "user-agent",      "x-client-id",    "x-request-id",
+    "x-span-id",    "x-trace-id",
+};
+
+const ARG_FILE = "FILE-" ++ "z" ** 995;
+
+const Arg = struct {
+    kind: []const u8,
+    name: []const u8,
+    wire: []const u8,
+    value: Value,
+    needed: bool,
+
+    fn same(self: Arg, other: Arg) bool {
+        return eql(self.kind, other.kind) and eql(self.name, other.name) and eql(self.wire, other.wire);
+    }
+
+    fn with(self: Arg, value: Value) Arg {
+        return .{ .kind = self.kind, .name = self.name, .wire = self.wire, .value = value, .needed = self.needed };
+    }
+};
+
+fn among(names: []const []const u8, name: []const u8) bool {
+    for (names) |one| {
+        if (eql(one, name)) return true;
+    }
+    return false;
+}
+
+fn entityPoints(ename: []const u8, opname: []const u8) []const Value {
+    return items(h.getpath(&.{ "entity", ename, "op", opname, "points" }, sdk.make_config()));
+}
+
+fn actionOf(point: Value) []const u8 {
+    return h.get_str(h.getp(point, "select"), "$action") orelse "";
+}
+
+fn declaredOf(point: Value, kind: []const u8) []const Value {
+    return items(h.getpath(&.{ "args", kind }, point));
+}
+
+fn everyArg(point: Value) []const Value {
+    var out: std.ArrayList(Value) = .empty;
+    for ([_][]const u8{ "params", "query", "header", "cookie" }) |kind| {
+        out.appendSlice(A(), declaredOf(point, kind)) catch {};
+    }
+    return out.items;
+}
+
+fn nameOf(arg: Value) []const u8 {
+    return h.get_str(arg, "name") orelse "";
+}
+
+fn wireOf(arg: Value) []const u8 {
+    const orig = h.get_str(arg, "orig") orelse "";
+    return if (0 < orig.len) orig else nameOf(arg);
+}
+
+fn countNamed(point: Value, name: []const u8) usize {
+    var n: usize = 0;
+    for (everyArg(point)) |arg| {
+        if (eql(nameOf(arg), name)) n += 1;
+    }
+    return n;
+}
+
+// Whether a header is one of those, or one the client sends by itself.
+fn isSet(name: []const u8) bool {
+    if (among(&SET_HEADERS, name)) return true;
+    for (keys(h.getpath(&.{ "options", "headers" }, sdk.make_config()))) |one| {
+        if (eql(cased("header", one), name)) return true;
+    }
+    return false;
+}
+
+// What a slot's entity holds: what the endpoint requires, less each header a
+// transfer sets where it is the operation's only one, taken whatever the match lacks.
+fn heldBy(slot: Slot) Value {
+    const out = params(slot.point);
+    if (1 != entityPoints(slot.entity, slot.op).len) return out;
+    for (declaredOf(slot.point, "header")) |arg| {
+        if (isSet(cased("header", wireOf(arg)))) h.del_prop(out, h.vstr(nameOf(arg)));
+    }
+    return out;
+}
+
+fn existOf(point: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (items(h.getpath(&.{ "select", "exist" }, point))) |one| {
+        if (one == .string) out.append(A(), one.string) catch {};
+    }
+    return out.items;
+}
+
+// A value of its own for the nth argument, where its type is a plain one.
+fn plainValue(arg: Value, n: usize) ?Value {
+    const ty = std.mem.trim(u8, h.get_str(arg, "type") orelse "", "`$");
+    if (eql(ty, "STRING") or eql(ty, "ANY")) return h.vstr(fmt("a{d}", .{n}));
+    if (eql(ty, "INTEGER") or eql(ty, "NUMBER")) return h.vnum(@intCast(10 + n));
+    if (eql(ty, "BOOLEAN")) return h.vbool(true);
+    return null;
+}
+
+// The arguments an endpoint takes outside its path that hold one plain value,
+// each by a name no other one has.
+fn slotArgs(point: Value) []const Arg {
+    var out: std.ArrayList(Arg) = .empty;
+    for (KINDS) |kind| {
+        for (declaredOf(point, kind)) |arg| {
+            const name = nameOf(arg);
+            const wire = wireOf(arg);
+            const value = plainValue(arg, out.items.len) orelse continue;
+            if (1 != countNamed(point, name) or (eql(kind, "header") and isSet(cased(kind, wire)))) continue;
+            const needed = among(existOf(point), name);
+            out.append(A(), .{ .kind = kind, .name = name, .wire = wire, .value = value, .needed = needed }) catch {};
+        }
+    }
+    return out.items;
+}
+
+// The arguments, those of these kinds each with another value.
+fn changedArgs(args: []const Arg, kinds: []const []const u8) []const Arg {
+    var out: std.ArrayList(Arg) = .empty;
+    for (args) |arg| {
+        const other: Value = switch (arg.value) {
+            .integer => |n| h.vnum(n + 100),
+            .string => |s| h.vstr(fmt("{s}x", .{s})),
+            else => arg.value,
+        };
+        out.append(A(), if (among(kinds, arg.kind)) arg.with(other) else arg) catch {};
+    }
+    return out.items;
+}
+
+// A copy of a map with each of these arguments under its name.
+fn naming(from: Value, args: []const Arg) Value {
+    const out = h.omap();
+    merge(out, from);
+    for (args) |arg| h.setp(out, arg.name, arg.value);
+    return out;
+}
+
+fn cased(kind: []const u8, name: []const u8) []const u8 {
+    if (!eql(kind, "header")) return name;
+    return std.ascii.allocLowerString(A(), name) catch name;
+}
+
+fn decoded(text: []const u8) []const u8 {
+    return std.Uri.percentDecodeInPlace(A().dupe(u8, text) catch return text);
+}
+
+fn lined(lines: [][]const u8) []const u8 {
+    std.mem.sort([]const u8, lines, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    return std.mem.join(A(), ", ", lines) catch "";
+}
+
+const Carried = struct {
+    args: []const Arg,
+    lines: std.ArrayList([]const u8) = .empty,
+
+    fn note(self: *Carried, kind: []const u8, given: []const u8, value: []const u8) void {
+        const name = cased(kind, given);
+        for (self.args) |arg| {
+            if (eql(name, cased(kind, arg.name)) or eql(name, cased(kind, arg.wire))) {
+                if (eql(kind, "header") and isSet(name)) return;
+                self.lines.append(A(), fmt("{s} {s}={s}", .{ kind, name, value })) catch {};
+                return;
+            }
+        }
+    }
+
+    fn pairs(self: *Carried, kind: []const u8, text: []const u8, sep: u8) void {
+        var parts = std.mem.tokenizeScalar(u8, text, sep);
+        while (parts.next()) |part| {
+            const pair = std.mem.trim(u8, part, " ");
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+            self.note(kind, decoded(pair[0..eq]), decoded(pair[eq + 1 ..]));
+        }
+    }
+};
+
+// What a request carries under any name of these arguments, and what it is to.
+fn carriedArgs(url: []const u8, def: Value, args: []const Arg) []const u8 {
+    var out: Carried = .{ .args = args };
+    const headers = h.getp(def, "headers");
+    for (keys(headers)) |name| {
+        if (headerOf(headers, name)) |value| out.note("header", name, value);
+    }
+    const query = std.mem.indexOfScalar(u8, url, '?') orelse url.len;
+    out.pairs("query", std.mem.trimStart(u8, url[query..], "?"), '&');
+    out.pairs("cookie", headerOf(headers, "cookie") orelse "", ';');
+    return lined(out.lines.items);
+}
+
+fn expectedArgs(args: []const Arg) []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (args) |arg| {
+        out.append(A(), fmt("{s} {s}={s}", .{ arg.kind, cased(arg.kind, arg.wire), h.scalar_str(arg.value) })) catch {};
+    }
+    return lined(out.items);
+}
+
+// A slot's file, whole or the range asked for, or a record.
+fn argReply(self: *Script, _: []const u8, def: Value) Value {
+    const slot = self.slot orelse return json(200, "OK", null, "{\"id\":\"p1\"}");
+    const asked = rangeStart(headerOf(h.getp(def, "headers"), "range") orelse "");
+    const first = if (asked) |a| a.first else 0;
+    const last = if (asked) |a| a.last orelse ARG_FILE.len - 1 else ARG_FILE.len - 1;
+    const part = ARG_FILE[first .. last + 1];
+    const headers = hdrs(&.{
+        .{ "content-type", h.get_str(h.getp(slot.point, "response"), "media") orelse "application/octet-stream" },
+        .{ "content-length", fmt("{d}", .{part.len}) },
+        .{ "etag", ETAG },
+    });
+    if (asked != null) h.setp(headers, "content-range", h.vstr(fmt("bytes {d}-{d}/{d}", .{ first, last, ARG_FILE.len })));
+    var cut: ?usize = null;
+    if (0 < self.cuts.len) {
+        cut = self.cuts[0];
+        self.cuts = self.cuts[1..];
+    }
+    const out = answer(if (asked == null) 200 else 206, "x", headers);
+    h.setp(out, "stream", chunks(part, cut));
+    return out;
+}
+
+// A slot, with the arguments its endpoint takes outside its path.
+const Argued = struct {
+    slot: Slot,
+    args: []const Arg,
+
+    fn reads(self: Argued) bool {
+        return eql(self.slot.op, "load");
+    }
+
+    fn needed(self: Argued) []const Arg {
+        var out: std.ArrayList(Arg) = .empty;
+        for (self.args) |arg| {
+            if (arg.needed) out.append(A(), arg) catch {};
+        }
+        return out.items;
+    }
+
+    fn header(self: Argued) ?Arg {
+        for (self.args) |arg| {
+            if (eql("header", arg.kind)) return arg;
+        }
+        return null;
+    }
+
+    // The client's params are strings and numbers.
+    fn defaulted(self: Argued) []const Arg {
+        var out: std.ArrayList(Arg) = .empty;
+        for (self.args) |arg| {
+            if (eql("query", arg.kind) and arg.value != .bool) out.append(A(), arg) catch {};
+        }
+        return out.items;
+    }
+
+    // Those sent under a name that no argument has.
+    fn renamed(self: Argued) []const Arg {
+        var out: std.ArrayList(Arg) = .empty;
+        for (self.args) |arg| {
+            if (0 == countNamed(self.slot.point, arg.wire)) out.append(A(), arg) catch {};
+        }
+        return out.items;
+    }
+
+    // The entity's own load, null where it has none.
+    fn load(self: Argued) Value {
+        for (entityPoints(self.slot.entity, "load")) |point| {
+            if (0 == actionOf(point).len and !isTrue(h.getp(h.getp(point, "response"), "binary"))) return point;
+        }
+        return h.vnull();
+    }
+
+    // What that load takes too, and does not require.
+    fn shared(self: Argued) []const Arg {
+        const point = self.load();
+        var out: std.ArrayList(Arg) = .empty;
+        for (self.args) |arg| {
+            if (among(existOf(point), arg.name)) continue;
+            for (declaredOf(point, arg.kind)) |one| {
+                if (eql(arg.name, h.get_str(one, "name") orelse "")) out.append(A(), arg) catch {};
+            }
+        }
+        return out.items;
+    }
+
+    fn matching(self: Argued, given: []const Arg) Value {
+        return naming(heldBy(self.slot), given);
+    }
+
+    fn without(self: Argued, gone: []const Arg) Value {
+        const out = self.matching(self.args);
+        for (gone) |arg| h.del_prop(out, h.vstr(arg.name));
+        return out;
+    }
+
+    // What every call gives, each a value of its type where that is a plain one.
+    fn plainly(self: Argued) ?Value {
+        const out = heldBy(self.slot);
+        for (everyArg(self.slot.point)) |arg| {
+            const name = nameOf(arg);
+            if (h.getp(out, name) != .null) h.setp(out, name, plainValue(arg, 0) orelse return null);
+        }
+        return out;
+    }
+};
+
+const ArgOptions = struct {
+    opts: Value = .{ .null = {} },
+    defaults: Value = .{ .null = {} },
+    feature: Value = .{ .null = {} },
+    cuts: []const usize = &.{},
+    record: bool = false,
+};
+
+// A slot's handle on an entity that holds a match alone, and the requests it
+// sent. A read is cut short at each of `cuts` in turn, or answered by a
+// `record`.
+const ArgCall = struct {
+    at: Argued,
+    s: *Script,
+    e: ents.CodecEntity,
+
+    fn make(at: Argued, held: Value, given: ArgOptions) !ArgCall {
+        const s = scriptWith(argReply);
+        if (at.reads() and !given.record) s.slot = at.slot;
+        s.cuts = given.cuts;
+        const binary = h.jo(&.{.{ "active", h.vbool(true) }});
+        merge(binary, given.opts);
+        const features = h.jo(&.{.{ "binary", binary }});
+        merge(features, given.feature);
+        const sdkopts = h.jo(&.{.{ "feature", features }});
+        if (given.defaults == .object) h.setp(sdkopts, "params", given.defaults);
+        const e = ents.entity(via(s.fetch(), h.vnull(), sdkopts), at.slot.entity) orelse return error.NoEntity;
+        _ = e.matchv(e.ptr, held);
+        return .{ .at = at, .s = s, .e = e };
+    }
+
+    fn refusal(self: ArgCall, ctrl: Value) ?*Err {
+        const name = self.at.slot.slot;
+        if (self.at.reads()) {
+            return switch (self.e.xbytes.?(self.e.ptr, name, h.vnull(), .{ .ctrl = ctrl })) {
+                .err => |x| x,
+                .ok => null,
+            };
+        }
+        return switch (self.e.xput.?(self.e.ptr, name, sdk.BinarySource.bytes(ARG_FILE, null, null), h.vnull(), .{ .ctrl = ctrl })) {
+            .err => |x| x,
+            .ok => null,
+        };
+    }
+
+    fn send(self: ArgCall, ctrl: Value) !void {
+        if (self.refusal(ctrl)) |x| return fail("{s}: {s}", .{ x.code, x.msg });
+    }
+
+    fn carried(self: ArgCall, want: []const []const Arg) !void {
+        try eqNum(self.s.calls(), want.len, "requests");
+        for (want, self.s.urls.items, self.s.defs.items) |args, url, def| {
+            try eqStr(carriedArgs(url, def, self.at.args), expectedArgs(args), "a request carried");
+        }
+    }
+
+    fn saved(self: ArgCall, path: []const u8, token: ?*const control.ResumeToken) !void {
+        const name = self.at.slot.slot;
+        const got = if (token) |t|
+            self.e.xsaveResume.?(self.e.ptr, name, path, t, h.vnull(), .{})
+        else
+            self.e.xsave.?(self.e.ptr, name, path, h.vnull(), .{});
+        _ = try okOf(got);
+        try check(eql(readFile(path), ARG_FILE), "the saved file differs");
+        try Dir.cwd().deleteFile(h.IO(), path);
+    }
+};
+
+fn argEach(at: Argued) !void {
+    const call = try ArgCall.make(at, at.matching(at.args), .{});
+    try call.send(h.vnull());
+    var want: std.ArrayList([]const Arg) = .empty;
+    want.append(A(), at.args) catch {};
+    if (at.reads()) {
+        _ = try okOf(call.e.xbytes.?(call.e.ptr, at.slot.slot, span(0, 5), .{}));
+        want.append(A(), at.args) catch {};
+        if (has("stream")) {
+            const rs = try okOf(call.e.xstream.?(call.e.ptr, at.slot.slot, h.vnull(), .{}));
+            var buf: [2048]u8 = undefined;
+            while (true) {
+                switch (rs.read(&buf)) {
+                    .err => |x| return fail("{s}: {s}", .{ x.code, x.msg }),
+                    .n => |n| if (0 == n) break,
+                }
+            }
+            want.append(A(), at.args) catch {};
+        }
+    }
+    try call.carried(want.items);
+}
+
+fn argLeftOut(at: Argued) !void {
+    const call = try ArgCall.make(at, at.matching(at.needed()), .{});
+    try call.send(h.vnull());
+    try call.carried(&.{at.needed()});
+}
+
+fn argWire(at: Argued) !void {
+    const held = at.without(at.renamed());
+    for (at.renamed()) |arg| h.setp(held, arg.wire, arg.value);
+    const call = try ArgCall.make(at, held, .{});
+    try call.send(h.vnull());
+    try call.carried(&.{at.args});
+}
+
+fn argKept(at: Argued) !void {
+    const others = changedArgs(at.args, &KINDS);
+    const call = try ArgCall.make(at, at.matching(at.args), .{});
+    try call.send(h.vnull());
+    try call.send(h.vnull());
+    try eqStr(h.stringify(call.e.matchv(call.e.ptr, null)), h.stringify(at.matching(at.args)), "the match");
+    _ = call.e.matchv(call.e.ptr, at.matching(others));
+    try call.send(h.vnull());
+    try call.carried(&.{ at.args, at.args, others });
+}
+
+fn argOwnHeader(at: Argued) !void {
+    const header = at.header() orelse return fail("no header argument", .{});
+    const call = try ArgCall.make(at, at.matching(at.args), .{});
+    try call.send(h.jo(&.{.{ "headers", h.jo(&.{.{ header.wire, h.vstr("own") }}) }}));
+    var want: std.ArrayList(Arg) = .empty;
+    for (at.args) |arg| want.append(A(), if (arg.same(header)) arg.with(h.vstr("own")) else arg) catch {};
+    try call.carried(&.{want.items});
+}
+
+fn argParams(at: Argued) !void {
+    const defaults = naming(h.omap(), changedArgs(at.defaulted(), &KINDS));
+    const call = try ArgCall.make(at, at.matching(at.args), .{ .defaults = defaults });
+    try call.send(h.vnull());
+    _ = call.e.matchv(call.e.ptr, at.without(at.defaulted()));
+    try call.send(h.vnull());
+    try call.carried(&.{ at.args, changedArgs(at.args, &.{"query"}) });
+}
+
+fn argMissing(at: Argued) !void {
+    const needed = at.needed();
+    const call = try ArgCall.make(at, at.without(needed[needed.len - 1 ..]), .{});
+    const x = call.refusal(h.vnull()) orelse return fail("not refused", .{});
+    try eqStr(x.code, "point_no_match", x.msg);
+    try call.carried(&.{});
+}
+
+fn argLoad(at: Argued) !void {
+    const loaded: Argued = .{ .slot = at.slot, .args = at.shared() };
+    const call = try ArgCall.make(loaded, at.matching(at.args), .{ .record = true });
+    for ([_][]const Arg{ &.{}, at.shared() }) |given| {
+        _ = try okOf(call.e.op(call.e.ptr, "load", naming(params(at.load()), given), h.vnull(), .{}));
+    }
+    try call.carried(&.{ &.{}, at.shared() });
+}
+
+fn argValidate(at: Argued) !void {
+    const held = naming(at.plainly() orelse return fail("a value is not a plain one", .{}), at.args);
+    for ([_]bool{ false, true }) |strict| {
+        const on = h.jo(&.{ .{ "active", h.vbool(true) }, .{ "strict", h.vbool(strict) } });
+        const call = try ArgCall.make(at, held, .{ .feature = h.jo(&.{.{ "validate", on }}) });
+        try call.send(h.vnull());
+        try call.carried(&.{at.args});
+    }
+}
+
+fn argResumed(at: Argued) !void {
+    const path = join(tmpdir(), "args.bin");
+    const whole = try ArgCall.make(at, at.matching(at.args), .{ .cuts = &.{400} });
+    try whole.saved(path, null);
+    try whole.carried(&.{ at.args, at.args });
+
+    const first = try ArgCall.make(at, at.matching(at.args), .{ .opts = opt("attempts", h.vnum(1)), .cuts = &.{400} });
+    const x = try errOf(first.e.xsave.?(first.e.ptr, at.slot.slot, path, keepPartial(), .{}));
+    const token = x.@"resume" orelse return fail("no token on the error: {s}", .{x.msg});
+    const next = try ArgCall.make(at, at.matching(at.args), .{});
+    try next.saved(path, &token);
+    try next.carried(&.{at.args});
+}
+
+const ArgCase = struct { name: []const u8, at: Argued, run: *const fn (at: Argued) anyerror!void };
+
+fn argumentCases(out: *std.ArrayList(ArgCase), slot: Slot) void {
+    const at: Argued = .{ .slot = slot, .args = slotArgs(slot.point) };
+    const points = entityPoints(slot.entity, slot.op);
+    var own: usize = 0;
+    for (points) |point| {
+        if (eql(actionOf(point), slot.slot)) own += 1;
+    }
+    if (0 == at.args.len or 1 != own) return;
+
+    const named = if (0 == slot.slot.len) "(unnamed)" else slot.slot;
+    const Rows = struct { when: bool, name: []const u8, run: *const fn (at: Argued) anyerror!void };
+    for ([_]Rows{
+        .{ .when = true, .name = "each argument the match holds is sent once, by its own name", .run = argEach },
+        .{ .when = true, .name = "an argument the match leaves out is not sent", .run = argLeftOut },
+        .{ .when = 0 < at.renamed().len, .name = "the match may hold an argument by the name it is sent under", .run = argWire },
+        .{ .when = true, .name = "a call leaves the match as it was, and the next one sends what it then holds", .run = argKept },
+        .{ .when = at.header() != null, .name = "a header the call passes itself is sent instead", .run = argOwnHeader },
+        .{ .when = 0 < at.defaulted().len, .name = "the match comes before the client's params, which give what it lacks", .run = argParams },
+        // An operation's only endpoint is taken whatever the match lacks.
+        .{ .when = 0 < at.needed().len and 0 < slot.slot.len and 1 < points.len, .name = "a required argument the match lacks stops the call before a request", .run = argMissing },
+        .{ .when = 0 < at.shared().len, .name = "the entity's own load takes them from its call alone", .run = argLoad },
+        .{ .when = fh.fh_has_feature("validate") and at.plainly() != null, .name = "validate passes what the match holds, strict or not", .run = argValidate },
+        .{ .when = at.reads() and has("fs") and has("resume"), .name = "a save that is resumed sends them on each request, from a kept token too", .run = argResumed },
+    }) |row| {
+        if (!row.when) continue;
+        const name = fmt("{s}.{s}:{s}: {s}", .{ slot.entity, slot.op, named, row.name });
+        out.append(A(), .{ .name = name, .at = at, .run = row.run }) catch {};
+    }
+}
+
+test "binary: a handle's call takes its arguments from the match" {
+    const found = slots();
+    if (nothing(found)) return noSlot();
+    defer cleanup();
+    var all: std.ArrayList(ArgCase) = .empty;
+    for (found.read.items) |s| argumentCases(&all, s);
+    for (found.write.items) |s| argumentCases(&all, s);
+    if (0 == all.items.len) return lacking("arguments", "this SDK declares no binary slot that takes an argument outside its path");
+    var failed: usize = 0;
+    for (all.items) |c| {
+        c.run(c.at) catch |e| {
+            failed += 1;
+            std.debug.print("binary: FAILED {s}: {s}\n", .{ c.name, @errorName(e) });
+            continue;
+        };
+        std.debug.print("binary: ok {s}\n", .{c.name});
+    }
+    std.debug.print("binary: arguments ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
 // Upload sessions, in both dialects, for each session entity this SDK has.
@@ -4813,10 +5376,58 @@ fn sSources(ref: SessionRef) !void {
     }
 }
 
+// The arguments outside their path that both endpoints send() calls declare.
+fn sessionArgs(ref: SessionRef) []const Arg {
+    var append = h.vnull();
+    for ([_][]const u8{ "update", "patch", "create" }) |opname| {
+        for (entityPoints(ref.entity, opname)) |point| {
+            const body = h.getp(point, "body");
+            if (append == .null and eql(h.get_str(body, "kind") orelse "", "raw") and isTrue(h.getp(body, "binary"))) append = point;
+        }
+    }
+    const loads = entityPoints(ref.entity, "load");
+    var out: std.ArrayList(Arg) = .empty;
+    if (0 == loads.len) return out.items;
+    for (slotArgs(loads[0])) |arg| {
+        for (slotArgs(append)) |one| {
+            if (one.same(arg)) out.append(A(), arg) catch {};
+        }
+    }
+    return out.items;
+}
+
+var held_args: []const Arg = &.{};
+var held_sent: std.ArrayList([]const u8) = .empty;
+
+fn heldFetch(p: *anyopaque, a: std.mem.Allocator, arg: Value) anyerror!Value {
+    const url = h.get_elem(arg, h.vnum(0), h.vnull());
+    const def = h.get_elem(arg, h.vnum(1), h.vnull());
+    if (url == .string and !eql(h.get_str(def, "method") orelse "", "POST")) {
+        held_sent.append(A(), carriedArgs(url.string, def, held_args)) catch {};
+    }
+    return sessionFetch(p, a, arg);
+}
+
+fn ssHeld(ref: SessionRef) !void {
+    held_args = sessionArgs(ref);
+    held_sent.clearRetainingCapacity();
+    const cl = via(h.callable(@ptrCast(&sfetch_anchor), heldFetch), sopts(2000, null), h.vnull());
+    const e = try opened(cl, ref, SESSION_SIZE);
+    _ = e.matchv(e.ptr, naming(e.matchv(e.ptr, null), held_args));
+    try sent(e, bytesSrc(sessionContent(16)), h.vnull(), .{});
+    try check(eql(stored(e), sessionContent(16)), "the stored bytes differ");
+    try check(0 < spatches.items.len and 0 < sreads, fmt("appends {d}, reads {d}", .{ spatches.items.len, sreads }));
+    try eqNum(held_sent.items.len, spatches.items.len + sreads, "requests");
+    for (held_sent.items) |got| try eqStr(got, expectedArgs(held_args), "a request carried");
+}
+
 const SCase = struct { name: []const u8, run: *const fn (ref: SessionRef) anyerror!void };
+
+const HELD_CASE = "send() takes the arguments its entity's match holds";
 
 const SESSION_CASES = [_]SCase{
     .{ .name = "send() moves the whole source in chunks, with the dialect's own headers", .run = ss1 },
+    .{ .name = HELD_CASE, .run = ssHeld },
     .{ .name = "a dropped append resumes from the offset the server holds", .run = ss2 },
     .{ .name = "a stream source that failed after bytes left is spent, never buffered", .run = ss3 },
     .{ .name = "a 409 moves the append to the offset read after it", .run = ss4 },
@@ -4864,7 +5475,7 @@ test "binary: session" {
     for (found) |ref| {
         for (SESSION_CASES) |c| {
             const named = std.mem.startsWith(u8, c.name, "send() names");
-            if (named == has(pluginOf(ref))) continue;
+            if (named == has(pluginOf(ref)) or (eql(c.name, HELD_CASE) and 0 == sessionArgs(ref).len)) continue;
             ran += 1;
             sfault = "";
             spatches.clearRetainingCapacity();

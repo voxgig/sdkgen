@@ -983,6 +983,10 @@ final class ConstructionTest: XCTestCase {
   // what it sent, and the message. Its operation declares the scheme's name as an
   // argument, which the match gives or not.
   private func answer401(_ options: VMap, _ scheme: VMap? = nil, _ match: VMap = VMap()) throws -> Refused {
+    return try refusedCall(options, scheme, ["reqmatch": match])
+  }
+
+  private func refusedCall(_ options: VMap, _ scheme: VMap?, _ call: [String: Any?]) throws -> Refused {
     var wire: Wired = (url: "", headers: [:])
     let fetcher: FetcherFunc = { _, fullurl, fetchdef in
       wire = self.wired(fullurl, fetchdef)
@@ -1001,7 +1005,8 @@ final class ConstructionTest: XCTestCase {
     }
     let point = vm(("parts", .list(VList())), ("args", .map(args)), ("params", .list(VList())),
       ("alias", .map(VMap())), ("transform", .map(VMap())))
-    let ctx = utility.makeContext(["opname": "list", "point": point, "reqmatch": match], client.getRootCtx())
+    let given: [String: Any?] = ["opname": "list", "point": point]
+    let ctx = utility.makeContext(given.merging(call) { $1 }, client.getRootCtx())
     _ = try utility.makeSpec(ctx)
     _ = try utility.makeRequest(ctx)
     _ = try utility.makeResponse(ctx)
@@ -1304,6 +1309,11 @@ final class ConstructionTest: XCTestCase {
         let yields = "query" == whereOf(scheme) && options !== switchedOff
         XCTAssertEqual(yields ? "KEYED01" : "CALL01", carried(argued.wire, scheme), "an argument: \(argued.wire)")
         XCTAssertTrue(!yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+        // Through a binary handle, what the entity's match holds is the call's own.
+        let transfer = vm(("slot", .string("")), ("direction", .string("write")))
+        let filed = try refusedCall(given, scheme, ["match": vm((name, .string("HELD01"))),
+          "ctrl": vm(("transfer", .map(transfer)))])
+        XCTAssertEqual(yields ? "KEYED01" : "HELD01", carried(filed.wire, scheme), "a handle: \(filed.wire)")
         sent += yields ? 1 : 2
       }
     }

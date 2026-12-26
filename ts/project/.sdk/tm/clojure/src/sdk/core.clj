@@ -969,25 +969,47 @@
       ;; shared corpus caught all three.
       (get METHOD-MAP (op-name (oget ctx :op))))))
 
-;; The arguments a point declares in one location, query or header, each as
-;; [name wire val]: the name it travels under and the value this call passes
-;; in its match or else its data. Unlike a path parameter, the entity's stored
-;; match and data never supply one.
-(defn- call-args [ctx kind]
-  (let [point (oget ctx :point)
-        args (when point (vs/getprop point "args"))
+;; Whether a binary handle makes this call.
+(defn through-handle? [ctx] (some? (oget ctx :transfer)))
+
+(defn declared-args
+  "The arguments a point declares in one location, a vector of maps. point: a
+  java.util.Map, or nil; kind: \"params\", \"query\", \"header\" or \"cookie\"."
+  [point kind]
+  (let [args (when point (vs/getprop point "args"))
         defs (when (vs/ismap args) (vs/getprop args kind))]
-    (if (vs/islist defs)
-      (vec (keep (fn [ad]
-                   (let [name (when (vs/ismap ad) (vs/getprop ad "name"))]
-                     (when (and (string? name) (seq name))
-                       (let [orig (vs/getprop ad "orig")
-                             wire (if (and (string? orig) (seq orig)) orig name)
-                             v (vs/getprop (oget ctx :reqmatch) name)
-                             v (if (nil? v) (vs/getprop (oget ctx :reqdata) name) v)]
-                         [name wire v]))))
-                 (vec defs)))
-      [])))
+    (if (vs/islist defs) (vec defs) [])))
+
+;; What the entity's match holds for an argument of a call through a handle, by
+;; its name or the name it is sent by, unless that is another argument's name.
+(defn- held-arg [ctx point arg]
+  (when (through-handle? ctx)
+    (let [match (oget ctx :match)
+          orig (vs/getprop arg "orig")
+          v (vs/getprop match (vs/getprop arg "name"))]
+      (if (or (some? v)
+              (some #(= orig (vs/getprop % "name"))
+                    (mapcat #(declared-args point %) ["params" "query" "header" "cookie"])))
+        v
+        (vs/getprop match orig)))))
+
+;; The arguments a point declares in one location, query or header, each as
+;; [name wire val held]: the name it travels under, the value this call passes
+;; in its match or else its data, and whether the entity's stored match gave
+;; it. That match gives one only to a call through a binary handle, which takes
+;; none of its own; no stored data gives one.
+(defn- call-args [ctx kind]
+  (let [point (oget ctx :point)]
+    (vec (keep (fn [ad]
+                 (let [name (when (vs/ismap ad) (vs/getprop ad "name"))]
+                   (when (and (string? name) (seq name))
+                     (let [orig (vs/getprop ad "orig")
+                           wire (if (and (string? orig) (seq orig)) orig name)
+                           own (vs/getprop (oget ctx :reqmatch) name)
+                           own (if (nil? own) (vs/getprop (oget ctx :reqdata) name) own)
+                           v (if (nil? own) (held-arg ctx point ad) own)]
+                       [name wire v (and (nil? own) (some? v))]))))
+               (declared-args point kind)))))
 
 ;; ---- media -------------------------------------------------------------------
 ;;
@@ -1176,6 +1198,15 @@
         (into (map #(placed "cookie" (first (parted %)))) (sent-cookies headers []))
         (into (map #(placed "query" %)) (concat (given query) (map first (path-query path)))))))
 
+;; An argument that the entity's match holds gives way to the call's own headers.
+(defn- carried-args [ctx kind]
+  (let [headers (some-> (oget ctx :ctrl) (oget :headers))
+        own (into (set (map #(placed "header" %) (when (vs/ismap headers) (vs/keysof headers))))
+                  (map #(placed "cookie" (first (parted %))))
+                  (sent-cookies headers []))]
+    (filterv (fn [[_ wire v held]] (and (some? v) (not (and held (contains? own (placed kind wire))))))
+             (call-args ctx kind))))
+
 (defn own-names
   "The names a call passes itself: in its headers, in the header and cookie
   arguments its operation declares, and in the query of a direct call or of the
@@ -1184,7 +1215,7 @@
   [ctx]
   (let [point (oget ctx :point)
         direct (mget (some-> (ctx-out ctx) deref) "direct")
-        given (fn [kind] (for [[_ wire v] (call-args ctx kind) :when (some? v)] [wire v]))]
+        given (fn [kind] (for [[_ wire v] (carried-args ctx kind)] [wire v]))]
     (-> (names-in (some-> (oget ctx :ctrl) (oget :headers)) (vs/getprop direct "query")
                   (or (vs/getprop direct "path") (vs/getprop point "orig")))
         (into (map #(placed "header" (first %))) (given "header"))
@@ -1287,14 +1318,13 @@
                 (when (some? v) (.put ^java.util.Map own name v)))))
         out (media-headers (oget ctx :point) own)]
     ;; A header argument replaces a default of the same name, whatever its case.
-    (doseq [[_ wire v] (call-args ctx "header")]
-      (when (some? v)
-        (let [key (lower wire)]
-          (drop-headers! out [key])
-          (.put ^java.util.Map out key (vs/stringify v)))))
+    (doseq [[_ wire v] (carried-args ctx "header")]
+      (let [key (lower wire)]
+        (drop-headers! out [key])
+        (.put ^java.util.Map out key (vs/stringify v))))
     ;; A cookie argument travels in the cookie header, form serialized and
     ;; percent-encoded, replacing a same-named cookie the caller's headers send.
-    (let [args (vec (for [[_ wire v] (call-args ctx "cookie") :when (some? v)] [wire v]))
+    (let [args (vec (for [[_ wire v] (carried-args ctx "cookie")] [wire v]))
           names (mapcat (fn [[wire v]] (if (vs/ismap v) (map vs/escurl (vs/keysof v)) [wire])) args)
           pairs (remove #{""} (map (fn [[wire v]] (cookie-pair wire v)) args))]
       ;; One cookie header goes out, however often the caller spells its name.
@@ -1357,6 +1387,17 @@
       (when-let [pd (some (fn [pd] (when (= key (:name pd)) pd)) (param-defs point))]
         (reset! v (param-default ctx key (:orig pd)))))
     @v))
+
+(defn handle-arg
+  "What the entity's match gives a call through a handle for an argument, else
+  for a query argument what the client's params option gives. ctx: the context
+  atom; point: a java.util.Map; kind: \"query\", \"header\" or \"cookie\"; arg:
+  an entry of the point's args."
+  [ctx point kind arg]
+  (let [held (held-arg ctx point arg)]
+    (if (and (nil? held) (= "query" kind) (through-handle? ctx))
+      (param-default ctx (vs/getprop arg "name") (vs/getprop arg "orig"))
+      held)))
 
 ;; A model-names table beside the config it came from.
 (defonce ^:private model-names-memo (atom nil))
@@ -1859,12 +1900,16 @@
 (load "prepare_auth")
 
 ;; Whether the call or its entity holds a select.exist key of a point: one of
-;; the point's path parameters wherever u-param would find it, any other key
-;; in the call's argument or the entity's selector.
+;; the point's path parameters wherever u-param would find it, any other key in
+;; the call's argument, the entity's selector or what a handle's call takes.
 (defn- point-has? [ctx reqselector selector point key]
   (if (some #(= key (:name %)) (param-defs point))
     (some? (param-value ctx point key))
-    (or (some? (vs/getprop reqselector key)) (some? (vs/getprop selector key)))))
+    (or (some? (vs/getprop reqselector key)) (some? (vs/getprop selector key))
+        (boolean (some (fn [kind]
+                         (some #(and (= key (vs/getprop % "name")) (some? (handle-arg ctx point kind %)))
+                               (declared-args point kind)))
+                       ["query" "header" "cookie"])))))
 
 ;; How many of a point's path parameters the call's own argument names, under
 ;; the parameter's name or the point's alias for it.
@@ -2186,7 +2231,8 @@
                         (str (oget spec :base) "/"
                              (str/replace-first route (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
                         (vs/join (vs/jt (oget spec :base) (oget spec :prefix) route (oget spec :suffix)) "/" true)))
-            resmatch (vs/jm)
+            handled (through-handle? ctx)
+            resmatch (java.util.LinkedHashMap. ^java.util.Map (if handled (oget ctx :match) {}))
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
@@ -2232,7 +2278,7 @@
                       (doseq [pair (query-pairs point k v)]
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
-                      (when-not (contains? authquery k)
+                      (when-not (or handled (contains? authquery k))
                         (.put ^java.util.Map resmatch k v)))))
                 (swap! url str fragment))
               (oset! result :resmatch resmatch)

@@ -210,29 +210,32 @@
 
 ;; A request the server refuses as unauthorized, for a client of these options:
 ;; the message, and what it carried. Its operation declares the scheme's name
-;; as an argument, which the match gives or not.
+;; as an argument, which the call's fields give or not.
+(defn- refused-call [options scheme fields]
+  (let [[fetch sent] (answering 401 "Unauthorized")
+        cl (client-of options fetch)
+        utility (client/get-utility cl)
+        args (vs/jm "params" (vs/jt))
+        _ (when (some? scheme)
+            (let [where (t/where-of scheme) own (t/sent-as scheme)]
+              (.put ^java.util.Map args where (vs/jt (vs/jm "name" own "orig" own "kind" where)))))
+        point (vs/jm "parts" (vs/jt) "args" args "params" (vs/jt) "alias" (vs/jm) "transform" (vs/jm))
+        ctx ((get (deref utility) :make-context) (doto (vs/jm "opname" "list" "point" point)
+                                                   (.putAll ^java.util.Map fields))
+                                                 (client/get-root-ctx cl))]
+    (doseq [step [:make-spec :make-request :make-response]]
+      (let [[_ err] ((get (deref utility) step) ctx)]
+        (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
+    (let [result (core/oget ctx :result)
+          err (core/oget result :err)]
+      (t/is-eq (core/err-code err) "request_status" (core/err-msg err))
+      (t/is-eq (core/oget result :status) 401 "status")
+      {:client cl :wire (peek @sent) :said (str (core/err-msg err))})))
+
 (defn- answer-401
   ([options] (answer-401 options nil))
   ([options scheme] (answer-401 options scheme (vs/jm)))
-  ([options scheme match]
-   (let [[fetch sent] (answering 401 "Unauthorized")
-         cl (client-of options fetch)
-         utility (client/get-utility cl)
-         args (vs/jm "params" (vs/jt))
-         _ (when (some? scheme)
-             (let [where (t/where-of scheme) own (t/sent-as scheme)]
-               (.put ^java.util.Map args where (vs/jt (vs/jm "name" own "orig" own "kind" where)))))
-         point (vs/jm "parts" (vs/jt) "args" args "params" (vs/jt) "alias" (vs/jm) "transform" (vs/jm))
-         ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point "reqmatch" match)
-                                                  (client/get-root-ctx cl))]
-     (doseq [step [:make-spec :make-request :make-response]]
-       (let [[_ err] ((get (deref utility) step) ctx)]
-         (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
-     (let [result (core/oget ctx :result)
-           err (core/oget result :err)]
-       (t/is-eq (core/err-code err) "request_status" (core/err-msg err))
-       (t/is-eq (core/oget result :status) 401 "status")
-       {:client cl :wire (peek @sent) :said (str (core/err-msg err))}))))
+  ([options scheme match] (refused-call options scheme (vs/jm "reqmatch" match))))
 
 ;; What one request carries under a scheme, where that scheme places it.
 (defn- carried [wire scheme] (t/found-at (:url wire) (:headers wire) scheme))
@@ -1001,12 +1004,17 @@
                       got (apply directly options call)
                       label (str passed ": " (pr-str (:wire got)))
                       {wire :wire :as argued} (answer-401 options scheme (vs/jm (t/sent-as scheme) "CALL01"))
+                      ;; Through a binary handle, what the entity's match holds is the call's own.
+                      filed (:wire (refused-call options scheme
+                                                 (vs/jm "match" (vs/jm (t/sent-as scheme) "HELD01")
+                                                        "ctrl" (vs/jm "transfer" (vs/jm "slot" "" "direction" "write")))))
                       yields (and (= 2 i) (= "query" (t/where-of scheme)))]]
           (t/is-eq (carried (:wire got) scheme) "CALL01" label)
           (t/is-eq (t/shown-way call) passed (str label ": the call was changed"))
           (t/is-true (or (zero? i) (registered? got "CALL01")) (str label ": went out unregistered"))
           (t/is-eq (carried wire scheme) (if yields "KEYED01" "CALL01") (str "an argument: " (pr-str wire)))
           (t/is-true (not (and yields (registered? argued "CALL01"))) "what gave way was registered")
+          (t/is-eq (carried filed scheme) (if yields "KEYED01" "HELD01") (str "a handle's argument: " (pr-str filed)))
           (swap! sent + (if yields 1 2)))
         (println (str "call: what a call passed went out " @sent " time(s)")))))
 

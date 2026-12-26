@@ -128,6 +128,12 @@ local function session(accessor)
 end
 
 
+-- Headers that state a transfer's length, range or condition. A value of a
+-- test's own there would spoil it, so a point that requires one goes without.
+local TRANSFER_HEADERS = { ["accept-encoding"] = true, ["content-length"] = true, ["if-match"] = true,
+  ["if-none-match"] = true, ["if-range"] = true, range = true }
+
+
 -- What a call on a point must give: each path parameter, and each field its
 -- selector requires.
 local function params(point)
@@ -141,6 +147,10 @@ local function params(point)
   local exist = type(point.select) == "table" and point.select.exist or nil
   for _, name in ipairs(type(exist) == "table" and exist or {}) do
     out[name] = out[name] or "p1"
+  end
+  local args = type(point.args) == "table" and point.args or {}
+  for _, arg in ipairs(type(args.header) == "table" and args.header or {}) do
+    if TRANSFER_HEADERS[ascii.lower(arg.orig or arg.name)] then out[arg.name] = nil end
   end
   return out
 end
@@ -369,7 +379,9 @@ local function mock_store_case(ename, accessor, read, write)
   return { name = ename .. ': the mock answers slot "' .. slot .. '" as a server would', run = function()
     local hook = store_hook()
     local idmap = {}
-    for k in pairs(params(read)) do idmap[k] = "d1" end
+    for _, point in ipairs({ read, write }) do
+      for k in pairs(params(point)) do idmap[k] = "d1" end
+    end
     local mock = function(opts)
       local client = runner.extended_client({ feature = { test = merge({ active = true }, opts) }, extend = { hook } })
       client.mode = "test"
@@ -452,10 +464,11 @@ local function mock_store_case(ename, accessor, read, write)
     if write ~= nil then
       -- A route with no path parameter names the one record held, so a
       -- record not held is written through a client that holds none.
-      local owner = next(params(write)) == nil and mock({ entity = { [ename] = {} } }) or none
+      local in_path = table.concat(write.parts or {}, "/"):find("{", 1, true) ~= nil
+      local owner = in_path and none or mock({ entity = { [ename] = {} } })
       local gone = owner[accessor](owner)
       local gid = { id = "gone" }
-      for k in pairs(params(read)) do gid[k] = "gone" end
+      for k in pairs(params(write)) do gid[k] = "gone" end
       gone:match_set(gid)
       gone:binary(slot ~= "" and slot or nil):put(owner.binary.bytes("x"))
       assert.are.equal(404, hook.seen.status)
@@ -519,7 +532,7 @@ local function store_cases(acc)
 
     for _, slot in ipairs(sorted(reads)) do
       local point = reads[slot]
-      out[#out + 1] = mock_store_case(ename, accessor, point, writes[slot])
+      out[#out + 1] = mock_store_case(ename, accessor, point, (writes[slot] or {}).point)
       out[#out + 1] = { name = ename .. ': slot "' .. slot .. '" never written answers 404, and a seeded one its bytes',
         run = function()
         local _, ent = offline(point)
@@ -534,6 +547,7 @@ local function store_cases(acc)
         out[#out + 1] = { name = ename .. "." .. writes[slot].op .. ': slot "' .. slot ..
           '" round-trips offline, outside the record', run = function()
           local client, ent = offline(wpoint)
+          ent:match_set(merge(params(reads[slot]), params(wpoint)))
           local bytes = content("offline " .. slot)
           local h = ent:binary(slot ~= "" and slot or nil)
           local got, err = h:put(client.binary.bytes(bytes, { type = wpoint.body.media }))

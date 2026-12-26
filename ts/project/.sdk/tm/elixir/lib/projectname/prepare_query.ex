@@ -69,7 +69,7 @@ defmodule ProjectName.PrepareQuery do
 
     # A create or update passes its query arguments in its data, and the
     # client's params option gives one the call does not.
-    Enum.each(Param.call_args(ctx, "query"), fn {name, orig, val} ->
+    Enum.each(Param.call_args(ctx, "query"), fn {name, orig, val, _held} ->
       if not Enum.member?(param_strs, name) do
         val =
           if val == nil and S.getprop(out, orig) == nil,

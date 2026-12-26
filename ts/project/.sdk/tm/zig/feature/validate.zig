@@ -106,7 +106,7 @@ pub const ValidateFeature = struct {
     // reading `reqdata` for every op would check a `load({id})` against the
     // entity's STALE stored match and reject it for the id the caller had just
     // supplied.
-    fn payload(ctx: *Context, opname: []const u8) Value {
+    fn payload(ctx: *Context, opname: []const u8, opspec: Value) Value {
         const body = std.mem.eql(u8, opname, "create") or
             std.mem.eql(u8, opname, "update") or
             std.mem.eql(u8, opname, "patch");
@@ -120,6 +120,7 @@ pub const ValidateFeature = struct {
             var it = src.object.iterator();
             while (it.next()) |e| h.setp(out, e.key_ptr.*, e.value_ptr.*);
         }
+        if (utility.through_handle(ctx)) handle_payload(ctx, opspec, out);
 
         // `$action` SELECTS A CUSTOM ENDPOINT; it is not a field of the
         // record. make_point reads it off this same argument and the request
@@ -132,6 +133,28 @@ pub const ValidateFeature = struct {
         _ = out.object.fetchOrderedRemove("$body");
 
         return if (body) utility.canonical_request(ctx.point, out) else out;
+    }
+
+    // A call through a handle takes its arguments from the entity's match,
+    // which may hold one under the name it is sent by. One the spec does not
+    // name is the slot's own: it is left out, for strict to find no unknown
+    // key.
+    fn handle_payload(ctx: *Context, opspec: Value, out: Value) void {
+        for ([_][]const u8{ "query", "header", "cookie" }) |kind| {
+            for (utility.declared_args(ctx.point, kind)) |arg| {
+                const val = utility.handle_arg(ctx, ctx.point, kind, arg);
+                const named = h.get_str(arg, "name") orelse continue;
+                if (h.is_noval(val)) continue;
+                _ = out.object.fetchOrderedRemove(h.get_str(arg, "orig") orelse named);
+                _ = out.object.fetchOrderedRemove(named);
+                if (!h.is_noval(h.getp(opspec, named))) h.setp(out, named, val);
+            }
+        }
+        for (utility.declared_args(ctx.point, "params")) |pd| {
+            const named = h.get_str(pd, "name") orelse continue;
+            const val = utility.param_value(ctx, ctx.point, named);
+            if (!h.is_noval(val)) h.setp(out, named, val);
+        }
     }
 
     // One validate call. THE JOINED MESSAGE, not a list: this port's
@@ -161,7 +184,7 @@ pub const ValidateFeature = struct {
         const opspec = h.getp(h.getp(self.entity_spec(ctx), "op"), opname);
         if (opspec == .null) return;
 
-        const data = payload(ctx, opname);
+        const data = payload(ctx, opname, opspec);
         const content = liftedContent(ctx, opspec, data);
         const checked = self.check(ctx, data, content.spec);
         const errs = if (content.errs) |c| (if (checked) |e| fmt("{s} | {s}", .{ c, e }) else c) else checked orelse return;

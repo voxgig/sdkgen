@@ -225,11 +225,41 @@ let client ?(opts = []) ?(sdk = []) () : sdk_client =
   make_client (jo ([("base", Str "http://listener.test"); ("auth", Testutil.auth_off ()); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
+let arg_kinds = ["query"; "header"; "cookie"]
+
+(* Headers that the client, a transfer, or a feature that is on, sends by itself. *)
+let set_headers =
+  List.map String.lowercase_ascii (keysof (getp (getp (Sdk_config.make_config ()) "options") "headers")) @ [
+    "accept"; "accept-encoding"; "content-digest"; "content-length"; "content-type"; "cookie";
+    "idempotency-key"; "if-match"; "if-none-match"; "if-range"; "range"; "repr-digest"; "traceparent";
+    "user-agent"; "x-client-id"; "x-request-id"; "x-span-id"; "x-trace-id"]
+
+let args_of (point : value) (kind : string) : value list =
+  match getp (getp point "args") kind with List r -> !r | _ -> []
+
+let every_arg (point : value) : value list = List.concat_map (args_of point) ("params" :: arg_kinds)
+
+let name_of (arg : value) : string = get_str_d arg "name" ""
+
+let wire_of (arg : value) : string = match getp arg "orig" with Str o when o <> "" -> o | _ -> name_of arg
+
+let points_of (entity : string) (op : string) : value list =
+  match getp (getp (getp (getp (getp (Sdk_config.make_config ()) "entity") entity) "op") op) "points" with
+  | List r -> !r
+  | _ -> []
+
+(* What a slot's entity holds: what the endpoint requires, less each header a
+   transfer sets where it is the operation's only one, taken whatever the match lacks. *)
+let held_by (s : slot) : (string * value) list =
+  let headers = if List.length (points_of s.s_entity s.s_op) = 1 then args_of s.s_point "header" else [] in
+  let set = List.filter (fun arg -> List.mem (String.lowercase_ascii (wire_of arg)) set_headers) headers in
+  List.filter (fun (name, _) -> not (List.mem name (List.map name_of set))) (params s.s_point)
+
 let handle (cl : sdk_client) (s : slot) : entity_obj * binary_handle =
   match Sdk_client.entity cl s.s_entity Noval with
   | Some ent ->
-    ent.e_data_set (jo (params s.s_point));
-    ent.e_match_set (jo (params s.s_point));
+    ent.e_data_set (jo (held_by s));
+    ent.e_match_set (jo (held_by s));
     (ent, ent.e_binary (if s.s_slot = "" then None else Some s.s_slot))
   | None -> raise (Check ("no entity " ^ s.s_entity))
 
@@ -975,6 +1005,10 @@ let reply ?(status = 200) ?(text = "OK") ?(headers = []) ?(extra = []) ?broken
 
 let record_reply () = reply "application/json" ["{\"id\":\"p1\"}"]
 
+let headers_of (def : value) : (string * string) list =
+  let h = getp def "headers" in
+  List.map (fun k -> (String.lowercase_ascii k, match getp h k with Str v -> v | v -> js_string v)) (keysof h)
+
 let scripted = Func (fun _ args _ _ ->
     let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
     let def = getelem args (Num 1.) in
@@ -1710,6 +1744,240 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
    | None -> ());
   !out
 
+(* ---- the arguments an endpoint takes outside its path ---- *)
+
+(* Each call through a slot's handle takes the query, header and cookie
+ * arguments of its endpoint from the entity's match. The transport is
+ * scripted: it keeps what each request carried of them. *)
+type slot_arg = { g_kind : string; g_name : string; g_wire : string; g_value : value; g_needed : bool }
+
+let same_arg (a : slot_arg) (b : slot_arg) =
+  a.g_kind = b.g_kind && a.g_name = b.g_name && a.g_wire = b.g_wire
+
+let exist_of (point : value) = named (getp (getp point "select") "exist")
+
+(* A value of its own for the nth argument, where its type is a plain one. *)
+let plain_value (arg : value) (n : int) : value option =
+  let is word = contains (get_str_d arg "type" "") ("$" ^ word) in
+  if is "STRING" || is "ANY" then Some (Str ("a" ^ string_of_int n))
+  else if is "INTEGER" || is "NUMBER" then Some (vint_of (10 + n))
+  else if is "BOOLEAN" then Some (Bool true)
+  else None
+
+(* The arguments an endpoint takes outside its path that hold one plain value,
+   each by a name no other one has. *)
+let slot_args (point : value) : slot_arg list =
+  let names = List.map name_of (every_arg point) in
+  List.fold_left (fun acc (kind, arg) ->
+      let name = name_of arg and wire = wire_of arg in
+      let set = kind = "header" && List.mem (String.lowercase_ascii wire) set_headers in
+      match plain_value arg (List.length acc) with
+      | Some v when not set && List.length (List.filter ((=) name) names) = 1 ->
+        acc @ [{ g_kind = kind; g_name = name; g_wire = wire; g_value = v;
+                 g_needed = List.mem name (exist_of point) }]
+      | _ -> acc)
+    [] (List.concat_map (fun kind -> List.map (fun arg -> (kind, arg)) (args_of point kind)) arg_kinds)
+
+(* These arguments, those of the kinds each with another value. *)
+let changed ?(kinds = arg_kinds) (args : slot_arg list) : slot_arg list =
+  List.map (fun a ->
+      match a.g_value with
+      | Num n when List.mem a.g_kind kinds -> { a with g_value = Num (n +. 100.) }
+      | Str s when List.mem a.g_kind kinds -> { a with g_value = Str (s ^ "x") }
+      | _ -> a) args
+
+let by_name (args : slot_arg list) = List.map (fun a -> (a.g_name, a.g_value)) args
+
+let cased kind name = if kind = "header" then String.lowercase_ascii name else name
+
+(* What a request carries under any name of these arguments, and what it is to. *)
+let carried (args : slot_arg list) ((url, def) : string * value) : string list =
+  let plain s = Option.value (BinaryFeature.percent_decode s) ~default:s in
+  let after s i = String.sub s (i + 1) (String.length s - i - 1) in
+  let pairs kind sep text = List.filter_map (fun pair ->
+      let pair = String.trim pair in
+      Option.map (fun i -> (kind, plain (String.sub pair 0 i), plain (after pair i))) (String.index_opt pair '='))
+      (String.split_on_char sep text) in
+  let headers = headers_of def in
+  let query = match String.index_opt url '?' with Some i -> after url i | None -> "" in
+  let cookies = Option.value (List.assoc_opt "cookie" headers) ~default:"" in
+  List.map (fun (name, v) -> ("header", name, v)) headers @ pairs "query" '&' query @ pairs "cookie" ';' cookies
+  |> List.filter (fun (kind, name, _) ->
+      not (kind = "header" && List.mem (cased kind name) set_headers) && List.exists (fun a -> List.mem (cased kind name) [cased kind a.g_name; cased kind a.g_wire]) args)
+  |> List.map (fun (kind, name, v) -> kind ^ " " ^ cased kind name ^ "=" ^ v)
+  |> List.sort compare
+
+let expected (args : slot_arg list) : string list =
+  List.sort compare (List.map (fun a -> a.g_kind ^ " " ^ cased a.g_kind a.g_wire ^ "=" ^ vstring a.g_value) args)
+
+let check_carried (args : slot_arg list) (requests : (string * value) list) (want : string list list) =
+  let text found = String.concat " " (List.map (fun one -> "[" ^ String.concat ", " one ^ "]") found) in
+  check_eq "what the requests carried" (text (List.map (carried args) requests)) (text want)
+
+let args_file = "FILE-" ^ String.make 995 'z'
+
+(* A slot's handle on an entity that holds this match alone. A read is cut
+ * short once at `cut`, or answered by a `record`. *)
+let argued ?(opts = []) ?(params = []) ?(feature = []) ?cut ?(record = false) (s : slot) (mtch : value)
+  : entity_obj * binary_handle =
+  let cut = ref cut in
+  defs := [];
+  script := (fun _ _ def ->
+      if record || s.s_op <> "load" then (ignore (pull (getp def "body")); record_reply ())
+      else begin
+        let range = Option.value (List.assoc_opt "range" (headers_of def)) ~default:"" in
+        let asked = try Some (Scanf.sscanf range "bytes=%d-%d" (fun a b -> (a, b))) with _ -> None in
+        let all = String.length args_file in
+        let (first, last) = Option.value asked ~default:(0, all - 1) in
+        let part = String.sub args_file first (last - first + 1) in
+        let headers = [("etag", etag); ("content-length", string_of_int (String.length part))]
+                      @ (if asked = None then []
+                         else [("content-range", Printf.sprintf "bytes %d-%d/%d" first last all)]) in
+        let status = if asked = None then 200 else 206 in
+        match !cut with
+        | Some n ->
+          cut := None;
+          reply ~status ~headers ~broken:"connection reset by the peer" (media_of s) [String.sub part 0 n]
+        | None -> reply ~status ~headers (media_of s) [part]
+      end);
+  let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Testutil.auth_off ()); ("params", jo params);
+                            ("system", jo [("fetch", scripted)]);
+                            ("feature", jo (("binary", jo (("active", Bool true) :: opts)) :: feature))]) in
+  match Sdk_client.entity cl s.s_entity Noval with
+  | Some ent ->
+    ent.e_match_set mtch;
+    (ent, ent.e_binary (if s.s_slot = "" then None else Some s.s_slot))
+  | None -> raise (Check ("no entity " ^ s.s_entity))
+
+(* None where another endpoint of the operation serves the slot too. *)
+let argument_cases (s : slot) : (string * (unit -> unit)) list =
+  let args = slot_args s.s_point in
+  let points = points_of s.s_entity s.s_op in
+  let out = ref [] in
+  let label = s.s_entity ^ "." ^ s.s_op ^ ":" ^ (if s.s_slot = "" then "(unnamed)" else s.s_slot) ^ ": " in
+  let add name run = out := !out @ [(label ^ name, run)] in
+  let reads = s.s_op = "load" in
+  let needed = List.filter (fun a -> a.g_needed) args in
+  (* The client's params are strings and numbers. *)
+  let query = List.filter (fun a -> a.g_kind = "query" && (match a.g_value with Bool _ -> false | _ -> true)) args in
+  let declared = every_arg s.s_point in
+  let held (given : slot_arg list) : value = jo (held_by s @ by_name given) in
+  let without (gone : slot_arg list) : value =
+    jo (List.filter (fun (name, _) -> not (List.exists (fun a -> a.g_name = name) gone)) (held_by s @ by_name args)) in
+  let send ?ctrl (h : binary_handle) : unit =
+    if reads then check_eq "the file" (h.bh_bytes ?ctrl ()) args_file
+    else ignore (h.bh_put ?ctrl (Sdk_binary.bytes args_file)) in
+
+  add "each argument the match holds is sent once, by its own name" (fun () ->
+      let (_, h) = argued s (held args) in
+      send h;
+      if reads then begin
+        ignore (h.bh_bytes ~opts:(jo [("range", jo [("start", Num 0.); ("length", Num 5.)])]) ());
+        if has "stream" then begin
+          let r = h.bh_stream () in
+          let rec go () = match r.br_read () with Some _ -> go () | None -> () in
+          go ()
+        end
+      end;
+      let calls = if not reads then 1 else if has "stream" then 3 else 2 in
+      check_carried args !defs (List.init calls (fun _ -> expected args)));
+
+  add "an argument the match leaves out is not sent" (fun () ->
+      let (_, h) = argued s (held needed) in
+      send h;
+      check_carried args !defs [expected needed]);
+
+  let renamed = List.filter (fun a -> not (List.mem a.g_wire (List.map name_of declared))) args in
+  if renamed <> [] then
+    add "the match may hold an argument by the name it is sent under" (fun () ->
+        let mtch = without renamed in
+        List.iter (fun a -> setp mtch a.g_wire a.g_value) renamed;
+        let (_, h) = argued s mtch in
+        send h;
+        check_carried args !defs [expected args]);
+
+  add "a call leaves the match as it was, and the next one sends what it then holds" (fun () ->
+      let others = changed args in
+      let (ent, h) = argued s (held args) in
+      send h;
+      send h;
+      check ("the match became " ^ jsonify (ent.e_match_get ()))
+        (Sdk_binary.match_pairs (ent.e_match_get ()) = Sdk_binary.match_pairs (held args));
+      ent.e_match_set (held others);
+      send h;
+      check_carried args !defs [expected args; expected args; expected others]);
+
+  (match List.find_opt (fun a -> a.g_kind = "header") args with
+   | None -> ()
+   | Some header ->
+     add "a header the call passes itself is sent instead" (fun () ->
+         let (_, h) = argued s (held args) in
+         send ~ctrl:(jo [("headers", jo [(header.g_wire, Str "own")])]) h;
+         check_carried args !defs
+           [expected (List.map (fun a -> if same_arg a header then { a with g_value = Str "own" } else a) args)]));
+
+  if query <> [] then
+    add "the match comes before the client's params, which give what it lacks" (fun () ->
+        let (ent, h) = argued ~params:(by_name (changed query)) s (held args) in
+        send h;
+        ent.e_match_set (without query);
+        send h;
+        check_carried args !defs [expected args; expected (changed ~kinds:["query"] args)]);
+
+  (* An operation's only endpoint is taken whatever the match lacks. *)
+  (match List.rev needed with
+   | lacked :: _ when s.s_slot <> "" && 1 < List.length points ->
+     add "a required argument the match lacks stops the call before a request" (fun () ->
+         let (_, h) = argued s (without [lacked]) in
+         check_eq lacked.g_name (code (fun () -> send h)) "point_no_match";
+         check_carried args !defs [])
+   | _ -> ());
+
+  (match List.find_opt (fun p -> action p = "" && getp (getp p "response") "binary" <> Bool true)
+           (points_of s.s_entity "load") with
+   | None -> ()
+   | Some load ->
+     let shared = List.filter (fun a -> not (List.mem a.g_name (exist_of load))
+                                        && List.mem a.g_name (named (ja (args_of load a.g_kind)))) args in
+     if shared <> [] then
+       add "the entity's own load takes them from its call alone" (fun () ->
+           let (ent, _) = argued ~record:true s (held args) in
+           ignore (ent.e_load (jo (params load)) Noval);
+           ignore (ent.e_load (jo (params load @ by_name shared)) Noval);
+           check_carried shared !defs [[]; expected shared]));
+
+  (* What every call gives, each a value of its type where that is a plain one. *)
+  let given = List.filter (fun arg -> List.mem_assoc (name_of arg) (held_by s)) declared in
+  if List.for_all (fun arg -> plain_value arg 0 <> None) given && getp (getp (Sdk_config.make_config ()) "feature") "validate" <> Noval then
+    add "validate passes what the match holds, strict or not" (fun () ->
+        List.iter (fun strict ->
+            let plain = List.filter_map (fun arg -> Option.map (fun v -> (name_of arg, v)) (plain_value arg 0)) given in
+            let mtch = jo (held_by s @ plain @ by_name args) in
+            let on = jo [("active", Bool true); ("strict", Bool strict)] in
+            let (_, h) = argued ~feature:[("validate", on)] s mtch in
+            send h;
+            check_carried args !defs [expected args]) [false; true]);
+
+  if reads && has "fs" && has "resume" then
+    add "a save that is resumed sends them on each request, from a kept token too" (fun () ->
+        let file = Filename.concat (tmpdir ()) "args.bin" in
+        let (_, h) = argued ~cut:400 s (held args) in
+        ignore (h.bh_save file);
+        check_eq "the resumed file" (read_file file) args_file;
+        check_carried args !defs [expected args; expected args];
+        Sys.remove file;
+        let (_, h) = argued ~opts:[("attempts", Num 1.)] ~cut:400 s (held args) in
+        let e = refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) file) in
+        let token = match e.err_resume with
+          | Some t -> t
+          | None -> raise (Check ("no token on the error: " ^ e.err_msg)) in
+        let (_, h) = argued s (held args) in
+        ignore (h.bh_save_resume file token);
+        check_eq "the file from its token" (read_file file) args_file;
+        check_carried args !defs [expected args]);
+
+  if args = [] || List.length (List.filter (fun p -> action p = s.s_slot) points) <> 1 then [] else !out
+
 (* ---- resume: a broken save() asked again, and its token ---- *)
 
 (* The listener is a scripted system.fetch, since this SDK ships no
@@ -2259,9 +2527,11 @@ let resume_hardening_cases (r : slot) =
         let token = match e.err_resume with Some t -> t | None -> raise (Check "no token on the error") in
         check "offset" (token.tk_offset = 7000);
         check "the error names no path" (not (contains (shown e ^ Sdk_binary.token_json token) dir));
-        check "token()" (h.bh_token () = Some token);
+        let raw = match h.bh_token () with Some t -> t | None -> raise (Check "no token kept") in
+        (* The error masks a credential that the token's match holds. *)
+        check "token()" ({ token with tk_match = raw.tk_match } = raw);
         ignore (h.bh_save (Filename.concat dir "b.bin"));
-        check "kept by another save" (h.bh_token () = Some token);
+        check "kept by another save" (h.bh_token () = Some raw);
         ignore (h.bh_save_resume (Filename.concat dir "a.bin") token);
         check "whole" (read_file (Filename.concat dir "a.bin") = full);
         check "cleared" (h.bh_token () = None);
@@ -2543,6 +2813,18 @@ let session_refs () : sref list =
       | _ -> None)
     (List.sort compare (keysof config))
 
+(* The arguments outside their path that both endpoints send() calls declare. *)
+let session_args (r : sref) : slot_arg list =
+  let append = List.find_opt (fun p -> let body = getp p "body" in
+                               getp body "kind" = Str "raw" && getp body "binary" = Bool true)
+      (List.concat_map (points_of r.r_entity) ["update"; "patch"; "create"]) in
+  match points_of r.r_entity "load", append with
+  | read :: _, Some append ->
+    List.filter (fun a -> List.exists (same_arg a) (slot_args append)) (slot_args read)
+  | _ -> []
+
+let held_arguments = "send() takes the arguments its entity's match holds"
+
 let plugin_of (r : sref) = if r.r_dialect = "tus" then "session-tus" else "session-rufh"
 
 let s_base = "http://api.test"
@@ -2565,10 +2847,6 @@ let body_of ?(upto = max_int) (body : value) : string =
         match call_vfn body Noval with Str s -> Buffer.add_string b s; go () | _ -> () in
     go (); Buffer.contents b
   | _ -> ""
-
-let headers_of (def : value) : (string * string) list =
-  let h = getp def "headers" in
-  List.map (fun k -> (String.lowercase_ascii k, match getp h k with Str v -> v | v -> js_string v)) (keysof h)
 
 let path_only (url : string) : string =
   let url = match String.index_opt url '?' with Some i -> String.sub url 0 i | None -> url in
@@ -2789,6 +3067,22 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
       match !seen with
       | v :: _ -> check "last progress" (getp v "count" = vint_of session_size)
       | [] -> raise (Check "no progress"));
+
+  add held_arguments (fun r ->
+      let args = session_args r in
+      let s = scripted_session r in
+      let sent = ref [] in
+      let fetch = Func (fun inj given ref_ store ->
+          let url = match getelem given (Num 0.) with Str u -> u | _ -> "" in
+          let def = getelem given (Num 1.) in
+          if String.uppercase_ascii (get_str_d def "method" "GET") <> "POST" then sent := !sent @ [(url, def)];
+          match s.v_fetch with Func f -> f inj given ref_ store | _ -> Noval) in
+      let ent = opened (session_client ~opts:(chunked 2000) fetch) r in
+      ent.e_match_set (jo (items_pairs (ent.e_match_get ()) @ by_name args));
+      ignore (send ent (bytes_of (session_content 16)));
+      check "stored" (s.v_bytes = session_content 16);
+      check (Printf.sprintf "%d append(s), %d read(s)" s.v_patches s.v_reads) (0 < s.v_patches && 0 < s.v_reads);
+      check_carried args !sent (List.init (s.v_patches + s.v_reads) (fun _ -> expected args)));
 
   add "a dropped append resumes from the offset the server holds" (fun r ->
       if has "fs" then begin
@@ -3204,7 +3498,7 @@ let session_cases (refs : sref list) (write : slot option) : (string * (unit -> 
   List.concat_map (fun r ->
       List.filter_map (fun (name, run) ->
           let named = String.length name >= 12 && String.sub name 0 12 = "send() names" in
-          if named = has (plugin_of r) then None
+          if named = has (plugin_of r) || (name = held_arguments && session_args r = []) then None
           else Some (r.r_entity ^ " (" ^ r.r_dialect ^ "): " ^ name, fun () ->
               s_fault := ""; s_patches := []; s_reads := 0;
               run r)) !cases) refs
@@ -3232,6 +3526,7 @@ let lacking block why =
   print_endline (at ^ "ran 0 case(s), 0 failed")
 
 let no_read = "this SDK declares no binary slot to read"
+let no_arguments = "this SDK declares no binary slot that takes an argument outside its path"
 let only_sessions = "this SDK declares no binary slot, only upload sessions"
 
 let () =
@@ -3250,11 +3545,12 @@ let () =
     if !s_refs = [] then begin
       print_endline "binary: skipped, this SDK declares no binary slot";
       List.iter (fun b -> print_endline ("binary: " ^ b ^ "ran 0 case(s), 0 failed"))
-        [""; "store "; "resume "; "session "; "hardening "; "transport "];
+        [""; "store "; "arguments "; "resume "; "session "; "hardening "; "transport "];
       exit 0
     end;
     lacking "" only_sessions;
     lacking "store" no_read;
+    lacking "arguments" no_arguments;
     lacking "resume" no_read;
     lacking "hardening" only_sessions;
     lacking "transport" only_sessions;
@@ -3271,6 +3567,9 @@ let () =
   let stored = store_cases read write in
   if read <> [] && stored = [] then print_endline "FAIL this SDK has a slot to store: none was found";
   let sfailed = if read = [] then (lacking "store" no_read; 0) else snd (run_block "binary: store ran" stored) in
+  let argued = List.concat_map argument_cases (read @ write) in
+  let afailed = if argued = [] then (lacking "arguments" no_arguments; 0)
+    else snd (run_block "binary: arguments ran" argued) in
   let (_, failed) = run_block "binary: ran" all in
   let hardening = hardening_cases (first read) (first write) (first multipart)
                   @ (match first read with Some r -> resume_hardening_cases r | None -> []) in
@@ -3290,5 +3589,5 @@ let () =
   let sessfailed = session () in
   cleanup ();
   exit (if all = [] || (read <> [] && stored = []) || hardening = [] || transport = []
-           || failed > 0 || sfailed > 0 || hfailed > 0 || tfailed > 0 || unbuilt || rfailed > 0
+           || failed > 0 || sfailed > 0 || afailed > 0 || hfailed > 0 || tfailed > 0 || unbuilt || rfailed > 0
            || sessfailed > 0 then 1 else 0)

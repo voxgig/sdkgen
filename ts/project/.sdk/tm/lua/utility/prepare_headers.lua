@@ -37,30 +37,26 @@ local function prepare_headers_util(ctx)
   out = media.media_headers(ctx.point, out)
 
   -- A header argument replaces a default of the same name, whatever its case.
-  for _, arg in ipairs(helpers.call_args(ctx, "header")) do
-    if arg.val ~= nil then
-      local wire = helpers.fold(arg.wire)
-      helpers.drop_headers(out, { wire })
-      out[wire] = vs.stringify(arg.val)
-    end
+  for _, arg in ipairs(helpers.carried_args(ctx, "header")) do
+    local wire = helpers.fold(arg.wire)
+    helpers.drop_headers(out, { wire })
+    out[wire] = vs.stringify(arg.val)
   end
 
   -- A cookie argument travels in the cookie header, form serialized and
   -- percent-encoded, replacing a same-named cookie the caller's headers send.
   local pairs_, names = {}, {}
-  for _, arg in ipairs(helpers.call_args(ctx, "cookie")) do
-    if arg.val ~= nil then
-      if vs.ismap(arg.val) then
-        for _, key in ipairs(vs.keysof(arg.val)) do
-          names[#names + 1] = vs.escurl(key)
-        end
-      else
-        names[#names + 1] = arg.wire
+  for _, arg in ipairs(helpers.carried_args(ctx, "cookie")) do
+    if vs.ismap(arg.val) then
+      for _, key in ipairs(vs.keysof(arg.val)) do
+        names[#names + 1] = vs.escurl(key)
       end
-      local pair = helpers.cookie_pair(arg.wire, arg.val)
-      if pair ~= "" then
-        pairs_[#pairs_ + 1] = pair
-      end
+    else
+      names[#names + 1] = arg.wire
+    end
+    local pair = helpers.cookie_pair(arg.wire, arg.val)
+    if pair ~= "" then
+      pairs_[#pairs_ + 1] = pair
     end
   end
   local spelled = 0

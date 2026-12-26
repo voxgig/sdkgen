@@ -29,7 +29,10 @@ public static partial class SdkUtility
             var rest = route.StartsWith('/') ? route.Substring(1) : route;
             url = spec.Base + "/" + ("" == spec.Base ? rest.TrimStart('/') : rest);
         }
-        var resmatch = new Dictionary<string, object?>();
+        var handled = ThroughHandle(ctx);
+        var resmatch = handled
+            ? new Dictionary<string, object?>(ctx.Match)
+            : new Dictionary<string, object?>();
 
         // Sent with the request, never recorded as the entity's match.
         var authquery = spec.AuthQuery;
@@ -97,7 +100,7 @@ public static partial class SdkUtility
                     url += qsep + pair;
                     qsep = "&";
                 }
-                if (!authquery.Contains(key))
+                if (!handled && !authquery.Contains(key))
                 {
                     resmatch[key] = val;
                 }

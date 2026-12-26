@@ -75,7 +75,8 @@ public static partial class SdkUtility
 
     // Whether the call or its entity holds a select.exist key of a point: one
     // of the point's path parameters wherever ParamUtil would find it, any
-    // other key in the call's argument or the entity's selector.
+    // other key in the call's argument, the entity's selector or what a
+    // handle's call takes.
     private static bool PointHas(Context ctx, Dictionary<string, object?>? reqselector,
         Dictionary<string, object?>? selector, Dictionary<string, object?>? point, string key)
     {
@@ -83,7 +84,9 @@ public static partial class SdkUtility
         {
             return ParamValue(ctx, point, key) != null;
         }
-        return StructUtils.GetProp(reqselector, key) != null || StructUtils.GetProp(selector, key) != null;
+        return StructUtils.GetProp(reqselector, key) != null || StructUtils.GetProp(selector, key) != null ||
+            new[] { "query", "header", "cookie" }.Any(kind => DeclaredArgs(point, kind).Any(arg =>
+                key == ArgText(arg, "name") && HandleArg(ctx, point, kind, arg) != null));
     }
 
     // How many of a point's path parameters the call's own argument names,

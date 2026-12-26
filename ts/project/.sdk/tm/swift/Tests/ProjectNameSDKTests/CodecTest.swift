@@ -228,6 +228,11 @@ final class CodecTest: XCTestCase {
     return Data(("file:" + name).utf8) + Data([0x00, 0xFF, 0x0D, 0x0A, 0x2D, 0x2D])
   }
 
+  // Headers that state a transfer's length, range or condition. A value of a
+  // test's own there would spoil it, so a point that requires one goes without.
+  static let transferHeaders: Set<String> =
+    ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+
   // What a call on a point needs: a value for each path parameter and each
   // field its selector requires (the match); with its action, the data.
   static func needs(_ point: VMap) -> VMap {
@@ -245,6 +250,12 @@ final class CodecTest: XCTestCase {
     for field in gpath(point, "select", "exist").asList?.items ?? [] {
       if let name = field.asString {
         out.entries[name] = .string("p1")
+      }
+    }
+    for arg in gpath(point, "args", "header").asList?.items ?? [] {
+      let name = gp(arg, "name").asString ?? ""
+      if transferHeaders.contains((gp(arg, "orig").asString ?? name).lowercased()) {
+        out.entries.removeValue(forKey: name)
       }
     }
     return out
@@ -644,7 +655,9 @@ final class CodecTest: XCTestCase {
         })
       }
 
-      func seeded(_ point: VMap, _ binary: VMap?, _ headers: VMap? = nil) -> ProjectNameEntityBase {
+      func seeded(_ point: VMap, _ binary: VMap?, _ headers: VMap? = nil, _ write: VMap? = nil)
+        -> ProjectNameEntityBase
+      {
         let testopts = vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(point))))))))))
         if let binary = binary {
           testopts.entries["binary"] = .map(binary)
@@ -652,7 +665,7 @@ final class CodecTest: XCTestCase {
         let sdkopts = headers.map { vm(("headers", .map($0))) }
         let ent = make(try! ProjectNameSDK.testSDK(testopts, SdkRunner.atPath(sdkopts)))
         _ = ent.data(.map(needs(point)))
-        _ = ent.matchv(.map(needs(point)))
+        _ = ent.matchv(.map(merge(needs(point), write.map(needs) ?? VMap())))
         return ent
       }
 
@@ -742,11 +755,11 @@ final class CodecTest: XCTestCase {
           try check(CodecTest.sorted(Array(gp(explained, "test").asMap?.entries.keys ?? [])) == ["query", "slot"],
             "the explain record holds " + jsonify(.map(explained), indent: 0))
 
-          guard writePoint != nil else {
+          guard let write = writePoint?.point else {
             return
           }
           func put(_ headers: [(String, String)]) -> Int? {
-            let ent = seeded(point, seed("0123456789"), VMap(headers.map { ($0.0, Value.string($0.1)) }))
+            let ent = seeded(point, seed("0123456789"), VMap(headers.map { ($0.0, Value.string($0.1)) }), write)
             return failure {
               _ = try CodecEntities.handle(ent, slot.isEmpty ? nil : slot)?
                 .put(BinarySource.bytes(Data([0, 255, 1]), type: "image/png"), nil, nil)
@@ -756,7 +769,7 @@ final class CodecTest: XCTestCase {
           try check(put([("if-none-match", "*")]) == 412, "if-none-match *")
           try check(put([("repr-digest", "sha-256=:AAAA:")]) == 400, "a wrong digest")
           try check(put([("if-match", etag)]) == nil, "if-match the etag")
-          let plain = seeded(point, seed("0123456789"))
+          let plain = seeded(point, seed("0123456789"), nil, write)
           _ = try CodecEntities.handle(plain, slot.isEmpty ? nil : slot)?
             .put(BinarySource.bytes(Data([0, 255, 1]), type: "image/png"), nil, nil)
           try check(try read([], plain) == latin1(Data([0, 255, 1])), "the write was not read back")
@@ -772,7 +785,7 @@ final class CodecTest: XCTestCase {
                 vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(readPoint)))))))))), nil)
               let ent = make(client)
               _ = ent.data(.map(needs(readPoint)))
-              _ = ent.matchv(.map(needs(readPoint)))
+              _ = ent.matchv(.map(merge(needs(readPoint), needs(point))))
               let bytes = content("offline " + slot)
               guard let handle = CodecEntities.handle(ent, slot.isEmpty ? nil : slot) else {
                 throw CheckFailed(description: "no binary handle")

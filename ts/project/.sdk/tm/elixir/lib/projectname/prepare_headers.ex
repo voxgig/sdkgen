@@ -26,17 +26,15 @@ defmodule ProjectName.PrepareHeaders do
     out = Media.media_headers(S.getprop(ctx, "point"), out)
 
     # A header argument replaces a default of the same name, whatever its case.
-    Enum.each(Param.call_args(ctx, "header"), fn {_name, wire, val} ->
-      if val != nil do
-        key = String.downcase(wire)
-        drop_headers(out, [key])
-        S.setprop(out, key, S.stringify(val))
-      end
+    Enum.each(carried_args(ctx, "header"), fn {wire, val} ->
+      key = String.downcase(wire)
+      drop_headers(out, [key])
+      S.setprop(out, key, S.stringify(val))
     end)
 
     # A cookie argument travels in the cookie header, form serialized and
     # percent-encoded, replacing a same-named cookie the caller's headers send.
-    args = for {_name, wire, val} <- Param.call_args(ctx, "cookie"), val != nil, do: {wire, val}
+    args = carried_args(ctx, "cookie")
 
     names =
       Enum.flat_map(args, fn {wire, val} ->
@@ -50,6 +48,16 @@ defmodule ProjectName.PrepareHeaders do
     if args != [] or spelled > 1, do: set_cookies(out, sent_cookies(out, names) ++ pairs)
 
     out
+  end
+
+  # An argument that the entity's match holds gives way to the call's own headers.
+  defp carried_args(ctx, kind) do
+    headers = S.getpath(ctx, "ctrl.headers")
+    own = Enum.map(S.keysof(headers), &placed("header", &1)) ++ cookie_names(sent_cookies(headers, []))
+
+    for {_name, wire, val, held} <- Param.call_args(ctx, kind),
+        val != nil and not (held and placed(kind, wire) in own),
+        do: {wire, val}
   end
 
   # The cookies these headers send, however the header is spelled, less the named ones.
@@ -145,10 +153,9 @@ defmodule ProjectName.PrepareHeaders do
   def own_names(ctx) do
     point = S.getprop(ctx, "point")
     direct = S.getprop(S.getprop(ctx, "out"), "direct")
-    given = fn kind -> for {_name, wire, val} <- Param.call_args(ctx, kind), val != nil, do: {wire, val} end
-    cookies = Enum.flat_map(given.("cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
+    cookies = Enum.flat_map(carried_args(ctx, "cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
 
-    Enum.map(given.("header"), fn {wire, _val} -> placed("header", wire) end) ++
+    Enum.map(carried_args(ctx, "header"), fn {wire, _val} -> placed("header", wire) end) ++
       cookie_names(cookies) ++
       names_in(S.getpath(ctx, "ctrl.headers"), S.getprop(direct, "query"),
         S.getprop(direct, "path") || S.getprop(point, "orig"))

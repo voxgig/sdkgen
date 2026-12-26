@@ -213,6 +213,9 @@ defmodule ProjectName.Utility do
   defdelegate param_default(ctx, name, orig \\ nil), to: Param
   defdelegate direct_params(ctx, path, params), to: Param
   defdelegate call_args(ctx, kind), to: Param
+  defdelegate declared_args(point, kind), to: Param
+  defdelegate handle_arg(ctx, point, kind, arg), to: Param
+  defdelegate through_handle?(ctx), to: Param
   defdelegate prepare_body_impl(ctx), to: PrepareBody
   defdelegate prepare_headers_impl(ctx), to: PrepareHeaders
   defdelegate prepare_method_impl(ctx), to: PrepareMethod

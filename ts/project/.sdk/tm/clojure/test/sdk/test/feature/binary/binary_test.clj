@@ -35,7 +35,7 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session-entity? ens)
+(declare session-entity? ens held-by)
 
 (defn- named [list]
   (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist list) (vec list) []))))
@@ -64,7 +64,7 @@
                         parts (mapv str (let [p (vs/getprop point "parts")] (if (vs/islist p) p [])))
                         fields (let [f (vs/getprop rb "fields")] (if (vs/islist f) (vec f) []))
                         file (some #(when (true? (vs/getprop % "binary")) %) fields)]]
-              {:entity ename :op opname :slot (or action "") :action action :parts parts :args (args point)
+              {:entity ename :op opname :slot (or action "") :action action :parts parts :args (args point) :point point
                :url (str "/" (str/join "/" (map #(if (str/starts-with? % "{") "p1" %) parts)))
                :read (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))
                           (slot? ename "read" opname action))
@@ -89,15 +89,21 @@
 (defn- sdk
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
-  ([base opts sdkopts]
+  ([base opts sdkopts] (sdk base opts sdkopts []))
+  ([base opts sdkopts features]
    (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]] sdkopts
-                                             [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]]))))))
+                                             [["feature" (jmap (cons ["binary" (jmap (cons ["active" true] opts))]
+                                                                     features))]]))))))
 
-(defn- handle-of [c slot]
-  (let [ent ((ens (:entity slot) "make") c nil)]
-    ((:data-set ent) (jmap (params slot)))
-    ((:match-set ent) (jmap (params slot)))
-    [ent (if (= "" (:slot slot)) ((ens (:entity slot) "binary") ent) ((ens (:entity slot) "binary") ent (:slot slot)))]))
+(defn- handle-of
+  ([c slot]
+   (let [[ent h] (handle-of c slot (jmap (held-by slot)))]
+     ((:data-set ent) (jmap (held-by slot)))
+     [ent h]))
+  ([c slot held]
+   (let [ent ((ens (:entity slot) "make") c nil)]
+     ((:match-set ent) held)
+     [ent (if (= "" (:slot slot)) ((ens (:entity slot) "binary") ent) ((ens (:entity slot) "binary") ent (:slot slot)))])))
 
 (defn- refused [f]
   (let [e (try (f) ::none (catch Throwable e e))]
@@ -594,7 +600,7 @@
     (.start server)
     server))
 
-(declare run-store run-store-cases)
+(declare run-store run-store-cases run-arguments)
 
 (declare sessions run-cases run-block run-block-cases hardening-cases transport-cases run-resume run-resume-cases run-session)
 
@@ -617,7 +623,7 @@
   (let [found (slots)]
     (if (and (none? found) (empty? (sessions)))
       (do (println "binary: skipped, this SDK declares no binary slot")
-          (doseq [block ["" "store " "resume " "session " "hardening " "transport "]]
+          (doseq [block ["" "store " "arguments " "resume " "session " "hardening " "transport "]]
             (println (str "binary: " block "ran 0 case(s), 0 failed")))
           :skipped)
       (run-cases rec found))))
@@ -650,6 +656,7 @@
           (finally (.stop ^HttpServer server 0) (clean-dirs!)))
         (println (str "binary: ran " @ran " case(s), " @failed " failed"))))
     (run-store rec has found)
+    (run-arguments rec has found)
     (run-block rec "hardening" "this SDK has a slot to harden" (hardening-cases has found) found)
     (run-block rec "transport" "this SDK has a slot to send over the wire" (transport-cases has found) found)
     (run-resume rec has found)
@@ -679,6 +686,12 @@
                                 (t/at-path (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true))))))
          [ent h] (handle-of c slot)]
      [c ent h])))
+
+;; The handle that writes a slot, on an entity whose match serves its read too.
+(defn- storing [read slot]
+  (let [[c ent h] (offline read)]
+    ((:match-set ent) (jmap (concat (held-by read) (held-by slot))))
+    [c ent h]))
 
 (defn- store-cases [has found]
   (let [reads (:read found)
@@ -736,7 +749,7 @@
            :when read
            [nm f] (concat
                    [["put() is conditional, and read back"
-                     (fn [] (let [[_ _ h] (offline read)
+                     (fn [] (let [[_ _ h] (storing read slot)
                                   content (latin1 (str "put " (:slot slot) "\u0000\u00ff"))]
                               (handle-bytes h)
                               (let [etag (get (handle-info h) "etag")]
@@ -747,13 +760,13 @@
                                 (t/is-false (= etag (get (handle-info h) "etag")) "a new etag"))))]]
                    (when (has "digest")
                      [["put() with a digest is accepted"
-                       (fn [] (let [[_ _ h] (offline read)
+                       (fn [] (let [[_ _ h] (storing read slot)
                                     content (latin1 (str "digest " (:slot slot)))]
                                 (handle-put h (binary/bytes content {:type (:media read)}) {:digest "sha-256"})
                                 (t/is-true (same? (handle-bytes h) content) "read back")))]])
                    (when (has "stream")
                      [["put() of a stream is read back whole"
-                       (fn [] (let [[c _ h] (offline read)]
+                       (fn [] (let [[c _ h] (storing read slot)]
                                 (handle-put h (client/binary-stream c [(latin1 "two ") (latin1 "chunks")] {:type (:media read)}))
                                 (t/is-eq (String. ^bytes (handle-bytes h) "ISO-8859-1") "two chunks" "read back")))]]))]
        [(str (label slot) ": " nm) f]))))
@@ -1091,9 +1104,11 @@
                   e (refused #(handle-save hh (str d "/a.bin") {:keepPartial true}))]
               (t/is-eq (get (:resume e) "offset") 7000 "offset")
               (t/is-false (str/includes? (pr-str e) d) "the error names a path")
-              (t/is-deep (handle-token hh) (:resume e) "token")
-              (handle-save hh (str d "/b.bin"))
-              (t/is-deep (handle-token hh) (:resume e) "token after another save")
+              (let [raw (handle-token hh)]
+                ;; The error masks a credential that the token's match holds.
+                (t/is-deep (assoc (into {} (:resume e)) "match" (get raw "match")) raw "token")
+                (handle-save hh (str d "/b.bin"))
+                (t/is-deep (handle-token hh) raw "token after another save"))
               (handle-save hh (str d "/a.bin") {:resume (:resume e)})
               (t/is-true (same? (read-bytes (str d "/a.bin")) RFULL) "the file")
               (t/is-nil (handle-token hh) "token")
@@ -1906,6 +1921,257 @@
                           "application/octet-stream"))]])))
       (finally nil))))
 
+;; ---- the arguments of a handle's call ----------------------------------------
+;;
+;; Each call through a slot's handle takes the query, header and cookie
+;; arguments of its endpoint from the entity's match. The fetch is scripted,
+;; and each request is read for the arguments it carries.
+
+(def ^:private KINDS ["query" "header" "cookie"])
+
+;; Headers that the client, a transfer, or a feature that is on, sends by itself.
+(def ^:private SET-HEADERS
+  (let [own (vs/getprop (vs/getprop (config/shared-config) "options") "headers")]
+    (into #{"accept" "accept-encoding" "content-digest" "content-length" "content-type" "cookie" "idempotency-key"
+            "if-match" "if-none-match" "if-range" "range" "repr-digest" "traceparent" "user-agent" "x-client-id"
+            "x-request-id" "x-span-id" "x-trace-id"}
+          (map core/lower (if (vs/ismap own) (vs/keysof own) [])))))
+
+(def ^:private ARG-FILE (.getBytes (str "FILE-" (apply str (repeat 995 "z"))) "UTF-8"))
+
+(defn- entity-points [ename opname]
+  (let [points (vs/getprop (vs/getprop (vs/getpath (config/shared-config) (str "entity." ename)) "op") opname)
+        points (vs/getprop points "points")]
+    (if (vs/islist points) (vec points) [])))
+
+(defn- exist-of [point] (set (named (vs/getprop (vs/getprop point "select") "exist"))))
+
+(defn- cased [kind nm] (if (= "header" kind) (core/lower nm) nm))
+
+(defn- every-arg [point] (mapcat #(core/declared-args point %) (cons "params" KINDS)))
+
+(defn- wire-of [arg] (or (not-empty (vs/getprop arg "orig")) (vs/getprop arg "name")))
+
+;; What a slot's entity holds: what the endpoint requires, less each header a
+;; transfer sets where it is the operation's only one, taken whatever the match lacks.
+(defn- held-by [{:keys [entity op point] :as slot}]
+  (let [gone (when (= 1 (count (entity-points entity op)))
+               (set (for [arg (core/declared-args point "header") :when (SET-HEADERS (cased "header" (wire-of arg)))]
+                      (vs/getprop arg "name"))))]
+    (filterv (fn [[nm _]] (not (contains? gone nm))) (params slot))))
+
+;; A value of its own for the nth argument, where its type is a plain one.
+(defn- plain-value [arg n]
+  (case (str/replace (str (vs/getprop arg "type")) #"[^A-Z]" "")
+    ("STRING" "ANY") (str "a" n)
+    ("INTEGER" "NUMBER") (+ 10 n)
+    "BOOLEAN" true
+    nil))
+
+;; The arguments an endpoint takes outside its path that hold one plain value,
+;; each by a name no other one has.
+(defn- slot-args [point]
+  (let [times (frequencies (map #(vs/getprop % "name") (every-arg point)))]
+    (reduce (fn [out [kind arg]]
+              (let [nm (vs/getprop arg "name")
+                    wire (wire-of arg)
+                    value (plain-value arg (count out))]
+                (if (or (nil? value) (not= 1 (get times nm)) (and (= "header" kind) (SET-HEADERS (cased kind wire))))
+                  out
+                  (conj out {:kind kind :name nm :wire wire :value value :needed (contains? (exist-of point) nm)}))))
+            []
+            (for [kind KINDS arg (core/declared-args point kind)] [kind arg]))))
+
+;; The arguments, those of these kinds each with another value.
+(defn- changed-args [given kinds]
+  (mapv (fn [arg]
+          (if (some #{(:kind arg)} kinds)
+            (update arg :value #(cond (string? %) (str % "x") (number? %) (+ 100 %) :else %))
+            arg))
+        given))
+
+(defn- arg-pairs [given] (mapv (juxt :name :value) given))
+
+(defn- sent-pairs [text between]
+  (let [decoded (fn [^String s] (java.net.URLDecoder/decode s "UTF-8"))]
+    (vec (for [pair (str/split (str text) between)
+               :let [[nm value] (str/split (str/trim pair) #"=" 2)]
+               :when (some? value)]
+           [(decoded nm) (decoded value)]))))
+
+;; What a request carries under any name of these arguments, and what it is to.
+(defn- carried-args [url fetchdef given]
+  (let [headers (vs/getprop fetchdef "headers")
+        pairs {"query" (sent-pairs (second (str/split url #"\?" 2)) #"&")
+               "header" (mapv (fn [k] [k (str (vs/getprop headers k))]) (vs/keysof headers))
+               "cookie" (sent-pairs (core/header-value headers "cookie") #";")}]
+    (vec (sort (for [kind KINDS
+                     [nm value] (get pairs kind)
+                     :let [at (cased kind nm)]
+                     :when (and (not (and (= "header" kind) (SET-HEADERS at)))
+                                (some (fn [arg] (some #(= at (cased kind %)) [(:name arg) (:wire arg)])) given))]
+                 (str kind " " at "=" value))))))
+
+(defn- expected-args [given]
+  (vec (sort (map (fn [{:keys [kind wire value]}] (str kind " " (cased kind wire) "=" value)) given))))
+
+;; A slot's file, whole or the range asked for, cut short at each of `cuts` in turn.
+(defn- arg-file [slot cuts]
+  (let [left (atom cuts)
+        size (alength ^bytes ARG-FILE)]
+    (fn [_ fetchdef _]
+      (let [[_ a b] (re-matches #"bytes=(\d+)-(\d*)" (core/header-value (vs/getprop fetchdef "headers") "range"))
+            start (if a (Long/parseLong a) 0)
+            end (if (not-empty b) (Long/parseLong b) (dec size))
+            body (slice ARG-FILE start (- (inc end) start))
+            cut (first @left)]
+        (swap! left rest)
+        (answer (if a 206 200)
+                (cond-> [["content-type" (or (:media slot) "application/octet-stream")] ["etag" ETAG]
+                         ["content-length" (str (alength body))]]
+                  a (conj ["content-range" (str "bytes " start "-" end "/" size)]))
+                (if cut (slice body 0 cut) body))))))
+
+;; A slot's handle on an entity that holds `held` alone: the entity, the
+;; handle, a call through it, and a check of what each request carried. A read
+;; is cut short at each of `cuts` in turn, or answered by a `record`.
+(defn- arg-call [slot given held & {:keys [cuts record opts defaults features]}]
+  (let [reads (= "load" (:op slot))
+        [fetch calls] (scripted (if (and reads (not record)) (arg-file slot cuts) ok-json))
+        sdkopts (cond-> [["system" (jmap [["fetch" fetch]])]] defaults (conj ["params" (jmap defaults)]))
+        [ent h] (handle-of (sdk "http://api.test" opts sdkopts features) slot held)]
+    {:ent ent
+     :h h
+     :send (fn [& [ctrl]] (if reads (handle-bytes h nil ctrl) (handle-put h (binary/bytes ARG-FILE) nil ctrl)))
+     :carried (fn [& want]
+                (t/is-eq (mapv #(carried-args (:url %) (:def %) given) @calls) (mapv expected-args want)
+                         "what the requests carried"))}))
+
+(defn- argument-cases [has slot]
+  (let [{:keys [entity op point]} slot
+        action (fn [p] (or (vs/getprop (vs/getprop p "select") "$action") ""))
+        points (entity-points entity op)
+        all (if (= 1 (count (filter #(= (:slot slot) (action %)) points))) (slot-args point) [])
+        of-kind (fn [kind] (filterv #(= kind (:kind %)) all))
+        ;; The client's params are strings and numbers.
+        query (filterv #(not (true? (:value %))) (of-kind "query"))
+        reads (= "load" op)
+        needed (filterv :needed all)
+        names (set (map #(vs/getprop % "name") (every-arg point)))
+        renamed (filterv #(not (contains? names (:wire %))) all)
+        own-load (first (remove #(or (not= "" (action %)) (true? (vs/getprop (vs/getprop % "response") "binary")))
+                                (entity-points entity "load")))
+        shared (filterv (fn [arg]
+                          (and (not (contains? (exist-of own-load) (:name arg)))
+                               (some #(= (:name arg) (vs/getprop % "name")) (core/declared-args own-load (:kind arg)))))
+                        all)
+        ;; What every call gives, each a value of its type where that is a plain one.
+        plain (let [held (into {} (held-by slot))]
+                (for [arg (every-arg point) :when (contains? held (vs/getprop arg "name"))]
+                  [(vs/getprop arg "name") (plain-value arg 0)]))
+        matching (fn [given] (jmap (concat (held-by slot) (arg-pairs given))))
+        without (fn [gone]
+                  (let [match (matching all)]
+                    (doseq [arg gone] (.remove ^java.util.Map match (:name arg)))
+                    match))
+        call (partial arg-call slot all)
+        add (fn [nm f] [(str entity "." op ":" (if (= "" (:slot slot)) "(unnamed)" (:slot slot)) ": " nm) f])]
+    (when (seq all)
+      (remove
+       nil?
+       [(add "each argument the match holds is sent once, by its own name"
+             (fn []
+               (let [{:keys [h send carried]} (call (matching all))]
+                 (send)
+                 (when reads
+                   (handle-bytes h {:range {:start 0 :length 5}})
+                   (when (has "stream") (dorun (handle-stream h))))
+                 (apply carried (repeat (cond (not reads) 1 (has "stream") 3 :else 2) all)))))
+        (add "an argument the match leaves out is not sent"
+             (fn []
+               (let [{:keys [send carried]} (call (matching needed))]
+                 (send)
+                 (carried needed))))
+        (when (seq renamed)
+          (add "the match may hold an argument by the name it is sent under"
+               (fn []
+                 (let [match (without renamed)
+                       _ (doseq [arg renamed] (.put ^java.util.Map match (:wire arg) (:value arg)))
+                       {:keys [send carried]} (call match)]
+                   (send)
+                   (carried all)))))
+        (add "a call leaves the match as it was, and the next one sends what it then holds"
+             (fn []
+               (let [others (changed-args all KINDS)
+                     {:keys [ent send carried]} (call (matching all))]
+                 (send)
+                 (send)
+                 (t/is-deep ((:match-get ent)) (matching all) "the match")
+                 ((:match-set ent) (matching others))
+                 (send)
+                 (carried all all others))))
+        (when-let [header (first (of-kind "header"))]
+          (add "a header the call passes itself is sent instead"
+               (fn []
+                 (let [{:keys [send carried]} (call (matching all))]
+                   (send {"headers" (vs/jm (:wire header) "own")})
+                   (carried (mapv #(if (= header %) (assoc % :value "own") %) all))))))
+        (when (seq query)
+          (add "the match comes before the client's params, which give what it lacks"
+               (fn []
+                 (let [{:keys [ent send carried]}
+                       (call (matching all) :defaults (arg-pairs (changed-args query KINDS)))]
+                   (send)
+                   ((:match-set ent) (without query))
+                   (send)
+                   (carried all (changed-args all ["query"]))))))
+        ;; An operation's only endpoint is taken whatever the match lacks.
+        (when (and (seq needed) (not= "" (:slot slot)) (< 1 (count points)))
+          (add "a required argument the match lacks stops the call before a request"
+               (fn []
+                 (let [{:keys [send carried]} (call (without [(last needed)]))]
+                   (t/is-eq (:code (refused send)) "point_no_match" "code")
+                   (carried)))))
+        (when (seq shared)
+          (add "the entity's own load takes them from its call alone"
+               (fn []
+                 (let [{:keys [ent carried]} (arg-call slot shared (matching all) :record true)]
+                   (doseq [given [[] shared]]
+                     ((ens entity "load") ent (jmap (concat (map #(vector % "p1") (args own-load)) (arg-pairs given))) nil))
+                   (carried [] shared)))))
+        (when (and (feature-on? "validate") (every? (comp some? second) plain))
+          (add "validate passes what the match holds, strict or not"
+               (fn []
+                 (let [held (jmap (concat (held-by slot) plain (arg-pairs all)))]
+                   (doseq [strict [false true]]
+                     (let [{:keys [send carried]}
+                           (call held :features [["validate" (vs/jm "active" true "strict" strict)]])]
+                       (send)
+                       (carried all)))))))
+        (when (and reads (has "fs") (has "resume"))
+          (add "a save that is resumed sends them on each request, from a kept token too"
+               (fn []
+                 (let [path (str (tmpdir) "/args.bin")
+                       saved (fn [at opts]
+                               (handle-save (:h at) path opts)
+                               (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file path))) ARG-FILE) "the saved file")
+                               (.delete (io/file path)))
+                       whole (call (matching all) :cuts [400])
+                       broken (call (matching all) :cuts [400] :opts [["attempts" 1]])
+                       next-call (call (matching all))]
+                   (saved whole nil)
+                   ((:carried whole) all all)
+                   (let [token (:resume (refused #(handle-save (:h broken) path {:keepPartial true})))]
+                     (t/is-some token "a token on the error")
+                     (saved next-call {:resume token})
+                     ((:carried next-call) all))))))]))))
+
+(defn- run-arguments [rec has found]
+  (let [cases (mapcat #(argument-cases has %) (concat (:read found) (:write found)))]
+    (if (empty? cases)
+      (lacking "arguments" "this SDK declares no binary slot that takes an argument outside its path")
+      (run-block-cases rec "arguments" "this SDK has a slot whose endpoint takes an argument" cases))))
+
 ;; ---- resume ----------------------------------------------------------------
 ;;
 ;; A broken save() asked again from where it stopped, against a listener
@@ -2468,6 +2734,18 @@
 
 (defn- ietf-done [ref c] (if (= "ietf" (:dialect ref)) [["upload-complete" (if c "?1" "?0")]] []))
 
+;; The arguments outside their path that both endpoints send calls declare.
+(defn- session-args [ref]
+  (let [append (first (filter (fn [point]
+                                (let [body (vs/getprop point "body")]
+                                  (and (= "raw" (vs/getprop body "kind")) (true? (vs/getprop body "binary")))))
+                              (mapcat #(entity-points (:entity ref) %) ["update" "patch" "create"])))
+        same (juxt :kind :name :wire)
+        others (set (map same (slot-args append)))]
+    (filterv #(contains? others (same %)) (slot-args (first (entity-points (:entity ref) "load"))))))
+
+(def ^:private HELD-ARGUMENTS "send() takes the arguments its entity's match holds")
+
 (declare session-dropped)
 
 (defn- session-cases [has found net base]
@@ -2477,7 +2755,23 @@
         plugin (fn [ref] (if (= "tus" (:dialect ref)) "session-tus" "session-rufh"))
         write (first (:write found))
         refs (sessions)]
-    [["send() moves the whole source in chunks, with the dialect's own headers"
+    [[HELD-ARGUMENTS
+      (fn [ref]
+        (let [given (session-args ref)
+              s (scripted-session ref)
+              carried (atom [])
+              fetch (fn [url fd]
+                      (when-not (= "POST" (vs/getprop fd "method")) (swap! carried conj (carried-args url fd given)))
+                      ((:fetch @s) url fd))
+              c (sdk "http://api.test" (session-opts "chunk" 2000) [["system" (jmap [["fetch" fetch]])]])
+              ent (s-create ref (s-make c ref) SESSION-SIZE)]
+          ((:match-set ent) (jmap (concat ((:match-get ent)) (arg-pairs given))))
+          (s-send ref ent (session-content 16))
+          (t/is-true (same? (:bytes @s) (session-content 16)) "held")
+          (t/is-true (and (pos? (:reads @s)) (pos? (:patches @s))) "reads and appends")
+          (t/is-eq @carried (vec (repeat (+ (:reads @s) (:patches @s)) (expected-args given))) "what the requests carried")))]
+
+     ["send() moves the whole source in chunks, with the dialect's own headers"
       (fn [ref]
         (let [c (client (session-opts "chunk" 1000))
               ent (opened c ref)
@@ -2901,7 +3195,8 @@
           (doseq [ref refs
                   [nm f] cases
                   :let [named (str/starts-with? nm "send() names")]
-                  :when (and (not= named (has (plugin ref))) (or (seq (:write found)) (not (PUTS nm))))]
+                  :when (and (not= named (has (plugin ref))) (or (seq (:write found)) (not (PUTS nm)))
+                             (or (not= HELD-ARGUMENTS nm) (seq (session-args ref))))]
             (reset! (:fault net) nil)
             (reset! (:patches net) [])
             (reset! (:reads net) [])

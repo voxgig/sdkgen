@@ -11,7 +11,7 @@
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream}
 import java.lang.reflect.InvocationTargetException
-import java.net.{InetSocketAddress, URI, URLEncoder}
+import java.net.{InetSocketAddress, URI, URLDecoder, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -358,10 +358,11 @@ object SdkBinaryTestMain {
     case m => m.get(key)
   }
 
-  private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om()): ProjectNameSDK = {
+  private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om(),
+      features: JMap[String, Object] = om()): ProjectNameSDK = {
     val binary = merge(om("active" -> B(true)), opts)
-    new ProjectNameSDK(SdkTestSupport.atPath(
-      merge(om("base" -> base, "auth" -> om("active" -> B(false))), sdkopts, om("feature" -> om("binary" -> binary)))))
+    new ProjectNameSDK(SdkTestSupport.atPath(merge(om("base" -> base, "auth" -> om("active" -> B(false))), sdkopts,
+      om("feature" -> merge(features, om("binary" -> binary))))))
   }
 
   // The runs at once, each on a thread of its own; the first failure is the case's.
@@ -377,11 +378,11 @@ object SdkBinaryTestMain {
     finally pool.shutdownNow()
   }
 
-  // An entity of the slot addressed at its path parameters, and its handle.
-  private def handle(sdk: ProjectNameSDK, slot: Slot): (SdkEntity, Object) = {
+  // An entity of the slot addressed at its path parameters, or holding `matched` alone, and its handle.
+  private def handle(sdk: ProjectNameSDK, slot: Slot, matched: JMap[String, Object] = null): (SdkEntity, Object) = {
     val ent = entity(sdk, slot.entity)
-    ent.data(params(slot.point))
-    ent.matchArgs(params(slot.point))
+    if (matched == null) ent.data(held(slot))
+    ent.matchArgs(if (matched == null) held(slot) else matched)
     val binary = ent.getClass.getMethods.find(_.getName == "binary")
       .getOrElse(throw new IllegalStateException(slot.entity + " has no binary()"))
     val h = binary.invoke(ent, (if (0 == binary.getParameterCount) Seq[Object]() else Seq[Object](slot.slot))*)
@@ -2779,9 +2780,11 @@ object SdkBinaryTestMain {
       val err = refused(save(h, dir.resolve("a.bin"), om("keepPartial" -> B(true))))
       same("offset", I(7000), prop(err.resume, "offset"))
       check(!err.toJson().contains(dir.toString), "the error names a path")
-      same("token", err.resume, token(h))
+      // The error masks a credential that the token's match holds.
+      val raw = token(h)
+      same("token", raw, merge(Helpers.toMapAny(err.resume), om("match" -> prop(raw, "match"))))
       save(h, dir.resolve("b.bin"))
-      same("kept", err.resume, token(h))
+      same("kept", raw, token(h))
       save(h, dir.resolve("a.bin"), om("resume" -> err.resume))
       same("file", FULL, Files.readAllBytes(dir.resolve("a.bin")))
       same("dropped", null, token(h))
@@ -2881,6 +2884,292 @@ object SdkBinaryTestMain {
   // against one listener that serves both dialects by path and misbehaves
   // when a case asks it to, and against sessions scripted on system.fetch.
   // A session entity is found by the marker the generator writes on its class.
+
+  // ---- the arguments block ----
+
+  private val KINDS = Seq("query", "header", "cookie")
+
+  // Headers that the client, a transfer, or a feature that is on, sends by itself.
+  private lazy val SETHEADERS = Set("accept", "accept-encoding", "content-digest", "content-length",
+    "content-type", "cookie", "idempotency-key", "if-match", "if-none-match", "if-range", "range", "repr-digest",
+    "traceparent", "user-agent", "x-client-id", "x-request-id", "x-span-id", "x-trace-id") ++
+    namesOf(prop(Config.sharedConfig().get("options"), "headers")).map(name => cased("header", name))
+
+  private def namesOf(v: Object): Seq[String] = Helpers.toMapAny(v) match {
+    case null => Nil
+    case m => m.keySet().toArray(Array.empty[String]).toSeq
+  }
+
+  private val ARGFILE = B8("FILE-" + "z" * 995)
+
+  private final case class Arg(kind: String, name: String, wire: String, value: Object, needed: Boolean) {
+    def changed: Arg = copy(value = value match {
+      case n: java.lang.Integer => I(n.intValue + 100)
+      case s: String => s + "x"
+      case other => other
+    })
+
+    def is(other: Arg): Boolean = kind == other.kind && name == other.name && wire == other.wire
+  }
+
+  private def entityPoints(ename: String, opname: String): Seq[JMap[String, Object]] =
+    listOf(prop(prop(prop(prop(Config.sharedConfig().get("entity"), ename), "op"), opname), "points"))
+      .map(Helpers.toMapAny).filter(_ != null)
+
+  private def declaredOf(point: JMap[String, Object], kind: String): Seq[JMap[String, Object]] =
+    listOf(prop(point.get("args"), kind)).map(Helpers.toMapAny).filter(_ != null)
+
+  private def existOf(point: JMap[String, Object]): Seq[String] =
+    listOf(prop(point.get("select"), "exist")).map(name => String.valueOf(name))
+
+  private def everyArg(point: JMap[String, Object]): Seq[JMap[String, Object]] =
+    Seq("params", "query", "header", "cookie").flatMap(kind => declaredOf(point, kind))
+
+  private def argName(arg: JMap[String, Object]): String = String.valueOf(arg.get("name"))
+
+  private def argWire(arg: JMap[String, Object]): String =
+    arg.get("orig") match { case s: String if s.nonEmpty => s; case _ => argName(arg) }
+
+  // What a slot's entity holds: what the endpoint requires, less each header a
+  // transfer sets where it is the operation's only one, taken whatever the match lacks.
+  private def held(slot: Slot): JMap[String, Object] = {
+    val out = params(slot.point)
+    if (1 == entityPoints(slot.entity, slot.op).size) {
+      declaredOf(slot.point, "header").filter(arg => SETHEADERS.contains(cased("header", argWire(arg))))
+        .foreach(arg => out.remove(argName(arg)))
+    }
+    out
+  }
+
+  // A value of its own for the nth argument, where its type is a plain one.
+  private def plainValue(arg: JMap[String, Object], n: Int): Object =
+    String.valueOf(arg.get("type")).filter(_.isLetter) match {
+      case "STRING" | "ANY" => "a" + n
+      case "INTEGER" | "NUMBER" => I(10 + n)
+      case "BOOLEAN" => B(true)
+      case _ => null
+    }
+
+  // The arguments an endpoint takes outside its path that hold one plain value,
+  // each by a name no other one has.
+  private def slotArgs(point: JMap[String, Object]): Seq[Arg] = {
+    val out = scala.collection.mutable.ArrayBuffer[Arg]()
+    val names = everyArg(point).map(argName)
+    for (kind <- KINDS; arg <- declaredOf(point, kind)) {
+      val name = argName(arg)
+      val wire = argWire(arg)
+      val value = plainValue(arg, out.size)
+      if (value != null && 1 == names.count(_ == name) &&
+          !("header" == kind && SETHEADERS.contains(cased(kind, wire)))) {
+        out += Arg(kind, name, wire, value, existOf(point).contains(name))
+      }
+    }
+    out.toSeq
+  }
+
+  private def changedArgs(args: Seq[Arg], kinds: Seq[String]): Seq[Arg] =
+    args.map(arg => if (kinds.contains(arg.kind)) arg.changed else arg)
+
+  private def namedArgs(args: Seq[Arg]): JMap[String, Object] = om(args.map(arg => (arg.name, arg.value))*)
+
+  private def cased(kind: String, name: String): String =
+    if ("header" == kind) name.toLowerCase(java.util.Locale.ROOT) else name
+
+  private def sentPairs(text: String, between: String): Seq[(String, String)] =
+    text.split(between).toSeq.map(pair => pair.trim.split("=", 2)).filter(pair => 2 == pair.length)
+      .map(pair => (URLDecoder.decode(pair(0), StandardCharsets.UTF_8), URLDecoder.decode(pair(1), StandardCharsets.UTF_8)))
+
+  // What a request carries under any name of these arguments, and what it is to.
+  private def carriedArgs(url: String, fetchdef: JMap[String, Object], args: Seq[Arg]): Seq[String] = {
+    val headers = Helpers.toMapAny(fetchdef.get("headers"))
+    KINDS.flatMap { kind =>
+      val pairs: Seq[(String, String)] = kind match {
+        case "query" => sentPairs(url.substring(url.indexOf('?') + 1), "&")
+        case "cookie" => sentPairs(SCALAPACKAGE.core.Response.headerValue(headers, "cookie"), ";")
+        case _ => headers.keySet().toArray(Array.empty[String]).toSeq.map(name => (name, String.valueOf(headers.get(name))))
+      }
+      pairs.map { case (name, value) => (cased(kind, name), value) }
+        .filter { case (name, _) => !("header" == kind && SETHEADERS.contains(name)) &&
+          args.exists(arg => name == cased(kind, arg.name) || name == cased(kind, arg.wire)) }
+        .map { case (name, value) => kind + " " + name + "=" + value }
+    }.sorted
+  }
+
+  private def expectedArgs(args: Seq[Arg]): Seq[String] =
+    args.map(arg => arg.kind + " " + cased(arg.kind, arg.wire) + "=" + arg.value).sorted
+
+  // The slot's handle on an entity that holds `matched` alone, and the
+  // requests it sent. A read is cut short at each of `cuts` in turn, or
+  // answered by a record.
+  private final class ArgCall(slot: Slot, args: Seq[Arg], matched: JMap[String, Object], cuts: Seq[Int] = Nil,
+      record: Boolean = false, opts: JMap[String, Object] = om(), features: JMap[String, Object] = om(),
+      defaults: JMap[String, Object] = om()) {
+    private val left = scala.collection.mutable.Queue[Int](cuts*)
+    private val script = new Script()
+    script.answer = (_, _, d) => {
+      drain(d.get("body"))
+      if (record || "load" != slot.op) script.record() else part(d)
+    }
+    private val sdk = client("http://api.test", opts,
+      om("system" -> om("fetch" -> script.fetch), "params" -> defaults), features)
+    val (ent, h) = handle(sdk, slot, matched)
+
+    private def part(d: JMap[String, Object]): Object = {
+      val range = "^bytes=(\\d+)-(\\d+)$".r.findFirstMatchIn(
+        SCALAPACKAGE.core.Response.headerValue(d.get("headers"), "range"))
+      val start = range.map(_.group(1).toInt).getOrElse(0)
+      val end = range.map(_.group(2).toInt).getOrElse(ARGFILE.length - 1)
+      val body = ARGFILE.slice(start, end + 1)
+      val headers = Seq("etag" -> ETAG, "content-length" -> String.valueOf(body.length)) ++
+        (if (range.isEmpty) Nil else Seq("content-range" -> ("bytes " + start + "-" + end + "/" + ARGFILE.length)))
+      script.reply(mediaOf(slot), Seq(if (left.isEmpty) body else body.take(left.dequeue())),
+        if (range.isEmpty) 200 else 206, headers)
+    }
+
+    def send(ctrl: JMap[String, Object] = null): Unit = {
+      if ("load" == slot.op) bytes(h, null, ctrl)
+      else call(h, "put", sdk.binary.bytes(ARGFILE), null, ctrl)
+    }
+
+    def carried(want: Seq[String]*): Unit = {
+      val got = (0 until script.defs.size).map(i => carriedArgs(script.defs.get(i)._1, script.defs.get(i)._2, args))
+      check(want.toList == got.toList, "the requests carried " + got.toList + ", not " + want.toList)
+    }
+
+    def saved(file: Path, opts: JMap[String, Object] = null): Unit = {
+      save(h, file, opts)
+      same("the saved file", ARGFILE, Files.readAllBytes(file))
+      Files.delete(file)
+    }
+  }
+
+  // Each call through a slot's handle takes the query, header and cookie
+  // arguments of its endpoint from the entity's match.
+  private def argumentCases(slot: Slot): Seq[(String, Script => Unit)] = {
+    val args = slotArgs(slot.point)
+    val points = entityPoints(slot.entity, slot.op)
+    if (args.isEmpty || 1 != points.count(p => slot.slot == slotName(p))) return Nil
+
+    val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
+    def add(name: String)(run: => Unit): Unit = out += ((slot.entity + "." + slot.op + ":" +
+      (if ("" == slot.slot) "(unnamed)" else slot.slot) + ": " + name, (_: Script) => run))
+    val reads = "load" == slot.op
+    val needed = args.filter(_.needed)
+    // The client's params are strings and numbers.
+    val query = args.filter(arg => "query" == arg.kind && java.lang.Boolean.TRUE != arg.value)
+    def matching(some: Seq[Arg]): JMap[String, Object] = merge(held(slot), namedArgs(some))
+    def lacking(gone: Seq[Arg]): JMap[String, Object] = {
+      val matched = matching(args)
+      gone.foreach(arg => matched.remove(arg.name))
+      matched
+    }
+
+    add("each argument the match holds is sent once, by its own name") {
+      val sent = new ArgCall(slot, args, matching(args))
+      sent.send()
+      if (reads) {
+        bytes(sent.h, om("range" -> om("start" -> I(0), "length" -> I(5))))
+        if (has("stream")) readAll(call(sent.h, "stream", null, null).asInstanceOf[InputStream])
+      }
+      sent.carried(Seq.fill(if (!reads) 1 else if (has("stream")) 3 else 2)(expectedArgs(args))*)
+    }
+
+    add("an argument the match leaves out is not sent") {
+      val sent = new ArgCall(slot, args, matching(needed))
+      sent.send()
+      sent.carried(expectedArgs(needed))
+    }
+
+    val names = everyArg(slot.point).map(argName)
+    val renamed = args.filter(arg => !names.contains(arg.wire))
+    if (renamed.nonEmpty) add("the match may hold an argument by the name it is sent under") {
+      val matched = matching(args)
+      renamed.foreach { arg =>
+        matched.remove(arg.name)
+        matched.put(arg.wire, arg.value)
+      }
+      val sent = new ArgCall(slot, args, matched)
+      sent.send()
+      sent.carried(expectedArgs(args))
+    }
+
+    add("a call leaves the match as it was, and the next one sends what it then holds") {
+      val others = changedArgs(args, KINDS)
+      val sent = new ArgCall(slot, args, matching(args))
+      sent.send()
+      sent.send()
+      same("the match", matching(args), sent.ent.matchArgs())
+      sent.ent.matchArgs(matching(others))
+      sent.send()
+      sent.carried(expectedArgs(args), expectedArgs(args), expectedArgs(others))
+    }
+
+    args.find(arg => "header" == arg.kind).foreach { header =>
+      add("a header the call passes itself is sent instead") {
+        val sent = new ArgCall(slot, args, matching(args))
+        sent.send(om("headers" -> om(header.wire -> "own")))
+        sent.carried(expectedArgs(args.map(arg => if (arg.is(header)) arg.copy(value = "own") else arg)))
+      }
+    }
+
+    if (query.nonEmpty) add("the match comes before the client's params, which give what it lacks") {
+      val sent = new ArgCall(slot, args, matching(args), defaults = namedArgs(changedArgs(query, KINDS)))
+      sent.send()
+      sent.ent.matchArgs(lacking(query))
+      sent.send()
+      sent.carried(expectedArgs(args), expectedArgs(changedArgs(args, Seq("query"))))
+    }
+
+    // An operation's only endpoint is taken whatever the match lacks.
+    if (needed.nonEmpty && "" != slot.slot && 1 < points.size) {
+      add("a required argument the match lacks stops the call before a request") {
+        val sent = new ArgCall(slot, args, lacking(Seq(needed.last)))
+        same("code", "point_no_match", code(sent.send()))
+        sent.carried()
+      }
+    }
+
+    val load = entityPoints(slot.entity, "load")
+      .find(p => "" == slotName(p) && java.lang.Boolean.TRUE != prop(p.get("response"), "binary")).getOrElse(om())
+    val shared = args.filter(arg => !existOf(load).contains(arg.name) &&
+      declaredOf(load, arg.kind).exists(one => arg.name == argName(one)))
+    if (shared.nonEmpty) add("the entity's own load takes them from its call alone") {
+      val sent = new ArgCall(slot, shared, matching(args), record = true)
+      sent.ent.load(params(load), null)
+      sent.ent.load(merge(params(load), namedArgs(shared)), null)
+      sent.carried(Nil, expectedArgs(shared))
+    }
+
+    // What every call gives, each a value of its type where that is a plain one.
+    val plain = everyArg(slot.point).filter(arg => held(slot).containsKey(argName(arg)))
+      .map(arg => (argName(arg), plainValue(arg, 0)))
+    if (featured("validate") && plain.forall(_._2 != null)) add("validate passes what the match holds, strict or not") {
+      val matched = merge(held(slot), om(plain*), namedArgs(args))
+      for (strict <- Seq(false, true)) {
+        val sent = new ArgCall(slot, args, matched,
+          features = om("validate" -> om("active" -> B(true), "strict" -> B(strict))))
+        sent.send()
+        sent.carried(expectedArgs(args))
+      }
+    }
+
+    if (reads && has("fs") && has("resume")) {
+      add("a save that is resumed sends them on each request, from a kept token too") {
+        val file = tmpdir().resolve("args.bin")
+        val whole = new ArgCall(slot, args, matching(args), cuts = Seq(400))
+        whole.saved(file)
+        whole.carried(expectedArgs(args), expectedArgs(args))
+
+        val first = new ArgCall(slot, args, matching(args), cuts = Seq(400), opts = om("attempts" -> I(1)))
+        val err = refused(save(first.h, file, om("keepPartial" -> B(true))))
+        check(err.resume != null, shown(err))
+        val next = new ArgCall(slot, args, matching(args))
+        next.saved(file, om("resume" -> err.resume))
+        next.carried(expectedArgs(args))
+      }
+    }
+    out.toSeq
+  }
 
   private val SSIZE = 5000
 
@@ -3145,6 +3434,16 @@ object SdkBinaryTestMain {
 
   private def splugin(ref: SessionRef): String = if ("tus" == ref.dialect) "session-tus" else "session-rufh"
 
+  private val HELD = "send() takes the arguments its entity's match holds"
+
+  // The arguments outside their path that both endpoints send() calls declare.
+  private def sessionArgs(ref: SessionRef): Seq[Arg] = {
+    val read = entityPoints(ref.entity, "load").headOption.map(p => slotArgs(p)).getOrElse(Nil)
+    val append = Seq("update", "patch", "create").flatMap(opname => entityPoints(ref.entity, opname))
+      .find(p => rawBinary(p.get("body"))).map(p => slotArgs(p)).getOrElse(Nil)
+    read.filter(arg => append.exists(one => one.is(arg)))
+  }
+
   private def masked(sdk: ProjectNameSDK, value: Object): String =
     SCALAPACKAGE.utility.struct.Struct.jsonify(sdk.getUtility().clean(sdk.getRootCtx(), value))
 
@@ -3289,6 +3588,23 @@ object SdkBinaryTestMain {
         same("first upload-complete", "?0", SPATCHES.get(0).headers.getOrElse("upload-complete", null))
       }
       same("last count", I(SSIZE), seen.get(seen.size - 1).get("count"))
+    }
+
+    add(HELD) { ref =>
+      val args = sessionArgs(ref)
+      val sent = java.util.Collections.synchronizedList(new ArrayList[Seq[String]]())
+      val s = new Scripted(ref)
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (url, d) => {
+        if ("POST" != d.get("method")) sent.add(carriedArgs(url, d, args))
+        s.fetch.apply(url, d)
+      }
+      val ent = opened(client("http://api.test", sessionOpts("chunk" -> I(2000)),
+        om("system" -> om("fetch" -> fetch))), ref, SSIZE)
+      ent.matchArgs(merge(Helpers.toMapAny(ent.matchArgs()), namedArgs(args)))
+      send(ent, sessionContent(16))
+      same("stored", sessionContent(16), s.bytes)
+      check(0 < s.patches && 0 < s.reads, "append(s): " + s.patches + ", read(s): " + s.reads)
+      same("sent", java.util.Collections.nCopies(s.patches + s.reads, expectedArgs(args)), sent)
     }
 
     add("a dropped append resumes from the offset the server holds") { ref =>
@@ -3734,7 +4050,7 @@ object SdkBinaryTestMain {
     for {
       ref <- SESSIONS
       (name, run) <- sessionCases()
-      if name.startsWith("send() names") != has(splugin(ref))
+      if name.startsWith("send() names") != has(splugin(ref)) && (HELD != name || sessionArgs(ref).nonEmpty)
     } yield (ref.entity + " (" + ref.dialect + "): " + name, (_: Script) => {
       slisten()
       plan(null)
@@ -3761,7 +4077,7 @@ object SdkBinaryTestMain {
     val noSlot = read.isEmpty && write.isEmpty && multipart.isEmpty
     if (noSlot && SESSIONS.isEmpty) {
       println("binary: skipped, this SDK declares no binary slot")
-      for (block <- Seq("", "store ", "resume ", "session ", "hardening ", "transport "))
+      for (block <- Seq("", "store ", "arguments ", "resume ", "session ", "hardening ", "transport "))
         println("binary: " + block + "ran 0 case(s), 0 failed")
       return
     }
@@ -3805,6 +4121,11 @@ object SdkBinaryTestMain {
     println("binary: ran " + ran + " case(s), " + failures.size() + " failed")
     if (all.isEmpty && !noSlot) println("FAILED this SDK has no binary slot to drive")
 
+    val argued = (read ++ write).flatMap(slot => argumentCases(slot))
+    lacking("arguments ", if (argued.nonEmpty) null
+      else "this SDK declares no binary slot that takes an argument outside its path")
+    val (_, afailed) = try runBlock("binary: arguments ran", argued) finally removeAll()
+
     val hardening = hardeningCases(read.headOption, write.headOption, multipart.headOption) ++
       resumeHardening(read.headOption)
     if (hardening.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to harden: none was found")
@@ -3829,7 +4150,7 @@ object SdkBinaryTestMain {
       else try runBlock("binary: session ran", sessionBlock()) finally { removeAll(); sstop() }
 
     if ((all.isEmpty && !noSlot) || (store.isEmpty && read.nonEmpty) || 0 < failures.size() ||
-        0 < storeFailures.size() || (0 == hran && !noSlot) || 0 < hfailed || (0 == tran && !noSlot) ||
+        0 < storeFailures.size() || 0 < afailed || (0 == hran && !noSlot) || 0 < hfailed || (0 == tran && !noSlot) ||
         0 < tfailed || 0 < rfailed || 0 < sfailed || (0 == rran && read.nonEmpty && has("fs"))) System.exit(1)
   }
 }

@@ -29,13 +29,22 @@ defmodule ProjectName.CodecSlots do
     Map.get(Map.get(table, action || "", %{}), way) == opname
   end
 
+  # Headers that state a transfer's length, range or condition. A value of a
+  # test's own there would spoil it, so a point that requires one goes without.
+  @transfer_headers ["accept-encoding", "content-length", "if-match", "if-none-match", "if-range", "range"]
+
   # A value for each path parameter a point names and each field its
   # selector requires.
   def args(point) do
     named = fn list -> for {_, p} <- entries(list), do: if(is_binary(p), do: p, else: S.getprop(p, "name")) end
 
+    gone =
+      for {_, arg} <- entries(S.getprop(S.getprop(point, "args"), "header")),
+          String.downcase(S.getprop(arg, "orig") || S.getprop(arg, "name")) in @transfer_headers,
+          do: S.getprop(arg, "name")
+
     (named.(S.getprop(S.getprop(point, "args"), "params")) ++ named.(S.getprop(S.getprop(point, "select"), "exist")))
-    |> Enum.filter(&is_binary/1)
+    |> Enum.filter(&(is_binary(&1) and &1 not in gone))
     |> Enum.uniq()
     |> Enum.map(&{&1, "p1"})
   end
@@ -350,6 +359,7 @@ defmodule ProjectName.CodecTest do
     point = point_of(ename, opname, action)
     slot = action || ""
     {client, ent, mod} = offline(ename, point)
+    mod.match_set(ent, jmap(params(point_of(ename, "load", action)) ++ params(point)))
     bytes = content("offline " <> slot)
     media = S.getprop(S.getprop(point, "body"), "media")
     assert BinaryHandle.put(handle(mod, ent, action), Binary.bytes(bytes, type: media)) == ent

@@ -796,7 +796,8 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
 
 // Whether the call or its entity holds a select.exist key of a point: one of
 // the point's path parameters wherever param_util would find it, any other
-// key in the call's argument or the entity's selector.
+// key in the call's argument, the entity's selector or what a handle's call
+// takes.
 fn point_has(ctx: *Context, reqselector: Value, selector: Value, point: Value, key: []const u8) bool {
     const pl: Value = h.getpath(&.{ "args", "params" }, point);
     if (pl == .array) {
@@ -807,7 +808,15 @@ fn point_has(ctx: *Context, reqselector: Value, selector: Value, point: Value, k
             }
         }
     }
-    return !h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key));
+    if (!h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key))) return true;
+    for ([_][]const u8{ "query", "header", "cookie" }) |kind| {
+        for (declared_args(point, kind)) |arg| {
+            const name = h.getp(arg, "name");
+            if (name == .string and std.mem.eql(u8, name.string, key) and
+                !h.is_noval(handle_arg(ctx, point, kind, arg))) return true;
+        }
+    }
+    return false;
 }
 
 // How many of a point's path parameters the call's own argument names, under
@@ -1155,7 +1164,8 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
         }
     }
 
-    const resmatch = h.omap();
+    const handled = through_handle(ctx);
+    const resmatch = if (handled) map_copy(ctx.mtch) else h.omap();
 
     if (spec.params == .object) {
         var it = spec.params.object.iterator();
@@ -1202,7 +1212,7 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
                     qsep = "&";
                 }
                 // Sent with the request, never recorded as the entity's match.
-                if (!spec.authquery_has(key)) h.setp(resmatch, key, val);
+                if (!handled and !spec.authquery_has(key)) h.setp(resmatch, key, val);
             }
         }
     }
@@ -1758,29 +1768,73 @@ pub fn prepare_method_util(ctx: *Context) []const u8 {
     return "";
 }
 
-// One argument a point declares, with the name it travels under and the value
-// the call passes for it.
-const CallArg = struct { name: []const u8, wire: []const u8, val: Value };
+// One argument a point declares, with the name it travels under, the value the
+// call passes for it, and whether the entity's match holds that.
+const CallArg = struct { name: []const u8, wire: []const u8, val: Value, held: bool };
 
 // The arguments a point declares in one location, query or header, each with
-// the name it travels under and the value this call passes in its match or
-// else its data. Unlike a path parameter, the entity's stored match and data
-// never supply one.
+// the name it travels under, the value this call passes in its match or else
+// its data, and whether the entity's match holds that. It gives one only to a
+// call through a binary handle, which takes none of its own; no stored data
+// gives one.
 fn call_args(ctx: *Context, kind: []const u8) []CallArg {
     var out: std.ArrayList(CallArg) = .empty;
-    const defs: Value = h.getpath(&.{ "args", kind }, ctx.point);
-    if (defs == .array) {
-        for (defs.array.data.items) |ad| {
-            const name = h.getp(ad, "name");
-            if (name != .string or name.string.len == 0) continue;
-            const orig = h.getp(ad, "orig");
-            const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
-            var val = h.getp(ctx.reqmatch, name.string);
-            if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
-            out.append(h.A(), .{ .name = name.string, .wire = wire, .val = val }) catch {};
-        }
+    for (declared_args(ctx.point, kind)) |ad| {
+        const name = h.getp(ad, "name");
+        if (name != .string or name.string.len == 0) continue;
+        const orig = h.getp(ad, "orig");
+        const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
+        var own = h.getp(ctx.reqmatch, name.string);
+        if (h.is_noval(own)) own = h.getp(ctx.reqdata, name.string);
+        const val = if (h.is_noval(own)) held_arg(ctx, ctx.point, ad) else own;
+        const held = h.is_noval(own) and !h.is_noval(val);
+        out.append(h.A(), .{ .name = name.string, .wire = wire, .val = val, .held = held }) catch {};
     }
     return out.toOwnedSlice(h.A()) catch &.{};
+}
+
+pub fn declared_args(point: Value, kind: []const u8) []const Value {
+    const defs = h.getpath(&.{ "args", kind }, point);
+    return if (defs == .array) defs.array.data.items else &.{};
+}
+
+/// Whether a binary handle, or an upload session, makes the call.
+pub fn through_handle(ctx: *Context) bool {
+    return ctx.ctrl.transfer != null;
+}
+
+// What the entity's match holds for an argument of a call through a handle, by
+// its name or the name it is sent by, unless that is another argument's name.
+fn held_arg(ctx: *Context, point: Value, arg: Value) Value {
+    if (!through_handle(ctx)) return h.vnull();
+    const val = h.getp(ctx.mtch, h.get_str(arg, "name") orelse "");
+    const orig = h.get_str(arg, "orig") orelse "";
+    if (!h.is_noval(val) or 0 == orig.len) return val;
+    for ([_][]const u8{ "params", "query", "header", "cookie" }) |kind| {
+        if (names_key(h.getpath(&.{ "args", kind }, point), orig)) return val;
+    }
+    return h.getp(ctx.mtch, orig);
+}
+
+/// That or, for a query argument, what the client's params option gives.
+pub fn handle_arg(ctx: *Context, point: Value, kind: []const u8, arg: Value) Value {
+    const held = held_arg(ctx, point, arg);
+    if (!h.is_noval(held) or !std.mem.eql(u8, kind, "query") or !through_handle(ctx)) return held;
+    return param_default(ctx, h.get_str(arg, "name") orelse "", h.get_str(arg, "orig") orelse "");
+}
+
+// The arguments a call gives in its headers or cookies. One that the entity's
+// match holds gives way to the call's own headers.
+fn carried_args(ctx: *Context, kind: []const u8) []const CallArg {
+    var own: std.ArrayList([]const u8) = .empty;
+    for (h.keysof_vec(ctx.ctrl.headers)) |key| own.append(h.A(), placed("header", key)) catch {};
+    for (parted(sent_cookies(ctx.ctrl.headers, &.{}))) |kv| own.append(h.A(), placed("cookie", kv.k)) catch {};
+    var out: std.ArrayList(CallArg) = .empty;
+    for (call_args(ctx, kind)) |arg| {
+        if (h.is_noval(arg.val) or (arg.held and among(placed(kind, arg.wire), own.items))) continue;
+        out.append(h.A(), arg) catch {};
+    }
+    return out.items;
 }
 
 // ============================================================================
@@ -1954,21 +2008,17 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     media_headers(ctx.point, out);
 
     // A header argument replaces a default of the same name, whatever its case.
-    for (call_args(ctx, "header")) |arg| {
-        if (h.is_noval(arg.val)) continue;
+    for (carried_args(ctx, "header")) |arg| {
         drop_headers(out, &.{arg.wire});
         h.setp(out, fold(arg.wire), h.vstr(h.stringify(arg.val)));
     }
 
     // A cookie argument travels in the cookie header, form serialized and
     // percent-encoded, replacing a same-named cookie the caller's headers send.
-    var args: std.ArrayList(CallArg) = .empty;
-    for (call_args(ctx, "cookie")) |arg| {
-        if (!h.is_noval(arg.val)) args.append(h.A(), arg) catch {};
-    }
-    if (0 < args.items.len) {
+    const args = carried_args(ctx, "cookie");
+    if (0 < args.len) {
         var names: std.ArrayList([]const u8) = .empty;
-        for (args.items) |arg| {
+        for (args) |arg| {
             if (arg.val == .object) {
                 for (h.keysof_vec(arg.val)) |key| names.append(h.A(), h.esc_url(key)) catch {};
             } else {
@@ -1977,7 +2027,7 @@ pub fn prepare_headers_util(ctx: *Context) Value {
         }
         var cookies: std.ArrayList([]const u8) = .empty;
         cookies.appendSlice(h.A(), sent_cookies(out, names.items)) catch {};
-        for (args.items) |arg| {
+        for (args) |arg| {
             const pair = cookie_pair(arg.wire, arg.val);
             if (0 < pair.len) cookies.append(h.A(), pair) catch {};
         }
@@ -2101,8 +2151,7 @@ fn names_in(headers: Value, query: Value, path: []const u8) []const []const u8 {
 pub fn own_names(ctx: *Context) []const []const u8 {
     var own: std.ArrayList([]const u8) = .empty;
     for ([_][]const u8{ "header", "cookie" }) |where| {
-        for (call_args(ctx, where)) |arg| {
-            if (h.is_noval(arg.val)) continue;
+        for (carried_args(ctx, where)) |arg| {
             if (std.mem.eql(u8, where, "cookie")) {
                 add_names(&own, where, parted(h.cookie_keep(cookie_pair(arg.wire, arg.val), &.{})));
             } else {
