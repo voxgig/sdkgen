@@ -1237,7 +1237,7 @@ object SdkTestMain {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   private def testPrepareAuthCaller(): Unit = {
     val scheme = OptionUtility.setSchemes(SdkTestSupport.sets().headOption.orNull) match {
       case List(one) if Seq("apikey", "bearer", "basic").contains(one.get("kind")) => one
@@ -1258,7 +1258,7 @@ object SdkTestMain {
     }
     val opts = SdkTestSupport.credential("K", "P", scheme)
     SdkTestSupport.place(opts, "auth.prefix", "")
-    for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), seeded))) {
+    for ((reqmatch, want) <- Seq((om(), wanted), (om("own" -> "stale"), if ("query" == where) wanted else seeded))) {
       val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())

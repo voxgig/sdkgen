@@ -1110,7 +1110,7 @@ defmodule ProjectName.PipelineTest do
     end
 
     # A header's name has no case, the header that holds the cookies included; a
-    # cookie's and a query parameter's name has one.
+    # cookie's and a query parameter's name has one. A query argument gives way.
     test "prepare_auth replaces the caller's credential, and what a call passes stays" do
       with %{} = cred <- auth_cred() do
         where = if cred.pair != "", do: "cookie", else: String.replace(cred.where, "headers", "header")
@@ -1136,7 +1136,7 @@ defmodule ProjectName.PipelineTest do
           S.setprop(ctx, "point", S.jm(["args", S.jm([where, S.jt([S.jm(["name", "own", "orig", name])])])]))
           if passes, do: S.setprop(ctx, "reqmatch", S.jm(["own", "stale"]))
           Utility.prepare_auth(ctx)
-          wanted = if passes, do: seeded.(), else: replaced
+          wanted = if passes and where != "query", do: seeded.(), else: replaced
           assert Map.new(H.entries(S.getprop(spec, cred.where))) == Map.new(H.entries(wanted))
         end
       end

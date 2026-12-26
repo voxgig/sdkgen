@@ -195,15 +195,15 @@ private func namesIn(_ headers: VMap?, _ query: VMap?, _ path: String) -> [Strin
   return names
 }
 
-// The names a call passes itself: in its headers, in the arguments its
-// operation declares, and in the query of a direct call or of the path.
+// The names a call passes itself: in its headers, in the header and cookie
+// arguments its operation declares, and in the query of a direct call or of
+// the path. A query argument gives way to the client's credential: the types
+// name it, so a call may pass a placeholder there.
 func ownNames(_ ctx: Context) -> [String] {
   let direct = ctx.out["direct"] as? VMap
   let path = gp(direct, "path").asString ?? gp(ctx.point, "orig").asString ?? ""
   var own = namesIn(ctx.ctrl.headers, gp(direct, "query").asMap, path)
-  // The arguments of a GraphQL operation are variables of its body.
-  let places = "graphql" == gp(ctx.point, "kind").asString ? ["header", "cookie"] : ["header", "cookie", "query"]
-  for at in places {
+  for at in ["header", "cookie"] {
     for arg in callArgs(ctx, at) where !isNil(arg.val) {
       let names = "cookie" == at ? cookieKeep(cookiePair(arg.wire, arg.val), []).map { parted($0).name } : [arg.wire]
       own += names.map { placed(at, $0) }
@@ -252,35 +252,48 @@ func dropCaller(_ ctx: Context?, _ headers: VMap, _ own: [String], _ lacking: [V
   return goneFrom("query")
 }
 
+private func registerNamed(_ ctx: Context, _ names: [String], _ at: String, _ name: String, _ values: Value...) {
+  if names.contains(placed(at, name)) {
+    for val in values where !isNil(val) {
+      ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
+    }
+  }
+}
+
 // A value the caller sends under a scheme's name is a credential: a redirect
-// to another origin and a cleaned copy drop only what the registry knows.
-func registerCaller(_ ctx: Context) {
+// to another origin and a cleaned copy drop only what the registry knows. A
+// parameter the call does not pass itself may yet give way to what the secrets
+// feature resolves, so that feature registers those it leaves.
+func registerCaller(_ ctx: Context, _ own: [String]) {
   guard let spec = ctx.spec else {
     return
   }
   let names = credentialNames(ctx, configSets(ctx))
-  func add(_ at: String, _ name: String, _ val: Value) {
-    if !isNil(val) && names.contains(placed(at, name)) {
-      ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
-    }
-  }
   for (name, val) in spec.headers.entries {
-    add("header", name, val)
-  }
-  for (name, val) in spec.query.entries {
-    add("query", name, val)
+    registerNamed(ctx, names, "header", name, val)
   }
   for cookie in sentCookies(spec.headers, []) {
     let (name, value) = parted(cookie)
-    add("cookie", name, .string(value))
-    add("cookie", name, .string(unescaped(value)))
+    registerNamed(ctx, names, "cookie", name, .string(value), .string(unescaped(value)))
   }
-  for (name, value) in pathQuery(spec.path) {
+  let resolves = featureOption(ctx, "secrets", "active") == .bool(true)
+  for (name, val) in spec.query.entries where !resolves || own.contains(placed("query", name)) {
+    registerNamed(ctx, names, "query", name, val)
+  }
+  registerQuery(ctx, spec.path, spec.params)
+}
+
+// Registers what the query of a URL or a path carries under a scheme's name.
+func registerQuery(_ ctx: Context?, _ url: String, _ params: VMap? = nil) {
+  guard let ctx = ctx else {
+    return
+  }
+  let names = credentialNames(ctx, configSets(ctx))
+  for (name, value) in pathQuery(url) {
     if value.hasPrefix("{") && value.hasSuffix("}") {
-      add("query", name, gp(spec.params, String(value.dropFirst().dropLast())))
+      registerNamed(ctx, names, "query", name, gp(params, String(value.dropFirst().dropLast())))
     } else {
-      add("query", name, .string(value))
-      add("query", name, .string(unescaped(value)))
+      registerNamed(ctx, names, "query", name, .string(value), .string(unescaped(value)))
     }
   }
 }

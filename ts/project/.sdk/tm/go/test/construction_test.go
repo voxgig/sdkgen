@@ -1870,7 +1870,8 @@ func TestConstructionAClientsHeaderReplacesADefaultWhateverItsCase(t *testing.T)
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 func TestConstructionWhatACallPassesReplacesTheClientsWhateverAHeadersCase(t *testing.T) {
 	type sending struct {
 		scheme  map[string]any
@@ -1907,10 +1908,19 @@ func TestConstructionWhatACallPassesReplacesTheClientsWhateverAHeadersCase(t *te
 				t.Errorf("%s went out unregistered", passed)
 			}
 			argued := answer401(t, given, one.scheme, map[string]any{name: "CALL01"})
-			if "CALL01" != carried(argued.wire, one.scheme) {
+			want := "CALL01"
+			if "query" == whereOf(one.scheme) && 2 == i {
+				want = "KEYED01"
+				if registered(argued.client, "CALL01") {
+					t.Errorf("what gave way was registered")
+				}
+			} else {
+				sent++
+			}
+			if want != carried(argued.wire, one.scheme) {
 				t.Errorf("an argument with %v: %+v", given, argued.wire)
 			}
-			sent += 2
+			sent++
 		}
 	}
 	if !t.Failed() {

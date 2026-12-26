@@ -133,12 +133,13 @@ import { entityName, exampleValue } from './helpers/exampleCall'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
-  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
+  liveIdKey, liveExampleIds, liveArgs, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
   flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes,
   liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason,
   liveFlowPlan, liveGates,
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary,
 } from './helpers/testPolicy'
+import { pointSelect } from './helpers/sentArg'
 import type { LiveFlowNeeds, LiveIdentity, LiveExcluded, LiveGetOnly, LiveGate, LiveKeyExcluded, FlowRouteArg, FlowLoadRoute } from './helpers/testPolicy'
 import { pointSegments, pointParts, pointSlash, pointPlaceholders, pointTerminalParam, pointPathKey }
   from './helpers/pointPath'
@@ -1309,6 +1310,7 @@ export {
   opTypeParams,
   opReachable,
   opReachableAt,
+  pointSelect,
   activeArgs,
   entitySession,
   fileContentDigest,
@@ -1379,6 +1381,7 @@ export {
   liveUnrouted,
   liveIdKey,
   liveExampleIds,
+  liveArgs,
   liveQueryExamples,
   directPoint,
   liveRouteExamples,

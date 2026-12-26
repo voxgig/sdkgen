@@ -269,7 +269,6 @@ SpecPtr prepareAuth(CtxPtr ctx) {
   Value active = option(ctx, OPTION("auth.active"));
   bool off = active.is_bool() && !active.as_bool();
   std::vector<std::string> own = ownNames(ctx);
-  registerCaller(ctx);
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
@@ -312,6 +311,7 @@ SpecPtr prepareAuth(CtxPtr ctx) {
     for (const auto& name : dropCaller(ctx, spec->headers, own, lacking)) map_remove(spec->query, name);
   }
   // What the caller set carries, read before the credentials go in.
+  registerCaller(ctx, own);
   std::vector<std::string> carried = sentNames(ctx);
   for (const auto& send : sends) place(spec, send.first, send.second);
 

@@ -605,7 +605,7 @@ static void prepareAuth_missingCredentialPlacesNone() {
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
   const AuthCredential cred = plCredential();
   if (cred.name.empty()) return;
@@ -631,7 +631,7 @@ static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
     ctx->point = vmap({{"args", vmap({{query ? "query" : cookie ? "cookie" : "header", vlist({arg})}})}});
     ctx->reqmatch = passes ? vmap({{"own", Value("stale")}}) : vmap();
     utility->prepareAuth(ctx);
-    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes ? seeded : wanted,
+    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes && !query ? seeded : wanted,
                   passes ? "what the call passes stays" : "the credential replaces the caller's");
   }
 }

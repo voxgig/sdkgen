@@ -326,6 +326,11 @@ let make ?(plugins : Defs.definition list = [])
     | Some { cl_rootctx = Some ctx; _ } -> (try (cu ctx).u_clean_add ctx v with _ -> ())
     | _ -> () in
 
+  let register_query (url : string) : unit =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } -> Sdk_runtime.register_query rctx url Noval
+    | _ -> () in
+
   let live (id : string) : value =
     match !client with
     | Some { cl_rootctx = Some rctx; _ } -> Sdk_option.option rctx (Sdk_option.entry id)
@@ -715,7 +720,7 @@ let make ?(plugins : Defs.definition list = [])
       let owned = owns !target own in
       (* A call that passes the client's one credential itself needs nothing
        * resolved or bought for it. *)
-      if !lone && owned then inner fctx url fetchdef
+      if !lone && owned then (register_query url; inner fctx url fetchdef)
       else match resolve () with
         | Error msg ->
           count "refusals";
@@ -726,6 +731,7 @@ let make ?(plugins : Defs.definition list = [])
         | Ok () ->
           renew ();
           let url = place own url fetchdef in
+          register_query url;
           (match !exchange with
            (* A refusal of the call's own credential is not one of an expired token. *)
            | Some x when not owned -> withrefresh x fctx url fetchdef inner

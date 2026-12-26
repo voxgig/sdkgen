@@ -1706,7 +1706,8 @@ static void a_clients_header_replaces_a_default_whatever_its_case() {
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
   int fails = sdktest::fails();
   std::vector<std::pair<Value, bool>> cases = {{sdktest::schemeAt("header", "x-probe-a"), false}};
@@ -1733,9 +1734,12 @@ static void what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
       ASSERT_EQ(textOf(carried(got.wire, scheme)), std::string("CALL01"), passed + ": " + got.wire.shown());
       ASSERT_EQ(shownWay(calls[j]), passed, "the call was changed");
       ASSERT_TRUE(0 == i || registered(got, "CALL01"), passed + " went out unregistered");
-      KeylessRequest argued = answer401(options, scheme, vmap({{at.second, Value("CALL01")}})).wire;
-      ASSERT_EQ(textOf(carried(argued, scheme)), std::string("CALL01"), "an argument: " + argued.shown());
-      sent += 2;
+      Sent argued = answer401(options, scheme, vmap({{at.second, Value("CALL01")}}));
+      const bool yields = "query" == at.first && cases[i].second;
+      ASSERT_EQ(textOf(carried(argued.wire, scheme)), std::string(yields ? "KEYED01" : "CALL01"),
+                "an argument: " + argued.wire.shown());
+      ASSERT_TRUE(!yields || !registered(argued, "CALL01"), "what gave way was registered");
+      sent += yields ? 1 : 2;
     }
   }
   if (fails == sdktest::fails()) std::cout << "call: what a call passed went out " << sent << " time(s)\n";

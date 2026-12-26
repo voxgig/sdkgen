@@ -1125,7 +1125,8 @@ test('construction: a client\'s header replaces a default whatever its case', as
 
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 test('construction: what a call passes replaces the client\'s, whatever a header\'s case', async () => {
   const [declared] = placers(FIRST)
   const keys = 0 < FIRST_NEEDS.length ? holding(FIRST_NEEDS, 'KEYED01') : credential('KEYED01')
@@ -1151,8 +1152,10 @@ test('construction: what a call passes replaces the client\'s, whatever a header
       strictEqual(JSON.stringify(call), passed, 'the call was changed')
       ok(declared !== scheme || registered(client, 'CALL01'), passed + ' went out unregistered')
       const argued = await answer401(given, scheme, { [name]: 'CALL01' })
-      strictEqual(carried(argued.wire, scheme), 'CALL01', JSON.stringify(argued.wire))
-      sent += 2
+      const yields = 'query' === whereOf(scheme) && keys === options
+      strictEqual(carried(argued.wire, scheme), yields ? 'KEYED01' : 'CALL01', JSON.stringify(argued.wire))
+      ok(!yields || !registered(argued.client, 'CALL01'), 'what gave way was registered')
+      sent += yields ? 1 : 2
     }
   }
   console.log('call: what a call passed went out ' + sent + ' time(s)')

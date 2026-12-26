@@ -1358,6 +1358,11 @@ def ways(scheme, value):
     return [{"headers": {own: value}} for own in spellings(name)]
 
 
+def registered(sdk, value):
+    """Whether a value that went out as a credential is one the cleaned copies mask."""
+    return value not in repr(sdk.get_utility().clean(sdk.get_root_ctx(), {"probe": value}))
+
+
 def operate(sdk, scheme, match=None):
     """An operation that declares the scheme's name as an argument, which its match
     gives or not, through the steps it takes to its response."""
@@ -1422,10 +1427,12 @@ class TestSecretsBesideACredentialTheCallerSet(unittest.TestCase):
                     if "query" == CREDIN else [{"ctrl": way}, way]
                 for call in calls:
                     sdk.direct(dict({"path": "/thing"}, **call))
-                operate(sdk, self.OWNED, {CREDNAME: "OWN01"})
+                # A query argument is not the call's own.
+                if "query" != CREDIN:
+                    operate(sdk, self.OWNED, {CREDNAME: "OWN01"})
 
                 self.assertEqual(0, len(stub.token()), state + ": a token was bought")
-                self.assertEqual(3, len(stub.api()), state + ": a refusal was retried")
+                self.assertEqual(2 if "query" == CREDIN else 3, len(stub.api()), state + ": a refusal was retried")
                 seen["own"] += len(stub.api())
                 for call in stub.api():
                     self.assertEqual("OWN01", carried(call, self.OWNED), state + ": " + repr(way))
@@ -1433,16 +1440,20 @@ class TestSecretsBesideACredentialTheCallerSet(unittest.TestCase):
 
     def test_what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else(self):
         seen = TestSecretsBesideACredentialTheCallerSet.seen
+        given = [(way, {}) for way in ways(self.OWNED, "OWN01")]
+        # A query argument does as the client's own parameter.
+        if "query" == CREDIN:
+            given.append(({}, {CREDNAME: "OWN01"}))
         for auth in ({}, {"auth": {"active": False}}):
             for state in ("option", "empty", "key", "token"):
-                for way in ways(self.OWNED, "OWN01"):
+                for way, match in given:
                     stub = StubFetch([401])
                     sdk = self._ownsdk(stub, {**auth, **way, **self._chained(state)})
-                    operate(sdk, self.OWNED)
+                    operate(sdk, self.OWNED, match)
 
                     held = not auth and "empty" != state
                     refused = held and "token" == state
-                    which = json.dumps(auth) + " " + state + ": " + repr(way)
+                    which = repr([auth, state, way, match])
                     self.assertEqual(2 if refused else 0, len(stub.token()), which)
                     self.assertEqual(2 if refused else 1, len(stub.api()), which)
                     for i, call in enumerate(stub.api()):
@@ -1451,6 +1462,8 @@ class TestSecretsBesideACredentialTheCallerSet(unittest.TestCase):
                                        "PASS01" if "option" == state else "")
                         self.assertEqual(value, carried(call, self.OWNED), which)
                         seen["replaced" if held else "sent"] += 1
+                    if match:
+                        self.assertEqual(not held, registered(sdk, "OWN01"), which)
 
 
 # The sets of schemes this SDK chooses between.

@@ -5,7 +5,7 @@ use crate::core::helpers::{get_str, getp, jo, setp};
 use crate::utility::clean::{clean_add, clean_add_sensitive};
 use crate::utility::make_url::part_url;
 use crate::utility::media::media_headers;
-use crate::utility::option::{declared_set, entry, option};
+use crate::utility::option::{declared_set, entry, feature_option, option};
 use crate::utility::param::call_args;
 use crate::utility::transfer::percent_decode;
 use crate::utility::voxgigstruct as vs;
@@ -165,16 +165,14 @@ fn names_in(headers: &Value, query: &Value, path: &str) -> Vec<String> {
     names
 }
 
-/// The names a call passes itself: in its headers, in the arguments its
-/// operation declares, and in the query of a direct call or of the path.
+/// The names a call passes itself: in its headers, in the header and cookie
+/// arguments its operation declares, and in the query of a direct call or of
+/// the path. A query argument gives way to the client's credential: the types
+/// name it, so a call may pass a placeholder there.
 pub fn own_names(ctx: &Rc<Context>) -> Vec<String> {
     let point = ctx.point.borrow().clone();
     let mut own: Vec<String> = Vec::new();
-    for place in ["header", "cookie", "query"] {
-        // The arguments of a GraphQL operation are variables of its body.
-        if "query" == place && Some("graphql") == getp(&point, "kind").as_str() {
-            continue;
-        }
+    for place in ["header", "cookie"] {
         for (_, wire, val) in call_args(ctx, place).iter().filter(|(_, _, val)| given(val)) {
             if "cookie" == place {
                 own.extend(cookie_names(&cookie_keep(&cookie_pair(wire, val), &[])));
@@ -246,37 +244,49 @@ pub fn drop_caller(ctx: &Context, headers: &Value, own: &[String], lacking: &[Va
     sent_in("query:")
 }
 
+fn register_named(ctx: &Rc<Context>, names: &[String], name: String, values: &[Value]) {
+    if names.contains(&name) {
+        for val in values.iter().filter(|val| given(val)) {
+            clean_add(ctx, &vs::stringify(val, None, false));
+        }
+    }
+}
+
 /// A value the caller sends under a scheme's name is a credential: a redirect
-/// to another origin and a cleaned copy drop only what the registry knows.
-pub fn register_caller(ctx: &Rc<Context>) {
+/// to another origin and a cleaned copy drop only what the registry knows. A
+/// parameter the call does not pass itself may yet give way to what the secrets
+/// feature resolves, so that feature registers those it leaves.
+pub fn register_caller(ctx: &Rc<Context>, own: &[String]) {
     let Some(spec) = ctx.spec.borrow().clone() else {
         return;
     };
     let names = credential_names(ctx, &config_sets(ctx));
-    let add = |place: &str, name: &str, val: &Value| {
-        if given(val) && names.contains(&placed(place, name)) {
-            clean_add(ctx, &vs::stringify(val, None, false));
-        }
-    };
     let spec = spec.borrow();
     for (name, val) in entries(&spec.headers) {
-        add("header", &name, &val);
+        register_named(ctx, &names, placed("header", &name), &[val]);
     }
     for cookie in sent_cookies(&spec.headers, &[]) {
         let (name, value) = parted(&cookie);
-        add("cookie", name, &Value::str(value));
-        add("cookie", name, &Value::Str(unescaped(value)));
+        register_named(ctx, &names, placed("cookie", name), &[Value::str(value), Value::Str(unescaped(value))]);
     }
+    let resolves = Value::Bool(true) == feature_option(ctx, "secrets", "active");
     for (name, val) in entries(&spec.query) {
-        add("query", &name, &val);
+        let name = placed("query", &name);
+        if !resolves || own.contains(&name) {
+            register_named(ctx, &names, name, &[val]);
+        }
     }
-    for (name, value) in path_query(&spec.path) {
+    register_query(ctx, &spec.path, &spec.params);
+}
+
+/// Registers what the query of a URL or a path carries under a scheme's name.
+pub fn register_query(ctx: &Rc<Context>, url: &str, params: &Value) {
+    let names = credential_names(ctx, &config_sets(ctx));
+    for (name, value) in path_query(url) {
+        let name = placed("query", &name);
         match value.strip_prefix('{').and_then(|value| value.strip_suffix('}')) {
-            Some(param) => add("query", &name, &getp(&spec.params, param)),
-            None => {
-                add("query", &name, &Value::Str(unescaped(&value)));
-                add("query", &name, &Value::Str(value));
-            }
+            Some(param) => register_named(ctx, &names, name, &[getp(params, param)]),
+            None => register_named(ctx, &names, name, &[Value::Str(unescaped(&value)), Value::Str(value)]),
         }
     }
 }

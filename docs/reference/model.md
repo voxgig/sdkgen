@@ -81,6 +81,19 @@ less any that the point's request transform reads. Pinned by
 `ts/test/actionstrip.test.ts`, and through every target's own SDK by the media
 probe in `ts/test/generatedcompile.test.ts`.
 
+**An argument that the client sends by itself does not choose the route.** One
+kind carries the client's own credential, by any scheme the model declares, and
+the other has the name of a header in `main.kit.config.headers`. The definition
+can require either on an endpoint, and a call reaches that endpoint without it.
+An endpoint asks for such an argument only where it would otherwise take the
+calls of another, both without an action or both with the same one: an endpoint
+that asks for the same names, or a later one that asks for those and more. A
+call then reaches the first by passing the argument. The fact pass writes what
+is left of the names in `q.exist` on the point as `fact.exist`, and leaves `q`
+as apidef wrote it. [`pointSelect`](api.md#typing-helpers) reads the two
+together, and `configDefinition` gives the result to the runtime as the point's
+`select`. Pinned by `ts/test/sentarg.test.ts` and `ts/test/routing.test.ts`.
+
 A point's request transform `t.req` can map each body field to one field of
 the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
 The key is the API's original name and the reference holds the SDK's
@@ -1389,7 +1402,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `base`, `path.prefix`, `path.suffix` | The API base URL and path affixes. |
 | `auth.active`, `auth.prefix` | Whether the client sends its credential, and the scheme word sent before it. |
 | `auth.scheme` | The set of schemes the client sends, as [Sets of schemes](#sets-of-schemes) describes: the name the API declares for a scheme it sends alone, the names of schemes sent together joined by `+` in any order, or a kind only one set has: `apikey`, `bearer`, `basic`, `hmac`, `client` or `refresh`. A name is matched before a kind. Without it, the chosen server's set decides, else the first set whose every credential option holds a value, else the API's first set. An unknown name is refused at construction with `scheme_unknown`, and a kind several sets share with `scheme_ambiguous`, each listing the sets. See [the `hmac` feature](features.md#hmac). |
-| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a credential sent under a different name is the only one, so nothing goes out under the declared one. An operation that declares that header, parameter or cookie as an argument of its own sends the value a call passes for it instead, under either name. |
+| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a credential sent under a different name is the only one, so nothing goes out under the declared one. An operation that declares that header or cookie as an argument of its own sends the value a call passes for it instead, under either name; a query parameter that it declares gives way to the credential. |
 | `headers` | Extra headers sent with every request. A header, or a cookie in its `cookie` header, that has the name of a scheme's goes out only where the client holds no credential for it, as [Sets of schemes](#sets-of-schemes) describes. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. A default for the parameter that carries a scheme's credential goes out only where the client holds none for it, as [Sets of schemes](#sets-of-schemes) describes. A default for a path parameter lets the call reach an endpoint that requires it, but among the endpoints a call can reach it does not decide which one. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
 | `allow.method`, `allow.op` | Allow-lists, each a list of names. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
@@ -1617,11 +1630,13 @@ that set or of the API's first set. What they set for a scheme that it holds
 no credential for stays, and goes out beside the credentials of the others. A
 client that sends no credential sends both options as written.
 
-What a call passes itself goes out whatever the client holds: an argument its
-operation declares, a header or a cookie in the `headers` of its control
-argument or of `direct()` and `prepare()`, and a parameter in the `query` or
-the path of either. A request has one `cookie` header, which holds the
-caller's cookies and the SDK's together.
+What a call passes itself goes out whatever the client holds: a header or
+cookie argument its operation declares, a header or a cookie in the `headers`
+of its control argument or of `direct()` and `prepare()`, and a parameter in
+the `query` or the path of either. A query argument that the operation
+declares does as the `params` option does, so the client's own credential
+takes its place where the client holds one. A request has one `cookie` header,
+which holds the caller's cookies and the SDK's together.
 
 Generation warns where the API's first set needs a feature the model leaves
 off: `hmac` for a scheme that signs, and `secrets` for one that buys its

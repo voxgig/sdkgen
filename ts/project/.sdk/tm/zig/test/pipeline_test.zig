@@ -736,7 +736,7 @@ test "pipeline prepare_auth: auth switched off places no credential" {
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 test "pipeline prepare_auth: replaces the caller's credential, and what a call passes stays" {
     try plAuthKeyed();
     const opts = plKeyed("K", h.jo(&.{.{ "auth", plAuth("") }})) orelse return;
@@ -761,7 +761,7 @@ test "pipeline prepare_auth: replaces the caller's credential, and what a call p
     }
     const arg = h.jo(&.{ .{ "name", h.vstr("own") }, .{ "orig", h.vstr(name) } });
     const matches = [_]Value{ h.omap(), h.jo(&.{.{ "own", h.vstr("stale") }}) };
-    for (matches, [_]Value{ wanted, seeded }) |match, want| {
+    for (matches, [_]Value{ wanted, if (cred.query) wanted else seeded }) |match, want| {
         const client = sdk.test_sdk(vnull(), fh.at_path(opts));
         const utility = client.get_utility();
         const ctx = plCtx(client, utility, null);
@@ -1442,7 +1442,8 @@ test "construction keyless: a client's header replaces a default whatever its ca
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 test "construction keyless: what a call passes replaces the client's whatever a header's case" {
     const placing = fh.placers(firstSet());
     const lone = 1 == fh.schemes_of(firstSet()).len;
@@ -1470,8 +1471,11 @@ test "construction keyless: what a call passes replaces the client's whatever a 
             try testing.expectEqualStrings(passed, h.stringify(call[1]));
             if (0 < at) try expectRegistered(out.client, "CALL01");
             const argued = try answer401(given, scheme, h.jo(&.{.{ name, h.vstr("CALL01") }}));
-            try expectCarried(argued.wire, scheme, "CALL01");
-            sent += 2;
+            const yields = 2 == at and std.mem.eql(u8, fh.sent_at(scheme).where, "query");
+            try expectCarried(argued.wire, scheme, if (yields) "KEYED01" else "CALL01");
+            const cleaned = sdk.utilmod.clean_str_util(argued.client.get_root_ctx(), "CALL01");
+            if (yields) try testing.expectEqualStrings("CALL01", cleaned);
+            sent += if (yields) @as(usize, 1) else 2;
         }
     }
     std.debug.print("call: what a call passed went out {d} time(s)\n", .{sent});

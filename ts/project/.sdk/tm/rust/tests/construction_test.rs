@@ -1713,7 +1713,8 @@ fn construction_a_clients_header_replaces_a_default_whatever_its_case() {
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 #[test]
 fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
     let lone = sets().first().is_some_and(|set| 1 == items(set, "scheme").len());
@@ -1747,9 +1748,12 @@ fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(
             assert_eq!(carried(&wire, scheme).as_deref(), Some("CALL01"), "{}: {:?}", passed, wire);
             assert_eq!(format!("{:?}", call), passed, "the call was changed");
             assert!(0 == i || registered(&client, "CALL01"), "{} went out unregistered", passed);
-            let argued = answer_401(options(), Some(scheme), header(&name, "CALL01")).wire;
-            assert_eq!(carried(&argued, scheme).as_deref(), Some("CALL01"), "an argument: {:?}", argued);
-            sent += 2;
+            let argued = answer_401(options(), Some(scheme), header(&name, "CALL01"));
+            let yields = "query" == place && *keyed;
+            let want = if yields { "KEYED01" } else { "CALL01" };
+            assert_eq!(carried(&argued.wire, scheme).as_deref(), Some(want), "an argument: {:?}", argued.wire);
+            assert!(!yields || !registered(&argued.client, "CALL01"), "what gave way was registered");
+            sent += if yields { 1 } else { 2 };
         }
     }
     println!("call: what a call passed went out {} time(s)", sent);

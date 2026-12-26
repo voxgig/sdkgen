@@ -196,7 +196,6 @@ object PrepareAuth {
     val lone = 1 == schemes.size
     val off = java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))
     val own = PrepareHeaders.ownNames(ctx)
-    PrepareHeaders.registerCaller(ctx)
 
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
@@ -243,6 +242,7 @@ object PrepareAuth {
       PrepareHeaders.dropCaller(ctx, spec.headers, own, lacking.toList).foreach(name => spec.query.remove(name))
     }
     // What the caller set carries, read before the credentials go in.
+    PrepareHeaders.registerCaller(ctx, own)
     val carried = PrepareHeaders.sentNames(ctx)
     for ((at, value) <- sends) authPlace(spec, at, value)
 

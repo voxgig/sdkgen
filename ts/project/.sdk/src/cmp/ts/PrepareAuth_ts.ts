@@ -177,7 +177,6 @@ function prepareAuth(ctx: Context): Spec | Error {
   const lone = 1 === schemes.length
   const off = false === option(ctx, OPTION['auth.active'])
   const own = ownNames(ctx)
-  registerCaller(ctx)
 
   // What a call passes itself under the scheme's name is its credential.
   const ownCarries = (scheme: any) =>
@@ -228,6 +227,7 @@ function prepareAuth(ctx: Context): Spec | Error {
     }
   }
   // What the caller set carries, read before the credentials go in.
+  registerCaller(ctx)
   const carried = sentNames(ctx)
   for (const [at, value] of sends) {
     place(ctx, at.where, at.name, value)

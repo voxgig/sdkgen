@@ -958,7 +958,7 @@ SKIP: {
     'prepare_auth a missing credential option places no credential');
 
   # A header's name has no case, the header that holds the cookies included; a
-  # cookie's and a query parameter's name has one.
+  # cookie's and a query parameter's name has one. A query argument gives way.
   if (defined(my $cred = auth_credential())) {
     my $kind = '' ne $cred->{pair} ? 'cookie' : 'query' eq $cred->{where} ? 'query' : 'header';
     my $name = 'cookie' eq $kind ? substr($cred->{pair}, 0, -1) : $cred->{name};
@@ -974,7 +974,7 @@ SKIP: {
       'query' => { 'other' => '1', $upper => '2', $name => 'K' },
     }->{$kind};
     for my $case ([{}, $wanted, "a credential replaces the caller's under its name"],
-      [{ 'own' => 'stale' }, $seeded, 'what a call passes stays']) {
+      [{ 'own' => 'stale' }, 'query' eq $kind ? $wanted : $seeded, 'what a call passes stays']) {
       my ($given, $want, $label) = @$case;
       my $ctx = auth_ctx(with_credential('K', undef, 'auth' => { 'prefix' => '' }),
         ProjectNameSpec->new({ $cred->{where} => { %$seeded } }));

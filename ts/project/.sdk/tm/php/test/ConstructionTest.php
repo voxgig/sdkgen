@@ -1528,7 +1528,8 @@ class ConstructionTest extends TestCase
     }
 
     // What a call passes under a name, itself or as its operation's argument, goes
-    // out in place of the client's and of the credential, and the call is not changed.
+    // out in place of the client's and of the credential, and the call is not
+    // changed. A query argument gives way to the credential, and is then no secret.
     public function test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(): void
     {
         $cases = [[self::schemeAt('header', 'x-probe-a'), ['auth' => self::OFF]]];
@@ -1550,9 +1551,12 @@ class ConstructionTest extends TestCase
                 [$client, $wire] = $this->directly($given, $call);
                 $this->assertSame('CALL01', self::carried($wire, $scheme), $which . json_encode($wire));
                 $this->assertTrue(0 === $i || self::registered($client, 'CALL01'), $which . ' went out unregistered');
-                [, $wire] = $this->answer401($given, $scheme, [$name => 'CALL01']);
-                $this->assertSame('CALL01', self::carried($wire, $scheme), 'an argument: ' . $which . json_encode($wire));
-                $sent += 2;
+                [$client, $wire] = $this->answer401($given, $scheme, [$name => 'CALL01']);
+                $yields = 'query' === self::whereOf($scheme) && 2 === $i;
+                $this->assertSame($yields ? 'KEYED01' : 'CALL01', self::carried($wire, $scheme),
+                    'an argument: ' . $which . json_encode($wire));
+                $this->assertFalse($yields && self::registered($client, 'CALL01'), 'what gave way was registered');
+                $sent += $yields ? 1 : 2;
             }
         }
         fwrite(STDERR, 'call: what a call passed went out ' . $sent . " time(s)\n");

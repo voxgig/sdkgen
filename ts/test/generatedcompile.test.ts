@@ -2990,7 +2990,7 @@ describe('auth off', () => {
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
-    ownHeader('js', probe.out)
+    ownCredential('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may, but for a
     // set test whose set this SDK lacks, which says so by name.
@@ -3085,7 +3085,7 @@ describe('auth off', () => {
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
-    ownHeader('lua', out)
+    ownCredential('lua', out)
 
     // A set test is pending, by name, on an SDK with no such set, and the
     // redirect cases are pending without LuaSocket; any other did not run.
@@ -3154,7 +3154,7 @@ describe('auth off', () => {
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
     refusalBare('rb', probe.out)
-    ownHeader('rb', probe.out)
+    ownCredential('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -3265,7 +3265,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     refreshExpiry('c', out)
     exchangeUrl('c', out)
     refusalBare('c', out)
-    ownHeader('c', out)
+    ownCredential('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -3678,7 +3678,7 @@ int main(void) {
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
     refusalBare('perl', probe.out)
-    ownHeader('perl', probe.out)
+    ownCredential('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -3751,7 +3751,7 @@ int main(void) {
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
     refusalBare('zig', out)
-    ownHeader('zig', out)
+    ownCredential('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -3826,7 +3826,7 @@ int main(void) {
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
-    ownHeader('swift', probe.out)
+    ownCredential('swift', probe.out)
     deepStrictEqual(otherSkips('swift', probe.out, sdkroot), [],
       'swift: secrets cases skipped with auth on:\n' + tail(probe.out))
 
@@ -3984,7 +3984,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
-    ownHeader('csharp', probe.out)
+    ownCredential('csharp', probe.out)
     deepStrictEqual(otherSkips('csharp', probe.out, sdkroot), [],
       'csharp: secrets cases skipped with auth on:\n' + tail(probe.out))
   })
@@ -4039,7 +4039,7 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
     refusalBare('cpp', out)
-    ownHeader('cpp', out)
+    ownCredential('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -4544,7 +4544,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
     refusalBare('clojure', probe.out)
-    ownHeader('clojure', probe.out)
+    ownCredential('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -4615,7 +4615,7 @@ echo get_class($client->ContactsField(null)), ' ',
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
     refusalBare('ocaml', out)
-    ownHeader('ocaml', out)
+    ownCredential('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -4868,20 +4868,26 @@ function signedAlone(target: string, out: string) {
 }
 
 
-// What a secrets suite prints of the caller's own header, in either case: how
-// many calls that passed it sent it alone, and how often one of the client's
-// headers option went out, and gave way to a credential the feature held.
-const OWN_LINE = /secrets: the call's own header kept on (\d+) of (\d+) request\(s\)/
-const CLIENT_LINE = /secrets: the client's header sent on (\d+) request\(s\), replaced on (\d+)/
+// What a secrets suite prints of the credential the caller sets where the scheme
+// places it: how many requests carried a call's own and nothing beside it, and
+// how often one of the client's options went out, and gave way to one the feature
+// held. A header's name, the cookie header's too, is tried in either case; a
+// parameter has one spelling, and as an argument it counts as the client's.
+const OWN_COUNTS: Record<string, [number, number, number]> = {
+  header: [24, 10, 8],
+  cookie: [24, 10, 8],
+  query: [8, 10, 8],
+}
 
-function ownHeader(target: string, out: string) {
-  const own = OWN_LINE.exec(out)
-  const client = CLIENT_LINE.exec(out)
+function ownCredential(target: string, out: string, place = 'header') {
+  const own = new RegExp("secrets: the call's own " + place + ' kept on (\\d+) of (\\d+) request\\(s\\)').exec(out)
+  const client = new RegExp("secrets: the client's " + place +
+    ' sent on (\\d+) request\\(s\\), replaced on (\\d+)').exec(out)
   ok(null != own && null != client,
-    target + ': the secrets suite did not say what became of the caller\'s own header:\n' + tail(out))
-  strictEqual(own![1], own![2], target + ': a call\'s own credential header was replaced or removed')
-  deepStrictEqual([own![2], client![1], client![2]].map(Number), [24, 10, 8],
-    target + ': not every case of the caller\'s own header ran')
+    target + ': the secrets suite did not say what became of the caller\'s own ' + place + ':\n' + tail(out))
+  strictEqual(own![1], own![2], target + ': a call\'s own ' + place + ' was replaced or removed')
+  deepStrictEqual([own![2], client![1], client![2]].map(Number), OWN_COUNTS[place],
+    target + ': not every case of the caller\'s own ' + place + ' ran')
 }
 
 
@@ -5192,7 +5198,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
     refusalBare('elixir', out)
-    ownHeader('elixir', out)
+    ownCredential('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5717,7 +5723,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
         signedAlone(lane.target, out)
-        ownHeader(lane.target, out)
+        ownCredential(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
@@ -5779,6 +5785,20 @@ main: kit: config: auth: active: true
 `
 
 const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+// A cookie and a parameter sent together, the cookie alone, a token, and the
+// parameter beside that token.
+const SET_PAIR = `
+main: kit: info: scheme: {
+  api_key: { type: 'apiKey', in: 'cookie', name: 'sid', prefix: '' }
+  app_key: { type: 'apiKey', in: 'query', name: 'app_key', prefix: '' }
+  api_token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+}
+main: kit: info: requirement: [
+  [ 'api_key', 'app_key' ], [ 'api_key' ], [ 'api_token' ], [ 'app_key', 'api_token' ]
+]
+main: kit: config: auth: active: true
+`
 
 // A key of its own, keys bound to records that meet as environment names,
 // client schemes that each declare a scope, a key beside each kind that buys
@@ -5857,13 +5877,29 @@ const SET_MODELS: {
       /sets: chose 3 of 3 set\(s\) by their values, 2 by the server/,
       /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /sets: the caller's header went out beside 4 credential\(s\), gave way to 4 other set\(s\), and went out for 4 that sent none/,
+      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 4 other set\(s\), and went out for 4 that sent none/,
       /keyless: sent 1 request, no credential/,
       /keyless: 401 names token/,
     ],
     secrets: [
       /secrets: sets asked the chain for 2 record\(s\) of 1 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
-      /secrets: the caller's header went out beside 4 set\(s\) resolved in part, gave way to 4 other set\(s\), and went out for 4 that resolved none/,
+      /secrets: the caller's credential went out beside 4 set\(s\) resolved in part, gave way to 4 other set\(s\), and went out for 4 that resolved none/,
+    ],
+  },
+  {
+    name: 'a cookie and a parameter sent together',
+    dir: 'pair',
+    extra: SET_PAIR,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: placed 6 credential\(s\) of 2 set\(s\) of several schemes, each where its scheme declares it/,
+      /sets: the caller's credential went out beside 6 credential\(s\), gave way to 3 other set\(s\), and went out for 3 that sent none/,
+      /call: what a call passed went out 8 time\(s\)/,
+      /keyless: 401 with the caller's own credential: none, the first set has no one name/,
+      /keyless: sent 1 request, no credential/,
+    ],
+    secrets: [
+      /secrets: the caller's credential went out beside 6 set\(s\) resolved in part, gave way to 3 other set\(s\), and went out for 3 that resolved none/,
     ],
   },
   {
@@ -5875,7 +5911,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
     ],
     secrets: [
       /secrets: sets asked the chain for 4 record\(s\) of 0 set\(s\) of several schemes, 1 Basic set\(s\) and 1 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
@@ -5900,7 +5936,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5915,7 +5951,7 @@ const SET_MODELS: {
     construction: [
       /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
-      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 2 request\(s\)/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 2 request\(s\)/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
@@ -5929,8 +5965,8 @@ const SET_MODELS: {
     features: ['test', 'secrets'],
     construction: [
       /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
-      /sets: the caller's header went out beside 4 credential\(s\)/,
-      /features: 4 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's header sent for one on 4 request\(s\)/,
+      /sets: the caller's credential went out beside 4 credential\(s\), gave way to 3 other set\(s\), and went out for 3 that sent none/,
+      /features: 4 set\(s\) constructed with a feature off and a 401 named it, 0 refused, the caller's credential sent for one on 4 request\(s\)/,
     ],
     secrets: [
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
@@ -6146,6 +6182,7 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
           const out = secretsSuiteOut(t, lane, sdkroot, where)
           if (undefined === out) return
           replaced(lane.target, out, place)
+          ownCredential(lane.target, out, place)
           removeTree(sdkroot)
         })
     }
@@ -10207,16 +10244,16 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
     }
   }
 
-  // The c helpers allocate the folded name, the joined credential and the
+  // The c helpers allocate the names they compare, the joined credential and the
   // rewritten cookie header. The rest of the c pipeline does not free its
-  // values, so a leak counts only when prepare_auth.c made the allocation.
+  // values, so a leak counts only when one of the helpers' files made the allocation.
   test('c: prepareAuth frees what it allocates', async (t) => {
     if ('linux' !== process.platform) return t.skip('LeakSanitizer is checked on linux only')
     const make = toolchain('make')
     const cc = authProbeCc()
     if (null == make || null == cc) return t.skip('no C toolchain')
 
-    for (const model of AUTH_MODELS.filter((m) => 'query' !== m.name)) {
+    for (const model of AUTH_MODELS) {
       const sdkroot = Path.join(tmp, 'leak', model.name)
       await generateTo('c', sdkroot, model.extra)
       Fs.writeFileSync(Path.join(sdkroot, 'auth-cases.json'), JSON.stringify(model.cases))
@@ -10236,7 +10273,7 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
       ok(ran.out.includes('auth-probe: ran ' + model.cases.length + ' cases'), tail(ran.out))
 
       const own = ran.out.split(/(?=(?:Direct|Indirect) leak of)/)
-        .filter((block) => /^\s*#1 .*prepare_auth\.c:/m.test(block))
+        .filter((block) => /^\s*#1 .*prepare_(auth|headers)\.c:/m.test(block))
       deepStrictEqual(own, [], 'c (' + model.name + '): prepareAuth leaks its own allocation')
     }
   })
@@ -10478,28 +10515,41 @@ function keylessResolved(seen: string): boolean {
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
-// often its own header under the scheme's name, in either case, went out, gave
-// way to the client's credential, and read bare. A header scheme must count six.
-function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
-  const counted = 'sent 4, replaced 2, bare 6'
+// often a credential the caller sets where the first set's one scheme places it
+// went out, gave way to the client's, and read bare.
+const KEYLESS_OWN: Record<string, string> = {
+  header: 'sent 4, replaced 2, bare 6',
+  cookie: 'sent 4, replaced 2, bare 6',
+  query: 'sent 2, replaced 1, bare 3',
+}
+
+function keyless401(model: { names: string, required?: boolean, place?: string }): RegExp[] {
   const [first, ...rest] = model.names.split(' and ')
+  const own = null == model.place ? 'credential: none, the first set has no one name' :
+    model.place + ': ' + KEYLESS_OWN[model.place]
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
     ...(model.required || 0 === rest.length ? [] :
       [new RegExp('keyless: 401 with ' + rest.join(' and ') + ' set names ' + first + '\\r?$', 'm')]),
     ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
     /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
-    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
-      (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
+    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own " + own + '\\r?$', 'm')]),
   ]
 }
 
-// What the same suite prints once a client has renamed its credential's header:
-// how often the caller's own, under either name in either case, went out where
-// the client placed no credential, and gave way to one it placed.
-function renamedHeader(model: { required?: boolean }): RegExp {
-  return new RegExp("renamed: the caller's header went out " + (model.required ? 4 : 8) +
-    ' time\\(s\\) and gave way 4 time\\(s\\)')
+// What the same suite prints once a client has renamed its credential, and once
+// calls have passed one of their own: how often the caller's, under either name,
+// went out where the client placed none and gave way where it placed one, and how
+// often a call's own went out, which a query argument does only where the client
+// places none. An API without a scheme has no credential to rename.
+function callerLines(model: { required?: boolean, place?: string }): RegExp[] {
+  const ways = 'query' === model.place ? 2 : 4
+  return [
+    ...(null == model.place ? [] : ["renamed: the caller's " + model.place + ' went out ' +
+      (model.required ? ways : 2 * ways) + ' time\\(s\\) and gave way ' + ways + ' time\\(s\\)']),
+    'call: what a call passed went out ' + (null == model.place ? 4 : 'query' === model.place ? 10 : 12) +
+      ' time\\(s\\)',
+  ].map((line) => new RegExp(line + '\\r?$', 'm'))
 }
 
 // The models a lane with no prepareAuth step runs its keyless test under.
@@ -11513,14 +11563,15 @@ describe('generated auth tests discover the credential name', () => {
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-            const header = /\bin: 'header'/.test(model.extra)
-            for (const said of keyless401({ ...model, header })) {
+            const place = /\bin: '(\w+)'/.exec(model.extra)?.[1]
+            for (const said of keyless401({ ...model, place })) {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
-            ok(!header || renamedHeader(model).test(seen), lane.target + ': ' + step.name + ' did not ' +
-              "report the caller's header beside a renamed one (" + renamedHeader(model).source + '):\n' +
-              tail(ran.out))
+            for (const said of callerLines({ ...model, place })) {
+              ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what became of ' +
+                "the caller's credential (" + said.source + '):\n' + tail(ran.out))
+            }
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
@@ -11690,7 +11741,7 @@ describe('SDKs generated from real definitions, built without their credential',
             ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
           const said = step.keyless ? keyless401({
             names: 0 === shape.needs.length ? 'no option' : shape.needs.join(' and '), required,
-            header: null != shape.absent.header && 0 < shape.needs.length,
+            place: 0 === shape.needs.length ? undefined : Object.keys(shape.absent)[0],
           }) : []
           for (const hint of said) {
             ok(hint.test(seen), lane.target + ': ' + step.name + ' did not report what a 401 to it says (' +
@@ -14819,7 +14870,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
-      ownHeader(lane.target, ran.out)
+      ownCredential(lane.target, ran.out)
       const skipped = otherSkips(lane.target, ran.out, sdkroot)
       if (null != skipped) {
         deepStrictEqual(skipped, [], lane.target + ': secrets cases skipped with auth on:\n' + tail(ran.out))

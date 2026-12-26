@@ -1205,7 +1205,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	})
 
 	// A header's name has no case, the header that holds the cookies included; a
-	// cookie's and a query parameter's name has one.
+	// cookie's and a query parameter's name has one. A query argument gives way.
 	t.Run("credential-replaces-the-callers-and-what-a-call-passes-stays", func(t *testing.T) {
 		if nil == cred {
 			return
@@ -1231,7 +1231,11 @@ func TestPipelinePrepareAuth(t *testing.T) {
 			"query":  {"other": "1", upper: "2", name: "K"},
 		}[kind]
 		point := map[string]any{"args": map[string]any{kind: []any{map[string]any{"name": "own", "orig": name}}}}
-		for _, c := range []struct{ given, want map[string]any }{{nil, wanted}, {map[string]any{"own": "stale"}, seeded}} {
+		passed := seeded
+		if "query" == kind {
+			passed = wanted
+		}
+		for _, c := range []struct{ given, want map[string]any }{{nil, wanted}, {map[string]any{"own": "stale"}, passed}} {
 			client, utility := plClient(t, keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("")})))
 			ctx := plCtx(client, utility, nil)
 			ctx.Spec = sdk.NewSpec(map[string]any{"step": "s"})

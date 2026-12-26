@@ -758,7 +758,7 @@ final class PipelineTest: XCTestCase {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   func testPrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays() throws {
     try authKeyed()
     let sdkopts = authOpts("K", prefixed(""))
@@ -781,7 +781,8 @@ final class PipelineTest: XCTestCase {
       wanted = vm(("other", .string("1")), (other, .string("2")), (name, .string(key)))
     }
     let arg = vm(("name", .string("own")), ("orig", .string(name)))
-    for (match, want) in [(VMap(), wanted), (vm(("own", .string("stale"))), seeded)] {
+    let passed = cred.query ? wanted : seeded
+    for (match, want) in [(VMap(), wanted), (vm(("own", .string("stale"))), passed)] {
       let (client, utility) = plClient(pinned(sdkopts))
       let ctx = plCtx(client, utility, nil)
       ctx.point = vm(("args", .map(vm((at, .list([.map(arg)]))))))

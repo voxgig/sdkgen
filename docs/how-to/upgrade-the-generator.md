@@ -6151,6 +6151,7 @@ beyond [the safe path](#the-safe-path). Read the part that names your project:
 | publishes a `lua` or `perl` SDK, or names its rockspec | [Install a `lua` or `perl` SDK as a package](#install-a-lua-or-perl-sdk-as-a-package) |
 | marks an option `required`, or gives an option of a feature a `default` | [A feature's required option is asked for only where the feature is on](#a-features-required-option-is-asked-for-only-where-the-feature-is-on) |
 | sets a credential of its own in a cookie or in the query | [Expect a credential you set in a cookie or in the query to go out](#expect-a-credential-you-set-in-a-cookie-or-in-the-query-to-go-out) |
+| has an API definition that names the API's own key, or a header of `main.kit.config.headers`, as a parameter of its operations | [Leave out what the client sends by itself](#leave-out-what-the-client-sends-by-itself) |
 | passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
 | sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
 | gives the `validate` feature a `sink` | [Expect a `validate` sink to be called for a wrong file, with masked values](#expect-a-validate-sink-to-be-called-for-a-wrong-file-with-masked-values) |
@@ -6478,12 +6479,16 @@ parameter, such as `api_key`. An application can set that cookie or parameter
 itself. It now follows the rule that 5.5.0 gave
 [a credential header](#expect-a-callers-credential-header-to-go-out-in-any-case):
 a request carries the client's own credential where the client holds one, and
-otherwise what the caller wrote. What a call passes itself goes out either way:
+otherwise what the caller wrote. What a call passes itself goes out either way,
+unless it is a query argument that the operation declares. Earlier versions
+asked for that argument on every call where the API definition requires it, so
+the client's own credential takes its place where the client holds one:
 
 | Where the application sets it | The client places no credential | The client places a credential |
 | --- | --- | --- |
 | For every request: a cookie in the client's `headers` option, or a parameter in its `params` option | Goes out as written. It was removed. | Gives way to the credential, as before. |
-| For one call: a cookie in the `headers` of the call's control or of `direct()`, a parameter in the `query` of `direct()`, or an argument that the operation declares | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
+| For one call: a query argument that the operation declares | Goes out as written. It was removed. | Gives way to the credential, as before. |
+| For one call: a cookie in the `headers` of the call's control or of `direct()`, a cookie argument that the operation declares, or a parameter in the `query` of `direct()` | Goes out as written. It was removed. | Goes out in place of the credential. The credential replaced it. |
 
 A client places no credential where it holds none, where `auth.active` is
 `false`, and where its scheme signs and the `hmac` feature is off. So a client
@@ -6510,6 +6515,58 @@ These follow from the rule, or go with it:
 [The model reference](../reference/model.md#sets-of-schemes) gives the rule for a
 set of several schemes.
 
+### Leave out what the client sends by itself
+
+An API definition can name its key twice: as the security scheme, and as a
+parameter that each operation requires. The client sends its own key by itself,
+in a header, a cookie or the query. It does the same with a header that the
+project sets for every request in `main.kit.config.headers`, such as
+`X-Version`. Yet a call that left such a parameter out could reach another
+route, because the parameter was among the names that choose one. Here each
+route of the operation requires the key:
+
+| The call | Before | Now |
+| --- | --- | --- |
+| `list({ author_id: 'a1' })` | `/books?author_id=a1` | `/authors/a1/books` |
+| `list({ author_id: 'a1', api_key: 'KEY01' })` | `/authors/a1/books` | the same |
+| `list()` | `/books` | the same |
+| `list({ $action: 'latest' })` | refused with `point_no_match` | `/books/latest` |
+
+An argument that the client sends by itself does not choose the route now, so a
+call goes where the same call with that argument went already. It still chooses
+where its route would otherwise take the calls of another. Where `/mine/books`
+requires the key and `/books` does not, `list({ api_key: 'KEY01' })` reaches the
+first, and `list()` the second.
+
+A key that the definition requires in the query was also a required member of
+the request's type, and each example passed one. Now it is an optional member,
+and no example, no README and no help of the command line or the MCP server asks
+for it. What an application can notice:
+
+- **A typed call in `go` that sets the member does not compile.** An optional
+  member is a pointer there, so leave the key to the client, or pass its
+  address:
+
+  ```go
+  // before
+  book.ListTyped(entity.BookListMatch{ApiKey: "KEY01"}, nil)
+
+  // after
+  key := "KEY01"
+  book.ListTyped(entity.BookListMatch{ApiKey: &key}, nil)
+  ```
+
+  The member of a `rust` or a `swift` type is optional as well. Code of your
+  own that reads it has to change, and in `rust` code that builds the type too.
+  In every other language a call that passes the key stays as it is.
+- With the `validate` feature on, a call without the key is not refused.
+- A client in test mode compares the key with no record. A seed that holds an
+  `api_key` for this reason alone can lose it.
+
+A component of your own under `.sdk` that reads the names in a point's `q.exist`
+calls [`pointSelect`](../reference/api.md#typing-helpers) instead, which leaves
+these arguments out.
+
 ### The C++ SDK takes a kind for a scheme without a name
 
 `auth.scheme` chooses a scheme by its name, or by a kind that one scheme alone
@@ -6528,7 +6585,8 @@ that the path holds, and a fragment ends the URL:
 | --- | --- | --- |
 | `path: '/x?page=2'` | `/x?page=2` | `/x?page=2` |
 | `path: '/x?page=2', query: { size: 5 }` | `/x?page=2?size=5` | `/x?page=2&size=5` |
-| `path: '/x?page=2'`, where the API takes a credential in the query | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?page=2'`, where the API takes its credential in `api_key` | `/x?page=2?api_key=KEY01` | `/x?page=2&api_key=KEY01` |
+| `path: '/x?api_key=OWN'`, where the API takes its credential in `api_key` | `/x?api_key=OWN?api_key=KEY01` | `/x?api_key=OWN` |
 | `path: '/x?page=2#top', query: { size: 5 }` | `/x?page=2#top?size=5` | `/x?page=2&size=5#top` |
 | `path: '/x?next=https://a/b'` | `/x?next=https:/a/b` | `/x?next=https://a/b` |
 

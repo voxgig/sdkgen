@@ -234,7 +234,6 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const lone = 1 == schemes.len;
     const off = auth_off(ctx);
     const own = utility.own_names(ctx);
-    utility.register_caller(ctx);
 
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
@@ -282,6 +281,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         for (utility.drop_caller(ctx, spec.headers, own, lacking.items)) |name| h.del_prop(spec.query, h.vstr(name));
     }
     // What the caller set carries, read before the credentials go in.
+    utility.register_caller(ctx, own);
     const carried = utility.sent_names(ctx);
     for (sends.items) |send| place(spec, send.at, send.value);
 

@@ -149,8 +149,10 @@ def _names_in(headers: Any, query: Any, path: Any) -> list[str]:
             + [placed("query", name) for name in params])
 
 
-# The names a call passes itself: in its headers, in the arguments its
-# operation declares, and in the query of a direct call or of the path.
+# The names a call passes itself: in its headers, in the header and cookie
+# arguments its operation declares, and in the query of a direct call or of the
+# path. A query argument gives way to the client's credential: the types name
+# it, so a call may pass a placeholder there.
 def own_names(ctx: ProjectNameContext) -> list[str]:
     point = getattr(ctx, "point", None)
 
@@ -158,13 +160,10 @@ def own_names(ctx: ProjectNameContext) -> list[str]:
         return [(wire, val) for _name, wire, val in call_args(ctx, kind) if val is not None]
 
     cookies = [_cookie_pair(wire, val) for wire, val in given("cookie")]
-    # The arguments of a GraphQL operation are variables of its body.
-    query = [] if "graphql" == vs.getprop(point, "kind") else given("query")
     direct = (getattr(ctx, "out", None) or {}).get("direct") or {}
     path = direct.get("path")
     return ([placed("header", wire) for wire, _val in given("header")]
             + _cookie_names(cookie_keep(";".join(cookies), []))
-            + [placed("query", wire) for wire, _val in query]
             + _names_in(getattr(getattr(ctx, "ctrl", None), "headers", None), direct.get("query"),
                         vs.getprop(point, "orig") if path is None else path))
 

@@ -963,7 +963,7 @@ class PipelineTest < Minitest::Test
   end
 
   # A header's name has no case, the header that holds the cookies included; a
-  # cookie's and a query parameter's name has one.
+  # cookie's and a query parameter's name has one. A query argument gives way.
   def test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays
     skip(SEVERAL) unless SEVERAL.nil?
     found = auth_credential
@@ -981,7 +981,7 @@ class PipelineTest < Minitest::Test
       "cookie" => { "cookie" => "other=1; #{upper}=2; #{name}=K" },
       "query" => { "other" => "1", upper => "2", name => "K" },
     }[kind]
-    [[{}, wanted], [{ "own" => "stale" }, seeded]].each do |given, want|
+    [[{}, wanted], [{ "own" => "stale" }, "query" == kind ? wanted : seeded]].each do |given, want|
       ctx = auth_ctx(cred("K").merge("auth" => { "prefix" => "" }), auth_bags)
       ctx.point = { "args" => { kind => [{ "name" => "own", "orig" => name }] } }
       ctx.reqmatch = given

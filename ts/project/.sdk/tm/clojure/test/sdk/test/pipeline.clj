@@ -695,7 +695,7 @@
           (chk "auth-missing-credential-places-none"
                (fn [] (t/is-eq (placed (vs/jm "auth" (auth "Bearer")) "stale") left "none placed")))
           ;; A header's name has no case, the header that holds the cookies included; a
-          ;; cookie's and a query parameter's name has one.
+          ;; cookie's and a query parameter's name has one. A query argument gives way.
           (chk "auth-replaces-the-callers-credential-and-what-a-call-passes-stays"
                (fn []
                  (when cred
@@ -720,7 +720,7 @@
                          (core/oset! ctx :point (vs/jm "args" args))
                          (when passes (core/oset! ctx :reqmatch (vs/jm "own" "stale")))
                          ((core/uget ctx :prepare-auth) ctx)
-                         (t/is-deep held (if passes (seeded) replaced)
+                         (t/is-deep held (if (and passes (not= "query" where)) (seeded) replaced)
                                     (if passes "an argument" "the caller's"))))))))
           ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
           (chk "auth-basic-joins-user-and-password"

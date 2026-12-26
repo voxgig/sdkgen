@@ -284,6 +284,12 @@ local function shown(val)
   return vs.jsonify(val, { indent = 0 })
 end
 
+-- Whether a value that went out as a credential is one the cleaned copies mask.
+local function registered(client, value)
+  local cleaned = shown(client:get_utility().clean(client:get_root_ctx(), { probe = value }))
+  return string.find(cleaned, value, 1, true) == nil
+end
+
 -- An operation that declares the scheme's name as an argument, which its match
 -- gives or not, through the steps it takes to its response.
 local function operate(client, scheme, match)
@@ -1753,9 +1759,12 @@ describe("secrets", function()
           for _, call in ipairs(calls) do
             client:direct(spread({ path = "/thing" }, call))
           end
-          operate(client, OWNED, { [CREDNAME] = "OWN01" })
+          -- A query argument is not the call's own.
+          if CREDIN ~= "query" then
+            operate(client, OWNED, { [CREDNAME] = "OWN01" })
+          end
           assert.are.equal(0, #w.token(), label .. ": the tokens bought")
-          assert.are.equal(3, #w.api(), label .. ": the requests sent")
+          assert.are.equal(CREDIN == "query" and 2 or 3, #w.api(), label .. ": the requests sent")
           for _, call in ipairs(w.api()) do
             own = own + 1
             assert.are.equal("OWN01", carried(call, OWNED), label)
@@ -1768,13 +1777,17 @@ describe("secrets", function()
 
 
     it("what the client sets gives way to a credential the client holds and to nothing else", function()
-      local sent, replaced = 0, 0
+      local sent, replaced, given = 0, 0, {}
+      for i, way in ipairs(WAYS) do given[i] = { way } end
+      -- A query argument does as the client's own parameter.
+      if CREDIN == "query" then given[#given + 1] = { {}, { [CREDNAME] = "OWN01" } } end
       for _, off in ipairs({ false, true }) do
         for _, state in ipairs(STATES) do
-          for _, way in ipairs(WAYS) do
-            local label = (off and "auth off, " or "") .. state .. ", " .. shown(way)
+          for _, case in ipairs(given) do
+            local way, match = case[1], case[2]
+            local label = (off and "auth off, " or "") .. state .. ", " .. shown({ way, match })
             local w, client = chained(state, spread(way, off and { auth = { active = false } } or nil))
-            operate(client, OWNED)
+            operate(client, OWNED, match)
             local held = not off and state ~= "empty"
             local refused = held and state == "token"
             assert.are.equal(refused and 2 or 0, #w.token(), label .. ": the tokens bought")
@@ -1785,6 +1798,7 @@ describe("secrets", function()
               assert.are.equal(value, carried(call, OWNED), label)
               if held then replaced = replaced + 1 else sent = sent + 1 end
             end
+            if match ~= nil then assert.are.equal(not held, registered(client, "OWN01"), label) end
           end
         end
       end
@@ -1807,6 +1821,7 @@ describe("secrets", function()
         local seen = {}
         for i, call in ipairs(w.api()) do seen[i] = carried(call, OWNED) end
         assert.are.same({ credential("REVOCABLE01"), "OWN01", "OWN01" }, seen, shown(way))
+        assert.is_true(registered(client, "OWN01"), shown(way))
       end
     end)
   end)

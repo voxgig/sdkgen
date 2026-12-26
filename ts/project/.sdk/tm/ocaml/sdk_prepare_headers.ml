@@ -79,8 +79,10 @@ let names_in (headers : value) (query : value) (path : string) : string list =
   @ List.map (fun cookie -> placed "cookie" (fst (parted cookie))) (sent_cookies headers [])
   @ List.map (fun (name, _) -> placed "query" name) (path_query path)
 
-(* The names a call passes itself: in its headers, in the arguments its
- * operation declares, and in the query of a direct call or of the path. *)
+(* The names a call passes itself: in its headers, in the header and cookie
+ * arguments its operation declares, and in the query of a direct call or of
+ * the path. A query argument gives way to the client's credential: the types
+ * name it, so a call may pass a placeholder there. *)
 let own_names (ctx : ctx) : string list =
   let declared where =
     List.concat_map (fun (_, wire, v) ->
@@ -93,10 +95,7 @@ let own_names (ctx : ctx) : string list =
   let path = match getp direct "path", getp ctx.c_point "orig" with
     | Str path, _ | _, Str path -> path
     | _ -> "" in
-  declared "header" @ declared "cookie"
-  (* The arguments of a GraphQL operation are variables of its body. *)
-  @ (if getp ctx.c_point "kind" = Str "graphql" then [] else declared "query")
-  @ names_in ctx.c_ctrl.ctrl_headers (getp direct "query") path
+  declared "header" @ declared "cookie" @ names_in ctx.c_ctrl.ctrl_headers (getp direct "query") path
 
 (* The names what the request carries is sent under. *)
 let sent_names (ctx : ctx) : string list =
@@ -149,23 +148,37 @@ let drop_caller (ctx : ctx) (headers : value) (own : string list)
   if List.length cookies < List.length (sent_cookies headers []) then set_cookies headers cookies;
   gone_from "query"
 
-(* A value the caller sends under a scheme's name is a credential: a redirect to
- * another origin and a cleaned copy drop only what the registry knows. *)
-let register_caller (ctx : ctx) : unit =
-  let register names spec =
-    let add where (name, v) =
-      if given v && List.mem (placed where name) names then (cu ctx).u_clean_add ctx (stringify v) in
-    let add_text where (name, text) =
-      add where (name, Str text);
-      add where (name, Str (pct_decode text)) in
-    List.iter (add "header") (items_pairs spec.sp_headers);
-    List.iter (add "query") (items_pairs spec.sp_query);
-    List.iter (fun cookie -> add_text "cookie" (parted cookie)) (sent_cookies spec.sp_headers []);
-    List.iter (fun (name, text) ->
+let register_named (ctx : ctx) (names : string list) (where : string) (name : string) (values : value list) : unit =
+  if List.mem (placed where name) names then
+    List.iter (fun v -> if given v then (cu ctx).u_clean_add ctx (stringify v)) values
+
+(* Registers what the query of a URL or a path carries under a scheme's name. *)
+let register_query (ctx : ctx) (url : string) (params : value) : unit =
+  let names = credential_names ctx (config_sets ctx) in
+  List.iter (fun (name, text) ->
+      let values =
         if String.starts_with ~prefix:"{" text && String.ends_with ~suffix:"}" text
-        then add "query" (name, getp spec.sp_params (String.sub text 1 (String.length text - 2)))
-        else add_text "query" (name, text))
-      (path_query spec.sp_path) in
+        then [getp params (String.sub text 1 (String.length text - 2))]
+        else [Str text; Str (pct_decode text)] in
+      register_named ctx names "query" name values)
+    (path_query url)
+
+(* A value the caller sends under a scheme's name is a credential: a redirect to
+ * another origin and a cleaned copy drop only what the registry knows. A
+ * parameter the call does not pass itself may yet give way to what the secrets
+ * feature resolves, so that feature registers those it leaves. *)
+let register_caller (ctx : ctx) (own : string list) : unit =
+  let register names spec =
+    List.iter (fun (name, v) -> register_named ctx names "header" name [v]) (items_pairs spec.sp_headers);
+    List.iter (fun cookie ->
+        let (name, text) = parted cookie in
+        register_named ctx names "cookie" name [Str text; Str (pct_decode text)])
+      (sent_cookies spec.sp_headers []);
+    let resolves = Sdk_option.feature_option ctx "secrets" "active" = Bool true in
+    List.iter (fun (name, v) ->
+        if not resolves || List.mem (placed "query" name) own then register_named ctx names "query" name [v])
+      (items_pairs spec.sp_query);
+    register_query ctx spec.sp_path spec.sp_params in
   Option.iter (register (credential_names ctx (config_sets ctx))) ctx.c_spec
 
 let prepare_headers_util (ctx : ctx) : value =

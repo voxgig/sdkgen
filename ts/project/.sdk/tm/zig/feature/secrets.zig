@@ -734,12 +734,16 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     const owned = owns(st, st.target, own);
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
-    if (st.lone and owned) return inner.invoke(ctx, url, fetchdef);
+    if (st.lone and owned) {
+        utility.register_query(st.rootctx orelse ctx, url, h.vnull());
+        return inner.invoke(ctx, url, fetchdef);
+    }
 
     try resolve(st, ctx);
     renew(st, ctx);
 
     const sent = place(st, own, url, fetchdef);
+    utility.register_query(st.rootctx orelse ctx, sent, h.vnull());
 
     // A refusal of the call's own credential is not one of an expired token.
     if (st.exchange == null or owned) return inner.invoke(ctx, sent, fetchdef);

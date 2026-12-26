@@ -1273,7 +1273,8 @@ final class ConstructionTest: XCTestCase {
   }
 
   // What a call passes under a name, itself or as its operation's argument, goes
-  // out in place of the client's and of the credential, and the call is not changed.
+  // out in place of the client's and of the credential, and the call is not
+  // changed. A query argument gives way to the credential, and is then no secret.
   func testWhatACallPassesReplacesTheClientsWhateverAHeadersCase() throws {
     let switchedOff = vm(("auth", off))
     var cases: [(scheme: VMap, options: VMap)] = [(scheme: schemeAt("header", "x-probe-a"), options: switchedOff)]
@@ -1299,9 +1300,11 @@ final class ConstructionTest: XCTestCase {
         XCTAssertEqual("CALL01", carried(wire, scheme), passed + ": \(wire)")
         XCTAssertEqual(passed, stringify(.map(call)), "the call was changed")
         XCTAssertTrue("x-probe-a" == name || registered(client, "CALL01"), passed + " went out unregistered")
-        let argued = try answer401(given, scheme, vm((name, .string("CALL01")))).wire
-        XCTAssertEqual("CALL01", carried(argued, scheme), "an argument: \(argued)")
-        sent += 2
+        let argued = try answer401(given, scheme, vm((name, .string("CALL01"))))
+        let yields = "query" == whereOf(scheme) && options !== switchedOff
+        XCTAssertEqual(yields ? "KEYED01" : "CALL01", carried(argued.wire, scheme), "an argument: \(argued.wire)")
+        XCTAssertTrue(!yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+        sent += yields ? 1 : 2
       }
     }
     print("call: what a call passed went out \(sent) time(s)")

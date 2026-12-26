@@ -1346,7 +1346,7 @@ class PipelineTest extends TestCase
     }
 
     // A header's name has no case, the header that holds the cookies included; a
-    // cookie's and a query parameter's name has one.
+    // cookie's and a query parameter's name has one. A query argument gives way.
     public function test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(): void
     {
         $this->several();
@@ -1368,7 +1368,7 @@ class PipelineTest extends TestCase
             'cookie' => ['cookie' => 'other=1; ' . $upper . '=2; ' . $name . '=K'],
             'query' => ['other' => '1', $upper => '2', $name => 'K'],
         ][$kind];
-        foreach ([[[], $wanted], [['own' => 'stale'], $seeded]] as [$given, $want]) {
+        foreach ([[[], $wanted], [['own' => 'stale'], 'query' === $kind ? $wanted : $seeded]] as [$given, $want]) {
             $bags = ['headers' => [], 'query' => [], $cred['where'] => $seeded];
             $ctx = self::auth_ctx(self::cred('K') + ['auth' => ['prefix' => '']], new ProjectNameSpec($bags));
             $ctx->point = ['args' => [$kind => [['name' => 'own', 'orig' => $name]]]];

@@ -194,7 +194,6 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   let lone = 1 == schemes.count
   let off = option(ctx, OPTION["auth.active"]) == .bool(false)
   let own = ownNames(ctx)
-  registerCaller(ctx)
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
@@ -246,6 +245,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
     }
   }
   // What the caller set carries, read before the credentials go in.
+  registerCaller(ctx, own)
   let carried = sentNames(ctx)
   for (placed, value) in sends {
     authPlace(spec, placed, value)

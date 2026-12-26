@@ -1072,6 +1072,7 @@ voxgig_value* option_at(Context* ctx, const char* path);
 voxgig_value* feature_option(Context* ctx, const char* name, const char* key);
 // The path of a feature's option, malloc'd.
 char* feature_path(const char* name, const char* key);
+bool feature_on(Context* ctx, const char* name);
 bool secrets_active(Context* ctx);
 // A feature's options keyed as its source reads them: what its init receives.
 voxgig_value* feature_options(Context* ctx, const char* name);
@@ -1214,7 +1215,8 @@ voxgig_strvec credential_names(Context* ctx, size_t most);
 bool scheme_carried(Context* ctx, voxgig_value* scheme, bool lone, const voxgig_strvec* names);
 voxgig_strvec drop_caller(Context* ctx, voxgig_value* headers, const voxgig_strvec* own,
                           voxgig_value** lacking, size_t nlacking);
-void register_caller(Context* ctx);
+void register_caller(Context* ctx, const voxgig_strvec* own);
+void register_query(Context* ctx, const char* url, voxgig_value* params);
 voxgig_strvec sent_cookies(voxgig_value* headers, const voxgig_strvec* names);
 void set_cookie(voxgig_value* headers, const char* name, const char* value);
 // The media types a point declares (utility/media.c).

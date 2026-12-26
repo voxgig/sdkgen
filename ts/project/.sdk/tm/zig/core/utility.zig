@@ -2084,14 +2084,13 @@ fn names_in(headers: Value, query: Value, path: []const u8) []const []const u8 {
     return names.items;
 }
 
-/// The names a call passes itself: in its headers, in the arguments its
-/// operation declares, and in the query of a direct call or of the path.
+/// The names a call passes itself: in its headers, in the header and cookie
+/// arguments its operation declares, and in the query of a direct call or of
+/// the path. A query argument gives way to the client's credential: the types
+/// name it, so a call may pass a placeholder there.
 pub fn own_names(ctx: *Context) []const []const u8 {
     var own: std.ArrayList([]const u8) = .empty;
-    const graphql = std.mem.eql(u8, h.get_str(ctx.point, "kind") orelse "", "graphql");
-    for ([_][]const u8{ "header", "cookie", "query" }) |where| {
-        // The arguments of a GraphQL operation are variables of its body.
-        if (graphql and std.mem.eql(u8, where, "query")) continue;
+    for ([_][]const u8{ "header", "cookie" }) |where| {
         for (call_args(ctx, where)) |arg| {
             if (h.is_noval(arg.val)) continue;
             if (std.mem.eql(u8, where, "cookie")) {
@@ -2188,29 +2187,41 @@ pub fn drop_caller(ctx: *Context, headers: Value, own: []const []const u8, lacki
 }
 
 /// A value the caller sends under a scheme's name is a credential: a redirect
-/// to another origin and a cleaned copy drop only what the registry knows.
-pub fn register_caller(ctx: *Context) void {
+/// to another origin and a cleaned copy drop only what the registry knows. A
+/// parameter the call does not pass itself may yet give way to what the secrets
+/// feature resolves, so that feature registers those it leaves.
+pub fn register_caller(ctx: *Context, own: []const []const u8) void {
     const spec = ctx.spec orelse return;
     const names = credential_names(ctx, config_sets(ctx));
-    for (h.items_vec(spec.headers)) |kv| register_sent(ctx, names, "header", kv.k, kv.v);
-    for (h.items_vec(spec.query)) |kv| register_sent(ctx, names, "query", kv.k, kv.v);
+    for (h.items_vec(spec.headers)) |kv| register_named(ctx, names, "header", kv.k, &.{kv.v});
     for (parted(sent_cookies(spec.headers, &.{}))) |kv| {
-        register_sent(ctx, names, "cookie", kv.k, kv.v);
-        register_sent(ctx, names, "cookie", kv.k, h.vstr(unescaped(kv.v.string)));
+        register_named(ctx, names, "cookie", kv.k, &.{ kv.v, h.vstr(unescaped(kv.v.string)) });
     }
-    for (path_query(spec.path)) |kv| {
+    const resolves = h.veq(option.feature_option(ctx, "secrets", "active"), h.vbool(true));
+    for (h.items_vec(spec.query)) |kv| {
+        if (!resolves or among(placed("query", kv.k), own)) register_named(ctx, names, "query", kv.k, &.{kv.v});
+    }
+    register_query(ctx, spec.path, spec.params);
+}
+
+/// Registers what the query of a URL or a path carries under a scheme's name.
+pub fn register_query(ctx: *Context, url: []const u8, params: Value) void {
+    const names = credential_names(ctx, config_sets(ctx));
+    for (path_query(url)) |kv| {
         const value = kv.v.string;
         if (std.mem.startsWith(u8, value, "{") and std.mem.endsWith(u8, value, "}")) {
-            register_sent(ctx, names, "query", kv.k, h.getp(spec.params, value[1 .. value.len - 1]));
-            continue;
+            register_named(ctx, names, "query", kv.k, &.{h.getp(params, value[1 .. value.len - 1])});
+        } else {
+            register_named(ctx, names, "query", kv.k, &.{ kv.v, h.vstr(unescaped(value)) });
         }
-        register_sent(ctx, names, "query", kv.k, kv.v);
-        register_sent(ctx, names, "query", kv.k, h.vstr(unescaped(value)));
     }
 }
 
-fn register_sent(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, value: Value) void {
-    if (!h.is_noval(value) and among(placed(where, name), names)) clean_add_util(ctx, h.stringify(value));
+fn register_named(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, values: []const Value) void {
+    if (!among(placed(where, name), names)) return;
+    for (values) |value| {
+        if (!h.is_noval(value)) clean_add_util(ctx, h.stringify(value));
+    }
 }
 
 fn keyLessThan(_: void, a: []const u8, b: []const u8) bool {

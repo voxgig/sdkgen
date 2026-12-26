@@ -1569,7 +1569,8 @@ public class ConstructionTest
     }
 
     // What a call passes under a name, itself or as its operation's argument, goes
-    // out in place of the client's and of the credential, and the call is not changed.
+    // out in place of the client's and of the credential, and the call is not
+    // changed. A query argument gives way to the credential, and is then no secret.
     [Fact]
     public void WhatACallPassesReplacesTheClientsWhateverAHeadersCase()
     {
@@ -1590,6 +1591,7 @@ public class ConstructionTest
         foreach (var (scheme, options) in cases)
         {
             var name = SentAs(scheme);
+            var yields = "query" == Where(scheme) && !ReferenceEquals(switchedOff, options);
             var calls = "query" != Where(scheme) ? Enumerable.Reverse(Ways(scheme, "CALL01")).ToList()
                 : new List<(string Key, object? Value)>
                 {
@@ -1606,9 +1608,11 @@ public class ConstructionTest
                 Assert.True("CALL01" == Carried(wire, scheme), seen);
                 Assert.True(passed == StructUtils.Stringify(calls[i].Value), "the call was changed: " + seen);
                 Assert.True("x-probe-a" == name || Registered(client, "CALL01"), "unregistered: " + seen);
-                var argued = Answer401(given, scheme, new Dictionary<string, object?> { [name] = "CALL01" }).Wire;
-                Assert.True("CALL01" == Carried(argued, scheme), "an argument: " + argued);
-                sent += 2;
+                var (arguing, argued, _) =
+                    Answer401(given, scheme, new Dictionary<string, object?> { [name] = "CALL01" });
+                Assert.True((yields ? "KEYED01" : "CALL01") == Carried(argued, scheme), "an argument: " + argued);
+                Assert.True(!yields || !Registered(arguing, "CALL01"), "what gave way was registered");
+                sent += yields ? 1 : 2;
             }
         }
         Console.WriteLine("call: what a call passed went out " + sent + " time(s)");

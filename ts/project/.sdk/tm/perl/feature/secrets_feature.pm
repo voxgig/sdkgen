@@ -448,7 +448,10 @@ sub transport {
   # resolved or bought for it.
   my @own = ProjectNameUtilities::own_names($ctx);
   my $owned = defined $self->{target} && $self->_owns(\@own, $self->{target});
-  return $inner->($ctx, $url, $fetchdef) if !defined $self->{initerr} && $self->{lone} && $owned;
+  if (!defined $self->{initerr} && $self->{lone} && $owned) {
+    ProjectNameUtilities::register_query($self->{ctx}, $url);
+    return $inner->($ctx, $url, $fetchdef);
+  }
 
   # FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   # direct(), graphql() and the exchange retries all come through this
@@ -465,6 +468,7 @@ sub transport {
   $self->_renew();
 
   $url = $self->_place(\@own, $url, $fetchdef) if $self->_authon();
+  ProjectNameUtilities::register_query($self->{ctx}, $url);
 
   # A refusal of the call's own credential is not one of an expired token.
   return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange} || $owned;

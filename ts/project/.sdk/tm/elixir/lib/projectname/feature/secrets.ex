@@ -757,11 +757,13 @@ defmodule ProjectName.Feature.Secrets do
       # then nothing to resolve and nothing to buy: asking the chain could
       # only fail a request that needs nothing from it.
       suppressed?(f) ->
+        P.register_query(S.getprop(f, "_rootctx"), url)
         inner.(ctx, url, fetchdef)
 
       # A call that passes the client's one credential itself needs nothing
       # resolved or bought for it.
       S.getprop(f, "_initerr") == nil and S.getprop(f, "_lone") == true and owned ->
+        P.register_query(S.getprop(f, "_rootctx"), url)
         inner.(ctx, url, fetchdef)
 
       true ->
@@ -772,6 +774,7 @@ defmodule ProjectName.Feature.Secrets do
           :ok ->
             renew(f, x)
             url = place(f, own, url, fetchdef)
+            P.register_query(S.getprop(f, "_rootctx"), url)
 
             # A refusal of the call's own credential is not one of an expired token.
             if x == nil or owned,

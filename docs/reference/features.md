@@ -949,7 +949,8 @@ identifier as the API names it, not a hardcoded `id`, so an API keyed on
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
 path or its query. A seed for a list that requires `q` must carry the `q`
-the call sends; a parameter the route does not require is not compared. An
+the call sends; a parameter the route does not require is not compared, and
+neither is one that carries the client's own credential. An
 `update` or `patch` finds its record by the same rule, read from the request
 data: `id` or its alias, and each parameter its route requires, so an update
 under another parent answers 404 rather than moving the record. Where the
@@ -1888,12 +1889,13 @@ signs each request.
 
 **A credential the caller sets.** A call can pass the scheme's credential
 itself, in the header, the cookie or the query parameter that the scheme
-names: as an argument its operation declares, in the `headers` of its control
-argument or of `direct()`, or in the `query` or the path of `direct()`. It
-goes out as passed. The feature neither replaces it nor removes it, and buys
-no token when the API refuses it. Where that scheme is the client's whole set,
-the feature asks the chain for nothing on such a call. A value of that name in
-the client's `headers` or `params` option goes out while the feature holds no
+names: as a header or cookie argument its operation declares, in the `headers`
+of its control argument or of `direct()`, or in the `query` or the path of
+`direct()`. It goes out as passed. The feature neither replaces it nor removes
+it, and buys no token when the API refuses it. Where that scheme is the
+client's whole set, the feature asks the chain for nothing on such a call. A
+value of that name in the client's `headers` or `params` option, or in a query
+argument that the operation declares, goes out while the feature holds no
 credential for the scheme, and with auth off, and gives way to a credential
 the feature holds.
 

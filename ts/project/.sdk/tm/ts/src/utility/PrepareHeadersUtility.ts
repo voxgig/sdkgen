@@ -161,21 +161,20 @@ function namesIn(headers: any, query: any, path: any): string[] {
 }
 
 
-// The names a call passes itself: in its headers, in the arguments its
-// operation declares, and in the query of a direct call or of the path.
+// The names a call passes itself: in its headers, in the header and cookie
+// arguments its operation declares, and in the query of a direct call or of the
+// path. A query argument gives way to the client's credential: the types name
+// it, so a call may pass a placeholder there.
 function ownNames(ctx: Context): string[] {
   const point: any = ctx.point
   const struct = ctx.utility?.struct
   const given = (kind: string) =>
     null == point ? [] : callArgs(ctx, kind).filter((arg) => null != arg.val)
   const cookies = given('cookie').map((arg) => cookiePair(struct, arg.wire, arg.val))
-  // The arguments of a GraphQL operation are variables of its body.
-  const query = 'graphql' === point?.kind ? [] : given('query')
   const direct = ctx.out?.direct
   return [
     ...given('header').map((arg) => placed('header', arg.wire)),
     ...cookieNames(cookieKeep(cookies.join(';'), [])),
-    ...query.map((arg) => placed('query', arg.wire)),
     ...namesIn(ctx.ctrl?.headers, direct?.query, direct?.path ?? point?.orig),
   ]
 }

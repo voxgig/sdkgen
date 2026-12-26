@@ -37,6 +37,7 @@ const opShape_1 = require("./helpers/opShape");
 const media_1 = require("./helpers/media");
 const graphqlPoint_1 = require("./helpers/graphqlPoint");
 const quickstart_1 = require("./helpers/quickstart");
+const sentArg_1 = require("./helpers/sentArg");
 const packageMeta_1 = require("./helpers/packageMeta");
 const facts_1 = require("./helpers/facts");
 const credential_1 = require("./helpers/credential");
@@ -297,7 +298,7 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                 const kept = (0, opShape_1.bodyFieldNames)(pt, fields);
                 const args = Object.fromEntries(Object.entries(pt.g || {}).map(([kind, values]) => [kind, (0, jostraca_1.each)(values).filter((arg) => false !== arg.a).map((arg) => ({
                         name: arg.n, orig: arg.or, type: arg.t, kind: arg.k,
-                        reqd: arg.r, example: arg.ex,
+                        reqd: arg.r && !(0, sentArg_1.isCredentialArg)(arg), example: arg.ex,
                         ...(ROUTED_KINDS.includes(kind) && kept.includes(arg.n) ? { field: true } : {}),
                         ...('query' === kind ? querySerialization(arg) : {}),
                     }))]));
@@ -309,7 +310,7 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                 return {
                     active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
                     segments: pt.s, parts: (0, pointPath_1.pointParts)(pt), rename: pt.r,
-                    transform: pt.t, args, select: pt.q, live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
+                    transform: pt.t, args, select: (0, sentArg_1.pointSelect)(pt), live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
                     body: (0, media_1.declaresNoBody)(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
                     fields: (0, opShape_1.matchBodyFields)(opname, pt),

@@ -1104,7 +1104,7 @@ let () =
 
 (* What a call passes under a name, itself or as its operation's argument, goes
  * out in place of the client's and of the credential, and the call is not
- * changed. *)
+ * changed. A query argument gives way to the credential, and is then no secret. *)
 let () =
   test "construction.what a call passes replaces the client's whatever a header's case" (fun () ->
       let off = [("auth", auth_off ())] in
@@ -1130,9 +1130,12 @@ let () =
               check label (carried got.wire scheme = Some "CALL01");
               check_str (label ^ ": the call was changed") (shown_way call) passed;
               check (label ^ ": went out unregistered") (0 = i || registered got "CALL01");
-              let wire = (answer401 ~scheme ~given:[(name, Str "CALL01")] options).wire in
-              check ("an argument: " ^ shown wire) (carried wire scheme = Some "CALL01");
-              sent := !sent + 2) calls)
+              let argued = answer401 ~scheme ~given:[(name, Str "CALL01")] options in
+              let yields = 2 = i && "query" = where_of scheme in
+              check ("an argument: " ^ shown argued.wire)
+                (carried argued.wire scheme = Some (if yields then "KEYED01" else "CALL01"));
+              check "what gave way was registered" (not (yields && registered argued "CALL01"));
+              sent := !sent + (if yields then 1 else 2)) calls)
         ((scheme_at "header" "x-probe-a", off) :: cases);
       Printf.printf "call: what a call passed went out %d time(s)\n" !sent)
 

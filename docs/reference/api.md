@@ -784,23 +784,31 @@ The typed-model subsystem (full picture:
   required on all of them, both take the entity's own route alone: the one
   that ends in a parameter, else the one with fewest segments. Examples,
   generated tests and the quick start use this pair, so that each call they
-  show reaches one route.
+  show reaches one route. A query parameter that carries the client's own
+  credential is never required, and its item is marked `credential`. The
+  client sends it, so no example and no generated test passes one.
 - **`opTypeShape(ent, op)`** / **`opTypeParams(op)`** — the same for an
   op's request type and its validate spec, which every `EntityTypes_<lang>`
   component and the spec builder use. Every parameter of every route a call
   can select is a member, required only where every such route requires
   it, and otherwise optional with `requiredBy` naming the routes that
-  require it. Where routes give a parameter different types, it takes
-  either, as a `$ONE` union. The members are `opRequestShape`'s, in its
-  order, then the parameters only other routes declare, then the body that a
-  list, load or remove sends, then the headers and cookies, so a member the
-  type had keeps its position. An item of that body, a header or a cookie
-  says where it goes (`in`), and the last two the name they have there
-  (`wire`). Where `opRequestShape` gives the entity's
-  fields because the own route declares no parameter, the type keeps those
-  fields. `actions` holds the shape of each action of an op that has a plain
-  route beside them: its name (`action`), its `items`, and whether its body is
-  raw bytes (`raw`).
+  require it. The client's own credential is optional there, and
+  `requiredBy` names only a route that a call reaches by passing it. Where
+  routes give a parameter different types, it takes either, as a `$ONE`
+  union. The members are `opRequestShape`'s, in its order, then the
+  parameters only other routes declare, then the body that a list, load or
+  remove sends, then the headers and cookies, so a member the type had keeps
+  its position. An item of that body, a header or a cookie says where it goes
+  (`in`), and the last two the name they have there (`wire`). Where
+  `opRequestShape` gives the entity's fields because the own route declares
+  no parameter, the type keeps those fields. `actions` holds the shape of
+  each action of an op that has a plain route beside them: its name
+  (`action`), its `items`, and whether its body is raw bytes (`raw`).
+- **`pointSelect(point) → { exist?, $action? }`** — what a call chooses a
+  point by: its `q`, whose `exist` leaves out what
+  [the client sends by itself](model.md#api-model-attributes). A component
+  that compares points, or reads which names one requires, calls this and
+  never reads `q.exist`.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
@@ -880,10 +888,12 @@ The typed-model subsystem (full picture:
   rule the model states. A generated test compares what it read with this.
 - **`activeArgs(g) → object`** — a point's arguments by kind, without those
   the model switches off (`a: false`), such as the headers an upload
-  session's dialect sends itself. **`entitySession(entity)`** — the upload
-  session an entity is, by its model fact (`dialect`, the `append`
-  operation and the `offset` one), or `undefined` when it is none the
-  bundled plugins speak.
+  session's dialect sends itself. **`liveArgs(point) → object`** — the ones a
+  live call of the point passes: it leaves the client's own credential to the
+  client, unless that is what chooses the route.
+  **`entitySession(entity)`** — the upload session an entity is, by its model
+  fact (`dialect`, the `append` operation and the `offset` one), or
+  `undefined` when it is none the bundled plugins speak.
 
 ---
 

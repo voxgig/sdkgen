@@ -178,18 +178,17 @@ sub names_in {
     map { placed('query', $_->[0]) } path_query($path));
 }
 
-# The names a call passes itself: in its headers, in the arguments its
-# operation declares, and in the query of a direct call or of the path.
+# The names a call passes itself: in its headers, in the header and cookie
+# arguments its operation declares, and in the query of a direct call or of the
+# path. A query argument gives way to the client's credential: the types name
+# it, so a call may pass a placeholder there.
 # (ProjectNameContext $ctx) -> Str list
 sub own_names {
   my ($ctx) = @_;
   my $given = sub { grep { defined $_->[2] && !Voxgig::Struct::is_jnull($_->[2]) } call_args($ctx, $_[0]) };
-  # The arguments of a GraphQL operation are variables of its body.
-  my $graphql = 'graphql' eq (ProjectNameHelpers::gp($ctx->{point}, 'kind') // '');
   my $direct = ref $ctx->{out} ? $ctx->{out}{direct} : undef;
   return ((map { placed('header', $_->[1]) } $given->('header')),
     cookie_names(map { @{ cookie_keep(cookie_pair($_->[1], $_->[2]), {}) } } $given->('cookie')),
-    (map { placed('query', $_->[1]) } $graphql ? () : $given->('query')),
     names_in(ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef, ProjectNameHelpers::gp($direct, 'query'),
       ProjectNameHelpers::gp($direct, 'path') // ProjectNameHelpers::gp($ctx->{point}, 'orig')));
 }
@@ -241,29 +240,46 @@ sub drop_caller {
   return @{ $out{query} };
 }
 
+# (ProjectNameContext $ctx, HashRef $named, Str $where, Str $name, Any @values) -> ()
+sub register_named {
+  my ($ctx, $named, $where, $name, @values) = @_;
+  return unless $named->{ placed($where, $name) };
+  $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_)) for grep { defined } @values;
+  return;
+}
+
 # A value the caller sends under a scheme's name is a credential: a redirect
-# to another origin and a cleaned copy drop only what the registry knows.
-# (ProjectNameContext $ctx) -> ()
+# to another origin and a cleaned copy drop only what the registry knows. A
+# parameter the call does not pass itself may yet give way to what the secrets
+# feature resolves, so that feature registers those it leaves.
+# (ProjectNameContext $ctx, Str @own) -> ()
 sub register_caller {
-  my ($ctx) = @_;
-  my %named = map { ($_ => 1) } credential_names($ctx, config_sets($ctx));
-  my $add = sub {
-    my ($where, $name, @values) = @_;
-    return unless $named{ placed($where, $name) };
-    $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_)) for grep { defined } @values;
-  };
+  my ($ctx, @own) = @_;
+  my $named = { map { ($_ => 1) } credential_names($ctx, config_sets($ctx)) };
   my $spec = $ctx->{spec};
-  for my $where ('header', 'query') {
-    my $bag = $spec->{ 'header' eq $where ? 'headers' : 'query' };
-    $add->($where, $_, $bag->{$_}) for Voxgig::Struct::ismap($bag) ? sort keys %$bag : ();
-  }
-  for my $cookie (sent_cookies($spec->{headers})) {
+  my ($headers, $query) = map { Voxgig::Struct::ismap($_) ? $_ : {} } $spec->{headers}, $spec->{query};
+  register_named($ctx, $named, 'header', $_, $headers->{$_}) for sort keys %$headers;
+  for my $cookie (sent_cookies($headers)) {
     my ($name, $value) = parted($cookie);
-    $add->('cookie', $name, $value, unescaped($value));
+    register_named($ctx, $named, 'cookie', $name, $value, unescaped($value));
   }
-  for my $pair (path_query($spec->{path})) {
+  my %own = map { ($_ => 1) } @own;
+  my $resolves = ProjectNameHelpers::is_true(ProjectNameOption::feature_option($ctx, 'secrets', 'active'));
+  for my $name (sort keys %$query) {
+    register_named($ctx, $named, 'query', $name, $query->{$name}) if !$resolves || $own{ placed('query', $name) };
+  }
+  return register_query($ctx, $spec->{path}, $spec->{params});
+}
+
+# Registers what the query of a URL or a path carries under a scheme's name.
+# (ProjectNameContext $ctx, Str $url, HashRef $params) -> ()
+sub register_query {
+  my ($ctx, $url, $params) = @_;
+  my $named = { map { ($_ => 1) } credential_names($ctx, config_sets($ctx)) };
+  for my $pair (path_query($url)) {
     my ($name, $value) = @$pair;
-    $add->('query', $name, $value =~ /\A\{(.*)\}\z/ ? $spec->{params}{$1} : ($value, unescaped($value)));
+    register_named($ctx, $named, 'query', $name,
+      $value =~ /\A\{(.*)\}\z/ ? $params->{$1} : ($value, unescaped($value)));
   }
   return;
 }

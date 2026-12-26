@@ -183,7 +183,6 @@ public static partial class SdkUtility
         var lone = 1 == schemes.Count;
         var off = SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false;
         var own = OwnNames(ctx);
-        RegisterCaller(ctx);
 
         // A client with auth switched off sends no credential, and is marked
         // before its set is read.
@@ -242,6 +241,7 @@ public static partial class SdkUtility
             }
         }
         // What the caller set carries, read before the credentials go in.
+        RegisterCaller(ctx, own);
         var carried = SentNames(ctx);
         foreach (var (at, value) in sends)
         {

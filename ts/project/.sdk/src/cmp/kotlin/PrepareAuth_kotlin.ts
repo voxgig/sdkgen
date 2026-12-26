@@ -180,7 +180,6 @@ fun prepareAuth(ctx: Context): Spec {
   val lone = 1 == schemes.size
   val off = false == Option.option(ctx, Option.OPTION["auth.active"])
   val own = ownNames(ctx)
-  registerCaller(ctx)
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
@@ -226,6 +225,7 @@ fun prepareAuth(ctx: Context): Spec {
     spec.query.keys.removeAll(dropCaller(ctx, spec.headers, own, lacking).toSet())
   }
   // What the caller set carries, read before the credentials go in.
+  registerCaller(ctx, own)
   val carried = sentNames(ctx)
   for ((at, value) in sends) {
     authPlace(spec, at.where, at.name, value)
