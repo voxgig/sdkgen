@@ -995,6 +995,14 @@ well as one that keeps it flat. An id is compared as text, so
 `8`, and one that a `create` made with the number `8`, which its answer keeps
 as a number. Every target applies the same rule.
 
+Where an operation has several endpoints, as `GET /books` and
+`GET /authors/{author_id}/books`, the mock also compares what the endpoint that
+the call takes requires. It does so for a path parameter that the entity holds
+rather than the call, as after `book.match({ author_id: 'a2' })`. Most seeds
+name no parent, so this comparison leaves out only a record that holds another
+`author_id`: one that holds none is still found. A call that names an `$action`
+is compared with the entity's own endpoint alone.
+
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently
 calling production.

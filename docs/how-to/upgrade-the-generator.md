@@ -6785,6 +6785,21 @@ by that number and by its text, and a `remove` with either removes it. Some
 targets found it by the number alone before, and the others by neither. The
 answer still holds the id as the call gave it.
 
+### Expect test mode to compare with the endpoint a call takes
+
+An operation can have several endpoints, such as `GET /books` and
+`GET /authors/{author_id}/books`. In test mode the mock compared each call with
+one of them, whichever the call took. So `Book().list({ author_id: 'a2' })`
+answered the books of every author, and `Book().remove({ author_id: 'a2' })`
+could remove a book of another one.
+
+A record that holds another `author_id` is now left out, and one that holds none
+is found as before. The same goes for a parameter that the entity holds, as
+after `page.match({ author_id: 'a2' })`.
+
+A test of yours that reads a record through a parent other than the one that
+its seed names needs its seed or its expectation corrected.
+
 ### Expect `paging` to follow what the definition says of a list
 
 apidef records where the response of a list keeps its cursor, its "more" flag,

@@ -1,17 +1,23 @@
-// A list whose route requires the path parameter engine and the query parameter
-// q, driven through a generated SDK in test mode: the mock answers only the
-// seeded records whose required parameters all match the call. s2 differs from
-// the call in q alone, and s3 in engine alone.
+// What test mode answers through a route that requires a parameter. s2 differs
+// from a search of google for coffee in q alone, and s3 in engine alone. A
+// volume is reached by its id or by its shelf, and v3 names no shelf.
 const REQD_SEED = {
   search: {
     s1: { engine: 'google', q: 'coffee' },
     s2: { engine: 'google', q: 'tea' },
     s3: { engine: 'bing', q: 'coffee' },
   },
+  volume: {
+    v1: { shelf_id: 'a' },
+    v2: { shelf_id: 'b' },
+    v3: {},
+  },
 }
 
-// Each probe lists engine=google and q=coffee, and prints the ids it answers, sorted.
-const REQD_EXPECT = 's1'
+// The ids of: that search; the same, with the engine held by the entity; the
+// volumes of shelf b; the one loaded by shelf c; the one updated by shelf b;
+// and the volumes left once the one of shelf b is removed.
+const REQD_EXPECT = 's1 s1 v2,v3 v3 v2 v1,v3'
 
 function reqdListed(out: string): string | null {
   const m = out.match(/reqd-probe: ([^\r\n]*)/)
@@ -24,8 +30,17 @@ const { SDK } = require('SDK_MODULE')
 
 ;(async () => {
   const sdk = SDK.test({ entity: ${JSON.stringify(REQD_SEED)} })
-  const list = await sdk.Search().list({ engine: 'google', q: 'coffee' })
-  console.log('reqd-probe: ' + list.map((ent) => ent.data().id).sort().join(','))
+  const ids = (list) => list.map((ent) => ent.data().id).sort().join(',')
+  const out = [ids(await sdk.Search().list({ engine: 'google', q: 'coffee' }))]
+  const held = sdk.Search()
+  held.match({ engine: 'google' })
+  out.push(ids(await held.list({ q: 'coffee' })))
+  out.push(ids(await sdk.Volume().list({ shelf_id: 'b' })))
+  out.push((await sdk.Volume().load({ shelf_id: 'c' })).data().id)
+  out.push((await sdk.Volume().update({ shelf_id: 'b', title: 'new' })).data().id)
+  await sdk.Volume().remove({ shelf_id: 'b' })
+  out.push(ids(await sdk.Volume().list({})))
+  console.log('reqd-probe: ' + out.join(' '))
 })()
 `
 
@@ -33,13 +48,25 @@ const { SDK } = require('SDK_MODULE')
 const PY_PROBE = String.raw`
 from demo_sdk import DemoSDK
 
-seed = {'entity': {'search': {
+sdk = DemoSDK.test({'entity': {'search': {
     's1': {'engine': 'google', 'q': 'coffee'},
     's2': {'engine': 'google', 'q': 'tea'},
-    's3': {'engine': 'bing', 'q': 'coffee'}}}}
+    's3': {'engine': 'bing', 'q': 'coffee'}},
+    'volume': {'v1': {'shelf_id': 'a'}, 'v2': {'shelf_id': 'b'}, 'v3': {}}}}, None)
 
-listed = DemoSDK.test(seed, None).Search(None).list({'engine': 'google', 'q': 'coffee'}, None)
-print('reqd-probe: ' + ','.join(sorted(str(ent.data_get().get('id')) for ent in listed)))
+def ids(listed):
+    return ','.join(sorted(str(ent.data_get().get('id')) for ent in listed))
+
+out = [ids(sdk.Search(None).list({'engine': 'google', 'q': 'coffee'}, None))]
+held = sdk.Search(None)
+held.match_set({'engine': 'google'})
+out.append(ids(held.list({'q': 'coffee'}, None)))
+out.append(ids(sdk.Volume(None).list({'shelf_id': 'b'}, None)))
+out.append(ids([sdk.Volume(None).load({'shelf_id': 'c'}, None)]))
+out.append(ids([sdk.Volume(None).update({'shelf_id': 'b', 'title': 'new'}, None)]))
+sdk.Volume(None).remove({'shelf_id': 'b'}, None)
+out.append(ids(sdk.Volume(None).list({}, None)))
+print('reqd-probe: ' + ' '.join(out))
 `
 
 
@@ -55,27 +82,47 @@ import (
 )
 
 func TestReqdProbe(t *testing.T) {
-	seed := map[string]any{"entity": map[string]any{"search": map[string]any{
-		"s1": map[string]any{"engine": "google", "q": "coffee"},
-		"s2": map[string]any{"engine": "google", "q": "tea"},
-		"s3": map[string]any{"engine": "bing", "q": "coffee"},
-	}}}
-	res, err := sdk.TestSDK(seed, nil).Search(nil).List(
-		map[string]any{"engine": "google", "q": "coffee"}, nil)
-	if err != nil {
-		t.Fatalf("list failed: %v", err)
-	}
-	list, _ := res.([]any)
+	client := sdk.TestSDK(map[string]any{"entity": map[string]any{
+		"search": map[string]any{
+			"s1": map[string]any{"engine": "google", "q": "coffee"},
+			"s2": map[string]any{"engine": "google", "q": "tea"},
+			"s3": map[string]any{"engine": "bing", "q": "coffee"},
+		},
+		"volume": map[string]any{
+			"v1": map[string]any{"shelf_id": "a"},
+			"v2": map[string]any{"shelf_id": "b"},
+			"v3": map[string]any{},
+		},
+	}}, nil)
 	out := []string{}
-	for _, item := range list {
-		rec, _ := item.(map[string]any)
-		if ent, ok := item.(sdk.Entity); ok {
-			rec, _ = ent.Data().(map[string]any)
+	add := func(res any, err error) {
+		if err != nil {
+			t.Fatalf("a call failed: %v", err)
 		}
-		out = append(out, fmt.Sprintf("%v", rec["id"]))
+		list, ok := res.([]any)
+		if !ok {
+			list = []any{res}
+		}
+		ids := []string{}
+		for _, item := range list {
+			rec, _ := item.(sdk.Entity).Data().(map[string]any)
+			ids = append(ids, fmt.Sprintf("%v", rec["id"]))
+		}
+		sort.Strings(ids)
+		out = append(out, strings.Join(ids, ","))
 	}
-	sort.Strings(out)
-	fmt.Println("reqd-probe: " + strings.Join(out, ","))
+	add(client.Search(nil).List(map[string]any{"engine": "google", "q": "coffee"}, nil))
+	held := client.Search(nil)
+	held.Match(map[string]any{"engine": "google"})
+	add(held.List(map[string]any{"q": "coffee"}, nil))
+	add(client.Volume(nil).List(map[string]any{"shelf_id": "b"}, nil))
+	add(client.Volume(nil).Load(map[string]any{"shelf_id": "c"}, nil))
+	add(client.Volume(nil).Update(map[string]any{"shelf_id": "b", "title": "new"}, nil))
+	if _, err := client.Volume(nil).Remove(map[string]any{"shelf_id": "b"}, nil); err != nil {
+		t.Fatalf("remove failed: %v", err)
+	}
+	add(client.Volume(nil).List(map[string]any{}, nil))
+	fmt.Println("reqd-probe: " + strings.Join(out, " "))
 }
 `
 

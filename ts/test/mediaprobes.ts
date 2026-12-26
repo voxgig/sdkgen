@@ -137,6 +137,9 @@ function cardPoint(method: string, path: string, param: string, segs: string, ar
       }`
 }
 
+const shelved = (method: string, path: string) =>
+  point(method, path, `q: { exist: ["shelf_id"] } ${JSON_RS}`)
+
 // cataas: JPEG, PNG, HTML and JSON, which the server picks between by Accept.
 const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: [
           { kind: "raw", media: "image/jpeg", binary: true }
@@ -203,6 +206,14 @@ const MEDIA_MODEL =
   entity('search', {
     list: point('GET', '/engine/{engine}/search', JSON_RS, '`reqdata`',
       'query: [{ k: "query", n: "q", or: "q", r: true, t: "`$STRING`" }]'),
+  }) +
+  // A record reached by its id or by its parent, so that a call's route is not
+  // always the one the test mock would take for the entity's own.
+  entity('volume', {
+    list: point('GET', '/volume', JSON_RS) + ' ' + shelved('GET', '/shelf/{shelf_id}/volume'),
+    load: point('GET', '/volume/{id}', JSON_RS) + ' ' + shelved('GET', '/shelf/{shelf_id}/top'),
+    update: point('PUT', '/volume/{id}', JSON_RS) + ' ' + shelved('PUT', '/shelf/{shelf_id}/top'),
+    remove: point('DELETE', '/volume/{id}', JSON_RS) + ' ' + shelved('DELETE', '/shelf/{shelf_id}/top'),
   }) +
   // A record whose routes name their parameter after it, which the test mock finds it by,
   // beside an action's shorter route, whose last parameter names no record.

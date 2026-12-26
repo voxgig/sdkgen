@@ -416,7 +416,6 @@ class TestFeature extends BaseFeature {
       const clone = struct.clone
       const merge = struct.merge
       const getelem = struct.getelem
-      const select = struct.select
       const delprop = struct.delprop
       const getdef = struct.getdef
 
@@ -480,8 +479,7 @@ class TestFeature extends BaseFeature {
       }
 
       if ('load' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         if (null == ent) {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
@@ -493,8 +491,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('list' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         if (null == found) {
           return respond(404, undefined, { statusText: S_NOT_FOUND })
         }
@@ -505,8 +502,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('update' === op.name || 'patch' === op.name) {
-        const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata))
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, recordOf(ctx.reqdata))
         const ent = getelem(found, 0)
         if (null == ent) {
           // update miss: 404, never another record
@@ -522,8 +518,7 @@ class TestFeature extends BaseFeature {
         }
       }
       else if ('remove' === op.name) {
-        const args = self.buildArgs(ctx, op, ctx.reqmatch)
-        const found = select(entmap, args)
+        const found = self.matching(ctx, op, entmap, ctx.reqmatch)
         const ent = getelem(found, 0)
         // Remove only the first matched entity. If nothing matches,
         // succeed as a no-op rather than erroring.
@@ -696,7 +691,7 @@ class TestFeature extends BaseFeature {
       for (const name of names) {
         args[name] = paramValue(ctx, ctx.point, name)
       }
-      ent = struct.getelem(struct.select(entmap, this.buildArgs(ctx, op, args)), 0)
+      ent = struct.getelem(this.matching(ctx, op, entmap, args), 0)
     }
     if (null != ent) {
       struct.delprop(ent, '$KEY')
@@ -812,6 +807,40 @@ class TestFeature extends BaseFeature {
     if (ctx.ctrl?.explain) {
       ctx.ctrl.explain.test = { ...(ctx.ctrl.explain.test || {}), slot: describeSlot(stored) }
     }
+  }
+
+
+  // The stored records a call means. The route it took may ask for more than
+  // the one buildArgs reads, or take it from the entity. Most seeds name no
+  // parent, so that rules out only a record that holds another value.
+  matching(ctx: any, op: any, entmap: any, args: any): any[] {
+    const struct = ctx.utility.struct
+    const getprop = struct.getprop
+    const getpath = struct.getpath
+    const point = ctx.point
+
+    const found = struct.select(entmap, this.buildArgs(ctx, op, args))
+    if (null == point || null != getpath(point, ['select', '$action'])) {
+      return found
+    }
+
+    const needs: any[] = []
+    for (const kind of ['params', 'query']) {
+      for (const arg of getpath(point, ['args', kind]) || []) {
+        const val = 'query' === kind ? getprop(args, arg.name) : paramValue(ctx, point, arg.name)
+        if (true === arg.reqd && 'id' !== arg.name && null != val) {
+          needs.push([arg.name, struct.stringify(val)])
+        }
+      }
+    }
+
+    const idfrom = getpath(ctx.config, ['entity', op.entity, 'id', 'from'])
+    return found.filter((ent: any) => needs.every(([name, val]) => {
+      const held = [getprop(ent, name), getpath(ent, getprop(idfrom, name))]
+        .filter((one) => null != one && !struct.isnode(one))
+        .map((one) => struct.stringify(one))
+      return 0 === held.length || held.includes(val)
+    }))
   }
 
 
