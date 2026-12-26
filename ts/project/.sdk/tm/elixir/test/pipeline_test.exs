@@ -807,8 +807,8 @@ defmodule ProjectName.PipelineTest do
   defp sent_headers(method, body \\ nil, call \\ nil),
     do: fetched_headers(make_ctx(client()), method, H.deep(body), call)
 
-  test "make_fetch_def a DELETE without a body states no content type" do
-    assert sent_headers("DELETE") == %{}
+  test "make_fetch_def a write or a DELETE without a body states no content type" do
+    for method <- ["POST", "PUT", "PATCH", "DELETE"], do: assert(sent_headers(method) == %{}, method)
   end
 
   test "make_fetch_def a DELETE without a body keeps the content type its call passes" do
@@ -816,9 +816,10 @@ defmodule ProjectName.PipelineTest do
     assert sent_headers("DELETE", nil, own) == own
   end
 
-  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET does without one" do
+  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET or a HEAD does without one" do
     assert sent_headers("DELETE", %{"x" => 1}) == %{"content-type" => "application/json"}
     assert sent_headers("GET") == %{"content-type" => "application/json"}
+    assert sent_headers("HEAD") == %{"content-type" => "application/json"}
   end
 
   # === make_url ===

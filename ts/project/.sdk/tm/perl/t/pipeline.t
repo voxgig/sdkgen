@@ -218,7 +218,7 @@ sub undeclared_body_spec {
   };
   $ctx->{reqdata} = $data;
   $ctx->{ctrl}{headers} = $call;
-  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a',
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'method' => 'PUT',
     'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
   $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
   $ctx->{spec}{body} = $utility->{prepare_body}->($ctx);
@@ -265,11 +265,11 @@ sub sent_headers {
 {
   my $client = { 'content-type' => 'application/json' };
   my $own = { 'Content-Type' => 'text/plain' };
-  is_deeply(sent_headers('DELETE'), {}, 'a DELETE without a body states no content type');
+  is_deeply(sent_headers($_), {}, "a $_ without a body states no content type") for qw(POST PUT PATCH DELETE);
   is_deeply(sent_headers('DELETE', undef, $own), $own,
     'a DELETE without a body keeps the content type its call passes');
   is_deeply(sent_headers('DELETE', { 'x' => 1 }), $client, 'a DELETE with a body keeps that of the client');
-  is_deeply(sent_headers('GET'), $client, 'and so does a GET without one');
+  is_deeply(sent_headers($_), $client, "and so does a $_ without one") for qw(GET HEAD);
 }
 
 

@@ -1448,15 +1448,14 @@ emitted broken source reached the fleet unchallenged.
   beyond the operation's arguments. A name beyond them still goes out as JSON: a
   definition can have left its body out, and an SDK does not drop in silence
   what a call passed. Only `nb` says that a body is undeclared; a point without
-  it says nothing. Where no body goes out, and the point declares none or the
-  method is `DELETE`, the fetch definition leaves out the client's
-  `content-type` (`dropUnusedType`), but not one that the call passes itself. A
-  transport sends a `POST`, `PUT` or `PATCH` without a body under
-  `Content-Length: 0`, since some servers answer `411` to one that states no
-  length, and adds no type, where Ruby's `Net::HTTP` would declare a form. The
-  media probe's server (`ts/test/mediaprobes.ts`) refuses a write without a
-  length, and a write or a `DELETE` whose empty body is declared as JSON, as
-  Fastify does.
+  it says nothing. Where no body goes out, the fetch definition leaves out the
+  client's `content-type` (`dropUnusedType`), but not that of a `GET` or a
+  `HEAD`, nor one that the call passes itself. A transport sends a `POST`, `PUT`
+  or `PATCH` without a body under `Content-Length: 0`, since some servers answer
+  `411` to one that states no length, and adds no type, where Ruby's `Net::HTTP`
+  would declare a form. The media probe's server (`ts/test/mediaprobes.ts`)
+  refuses a write without a length, and a write or a `DELETE` whose empty body
+  is declared as JSON, as Fastify does.
 - **The HTTP status is on the error, not just in `err.result`.** `err.status`
   (-1 when there was no response) plus a `notFound` predicate, so a consumer
   never couples itself to the internal shape of `result`.

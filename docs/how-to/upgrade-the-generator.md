@@ -6716,6 +6716,18 @@ The accessors, their types and what they return are the same, and `esbuild`,
 `node:fs`, or a process that gives up its access to the SDK's folder, must call
 each accessor it needs once beforehand.
 
+### Expect a write without a body to state no `Content-Type`
+
+A `POST`, `PUT` or `PATCH` that carries no body no longer states the client's
+`Content-Type`, and neither does any other request without one but a `GET` and a
+`HEAD`. Release 5.6.0 did the same for a `DELETE`. Fastify 5 answers `400` to an
+empty body that is declared as JSON. Such a write comes from `direct()` without
+a body, and from a list or a load that the API routes to one of these methods
+when the call passes nothing to put in it.
+
+Where a server wants the type all the same, pass it in the call's own `headers`,
+which still go out, or pass an empty body.
+
 ### Expect `py-data` to pass on what the API requires
 
 An accessor of `py-data` that returns one record took the record's id alone, so

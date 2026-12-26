@@ -481,6 +481,11 @@ const MEDIA_CASES: MediaCase[] = [
     expect: { method: 'DELETE', path: '/cat/c01', accept: 'application/json', noBody: true },
   },
   {
+    name: 'a direct POST without a body states its length, and no content type',
+    entity: 'cat', op: 'direct', input: { method: 'POST', path: '/cat' },
+    expect: { method: 'POST', path: '/cat', accept: 'application/json', noBody: true },
+  },
+  {
     name: 'a direct DELETE without a body keeps the content type it gives itself',
     entity: 'cat', op: 'direct',
     input: { method: 'DELETE', path: '/cat/{id}', params: { id: 'c01' }, headers: { 'Content-Type': 'text/plain' } },

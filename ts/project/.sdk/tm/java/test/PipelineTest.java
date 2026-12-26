@@ -591,7 +591,7 @@ public class PipelineTest {
         "body", fhMap("kind", "none"));
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
-    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)));
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "method", "PUT", "headers", ownHeaders(call)));
     ctx.spec.params = utility.prepareParams.apply(ctx);
     ctx.spec.body = utility.prepareBody.apply(ctx);
     utility.makeFetchDef.apply(ctx);
@@ -616,8 +616,10 @@ public class PipelineTest {
   }
 
   @Test
-  public void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
-    assertEquals(fhMap(), sentHeaders("DELETE", null, null));
+  public void makeFetchDef_writeOrDeleteWithoutABodyStatesNoContentType() {
+    for (String method : List.of("POST", "PUT", "PATCH", "DELETE")) {
+      assertEquals(fhMap(), sentHeaders(method, null, null), method);
+    }
   }
 
   @Test
@@ -627,9 +629,10 @@ public class PipelineTest {
   }
 
   @Test
-  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetOrAHeadDoesWithoutOne() {
     assertEquals(ownHeaders(null), sentHeaders("DELETE", fhMap("x", 1), null));
     assertEquals(ownHeaders(null), sentHeaders("GET", null, null));
+    assertEquals(ownHeaders(null), sentHeaders("HEAD", null, null));
   }
 
   @Test

@@ -571,7 +571,7 @@ func TestPipelinePrepareBody(t *testing.T) {
 				"body":      map[string]any{"kind": "none"},
 			}
 			ctx.Reqdata = c.data
-			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "headers": plHeaders(c.call)})
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "method": "PUT", "headers": plHeaders(c.call)})
 			ctx.Spec.Body = utility.PrepareBody(ctx)
 			if !reflect.DeepEqual(c.body, ctx.Spec.Body) {
 				t.Errorf("body: got %v, want %v", ctx.Spec.Body, c.body)
@@ -609,9 +609,13 @@ func TestPipelineMakeFetchDefContentType(t *testing.T) {
 		call, want map[string]any
 	}{
 		"a-delete-without-a-body-states-none":                   {method: "DELETE", want: map[string]any{}},
+		"a-post-without-a-body-states-none":                     {method: "POST", want: map[string]any{}},
+		"a-put-without-a-body-states-none":                      {method: "PUT", want: map[string]any{}},
+		"a-patch-without-a-body-states-none":                    {method: "PATCH", want: map[string]any{}},
 		"a-delete-without-a-body-keeps-the-one-its-call-passes": {method: "DELETE", call: own, want: own},
 		"a-delete-with-a-body-keeps-that-of-the-client":         {method: "DELETE", body: map[string]any{"x": 1}, want: plHeaders(nil)},
 		"a-get-without-a-body-keeps-that-of-the-client":         {method: "GET", want: plHeaders(nil)},
+		"a-head-without-a-body-keeps-that-of-the-client":        {method: "HEAD", want: plHeaders(nil)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, utility := plClient(t, nil)

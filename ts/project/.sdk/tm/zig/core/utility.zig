@@ -1271,12 +1271,11 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     return pairs.items;
 }
 
-// A server may refuse a content type without a body. A GET, where none does,
-// keeps the client's, and a call that passes a type itself keeps its own.
+// A server may refuse a content type without a body. None does for a GET or a
+// HEAD, which keep the client's, and a call that passes a type itself keeps it.
 fn drop_unused_type(ctx: *Context, spec: *Spec) void {
-    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
     const bare = ctx.plan == null and h.is_noval(spec.body) and
-        (std.mem.eql(u8, spec.method, "DELETE") or std.mem.eql(u8, kind, "none"));
+        !std.mem.eql(u8, spec.method, "GET") and !std.mem.eql(u8, spec.method, "HEAD");
     if (bare and !among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
 }
 
