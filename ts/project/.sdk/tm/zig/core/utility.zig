@@ -1985,10 +1985,10 @@ pub fn drop_headers(headers: Value, names: []const []const u8) void {
 
 /// The control of a direct call, with the headers it passes beside it over the control's own.
 pub fn direct_ctrl(fetchargs: Value) Value {
-    const ctrl = copied(h.getp(fetchargs, "ctrl"));
+    const ctrl = map_copy(h.getp(fetchargs, "ctrl"));
     const own = h.getp(fetchargs, "headers");
     if (own == .object) {
-        const headers = copied(h.getp(ctrl, "headers"));
+        const headers = map_copy(h.getp(ctrl, "headers"));
         const names = h.keysof_vec(own);
         drop_headers(headers, names);
         for (names) |name| h.setp(headers, name, h.getp(own, name));
@@ -1997,7 +1997,7 @@ pub fn direct_ctrl(fetchargs: Value) Value {
     return ctrl;
 }
 
-fn copied(given: Value) Value {
+fn map_copy(given: Value) Value {
     const out = h.omap();
     for (h.keysof_vec(given)) |key| h.setp(out, key, h.getp(given, key));
     return out;

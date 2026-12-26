@@ -1280,8 +1280,8 @@ test "construction keyless: a client's header replaces a default whatever its ca
 test "construction keyless: a direct call's header replaces the client's whatever its case" {
     const declared = declaredHeaders(firstSet());
     const lone = 0 < declared.len and 1 == fh.schemes_of(firstSet()).len;
-    const named = if (0 < declared.len) declared[0] else "x-probe-b";
-    for ([_][]const u8{ "x-probe-a", named, named }, 0..) |name, at| {
+    const own = if (0 < declared.len) declared[0] else "x-probe-b";
+    for ([_][]const u8{ "x-probe-a", own, own }, 0..) |name, at| {
         if (2 == at and !lone) continue;
         const both = spellings(name);
         for ([_]usize{ 0, 1 }) |i| {
