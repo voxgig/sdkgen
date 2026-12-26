@@ -300,9 +300,14 @@ defmodule ${Name}.CleanTest do
        end},
       {"notfound", fn _url, _fd -> {response(404, S.jm(["error", "no such record"]), []), nil} end},
       {"server", fn _url, _fd -> {response(500, S.jm(["error", "boom"]), []), nil} end},
+      # The URL of a client whose key goes in the query.
       {"transport",
        fn url, _fd ->
-         {nil, ${Name}.Error.new("transport", "socket hang up (URL was: \\"" <> url <> "\\")")}
+         {nil,
+          ${Name}.Error.new(
+            "transport",
+            "socket hang up (URL was: \\"" <> url <> "?key=" <> @canary.credential <> "\\")"
+          )}
        end},
       {"notjson",
        fn _url, _fd ->
@@ -384,6 +389,7 @@ defmodule ${Name}.CleanTest do
     on.("cost", ["sink", capture(sinks, "cost")])
     on.("metrics", [])
     on.("clienttrack", [])
+    on.("retry", ["count", 1, "delay", S.jm(["min", 0])])
     feature
   end
 
@@ -601,6 +607,7 @@ ${candidates(Name, entity, model)}
           ctrl = mkctrl.()
           err = drive(sdk, target, ctrl, sinks)
           add(sinks, forms("sdk", sdk))
+          add(sinks, data_forms("retry", S.getprop(sdk, "_retry")))
           key = sname <> "/" <> vname
           errors = if err != nil, do: Map.put(errors, key, err), else: errors
           ex = S.getprop(ctrl, "explain")
@@ -752,6 +759,13 @@ ${candidates(Name, entity, model)}
     assert raised.code == "raised:" <> @mask
     assert S.getpath(nested, "err.code") == "nested:" <> @mask
     assert header(S.getprop(barerr.spec, "headers"), "x-custom-token") == @mask
+
+    if FH.has_feature("retry") do
+      retried = make_sdk(transport_respond, S.jt([]), [])
+      drive(retried, target, S.jm([]), S.jt([]))
+      kept = S.getprop(S.getelem(S.getprop(S.getprop(retried, "_retry"), "retries"), 0), "error")
+      assert String.contains?(kept, "?key=" <> @mask), "the retry record reads: " <> kept
+    end
 
     explained = explains["ok/explain"]
     result = if explained != nil, do: S.getprop(explained, "result"), else: nil

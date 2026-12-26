@@ -6155,6 +6155,7 @@ beyond [the safe path](#the-safe-path). Read the part that names your project:
 | passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
 | sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK, or a `DELETE` without one from any SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
 | gives the `validate` feature a `sink` | [Expect a `validate` sink to be called for a wrong file, with masked values](#expect-a-validate-sink-to-be-called-for-a-wrong-file-with-masked-values) |
+| reads the errors that the `retry` feature records | [Expect a masked error in the record of `retry`](#expect-a-masked-error-in-the-record-of-retry) |
 | runs a `c`, `cpp`, `lua`, `java`, `scala`, `clojure` or `csharp` SDK in a language other than English | [Send the same request in every language](#send-the-same-request-in-every-language) |
 
 ### Move apidef to 11 with this release, not before
@@ -6573,6 +6574,14 @@ these arguments out.
 has. Where the model gives that scheme no name, the C++ SDK refused the kind with
 `scheme_unknown`. It now sends the scheme, as every other target does.
 
+### The PHP SDK takes an empty map for an option moved out of its feature
+
+`feature.cost.rates` and `feature.rbac.rules` start as an empty map. Where the
+model gives one of them a `path` outside its feature, such as `pricing.rates`,
+the PHP SDK refused a client that passed it an empty map: `Expected field
+pricing.rates to be at least 1 of map, nil, but found list: []`. It now creates
+the client, as the `js`, `py`, `rb` and `perl` SDKs do.
+
 ### Expect a path to keep the query it holds
 
 The `path` of a `direct()` or `prepare()` call can hold a query, and so can a
@@ -6628,6 +6637,13 @@ feature is. A value under a name such as `password` or `token` reads
 sink reads such a value, read it from the data your code passed instead, or name
 the keys to mask in the client's [`clean.keys`](../explanation/secret-redaction.md)
 option.
+
+### Expect a masked error in the record of `retry`
+
+The `retry` feature keeps the message of each failed attempt's error in its
+record, which is `client._retry.retries` in `ts`. That message can quote the URL
+of the request, and with it a key that goes in the query. The record now holds
+the message masked, as the error that the operation throws does.
 
 ### Send the same request in every language
 

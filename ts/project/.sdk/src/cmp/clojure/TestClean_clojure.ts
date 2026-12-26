@@ -220,9 +220,11 @@ function render(model: any, entity: any[], auth: {
     :respond (fn [_url _fd] [(response 404 (vs/jm "error" "no such record") {}) nil])}
    {:name "server"
     :respond (fn [_url _fd] [(response 500 (vs/jm "error" "boom") {}) nil])}
+   ;; The URL of a client whose key goes in the query.
    {:name "transport"
     :respond (fn [url _fd] [nil (core/make-error-obj "transport"
-                                                     (str "socket hang up (URL was: \\"" url "\\")"))])}
+                                                     (str "socket hang up (URL was: \\"" url "?key="
+                                                          (:credential CANARY) "\\")"))])}
    ;; The SDK's own error, its code quoting a registered value.
    {:name "coded"
     :respond (fn [_url _fd] [nil (core/make-error-obj (str "denied_" (:credential CANARY)) "coded failure")])}
@@ -278,6 +280,7 @@ function render(model: any, entity: any[], auth: {
     (on "cost" "sink" (capture "cost"))
     (on "metrics")
     (on "clienttrack")
+    (on "retry" "count" 1 "delay" (vs/jm "min" 0))
     feature))
 
 (defn- clean-opts [cleanopts]
@@ -556,7 +559,8 @@ ${candidates(entity)}
               (when err (swap! errors assoc key err))
               (when-let [ex (vs/getprop ctrl "explain")] (swap! explains assoc key ex))
               (swap! sinks into (forms "sdk" sdk))
-              (swap! sinks conj {:name "sdk:slots" :text (pr-str (into {} sdk))})))
+              (swap! sinks conj {:name "sdk:slots" :text (pr-str (into {} sdk))})
+              (swap! sinks into (forms "retry" (core/client-track sdk "_retry")))))
           ;; A name given at run time replaces the declared one: the match
           ;; leaves out whichever name prepare-auth placed. A set of several
           ;; schemes takes no name.
@@ -684,6 +688,12 @@ ${candidates(entity)}
           (doseq [key ["coded/throw" "codedhook"]]
             (t/is-eq (:code (core/ex->sdk (get @errors key))) (str "denied_" MASK)
                      (str key ": the error keeps its code, masked")))
+          (when (feature/feature-present? "retry")
+            (let [sdk (make-sdk (nth SCENARIOS 3) (atom []) nil)
+                  _ (drive sdk target (vs/jm) (atom []))
+                  retries (vs/getprop (core/client-track sdk "_retry") "retries")
+                  kept (str (vs/getprop (vs/getelem retries 0) "error"))]
+              (t/is-true (str/includes? kept (str "?key=" MASK)) (str "the retry record reads: " kept))))
           (t/is-eq (:code (get @errors "direct/transport")) "transport" "direct() returns the fetcher's error")
           (t/is-eq (:code (get @errors "direct/coded")) (str "denied_" MASK)
                    "direct() returns the fetcher's error, its code masked")

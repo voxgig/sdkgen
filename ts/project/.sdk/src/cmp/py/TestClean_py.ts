@@ -311,7 +311,9 @@ SCENARIOS = [
                                             {"x-session-token": "RESP-TOKEN-a1b2c3d4e5"}), None)),
     ("notfound", lambda url, fetchdef: (_response(404, {"error": "no such record"}), None)),
     ("server", lambda url, fetchdef: (_response(500, {"error": "boom"}), None)),
-    ("transport", lambda url, fetchdef: (None, RuntimeError('socket hang up (URL was: "' + url + '")'))),
+    # The URL of a client whose key goes in the query.
+    ("transport", lambda url, fetchdef: (None, RuntimeError(
+        'socket hang up (URL was: "' + url + "?key=" + CANARY["credential"] + '")'))),
     # The SDK's own error, its code quoting a registered value.
     ("coded", lambda url, fetchdef: (None, ${Name}Error("denied_" + CANARY["credential"], "coded failure"))),
     ("notjson", lambda url, fetchdef: (_notjson(), None)),
@@ -388,6 +390,8 @@ def _diagnostics(sinks):
         feature["metrics"] = {"active": True}
     if has_feature("clienttrack"):
         feature["clienttrack"] = {"active": True}
+    if has_feature("retry"):
+        feature["retry"] = {"active": True, "count": 1, "delay": {"min": 0}}
     return feature
 
 
@@ -965,6 +969,12 @@ class TestClean:
 
         coded = errors.get("coded/throw")
         assert coded is not None and coded.code == "denied_" + MASK, repr(coded)
+
+        if has_feature("retry"):
+            retried = _make_sdk(SCENARIOS[3][1], [])
+            _drive(retried, target, {}, [])
+            kept = retried._retry["retries"][0]["error"]
+            assert "?key=" + MASK in kept, "the retry record reads: " + kept
 
         assert fplain == "kind PLAINSETTING-q8w2e4r6", fplain
         assert ftoken == "token " + MASK, ftoken

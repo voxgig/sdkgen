@@ -172,7 +172,7 @@ src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts 15955b9f7975
 src/cmp/clojure/ReadmeTopTest_clojure.ts 7ff51108fc73
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
-src/cmp/clojure/TestClean_clojure.ts 1c52cf5ba4fa
+src/cmp/clojure/TestClean_clojure.ts fef021bd29ee
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
 src/cmp/clojure/TestEntity_clojure.ts 459d50fecd39
 src/cmp/clojure/Test_clojure.ts 578e6acd413e
@@ -266,14 +266,14 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj a23767b1e9c9
-tm/clojure/src/sdk/features.clj 140c1d778750
+tm/clojure/src/sdk/features.clj 94721346576e
 tm/clojure/src/sdk/make_options.clj 98273f781fa5
 tm/clojure/src/sdk/option.clj 8c70cb5b9b7e
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj e29328d72bcd
 tm/clojure/test/sdk/test/concurrency.clj 564615a8aa81
-tm/clojure/test/sdk/test/construction.clj b00fdd79461a
+tm/clojure/test/sdk/test/construction.clj 34d304599d09
 tm/clojure/test/sdk/test/feature.clj d195d10b6ced
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 252621b6b1c5
 tm/clojure/test/sdk/test/feature/hmac.clj 8f1e53d1092a
@@ -361,7 +361,7 @@ tm/cpp/test/netsim_test.cpp b5a5a6598a44
 tm/cpp/test/omni_resolver.hpp 814a1a233959
 tm/cpp/test/omni_smoke_test.cpp dacc9e1b8327
 tm/cpp/test/pipeline_test.cpp 41a5f67e7b66
-tm/cpp/test/primary_utility_test.cpp 219c389d1cbe
+tm/cpp/test/primary_utility_test.cpp dacc830ab50e
 tm/cpp/test/runner_support.hpp 1e6720a8a6cb
 tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
@@ -484,7 +484,7 @@ src/cmp/csharp/Schema_csharp.ts f39c67ccb310
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
 src/cmp/csharp/TestClean_csharp.ts ecbf72962b54
 src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
-src/cmp/csharp/TestEntity_csharp.ts 5e5f0e63583e
+src/cmp/csharp/TestEntity_csharp.ts 1707c5fd1c9e
 src/cmp/csharp/Test_csharp.ts 9d23015c6e02
 src/cmp/csharp/Wording_csharp.ts 96fe8cba0be6
 src/cmp/csharp/fileexample_csharp.ts ac3d2893fd06
@@ -531,7 +531,7 @@ tm/csharp/test/NetsimTest.cs f42f02d86a0d
 tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 8bf4a91ace4c
-tm/csharp/test/PrimaryUtilityTest.cs 362a81672279
+tm/csharp/test/PrimaryUtilityTest.cs 16b3402dfc9e
 tm/csharp/test/Runner.cs 7e70024517d6
 tm/csharp/test/SharedConfigTest.cs 679dba883350
 tm/csharp/test/StructUtilityTest.cs 9defb6992ef5
@@ -609,7 +609,7 @@ src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts d6b84bfa0456
 src/cmp/elixir/ReadmeTopTest_elixir.ts 53f8adcecb3c
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
-src/cmp/elixir/TestClean_elixir.ts 56a946d5bc32
+src/cmp/elixir/TestClean_elixir.ts c379983729ae
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
 src/cmp/elixir/TestHeap_elixir.ts 45567747bdad
@@ -681,7 +681,7 @@ tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
-tm/elixir/test/concurrency_test.exs 558b8f310a28
+tm/elixir/test/concurrency_test.exs 12a12150fe6b
 tm/elixir/test/construction_test.exs dc699e95b30b
 tm/elixir/test/feature_test.exs bafe1e5e8aa3
 tm/elixir/test/filecontent_test.exs a7c1577a4711
@@ -732,7 +732,7 @@ src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
 src/cmp/go/Schema_go.ts d8ec67252837
 src/cmp/go/TestClean_go.ts 1dc6c5626f30
 src/cmp/go/TestDirect_go.ts 7468e655d4fd
-src/cmp/go/TestEntity_go.ts b7bcb3eaec87
+src/cmp/go/TestEntity_go.ts 9c4a694de273
 src/cmp/go/TestSetup_go.ts af6f4b5400d4
 src/cmp/go/Test_go.ts fd0062cac206
 src/cmp/go/Wording_go.ts 527073f93d10
@@ -894,7 +894,7 @@ src/cmp/java/Schema_java.ts b1642a263dd5
 src/cmp/java/SdkError_java.ts 2957202451b0
 src/cmp/java/TestClean_java.ts 0b990ac9cbac
 src/cmp/java/TestDirect_java.ts d949de62c28a
-src/cmp/java/TestEntity_java.ts ec8fa4a2668d
+src/cmp/java/TestEntity_java.ts 68f573cc75a6
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts d404ef582aeb
 src/cmp/java/fileexample_java.ts e6d578c98432
@@ -1033,7 +1033,7 @@ src/cmp/js/ReadmeTopQuick_js.ts 174630ffde15
 src/cmp/js/ReadmeTopTest_js.ts 139a9060e17e
 src/cmp/js/Schema_js.ts 52476e326fbd
 src/cmp/js/SdkError_js.ts c3c526f2b624
-src/cmp/js/TestClean_js.ts c8a22c24b4a6
+src/cmp/js/TestClean_js.ts 9823dfa6fc55
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
 src/cmp/js/TestEntity_js.ts 0dd8430cb9d6
@@ -1175,7 +1175,7 @@ src/cmp/kotlin/Schema_kotlin.ts bfef969df3e5
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
 src/cmp/kotlin/TestClean_kotlin.ts aa8761c5b29b
 src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
-src/cmp/kotlin/TestEntity_kotlin.ts 9a54c027d7f9
+src/cmp/kotlin/TestEntity_kotlin.ts 3e38f29919cb
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts 103694ac42a9
 src/cmp/kotlin/fileexample_kotlin.ts 00d2ee23e0a7
@@ -1227,7 +1227,7 @@ tm/kotlin/test/NetsimTest.kt 3aa713430616
 tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt ee496680ed03
-tm/kotlin/test/PrimaryUtilityTest.kt ffc565c58583
+tm/kotlin/test/PrimaryUtilityTest.kt 881c363c435e
 tm/kotlin/test/RunnerSupport.kt e319c4ffcef4
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
 tm/kotlin/test/SharedConfigTest.kt 11050d8009a3
@@ -1310,9 +1310,9 @@ src/cmp/lua/ReadmeTopHowto_lua.ts 29ebb061b646
 src/cmp/lua/ReadmeTopQuick_lua.ts ea22e690b612
 src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
-src/cmp/lua/TestClean_lua.ts 8f938572dff6
+src/cmp/lua/TestClean_lua.ts 7681244e2603
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
-src/cmp/lua/TestEntity_lua.ts 68af901af22e
+src/cmp/lua/TestEntity_lua.ts 7e55b46b898e
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 213ae481256f
 src/cmp/lua/fileexample_lua.ts ee5f133d159e
@@ -1351,7 +1351,7 @@ tm/lua/test/omni.lua 6505ba1de1da
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/pipeline_test.lua 0df8c8ba54ad
 tm/lua/test/primary_utility_test.lua 1a8410ad8f0a
-tm/lua/test/runner.lua e8359c1e7b8e
+tm/lua/test/runner.lua 47f3119092ca
 tm/lua/test/sdk-test-control.json da0a617f04f6
 tm/lua/test/shared_config_test.lua 6202a3da3e61
 tm/lua/test/struct_utility_test.lua 2d62144f7bc4
@@ -1496,7 +1496,7 @@ tm/ocaml/src/feature/README.md 40b41cba5c47
 tm/ocaml/src/feature/base/.gitkeep e3b0c44298fc
 tm/ocaml/src/feature/test/.gitkeep e3b0c44298fc
 tm/ocaml/test/codec_test.ml af38bb72477b
-tm/ocaml/test/concurrency_test.ml 255442e8edda
+tm/ocaml/test/concurrency_test.ml b4b8619a995e
 tm/ocaml/test/custom_utility.ml 09ac6cf1a96a
 tm/ocaml/test/file_content.ml 8c2fd9cb7b10
 tm/ocaml/test/filecontent_test.ml fa521fa66680
@@ -1544,9 +1544,9 @@ src/cmp/perl/ReadmeTopHowto_perl.ts 002c5075e649
 src/cmp/perl/ReadmeTopQuick_perl.ts e384b9d1dd5e
 src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
-src/cmp/perl/TestClean_perl.ts 4d3477203541
+src/cmp/perl/TestClean_perl.ts 1fc8abea02b0
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
-src/cmp/perl/TestEntity_perl.ts a04949288325
+src/cmp/perl/TestEntity_perl.ts a2e15e12521e
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts 51ea7fd54eeb
 src/cmp/perl/fileexample_perl.ts e1e0ff255c3f
@@ -1666,9 +1666,9 @@ src/cmp/php/ReadmeTopHowto_php.ts b17c19be0fd3
 src/cmp/php/ReadmeTopQuick_php.ts b720d7ad383f
 src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
-src/cmp/php/TestClean_php.ts 6c3802291c7d
+src/cmp/php/TestClean_php.ts 0c1a838183bc
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
-src/cmp/php/TestEntity_php.ts 8c03c5bab448
+src/cmp/php/TestEntity_php.ts 0b37734a1dd9
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts c616355ff61f
 src/cmp/php/fileexample_php.ts 7613b88bb87c
@@ -1699,7 +1699,7 @@ tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
-tm/php/test/ConstructionTest.php 63e9f4f6461f
+tm/php/test/ConstructionTest.php 82ba5cd84d64
 tm/php/test/FeatureCorpusTest.php 1c08c50a47f8
 tm/php/test/FeatureTest.php 4e7e6e07846d
 tm/php/test/FileContentTest.php dc06f07d556f
@@ -1785,9 +1785,9 @@ src/cmp/py/ReadmeTopHowto_py.ts c2abfcdd8a97
 src/cmp/py/ReadmeTopQuick_py.ts bc32fab2f1d6
 src/cmp/py/ReadmeTopTest_py.ts bf520de01d1b
 src/cmp/py/Schema_py.ts 63e0d9cba053
-src/cmp/py/TestClean_py.ts a995571660e1
+src/cmp/py/TestClean_py.ts 20d99d244f19
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
-src/cmp/py/TestEntity_py.ts d2643d852a5f
+src/cmp/py/TestEntity_py.ts f967387ec5b0
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts 214aca1b15bd
 src/cmp/py/fileexample_py.ts 01472a1490e9
@@ -1941,9 +1941,9 @@ src/cmp/rb/ReadmeTopHowto_rb.ts 950f3f66a875
 src/cmp/rb/ReadmeTopQuick_rb.ts 513a1b307800
 src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
-src/cmp/rb/TestClean_rb.ts 639a43b9302e
+src/cmp/rb/TestClean_rb.ts 9f86c8c21eb1
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
-src/cmp/rb/TestEntity_rb.ts 02a547dc2eff
+src/cmp/rb/TestEntity_rb.ts dee8674da3f0
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts 01bee069ba14
 src/cmp/rb/fileexample_rb.ts 96633ac84263
@@ -2068,7 +2068,7 @@ src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 8c69f5dadab1
 src/cmp/rust/TestCodec_rust.ts 627f43679a71
 src/cmp/rust/TestDirect_rust.ts dd6a3f325388
-src/cmp/rust/TestEntity_rust.ts fa1c170008c7
+src/cmp/rust/TestEntity_rust.ts 4730be027d10
 src/cmp/rust/Test_rust.ts f505ec258e3b
 src/cmp/rust/Wording_rust.ts d4cdd285677c
 src/cmp/rust/fileexample_rust.ts 80a5c74b4967
@@ -2250,7 +2250,7 @@ tm/scala/feature/PagingFeature.scala 4e0e60401011
 tm/scala/feature/ProxyFeature.scala 3e0ecaff7d19
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 205d9053fb22
-tm/scala/feature/RetryFeature.scala 528fdbfa12c7
+tm/scala/feature/RetryFeature.scala 8adbbc9ae83b
 tm/scala/feature/SecretsFeature.scala 81c3e7876bab
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
@@ -2298,14 +2298,14 @@ tm/scala/feature/secrets/sekreto/plugins/Minivault.scala a25ac5dc4710
 tm/scala/feature/secrets/sekreto/plugins/Onepassword.scala f9782b608a38
 tm/scala/feature/secrets/sekreto/plugins/Secretspec.scala cb432ba2dfde
 tm/scala/feature/secrets/sekreto/plugins/Sigv4.scala 8c2ff827f092
-tm/scala/sdktest/CodecTest.scala 50c5cf396da4
+tm/scala/sdktest/CodecTest.scala a241acfb7c0f
 tm/scala/sdktest/ConcurrencyTest.scala a355cc25d435
 tm/scala/sdktest/ConstructionTest.scala b08d7552acf1
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala f885a8e011c2
-tm/scala/sdktest/SdkTestMain.scala 4b06706d19a8
+tm/scala/sdktest/SdkTestMain.scala c5840e1aea63
 tm/scala/sdktest/SdkTestSupport.scala a44f46fd2bfc
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
@@ -2518,7 +2518,7 @@ src/cmp/ts/ReadmeTopQuick_ts.ts 47b1f0963e47
 src/cmp/ts/ReadmeTopTest_ts.ts d840695f4646
 src/cmp/ts/Schema_ts.ts 4e98a0fe4d69
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
-src/cmp/ts/TestClean_ts.ts cab802bfb4f7
+src/cmp/ts/TestClean_ts.ts 3377262e6346
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
 src/cmp/ts/TestEntity_ts.ts e4796f393ab1
@@ -2715,7 +2715,7 @@ tm/zig/feature/paging.zig 8658e400b381
 tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
-tm/zig/feature/retry.zig 7dd81b2597d2
+tm/zig/feature/retry.zig 5f556080bed0
 tm/zig/feature/secrets.zig d5e3f9bae4bf
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
@@ -2784,8 +2784,8 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig f5cb17888aef
-tm/zig/test/feature_test.zig b3ca21b75518
+tm/zig/test/feature/secrets/secrets_test.zig 3c69da24ee0c
+tm/zig/test/feature_test.zig 787c1f626944
 tm/zig/test/fh.zig 93f972c898a8
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590

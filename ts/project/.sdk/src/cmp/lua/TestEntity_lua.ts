@@ -252,7 +252,7 @@ describe("${entity.Name}Entity", function()
       assert.are.equal(3, #got)
     end
   end)
-${failureTests(model, entity)}` : ''}${validateTest(model, entity)}
+${failureTests(model, entity)}` : ''}${validateTest(model, props.entity)}
   it("should run basic flow", function()
     local setup = ${entity.name}_basic_setup(nil)
     -- Per-op sdk-test-control.json skip.

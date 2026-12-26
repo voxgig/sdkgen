@@ -11894,7 +11894,7 @@ main: kit: feature: log: config: options: active: true
 // Exit zero is not enough - a suite that found no operation to drive skips,
 // and every framework reports that as a pass.
 const CLEAN_FEATURES = [
-  'test', 'log', 'debug', 'audit', 'telemetry', 'metrics', 'cost', 'clienttrack',
+  'test', 'log', 'debug', 'audit', 'telemetry', 'metrics', 'cost', 'clienttrack', 'retry',
 ]
 
 const CLEAN_LINE = /clean: swept (\d+) surface\(s\), (\d+) leak\(s\)/
@@ -14202,7 +14202,7 @@ const FEATURE_SUITE_LANES: { target: string, runner: string }[] = [
 
 // netsim too: the audit test, and the failure-path tests, skip without it.
 const FEATURE_SUITE_FEATURES = [
-  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout',
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'timeout',
 ]
 
 // The features that pass what they record through clean, and the cache, which
@@ -23644,7 +23644,7 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
 // lanes above read one line each; these read the exit of a whole suite.
 
 const NATIVE_FEATURE_SUITE_FEATURES = [
-  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout',
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'timeout',
 ]
 
 // The feature suites of the dynamic targets, beside the ts and js lane above.
@@ -23694,7 +23694,7 @@ const NATIVE_FEATURE_SUITE_LANES: {
 // run shows each line that reads as a failure, then the run's end.
 // ExUnit heads each failure with its number and name, and nothing else.
 const SUITE_FAILURE =
-  /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panicked|not ok|Exception|expected)\b|^\s+\d+\) (test|doctest) /
+  /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panic(ked)?|not ok|Exception|expected)\b|^\s+\d+\) (test|doctest) /
 
 function suiteFailure(out: string): string {
   const lines = out.split(/\r?\n/)
