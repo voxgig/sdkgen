@@ -484,7 +484,7 @@ src/cmp/csharp/Schema_csharp.ts f39c67ccb310
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
 src/cmp/csharp/TestClean_csharp.ts ecbf72962b54
 src/cmp/csharp/TestDirect_csharp.ts adb7d34dd255
-src/cmp/csharp/TestEntity_csharp.ts 5e5f0e63583e
+src/cmp/csharp/TestEntity_csharp.ts 1707c5fd1c9e
 src/cmp/csharp/Test_csharp.ts 9d23015c6e02
 src/cmp/csharp/Wording_csharp.ts 96fe8cba0be6
 src/cmp/csharp/fileexample_csharp.ts ac3d2893fd06
@@ -732,7 +732,7 @@ src/cmp/go/ReadmeTopTest_go.ts 01ecbcf23092
 src/cmp/go/Schema_go.ts d8ec67252837
 src/cmp/go/TestClean_go.ts 1dc6c5626f30
 src/cmp/go/TestDirect_go.ts 7468e655d4fd
-src/cmp/go/TestEntity_go.ts b7bcb3eaec87
+src/cmp/go/TestEntity_go.ts 9c4a694de273
 src/cmp/go/TestSetup_go.ts af6f4b5400d4
 src/cmp/go/Test_go.ts fd0062cac206
 src/cmp/go/Wording_go.ts 527073f93d10
@@ -894,7 +894,7 @@ src/cmp/java/Schema_java.ts b1642a263dd5
 src/cmp/java/SdkError_java.ts 2957202451b0
 src/cmp/java/TestClean_java.ts 0b990ac9cbac
 src/cmp/java/TestDirect_java.ts d949de62c28a
-src/cmp/java/TestEntity_java.ts ec8fa4a2668d
+src/cmp/java/TestEntity_java.ts 68f573cc75a6
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts d404ef582aeb
 src/cmp/java/fileexample_java.ts e6d578c98432
@@ -1175,7 +1175,7 @@ src/cmp/kotlin/Schema_kotlin.ts bfef969df3e5
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
 src/cmp/kotlin/TestClean_kotlin.ts aa8761c5b29b
 src/cmp/kotlin/TestDirect_kotlin.ts ba7996b344a3
-src/cmp/kotlin/TestEntity_kotlin.ts 9a54c027d7f9
+src/cmp/kotlin/TestEntity_kotlin.ts 3e38f29919cb
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts 103694ac42a9
 src/cmp/kotlin/fileexample_kotlin.ts 00d2ee23e0a7
@@ -1312,7 +1312,7 @@ src/cmp/lua/ReadmeTopTest_lua.ts 6a1cb39ea7cc
 src/cmp/lua/Schema_lua.ts 72a977412e6f
 src/cmp/lua/TestClean_lua.ts 8f938572dff6
 src/cmp/lua/TestDirect_lua.ts 70fb872c82f9
-src/cmp/lua/TestEntity_lua.ts 68af901af22e
+src/cmp/lua/TestEntity_lua.ts 7e55b46b898e
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 213ae481256f
 src/cmp/lua/fileexample_lua.ts ee5f133d159e
@@ -1546,7 +1546,7 @@ src/cmp/perl/ReadmeTopTest_perl.ts d49afba2e208
 src/cmp/perl/Schema_perl.ts 884c8056af77
 src/cmp/perl/TestClean_perl.ts 4d3477203541
 src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
-src/cmp/perl/TestEntity_perl.ts a04949288325
+src/cmp/perl/TestEntity_perl.ts a2e15e12521e
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts 51ea7fd54eeb
 src/cmp/perl/fileexample_perl.ts e1e0ff255c3f
@@ -1668,7 +1668,7 @@ src/cmp/php/ReadmeTopTest_php.ts 79aaa60ce403
 src/cmp/php/Schema_php.ts b3a838d0fe7f
 src/cmp/php/TestClean_php.ts 6c3802291c7d
 src/cmp/php/TestDirect_php.ts 4981e9037bd5
-src/cmp/php/TestEntity_php.ts 8c03c5bab448
+src/cmp/php/TestEntity_php.ts 0b37734a1dd9
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts c616355ff61f
 src/cmp/php/fileexample_php.ts 7613b88bb87c
@@ -1787,7 +1787,7 @@ src/cmp/py/ReadmeTopTest_py.ts bf520de01d1b
 src/cmp/py/Schema_py.ts 63e0d9cba053
 src/cmp/py/TestClean_py.ts a995571660e1
 src/cmp/py/TestDirect_py.ts e6ce3249c86a
-src/cmp/py/TestEntity_py.ts d2643d852a5f
+src/cmp/py/TestEntity_py.ts f967387ec5b0
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts 214aca1b15bd
 src/cmp/py/fileexample_py.ts 01472a1490e9
@@ -1943,7 +1943,7 @@ src/cmp/rb/ReadmeTopTest_rb.ts 0ae34eb575d3
 src/cmp/rb/Schema_rb.ts 50f99635beef
 src/cmp/rb/TestClean_rb.ts 639a43b9302e
 src/cmp/rb/TestDirect_rb.ts 18b8894aec62
-src/cmp/rb/TestEntity_rb.ts 02a547dc2eff
+src/cmp/rb/TestEntity_rb.ts dee8674da3f0
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts 01bee069ba14
 src/cmp/rb/fileexample_rb.ts 96633ac84263
@@ -2068,7 +2068,7 @@ src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 8c69f5dadab1
 src/cmp/rust/TestCodec_rust.ts 627f43679a71
 src/cmp/rust/TestDirect_rust.ts dd6a3f325388
-src/cmp/rust/TestEntity_rust.ts fa1c170008c7
+src/cmp/rust/TestEntity_rust.ts 4730be027d10
 src/cmp/rust/Test_rust.ts f505ec258e3b
 src/cmp/rust/Wording_rust.ts d4cdd285677c
 src/cmp/rust/fileexample_rust.ts 80a5c74b4967

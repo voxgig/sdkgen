@@ -372,7 +372,7 @@ ${liveExcludedLines(plan).map((line) => '            Console.WriteLine(' + forma
 `)
     }
 
-    Content(failureTests(Name, entity, opReachable((entity.op as any)?.list, [])))
+    Content(failureTests(Name, props.entity, opReachable((entity.op as any)?.list, [])))
     }
 
     // Generate setup function
