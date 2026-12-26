@@ -51,7 +51,6 @@ type AuthSpec = {
 
 function render(spec: AuthSpec): string {
   const pkg = spec.kotlinpackage
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -78,13 +77,10 @@ fun prepareAuth(ctx: Context): Spec {
 
 ` : '') + `import ${pkg}.core.Context
 import ${pkg}.core.Spec
-` + (header ? `import ${pkg}.utility.struct.Struct
-` : '') + (cookie ? `
+` + (cookie ? `
 private const val COOKIE_HEADER = "cookie"
 ` : '') + `
 private class AuthPlacement(val where: String, val declared: String, val name: String, val prefix: String)
-
-private class AuthName(val where: String, val name: String)
 
 // Where a scheme sends its credential, and under what name. A set of one
 // scheme takes the client's auth.name and auth.prefix options, beneath which
@@ -98,17 +94,6 @@ private fun placement(ctx: Context, scheme: Map<String, Any?>?, lone: Boolean): 
   val prefix = if (lone) Option.option(ctx, Option.OPTION["auth.prefix"]) else auth?.get("prefix")
   return AuthPlacement(where, declared, if (asked is String && "" != asked) fold(asked) else declared,
     prefix as? String ?: "")
-}
-
-// The names a scheme's credential may sit under: the declared one and the
-// client's own; a signature's header, which the hmac feature writes.
-private fun authNames(ctx: Context, scheme: Map<String, Any?>?, lone: Boolean): List<AuthName> {
-  if ("hmac" == scheme?.get("kind")) {
-    val name = (scheme["hmac"] as? Map<*, *>)?.get("header")
-    return if (name is String && "" != name) listOf(AuthName("header", name.lowercase())) else listOf()
-  }
-  val at = placement(ctx, scheme, lone)
-  return listOf(AuthName(at.where, at.declared), AuthName(at.where, at.name))
 }
 
 // Sets the credential under a name, or with none removes it.
@@ -136,9 +121,8 @@ private fun authPlace(spec: Spec, where: String, name: String, value: String?) {
     }
     return
   }
-` : '') + `  if (value == null) {
-    spec.headers.remove(name)
-  } else {
+` : '') + `  dropHeaders(spec.headers, listOf(name))
+  if (value != null) {
     spec.headers[name] = value
   }
 }
@@ -164,35 +148,11 @@ private fun schemeCredential(ctx: Context, scheme: Map<String, Any?>): String? {
   }
 ` : '') + `  return Option.slotOption(ctx, scheme) as? String
 }
-` + (header ? `
-// The header names of a set's schemes, declared and the client's own.
-private fun authHeaderNames(ctx: Context, schemes: List<Map<String, Any?>>): List<String> =
-  schemes.flatMap { authNames(ctx, it, 1 == schemes.size) }.filter { "header" == it.where }.map { it.name }
 
-// A call's own header under a scheme's name is the caller's credential: each
-// is registered, since a redirect to another origin drops what the registry knows.
-private fun ownHeaders(ctx: Context, schemes: List<Map<String, Any?>>): List<String> {
-  val named = authHeaderNames(ctx, schemes)
-  val own = mutableListOf<String>()
-  fun keep(name: String, value: Any?) {
-    if (value != null && name in named) {
-      own.add(name)
-      ctx.utility!!.cleanAdd(ctx, Struct.stringify(value))
-    }
-  }
-  for (arg in callArgs(ctx, "header")) {
-    keep(arg.wire.lowercase(), arg.v)
-  }
-  ctx.ctrl.headers?.forEach { (key, value) -> keep(key.lowercase(), value) }
-  return own
-}
+// Whether one of these header names is one the scheme sends its credential in.
+private fun carries(ctx: Context, scheme: Map<String, Any?>, lone: Boolean, names: List<String>): Boolean =
+  schemeHeaders(ctx, listOf(scheme), lone).any { it in names }
 
-// The header names the request carries before this step places a credential:
-// a caller's header under a scheme's name in another case is not cleared, and
-// goes out.
-private fun carriedHeaders(ctx: Context): List<String> =
-  ctx.spec?.headers?.keys?.map { it.lowercase() } ?: listOf()
-` : '') + `
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
 // lacked. A scheme this step did not place counts as sent where the caller's
@@ -205,9 +165,7 @@ private fun credentialMark(ctx: Context, set: Map<String, Any?>?, lacking: List<
     return
   }
   val lone = 1 == Option.setSchemes(set).size
-  val missing = lacking.filter { scheme ->
-    authNames(ctx, scheme, lone).none { "header" == it.where && it.name in carried }
-  }
+  val missing = lacking.filter { !carries(ctx, it, lone, carried) }
   if (missing.isEmpty()) {
     if (lacking.isEmpty()) {
       ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to true)
@@ -240,59 +198,66 @@ fun prepareAuth(ctx: Context): Spec {
   val schemes = Option.setSchemes(set)
   val lone = 1 == schemes.size
   val off = false == Option.option(ctx, Option.OPTION["auth.active"])
-  val own = ${header ? 'ownHeaders(ctx, schemes)' : 'listOf<String>()'}
-
-  // Every name the API's first set and this set send under is this step's,
-  // and what it does not send there goes: a credential left under one would
-  // travel beside the set's.
-  val first = Option.setSchemes((ctx.config?.get("sets") as? List<*>)?.firstOrNull())
-  for (scheme in first + schemes) {
-    for (at in authNames(ctx, scheme, lone && schemes.contains(scheme))) {
-      if (!("header" == at.where && at.name in own)) {
-        authPlace(spec, at.where, at.name, null)
-      }
+  val own = ownHeaders(ctx)
+  registerHeaders(ctx)
+` + (query || cookie ? `
+  // Every query parameter and cookie the API's first set and this set send
+  // under is this step's, and what it does not send there goes: a credential
+  // left under one would travel beside the set's.
+  for (at in firstSchemes(ctx).map { placement(ctx, it, false) } + schemes.map { placement(ctx, it, lone) }) {
+    if ("header" != at.where) {
+      authPlace(spec, at.where, at.declared, null)
+      authPlace(spec, at.where, at.name, null)
     }
   }
-
-  val carried = ${header ? 'carriedHeaders(ctx)' : 'listOf<String>()'}
-  // A call's own header under the scheme's name is its credential.
-  fun ownCarries(scheme: Map<String, Any?>): Boolean =
-    authNames(ctx, scheme, lone).any { "header" == it.where && it.name in own }
-
+` : '') + `
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
   var marked = off
-  val lacking = if (off) schemes.filter { !ownCarries(it) }.toMutableList() else mutableListOf()
+  var signed = false
+  val sends = mutableListOf<Pair<AuthPlacement, String>>()
+  val lacking = mutableListOf<Map<String, Any?>>()
   var feature: String? = null
-  for (scheme in if (off) listOf() else schemes) {
-    if (ownCarries(scheme)) {
-      marked = true
+  for (scheme in schemes) {
+    // A call's own header under the scheme's name is its credential.
+    val owned = carries(ctx, scheme, lone, own)
+    if (off) {
+      if (!owned) lacking.add(scheme)
       continue
     }
 
     // The hmac feature writes the signature on each attempt, after this step.
-    if ("hmac" == scheme["kind"]) {
-      if (true != Option.featureOption(ctx, "hmac", "active")) {
-        marked = true
-        lacking.add(scheme)
-        feature = feature ?: "hmac"
-      }
+    val signs = "hmac" == scheme["kind"]
+    if (signs && true == Option.featureOption(ctx, "hmac", "active")) {
+      signed = true
       continue
     }
 
     marked = true
+    if (owned) {
+      continue
+    }
     val at = placement(ctx, scheme, lone)
-    val cred = schemeCredential(ctx, scheme)
-    if (cred == null || "" == cred) {
+    val cred = if (signs) null else schemeCredential(ctx, scheme)
+    if (cred.isNullOrEmpty()) {
       lacking.add(scheme)
       // A token is bought by the secrets feature where the caller holds none.
-      feature = feature ?: (if ("secrets" == scheme["feature"]) "secrets" else null)
+      feature = feature ?: (if (signs) "hmac" else if ("secrets" == scheme["feature"]) "secrets" else null)
     } else {
       // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
       // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined. A query
       // or a cookie takes no prefix.
-      authPlace(spec, at.where, at.name, if ("header" == at.where && "" != at.prefix) at.prefix + " " + cred else cred)
+      sends.add(at to if ("header" == at.where && "" != at.prefix) at.prefix + " " + cred else cred)
     }
+  }
+
+  if (signed || sends.isNotEmpty()) {
+    dropCallerHeaders(ctx, spec.headers, own, lacking)
+  }
+  // What the caller's own headers carry, read before the credentials go in.
+  val carried = spec.headers.keys.map { it.lowercase() }
+  for ((at, value) in sends) {
+    authPlace(spec, at.where, at.name, value)
   }
 
   if (marked) {

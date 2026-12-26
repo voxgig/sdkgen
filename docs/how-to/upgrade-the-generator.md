@@ -5916,10 +5916,10 @@ each canary at the path the client reads.
 
 ## Upgrade to 5.5.0
 
-5.5.0 changes what a generated SDK does with a call that times out, and corrects
-documents that did not do what they print. Most projects need do nothing beyond
-[the safe path](#the-safe-path). Three kinds of code of your own can need an
-edit:
+5.5.0 changes what a generated SDK does with a call that times out and with a
+header you set yourself, and corrects documents that did not do what they print.
+Most projects need do nothing beyond [the safe path](#the-safe-path). Three kinds
+of code of your own can need an edit:
 
 - a feature that wraps the transport, where
   [a timed out call](#a-timed-out-call-holds-nothing-its-attempt-wrote) runs its
@@ -6069,6 +6069,68 @@ const planet = { id: 'p1', title: 'Mars' }
 A list field is typed `Array<*>`, since TypeScript 7 refuses a plain `Array` in
 a checked file. The argument of `patch()` has the type of a patch, where it had
 the type of an update.
+
+### Expect a caller's credential header to go out in any case
+
+An application can set the header its API takes the credential in, such as
+`Authorization`, in the client's `headers` option. The client now compares
+that name without case. Earlier releases looked for the name in lower case
+alone, so two spellings of one header went two ways:
+
+| The client | `authorization` in `headers` | `Authorization` in `headers` |
+| --- | --- | --- |
+| Places no credential: it holds none, `auth.active` is `false`, or its scheme signs and the `hmac` feature is off | Goes out as set. It was removed. | Goes out as set, as before. |
+| Places a credential | Gives way to the credential, as before. | Gives way to the credential. It went out beside it. |
+
+So a client that holds no credential now sends an `authorization` header you
+give it, and the message of a `401` to that request no longer names an option
+that is not set. A client that places a credential sends one header under
+that name. To send a header of your own in place of the credential, leave the
+credential option unset, or pass the header on the call.
+
+In a set of several schemes, a header named as the header of a scheme that
+the client holds no credential for goes out beside the credentials of the
+others, where a lower-case one was removed. A header named as one of the
+API's first set gives way as soon as the client sends a credential of another
+set. [The model reference](../reference/model.md#sets-of-schemes) gives the
+rule. The client registers the value as a secret under any name the API
+declares, so no error or log line shows it, and a redirect to another origin
+does not carry it.
+
+A credential that the API takes in the query or in a cookie is placed as
+before.
+
+### Expect a direct call's `headers` to replace the client's in any case
+
+A header that you pass in the `headers` of `direct()` or `prepare()` now
+replaces the client's header of that name whatever the case of either, as a
+header of an entity operation's control does. Earlier releases compared the
+two names as written, so `X-Trace` on the client and `x-trace` on the call
+both went out.
+
+### Expect the client's `headers` to replace a default in any case
+
+A header that you set in the client's `headers` option now replaces the
+project's default header of that name whatever the case of either. The default
+is what the model's `main.kit.config.headers` sets, and in most projects it is
+`content-type` alone. Earlier releases compared the two names as written, so
+beside a `Content-Type` of yours the default went out too. In `rb` and `perl`
+the default was the one sent, and in `go` one of the two, by chance.
+
+### Expect the `secrets` feature to leave the header a call passes
+
+A call can pass the credential header itself, as a header argument that its
+operation declares or in the `headers` of its control argument. With the
+`secrets` feature active, that header now goes out as the call passed it, and
+the client buys no token when the API refuses it. Earlier releases replaced
+it with a credential of the client's: in most targets on every request, and
+in `ts`, `js`, `py`, `rb` and `php` on the request sent again with a token
+bought after the refusal.
+
+The feature also leaves a header of the `headers` option alone while its
+chain resolves nothing, and with auth off, as a client without the feature
+does. Several targets removed it.
+[The features reference](../reference/features.md#secrets) describes both.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
