@@ -1,6 +1,8 @@
 
 import Path from 'node:path'
 
+import { Aontu } from 'aontu'
+
 import { SdkGenError } from '../utility'
 
 import { isJunk } from './junk'
@@ -49,6 +51,19 @@ function definitionPathAny(
   const legacy = legacyPath(current)
 
   return fs.existsSync(legacy) ? legacy : current
+}
+
+
+// One item's own definition, compiled without the project's model.
+function compileDefinition(fs: any, path: string): any {
+  const errs: any[] = []
+  const model = new Aontu().generate(migrateIncludes(fs.readFileSync(path, 'utf8')), { path, errs })
+
+  if (0 < errs.length) {
+    throw new Error(errs.map((e: any) => e.msg || String(e)).join('\n'))
+  }
+
+  return model
 }
 
 
@@ -217,6 +232,7 @@ function assertMigrated(fs: any, paths: string[]): void {
 
 
 export {
+  compileDefinition,
   assertMigrated,
   definitionFileName,
   definitionPath,

@@ -40,6 +40,6 @@ main: kit: feature: log: config: optspec: {
 
 
 main: kit: feature: log: option: {
-  level: desc: 'The log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`.'
-  logger: desc: 'A logger to use in place of the built-in one.'
+  level: { desc: 'The log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`.', example: 'info' }
+  logger: { desc: 'A logger to use in place of the built-in one.', example: null }
 }

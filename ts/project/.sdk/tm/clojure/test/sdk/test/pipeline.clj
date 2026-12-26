@@ -457,10 +457,21 @@
                       (t/is-true (string? (vs/getprop fetchdef "body")) "body string")
                       (t/is-some (core/oget ctx :result) "result created")))))
 
-      ;; ---- prepare-body ----
+      ;; ---- prepare-body, and the content type of a request without one ----
       ;; The point is what the generated config holds for an update whose
       ;; definition declares no body.
       (let [arg (fn [kind name orig] (vs/jt (vs/jm "name" name "orig" orig "kind" kind)))
+            ;; The headers a request goes out with: the call's own, or else the client's.
+            fetched (fn [ctx method body call]
+                      (core/oset! (core/oget ctx :ctrl) :headers call)
+                      (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "method" method "body" body
+                                                     "headers" (if (nil? call)
+                                                                 (vs/jm "content-type" "application/json")
+                                                                 (vs/clone call))))
+                      (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+                        (t/is-nil err "no err")
+                        (vs/getprop fetchdef "headers")))
+            sent (fn [method body call] (fetched (make-ctx sdk "load") method body call))
             spec-for (fn [data call]
                        (let [ctx (make-ctx sdk "update")]
                          (core/oset! ctx :op (core/make-operation (vs/jm "name" "update" "input" "data")))
@@ -473,13 +484,10 @@
                                             "transform" (vs/jm "req" "`reqdata`" "res" "`body`")
                                             "body" (vs/jm "kind" "none")))
                          (core/oset! ctx :reqdata data)
-                         (core/oset! (core/oget ctx :ctrl) :headers call)
-                         (core/oset! ctx :spec (spec-of "headers" (if (nil? call)
-                                                                    (vs/jm "content-type" "application/json")
-                                                                    (vs/clone call))))
-                         {:params ((core/uget ctx :prepare-params) ctx)
-                          :body ((core/uget ctx :prepare-body) ctx)
-                          :headers (core/oget (core/oget ctx :spec) :headers)}))]
+                         (let [body ((core/uget ctx :prepare-body) ctx)]
+                           {:params ((core/uget ctx :prepare-params) ctx)
+                            :body body
+                            :headers (fetched ctx "PUT" body call)})))]
         (chk "body-undeclared-sends-the-arguments-without-one"
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "full" true) nil)]
                       (t/is-nil (:body spec) "body")
@@ -493,7 +501,16 @@
         (chk "body-undeclared-is-sent-for-a-name-beyond-the-arguments"
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
                       (t/is-eq (:body spec) (vs/jm "note" "n") "body")
-                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers")))))
+                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers"))))
+        (chk "fetchdef-a-delete-without-a-body-states-no-content-type"
+             (fn [] (t/is-eq (sent "DELETE" nil nil) (vs/jm) "headers")))
+        (chk "fetchdef-a-delete-without-a-body-keeps-the-content-type-its-call-passes"
+             (fn [] (let [own (vs/jm "Content-Type" "text/plain")]
+                      (t/is-eq (sent "DELETE" nil own) own "headers"))))
+        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-does-without-one"
+             (fn [] (let [client (vs/jm "content-type" "application/json")]
+                      (t/is-eq (sent "DELETE" (vs/jm "x" 1) nil) client "with a body")
+                      (t/is-eq (sent "GET" nil nil) client "a GET")))))
 
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.
@@ -582,16 +599,23 @@
       ;; map defaults test-first (so the test mock is the base transport), an
       ;; explicit array preserves the developer order, and a map without test
       ;; is deterministic (names sorted). The config declares each feature
-      ;; named here: make-options refuses any other.
+      ;; named here, and the server the options name: make-options refuses any
+      ;; other. The order is of the active ones, as the constructor reads it:
+      ;; an option filled in names its feature too.
       (let [resolve-order
             (fn [feature]
-              (let [ctx (make-ctx sdk "load")]
-                (core/oset! ctx :options (t/at-path (vs/jm "feature" feature)))
+              (let [ctx (make-ctx sdk "load")
+                    options (t/at-path (vs/jm "feature" feature))
+                    server (vs/jm "name" (t/walk options (t/path-of "server.name"))
+                                  "url" "https://order.example.test")]
+                (core/oset! ctx :options options)
                 (core/oset! ctx :config (vs/jm "options" (vs/jm)
+                                               "servers" (vs/jt server)
                                                "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
                                                                 "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
-                  [(t/at-home o) (vec (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
+                  [(t/at-home o) (filterv #(= true (core/feature-option ctx % "active"))
+                                          (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
         (chk "feature-order-map-test-first"
              (fn [] (let [[_ order] (resolve-order (vs/jm "metrics" (vs/jm "active" true) "test" (vs/jm "active" true)))]
                       (t/is-deep order ["test" "metrics"] "test-first"))))
@@ -602,7 +626,7 @@
                       (t/is-eq (vs/getpath o "feature.metrics.active") true "metrics normalized")
                       (t/is-eq (vs/getpath o "feature.test.active") true "test normalized"))))
         (chk "feature-order-no-test-deterministic"
-             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true "jitter" false)
+             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true)
                                                                  "cache" (vs/jm "active" true)))]
                       (t/is-deep order ["cache" "retry"] "sorted")))))
 
@@ -688,7 +712,7 @@
           (chk "auth-missing-credential-places-none"
                (fn [] (t/is-eq (placed (vs/jm "auth" (auth "Bearer")) "stale") left "none placed")))
           ;; A header's name has no case, the header that holds the cookies included; a
-          ;; cookie's and a query parameter's name has one.
+          ;; cookie's and a query parameter's name has one. A query argument gives way.
           (chk "auth-replaces-the-callers-credential-and-what-a-call-passes-stays"
                (fn []
                  (when cred
@@ -713,7 +737,7 @@
                          (core/oset! ctx :point (vs/jm "args" args))
                          (when passes (core/oset! ctx :reqmatch (vs/jm "own" "stale")))
                          ((core/uget ctx :prepare-auth) ctx)
-                         (t/is-deep held (if passes (seeded) replaced)
+                         (t/is-deep held (if (and passes (not= "query" where)) (seeded) replaced)
                                     (if passes "an argument" "the caller's"))))))))
           ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
           (chk "auth-basic-joins-user-and-password"

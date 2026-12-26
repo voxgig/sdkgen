@@ -309,7 +309,7 @@ defmodule ProjectName.ConstructionTest do
 
   # Options for a live client that turns each of these features on.
   defp turning_on(names, testmode \\ false) do
-    opts = Omni.at_path(S.jm(["base", "https://required.example.test", "auth", Omni.auth_off()]))
+    opts = Omni.as_given(S.jm(["base", "https://required.example.test", "auth", Omni.auth_off()]))
     Enum.each(names, &S.setpath(opts, active_path(&1), true))
     if testmode, do: S.setpath(opts, Omni.path_of("test.active"), true)
     opts
@@ -622,7 +622,7 @@ defmodule ProjectName.ConstructionTest do
       S.setpath(given, Omni.path_of("base"), @keyless_base)
       S.setpath(given, path, S.jm([]))
       S.setpath(given, Omni.path_of("auth.active"), false)
-      held = ProjectName.options(ProjectName.new(given))
+      held = ProjectName.options(ProjectName.new(Omni.filled(given)))
 
       for entry <- typed, String.starts_with?(entry["path"], path <> ".") do
         got = S.getpath(held, entry["path"])
@@ -1075,7 +1075,7 @@ defmodule ProjectName.ConstructionTest do
 
   # What a call passes under a name, itself or as its operation's argument, goes
   # out in place of the client's and of the credential, and the call is not
-  # changed.
+  # changed. A query argument gives way to the credential, and is then no secret.
   test "what a call passes replaces the client's whatever a header's case" do
     off = [{"auth", Omni.auth_off()}]
 
@@ -1095,9 +1095,12 @@ defmodule ProjectName.ConstructionTest do
         assert "CALL01" == carried(got.wire, scheme), label
         assert passed == Omni.shown_way(call), label <> ": the call was changed"
         assert i == 0 or registered?(got, "CALL01"), label <> ": went out unregistered"
-        wire = answer401(options, scheme, [Omni.sent_as(scheme), "CALL01"]).wire
-        assert "CALL01" == carried(wire, scheme), "an argument: " <> inspect(wire)
-        2
+        argued = answer401(options, scheme, [Omni.sent_as(scheme), "CALL01"])
+        yields = i == 2 and Omni.where_of(scheme) == "query"
+        want = if yields, do: "KEYED01", else: "CALL01"
+        assert want == carried(argued.wire, scheme), "an argument: " <> inspect(argued.wire)
+        refute yields and registered?(argued, "CALL01"), "what gave way was registered"
+        if yields, do: 1, else: 2
       end
 
     IO.puts("call: what a call passed went out #{Enum.sum(sent)} time(s)")

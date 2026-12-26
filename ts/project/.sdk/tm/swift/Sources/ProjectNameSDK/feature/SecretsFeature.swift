@@ -575,6 +575,7 @@ public final class SecretsFeature: BaseFeature {
     let own = ownNames(ctx)
     let owned = owns(own, target)
     if lone && owned {
+      registerQuery(rootctx, url)
       return try inner(ctx, url, fetchdef)
     }
     try resolve()
@@ -586,6 +587,7 @@ public final class SecretsFeature: BaseFeature {
     // construction, same suppression rules - and the shared options map
     // stays untouched.
     let sendurl = place(own, url, fetchdef)
+    registerQuery(rootctx, sendurl)
 
     // A refusal of the call's own credential is not one of an expired token.
     if nil == exchange || owned {

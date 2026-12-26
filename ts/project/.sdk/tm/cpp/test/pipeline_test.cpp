@@ -272,6 +272,11 @@ static void makeRequest_recordsFetchdefToCtrlExplain() {
   ASSERT_NOVAL(getp(ctx->ctrl->explain, "fetchdef"), "expected explain.fetchdef recorded");
 }
 
+// The call's own headers, or else the client's.
+static Value ownHeaders(const Value& call = Value::undef()) {
+  return call.is_map() ? Struct::clone(call) : vmap({{"content-type", Value("application/json")}});
+}
+
 // The point is what the generated config holds for an update whose definition
 // declares no body.
 static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& call = Value::undef()) {
@@ -291,10 +296,11 @@ static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& 
     {"body", vmap({{"kind", Value("none")}})}});
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
-  Value headers = call.is_map() ? Struct::clone(call) : vmap({{"content-type", Value("application/json")}});
-  ctx->spec = std::make_shared<Spec>(vmap({{"headers", headers}}));
+  ctx->spec = reqSpec();
+  ctx->spec->headers = ownHeaders(call);
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->body = utility->prepareBody(ctx);
+  utility->makeFetchDef(ctx);
   return ctx->spec;
 }
 
@@ -317,6 +323,39 @@ static void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
   ASSERT_EQ_VAL(spec->body, vmap({{"note", Value("n")}}), "a name beyond the arguments is sent");
   ASSERT_EQ_VAL(spec->headers, vmap({{"content-type", Value("application/json")}}),
                 "a body keeps its content type");
+}
+
+static Value sentHeaders(const std::string& method, const Value& body = Value::undef(),
+                         const Value& call = Value::undef(), const BodyPlanPtr& plan = nullptr) {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->ctrl->headers = call;
+  ctx->spec = reqSpec();
+  ctx->spec->method = method;
+  ctx->spec->body = body;
+  ctx->spec->plan = plan;
+  ctx->spec->headers = ownHeaders(call);
+  return getp(utility->makeFetchDef(ctx), "headers");
+}
+
+static void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+  ASSERT_EQ_VAL(sentHeaders("DELETE"), vmap(), "a DELETE without a body states no content type");
+}
+
+static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+  Value own = vmap({{"Content-Type", Value("text/plain")}});
+  ASSERT_EQ_VAL(sentHeaders("DELETE", Value::undef(), own), own,
+                "a DELETE without a body keeps the content type its call passes");
+}
+
+static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  auto plan = std::make_shared<BodyPlan>();
+  plan->addBytes("x");
+  ASSERT_EQ_VAL(sentHeaders("DELETE", vmap({{"x", Value(1)}})), ownHeaders(), "a DELETE with a body keeps it");
+  ASSERT_EQ_VAL(getp(sentHeaders("DELETE", Value::undef(), Value::undef(), plan), "content-type"),
+                Value("application/json"), "a DELETE with a streamed body keeps it");
+  ASSERT_EQ_VAL(sentHeaders("GET"), ownHeaders(), "a GET without a body keeps it");
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -605,7 +644,7 @@ static void prepareAuth_missingCredentialPlacesNone() {
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
   const AuthCredential cred = plCredential();
   if (cred.name.empty()) return;
@@ -631,7 +670,7 @@ static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
     ctx->point = vmap({{"args", vmap({{query ? "query" : cookie ? "cookie" : "header", vlist({arg})}})}});
     ctx->reqmatch = passes ? vmap({{"own", Value("stale")}}) : vmap();
     utility->prepareAuth(ctx);
-    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes ? seeded : wanted,
+    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes && !query ? seeded : wanted,
                   passes ? "what the call passes stays" : "the credential replaces the caller's");
   }
 }
@@ -657,30 +696,34 @@ static void prepareAuth_basicSendsTheUserWithABlankPassword() {
 
 // --- feature order (array form + test-first default) ------------------------
 
-// The config declares each feature named here: makeOptions refuses any other.
+// The config declares each feature named here, and the server the options
+// name: makeOptions refuses any other.
 static CtxPtr featureOrderCtx(const Value& feature, Value* validated = nullptr) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(fhMap({{"feature", feature}}));
-  cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
-    {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
+  cs.options = sdktest::atPath(vmap({{"feature", feature}}));
+  Value server = fhMap({{"name", util::optionWalk(cs.options, sdktest::pathOf("server.name"))},
+    {"url", Value("https://order.example.test")}});
+  cs.config = fhMap({{"options", vmap()}, {"servers", vlist({server})},
+    {"feature", fhMap({{"cache", vmap()}, {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   Value options = utility->makeOptions(ctx);
   if (nullptr != validated) *validated = options;
   return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 static std::string orderJoin(const CtxPtr& ctx) {
   Value order = util::option(ctx, util::DERIVED().featureorder);
   std::string out;
   if (order.is_list()) {
-    bool first = true;
     for (const auto& v : *order.as_list()) {
-      if (!first) out += ",";
-      if (v.is_string()) out += v.as_string();
-      first = false;
+      if (!v.is_string() || !is_true(util::featureOption(ctx, v.as_string(), "active"))) continue;
+      if (!out.empty()) out += ",";
+      out += v.as_string();
     }
   }
   return out;
@@ -709,7 +752,7 @@ static void featureOrder_arrayIsExplicit() {
 
 static void featureOrder_mapNoTestSorted() {
   CtxPtr ctx = featureOrderCtx(fhMap({
-      {"retry", fhMap({{"active", Value(true)}, {"jitter", Value(false)}})},
+      {"retry", fhMap({{"active", Value(true)}})},
       {"cache", fhMap({{"active", Value(true)}})}}));
   ASSERT_EQ(orderJoin(ctx), std::string("cache,retry"), "map no-test sorted");
 }
@@ -777,6 +820,9 @@ int main() {
   T_RUN(prepareBody_undeclaredSendsTheArgumentsWithoutOne);
   T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
   T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
+  T_RUN(makeFetchDef_deleteWithoutABodyStatesNoContentType);
+  T_RUN(makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses);
+  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);

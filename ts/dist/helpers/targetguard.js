@@ -53,9 +53,7 @@ function unappliedNote(name, target, feature) {
             REQUIRED_FEATURE + '` feature' + need + ' Set `' + REQUIRED_FEATURE +
             '` to `true` in that map.';
     }
-    const provided = (0, applicability_1.providedBy)(target);
-    const unmet = (0, applicability_1.featureTags)(feature.needs).filter((n) => !provided.includes(n));
-    return 'Target "' + name + '" is an SDK that does not provide ' + unmet.join(', ') +
+    return 'Target "' + name + '" is an SDK that does not provide ' + (0, applicability_1.unmetNeeds)(feature, target).join(', ') +
         ', which the `' + REQUIRED_FEATURE + '` feature needs' + need;
 }
 function entitylessTargets(model) {

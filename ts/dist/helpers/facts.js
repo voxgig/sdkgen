@@ -28,6 +28,7 @@ const term_1 = require("./term");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
 const option_1 = require("./option");
+const optspec_1 = require("./optspec");
 const credential_1 = require("./credential");
 const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
@@ -82,6 +83,7 @@ function applyFacts(model) {
     const schemes = declaredSchemes(kit.info, declared);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const quick = (0, quickstart_1.quickCalls)(model);
+    const lead = (0, quickstart_1.quickEntities)(model);
     // The credentials are bound before the rules run: the texts they escape
     // name the options the primary scheme reads.
     const options = (0, option_1.optionRecords)(model);
@@ -132,13 +134,15 @@ function applyFacts(model) {
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
     kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));
     (0, option_1.placeClientOptspec)(kit, kit.fact.optspec);
+    (0, optspec_1.placeExamples)(model);
     kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, kit.fact.sets, options));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
     (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
     kit.fact.quick = quickFacts(quick, out);
-    kit.fact.quick.top.entity = (0, quickstart_1.quickEntity)(model);
+    kit.fact.quick.top.entity = lead.top;
+    kit.fact.quick.data.entity = lead.data;
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));

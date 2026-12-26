@@ -3816,6 +3816,56 @@ fn feature_validate_checks_a_binary_field_as_content() {
 }
 
 #[test]
+fn feature_validate_tells_its_callback_of_a_wrong_file_once_and_masked() {
+    if !fh_present(&["validate"]) {
+        return;
+    }
+    use RUSTCRATE::feature::validate::ValidateFeature;
+    use RUSTCRATE::Feature;
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    for mode in ["throw", "report"] {
+        for (title, count) in [(Value::str("t"), 1), (Value::Num(5.0), 2)] {
+            let seen: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+            let told = seen.clone();
+            let ctx = client.get_utility().make_context(CtxSpec {
+                opname: Some("create".into()),
+                reqdata: Some(jo(vec![("title", title), ("password", Value::str("hunter22"))])),
+                ..CtxSpec::default()
+            }, Some(&client.get_root_ctx()));
+            *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+                ("entity", Value::str("episode")), ("name", Value::str("create")),
+            ])));
+            *ctx.sources.borrow_mut() = Some(vec![("audio".into(), Lifted::Data(Value::Num(7.0)))]);
+            let mut f = ValidateFeature::new();
+            f.init(&ctx, &jo(vec![
+                ("active", Value::Bool(true)),
+                ("mode", Value::str(mode)),
+                ("onInvalid", vfn(move |report: &Value| {
+                    told.borrow_mut().push(report.clone());
+                    Value::Noval
+                })),
+            ]));
+            f.spec = jo(vec![("episode", jo(vec![("op", jo(vec![("create", jo(vec![
+                ("`$OPEN`", Value::Bool(true)),
+                ("title", Value::str("`$STRING`")),
+                ("audio", Value::str("`$STRING`")),
+            ]))]))]))]);
+            f.pre_spec(&ctx);
+            assert_eq!(ctx.out_get("spec").is_none(), "report" == mode, "{}", mode);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "{}", mode);
+            let errs: Vec<String> = match getp(&seen[0], "errs") {
+                Value::List(l) => l.borrow().iter().map(|e| vs::stringify(e, None, false)).collect(),
+                _ => vec![],
+            };
+            assert_eq!(errs.len(), count, "{}: {:?}", mode, errs);
+            assert!(errs[0].contains("audio to be file content"), "{:?}", errs);
+            assert_eq!(get_str(&getp(&seen[0], "data"), "password"), Some("[redacted]".to_string()));
+        }
+    }
+}
+
+#[test]
 fn feature_validate_takes_a_byte_list_in_a_binary_field_as_content() {
     if !fh_present(&["validate"]) {
         return;

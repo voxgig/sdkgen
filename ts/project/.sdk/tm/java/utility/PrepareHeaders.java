@@ -202,17 +202,17 @@ public final class PrepareHeaders {
   }
 
   /**
-   * The names a call passes itself: in its headers, in the arguments its
-   * operation declares, and in the query of a direct call or of the path.
+   * The names a call passes itself: in its headers, in the header and cookie
+   * arguments its operation declares, and in the query of a direct call or of
+   * the path. A query argument gives way to the client's credential: the types
+   * name it, so a call may pass a placeholder there.
    */
   public static List<String> ownNames(Context ctx) {
     Object direct = ctx.out == null ? null : ctx.out.get("direct");
     Object path = Struct.getprop(direct, "path", Struct.getprop(ctx.point, "orig", null));
     List<String> own = namesIn(copied(ctx.ctrl == null ? null : ctx.ctrl.headers),
         copied(Struct.getprop(direct, "query", null)), path);
-    // The arguments of a GraphQL operation are variables of its body.
-    boolean graphql = "graphql".equals(Struct.getprop(ctx.point, "kind", null));
-    for (String where : graphql ? List.of("header", "cookie") : List.of("header", "cookie", "query")) {
+    for (String where : List.of("header", "cookie")) {
       for (Param.CallArg arg : Param.callArgs(ctx, where)) {
         if (arg.val() != null && "cookie".equals(where)) {
           for (String cookie : cookieKeep(cookiePair(arg.wire(), arg.val()), List.of())) {
@@ -279,29 +279,44 @@ public final class PrepareHeaders {
         .map((name) -> name.substring(where.length() + 1)).toList();
   }
 
-  // A value the caller sends under a scheme's name is a credential: a redirect
-  // to another origin and a cleaned copy drop only what the registry knows.
-  static void registerCaller(Context ctx) {
-    List<String> names = credentialNames(ctx, configSets(ctx));
-    BiConsumer<String, Object> add = (name, val) -> {
+  private static void registerNamed(Context ctx, List<String> names, String name, Object... values) {
+    for (Object val : values) {
       if (val != null && names.contains(name)) {
         ctx.utility.cleanAdd.apply(ctx, Struct.stringify(val));
       }
-    };
-    ctx.spec.headers.forEach((name, val) -> add.accept(placed("header", name), val));
-    ctx.spec.query.forEach((name, val) -> add.accept(placed("query", name), val));
+    }
+  }
+
+  // A value the caller sends under a scheme's name is a credential: a redirect
+  // to another origin and a cleaned copy drop only what the registry knows. A
+  // parameter the call does not pass itself may yet give way to what the
+  // secrets feature resolves, so that feature registers those it leaves.
+  static void registerCaller(Context ctx, List<String> own) {
+    List<String> names = credentialNames(ctx, configSets(ctx));
+    ctx.spec.headers.forEach((name, val) -> registerNamed(ctx, names, placed("header", name), val));
     for (String cookie : sentCookies(ctx.spec.headers, List.of())) {
       String[] pair = parted(cookie);
-      add.accept(placed("cookie", pair[0]), pair[1]);
-      add.accept(placed("cookie", pair[0]), unescaped(pair[1]));
+      registerNamed(ctx, names, placed("cookie", pair[0]), pair[1], unescaped(pair[1]));
     }
-    for (String[] pair : pathQuery(ctx.spec.path)) {
+    boolean resolves = Boolean.TRUE.equals(Option.featureOption(ctx, "secrets", "active"));
+    ctx.spec.query.forEach((name, val) -> {
+      if (!resolves || own.contains(placed("query", name))) {
+        registerNamed(ctx, names, placed("query", name), val);
+      }
+    });
+    registerQuery(ctx, ctx.spec.path, ctx.spec.params);
+  }
+
+  /** Registers what the query of a URL or a path carries under a scheme's name. */
+  public static void registerQuery(Context ctx, Object url, Map<String, Object> params) {
+    List<String> names = credentialNames(ctx, configSets(ctx));
+    for (String[] pair : pathQuery(url)) {
       String name = placed("query", pair[0]);
       if (pair[1].matches("\\{.*\\}")) {
-        add.accept(name, Struct.getprop(ctx.spec.params, pair[1].substring(1, pair[1].length() - 1), null));
+        registerNamed(ctx, names, name,
+            Struct.getprop(params, pair[1].substring(1, pair[1].length() - 1), null));
       } else {
-        add.accept(name, pair[1]);
-        add.accept(name, unescaped(pair[1]));
+        registerNamed(ctx, names, name, pair[1], unescaped(pair[1]));
       }
     }
   }

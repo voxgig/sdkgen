@@ -357,7 +357,10 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # resolved or bought for it.
     own = ProjectNameUtilities.own_names(ctx)
     owned = !@target.nil? && _owns(own, @target)
-    return inner.call(ctx, url, fetchdef) if @initerr.nil? && @lone && owned
+    if @initerr.nil? && @lone && owned
+      ProjectNameUtilities.register_query(@ctx, url)
+      return inner.call(ctx, url, fetchdef)
+    end
 
     before = @schemes.reject { |scheme| _value(scheme).nil? }
 
@@ -381,6 +384,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # after an earlier hit (a revoked secret) must stop transmitting the value
     # prepare_auth placed from this feature's own earlier credential.
     url = _place_all(ctx, own, before, url, fetchdef)
+    ProjectNameUtilities.register_query(@ctx, url)
 
     # A refusal of the call's own credential is not one of an expired token.
     return inner.call(ctx, url, fetchdef) if @exchange.nil? || owned

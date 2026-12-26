@@ -250,19 +250,18 @@ object PrepareHeaders {
     names.toList
   }
 
-  // The names a call passes itself: in its headers, in the arguments its
-  // operation declares, and in the query of a direct call or of the path.
+  // The names a call passes itself: in its headers, in the header and cookie
+  // arguments its operation declares, and in the query of a direct call or of
+  // the path. A query argument gives way to the client's credential: the types
+  // name it, so a call may pass a placeholder there.
   def ownNames(ctx: Context): List[String] = {
     val direct = if (ctx.out == null) null else ctx.out.get("direct")
     val path = Struct.getprop(direct, "path", null) match {
       case null => Struct.getprop(ctx.point, "orig", null)
       case passed => passed
     }
-    // The arguments of a GraphQL operation are variables of its body.
-    val graphql = "graphql" == Struct.getprop(ctx.point, "kind", null)
-    val places = if (graphql) List("header", "cookie") else List("header", "cookie", "query")
     namesIn(copied(if (ctx.ctrl == null) null else ctx.ctrl.headers), copied(Struct.getprop(direct, "query", null)),
-      path) ++ places.flatMap(where =>
+      path) ++ List("header", "cookie").flatMap(where =>
       Param.callArgs(ctx, where).toList.filter { case (_, _, v) => v != null }.flatMap { case (_, wire, v) =>
         if ("cookie" == where) cookieKeep(cookiePair(wire, v), Nil).map(cookie => parted(cookie)._1) else List(wire)
       }.map(name => placed(where, name)))
@@ -306,29 +305,36 @@ object PrepareHeaders {
     goneFrom("query")
   }
 
+  private def registerNamed(ctx: Context, names: List[String], where: String, name: String, values: Object*): Unit =
+    if (names.contains(placed(where, name)) && ctx.utility != null && ctx.utility.cleanAdd != null) {
+      for (value <- values if value != null) ctx.utility.cleanAdd(ctx, Struct.stringify(value))
+    }
+
   // A value the caller sends under a scheme's name is a credential: a redirect
-  // to another origin and a cleaned copy drop only what the registry knows.
-  def registerCaller(ctx: Context): Unit = {
+  // to another origin and a cleaned copy drop only what the registry knows. A
+  // parameter the call does not pass itself may yet give way to what the secrets
+  // feature resolves, so that feature registers those it leaves.
+  def registerCaller(ctx: Context, own: List[String]): Unit = {
     val spec = ctx.spec
     val names = credentialNames(ctx, configSets(ctx))
-    def add(where: String, name: String, value: Object): Unit =
-      if (value != null && names.contains(placed(where, name)) && ctx.utility != null && ctx.utility.cleanAdd != null) {
-        ctx.utility.cleanAdd(ctx, Struct.stringify(value))
-      }
-    spec.headers.forEach((name, value) => add("header", name, value))
-    spec.query.forEach((name, value) => add("query", name, value))
+    spec.headers.forEach((name, value) => registerNamed(ctx, names, "header", name, value))
     for ((name, value) <- sentCookies(spec.headers, Nil).map(cookie => parted(cookie))) {
-      add("cookie", name, value)
-      add("cookie", name, unescaped(value))
+      registerNamed(ctx, names, "cookie", name, value, unescaped(value))
     }
-    for ((name, value) <- pathQuery(spec.path)) {
+    val resolves = java.lang.Boolean.TRUE == OptionUtility.featureOption(ctx, "secrets", "active")
+    spec.query.forEach((name, value) =>
+      if (!resolves || own.contains(placed("query", name))) registerNamed(ctx, names, "query", name, value))
+    registerQuery(ctx, spec.path, spec.params)
+  }
+
+  // Registers what the query of a URL or a path carries under a scheme's name.
+  def registerQuery(ctx: Context, url: String, params: JMap[String, Object] = null): Unit = {
+    val names = credentialNames(ctx, configSets(ctx))
+    for ((name, value) <- pathQuery(url)) {
       if (value.startsWith("{") && value.endsWith("}")) {
-        add("query", name, Struct.getprop(spec.params, value.substring(1, value.length - 1), null))
+        registerNamed(ctx, names, "query", name, Struct.getprop(params, value.substring(1, value.length - 1), null))
       }
-      else {
-        add("query", name, value)
-        add("query", name, unescaped(value))
-      }
+      else registerNamed(ctx, names, "query", name, value, unescaped(value))
     }
   }
 
@@ -377,21 +383,12 @@ object PrepareBody {
       case fields: JList[_] if !fields.isEmpty => matchBody(ctx, fields)
       case _ => null
     }
-    if ("none" == kind) undeclaredBody(ctx, body) else body
+    if ("none" == kind) undeclaredBody(body) else body
   }
 
   // The definition declares no body, so one goes out only where the call gives
-  // more than the operation's arguments. Without one, no content type is left to
-  // declare it.
-  private def undeclaredBody(ctx: Context, body: Object): Object =
-    if (!Struct.isempty(body)) body
-    else {
-      val headers = if (ctx.spec == null) null else ctx.spec.headers
-      if (headers != null && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
-        PrepareHeaders.dropHeaders(headers, Seq("content-type"))
-      }
-      null
-    }
+  // more than the operation's arguments.
+  private def undeclaredBody(body: Object): Object = if (Struct.isempty(body)) null else body
 
   // The encoded body, with its content type replacing any the headers carry:
   // a multipart boundary is the encoder's alone to choose.

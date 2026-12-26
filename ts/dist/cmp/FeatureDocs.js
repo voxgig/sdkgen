@@ -4,6 +4,7 @@ exports.featureDocs = featureDocs;
 exports.codeList = codeList;
 exports.dottedNote = dottedNote;
 exports.outsideNote = outsideNote;
+exports.requiredNote = requiredNote;
 exports.honoursActivationOrder = honoursActivationOrder;
 const applicability_1 = require("../helpers/applicability");
 const facts_1 = require("../helpers/facts");
@@ -16,6 +17,7 @@ function isWrapping(feat) {
 }
 function featureDocs(model, target) {
     const feature = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.feature`);
+    const asked = (0, facts_1.fact)(model.main[types_1.KIT], 'required');
     return (0, jostraca_1.each)(feature)
         .filter((f) => false !== f.active && 'base' !== f.name)
         .filter((f) => null == target || (0, applicability_1.featureApplies)(f, target))
@@ -27,6 +29,7 @@ function featureDocs(model, target) {
         const extras = own.filter(([name]) => null == texts[name].value)
             .map(([name]) => ({ name, type: texts[name].type.cell }));
         const outside = own.filter(([name, rec]) => name === rec.path).map(([name]) => name);
+        const required = own.filter(([, rec]) => asked.includes(rec.name)).map(([name]) => name);
         return {
             name: f.name,
             Name: f.Name || (0, jostraca_1.camelify)(f.name),
@@ -41,6 +44,7 @@ function featureDocs(model, target) {
             options,
             extras,
             outside,
+            required,
         };
     })
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -67,6 +71,12 @@ function dottedNote(features) {
 function outsideNote(f) {
     return 0 === f.outside.length ? '' :
         `Set ${codeList(f.outside)} at the top of the client options, not in the \`${f.name}\` entry.
+
+`;
+}
+function requiredNote(f) {
+    return 0 === f.required.length ? '' :
+        `With \`${f.name}\` on, a client made without ${codeList(f.required)} is refused, except in test mode.
 
 `;
 }

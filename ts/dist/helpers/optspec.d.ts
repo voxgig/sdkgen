@@ -6,5 +6,7 @@ declare function optionTable(model: any, targetname: string): OptionEntry[];
 declare function heldOff(model: any, target: any): Set<string>;
 declare function warnFeatureDefaults(model: any, log: any): void;
 declare function warnIdleRequired(model: any, log: any): void;
+declare function placeExamples(model: any): void;
+declare function requiredOptions(model: any, target: any, on?: string[]): [string, any][];
 declare function entitySpecMap(model: any, targetname?: string): Record<string, any> | null;
-export { heldOff, optionSpec, optionTable, assembledOptionSpec, featureOptionSpec, entitySpecMap, warnFeatureDefaults, warnIdleRequired, };
+export { heldOff, optionSpec, optionTable, assembledOptionSpec, featureOptionSpec, entitySpecMap, placeExamples, requiredOptions, warnFeatureDefaults, warnIdleRequired, };

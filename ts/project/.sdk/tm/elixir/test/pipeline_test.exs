@@ -79,14 +79,20 @@ defmodule ProjectName.PipelineTest do
   # make_options resolves the feature add-order into the table's featureorder
   # slot: a map defaults test-first (so the test mock is the base transport),
   # an explicit array preserves the developer order, and a map without test is
-  # deterministic (names sorted). The config declares each feature named here:
-  # make_options refuses any other.
+  # deterministic (names sorted). The config declares each feature named here,
+  # and the server the options name: make_options refuses any other. The order
+  # is of the active ones, as the constructor reads it: an option filled in
+  # names its feature too.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
-    S.setprop(ctx, "options", Omni.at_path(S.jm(["feature", feature])))
+    options = Omni.at_path(S.jm(["feature", feature]))
+    server = S.jm(["name", O.walk(options, Omni.path_of("server.name")), "url", "https://order.example.test"])
+    S.setprop(ctx, "options", options)
     generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
-    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
-    {Omni.at_home(Utility.make_options(ctx)), H.or_(O.option(ctx, O.derived("featureorder")), [])}
+    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "servers", S.jt([server]), "feature", generated]))
+    opts = Omni.at_home(Utility.make_options(ctx))
+    order = H.or_(O.option(ctx, O.derived("featureorder")), [])
+    {opts, Enum.filter(order, fn name -> O.feature_option(ctx, name, "active") == true end)}
   end
 
   test "feature order: map form is ordered test-first" do
@@ -102,7 +108,7 @@ defmodule ProjectName.PipelineTest do
   end
 
   test "feature order: map form with no test orders names deterministically" do
-    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true, "jitter", false]), "cache", S.jm(["active", true])]))
+    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true]), "cache", S.jm(["active", true])]))
     assert order == ["cache", "retry"]
   end
 
@@ -765,12 +771,20 @@ defmodule ProjectName.PipelineTest do
     )
 
     S.setprop(ctx, "reqdata", H.deep(data))
+    body = Utility.prepare_body(ctx)
+    {body, fetched_headers(ctx, "PUT", body, call), S.getprop(Utility.prepare_params(ctx), "id")}
+  end
+
+  # The headers a request goes out with: the call's own, or else the client's.
+  defp fetched_headers(ctx, method, body, call) do
     if call != nil, do: S.setprop(S.getprop(ctx, "ctrl"), "headers", H.deep(call))
-
-    S.setprop(ctx, "spec", spec_of(%{"headers" => call || %{"content-type" => "application/json"}}))
-
-    {Utility.prepare_body(ctx), Map.new(H.entries(S.getprop(S.getprop(ctx, "spec"), "headers"))),
-     S.getprop(Utility.prepare_params(ctx), "id")}
+    headers = call || %{"content-type" => "application/json"}
+    spec = spec_of(%{"base" => "http://h", "path" => "a", "method" => method, "headers" => headers})
+    S.setprop(spec, "body", body)
+    S.setprop(ctx, "spec", spec)
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    Map.new(H.entries(S.getprop(fetchdef, "headers")))
   end
 
   test "prepare_body an operation that declares no body sends its arguments without one" do
@@ -786,6 +800,25 @@ defmodule ProjectName.PipelineTest do
     {body, headers, "t1"} = undeclared_body(%{"id" => "t1", "trace" => "a1", "note" => "n"})
     assert H.entries(body) == [{"note", "n"}]
     assert headers == %{"content-type" => "application/json"}
+  end
+
+  # === make_fetch_def ===
+
+  defp sent_headers(method, body \\ nil, call \\ nil),
+    do: fetched_headers(make_ctx(client()), method, H.deep(body), call)
+
+  test "make_fetch_def a DELETE without a body states no content type" do
+    assert sent_headers("DELETE") == %{}
+  end
+
+  test "make_fetch_def a DELETE without a body keeps the content type its call passes" do
+    own = %{"Content-Type" => "text/plain"}
+    assert sent_headers("DELETE", nil, own) == own
+  end
+
+  test "make_fetch_def a DELETE with a body keeps that of the client, as a GET does without one" do
+    assert sent_headers("DELETE", %{"x" => 1}) == %{"content-type" => "application/json"}
+    assert sent_headers("GET") == %{"content-type" => "application/json"}
   end
 
   # === make_url ===
@@ -1104,7 +1137,7 @@ defmodule ProjectName.PipelineTest do
     end
 
     # A header's name has no case, the header that holds the cookies included; a
-    # cookie's and a query parameter's name has one.
+    # cookie's and a query parameter's name has one. A query argument gives way.
     test "prepare_auth replaces the caller's credential, and what a call passes stays" do
       with %{} = cred <- auth_cred() do
         where = if cred.pair != "", do: "cookie", else: String.replace(cred.where, "headers", "header")
@@ -1130,7 +1163,7 @@ defmodule ProjectName.PipelineTest do
           S.setprop(ctx, "point", S.jm(["args", S.jm([where, S.jt([S.jm(["name", "own", "orig", name])])])]))
           if passes, do: S.setprop(ctx, "reqmatch", S.jm(["own", "stale"]))
           Utility.prepare_auth(ctx)
-          wanted = if passes, do: seeded.(), else: replaced
+          wanted = if passes and where != "query", do: seeded.(), else: replaced
           assert Map.new(H.entries(S.getprop(spec, cred.where))) == Map.new(H.entries(wanted))
         end
       end

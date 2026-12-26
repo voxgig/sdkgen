@@ -362,7 +362,7 @@ final class ConstructionTest: XCTestCase {
 
   // Options for a live client that turns each of these features on.
   private func turningOn(_ names: [String], testmode: Bool = false) -> VMap {
-    let opts = SdkRunner.atPath(vm(("base", .string(base)), ("auth", off)))
+    let opts = SdkRunner.asGiven(vm(("base", .string(base)), ("auth", off)))
     for name in names {
       SdkRunner.place(opts, activePath(name), .bool(true))
     }
@@ -623,7 +623,6 @@ final class ConstructionTest: XCTestCase {
       let statuses = featurePath("retry", "statuses")
       let opts = placed(featurePath("retry", "active"), .bool(true))
       let one = Value.list(VList([.int(503)]))
-      SdkRunner.place(opts, featurePath("retry", "jitter"), .bool(false))
       SdkRunner.place(opts, statuses, one)
       XCTAssertEqual(one, try made(opts, statuses))
     }
@@ -651,7 +650,7 @@ final class ConstructionTest: XCTestCase {
       let given = placed(SdkRunner.pathOf("base"), .string(base))
       SdkRunner.place(given, path, .map(VMap()))
       SdkRunner.place(given, SdkRunner.pathOf("auth.active"), .bool(false))
-      let made = try ProjectNameSDK(given).options()
+      let made = try ProjectNameSDK(SdkRunner.filled(given)).options()
       for entry in typed where entry.path.hasPrefix(path + ".") {
         XCTAssertEqual(entry.dflt, optionWalk(.map(made), entry.path), entry.path)
       }
@@ -1274,7 +1273,8 @@ final class ConstructionTest: XCTestCase {
   }
 
   // What a call passes under a name, itself or as its operation's argument, goes
-  // out in place of the client's and of the credential, and the call is not changed.
+  // out in place of the client's and of the credential, and the call is not
+  // changed. A query argument gives way to the credential, and is then no secret.
   func testWhatACallPassesReplacesTheClientsWhateverAHeadersCase() throws {
     let switchedOff = vm(("auth", off))
     var cases: [(scheme: VMap, options: VMap)] = [(scheme: schemeAt("header", "x-probe-a"), options: switchedOff)]
@@ -1300,9 +1300,11 @@ final class ConstructionTest: XCTestCase {
         XCTAssertEqual("CALL01", carried(wire, scheme), passed + ": \(wire)")
         XCTAssertEqual(passed, stringify(.map(call)), "the call was changed")
         XCTAssertTrue("x-probe-a" == name || registered(client, "CALL01"), passed + " went out unregistered")
-        let argued = try answer401(given, scheme, vm((name, .string("CALL01")))).wire
-        XCTAssertEqual("CALL01", carried(argued, scheme), "an argument: \(argued)")
-        sent += 2
+        let argued = try answer401(given, scheme, vm((name, .string("CALL01"))))
+        let yields = "query" == whereOf(scheme) && options !== switchedOff
+        XCTAssertEqual(yields ? "KEYED01" : "CALL01", carried(argued.wire, scheme), "an argument: \(argued.wire)")
+        XCTAssertTrue(!yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+        sent += yields ? 1 : 2
       }
     }
     print("call: what a call passed went out \(sent) time(s)")

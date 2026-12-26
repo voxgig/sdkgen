@@ -247,7 +247,6 @@ ${query ? `
     boolean lone = 1 == schemes.size();
     boolean off = Boolean.FALSE.equals(Option.option(ctx, Option.OPTION.get("auth.active")));
     List<String> own = PrepareHeaders.ownNames(ctx);
-    PrepareHeaders.registerCaller(ctx);
 
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
@@ -306,6 +305,7 @@ ${query ? `
       }
     }
     // What the caller set carries, read before the credentials go in.
+    PrepareHeaders.registerCaller(ctx, own);
     List<String> carried = PrepareHeaders.sentNames(ctx);
     for (Send send : sends) {
       place(ctx, send.at().where(), send.at().name(), send.value());

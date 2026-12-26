@@ -605,9 +605,11 @@ ${candidates(entity)}
               (swap! errors assoc (str "direct/" (:name scenario)) (vs/getprop raw "err"))
               (swap! sinks into (forms "direct" (vs/getprop raw "err")))))
           ;; The generated config's own clean block is read beside the
-          ;; caller's, and is not changed by it.
+          ;; caller's, and is not changed by it. In test mode, where a required
+          ;; option is not asked for.
           (let [config (vs/jm "options" (t/at-path (vs/jm "clean" (vs/jm "keys" (vs/jt "zzsens") "values" (vs/jt (:config CANARY))))))
-                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (vs/jt (:value CANARY)))))})
+                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (vs/jt (:value CANARY)))
+                                                                        "test" (vs/jm "active" true)))})
                 _ (core/oset! cfgctx :options (core/u-make-options cfgctx))
                 seeded (core/u-clean cfgctx (str "config " (:config CANARY) " caller " (:value CANARY)))]
             (swap! sinks conj {:name "config-clean" :text (str seeded)})

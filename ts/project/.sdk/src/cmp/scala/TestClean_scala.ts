@@ -1277,12 +1277,14 @@ object SdkCleanTestMain {
     rep.eq("clean.rbac.rule", "rule PLAINRULE-k7j5h3g1", clean("rule PLAINRULE-k7j5h3g1"))
   }
 
+  // In test mode, where a required option is not asked for.
   private def configBlock(rep: SdkTestReport): Unit = {
     val utility = construct(om()).getUtility()
     val config = om("options" -> SdkTestSupport.atPath(om("clean" -> om(
       "keys" -> SdkTestSupport.jl("zzsens"), "values" -> SdkTestSupport.jl("CONFIG-SEEDED-1")))))
     val ctx = utility.makeContext(om("utility" -> utility, "config" -> config,
-      "options" -> SdkTestSupport.atPath(om("clean" -> om("values" -> SdkTestSupport.jl("CALLER-SEEDED-2"))))), null)
+      "options" -> SdkTestSupport.atPath(om("clean" -> om("values" -> SdkTestSupport.jl("CALLER-SEEDED-2")),
+        "test" -> om("active" -> B(true))))), null)
     ctx.options = utility.makeOptions(ctx)
 
     rep.eq("clean.config.values", "a " + MASK + " b " + MASK,

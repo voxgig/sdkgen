@@ -2671,25 +2671,30 @@ static void ft_report(voxgig_value* report, void* ud) {
   voxgig_list_push(voxgig_as_list(FT_REPORTS), voxgig_retain(report));
 }
 
-static FhOpResult ft_validated(bool strict, const BinaryField* given, size_t ngiven,
-                               voxgig_value* lifted, voxgig_value* title) {
+static FhOpResult ft_validated_as(const char* mode, bool strict, const BinaryField* given, size_t ngiven,
+                                  voxgig_value* lifted, voxgig_value* reqdata) {
   char open[8];
   snprintf(open, sizeof(open), "%c$OPEN%c", (char)96, (char)96);
   voxgig_value* spec = cmap(1, "episode", cmap(1, "op", cmap(1, "create",
     cmap(3, open, v_bool(true), "title", v_str("`$STRING`"), "audio", v_str("`$STRING`")))));
   Feature* f = feature_validate_new();
-  FhFeat feats[] = {{f, cmap(1, "strict", v_bool(strict))}};
+  FhFeat feats[] = {{f, cmap(2, "strict", v_bool(strict), "mode", v_str(mode))}};
   FhHarness h = fh_make(NULL, feats, 1);
   feature_validate_spec(f, spec);
   FT_REPORTS = v_list();
   feature_validate_on_invalid(f, ft_report, NULL);
   FhOpSpec o; memset(&o, 0, sizeof(o));
   o.entity = "episode"; o.op = "create";
-  o.reqdata = cmap(1, "title", title);
+  o.reqdata = reqdata;
   o.given = given;
   o.ngiven = ngiven;
   o.lifted = lifted;
   return fh_op(&h, o);
+}
+
+static FhOpResult ft_validated(bool strict, const BinaryField* given, size_t ngiven,
+                               voxgig_value* lifted, voxgig_value* title) {
+  return ft_validated_as("throw", strict, given, ngiven, lifted, cmap(1, "title", title));
 }
 #endif
 
@@ -2716,6 +2721,23 @@ static void test_validate_binary_content(void) {
   CHECK(0 < voxgig_list_len(voxgig_as_list(FT_REPORTS)) && NULL == strstr(reported, "SECRET-CONTENT"),
     "validate: onInvalid never receives the content");
   free(reported);
+
+  const char* modes[] = {"throw", "report"};
+  for (int m = 0; m < 2; m++) {
+    for (int64_t count = 1; count <= 2; count++) {
+      ft_validated_as(modes[m], false, NULL, 0, cmap(1, "audio", v_num(7)),
+        cmap(2, "title", 1 == count ? v_str("t") : v_num(5), "password", v_str("hunter22")));
+      CHECK(1 == voxgig_list_len(voxgig_as_list(FT_REPORTS)), "validate: a wrong file reaches onInvalid once");
+      voxgig_value* report = voxgig_getelem(FT_REPORTS, v_int(0), v_undef());
+      voxgig_value* errs = getp(report, "errs");
+      CHECK(voxgig_is_list(errs) && (size_t)count == voxgig_list_len(voxgig_as_list(errs)),
+        "validate: with every error of the call");
+      char* first = voxgig_stringify(voxgig_getelem(errs, v_int(0), v_undef()), -1);
+      CHECK(NULL != strstr(first, "audio to be file content"), "validate: the file's first");
+      free(first);
+      CHECK(v_str_eq(getp(getp(report, "data"), "password"), "[redacted]"), "validate: and a masked record");
+    }
+  }
 #endif
 }
 

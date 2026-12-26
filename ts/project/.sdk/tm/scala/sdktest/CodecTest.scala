@@ -1062,6 +1062,27 @@ object CodecJoins {
         val errs = lifted(I(7))._2
         check(1 == errs.size && errs.head.contains("audio to be file content"), String.valueOf(errs))
       },
+      add("F5 the callback hears of a wrong file, once and masked") {
+        for (mode <- Seq("throw", "report"); (title, count) <- Seq[(Object, Int)]("t" -> 1, I(5) -> 2)) {
+          val told = new ArrayList[JMap[String, Object]]()
+          val ctx = ctxOf(live(), "create", "reqdata" -> om("title" -> title, "password" -> "hunter22"))
+          ctx.op = new Operation(om("entity" -> "episode", "name" -> "create", "input" -> "data"))
+          ctx.sources = om("audio" -> I(7))
+          val f = new ValidateFeature()
+          f.init(ctx, om("active" -> java.lang.Boolean.TRUE, "mode" -> mode))
+          f.onInvalid = r => { told.add(r); () }
+          val field = classOf[ValidateFeature].getDeclaredField("spec")
+          field.setAccessible(true)
+          field.set(f, om("episode" -> om("op" -> om("create" -> spec))))
+          f.preSpec(ctx)
+          check(("report" == mode) == (ctx.out.get("spec") == null), mode + ": " + ctx.out.get("spec"))
+          check(1 == told.size, mode + ": told " + told.size)
+          val errs = told.get(0).get("errs").asInstanceOf[JList[Object]]
+          check(count == errs.size, mode + ": " + errs)
+          check(String.valueOf(errs.get(0)).contains("audio to be file content"), String.valueOf(errs))
+          same("password", "[redacted]", Helpers.toMapAny(told.get(0).get("data")).get("password"))
+        }
+      },
       add("F6 a source in a field that is not binary never reaches validate") {
         val ctx = ctxOf(live(), "create", "reqdata" -> om("title" -> BinarySource.bytes("x")))
         ctx.point = om("body" -> om("kind" -> "multipart", "fields" -> java.util.List.of(

@@ -439,7 +439,9 @@
       "the sets suites run, a key beside a refresh scheme": 11,
       "the sets suites run, keys bound to records that meet as environment names, and two client schemes": 11,
       "the sets suites run, the signer beside HTTP Basic, the signer off": 11,
-      "the sets suites run, three sets, two of them named by a server": 12
+      "the sets suites run, three sets, two of them named by a server": 12,
+      "where a call without an argument is a write, no case drives one through the cache": 14,
+      "where a list is sent as a POST, a cache case drives one sent as a GET": 15
     }
   },
   "go-cli": {
@@ -509,7 +511,9 @@
       "the sets suites run, the signer beside HTTP Basic, whose credential the project requires": 12,
       "the sets suites run, three sets whose credential the project requires": 20,
       "the sets suites run, three sets, two of them named by a server": 31,
-      "the token exchange follows no redirect": 11
+      "the token exchange follows no redirect": 11,
+      "where a call without an argument is a write, no case drives one through the cache": 31,
+      "where a list is sent as a POST, a cache case drives one sent as a GET": 27
     }
   },
   "js": {

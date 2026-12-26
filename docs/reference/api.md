@@ -282,6 +282,23 @@ out. `jsObject(pairs, indent?)` prints the pairs as a JavaScript object
 literal: on one line, or, given an `indent`, one key per line, each note a
 comment on the line before its key.
 
+### `clientPairs(model, target, language, values, on?, write?) → OptionPairs`
+
+What a client that a document builds outside test mode passes: `values`, as
+`optionPairs` takes them, then each option that
+[`requiredOptions`](#requiredoptionsmodel-target-on--id-value) lists and
+`values` leaves out, its value written in the `language`. `on` names the
+features the example switches on. `write` wraps the text of each value added, as
+`(code) => ({ code })` does for `optionMap`.
+
+### `requiredOptions(model, target, on?) → [id, value][]`
+
+The options a live client of `target` is refused without, by id, each with the
+value [an example gives it](./model.md#what-an-example-gives-a-required-option).
+An option of a feature is among them where the model starts the feature or `on`
+names it. One with no value to write is left out; the `required` fact lists
+those too.
+
 ### `credentialIds(model) → string[]`
 
 The ids of the options the primary security scheme reads, its credential's
@@ -584,7 +601,8 @@ What a target's language and wording modules build an example from:
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and
-  `str` that write a key and a string value. It is `''` for no pairs.
+  `str` that write a key and a string value. A value given as `{ code }` is
+  printed as it is. The result is `''` for no pairs.
 
 ### Wording helpers
 
@@ -672,8 +690,9 @@ order: one per record the target carries, active or not, each with its
 `active`, `required` and `secret` flags. An entry the model moves also holds
 the generator's path for it, as `home`. An entry whose option is off also
 holds the value read in its place, as `default`, and `retired`, the record's
-`reason`, where the generator has the option on. A feature's option names
-the feature and the key its source reads. The
+`reason`, where the generator has the option on. A required entry holds the
+value the generated tests give it, as `example`, where there is one. A
+feature's option names the feature and the key its source reads. The
 [model reference](./model.md#targets-that-read-options-through-the-table)
 says what construction does with each.
 
@@ -765,23 +784,31 @@ The typed-model subsystem (full picture:
   required on all of them, both take the entity's own route alone: the one
   that ends in a parameter, else the one with fewest segments. Examples,
   generated tests and the quick start use this pair, so that each call they
-  show reaches one route.
+  show reaches one route. A query parameter that carries the client's own
+  credential is never required, and its item is marked `credential`. The
+  client sends it, so no example and no generated test passes one.
 - **`opTypeShape(ent, op)`** / **`opTypeParams(op)`** — the same for an
   op's request type and its validate spec, which every `EntityTypes_<lang>`
   component and the spec builder use. Every parameter of every route a call
   can select is a member, required only where every such route requires
   it, and otherwise optional with `requiredBy` naming the routes that
-  require it. Where routes give a parameter different types, it takes
-  either, as a `$ONE` union. The members are `opRequestShape`'s, in its
-  order, then the parameters only other routes declare, then the body that a
-  list, load or remove sends, then the headers and cookies, so a member the
-  type had keeps its position. An item of that body, a header or a cookie
-  says where it goes (`in`), and the last two the name they have there
-  (`wire`). Where `opRequestShape` gives the entity's
-  fields because the own route declares no parameter, the type keeps those
-  fields. `actions` holds the shape of each action of an op that has a plain
-  route beside them: its name (`action`), its `items`, and whether its body is
-  raw bytes (`raw`).
+  require it. The client's own credential is optional there, and
+  `requiredBy` names only a route that a call reaches by passing it. Where
+  routes give a parameter different types, it takes either, as a `$ONE`
+  union. The members are `opRequestShape`'s, in its order, then the
+  parameters only other routes declare, then the body that a list, load or
+  remove sends, then the headers and cookies, so a member the type had keeps
+  its position. An item of that body, a header or a cookie says where it goes
+  (`in`), and the last two the name they have there (`wire`). Where
+  `opRequestShape` gives the entity's fields because the own route declares
+  no parameter, the type keeps those fields. `actions` holds the shape of
+  each action of an op that has a plain route beside them: its name
+  (`action`), its `items`, and whether its body is raw bytes (`raw`).
+- **`pointSelect(point) → { exist?, $action? }`** — what a call chooses a
+  point by: its `q`, whose `exist` leaves out what
+  [the client sends by itself](model.md#api-model-attributes). A component
+  that compares points, or reads which names one requires, calls this and
+  never reads `q.exist`.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
@@ -821,6 +848,10 @@ The typed-model subsystem (full picture:
   each of `names`, in their order, as `form` writes a name in the language: a
   name that is its own form keeps it, and any other takes its form, or the
   form with the lowest number from 2 that no other member has.
+  **`omittedMembers(log, target, why) → { skip(typeName, name), report() }`**
+  — counts the members a target's type module leaves out for their names:
+  `skip` logs one at debug level, and `report` logs their count in one line,
+  with `why`, or nothing where there are none.
 - **`entityTypeCollisions(entityColl) → string[]`** /
   **`warnEntityTypeCollisions(entityColl, log, lang)`** — detect (and
   warn about) duplicate generated type names across entities.
@@ -861,10 +892,12 @@ The typed-model subsystem (full picture:
   rule the model states. A generated test compares what it read with this.
 - **`activeArgs(g) → object`** — a point's arguments by kind, without those
   the model switches off (`a: false`), such as the headers an upload
-  session's dialect sends itself. **`entitySession(entity)`** — the upload
-  session an entity is, by its model fact (`dialect`, the `append`
-  operation and the `offset` one), or `undefined` when it is none the
-  bundled plugins speak.
+  session's dialect sends itself. **`liveArgs(point) → object`** — the ones a
+  live call of the point passes: it leaves the client's own credential to the
+  client, unless that is what chooses the route.
+  **`entitySession(entity)`** — the upload session an entity is, by its model
+  fact (`dialect`, the `append` operation and the `offset` one), or
+  `undefined` when it is none the bundled plugins speak.
 
 ---
 

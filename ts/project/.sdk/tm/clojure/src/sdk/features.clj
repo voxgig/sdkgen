@@ -2290,7 +2290,7 @@
         ;; One validate call. Errors are COLLECTED, never thrown: vs/validate
         ;; throws on the first failure unless given an `errs` list, and a
         ;; caller fixing a payload wants every problem with it, not the first.
-        check (fn [ctx data spec direction]
+        check (fn [ctx data spec direction prior]
                 (let [errs (vs/jt)]
                   (try
                     (vs/validate data spec (vs/jm "errs" errs))
@@ -2301,15 +2301,17 @@
                       ;; let `mode` decide.
                       (when (zero? (vs/size errs))
                         (.add ^java.util.List errs (str (.getMessage e))))))
-                  (let [msgs (mapv str (vec errs))
+                  (let [msgs (into (vec prior) (map str (vec errs)))
                         cb (opt fa "onInvalid")]
                     (when (and (seq msgs) (fn? cb))
                       ;; A callback receiving every failure, whatever `mode`
                       ;; does with it, so a client can log or count invalid
                       ;; payloads without changing what the SDK returns.
                       (try
-                        (cb (vs/jm "entity" (entname ctx) "op" (opname ctx)
-                                   "direction" direction "errs" errs "data" data))
+                        (cb (core/ucall ctx :clean
+                                        (vs/jm "entity" (entname ctx) "op" (opname ctx)
+                                               "direction" direction
+                                               "errs" (apply vs/jt msgs) "data" data)))
                         (catch RuntimeException _e nil)))
                     msgs)))
         ;; The payload an operation is about to send.
@@ -2371,7 +2373,7 @@
                      opspec (mget (mget (espec ctx) "op") op)]
                  (when (some? opspec)
                    (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op))
-                         errs (into contenterrs (check ctx data checked "request"))]
+                         errs (check ctx data checked "request" contenterrs)]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"
                                                  (str "Invalid " op " request for entity \""
@@ -2408,7 +2410,7 @@
                                         ;; wants a record must not pass
                                         ;; silently.
                                         (check ctx (validate-unwrap record)
-                                               dataspec "response")))
+                                               dataspec "response" [])))
                                     records))]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"

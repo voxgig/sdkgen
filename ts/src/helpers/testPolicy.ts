@@ -4,8 +4,9 @@ import { flowSteps } from './buildIdNames'
 import { pointIsGraphql, primaryPoint } from './graphqlPoint'
 import { getMatchEntries } from './getMatchEntries'
 import { pointFacts } from './resolved'
-import { entityRecordIdField, opReachable } from './opShape'
+import { activeArgs, entityRecordIdField, opReachable } from './opShape'
 import { pointParts } from './pointPath'
+import { isCallerArg, isCredentialArg, pointSelect } from './sentArg'
 
 
 function liveStrict(model: any, target?: string): boolean {
@@ -143,10 +144,23 @@ function liveExampleIds(entity: any): [string, string | number | boolean][] {
 }
 
 
+// The arguments a live call of a point passes.
+function liveArgs(point: any): Record<string, any[]> {
+  const args = activeArgs(point.g)
+  return Object.fromEntries(Object.keys(args).map((kind) =>
+    [kind, args[kind].filter((arg) => isCallerArg(point, arg))]))
+}
+
+
+function requiredQuery(point: any): any[] {
+  return (point?.g?.query || []).filter((arg: any) => arg.r && !isCredentialArg(arg))
+}
+
+
 function liveQueryExamples(point: any): [string, string | number | boolean][] {
-  return (point?.g?.query || [])
-    .filter((arg: any) => arg.r && undefined !== scalarExample(arg))
-    .map((arg: any) => [arg.or || arg.n, scalarExample(arg)])
+  return requiredQuery(point)
+    .filter((arg: any) => undefined !== scalarExample(arg))
+    .map((arg: any) => [arg.or || arg.n, scalarExample(arg)!])
 }
 
 
@@ -165,7 +179,7 @@ type LiveArg = { name: string, ex?: Scalar, key?: string, bound?: boolean }
 
 function routeArgs(point: any, bound: Map<string, any>, pathBound: boolean): LiveArg[] | undefined {
   const params = pathBound ? [] : point.g?.params || []
-  const args = [...params, ...(point.g?.query || []).filter((arg: any) => arg.r)]
+  const args = [...params, ...requiredQuery(point)]
   const out: LiveArg[] = []
   for (const arg of args) {
     if (out.some(({ name }) => name === arg.n)) continue
@@ -411,7 +425,8 @@ function enumExample(facts: any, arg: any): string | number | boolean | undefine
 
 
 // The entity as a live test reads it: a required parameter with no example
-// takes the first value its definition's enum allows.
+// takes the first value its definition's enum allows, and the client's own
+// credential is no parameter.
 function liveEntity(ctx$: any, entity: any): any {
   let filled = false
   const op: any = {}
@@ -430,6 +445,10 @@ function liveEntity(ctx$: any, entity: any): any {
             return rest
           })
         }
+        if (Array.isArray(g.query) && g.query.some(isCredentialArg)) {
+          filled = true
+          g.query = g.query.filter((arg: any) => !isCredentialArg(arg))
+        }
         for (const kind of ['params', 'query'].filter((kind) => Array.isArray(g[kind]))) {
           g[kind] = g[kind].map((arg: any) => {
             const ex = !arg?.r || undefined !== scalarExample(arg) ? undefined : enumExample(facts, arg)
@@ -438,7 +457,8 @@ function liveEntity(ctx$: any, entity: any): any {
             return { ...arg, ex }
           })
         }
-        return { ...point, g }
+        const { fact: _fact, ...rest } = point
+        return { ...rest, q: pointSelect(point), g }
       }),
     }
   }
@@ -608,7 +628,7 @@ export type { LiveFlowNeeds, LiveIdentity, LiveExcluded, LiveGetOnly, LiveGate, 
 export {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
-  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
+  liveIdKey, liveExampleIds, liveArgs, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
   flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes,
   liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason,
   liveFlowPlan, liveGates,

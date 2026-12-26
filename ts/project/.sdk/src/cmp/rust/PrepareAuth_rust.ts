@@ -252,7 +252,6 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
     let lone = 1 == schemes.len();
     let off = Value::Bool(false) == option(ctx, entry("auth.active"));
     let own = own_names(ctx);
-    register_caller(ctx);
 
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
@@ -312,6 +311,7 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
         }
     }
     // What the caller set carries, read before the credentials go in.
+    register_caller(ctx, &own);
     let carried = sent_names(ctx);
     for (at, value) in &sends {
         place(&spec, at, value);

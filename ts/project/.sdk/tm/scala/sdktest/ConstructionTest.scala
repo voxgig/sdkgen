@@ -457,7 +457,8 @@ object SdkConstructionTestMain {
   }
 
   // What a call passes under a name, itself or as its operation's argument, goes
-  // out in place of the client's and of the credential, and the call is not changed.
+  // out in place of the client's and of the credential, and the call is not
+  // changed. A query argument gives way to the credential, and is then no secret.
   private def callPasses(rep: SdkTestReport): Unit = {
     val switchedOff = om("auth" -> authOff())
     val declared = placers(FIRST).take(1)
@@ -479,9 +480,12 @@ object SdkConstructionTestMain {
           rep.check("call.sent", "CALL01" == carried(wire, scheme), passed + " with " + set + ": " + wire)
           rep.check("call.unchanged", passed == call.toString, "the call was changed: " + call)
           rep.check("call.clean", 0 == i || registered(sdk, "CALL01"), passed + " went out unregistered")
-          val argued = answer401(rep, set, scheme, om(name -> "CALL01")).wire
-          rep.check("call.argued", "CALL01" == carried(argued, scheme), "an argument with " + set + ": " + argued)
-          sent += 2
+          val argued = answer401(rep, set, scheme, om(name -> "CALL01"))
+          val yields = "query" == whereOf(scheme) && (options ne switchedOff)
+          rep.check("call.argued", (if (yields) "KEYED01" else "CALL01") == carried(argued.wire, scheme),
+            "an argument with " + set + ": " + argued.wire)
+          rep.check("call.yielded", !yields || !registered(argued.client, "CALL01"), "what gave way was registered")
+          sent += (if (yields) 1 else 2)
         }
       }
     }
@@ -528,7 +532,7 @@ object SdkConstructionTestMain {
 
   // Options for a live client that turns each of these features on.
   private def turningOn(names: List[String], testmode: Boolean = false): JMap[String, Object] = {
-    val opts = SdkTestSupport.atPath(om("base" -> BASE, "auth" -> authOff()))
+    val opts = SdkTestSupport.asGiven(om("base" -> BASE, "auth" -> authOff()))
     names.foreach(name => SdkTestSupport.place(opts, activePath(name), java.lang.Boolean.TRUE))
     if (testmode) SdkTestSupport.place(opts, SdkTestSupport.pathOf("test.active"), java.lang.Boolean.TRUE)
     opts
@@ -766,7 +770,6 @@ object SdkConstructionTestMain {
       if (Option(map(config.get("feature"))).exists(_.get("retry") != null)) {
         val statuses = OptionUtility.featurePath("retry", "statuses")
         val opts = placed(OptionUtility.featurePath("retry", "active"), java.lang.Boolean.TRUE)
-        SdkTestSupport.place(opts, OptionUtility.featurePath("retry", "jitter"), java.lang.Boolean.FALSE)
         SdkTestSupport.place(opts, statuses, SdkTestSupport.jl(Integer.valueOf(503)))
         val got = made(opts, statuses)
         rep.check("lists.feature", got match {
@@ -794,7 +797,7 @@ object SdkConstructionTestMain {
         val empty = placed(SdkTestSupport.pathOf("base"), BASE)
         SdkTestSupport.place(empty, path, om())
         SdkTestSupport.place(empty, SdkTestSupport.pathOf("auth.active"), java.lang.Boolean.FALSE)
-        val out = new ProjectNameSDK(empty).options()
+        val out = new ProjectNameSDK(SdkTestSupport.filled(empty)).options()
         for (e <- typed if e.path.startsWith(path + ".")) {
           rep.eq("maps.default." + e.path, e.default, OptionUtility.walk(out, e.path))
         }

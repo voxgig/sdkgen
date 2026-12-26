@@ -644,6 +644,7 @@ public class SecretsFeature : BaseFeature
         var owned = Owns(own, _target);
         if (_lone && owned && null == _initerr)
         {
+            SdkUtility.RegisterQuery(_rootctx!, url);
             return inner(ctx, url, fetchdef);
         }
 
@@ -663,6 +664,7 @@ public class SecretsFeature : BaseFeature
         // same construction, same suppression rules - and the shared options
         // map stays untouched.
         url = Place(own, url, fetchdef);
+        SdkUtility.RegisterQuery(_rootctx!, url);
 
         // A refusal of the call's own credential is not one of an expired token.
         if (null == _exchange || owned)

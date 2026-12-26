@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  optionPairs, optionPath,
+  clientPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -62,7 +62,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   const opened = feature ? 'local client = sdk.new(' +
-    luaObject(optionPairs(model, [['feature.binary.active', 'true']])) + ')\n' : ''
+    luaObject(clientPairs(model, target, LANG, [['feature.binary.active', 'true']], ['binary'])) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = 'local ' + eVar + ' = client:' + ent.Name + '()\n'

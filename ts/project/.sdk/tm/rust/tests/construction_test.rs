@@ -9,7 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{
-    at_home, at_path, bound, credential, fh_has_feature, path_of, place, schemes, set_ids, sets, slot_ids, PLACING,
+    as_given, at_home, at_path, bound, credential, fh_has_feature, filled, path_of, place, schemes, set_ids, sets,
+    slot_ids, PLACING,
 };
 use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::core::schema::OPTION;
@@ -34,13 +35,20 @@ fn probe_ids() -> Vec<String> {
     ids
 }
 
+// The first of the servers the tests declare, by the name this SDK's own has
+// where it requires one.
+fn probe_server() -> String {
+    let example = OPTION.iter().find(|entry| "server.name" == entry.id).and_then(|entry| entry.example);
+    example.map_or("production".to_string(), |text| text.trim_matches('"').to_string())
+}
+
 fn config() -> Value {
     config_with(
         "https://{region}.api.example.test",
         jo(vec![("region", Value::str("eu"))]),
         ja(vec![
             jo(vec![
-                ("name", Value::str("production")),
+                ("name", Value::str(probe_server())),
                 ("url", Value::str("https://{region}.api.example.test")),
                 ("variables", jo(vec![("region", Value::str("eu"))])),
             ]),
@@ -70,12 +78,14 @@ fn construct(options: Value) -> Result<Value, ProjectNameError> {
     construct_in(config(), options)
 }
 
+// A base or a scheme filled in here would replace the config's.
 fn construct_in(config: Value, options: Value) -> Result<Value, ProjectNameError> {
+    let options = filled(&as_given(&options), &[path_of("base"), path_of("auth.scheme")]);
     let client = test_sdk(Value::Noval, Value::Noval);
     let utility = client.get_utility();
     let ctx = utility.make_context(
         CtxSpec {
-            options: Some(at_path(&options)),
+            options: Some(options),
             config: Some(config),
             client: Some(client.clone()),
             utility: Some(utility.clone()),
@@ -200,7 +210,7 @@ fn construction_names_a_server() {
         get_str(&construct(jo(all)).expect("a client"), "base").unwrap_or_default()
     };
     assert_eq!(base(vec![("server", server("sandbox"))]), "https://sandbox.example.test");
-    assert_eq!(base(vec![("server", server("production"))]), "https://eu.api.example.test");
+    assert_eq!(base(vec![("server", server(&probe_server()))]), "https://eu.api.example.test");
     assert_eq!(
         base(vec![("server", server("sandbox")), ("base", Value::str("http://localhost:9000"))]),
         "http://localhost:9000"
@@ -208,14 +218,14 @@ fn construction_names_a_server() {
     assert_eq!(base(vec![]), "https://eu.api.example.test");
     let variable = |region: &str| jo(vec![("variable", jo(vec![("region", Value::str(region))]))]);
     assert_eq!(base(vec![("server", variable("us"))]), "https://us.api.example.test");
-    let named = construct(jo(vec![("auth", off()), ("server", server("production"))])).expect("a client");
+    let named = construct(jo(vec![("auth", off()), ("server", server(&probe_server()))])).expect("a client");
     assert_eq!(
         walk(&named, "server.variable"),
         jo(vec![("region", Value::str("eu"))]),
         "the named server's variables are the client's"
     );
     refused(jo(vec![("auth", off()), ("server", server("prod"))]),
-        "server_unknown", &["'prod'", "production, sandbox"]);
+        "server_unknown", &["'prod'", &format!("{}, sandbox", probe_server())]);
     refused(jo(vec![("auth", off()), ("server", server("prod")), ("test", active(true))]),
         "server_unknown", &[]);
 }
@@ -225,7 +235,7 @@ fn tenanted() -> Value {
     let url = "https://{tenant}.example.test/{region}";
     let variables = || jo(vec![("tenant", Value::str("")), ("region", Value::str("eu"))]);
     config_with(url, variables(), ja(vec![jo(vec![
-        ("name", Value::str("tenanted")),
+        ("name", Value::str(probe_server())),
         ("url", Value::str(url)),
         ("variables", variables()),
     ])]))
@@ -431,7 +441,7 @@ fn construction_refuses_a_value_given_where_an_option_takes_a_map() {
         place(&given, &path_of("base"), Value::str(KEYLESS_BASE), false);
         place(&given, path, jo(vec![]), false);
         place(&given, &path_of("auth.active"), Value::Bool(false), false);
-        let client = ProjectNameSDK::new(given).unwrap_or_else(|err| panic!("an empty {}: {}", path, err.msg));
+        let client = ProjectNameSDK::new(filled(&given, &[])).unwrap_or_else(|err| panic!("an empty {}: {}", path, err.msg));
         for entry in typed.iter().filter(|entry| entry.path.starts_with(&format!("{}.", path))) {
             assert_eq!(walk(&client.options(), entry.path), entry.default_value(), "{}", entry.path);
         }
@@ -919,7 +929,7 @@ fn active_path(name: &str) -> String {
 
 // Options for a live client that turns each of these features on.
 fn turning_on(names: &[&str], testmode: bool) -> Value {
-    let opts = at_path(&jo(vec![("base", Value::str("https://required.example.test")), ("auth", off())]));
+    let opts = as_given(&jo(vec![("base", Value::str("https://required.example.test")), ("auth", off())]));
     for name in names {
         place(&opts, &active_path(name), Value::Bool(true), false);
     }
@@ -1703,7 +1713,8 @@ fn construction_a_clients_header_replaces_a_default_whatever_its_case() {
 }
 
 // What a call passes under a name, itself or as its operation's argument, goes
-// out in place of the client's and of the credential, and the call is not changed.
+// out in place of the client's and of the credential, and the call is not
+// changed. A query argument gives way to the credential, and is then no secret.
 #[test]
 fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case() {
     let lone = sets().first().is_some_and(|set| 1 == items(set, "scheme").len());
@@ -1737,9 +1748,12 @@ fn construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(
             assert_eq!(carried(&wire, scheme).as_deref(), Some("CALL01"), "{}: {:?}", passed, wire);
             assert_eq!(format!("{:?}", call), passed, "the call was changed");
             assert!(0 == i || registered(&client, "CALL01"), "{} went out unregistered", passed);
-            let argued = answer_401(options(), Some(scheme), header(&name, "CALL01")).wire;
-            assert_eq!(carried(&argued, scheme).as_deref(), Some("CALL01"), "an argument: {:?}", argued);
-            sent += 2;
+            let argued = answer_401(options(), Some(scheme), header(&name, "CALL01"));
+            let yields = "query" == place && *keyed;
+            let want = if yields { "KEYED01" } else { "CALL01" };
+            assert_eq!(carried(&argued.wire, scheme).as_deref(), Some(want), "an argument: {:?}", argued.wire);
+            assert!(!yields || !registered(&argued.client, "CALL01"), "what gave way was registered");
+            sent += if yields { 1 } else { 2 };
         }
     }
     println!("call: what a call passed went out {} time(s)", sent);

@@ -826,12 +826,15 @@ ${candidates(Name, entity, model)}
     assert ${Name}.Utility.clean_impl(ctx, "rule PLAINRULE-k7j5h3g1") == "rule PLAINRULE-k7j5h3g1"
   end
 
+  # In test mode, where a required option is not asked for.
   test "the generated config's own clean block is honoured" do
     config =
       S.jm(["options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", S.jt(["zzsens"]), "values", S.jt(["CONFIG-SEEDED-1"])])]))])
 
-    ctx =
-      S.jm(["config", config, "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", S.jt(["CALLER-SEEDED-2"])])]))])
+    options =
+      ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", S.jt(["CALLER-SEEDED-2"])]), "test", S.jm(["active", true])]))
+
+    ctx = S.jm(["config", config, "options", options])
 
     S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
     cctx = ctx

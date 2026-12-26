@@ -1928,6 +1928,12 @@ public class SecretsFeatureTest {
         .map((header) -> map("headers", map(header, text))).toList();
   }
 
+  // Whether a value that went out as a credential is one the cleaned copies mask.
+  static boolean registered(ProjectNameSDK client, String value) {
+    Object cleaned = client.getUtility().clean.apply(client.getRootCtx(), map("probe", value));
+    return !String.valueOf(cleaned).contains(value);
+  }
+
   // An operation that declares the scheme's name as an argument, which its match
   // gives or not, through the steps it takes to its response.
   static void operate(ProjectNameSDK client, Map<String, Object> scheme, Map<String, Object> match) {
@@ -1979,10 +1985,13 @@ public class SecretsFeatureTest {
         for (Map<String, Object> call : calls) {
           client.direct(with(map("path", "/thing"), call));
         }
-        operate(client, OWNED, map(CREDNAME, "OWN01"));
+        // A query argument is not the call's own.
+        if (!"query".equals(CREDIN)) {
+          operate(client, OWNED, map(CREDNAME, "OWN01"));
+        }
 
         assertEquals(0, wire.token().size(), state + ": a token was bought");
-        assertEquals(3, wire.api().size(), state + ": a refusal was retried");
+        assertEquals("query".equals(CREDIN) ? 2 : 3, wire.api().size(), state + ": a refusal was retried");
         own += wire.api().size();
         for (Call call : wire.api()) {
           assertEquals("OWN01", carried(call, OWNED), state + ": " + way + ": " + call.url + " " + call.headers);
@@ -1997,12 +2006,21 @@ public class SecretsFeatureTest {
   public void own_whatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     int sent = 0;
     int replaced = 0;
+    List<List<Map<String, Object>>> given = new ArrayList<>();
+    for (Map<String, Object> way : ways(OWNED, "OWN01")) {
+      given.add(List.of(way, map()));
+    }
+    // A query argument does as the client's own parameter.
+    if ("query".equals(CREDIN)) {
+      given.add(List.of(map(), map(CREDNAME, "OWN01")));
+    }
     for (boolean on : new boolean[] {true, false}) {
       for (String state : STATES) {
-        for (Map<String, Object> way : ways(OWNED, "OWN01")) {
+        for (List<Map<String, Object>> way : given) {
           Wire wire = refusing();
-          operate(liveClient(wire, with(way, on ? map() : map("auth", map("active", false)), chained(state))),
-              OWNED, map());
+          ProjectNameSDK client = liveClient(wire,
+              with(way.get(0), on ? map() : map("auth", map("active", false)), chained(state)));
+          operate(client, OWNED, way.get(1));
 
           boolean held = on && !"empty".equals(state);
           boolean bought = held && "token".equals(state);
@@ -2021,6 +2039,9 @@ public class SecretsFeatureTest {
               assertEquals("OWN01", value, which + ": " + call.url + " " + call.headers);
               sent++;
             }
+          }
+          if (!way.get(1).isEmpty()) {
+            assertEquals(!held, registered(client, "OWN01"), which);
           }
         }
       }

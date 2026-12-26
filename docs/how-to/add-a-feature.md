@@ -201,9 +201,11 @@ the generated client, because no case may name an entity that only some
 SDKs have.
 
 Where the feature acts on some operations alone, as `paging` acts on lists,
-name them in an `ops` option with a default in its model. The runner then
-takes both tokens from those operations, and skips the section, by name, in an
-SDK that has none.
+name them in an `ops` option with a default in its model. Where it acts on
+some requests alone, as `cache` acts on a `GET`, name their methods in a
+`methods` option. The runner then takes both tokens from operations that every
+feature of the case acts on. In an SDK that has none it skips the section, by
+name, and it skips a case that needs more of them than the SDK has.
 
 Three conventions matter:
 
@@ -315,8 +317,9 @@ source, no entry in its configuration, and no mention in its README or
 REFERENCE. Generation warns `feature-not-applicable`, naming the target and
 the feature. `feature add` still copies the source it finds for the target,
 so a project that names the feature later needs no second add. Where it
-finds none for a target that does not carry the feature, it says so at info
-level instead of warning that the source is missing.
+finds none for a target that does not carry the feature, or that does not
+provide what the feature needs, it says so at info level instead of warning
+that the source is missing.
 
 `voxgig-sdkgen package check` warns about a name in the map that neither
 the package nor sdkgen defines, since a name with a typo leaves that

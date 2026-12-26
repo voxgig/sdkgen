@@ -137,20 +137,19 @@ defmodule ProjectName.PrepareHeaders do
       cookie_names(sent_cookies(headers, [])) ++ Enum.map(asked, &placed("query", &1))
   end
 
-  # The names a call passes itself: in its headers, in the arguments its
-  # operation declares, and in the query of a direct call or of the path.
+  # The names a call passes itself: in its headers, in the header and cookie
+  # arguments its operation declares, and in the query of a direct call or of
+  # the path. A query argument gives way to the client's credential: the types
+  # name it, so a call may pass a placeholder there.
   @spec own_names(Utility.vmap()) :: [binary()]
   def own_names(ctx) do
     point = S.getprop(ctx, "point")
     direct = S.getprop(S.getprop(ctx, "out"), "direct")
     given = fn kind -> for {_name, wire, val} <- Param.call_args(ctx, kind), val != nil, do: {wire, val} end
-    # The arguments of a GraphQL operation are variables of its body.
-    query = if S.getprop(point, "kind") == "graphql", do: [], else: given.("query")
     cookies = Enum.flat_map(given.("cookie"), fn {wire, val} -> cookie_keep(cookie_pair(wire, val), []) end)
 
     Enum.map(given.("header"), fn {wire, _val} -> placed("header", wire) end) ++
       cookie_names(cookies) ++
-      Enum.map(query, fn {wire, _val} -> placed("query", wire) end) ++
       names_in(S.getpath(ctx, "ctrl.headers"), S.getprop(direct, "query"),
         S.getprop(direct, "path") || S.getprop(point, "orig"))
   end
@@ -217,33 +216,47 @@ defmodule ProjectName.PrepareHeaders do
   end
 
   # A value the caller sends under a scheme's name is a credential: a redirect
-  # to another origin and a cleaned copy drop only what the registry knows.
-  @spec register_caller(Utility.vmap()) :: :ok
-  def register_caller(ctx) do
+  # to another origin and a cleaned copy drop only what the registry knows. A
+  # parameter the call does not pass itself may yet give way to what the secrets
+  # feature resolves, so that feature registers those it leaves.
+  @spec register_caller(Utility.vmap(), [binary()]) :: :ok
+  def register_caller(ctx, own) do
     spec = S.getprop(ctx, "spec")
     headers = S.getprop(spec, "headers")
     names = credential_names(ctx, config_sets(ctx))
+    resolves = O.feature_option(ctx, "secrets", "active") == true
 
-    add = fn where, name, vals ->
-      if placed(where, name) in names do
-        for val <- vals, val != nil, do: Utility.clean_add(ctx, S.stringify(val))
-      end
-    end
-
-    for {key, val} <- H.entries(headers), do: add.("header", key, [val])
-    for {key, val} <- H.entries(S.getprop(spec, "query")), do: add.("query", key, [val])
+    for {key, val} <- H.entries(headers), do: register_named(ctx, names, "header", key, [val])
 
     for {name, val} <- Enum.map(sent_cookies(headers, []), &parted/1),
-        do: add.("cookie", name, [val, unescaped(val)])
+        do: register_named(ctx, names, "cookie", name, [val, unescaped(val)])
 
-    for {name, val} <- path_query(S.getprop(spec, "path")) do
+    for {key, val} <- H.entries(S.getprop(spec, "query")),
+        !resolves or placed("query", key) in own,
+        do: register_named(ctx, names, "query", key, [val])
+
+    register_query(ctx, S.getprop(spec, "path"), S.getprop(spec, "params"))
+  end
+
+  # Registers what the query of a URL or a path carries under a scheme's name.
+  @spec register_query(Utility.vmap(), binary() | nil, Utility.vmap() | nil) :: :ok
+  def register_query(ctx, url, params \\ nil) do
+    names = credential_names(ctx, config_sets(ctx))
+
+    for {name, val} <- path_query(url) do
       case Regex.run(~r/^\{(.*)\}$/, val) do
-        [_, param] -> add.("query", name, [S.getprop(S.getprop(spec, "params"), param)])
-        nil -> add.("query", name, [val, unescaped(val)])
+        [_, param] -> register_named(ctx, names, "query", name, [S.getprop(params, param)])
+        nil -> register_named(ctx, names, "query", name, [val, unescaped(val)])
       end
     end
 
     :ok
+  end
+
+  defp register_named(ctx, names, where, name, vals) do
+    if placed(where, name) in names do
+      for val <- vals, val != nil, do: Utility.clean_add(ctx, S.stringify(val))
+    end
   end
 
   # The caller's cookie pieces with the named cookies removed: a cookie is one

@@ -1271,6 +1271,15 @@ fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
     return pairs.items;
 }
 
+// A server may refuse a content type without a body. A GET, where none does,
+// keeps the client's, and a call that passes a type itself keeps its own.
+fn drop_unused_type(ctx: *Context, spec: *Spec) void {
+    const kind = h.get_str(h.getp(ctx.point, "body"), "kind") orelse "";
+    const bare = ctx.plan == null and h.is_noval(spec.body) and
+        (std.mem.eql(u8, spec.method, "DELETE") or std.mem.eql(u8, kind, "none"));
+    if (bare and !among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
+}
+
 pub fn make_fetch_def_util(ctx: *Context) E!Value {
     const spec = ctx.spec orelse return ctx.fail("fetchdef_no_spec", "Expected context spec property to be defined.");
 
@@ -1280,6 +1289,7 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
 
     const url = try make_url_util(ctx);
     spec.url = url;
+    drop_unused_type(ctx, spec);
 
     const fetchdef = h.omap();
     h.setp(fetchdef, "url", h.vstr(url));
@@ -2084,14 +2094,13 @@ fn names_in(headers: Value, query: Value, path: []const u8) []const []const u8 {
     return names.items;
 }
 
-/// The names a call passes itself: in its headers, in the arguments its
-/// operation declares, and in the query of a direct call or of the path.
+/// The names a call passes itself: in its headers, in the header and cookie
+/// arguments its operation declares, and in the query of a direct call or of
+/// the path. A query argument gives way to the client's credential: the types
+/// name it, so a call may pass a placeholder there.
 pub fn own_names(ctx: *Context) []const []const u8 {
     var own: std.ArrayList([]const u8) = .empty;
-    const graphql = std.mem.eql(u8, h.get_str(ctx.point, "kind") orelse "", "graphql");
-    for ([_][]const u8{ "header", "cookie", "query" }) |where| {
-        // The arguments of a GraphQL operation are variables of its body.
-        if (graphql and std.mem.eql(u8, where, "query")) continue;
+    for ([_][]const u8{ "header", "cookie" }) |where| {
         for (call_args(ctx, where)) |arg| {
             if (h.is_noval(arg.val)) continue;
             if (std.mem.eql(u8, where, "cookie")) {
@@ -2188,29 +2197,41 @@ pub fn drop_caller(ctx: *Context, headers: Value, own: []const []const u8, lacki
 }
 
 /// A value the caller sends under a scheme's name is a credential: a redirect
-/// to another origin and a cleaned copy drop only what the registry knows.
-pub fn register_caller(ctx: *Context) void {
+/// to another origin and a cleaned copy drop only what the registry knows. A
+/// parameter the call does not pass itself may yet give way to what the secrets
+/// feature resolves, so that feature registers those it leaves.
+pub fn register_caller(ctx: *Context, own: []const []const u8) void {
     const spec = ctx.spec orelse return;
     const names = credential_names(ctx, config_sets(ctx));
-    for (h.items_vec(spec.headers)) |kv| register_sent(ctx, names, "header", kv.k, kv.v);
-    for (h.items_vec(spec.query)) |kv| register_sent(ctx, names, "query", kv.k, kv.v);
+    for (h.items_vec(spec.headers)) |kv| register_named(ctx, names, "header", kv.k, &.{kv.v});
     for (parted(sent_cookies(spec.headers, &.{}))) |kv| {
-        register_sent(ctx, names, "cookie", kv.k, kv.v);
-        register_sent(ctx, names, "cookie", kv.k, h.vstr(unescaped(kv.v.string)));
+        register_named(ctx, names, "cookie", kv.k, &.{ kv.v, h.vstr(unescaped(kv.v.string)) });
     }
-    for (path_query(spec.path)) |kv| {
+    const resolves = h.veq(option.feature_option(ctx, "secrets", "active"), h.vbool(true));
+    for (h.items_vec(spec.query)) |kv| {
+        if (!resolves or among(placed("query", kv.k), own)) register_named(ctx, names, "query", kv.k, &.{kv.v});
+    }
+    register_query(ctx, spec.path, spec.params);
+}
+
+/// Registers what the query of a URL or a path carries under a scheme's name.
+pub fn register_query(ctx: *Context, url: []const u8, params: Value) void {
+    const names = credential_names(ctx, config_sets(ctx));
+    for (path_query(url)) |kv| {
         const value = kv.v.string;
         if (std.mem.startsWith(u8, value, "{") and std.mem.endsWith(u8, value, "}")) {
-            register_sent(ctx, names, "query", kv.k, h.getp(spec.params, value[1 .. value.len - 1]));
-            continue;
+            register_named(ctx, names, "query", kv.k, &.{h.getp(params, value[1 .. value.len - 1])});
+        } else {
+            register_named(ctx, names, "query", kv.k, &.{ kv.v, h.vstr(unescaped(value)) });
         }
-        register_sent(ctx, names, "query", kv.k, kv.v);
-        register_sent(ctx, names, "query", kv.k, h.vstr(unescaped(value)));
     }
 }
 
-fn register_sent(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, value: Value) void {
-    if (!h.is_noval(value) and among(placed(where, name), names)) clean_add_util(ctx, h.stringify(value));
+fn register_named(ctx: *Context, names: []const []const u8, where: []const u8, name: []const u8, values: []const Value) void {
+    if (!among(placed(where, name), names)) return;
+    for (values) |value| {
+        if (!h.is_noval(value)) clean_add_util(ctx, h.stringify(value));
+    }
 }
 
 fn keyLessThan(_: void, a: []const u8, b: []const u8) bool {
@@ -2261,18 +2282,13 @@ pub fn prepare_body_util(ctx: *Context) E!Value {
         const fields = h.getp(ctx.point, "fields");
         if (fields == .array and fields.array.data.items.len != 0) body = match_body(ctx, fields);
     }
-    return if (std.mem.eql(u8, kind, "none")) undeclared_body(ctx, body) else body;
+    return if (std.mem.eql(u8, kind, "none")) undeclared_body(body) else body;
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-fn undeclared_body(ctx: *Context, body: Value) Value {
-    if (!h.is_empty(body)) return body;
-    if (ctx.spec) |spec| {
-        if (!among(placed("header", "content-type"), own_names(ctx))) drop_headers(spec.headers, &.{"content-type"});
-    }
-    return h.vnull();
+// more than the operation's arguments.
+fn undeclared_body(body: Value) Value {
+    return if (h.is_empty(body)) h.vnull() else body;
 }
 
 // A list, load or remove routed to a method with a body sends the match

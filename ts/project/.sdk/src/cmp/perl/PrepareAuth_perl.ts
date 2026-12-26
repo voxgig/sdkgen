@@ -245,7 +245,6 @@ $REGISTRY{prepare_auth} = sub {
   my $lone = 1 == @schemes ? 1 : 0;
   my $off = ${Name}Helpers::is_false(${Name}Option::option($ctx, $OPTION->{'auth.active'})) ? 1 : 0;
   my %own = map { ($_ => 1) } own_names($ctx);
-  register_caller($ctx);
 
   # A client with auth switched off sends no credential, and is marked
   # before its set is read.
@@ -290,6 +289,7 @@ $REGISTRY{prepare_auth} = sub {
     delete $spec->{query}{$_} for drop_caller($ctx, $spec->{headers}, [keys %own], \\@lacking);
   }
   # What the caller set carries, read before the credentials go in.
+  register_caller($ctx, keys %own);
   my %carried = map { ($_ => 1) } sent_names($ctx);
   $place->($ctx, $_->[0]{where}, $_->[0]{name}, $_->[1]) for @sends;
 

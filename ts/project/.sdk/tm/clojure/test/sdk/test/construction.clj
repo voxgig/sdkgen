@@ -94,12 +94,16 @@
   (when-let [feature (resolver (client/options (client/make-sdk (t/at-path (with-off (vs/jm "base" keyless-base))))))]
     (str "keyless: skipped, the " feature " feature resolves the credential")))
 
+;; The first of the servers the tests declare, by the name this SDK's own has
+;; where it requires one.
+(def ^:private NAMED (or (:example (core/OPTION "server.name")) "production"))
+
 (defn- probe-config []
   (vs/jm "main" (vs/jm "name" "Probe")
          "feature" (vs/jm "secrets" (vs/jm) "test" (vs/jm))
          "options" (t/at-path (vs/jm "base" "https://{region}.api.example.test"
                                      "server" (vs/jm "variable" (vs/jm "region" "eu"))))
-         "servers" (vs/jt (vs/jm "name" "production" "url" "https://{region}.api.example.test"
+         "servers" (vs/jt (vs/jm "name" NAMED "url" "https://{region}.api.example.test"
                                  "variables" (vs/jm "region" "eu"))
                           (vs/jm "name" "sandbox" "url" "https://sandbox.example.test"))
          "credential" (apply vs/jt (scheme-bound))))
@@ -124,12 +128,15 @@
     [(core/u-make-options ctx) ctx]))
 
 ;; make-options over a config of the test's own, the options placed where this
-;; SDK sets them, unless given as they stand. Returns [options ctx].
+;; SDK sets them, unless given as they stand. A base or a scheme filled in here
+;; would replace the config's. Returns [options ctx].
 (defn- construct
   ([options] (construct options nil false))
   ([options cfg] (construct options cfg false))
   ([options cfg given]
-   (let [[opts ctx] (made (if given options (t/at-path options)) (or cfg (probe-config)))]
+   (let [[opts ctx] (made (if given options
+                            (t/filled (t/as-given options) (t/path-of "base") (t/path-of "auth.scheme")))
+                          (or cfg (probe-config)))]
      [(t/at-home opts) ctx])))
 
 (defn- refusal
@@ -475,7 +482,7 @@
   (t/run-check rec "construction-chooses-a-server"
     (fn []
       (doseq [[opts base label] [[(vs/jm "server" (vs/jm "name" "sandbox")) "https://sandbox.example.test" "a name"]
-                                 [(vs/jm "server" (vs/jm "name" "production")) "https://eu.api.example.test" "a templated name"]
+                                 [(vs/jm "server" (vs/jm "name" NAMED)) "https://eu.api.example.test" "a templated name"]
                                  [(vs/jm "server" (vs/jm "name" "sandbox") "base" "http://localhost:9000")
                                   "http://localhost:9000" "base wins"]
                                  [(vs/jm) "https://eu.api.example.test" "no server"]
@@ -483,7 +490,7 @@
                                   "https://us.api.example.test" "its variables"]]]
         (t/is-eq (vs/getprop (first (construct (with-off opts))) "base") base (str "server: " label)))
       (refusal (with-off (vs/jm "server" (vs/jm "name" "prod"))) "server_unknown" "an unknown server"
-               ["'prod'" "production, sandbox"])
+               ["'prod'" (str NAMED ", sandbox")])
       (refusal (with-off (vs/jm "server" (vs/jm "name" 5))) "options_invalid" "a server name of another type"
                [(t/path-of "server.name")])))
 
@@ -577,7 +584,7 @@
             names (vec (remove #{"test"} (distinct (keep :feature required))))
             at (fn [name] (t/path-of (str "feature." name ".active")))
             given (fn [on testmode]
-                    (let [opts (t/at-path (with-off (vs/jm "base" "https://required.example.test")))]
+                    (let [opts (t/as-given (with-off (vs/jm "base" "https://required.example.test")))]
                       (doseq [name on] (t/place opts (at name) true))
                       (when testmode (t/place opts (:path (core/OPTION "test.active")) true))
                       opts))
@@ -650,7 +657,7 @@
         (t/is-eq (listed-at (first (construct (with-off (vs/jm "clean" (vs/jm "keys" (vs/jt "k")))))) "clean.keys")
                  ["k"] "a clean list replaces its default")
         (.putAll ^java.util.Map (vs/getprop cfg "options")
-                 ^java.util.Map (t/at-path (vs/jm "allow" (vs/jm "method" (vs/jt "GET" "POST" "PUT")))))
+                 ^java.util.Map (t/as-given (vs/jm "allow" (vs/jm "method" (vs/jt "GET" "POST" "PUT")))))
         (t/is-eq (listed-at (first (construct (with-off (vs/jm "allow" (vs/jm "method" (vs/jt "DELETE")))) cfg))
                             "allow.method")
                  ["DELETE"] "a list replaces the project's own")
@@ -676,7 +683,7 @@
                           (t/place (t/path-of "base") keyless-base)
                           (t/place path (vs/jm))
                           (t/place (t/path-of "auth.active") false))
-                opts (client/options (client/make-sdk given))]
+                opts (client/options (client/make-sdk (t/filled given)))]
             (doseq [e typed :when (str/starts-with? (:path e) (str path "."))]
               (t/is-deep (t/walk opts (:path e)) (:default e) (str "an empty " path ": " (:path e))))))
         (doseq [opts cases]
@@ -975,7 +982,7 @@
 
   ;; What a call passes under a name, itself or as its operation's argument, goes
   ;; out in place of the client's and of the credential, and the call is not
-  ;; changed.
+  ;; changed. A query argument gives way to the credential, and is then no secret.
   (t/run-check rec "construction-what-a-call-passes-replaces-the-clients-whatever-a-headers-case"
     (fn []
       (let [first-set (first (sets))
@@ -991,12 +998,14 @@
                       passed (t/shown-way call)
                       got (apply directly options call)
                       label (str passed ": " (pr-str (:wire got)))
-                      {wire :wire} (answer-401 options scheme (vs/jm (t/sent-as scheme) "CALL01"))]]
+                      {wire :wire :as argued} (answer-401 options scheme (vs/jm (t/sent-as scheme) "CALL01"))
+                      yields (and (= 2 i) (= "query" (t/where-of scheme)))]]
           (t/is-eq (carried (:wire got) scheme) "CALL01" label)
           (t/is-eq (t/shown-way call) passed (str label ": the call was changed"))
           (t/is-true (or (zero? i) (registered? got "CALL01")) (str label ": went out unregistered"))
-          (t/is-eq (carried wire scheme) "CALL01" (str "an argument: " (pr-str wire)))
-          (swap! sent + 2))
+          (t/is-eq (carried wire scheme) (if yields "KEYED01" "CALL01") (str "an argument: " (pr-str wire)))
+          (t/is-true (not (and yields (registered? argued "CALL01"))) "what gave way was registered")
+          (swap! sent + (if yields 1 2)))
         (println (str "call: what a call passed went out " @sent " time(s)")))))
 
   ;; In a set of several, what the caller sets stands in for the scheme it names

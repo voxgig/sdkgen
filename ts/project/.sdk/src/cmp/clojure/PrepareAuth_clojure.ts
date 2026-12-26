@@ -162,7 +162,6 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
             lone (= 1 (count schemes))
             off (false? (option ctx (OPTION "auth.active")))
             own (own-names ctx)]
-        (register-caller! ctx)
         (let [lack (fn [tally scheme feature]
                      (-> tally (assoc :marked true) (update :lacking conj scheme) (update :feature #(or % feature))))
               ;; A client with auth switched off sends no credential, and is
@@ -200,6 +199,7 @@ ${spec.basic ? `  ;; HTTP Basic joins the user and the password, base64-encoded.
                   (doseq [name (drop-caller! ctx (oget spec :headers) own lacking)]
                     (vs/delprop (oget spec :query) name)))
               ;; What the caller set carries, read before the credentials go in.
+              _ (register-caller! ctx own)
               carried (sent-names ctx)]
           (doseq [[where name value] sends] (auth-place! ctx where name value))
           (when marked (credential-mark! ctx authset lacking carried feature))

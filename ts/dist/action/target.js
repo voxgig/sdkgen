@@ -20,7 +20,6 @@ const dryrun_1 = require("../helpers/dryrun");
 const stdrep_1 = require("../helpers/stdrep");
 const junk_1 = require("../helpers/junk");
 const definition_1 = require("../helpers/definition");
-const aontu_1 = require("aontu");
 const types_1 = require("../types");
 const utility_1 = require("../utility");
 const featureSource_1 = require("../helpers/featureSource");
@@ -444,13 +443,7 @@ function readTargetFeature(ctx$, tfolder, torigname, tname) {
     };
 }
 function compiledTargetFeature(fs, path, name) {
-    const errs = [];
-    const src = (0, definition_1.migrateIncludes)(fs.readFileSync(path, 'utf8'));
-    const model = new aontu_1.Aontu().generate(src, { path, errs });
-    if (0 < errs.length) {
-        throw new Error(errs.map((e) => e.msg || String(e)).join('\n'));
-    }
-    const feature = model?.main?.[types_1.KIT]?.target?.[name]?.feature ?? {};
+    const feature = (0, definition_1.compileDefinition)(fs, path)?.main?.[types_1.KIT]?.target?.[name]?.feature ?? {};
     return {
         trim: false !== feature.trim,
         fullset: Array.isArray(feature.fullset) ? feature.fullset : [],

@@ -146,21 +146,21 @@ public static partial class SdkUtility
         return names;
     }
 
-    // The names a call passes itself: in its headers, in the arguments its
-    // operation declares, and in the query of a direct call or of the path.
+    // The names a call passes itself: in its headers, in the header and cookie
+    // arguments its operation declares, and in the query of a direct call or of
+    // the path. A query argument gives way to the client's credential: the types
+    // name it, so a call may pass a placeholder there.
     internal static List<string> OwnNames(Context ctx)
     {
         ctx.Out.TryGetValue("direct", out var direct);
         var own = NamesIn(ctx.Ctrl?.Headers ?? new Dictionary<string, object?>(),
             Copied(StructUtils.GetProp(direct, "query")),
             StructUtils.GetProp(direct, "path") ?? StructUtils.GetProp(ctx.Point, "orig"));
-        // The arguments of a GraphQL operation are variables of its body.
-        var graphql = "graphql".Equals(StructUtils.GetProp(ctx.Point, "kind"));
-        foreach (var place in new[] { "header", "cookie", "query" })
+        foreach (var place in new[] { "header", "cookie" })
         {
             foreach (var arg in CallArgs(ctx, place))
             {
-                if (null == arg.Val || (graphql && "query" == place))
+                if (null == arg.Val)
                 {
                     continue;
                 }
@@ -226,42 +226,63 @@ public static partial class SdkUtility
         return GoneFrom("query");
     }
 
-    // A value the caller sends under a scheme's name is a credential: a redirect
-    // to another origin and a cleaned copy drop only what the registry knows.
-    private static void RegisterCaller(Context ctx)
+    private static void RegisterNamed(Context ctx, List<string> names, string place, string name,
+        params object?[] values)
     {
-        var spec = ctx.Spec!;
-        var names = CredentialNames(ctx, ConfigSets(ctx));
-        void Add(string place, string name, object? value)
+        if (!names.Contains(Placed(place, name)))
         {
-            if (null != value && names.Contains(Placed(place, name)))
+            return;
+        }
+        foreach (var value in values)
+        {
+            if (null != value)
             {
                 ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(value));
             }
         }
+    }
+
+    // A value the caller sends under a scheme's name is a credential: a redirect
+    // to another origin and a cleaned copy drop only what the registry knows. A
+    // parameter the call does not pass itself may yet give way to what the secrets
+    // feature resolves, so that feature registers those it leaves.
+    private static void RegisterCaller(Context ctx, List<string> own)
+    {
+        var spec = ctx.Spec!;
+        var names = CredentialNames(ctx, ConfigSets(ctx));
         foreach (var kv in spec.Headers)
         {
-            Add("header", kv.Key, kv.Value);
-        }
-        foreach (var kv in spec.Query)
-        {
-            Add("query", kv.Key, kv.Value);
+            RegisterNamed(ctx, names, "header", kv.Key, kv.Value);
         }
         foreach (var cookie in SentCookies(spec.Headers, new List<string>()))
         {
             var (name, value) = Parted(cookie);
-            Add("cookie", name, value);
-            Add("cookie", name, Uri.UnescapeDataString(value));
+            RegisterNamed(ctx, names, "cookie", name, value, Uri.UnescapeDataString(value));
         }
-        foreach (var (name, value) in PathQuery(spec.Path))
+        var resolves = SdkOption.FeatureOption(ctx, "secrets", "active") is true;
+        foreach (var kv in spec.Query)
+        {
+            if (!resolves || own.Contains(Placed("query", kv.Key)))
+            {
+                RegisterNamed(ctx, names, "query", kv.Key, kv.Value);
+            }
+        }
+        RegisterQuery(ctx, spec.Path, spec.Params);
+    }
+
+    // Registers what the query of a URL or a path carries under a scheme's name.
+    internal static void RegisterQuery(Context ctx, string url, Dictionary<string, object?>? args = null)
+    {
+        var names = CredentialNames(ctx, ConfigSets(ctx));
+        foreach (var (name, value) in PathQuery(url))
         {
             if (value.StartsWith("{", StringComparison.Ordinal) && value.EndsWith("}", StringComparison.Ordinal))
             {
-                Add("query", name, StructUtils.GetProp(spec.Params, value.Substring(1, value.Length - 2)));
+                RegisterNamed(ctx, names, "query", name,
+                    StructUtils.GetProp(args, value.Substring(1, value.Length - 2)));
                 continue;
             }
-            Add("query", name, value);
-            Add("query", name, Uri.UnescapeDataString(value));
+            RegisterNamed(ctx, names, "query", name, value, Uri.UnescapeDataString(value));
         }
     }
 

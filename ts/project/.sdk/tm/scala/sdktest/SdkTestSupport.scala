@@ -131,8 +131,12 @@ object SdkTestSupport {
       .map(e => if (back) (e.path, e.home) else (e.home, e.path))
       .sortBy(m => -m._1.split("\\.").length)
 
-  // Options a test writes at the generator's paths, at this SDK's model paths.
-  def atPath(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_PATH)
+  // Options a test writes at the generator's paths, at this SDK's model paths,
+  // with each one this SDK requires that the test leaves out.
+  def atPath(opts: JMap[String, Object]): JMap[String, Object] = filled(asGiven(opts))
+
+  // The same with nothing added: for a test whose subject is an option left out.
+  def asGiven(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_PATH)
 
   // Options this SDK hands back, where the generator sets them.
   def atHome(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_HOME)
@@ -319,9 +323,56 @@ object SdkTestSupport {
   private val ABSENT = new Object()
 
   // Deepest first, each value leaves the maps it emptied and merges into a map
-  // already at its new path. A feature list is moved as the map it names.
-  private def moved(opts: JMap[String, Object], moves: List[(String, String)]): JMap[String, Object] = {
-    if (moves.isEmpty || opts == null) return opts
+  // already at its new path.
+  private def moved(opts: JMap[String, Object], moves: List[(String, String)]): JMap[String, Object] =
+    if (moves.isEmpty || opts == null) opts
+    else changed(opts) { out =>
+      for ((from, to) <- moves) {
+        val v = take(out, from.split("\\.", -1))
+        if (v ne ABSENT) put(out, to.split("\\.", -1), v)
+      }
+    }
+
+  // The options the model requires, each with the value a test that leaves it out gives.
+  private lazy val ASKED: List[(String, OptionEntry)] =
+    ENTRIES.filter { case (_, entry) => entry.example != null }.sortBy(_._2.slot)
+
+  // Options at their paths, with the example of each required one a live client
+  // lacks: a feature's only where they, or the model, turn the feature on, and
+  // for the scheme the set their own credential chooses.
+  def filled(opts: JMap[String, Object]): JMap[String, Object] =
+    if (ASKED.isEmpty) opts
+    else changed(if (opts == null) om() else opts) { out =>
+      val mocked = List("test.active", "feature.test.active").exists(id =>
+        java.lang.Boolean.TRUE == OptionUtility.walk(out, pathOf(id)))
+      if (!mocked) ASKED.foreach { case (id, entry) =>
+        if (vacant(out, entry.path.split("\\.", -1).toList) &&
+            (entry.feature == null || turnedOn(out, entry.feature))) {
+          val set = if ("auth.scheme" == id) setOf(out) else null
+          put(out, entry.path.split("\\.", -1), (if (set == null) null else set.get("name")) match {
+            case name: String if name.nonEmpty => name
+            case _ => copy(entry.example)
+          })
+        }
+      }
+    }
+
+  // Whether a value put at these keys would replace none.
+  private def vacant(node: Object, keys: List[String]): Boolean = (node, keys) match {
+    case (m: JMap[_, _], key :: rest) =>
+      !m.containsKey(key) || vacant(m.asInstanceOf[JMap[String, Object]].get(key), rest)
+    case _ => false
+  }
+
+  private def turnedOn(opts: JMap[String, Object], name: String): Boolean = {
+    val path = pathOf("feature." + name + ".active")
+    val own = OptionUtility.walk(opts, path)
+    java.lang.Boolean.TRUE ==
+      (if (own != null) own else OptionUtility.walk(ProjectNameSDK.testSDK().options(), path))
+  }
+
+  // A copy of options, changed while a feature list is the map it names.
+  private def changed(opts: JMap[String, Object])(change: JMap[String, Object] => Unit): JMap[String, Object] = {
     val out = copy(opts).asInstanceOf[JMap[String, Object]]
     val list = out.get("feature") match {
       case l: JList[_] => l.asInstanceOf[JList[Object]]
@@ -336,10 +387,7 @@ object SdkTestSupport {
       })
       out.put("feature", fmap)
     }
-    for ((from, to) <- moves) {
-      val v = take(out, from.split("\\.", -1))
-      if (v ne ABSENT) put(out, to.split("\\.", -1), v)
-    }
+    change(out)
     if (list != null) {
       val fmap = Option(Helpers.toMapAny(out.get("feature"))).getOrElse(new LinkedHashMap[String, Object]())
       val rebuilt = new ArrayList[Object]()

@@ -5,6 +5,7 @@ type OptionRecord = {
     was: string[];
     type?: any;
     default?: any;
+    example?: any;
     required: boolean;
     secret: boolean;
     group: string;
@@ -51,6 +52,7 @@ type OptionEntry = {
     unused?: string;
     earlier?: Earlier;
     default?: any;
+    example?: any;
     feature?: string;
     key?: string;
 };
@@ -68,6 +70,8 @@ declare function recordSpec(rec: OptionRecord): any;
 declare function featureRecords(feat: any): OptionRecord[];
 declare function memberAt(map: any, key: string): any;
 declare function modelText(keys: string[]): string;
+declare function exampleOf(rec: OptionRecord, named?: any): any;
+declare function unset(val: any): boolean;
 declare function activeFeatures(kit: any): Record<string, any>;
 declare function resolveOptions(model: any): {
     records: OptionRecord[];
@@ -83,4 +87,4 @@ declare function schemeSlots(kit: any): Set<string>;
 declare function shippedPath(id: string): string;
 declare function placeDefaults(records: OptionRecord[], options: any, feature: Record<string, any>, target?: string): Map<string, any>;
 export type { AdoptedOption, OptionEntry, OptionRecord, };
-export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, memberAt, modelText, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, startingOptions, tableEntries, };
+export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, exampleOf, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, memberAt, modelText, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, startingOptions, unset, tableEntries, };

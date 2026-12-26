@@ -1436,6 +1436,52 @@ main: kit: flow: ${flow}: {
 }
 
 
+// An API whose key is a required parameter of each route, by the name `my_key`.
+function keyedRoutes(place: string, name: string): string {
+  const arg = (k: string, n: string, or: string) =>
+    `{ k: "${k}", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
+  const point = (m: string, o: string, more = '') => {
+    const names = [...o.matchAll(/\{(\w+)\}/g)].map((found) => found[1])
+    const segs = o.split('/').filter((s) => '' !== s)
+      .map((s) => s.startsWith('{') ? `{ var: "${s.slice(1, -1)}" }` : `{ lit: "${s}" }`)
+    return `{
+      g: { params: [ ${names.map((n) => arg('param', n, n)).join(' ')} ], ${place}: [ ${arg(place, 'my_key', name)} ] }
+      m: "${m}", o: "${o}", s: [ ${segs.join(' ')} ]${more}
+      q: { exist: ${JSON.stringify([...names, 'my_key'])} }
+      t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  }
+  const scheme = `in: "${place}", name: "${name}"`
+  return entityOnly(`
+main: kit: config: auth: { active: true, prefix: "", ${scheme} }
+main: kit: info: security: { type: "apiKey", ${scheme} }
+
+main: kit: entity: book: {
+  alias: field: {}
+  name: "book"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: true, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ ${point('POST', '/books', ', bf: ["title"]')} ] }
+    list: { name: "list", points: [ ${point('GET', '/authors/{author_id}/books')} ${point('GET', '/books')} ] }
+    load: { name: "load", points: [ ${point('GET', '/books/{id}')} ] }
+  }
+}
+
+main: kit: flow: BasicBookFlow: {
+  entity: "book", kind: "basic", name: "BasicBookFlow"
+  step: [
+    { o: "create", i: { ref: "book_ref01" } }
+    { o: "list", i: { ref: "book_ref01" } }
+    { o: "load", i: { ref: "book_ref01", srcdatavar: "book_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`)
+}
+
+
 // A list-only entity on one route whose points each require one of the given query parameters.
 function selectorList(name: string, selectors: string[]): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
@@ -2188,6 +2234,47 @@ function entityOnly(source: string, ...kept: string[]): string {
 }
 
 
+// Entities a data consumer reaches only by what the API requires: a list and a load beneath
+// a parent, a query argument whose name an accessor keeps for itself, one whose name is no
+// Python identifier, one name for a table and its record, and a number id found by a text.
+const ASKED_MODEL = [
+  { name: 'abode', list: '/org/{org_id}/abode', load: '/org/{org_id}/abode/{id}', query: ['limit', 'page[size]'] },
+  { name: 'pilot', load: '/pilot/{id}', id: '`$INTEGER`' },
+  { name: 'series', list: '/series', load: '/series/{id}' },
+].map(({ name, list, load, query, id }: Record<string, any>) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const op = (opname: string, path: string, asked: string[]) => {
+    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => m[1])
+    return `
+  op: ${opname}: { name: "${opname}", points: [ {
+    g: {
+      params: [${params.map((n) => `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`", ex: "x01" }`).join(', ')}]
+      query: [${asked.map((n) => `{ k: "query", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`" }`).join(', ')}]
+    }
+    q: { exist: [${[...params, ...asked].map((n) => `"${n}"`).join(', ')}] }
+    m: "GET", o: "${path}"
+    s: [${path.slice(1).split('/').map((s) => s.startsWith('{') ? `{ var: "${s.slice(1, -1)}" }` : `{ lit: "${s}" }`).join(', ')}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }`
+  }
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+    "facts": { h: 'Facts', n: "facts", r: false, t: "\`$OBJECT\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "${id ?? '`$STRING`'}" }
+    "ready": { h: 'Ready', n: "ready", r: false, t: "\`$BOOLEAN\`" }
+  }${null == list ? '' : op('list', list, query ?? [])}${op('load', load, [])}
+}
+
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}).join('')
+
+
 // Calls the runtime refuses when made bare: moon lists and loads under its
 // planet, and every list route of signal is an action.
 const ROUTING_MODEL = `
@@ -2502,6 +2589,19 @@ main: kit: info: servers: [{ url: 'https://{tenant}.example.test/{region}', vari
 // Basic declared with the key in the query, where no runtime reads a secret.
 const BASIC_QUERY = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'query', name: 'api_key' }
+`
+
+const REQUIRED_OPTIONS = `
+main: kit: option: {
+  'limit.buffer': required: true
+  ratio: { type: '\`$NUMBER\`', required: true, example: 0.5 }
+  region: { type: '\`$STRING\`', required: true, example: 'eu-west-1' }
+  sandbox: { type: '\`$BOOLEAN\`', required: true }
+  shard: { type: '\`$INTEGER\`', required: true }
+  span: { type: { from: '\`$STRING\`', count: '\`$INTEGER\`' }, required: true }
+  tags: { type: '\`$MAP\`', required: true }
+  zones: { type: '\`$LIST\`', required: true, example: ['west', { name: 'east', weight: 2 }] }
+}
 `
 
 // Named to sort before every other entity, and only created.
@@ -3370,6 +3470,7 @@ export {
   rubyEnv,
   pythonEnv,
   API_MODEL,
+  ASKED_MODEL,
   CREATELESS_ENTITY,
   STEPLESS_ENTITY,
   ROUTING_MODEL,
@@ -3392,6 +3493,7 @@ export {
   directDiscovery,
   DISCOVERY_ENTITIES,
   listOnly,
+  keyedRoutes,
   selectorList,
   selectorLoad,
   embeddedLoad,
@@ -3434,6 +3536,7 @@ export {
   DOC_MODELS,
   BASIC_TEMPLATED,
   BASIC_QUERY,
+  REQUIRED_OPTIONS,
   OWNED_TARGET,
   OPLESS_ENTITY,
   CREATE_ONLY_ENTITY,

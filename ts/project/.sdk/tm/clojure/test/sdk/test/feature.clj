@@ -266,6 +266,8 @@
     (when reopen? (.put ^java.util.Map fd "reopen" fresh))
     [((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd) (count @calls)]))
 
+(def ^:dynamic *reqdata* ["title" "t"])
+
 ;; The validate feature's PreSpec, given what the lift left: a spec where
 ;; `audio` is a string, as the model types a binary field.
 (defn- validate-lifted [sources & kvs]
@@ -279,7 +281,7 @@
                                                                           "title" (str tick "$STRING" tick)
                                                                           "audio" (str tick "$STRING" tick))))))
     (let [ctx (core/make-context (vs/jm "opname" "create" "entity" (fake-entity "episode") "ctrl" (vs/jm)
-                                        "reqdata" (vs/jm "title" "t") "reqmatch" (vs/jm)) (:rootctx h))]
+                                        "reqdata" (apply vs/jm *reqdata*) "reqmatch" (vs/jm)) (:rootctx h))]
       (core/oset! ctx :sources sources)
       ((get @f "PreSpec") ctx)
       [(core/out-get ctx "spec") @seen])))
@@ -412,6 +414,21 @@
              (let [[err _] (validate-lifted {})]
                (t/is-eq (:code err) "validate_failed" "required")
                (t/is-true (str/includes? (:msg err) "audio") (:msg err))))))
+
+  (check "validate-tells-its-callback-of-a-wrong-file-once-and-masked" "validate"
+         (fn []
+           (doseq [mode ["throw" "report"]
+                   [title n] [["t" 1] [5 2]]]
+             (let [told (atom [])
+                   [err _] (binding [*reqdata* ["title" title "password" "hunter22"]]
+                             (validate-lifted {"audio" 7} "mode" mode
+                                              "onInvalid" (fn [rec] (swap! told conj rec))))
+                   rec (first @told)]
+               (t/is-eq (nil? err) (= "report" mode) mode)
+               (t/is-eq (count @told) 1 mode)
+               (t/is-eq (count (mget rec "errs")) n mode)
+               (t/is-true (str/includes? (str (first (mget rec "errs"))) "audio to be file content") mode)
+               (t/is-eq (mget (mget rec "data") "password") "[redacted]" mode)))))
 
   (check "the-lift-refuses-a-source-in-a-field-not-declared-binary" nil
          (fn []

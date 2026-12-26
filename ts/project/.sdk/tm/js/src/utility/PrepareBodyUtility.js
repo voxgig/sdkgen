@@ -1,6 +1,5 @@
 const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
 const { RAW_BODY, isRawRequest, isRawValue } = require('./MediaUtility')
-const { dropHeaders, ownNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
@@ -51,20 +50,14 @@ function prepareBody(ctx) {
 
 
 // The definition declares no body, so one goes out only where the call gives more
-// than the operation's arguments. Without one, no content type is left to declare it.
+// than the operation's arguments.
 /**
  * @param {Context} ctx
  * @param {any} body
  * @returns {any}
  */
 function undeclaredBody(ctx, body) {
-  if (isRawValue(body) || !ctx.utility.struct.isempty(body)) {
-    return body
-  }
-  if (!ownNames(ctx).includes(placed('header', 'content-type'))) {
-    dropHeaders(ctx.spec?.headers, ['content-type'])
-  }
-  return undefined
+  return isRawValue(body) || !ctx.utility.struct.isempty(body) ? body : undefined
 }
 
 

@@ -1856,24 +1856,35 @@ class FeatureTest < Minitest::Test
     skip_unless_feature("validate")
     h = harness([])
     seen = []
-    run = ->(sources, strict = false) {
+    run = ->(sources, options = {}, reqdata = { "title" => "t" }) {
       v = ProjectNameFeatures.make_feature("validate")
-      v.init(h.rootctx, { "active" => true, "strict" => strict, "onInvalid" => ->(x) { seen << x } })
-      v.instance_variable_set(:@spec, strict ? v._close(VALIDATE_SPEC) : VALIDATE_SPEC)
+      v.init(h.rootctx, { "active" => true, "onInvalid" => ->(x) { seen << x } }.merge(options))
+      v.instance_variable_set(:@spec, options["strict"] ? v._close(VALIDATE_SPEC) : VALIDATE_SPEC)
       ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
-        "reqdata" => { "title" => "t" } }, h.rootctx)
+        "reqdata" => reqdata }, h.rootctx)
       ctx.sources = sources
       v.PreSpec(ctx)
     }
     src = ProjectNameBinary.bytes("RIFF-CONTENT", { "type" => "audio/wav" })
     assert_nil run.call({ "audio" => src })
-    assert_nil run.call({ "audio" => src }, true)
+    assert_nil run.call({ "audio" => src }, { "strict" => true })
     assert_nil run.call({ "audio" => [src, "\x00\x01".b, "text"] })
     bad = run.call({ "audio" => 7 })
     assert_equal "validate_failed", bad.code
     assert_match(/audio to be file content/, bad.message)
     assert_match(/audio/, run.call({}).message)
     refute_includes JSON.generate(seen), "RIFF-CONTENT"
+
+    %w[throw report].each do |mode|
+      { "t" => 1, 5 => 2 }.each do |title, count|
+        seen.clear
+        out = run.call({ "audio" => 7 }, { "mode" => mode }, { "title" => title, "password" => "hunter22" })
+        assert_equal mode == "report", out.nil?
+        assert_equal [count], seen.map { |r| r["errs"].length }, mode
+        assert_match(/audio to be file content/, seen[0]["errs"][0])
+        assert_equal "[redacted]", seen[0]["data"]["password"]
+      end
+    end
 
     ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
       "reqdata" => { "title" => src },

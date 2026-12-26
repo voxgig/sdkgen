@@ -1479,7 +1479,7 @@ class ProjectNameSecretsTest extends TestCase
                 // The scheme the stub reads, which a refresh value alone would not
                 // choose where a scheme of its own holds it.
                 $scheme = ProjectNameSecretsWire::scheme();
-                if (null !== $scheme) {
+                if ('' !== ($scheme['name'] ?? '')) {
                     $opts['auth'] = ['scheme' => $scheme['name']];
                 }
                 if ($adopt) {
@@ -1913,6 +1913,13 @@ ROUTER;
         return [$wire, $this->secretsClient($wire, array_merge($sdkopts, $held, ['feature' => $feature]))];
     }
 
+    // Whether a value that went out as a credential is one the cleaned copies mask.
+    private static function registered($client, string $value): bool
+    {
+        $cleaned = ($client->get_utility()->clean)($client->get_root_ctx(), ['probe' => $value]);
+        return !str_contains((string)json_encode($cleaned), $value);
+    }
+
     // An operation that declares the scheme's name as an argument, which its match
     // gives or not, through the steps it takes to its response.
     private function operate($client, array $scheme, array $match = []): void
@@ -1943,10 +1950,13 @@ ROUTER;
                 foreach ($calls as $call) {
                     $client->direct($call + ['path' => '/thing']);
                 }
-                $this->operate($client, self::owned(), [$name => 'OWN01']);
+                // A query argument is not the call's own.
+                if ('query' !== $where) {
+                    $this->operate($client, self::owned(), [$name => 'OWN01']);
+                }
 
                 $this->assertSame([], $wire->token(), $state . ': a token was bought');
-                $this->assertCount(3, $wire->api(), $state . ': a refusal was retried');
+                $this->assertCount('query' === $where ? 2 : 3, $wire->api(), $state . ': a refusal was retried');
                 $own += count($wire->api());
                 foreach ($wire->api() as $call) {
                     $this->assertSame('OWN01', self::carried($call, self::owned()), $state . ': ' . json_encode($way));
@@ -1961,16 +1971,20 @@ ROUTER;
     public function testWhatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse(): void
     {
         $sent = $replaced = 0;
-        $ways = self::ways(self::owned(), 'OWN01');
+        $ways = array_map(fn ($way) => [$way, []], self::ways(self::owned(), 'OWN01'));
+        // A query argument does as the client's own parameter.
+        if ('query' === self::whereOf(self::owned())) {
+            $ways[] = [[], [self::nameOf(self::owned()) => 'OWN01']];
+        }
         foreach ([[], ['auth' => self::OFF]] as $auth) {
             foreach (['option', 'empty', 'key', 'token'] as $state) {
-                foreach ($ways as $way) {
+                foreach ($ways as [$way, $match]) {
                     [$wire, $client] = $this->chained($state, array_merge($auth, $way));
-                    $this->operate($client, self::owned());
+                    $this->operate($client, self::owned(), $match);
 
                     $held = [] === $auth && 'empty' !== $state;
                     $refused = $held && 'token' === $state;
-                    $which = json_encode($auth) . ' ' . $state . ': ' . json_encode($way);
+                    $which = json_encode([$auth, $state, $way, $match]);
                     $this->assertCount($refused ? 2 : 0, $wire->token(), $which);
                     $this->assertCount($refused ? 2 : 1, $wire->api(), $which);
                     $pass = 'option' === $state ? 'PASS01' : '';
@@ -1980,6 +1994,7 @@ ROUTER;
                         $this->assertSame($value, self::carried($call, self::owned()), $which);
                         $held ? $replaced++ : $sent++;
                     }
+                    $this->assertTrue([] === $match || $held !== self::registered($client, 'OWN01'), $which);
                 }
             }
         }
@@ -2009,6 +2024,7 @@ ROUTER;
 
             $this->assertSame([$this->credential('REVOCABLE01'), 'OWN01', 'OWN01'],
                 array_map(fn ($call) => self::carried($call, self::owned()), $wire->api()), json_encode($way));
+            $this->assertTrue(self::registered($client, 'OWN01'), json_encode($way));
             foreach ('cookie' === self::whereOf(self::owned()) ? $wire->api() : [] as $call) {
                 $this->assertStringContainsString('theme=dark', implode('', self::valuesOf($call, 'cookie')));
             }

@@ -239,7 +239,6 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	lone := 1 == len(schemes)
 	off := false == core.Option(ctx, core.OPTION["auth.active"])
 	own := OwnNames(ctx)
-	registerCaller(ctx)
 
 	// A client with auth switched off sends no credential, and is marked
 	// before its set is read.
@@ -300,6 +299,7 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 		}
 	}
 	// What the caller set carries, read before the credentials go in.
+	registerCaller(ctx, own)
 	carried := sentNames(ctx)
 	for _, send := range sends {
 		place(ctx, send.at.where, send.at.name, send.value)

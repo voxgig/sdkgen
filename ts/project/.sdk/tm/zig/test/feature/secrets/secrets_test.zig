@@ -1897,11 +1897,14 @@ test "secrets active: what a call passes itself goes out as passed, and its refu
                 h.setp(args, call[0], call[1]);
                 _ = client.direct(args);
             }
-            try operate(client, scheme, h.jo(&.{.{ name, h.vstr("OWN01") }}));
+            // A query argument is not the call's own.
+            const argued = !std.mem.eql(u8, cred_in(), "query");
+            if (argued) try operate(client, scheme, h.jo(&.{.{ name, h.vstr("OWN01") }}));
+            const requests: usize = if (argued) 3 else 2;
 
-            if (0 != w.token_calls() or 3 != w.api().len) std.debug.print("{s}, {s}: {d} token(s), {d} request(s)\n", .{ @tagName(state), h.stringify(way[1]), w.token_calls(), w.api().len });
+            if (0 != w.token_calls() or requests != w.api().len) std.debug.print("{s}, {s}: {d} token(s), {d} request(s)\n", .{ @tagName(state), h.stringify(way[1]), w.token_calls(), w.api().len });
             try testing.expectEqual(@as(usize, 0), w.token_calls());
-            try testing.expectEqual(@as(usize, 3), w.api().len);
+            try testing.expectEqual(requests, w.api().len);
             for (w.api()) |c| {
                 own += 1;
                 try carried_is(c, scheme, "OWN01");
@@ -1915,22 +1918,29 @@ test "secrets active: what a call passes itself goes out as passed, and its refu
 test "secrets active: what the client sets gives way to a credential the client holds, and to nothing else" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const scheme = owned();
+    const Case = struct { set: Value, match: Value };
+    var cases: std.ArrayList(Case) = .empty;
+    for (fh.ways(scheme, "OWN01")) |way| try cases.append(h.A(), .{ .set = h.jo(&.{way}), .match = h.omap() });
+    // A query argument does as the client's own parameter.
+    const argued = std.mem.eql(u8, cred_in(), "query");
+    if (argued) try cases.append(h.A(), .{ .set = h.omap(), .match = h.jo(&.{.{ cred_name(), h.vstr("OWN01") }}) });
     var sent: usize = 0;
     var replaced: usize = 0;
     for ([_]bool{ true, false }) |on| {
         for (STATES) |state| {
-            for (fh.ways(scheme, "OWN01")) |way| {
-                const given = h.jo(&.{way});
+            for (cases.items, 0..) |case, at| {
+                const given = h.clone(case.set);
                 if (!on) h.setp(given, "auth", fh.auth_off());
                 const w = Wire.new();
                 w.apistatus = &.{401};
-                try operate(client_in(w, state, given), scheme, h.omap());
+                const client = client_in(w, state, given);
+                try operate(client, scheme, case.match);
 
                 const bought = on and state == .token;
                 const holds = on and state != .empty;
                 const tokens: usize = if (bought) 2 else 0;
                 const requests: usize = if (bought) 2 else 1;
-                if (requests != w.api().len) std.debug.print("auth {}, {s}, {s}: {d} request(s)\n", .{ on, @tagName(state), h.stringify(way[1]), w.api().len });
+                if (requests != w.api().len) std.debug.print("auth {}, {s}, {s}: {d} request(s)\n", .{ on, @tagName(state), h.stringify(case.set), w.api().len });
                 try testing.expectEqual(tokens, w.token_calls());
                 try testing.expectEqual(requests, w.api().len);
                 for (w.api(), 0..) |c, i| {
@@ -1942,6 +1952,10 @@ test "secrets active: what the client sets gives way to a credential the client 
                         try carried_is(c, scheme, "OWN01");
                         sent += 1;
                     }
+                }
+                if (argued and at == cases.items.len - 1) {
+                    const cleaned = sdk.utilmod.clean_str_util(client.get_root_ctx(), "OWN01");
+                    try testing.expectEqual(holds, std.mem.eql(u8, cleaned, "OWN01"));
                 }
             }
         }

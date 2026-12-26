@@ -4,6 +4,7 @@ defmodule ProjectName.MakeFetchDef do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Context, Media, Result, Utility}
+  alias ProjectName.PrepareHeaders, as: P
 
   @spec make_fetch_def_impl(Utility.vmap()) :: Utility.pair(Utility.vmap())
   def make_fetch_def_impl(ctx) do
@@ -21,6 +22,7 @@ defmodule ProjectName.MakeFetchDef do
         {nil, err}
       else
         S.setprop(spec, "url", url)
+        drop_unused_type(ctx, spec)
 
         fetchdef =
           S.jm([
@@ -76,6 +78,16 @@ defmodule ProjectName.MakeFetchDef do
         end
       end
     end
+  end
+
+  # A server may refuse a content type without a body. A GET, where none does,
+  # keeps the client's, and a call that passes a type itself keeps its own.
+  defp drop_unused_type(ctx, spec) do
+    kind = S.getprop(S.getprop(S.getprop(ctx, "point"), "body"), "kind")
+    bare = S.getprop(spec, "body") == nil and ("DELETE" == S.getprop(spec, "method") or "none" == kind)
+
+    if bare and P.placed("header", "content-type") not in P.own_names(ctx),
+      do: P.drop_headers(S.getprop(spec, "headers"), ["content-type"])
   end
 
   # A body streamed from its sources: sized where every part is, and opened

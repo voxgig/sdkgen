@@ -5,12 +5,12 @@ import {
   entityCollection, entityOps, entityIdField, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
-  packageVersion, credentialIds, optionPath,
+  packageVersion, clientPairs, credentialIds, optionPath, requiredOptions, litFor, mockExample, requiredItems,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
-import type { Consumed } from '@voxgig/sdkgen'
+import type { Consumed, OptionPairs } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -60,16 +60,24 @@ const Main = cmp(function Main(props: any) {
   const authPath = optionPath(model, 'auth.active')
   const authOff = null == authPath ? null : pyKeyword(authPath, 'False')
   const featureOption = optionPath(model, 'feature') ?? 'feature'
+  // The options the project requires of a live client, as arguments of data(),
+  // which switches paging on only for a caller who sets no option of it.
+  const on = paging ? ['paging'] : []
+  const paged = requiredOptions(model, sdk.name, on).some(([id]) => id.startsWith('feature.paging.'))
+  const asked = clientPairs(model, sdk.name, LANG, paged ? [['feature.paging.active', 'True']] : [], on)
+    .map(([key, value]) => key + '=' + pyValue(value))
 
   const ents = each(entityCollection(model))
     .filter((e: any) => e && null != e.name && false !== e.active)
 
   const frameEnts = ents.filter((e: any) => entityOps(e).includes(FRAME_OP))
+  const first = kit.entity[quick.entity]
   const seriesEnts = ents.filter((e: any) =>
     entityOps(e).includes(SERIES_OP) && null != entityIdField(e))
 
   const write = writeCall(ents)
   const files = fileSlots(model, sdk.name, ents)
+  const accessor = accessorNames(frameEnts, seriesEnts, 0 < files.slotted.length ? ['slots'] : [])
 
   log.info({
     point: 'py-data-entities', target: target.name,
@@ -90,23 +98,23 @@ const Main = cmp(function Main(props: any) {
     })
     DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write,
       paging, authOff, featureOption, stationed })
-    EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
+    EntityFrames({ model, frameEnts, seriesEnts, accessor, lower, dataModule, paging, files, sdkModule })
   })
 
   Gitignore({})
   TargetLicense({ target })
   Package({ target, model, lower, dataModule, sdk })
-  EntityFramesTest({ frameEnts, seriesEnts, lower, sdkModule, sdkClass, dataModule, keyed, secret, needsBase,
-    paging })
+  EntityFramesTest({ frameEnts, seriesEnts, first, accessor, lower, sdkModule, sdkClass, dataModule, keyed, secret,
+    needsBase, paging })
   if (0 < files.slotted.length) {
-    FilesTest({ files, dataModule, keyed, secret })
+    FilesTest({ files, dataModule, keyed, secret, asked })
   }
-  Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files, quick, authOff, featureOption, stationed })
-  AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, authOff, stationed })
-  Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, quick })
+  Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, first, accessor, needsBase, keyed, secret,
+    refused, sdk, write, paging, files, quick, authOff, featureOption, stationed, asked })
+  AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, accessor, needsBase, keyed, secret, refused, sdk,
+    write, paging, authOff, stationed, asked })
+  Quickstart({ target, model, name, lower, ENV, dataModule, first, accessor, needsBase, keyed, secret, refused, sdk, write,
+    paging, quick, asked })
 })
 
 
@@ -380,10 +388,10 @@ ${build}`))
 // The generated per-entity surface. One DataFrame accessor per entity with a
 // `list` op; one Series accessor per entity with a keyed `load`.
 const EntityFrames = cmp(function EntityFrames(props: any) {
-  const { frameEnts, seriesEnts, lower, paging, files, sdkModule } = props
+  const { frameEnts, seriesEnts, accessor, lower, paging, files, sdkModule } = props
 
-  const accessorNames = frameEnts.map((e: any) => pluralAccessor(e))
-    .concat(seriesEnts.map((e: any) => singularAccessor(e)))
+  const accessors = frameEnts.map((e: any) => accessor(e, FRAME_OP))
+    .concat(seriesEnts.map((e: any) => accessor(e, SERIES_OP)))
 
   File({ name: 'entity_frames.py' }, () => {
     Content(`# ${lower} data — generated entity accessors.
@@ -407,14 +415,14 @@ from ${sdkModule}.feature.binary.BinaryFeature import safe_name
 class EntityFrames:
     """Mixin carrying the generated accessors. Mixed into <Name>Data."""
 
-    _ACCESSORS = ${pyList(accessorNames, '    ')}
+    _ACCESSORS = ${pyList(accessors, '    ')}
 `)
 
     for (const ent of frameEnts) {
-      Content(frameAccessor(ent, paging))
+      Content(frameAccessor(ent, accessor(ent, FRAME_OP), paging))
     }
     for (const ent of seriesEnts) {
-      Content(seriesAccessor(ent))
+      Content(seriesAccessor(ent, accessor(ent, SERIES_OP)))
     }
     if (0 < files.slotted.length) {
       Content(slotsMethod(files.slotted))
@@ -425,7 +433,7 @@ class EntityFrames:
 
     // An SDK whose entities expose no list/load ops still needs a valid,
     // importable module — better an honest empty mixin than a syntax error.
-    if (0 === accessorNames.length && 0 === files.slotted.length) {
+    if (0 === accessors.length && 0 === files.slotted.length) {
       Content(`
     # This API exposes no list or load operations, so there are no frame
     # accessors. Use ad.sdk for its write operations and ad.frame(result)
@@ -470,20 +478,110 @@ function singularAccessor(ent: any): string {
 }
 
 
-// Python keywords + soft-reserved names an accessor must not collide with.
-const PY_RESERVED = new Set([
+type AccessorName = (ent: any, op: string) => string
+
+// Each accessor's name. Python keeps the later method where a name is given again, as for the
+// table and the record of an entity whose name ends in `s`. The later keeps it here too, and
+// the earlier says what it is, as `all_series` does.
+function accessorNames(frameEnts: any[], seriesEnts: any[], taken: string[]): AccessorName {
+  const written = [
+    ...frameEnts.map((ent) => ({ ent, op: FRAME_OP, own: pluralAccessor(ent), other: 'all_' })),
+    ...seriesEnts.map((ent) => ({ ent, op: SERIES_OP, own: singularAccessor(ent), other: 'one_' })),
+  ]
+  const used = new Set(taken)
+  const names = new Map<string, string>()
+  for (const { ent, op, own, other } of written.reverse()) {
+    let name = own
+    for (let i = 1; used.has(name); i++) {
+      name = other + singularAccessor(ent) + (1 === i ? '' : '_' + i)
+    }
+    used.add(name)
+    names.set(op + ' ' + ent.name, name)
+  }
+  return (ent, op) => names.get(op + ' ' + ent.name)!
+}
+
+
+const PY_KEYWORDS = [
   'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break',
   'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally',
   'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal',
   'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
-  // Would shadow the surface EntityFrames/<Name>Data already provide.
-  'sdk', 'frame', 'entities', 'data',
-])
+]
+
+// Names an accessor must not take: the keywords, and those that would shadow
+// the surface EntityFrames/<Name>Data already provide.
+const PY_RESERVED = new Set([...PY_KEYWORDS, 'sdk', 'frame', 'entities', 'data'])
+
+// The arguments an accessor keeps for itself.
+const SERIES_ARGS = ['self', 'flatten', 'dtype', 'parse_dates', 'params']
+const FRAME_ARGS = [...SERIES_ARGS, 'limit', 'max_pages', 'quiet']
 
 function pySafe(n: string): string {
   const clean = n.replace(/[^A-Za-z0-9_]/g, '_')
   const safe = /^[0-9]/.test(clean) ? '_' + clean : clean
   return PY_RESERVED.has(safe) ? safe + '_' : safe
+}
+
+
+// The argument a Series accessor takes first, and by position. A frame's takes none.
+function idArg(ent: any, op: string): string | null {
+  return SERIES_OP === op ? entityIdField(ent) : null
+}
+
+
+// The arguments of an accessor's call, for the API's own by name. One that the
+// accessor keeps the name of, or Python takes no keyword of, goes in `params`.
+function callArgs(ent: any, op: string, pairs: OptionPairs): string[] {
+  const idF = idArg(ent, op)
+  const kept = [...PY_KEYWORDS, ...(null == idF ? FRAME_ARGS : [...SERIES_ARGS, pySafe(idF)])]
+  const byName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !kept.includes(name)
+  const rest = pairs.filter(([name]) => name !== idF && !byName(name))
+  return [
+    ...pairs.filter(([name]) => name === idF).map(([, value]) => String(value)),
+    ...pairs.filter(([name]) => name !== idF && byName(name)).map(([name, value]) => name + '=' + value),
+    ...(0 === rest.length ? [] :
+      ['params={' + rest.map(([name, value]) => JSON.stringify(name) + ': ' + value).join(', ') + '}']),
+  ]
+}
+
+
+// What the API requires of an accessor's call beside the id.
+function neededArgs(ent: any, op: string): string[] {
+  const idF = idArg(ent, op)
+  return requiredItems(ent, op).map((it: any) => it.name).filter((name: string) => name !== idF)
+}
+
+
+// An accessor's call as the documents list it: `...` stands for a value the API requires.
+function shownCall(accessor: AccessorName, ent: any, op: string): string {
+  const idF = idArg(ent, op)
+  const pairs: OptionPairs = neededArgs(ent, op).map((name) => [name, '...'])
+  return accessor(ent, op) +
+    '(' + callArgs(ent, op, null == idF ? pairs : [[idF, pySafe(idF)], ...pairs]).join(', ') + ')'
+}
+
+
+// An example's call, and the record a test-mode client finds by it, under its key.
+function calledWith(ent: any, op: string): { call: string[], key: string, record: OptionPairs } {
+  const { call, key, record } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  return { call: callArgs(ent, op, call ?? []), key, record: record ?? [] }
+}
+
+
+// A value of each dtype a plain column has, in Python.
+const PLAIN: Record<string, string> = { string: '"example"', Int64: '1', Float64: '1.5', boolean: 'True' }
+
+
+// What an accessor's docstring says of the API's own arguments.
+function argsDoc(ent: any, op: string): string {
+  const needed = neededArgs(ent, op)
+  return `        Keyword arguments not named above are passed to the API${SERIES_OP === op ? '' : ' as filters'}.
+        An API argument with the name of one above, or with a name Python takes
+        no keyword of, goes in params: params={"${SERIES_OP === op ? 'dtype' : 'limit'}": ...}.
+` + (0 === needed.length ? '' : `
+        The API requires ${needed.join(', ')}.
+`)
 }
 
 
@@ -502,6 +600,18 @@ function pyList(items: string[], close = ''): string {
 function pyKeyword(path: string, value: string): string {
   const keys = path.split('.')
   return keys[0] + '=' + keys.slice(1).reduceRight((shown, key) => '{"' + key + '": ' + shown + '}', value)
+}
+
+
+// Code, or a dict of the pairs nested under a key.
+function pyValue(value: any): string {
+  return Array.isArray(value) ? LANG.value!.map!(value.map(([key, val]) => [key, pyValue(val)])) : value
+}
+
+
+// A call of data(), each argument on a line of its own where there are several.
+function dataCall(args: string[], note = ''): string {
+  return 1 < args.length ? `data(${note}\n${args.map((arg) => `    ${arg},\n`).join('')})` : `data(${args.join('')})${note}`
 }
 
 
@@ -535,8 +645,7 @@ function fieldDoc(fields: any[], indent: string): string {
 }
 
 
-function frameAccessor(ent: any, paging: boolean): string {
-  const acc = pluralAccessor(ent)
+function frameAccessor(ent: any, acc: string, paging: boolean): string {
   const entMethod = ent.Name
   const fields = entFields(ent)
   const dtypes = pyDict(fields.map((f) => [f.name, f.dtype] as [string, string]), '            ')
@@ -552,6 +661,7 @@ function frameAccessor(ent: any, paging: boolean): string {
         parse_dates=None,
         max_pages: int = MAX_PAGES_DEFAULT,
         quiet: bool = False,
+        params: dict | None = None,
         **match,
     ) -> pd.DataFrame:
         """All ${ent.name} records as a DataFrame.
@@ -559,11 +669,11 @@ function frameAccessor(ent: any, paging: boolean): string {
 ${fieldDoc(fields, '        ')}
 
         ${paging ? 'Every page is fetched by default.' : 'One page is fetched: the SDK has no paging feature.'} Pass limit= for a slice.
-        Keyword arguments not named above are passed to the API as filters.
-        """
+${argsDoc(ent, FRAME_OP)}        """
         ent = self.sdk.${entMethod}()
+        asked = {**(params or {}), **match}
         rows = drain(
-            lambda ctrl: ent.list(match or None, ctrl or None),
+            lambda ctrl: ent.list(asked or None, ctrl or None),
             self.sdk,
             limit=limit,
             max_pages=max_pages,
@@ -581,8 +691,7 @@ ${fieldDoc(fields, '        ')}
 }
 
 
-function seriesAccessor(ent: any): string {
-  const acc = singularAccessor(ent)
+function seriesAccessor(ent: any, acc: string): string {
   const entMethod = ent.Name
   const idField = entityIdField(ent) || 'id'
   const fields = entFields(ent)
@@ -596,12 +705,15 @@ function seriesAccessor(ent: any): string {
         flatten=FLATTEN_DEFAULT,
         dtype: bool = True,
         parse_dates=None,
+        params: dict | None = None,
+        **match,
     ) -> pd.Series:
         """One ${ent.name} record, by ${idField}, as a Series.
 
 ${fieldDoc(fields, '        ')}
-        """
-        rec = self.sdk.${entMethod}().load({"${idField}": ${pySafe(idField)}})
+
+${argsDoc(ent, SERIES_OP)}        """
+        rec = self.sdk.${entMethod}().load({**(params or {}), **match, "${idField}": ${pySafe(idField)}})
         return to_series(
             rec,
             dtypes=${dtypes},
@@ -674,21 +786,29 @@ function saveSlotMethod(ent: any, slots: any[]): string {
 // ---------------------------------------------------------------------------
 
 const EntityFramesTest = cmp(function EntityFramesTest(props: any) {
-  const { frameEnts, seriesEnts, sdkClass, sdkModule, dataModule, keyed, secret, needsBase, paging } = props
+  const dataClass = props.sdkClass.replace(/SDK$/, '') + 'Data'
+  const { frameEnts, seriesEnts, first, accessor, sdkClass, sdkModule, dataModule, keyed, secret, needsBase, paging } = props
 
   // What data() needs to build a client without looking anywhere.
   const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []),
     ...(needsBase ? ['base_url="https://example.test"'] : []), '**options'].join(', ')
+  const ENV = fact(props.ctx$.model.main[KIT], 'env').prefix
+  const keys = [...(keyed ? [ENV + '_APIKEY'] : []), ...(secret ? [ENV + '_SECRET'] : [])]
 
-  const accessors = frameEnts.map((e: any) => pluralAccessor(e))
-  const singles = seriesEnts.map((e: any) => singularAccessor(e))
+  const accessors = frameEnts.map((e: any) => accessor(e, FRAME_OP))
+  const singles = seriesEnts.map((e: any) => accessor(e, SERIES_OP))
 
-  // The test-mode cases call an accessor with no match, so they need one whose
-  // list route names no parent.
-  const vals = (x: any): any[] => null == x ? [] : Array.isArray(x) ? x : Object.values(x)
-  const unrouted = frameEnts.find((e: any) => vals(e.op?.list?.points).some((pt: any) =>
-    null != pt && false !== pt.a && 0 === vals(pt.g?.params).filter((p: any) => null != p && false !== p.a).length))
-  const testAccessor = unrouted ? pluralAccessor(unrouted) : null
+  // The table the documents show holds each of its plain columns, since they group by one.
+  const plain = (first ? entFields(first) : []).filter((f) => null != PLAIN[f.dtype])
+  const called = (ent: any, op: string, columns: OptionPairs = []): string => {
+    const { call, key, record } = calledWith(ent, op)
+    const held = [...columns.filter(([name]) => !record.some(([own]) => own === name)), ...record]
+    return `("${accessor(ent, op)}", lambda ask: ask(${call.join(', ')}),
+     {"${ent.name}": {${JSON.stringify(key)}: {` +
+      held.map(([name, value]) => JSON.stringify(name) + ': ' + value).join(', ') + '}}})'
+  }
+  const calls = [...frameEnts.map((e: any) => called(e, FRAME_OP)),
+    ...seriesEnts.map((e: any) => called(e, SERIES_OP))].map((call) => '    ' + call + ',\n').join('')
 
   File({ name: 'test/test_entity_frames.py' }, () => Content(
     `# Generated accessor tests.
@@ -699,16 +819,36 @@ const EntityFramesTest = cmp(function EntityFramesTest(props: any) {
 
 from __future__ import annotations
 
+import functools
+import json
+import re
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
 from ${sdkModule} import ${sdkClass}
+from ${dataModule} import ${dataClass}
 from ${dataModule}.entity_frames import EntityFrames
 from ${dataModule}.options import feature_path, option_at, with_option
 
 FRAME_ACCESSORS = ${pyList(accessors)}
 SERIES_ACCESSORS = ${pyList(singles)}
-TEST_ACCESSOR = ${null == testAccessor ? 'None' : JSON.stringify(testAccessor)}
+
+# Each accessor, its call with the arguments the API requires, and the record
+# that call finds.
+CALLS = [
+${calls}]
+
+# The table the documents show, and its declared columns.
+FIRST = ${first ? called(first, FRAME_OP, plain.map((f) => [f.name, PLAIN[f.dtype]])) : 'None'}
+DTYPES = ${pyDict(plain.map((f): [string, string] => [f.name, f.dtype]))}
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def client(seed):
+    return ${dataClass}(${sdkClass}.test({"entity": seed}, None))
 
 
 class TestAccessorSurface:
@@ -725,6 +865,9 @@ class TestAccessorSurface:
         assert sorted(EntityFrames._ACCESSORS) == sorted(
             FRAME_ACCESSORS + SERIES_ACCESSORS)
 
+    def test_no_accessor_replaces_another(self):
+        assert len(EntityFrames._ACCESSORS) == len(set(EntityFrames._ACCESSORS))
+
     def test_accessors_are_documented(self):
         # The docstring IS the reference doc for a notebook user.
         for a in FRAME_ACCESSORS + SERIES_ACCESSORS:
@@ -737,31 +880,50 @@ class TestAccessorSurface:
                 f"accessor {a} would shadow the client surface"
 
 
-@pytest.mark.skipif(TEST_ACCESSOR is None,
-                    reason="this API exposes no list operation without a parent")
-class TestFramesAgainstTestMode:
+@pytest.mark.parametrize("accessor,call,seed", CALLS, ids=[call[0] for call in CALLS])
+def test_an_accessor_finds_a_record_by_what_the_api_requires(accessor, call, seed):
+    got = call(getattr(client(seed), accessor))
+    assert 1 == len(got if isinstance(got, pd.DataFrame) else pd.DataFrame([got]))
 
-    def _client(self):
-        from ${dataModule} import ${sdkClass.replace(/SDK$/, '')}Data
-        return ${sdkClass.replace(/SDK$/, '')}Data(${sdkClass}.test(None, None))
 
-    def test_first_frame_accessor_returns_a_dataframe(self):
-        ad = self._client()
-        df = getattr(ad, TEST_ACCESSOR)(quiet=True)
-        assert isinstance(df, pd.DataFrame)
+@pytest.mark.skipif(FIRST is None, reason="this API exposes no list operation")
+class TestFirstFrame:
 
-    def test_declared_columns_have_their_model_dtypes(self):
-        # Any column the model declared AND the API returned must carry the
-        # model's dtype — this is what makes groupby/merge behave.
-        ad = self._client()
-        df = getattr(ad, TEST_ACCESSOR)(quiet=True)
-        for col in df.columns:
-            assert str(df[col].dtype) != "float64" or True  # dtypes applied
+    def test_declared_columns_have_their_model_dtypes_with_a_row_or_without(self):
+        accessor, call, seed = FIRST
+        for limit in (0, 1):
+            df = call(functools.partial(getattr(client(seed), accessor), limit=limit))
+            assert DTYPES == {name: str(df[name].dtype) for name in DTYPES}
 
     def test_limit_is_respected(self):
-        ad = self._client()
-        df = getattr(ad, TEST_ACCESSOR)(limit=1, quiet=True)
-        assert len(df) <= 1
+        accessor, call, seed = FIRST
+        for limit, rows in ((0, 0), (1, 1), (2, 1)):
+            df = call(functools.partial(getattr(client(seed), accessor), limit=limit))
+            assert rows == len(df)
+
+
+def documents():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    notebook = json.loads((ROOT / "notebooks" / "quickstart.ipynb").read_text(encoding="utf-8"))
+    return {
+        "README.md": re.search(r"^\`\`\`python\\n(.*?)^\`\`\`", readme, re.S | re.M).group(1),
+        "quickstart.ipynb": "\\n".join(
+            "".join(cell["source"]) for cell in notebook["cells"] if "code" == cell["cell_type"]),
+    }
+
+
+# Without the installs, which only a notebook can run.
+@pytest.mark.parametrize("name", ["README.md", "quickstart.ipynb"])
+def test_a_document_runs_as_printed(monkeypatch, name):
+    import ${dataModule}
+    seed = {} if FIRST is None else FIRST[2]
+    for key in ${JSON.stringify(keys)}:
+        monkeypatch.setenv(key, "k")
+    monkeypatch.setattr(${dataModule}, "${sdkClass}", lambda opts: ${sdkClass}.test({"entity": seed}, opts))
+    shown = {}
+    exec(re.sub(r"^!(?:.*\\\\\\n)*.*$", "", documents()[name], flags=re.M), shown)
+    assert "ad" in shown
+    assert FIRST is None or 1 == len(shown["df"])
 
 
 # data() switches the SDK's paging feature on when the SDK has one, so that an
@@ -796,14 +958,15 @@ class TestPagingOption:
 // Drives the first slot this package saves against a local server whose
 // file name tries to leave the directory.
 const FilesTest = cmp(function FilesTest(props: any) {
-  const { files, dataModule, keyed, secret } = props
+  const { files, dataModule, keyed, secret, asked } = props
   const item = files.slotted[0]
   const ent = item.ent
   const idField = entityIdField(ent)
   const slot = item.slots[0].name
   const method = saveMethod(ent)
   const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
-  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base'].join(', ')
+  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base',
+    ...asked].join(', ')
 
   File({ name: 'test/test_files.py' }, () => Content(`# Generated file-saving tests, against a local server: a slot is saved
 # whole, under a safe name, never over a file, and never into a cell.
@@ -906,8 +1069,8 @@ def test_the_slots_are_described(base):
 
 
 const Readme = cmp(function Readme(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files, quick, authOff, featureOption, stationed } = props
+  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, first, accessor, needsBase, keyed, secret, refused, sdk,
+    write, paging, files, quick, authOff, featureOption, stationed, asked } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -922,21 +1085,22 @@ const Readme = cmp(function Readme(props: any) {
              ${ownPip}`
     : `!pip install ${distName}`
 
-  const first = frameEnts[0]
-  const firstAcc = first ? pluralAccessor(first) : null
-  const firstCol = first ? exampleGroupField(entFields(first)) : 'id'
+  const firstAcc = first ? accessor(first, FRAME_OP) : null
+  const firstArgs = first ? calledWith(first, FRAME_OP).call.join(', ') : ''
+  const groupCol = first ? exampleGroupField(entFields(first)) : null
   const said = quickSaid(quick, firstAcc)
 
-  const baseArg = needsBase ? `base_url="https://your-instance.example.com"` : ''
+  const live = dataCall([...(needsBase ? [`base_url="https://your-instance.example.com"`] : []), ...asked])
 
   const accessorTable = frameEnts.map((e: any) => {
     const fs = entFields(e)
-    return `| \`${pluralAccessor(e)}()\` | \`${e.name}\` | DataFrame | ${fs.length} |`
+    return `| \`${shownCall(accessor, e, FRAME_OP)}\` | \`${e.name}\` | DataFrame | ${fs.length} |`
   }).concat(seriesEnts.map((e: any) => {
     const fs = entFields(e)
-    const idf = entityIdField(e) || 'id'
-    return `| \`${singularAccessor(e)}(${idf})\` | \`${e.name}\` | Series | ${fs.length} |`
+    return `| \`${shownCall(accessor, e, SERIES_OP)}\` | \`${e.name}\` | Series | ${fs.length} |`
   })).join('\n')
+  const asks = [...frameEnts.map((e: any) => neededArgs(e, FRAME_OP)),
+    ...seriesEnts.map((e: any) => neededArgs(e, SERIES_OP))].some((names) => 0 < names.length)
 
   // Where data() finds what the SDK needs: the arguments, then Colab secrets,
   // then the environment.
@@ -977,7 +1141,7 @@ secret \`${ENV}_BASE\`, then the environment variable of that name.
 your instance is required:
 
 \`\`\`python
-ad = data(base_url="https://your-instance.example.com")
+ad = ${live}
 \`\`\`
 `
   const found = 0 < keys.length ? ' Credentials are found automatically (see below).' :
@@ -1005,9 +1169,9 @@ ${install}
 
 from ${dataModule} import data
 
-ad = data(${baseArg})${firstAcc ? `
-df = ad.${firstAcc}()          # ${paging ? 'every page' : 'one page'}, flattened, typed -> DataFrame
-df.groupby("${firstCol}").size()` : ''}
+ad = ${live}${firstAcc ? `
+df = ad.${firstAcc}(${firstArgs})          # ${paging ? 'every page' : 'one page'}, flattened, typed -> DataFrame${null == groupCol ? '' : `
+df.groupby("${groupCol}").size()`}` : ''}
 \`\`\`
 
 ${paging ? 'No client to construct, no pagination loop to write, no \`json_normalize\`\nboilerplate.' :
@@ -1036,7 +1200,9 @@ ${credentials}${tenant}${'' === credentials + tenant ? '' : '\n'}## Accessors
 | Call | Entity | Returns | Columns |
 |---|---|---|---|
 ${accessorTable || '| _(none — this API exposes no list or load operations)_ | | | |'}
-
+${asks ? `
+An argument shown as \`...\` is one the API requires.
+` : ''}
 Every frame accessor takes the same keyword arguments:
 
 | Argument | Default | Meaning |
@@ -1048,6 +1214,9 @@ Every frame accessor takes the same keyword arguments:
 | \`max_pages\` | \`1000\` | Safety backstop for a server that always reports more |
 | \`quiet\` | \`False\` | Suppress the progress line |
 | \`**match\` | — | Anything else is passed to the API as a filter |
+| \`params\` | \`None\` | API filters by name, for one that no keyword can pass: \`params={"limit": 50}\` is the API's own \`limit\`, where it has one, and \`params={"page[size]": 50}\` a name that is not Python's |
+
+A Series accessor takes \`flatten\`, \`dtype\`, \`parse_dates\`, \`**match\` and \`params\`.
 
 ## Columns
 
@@ -1155,8 +1324,8 @@ ${rows.join('\n')}
 
 
 const AgentGuide = cmp(function AgentGuide(props: any) {
-  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging,
-    authOff, stationed } = props
+  const { name, ENV, dataModule, frameEnts, seriesEnts, accessor, needsBase, keyed, secret, refused, sdk, write, paging,
+    authOff, stationed, asked } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
@@ -1171,12 +1340,10 @@ ${0 < refused.length ? 'This project requires the credential: without it, `data(
   const accessorLines = frameEnts.map((e: any) => {
     const fs = entFields(e)
     const cols = fs.slice(0, 12).map((f) => `${f.name}:${f.dtype}`).join(', ')
-    return `- \`ad.${pluralAccessor(e)}()\` -> DataFrame of \`${e.name}\`` +
+    return `- \`ad.${shownCall(accessor, e, FRAME_OP)}\` -> DataFrame of \`${e.name}\`` +
       (cols ? `. Columns: ${cols}${fs.length > 12 ? ', …' : ''}` : '')
-  }).concat(seriesEnts.map((e: any) => {
-    const idf = entityIdField(e) || 'id'
-    return `- \`ad.${singularAccessor(e)}(${idf})\` -> Series for one \`${e.name}\``
-  })).join('\n')
+  }).concat(seriesEnts.map((e: any) =>
+    `- \`ad.${shownCall(accessor, e, SERIES_OP)}\` -> Series for one \`${e.name}\``)).join('\n')
 
   const guide = `# ${name} Data — agent guide
 
@@ -1188,7 +1355,7 @@ ${pySdk(sdk, false)} instead.
 
 \`\`\`python
 from ${dataModule} import data
-ad = data(${needsBase ? 'base_url="https://<instance>.example.com"' : ''})
+ad = ${dataCall([...(needsBase ? ['base_url="https://<instance>.example.com"'] : []), ...asked])}
 \`\`\`
 
 ${[credentials, tenant].filter((text) => '' !== text).join('\n')}${'' === credentials + tenant ?
@@ -1207,7 +1374,9 @@ ${paging ? `- Accessors fetch **every page** by default. For a preview, pass \`l
     `- Accessors fetch **one page**: the SDK has no paging feature. For a preview,
   pass \`limit=N\`.`}
 - Filters go in as **keyword arguments**: \`ad.things(status="open")\`. There is
-  no \`match=\` parameter.
+  no \`match=\` parameter. An API filter that no keyword can pass goes in
+  \`params\`: \`params={"limit": 50}\` is the API's own \`limit\`, where it has one.
+- An argument shown above as \`...\` is one the API requires.
 - Columns use **nullable pandas dtypes** (\`Int64\`, \`boolean\`, \`string\`).
   Comparisons against \`None\` should use \`.isna()\`, not \`== None\`.
 - Nested objects are flattened **one level** into dotted columns (\`a.b\`).
@@ -1243,8 +1412,8 @@ are overwritten. Change the model and regenerate.
 // A runnable Colab notebook. .ipynb is just JSON; keeping outputs empty means
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, quick } = props
+  const { target, model, name, ENV, dataModule, first, accessor, needsBase, keyed, secret, refused, sdk, write,
+    paging, quick, asked } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -1255,10 +1424,10 @@ const Quickstart = cmp(function Quickstart(props: any) {
     `                ${ownPip}`]
     : [`!pip install -q ${distName}`]
 
-  const first = frameEnts[0]
-  const firstAcc = first ? pluralAccessor(first) : null
+  const firstAcc = first ? accessor(first, FRAME_OP) : null
+  const firstArgs = first ? calledWith(first, FRAME_OP).call : []
   const fields = first ? entFields(first) : []
-  const firstCol = first ? exampleGroupField(fields) : 'id'
+  const groupCol = exampleGroupField(fields)
   const said = quickSaid(quick, firstAcc)
 
   const cells: any[] = []
@@ -1313,13 +1482,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
     }
   }
 
+  const live = needsBase ? dataCall(['base_url="https://your-instance.example.com"', ...asked], '  # <- replace') :
+    dataCall(asked)
   cells.push(md([`## ${++step}. Connect`]))
   cells.push(code([
     `from ${dataModule} import data`,
     ``,
-    needsBase
-      ? `ad = data(base_url="https://your-instance.example.com")  # <- replace`
-      : `ad = data()`,
+    ...`ad = ${live}`.split('\n'),
     `ad`,
   ]))
 
@@ -1331,17 +1500,20 @@ const Quickstart = cmp(function Quickstart(props: any) {
         ' `limit=` takes a slice while you explore.',
     ]))
     cells.push(code([
-      `df = ad.${firstAcc}(limit=100)`,
+      `df = ad.${firstAcc}(${[...firstArgs, 'limit=100'].join(', ')})` +
+        (0 === firstArgs.length ? '' : '  # <- replace the example values'),
       `df.head()`,
     ]))
 
     cells.push(md([`## ${++step}. Inspect the schema`]))
     cells.push(code([`df.dtypes`]))
 
-    cells.push(md([`## ${++step}. Analyse`]))
-    cells.push(code([
-      `df.groupby("${firstCol}").size().sort_values(ascending=False).head(10)`,
-    ]))
+    if (null != groupCol) {
+      cells.push(md([`## ${++step}. Analyse`]))
+      cells.push(code([
+        `df.groupby("${groupCol}").size().sort_values(ascending=False).head(10)`,
+      ]))
+    }
   }
 
   cells.push(md([
@@ -1404,15 +1576,12 @@ function code(lines: string[]) {
 }
 
 
-// A column worth putting in a groupby example. Object columns hold dicts and
-// lists — grouping by one produces an unhashable-type error, and picking the
-// alphabetically-first field lands on exactly that surprisingly often. Prefer
-// a required categorical-ish column, then any of them, and only then fall
-// back to whatever is first.
-function exampleGroupField(fields: { name: string, dtype: string, req: boolean }[]): string {
+// The column a groupby example groups by: a required text or boolean one, else any
+// text or boolean one, else a number. An object column holds dicts and lists,
+// which pandas can't group by, so a table with no other has no such example.
+function exampleGroupField(fields: { name: string, dtype: string, req: boolean }[]): string | null {
   const groupable = fields.filter((f) => 'string' === f.dtype || 'boolean' === f.dtype)
-  const required = groupable.find((f) => f.req)
-  return (required || groupable[0] || fields[0] || { name: 'id' }).name
+  return (groupable.find((f) => f.req) ?? groupable[0] ?? fields.find((f) => null != PLAIN[f.dtype]))?.name ?? null
 }
 
 

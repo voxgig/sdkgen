@@ -39,7 +39,8 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 from test.omni import CtxView, _enrich, makeRunner
 from test.runner import (
-    at_home, at_path, credential, keyed, RAW, renamed_text, translated, UNKEYED, UNRAW)
+    at_home, at_path, credential, keyed, path_of, place, RAW, renamed_text, translated, UNKEYED,
+    UNRAW)
 from projectname_sdk.schema import OPTION
 from projectname_sdk.core.utility_type import ProjectNameUtility
 
@@ -919,8 +920,11 @@ class TestPrimaryUtility:
         def subject(vin):
             if not isinstance(vin, dict):
                 vin = {}
+            # Test mode, so a case may leave out an option this SDK requires.
+            options = dict(vin.get("options") or {})
+            place(options, path_of("test.active"), True)
             ctx = utility.make_context({
-                "options": vin.get("options"),
+                "options": options,
                 "config": vin.get("config"),
             }, None)
             ctx.client = client

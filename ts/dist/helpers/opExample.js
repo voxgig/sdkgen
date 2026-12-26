@@ -21,6 +21,7 @@ exports.litString = litString;
 const jostraca_1 = require("jostraca");
 const canonType_1 = require("./canonType");
 const opShape_1 = require("./opShape");
+const sentArg_1 = require("./sentArg");
 const pointPath_1 = require("./pointPath");
 const naming_1 = require("./naming");
 const sourcestring_1 = require("./sourcestring");
@@ -58,13 +59,21 @@ function litPair(language, name, value) {
 function requiredItems(ent, op) {
     return (0, opShape_1.exampleRequired)(ent, op);
 }
-// Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
-// A member the model only assumes is never shown as part of the request.
+// Shape-ordered request members, required as requiredItems decides, so an example reaches a route,
+// with the optional query arguments last: an example that shows only some shows fields.
+// A member the model only assumes, and the client's own credential, are never shown.
 function requestExampleItems(ent, op) {
     const needed = requiredItems(ent, op);
     const required = new Set(needed.map((it) => it.name));
-    return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items.filter((it) => !it.assumed)
+    const items = (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
+        .filter((it) => !it.assumed && !it.credential)
         .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried));
+    const points = (0, opShape_1.selectablePoints)(ent?.op?.[op]);
+    const asked = new Set(points.flatMap((pt) => (0, opShape_1.activeArgs)(pt?.g).query || []).map((q) => q.n));
+    const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
+    const sent = new Set(points.flatMap((pt) => (0, opShape_1.bodyFieldNames)(pt, fields)));
+    const last = (it) => it.optional && asked.has(it.name) && !sent.has(it.name);
+    return [...items.filter((it) => !last(it)), ...items.filter(last)];
 }
 // Sent as a header or a cookie, so no part of a record.
 function carried(it) {
@@ -169,7 +178,7 @@ function ownRouteParam(ent) {
         if ((0, pointPath_1.pointTerminalParam)(pt)) {
             return lastInPath(pt);
         }
-        const query = ((0, opShape_1.activeArgs)(pt?.g).query || []).filter((q) => true === q.r);
+        const query = ((0, opShape_1.activeArgs)(pt?.g).query || []).filter((q) => true === q.r && !(0, sentArg_1.isCredentialArg)(q));
         if (1 === query.length) {
             return query[0].n;
         }

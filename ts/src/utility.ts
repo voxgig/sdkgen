@@ -13,6 +13,7 @@ import { bodyFieldNames, matchBodyFields, entityRecordIdField } from './helpers/
 import { declaresNoBody } from './helpers/media'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
+import { isCredentialArg, pointSelect } from './helpers/sentArg'
 import { packageVersion } from './helpers/packageMeta'
 import { fact } from './helpers/facts'
 import { EXCHANGE_KINDS, kindFeature } from './helpers/credential'
@@ -379,7 +380,7 @@ function withPointParts(
         const args: any = Object.fromEntries(Object.entries(pt.g || {}).map(([kind, values]) =>
           [kind, each(values as any).filter((arg: any) => false !== arg.a).map((arg: any) => ({
             name: arg.n, orig: arg.or, type: arg.t, kind: arg.k,
-            reqd: arg.r, example: arg.ex,
+            reqd: arg.r && !isCredentialArg(arg), example: arg.ex,
             ...(ROUTED_KINDS.includes(kind) && kept.includes(arg.n) ? { field: true } : {}),
             ...('query' === kind ? querySerialization(arg) : {}),
           }))]))
@@ -391,7 +392,7 @@ function withPointParts(
         return {
           active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
           segments: pt.s, parts: pointParts(pt), rename: pt.r,
-          transform: pt.t, args, select: pt.q, live: pt.li, credential: pointCredential(pt),
+          transform: pt.t, args, select: pointSelect(pt), live: pt.li, credential: pointCredential(pt),
           graphql: pointGraphql(pt),
           body: declaresNoBody(pt) ? { kind: 'none' } : pt.rb, response: pt.rs, alias,
           fields: matchBodyFields(opname, pt),

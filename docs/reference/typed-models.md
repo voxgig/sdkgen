@@ -122,6 +122,12 @@ the result.
      member. One marked `default` is a header of `main.kit.config.headers`,
      and is optional. The runtime sends the argument in place of a header of
      that name from anywhere else.
+   - **The client's own credential in the query is optional** — a definition
+     can declare its key as a query param too, required on each operation. The
+     fact pass marks it `credential` as well. It stays a member, since a call
+     can give the key where the client holds none, and a program that leaves it
+     out compiles. `requiredBy` names a route for it only where
+     [it still chooses that route](model.md#api-model-attributes).
    - **An action beside a plain route takes its own** — `opTypeShape` also
      returns `actions`, the shape of each action of such an op: the params,
      headers and cookies of that action's points as they require them, and the
@@ -199,9 +205,10 @@ language:
 | php | left out, and named in the type's comment | kept |
 
 The type's comment also says which of the names it leaves out are required.
-Each of those targets but `php` logs a warning for each name too
-(`point: entity-types-skip-field`), as `go` does for a name that a `json` tag
-cannot hold, such as one with a comma.
+Generation logs one line for each such target with their count
+(`point: entity-types-skipped`), and each name at debug level
+(`point: entity-types-skip-field`). `go` does the same for a name that a `json`
+tag cannot hold, such as one with a comma.
 
 Names that meet in one form are told apart by a number. In `c`, `pageSize`,
 `page[size]` and `page_size` give `page_size2`, `page_size3` and `page_size`,

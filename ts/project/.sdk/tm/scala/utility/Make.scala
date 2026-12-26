@@ -323,6 +323,7 @@ object MakeFetchDef {
 
     val url = ctx.utility.makeUrl(ctx)
     spec.url = url
+    dropUnusedType(ctx, spec)
 
     val fetchdef = new LinkedHashMap[String, Object]()
     fetchdef.put("url", url)
@@ -357,6 +358,17 @@ object MakeFetchDef {
     }
 
     fetchdef
+  }
+
+  // A server may refuse a content type without a body. A GET, where none does,
+  // keeps the client's, and a call that passes a type itself keeps its own.
+  private def dropUnusedType(ctx: Context, spec: Spec): Unit = {
+    val kind = Struct.getprop(Struct.getprop(ctx.point, "body"), "kind")
+    val bare = null == spec.body && ("DELETE" == spec.method || "none" == kind)
+    if (bare && spec.headers != null &&
+      !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
+      PrepareHeaders.dropHeaders(spec.headers, Seq("content-type"))
+    }
   }
 
   // A body streamed from its sources: sized where every part is, and opened

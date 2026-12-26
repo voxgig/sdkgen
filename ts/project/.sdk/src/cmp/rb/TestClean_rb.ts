@@ -613,13 +613,15 @@ class ${Name}CleanTest < Minitest::Test
     sinks.concat(Sweep.forms("named", named))
 
     # The generated config's own clean block is read beside the caller's,
-    # and is not changed by it.
+    # and is not changed by it. In test mode, where a required option is not
+    # asked for.
     util = hooked.get_utility
     cfgclean = { "keys" => ["zzsens"], "values" => [CANARY["config"]] }
     cfgctx = util.make_context.call({
       "utility" => util,
       "config" => { "options" => ${Name}TestRunner.at_path({ "clean" => cfgclean }) },
-      "options" => ${Name}TestRunner.at_path({ "clean" => { "values" => [CANARY["value"]] } }),
+      "options" => ${Name}TestRunner.at_path({
+        "clean" => { "values" => [CANARY["value"]] }, "test" => { "active" => true } }),
     }, nil)
     cfgctx.options = util.make_options.call(cfgctx)
     seeded = util.clean.call(cfgctx, "config #{CANARY['config']} caller #{CANARY['value']}")

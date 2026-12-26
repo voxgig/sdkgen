@@ -133,7 +133,9 @@ class PipelineTest extends TestCase
     // (defaults test-first); make_options records the resolved order in the
     // featureorder slot of the client's option table.
 
-    // The config declares each feature named here: make_options refuses any other.
+    // The config declares each feature named here, and the server the options
+    // name: make_options refuses any other. The order is of the active ones, as
+    // the constructor reads it: an option filled in names its feature too.
     private static function resolve_order(mixed $feature): string
     {
         $utility = self::utility();
@@ -143,11 +145,13 @@ class PipelineTest extends TestCase
             'utility' => $utility,
         ], null);
         $ctx->options = Runner::atPath(['feature' => $feature]);
-        $ctx->config = ['options' => [], 'feature' => [
-            'cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
+        $named = Runner::walk($ctx->options, Runner::pathOf('server.name'));
+        $ctx->config = ['options' => [], 'servers' => [['name' => $named, 'url' => 'https://order.example.test']],
+            'feature' => ['cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         ($utility->make_options)($ctx);
         $order = ProjectNameOption::option($ctx, ProjectNameOption::derived('featureorder')) ?? [];
-        return implode(',', $order);
+        return implode(',', array_filter($order, static fn(string $name): bool =>
+            true === ProjectNameOption::featureOption($ctx, $name, 'active')));
     }
 
     public function test_feature_order_map_is_test_first(): void
@@ -189,7 +193,7 @@ class PipelineTest extends TestCase
     public function test_feature_order_no_test_deterministic(): void
     {
         $this->assertSame('cache,retry', self::resolve_order([
-            'retry' => ['active' => true, 'jitter' => false],
+            'retry' => ['active' => true],
             'cache' => ['active' => true],
         ]));
     }
@@ -938,11 +942,15 @@ class PipelineTest extends TestCase
                 'body' => ['kind' => 'none'],
             ],
             'reqdata' => $data,
-            'spec' => new ProjectNameSpec(['headers' => $call ?? ['content-type' => 'application/json']]),
+            'spec' => new ProjectNameSpec([
+                'base' => 'http://h', 'path' => 'a', 'headers' => $call ?? ['content-type' => 'application/json'],
+            ]),
         ]);
         $ctx->ctrl->headers = $call;
         $ctx->spec->params = ProjectNamePrepareParams::call($ctx);
         $ctx->spec->body = ProjectNamePrepareBody::call($ctx);
+        [, $err] = ProjectNameMakeFetchDef::call($ctx);
+        self::assertNull($err);
         return $ctx->spec;
     }
 
@@ -976,6 +984,37 @@ class PipelineTest extends TestCase
         $ctx = self::ctx(['spec' => null]);
         [, $err] = ProjectNameMakeFetchDef::call($ctx);
         $this->assertSame('fetchdef_no_spec', self::code($err));
+    }
+
+    // The headers a request goes out with: the call's own, or else the client's.
+    private static function sentHeaders(string $method, mixed $body = null, ?array $call = null): array
+    {
+        $ctx = self::ctx(['spec' => new ProjectNameSpec([
+            'base' => 'http://h', 'path' => 'a', 'method' => $method, 'body' => $body,
+            'headers' => $call ?? ['content-type' => 'application/json'],
+        ])]);
+        $ctx->ctrl->headers = $call;
+        [$fetchdef, $err] = ProjectNameMakeFetchDef::call($ctx);
+        self::assertNull($err);
+        return $fetchdef['headers'];
+    }
+
+    public function test_a_delete_without_a_body_states_no_content_type(): void
+    {
+        $this->assertSame([], self::sentHeaders('DELETE'));
+    }
+
+    public function test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(): void
+    {
+        $own = ['Content-Type' => 'text/plain'];
+        $this->assertSame($own, self::sentHeaders('DELETE', null, $own));
+    }
+
+    public function test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(): void
+    {
+        $client = ['content-type' => 'application/json'];
+        $this->assertSame($client, self::sentHeaders('DELETE', ['x' => 1]));
+        $this->assertSame($client, self::sentHeaders('GET'));
     }
 
     public function test_make_fetch_def_serialises_body_and_inits_missing_result(): void
@@ -1342,7 +1381,7 @@ class PipelineTest extends TestCase
     }
 
     // A header's name has no case, the header that holds the cookies included; a
-    // cookie's and a query parameter's name has one.
+    // cookie's and a query parameter's name has one. A query argument gives way.
     public function test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(): void
     {
         $this->several();
@@ -1364,7 +1403,7 @@ class PipelineTest extends TestCase
             'cookie' => ['cookie' => 'other=1; ' . $upper . '=2; ' . $name . '=K'],
             'query' => ['other' => '1', $upper => '2', $name => 'K'],
         ][$kind];
-        foreach ([[[], $wanted], [['own' => 'stale'], $seeded]] as [$given, $want]) {
+        foreach ([[[], $wanted], [['own' => 'stale'], 'query' === $kind ? $wanted : $seeded]] as [$given, $want]) {
             $bags = ['headers' => [], 'query' => [], $cred['where'] => $seeded];
             $ctx = self::auth_ctx(self::cred('K') + ['auth' => ['prefix' => '']], new ProjectNameSpec($bags));
             $ctx->point = ['args' => [$kind => [['name' => 'own', 'orig' => $name]]]];

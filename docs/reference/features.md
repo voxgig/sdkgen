@@ -978,7 +978,8 @@ identifier as the API names it, not a hardcoded `id`, so an API keyed on
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
 path or its query. A seed for a list that requires `q` must carry the `q`
-the call sends; a parameter the route does not require is not compared. An
+the call sends; a parameter the route does not require is not compared, and
+neither is one that carries the client's own credential. An
 `update` or `patch` finds its record by the same rule, read from the request
 data: `id` or its alias, and each parameter its route requires, so an update
 under another parent answers 404 rather than moving the record. Where the
@@ -1918,12 +1919,13 @@ signs each request.
 
 **A credential the caller sets.** A call can pass the scheme's credential
 itself, in the header, the cookie or the query parameter that the scheme
-names: as an argument its operation declares, in the `headers` of its control
-argument or of `direct()`, or in the `query` or the path of `direct()`. It
-goes out as passed. The feature neither replaces it nor removes it, and buys
-no token when the API refuses it. Where that scheme is the client's whole set,
-the feature asks the chain for nothing on such a call. A value of that name in
-the client's `headers` or `params` option goes out while the feature holds no
+names: as a header or cookie argument its operation declares, in the `headers`
+of its control argument or of `direct()`, or in the `query` or the path of
+`direct()`. It goes out as passed. The feature neither replaces it nor removes
+it, and buys no token when the API refuses it. Where that scheme is the
+client's whole set, the feature asks the chain for nothing on such a call. A
+value of that name in the client's `headers` or `params` option, or in a query
+argument that the operation declares, goes out while the feature holds no
 credential for the scheme, and with auth off, and gives way to a credential
 the feature holds.
 
@@ -2148,15 +2150,22 @@ check reads a copy, so neither the caller's data nor the request it sends
 changes. A point whose transform has another shape is checked by the
 canonical names alone.
 
-**A binary field is file content.** In `ts` and `js` the value of a field
-the operation declares binary has left the data before this check, so it is
-checked as file content: a binary source, bytes or a string, or a list of
-them for a list field. Anything else fails as `validate_failed`. The field's
-declared type is not applied to it, and a required binary field left out
-still fails. What `sink` receives describes the content by its kind,
-size and type, never its bytes. A binary source in a field that is not
-binary never reaches this check: the call is refused with
-`binary_source_refused` first.
+**A binary field is file content.** The value of a field the operation
+declares binary has left the data before this check, so it is checked as
+file content: a binary source, bytes or a string, or a list of them for a
+list field. Anything else fails as `validate_failed`. The field's declared
+type is not applied to it, and a required binary field left out still
+fails. A binary source in a field that is not binary never reaches this
+check: the call is refused with `binary_source_refused` first.
+
+**What `sink` receives.** One call for each request, or for each returned
+record, that fails, in either `mode`. The record holds the `entity`, the
+`op`, the `direction` (`request` or `response`), every error in `errs`, a
+wrong file among them, and the checked `data`. The data is a copy: file
+content is described by its kind, size and type, never by its bytes, and
+[a sensitive value is masked](../explanation/secret-redaction.md). `zig` and
+`ocaml` take no `sink` here. Their errors reach the caller through the
+operation's error alone.
 
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a

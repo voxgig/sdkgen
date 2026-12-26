@@ -200,18 +200,17 @@ std::vector<std::string> namesIn(const Value& headers, const Value& query, const
 
 }  // namespace
 
-// The names a call passes itself: in its headers, in the arguments its
-// operation declares, and in the query of a direct call or of the path.
+// The names a call passes itself: in its headers, in the header and cookie
+// arguments its operation declares, and in the query of a direct call or of
+// the path. A query argument gives way to the client's credential: the types
+// name it, so a call may pass a placeholder there.
 std::vector<std::string> ownNames(const CtxPtr& ctx) {
   auto held = ctx->out.extra.find("direct");
   const Value direct = ctx->out.extra.end() == held ? Value::undef() : held->second;
   const Value path = getp(direct, "path");
   std::vector<std::string> own = namesIn(ctx->ctrl ? ctx->ctrl->headers : Value::undef(), getp(direct, "query"),
                                          as_str(path.is_string() ? path : getp(ctx->point, "orig")));
-  // The arguments of a GraphQL operation are variables of its body.
-  bool graphql = "graphql" == as_str(getp(ctx->point, "kind"));
-  for (const std::string where : {"header", "cookie", "query"}) {
-    if (graphql && "query" == where) continue;
+  for (const std::string where : {"header", "cookie"}) {
     for (const auto& arg : callArgs(ctx, where)) {
       if (is_nullish(arg.val)) continue;
       if ("cookie" == where) append(own, cookieNames(cookieKeep(cookiePair(arg.wire, arg.val), {})));
@@ -276,30 +275,47 @@ std::vector<std::string> dropCaller(const CtxPtr& ctx, const Value& headers, con
   return query;
 }
 
+static void registerNamed(const CtxPtr& ctx, const std::vector<std::string>& names, const std::string& where,
+                          const std::string& name, const std::vector<Value>& values) {
+  if (!holds(names, placed(where, name))) return;
+  for (const Value& val : values) {
+    if (!is_nullish(val)) cleanAdd(ctx, Value(Struct::stringify(val)));
+  }
+}
+
 // A value the caller sends under a scheme's name is a credential: a redirect
-// to another origin and a cleaned copy drop only what the registry knows.
-void registerCaller(const CtxPtr& ctx) {
+// to another origin and a cleaned copy drop only what the registry knows. A
+// parameter the call does not pass itself may yet give way to what the secrets
+// feature resolves, so that feature registers those it leaves.
+void registerCaller(const CtxPtr& ctx, const std::vector<std::string>& own) {
   const SpecPtr spec = ctx->spec;
   const std::vector<std::string> names = credentialNames(ctx, configSets(ctx));
-  auto add = [&ctx, &names](const std::string& where, const std::string& name, const Value& val) {
-    if (!is_nullish(val) && holds(names, placed(where, name))) cleanAdd(ctx, Value(Struct::stringify(val)));
-  };
-  auto addText = [&add](const std::string& where, const Pair& pair) {
-    add(where, pair.first, Value(pair.second));
-    add(where, pair.first, Value(unescaped(pair.second)));
-  };
   if (spec->headers.is_map()) {
-    for (const auto& kv : *spec->headers.as_map()) add("header", kv.first, kv.second);
+    for (const auto& kv : *spec->headers.as_map()) registerNamed(ctx, names, "header", kv.first, {kv.second});
   }
-  for (const auto& cookie : sentCookies(spec->headers, {})) addText("cookie", parted(cookie));
+  for (const auto& cookie : sentCookies(spec->headers, {})) {
+    const Pair pair = parted(cookie);
+    registerNamed(ctx, names, "cookie", pair.first, {Value(pair.second), Value(unescaped(pair.second))});
+  }
+  const bool resolves = is_true(featureOption(ctx, "secrets", "active"));
   if (spec->query.is_map()) {
-    for (const auto& kv : *spec->query.as_map()) add("query", kv.first, kv.second);
+    for (const auto& kv : *spec->query.as_map()) {
+      if (!resolves || holds(own, placed("query", kv.first))) registerNamed(ctx, names, "query", kv.first, {kv.second});
+    }
   }
-  for (const Pair& pair : pathQuery(spec->path)) {
+  registerQuery(ctx, spec->path, spec->params);
+}
+
+// Registers what the query of a URL or a path carries under a scheme's name.
+void registerQuery(const CtxPtr& ctx, const std::string& url, const Value& params) {
+  const std::vector<std::string> names = credentialNames(ctx, configSets(ctx));
+  for (const Pair& pair : pathQuery(url)) {
     const std::string& value = pair.second;
-    bool param = 1 < value.size() && '{' == value.front() && '}' == value.back();
-    if (param) add("query", pair.first, getp(spec->params, value.substr(1, value.size() - 2)));
-    else addText("query", pair);
+    if (1 < value.size() && '{' == value.front() && '}' == value.back()) {
+      registerNamed(ctx, names, "query", pair.first, {getp(params, value.substr(1, value.size() - 2))});
+    } else {
+      registerNamed(ctx, names, "query", pair.first, {Value(value), Value(unescaped(value))});
+    }
   }
 }
 

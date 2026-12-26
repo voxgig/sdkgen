@@ -539,11 +539,15 @@ Rules:
   Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
-  the client — no case may name an entity. Where the feature's generated
-  config names the operations it acts on (`ops`, as `paging` and `streaming`
-  do), the two are found among those, and the section is inert, by name, on an
-  SDK with none. `#READ`/`#WRITE` are a read and a
-  write of one entity, found the same way; a case using them skips, by name,
+  the client — no case may name an entity. Each is one that every feature of
+  the case acts on, by the lists in its generated config: `ops` names
+  operations, as `paging` and `streaming` do, and `methods` request methods, as
+  `cache` does, which keeps the answer to a GET alone. The runner reads the
+  method off the request the call sends, since a `list` may be a POST. A
+  section is inert, by name, on an SDK with no operation its feature acts on,
+  and a case skips, by name, where there are fewer than it drives.
+  `#READ`/`#WRITE` are a read sent as a GET and a write sent as anything else,
+  of one entity; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`
@@ -791,13 +795,17 @@ named as a scheme's of that set or of the API's first set goes, but what is
 named as a scheme's that got none. A header's name has no case; a cookie's and
 a parameter's has one. With nothing to place, or auth off, the step touches
 none of them. What the call passes itself is never replaced or removed, and its
-refusal buys no token: an argument its operation declares, its control's
-headers and cookies, and the headers, the `query` and the path's own query of a
-direct call. The `secrets` feature keeps the same rules where it places at the
-transport, through the helpers that sit beside each target's `prepare_headers`
-(ts's `ownNames`, `dropCaller` and `registerCaller`), so the two cannot part.
-Each names a credential by its place as well (`cookie:sid`), so one rule covers
-all three.
+refusal buys no token: a header or cookie argument its operation declares, its
+control's headers and cookies, and the headers, the `query` and the path's own
+query of a direct call. A query argument its operation declares is not among
+them, and does as the `params` option: up to 5.5.0 the types and the README
+asked for it on every call where the definition requires it, so programs pass a
+placeholder there, and the client's own credential takes its place where the
+client holds one. The `secrets` feature keeps the same rules where it places at
+the transport, through the helpers that sit beside each target's
+`prepare_headers` (ts's `ownNames`, `dropCaller` and `registerCaller`), so the
+two cannot part. Each names a credential by its place as well (`cookie:sid`),
+so one rule covers all three.
 
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
@@ -1335,6 +1343,21 @@ emitted broken source reached the fleet unchallenged.
   `ts/test/helpers.test.ts` fails on a direct read in `ts/src` or a bundled
   component; a pack's component reads the same way, inline while its floor
   predates the two exports.
+- **A point's `q.exist` is read through `pointSelect`, never directly.** An
+  argument the client sends by itself chooses no route: its credential, by any
+  scheme the model declares, or a header of `main.kit.config.headers`. A caller
+  may leave both out, and such a call would take another route than it asks for
+  if `exist` still held them. `sentArgFacts` (`helpers/sentArg.ts`) marks the
+  arguments (`fact.sent`) and writes what is left of `exist` as the point's
+  `fact.exist`. The SDK takes the first of the points a call satisfies equally,
+  so a point keeps its names where it would else take the calls of another of
+  its `$action`: one that then asks for the same names, or a later one that asks
+  for those and more. The generated config, the definition plan, the live
+  suite, the types and the examples all follow the fact, so one that read
+  `q.exist` would test, or show, another route than the SDK takes.
+  `isCallerArg(point, arg)` says whether an argument is the caller's to give.
+  `ts/test/sentarg.test.ts` fails on a direct read in `ts/src` or a bundled
+  component.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's
@@ -1353,8 +1376,11 @@ emitted broken source reached the fleet unchallenged.
   input, BEFORE validate, so the constructor's own rejection is clean),
   `prepareAuth` (the Basic composite, and each value of the caller's that goes
   out under a declared scheme's name in a header, a cookie or the query), the
-  `secrets` feature (resolved values, bought tokens) and `proxy` (URL
-  userinfo). It holds every credential in
+  `secrets` feature (resolved values, bought tokens, and what of the caller's
+  query it leaves where it places at the transport) and `proxy` (URL
+  userinfo). A query argument that gives way is not registered: it may be a
+  placeholder such as `example`, which a mask would then hide everywhere. The
+  registry holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:
   `options()` returns what the caller set, and the sweep pins that by
@@ -1419,15 +1445,18 @@ emitted broken source reached the fleet unchallenged.
 - **An operation that declares no body sends none, and a write without a body
   states its length.** `withPointParts` gives a point with `nb` the body kind
   `none`, and each target's body step then drops a body that holds nothing
-  beyond the operation's arguments, and the client's `content-type` with it. A
-  name beyond them still goes out as JSON: a definition can have left its body
-  out, and an SDK does not drop in silence what a call passed. Only `nb` says
-  that a body is undeclared; a point without it says nothing. A transport sends
-  a `POST`, `PUT` or `PATCH` without a body under `Content-Length: 0`, since
-  some servers answer `411` to one that states no length, and adds no type,
-  where Ruby's `Net::HTTP` would declare a form. The media probe's server
-  (`ts/test/mediaprobes.ts`) refuses a write without a length, and one whose
-  empty body is declared as JSON, as Fastify does.
+  beyond the operation's arguments. A name beyond them still goes out as JSON: a
+  definition can have left its body out, and an SDK does not drop in silence
+  what a call passed. Only `nb` says that a body is undeclared; a point without
+  it says nothing. Where no body goes out, and the point declares none or the
+  method is `DELETE`, the fetch definition leaves out the client's
+  `content-type` (`dropUnusedType`), but not one that the call passes itself. A
+  transport sends a `POST`, `PUT` or `PATCH` without a body under
+  `Content-Length: 0`, since some servers answer `411` to one that states no
+  length, and adds no type, where Ruby's `Net::HTTP` would declare a form. The
+  media probe's server (`ts/test/mediaprobes.ts`) refuses a write without a
+  length, and a write or a `DELETE` whose empty body is declared as JSON, as
+  Fastify does.
 - **The HTTP status is on the error, not just in `err.result`.** `err.status`
   (-1 when there was no response) plus a `notFound` predicate, so a consumer
   never couples itself to the internal shape of `result`.

@@ -17,7 +17,7 @@ import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installComm
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
-  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, graphqlOnly, entityOnly,
+  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ASKED_MODEL, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
@@ -8339,6 +8339,31 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(name && version, 'py: no name or version:\n' + py)
     ok(out['py-data/pyproject.toml'].includes(`    "${name}>=${version}",\n`),
       'py-data does not require the py SDK at its version:\n' + out['py-data/pyproject.toml'])
+  })
+
+
+  test('py-data names each accessor once, and shows it with what the API requires', async () => {
+    const out = await generate(['py', 'py-data'], undefined, entityOnly(ASKED_MODEL))
+    const calls = ['abodes(org_id=..., params={"limit": ..., "page[size]": ...})', 'all_series()',
+      'abode(id, org_id=...)', 'pilot(id)', 'series(id)']
+    const readme = out['py-data/README.md']
+    deepStrictEqual([...readme.matchAll(/^\| `(\w+\(.*?\))` \|/gm)].map((m) => m[1]), calls)
+    deepStrictEqual([...out['py-data/AGENTS.md'].matchAll(/^- `ad\.(\w+\(.*?\))` ->/gm)].map((m) => m[1]), calls)
+
+    // Its is the first list that needs no argument.
+    ok(/^df = ad\.all_series\(\) /m.test(readme) && /^df\.groupby\("id"\)/m.test(readme), readme.slice(0, 900))
+    const methods = [...out['py-data/demo_data/entity_frames.py'].matchAll(/^    def ([a-z]\w*)\(/gm)].map((m) => m[1])
+    deepStrictEqual(methods, ['abodes', 'all_series', 'abode', 'pilot', 'series'])
+  })
+
+
+  // Nothing groups by a column of maps or lists.
+  test('py-data shows no groupby of a table whose columns are all maps or lists', async () => {
+    const out = await generate(['py', 'py-data'], undefined, entityOnly(ASKED_MODEL) +
+      ['id', 'ready'].map((name) => `main: kit: entity: series: fields: "${name}": a: false\n`).join(''))
+    for (const file of ['README.md', 'notebooks/quickstart.ipynb']) {
+      ok(/ad\.all_series\(/.test(out['py-data/' + file]) && !/groupby/.test(out['py-data/' + file]), file)
+    }
   })
 
 

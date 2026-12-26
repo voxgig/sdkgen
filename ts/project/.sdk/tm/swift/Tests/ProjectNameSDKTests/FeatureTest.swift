@@ -2139,14 +2139,15 @@ final class FeatureFileTransferTest: XCTestCase {
   static let open = String(UnicodeScalar(96)) + "$OPEN" + String(UnicodeScalar(96))
 
   // validate's verdict on a create whose `audio` field was lifted.
-  static func validated(_ audio: Value?, strict: Bool = false) -> (err: ProjectNameError?, invalid: [VMap]) {
+  static func validated(_ audio: Value?, strict: Bool = false, mode: String = "throw",
+                        title: Value = .string("t")) -> (err: ProjectNameError?, invalid: [VMap]) {
     final class Seen {
       var all: [VMap] = []
     }
     let seen = Seen()
     let f = ValidateFeature()
-    let h = Fh.make(nil, (f, vm(("strict", .bool(strict)),
-      ("onInvalid", .nat({ (report: VMap) in seen.all.append(report) })))))
+    let h = Fh.make(nil, (f, vm(("strict", .bool(strict)), ("mode", .string(mode)))))
+    f.onInvalid = { seen.all.append($0) }
     let create = vm(("title", .string(str)), ("audio", .string(str)))
     if !strict {
       create.entries[open] = .bool(true)
@@ -2154,7 +2155,10 @@ final class FeatureFileTransferTest: XCTestCase {
     f.spec = .map(vm(("doc", .map(vm(("op", .map(vm(("create", .map(create))))))))))
     let ctx = h.utility.makeContext(["opname": "create"], h.rootctx)
     ctx.op = Operation(vm(("entity", .string("doc")), ("name", .string("create"))))
-    ctx.reqdata = vm(("title", .string("t")))
+    ctx.reqdata = vm(("title", title))
+    if !strict {
+      ctx.reqdata.entries["password"] = .string("hunter22")
+    }
     ctx.sources = audio.map { vm(("audio", $0)) } ?? VMap()
     f.preSpec(ctx)
     return (err: ctx.out["spec"].flatMap { $0 as? ProjectNameError }, invalid: seen.all)
@@ -2170,7 +2174,22 @@ final class FeatureFileTransferTest: XCTestCase {
     XCTAssertEqual(wrong?.code, "validate_failed")
     XCTAssertTrue(wrong?.message.contains("audio to be file content") == true)
     XCTAssertTrue(FeatureFileTransferTest.validated(nil).err?.message.contains("audio") == true)
-    let invalid = FeatureFileTransferTest.validated(.nat(BinarySource.bytes("SECRET-CONTENT-x1y2")), strict: true).invalid
+    let invalid = FeatureFileTransferTest.validated(.nat(BinarySource.bytes("SECRET-CONTENT-x1y2")),
+      title: .int(5)).invalid
+    XCTAssertEqual(invalid.count, 1)
     XCTAssertFalse(invalid.contains { jsonify(.map($0), indent: 0).contains("SECRET-CONTENT") })
+
+    for mode in ["throw", "report"] {
+      for (title, count) in [(Value.string("t"), 1), (Value.int(5), 2)] {
+        let told = FeatureFileTransferTest.validated(.int(7), mode: mode, title: title)
+        XCTAssertEqual("report" == mode, told.err == nil)
+        XCTAssertEqual(told.invalid.count, 1, mode)
+        let report = Value.map(told.invalid.first ?? VMap())
+        let errs = (gp(report, "errs").asList?.items ?? []).map { $0.asString ?? "" }
+        XCTAssertEqual(errs.count, count, mode)
+        XCTAssertTrue(errs.first?.contains("audio to be file content") == true, mode)
+        XCTAssertEqual(gp(gp(report, "data"), "password").asString, "[redacted]", mode)
+      }
+    }
   }
 }

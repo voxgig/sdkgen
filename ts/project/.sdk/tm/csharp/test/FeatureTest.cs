@@ -2875,13 +2875,14 @@ public class FeatureFileTransferTest
 
     // validate's verdict on a create whose `audio` field was lifted.
     private static (ProjectNameError? Err, List<Dictionary<string, object?>> Invalid) Validate(
-        object? audio, bool lifted = true, bool strict = false)
+        object? audio, bool lifted = true, bool strict = false, string mode = "throw", object? title = null)
     {
         var invalid = new List<Dictionary<string, object?>>();
         var f = new ValidateFeature();
         var h = Fh.Make(null, (f, new Dictionary<string, object?>
         {
             ["strict"] = strict,
+            ["mode"] = mode,
             ["onInvalid"] = (Action<Dictionary<string, object?>>)(r => invalid.Add(r)),
         }));
         var spec = new Dictionary<string, object?>
@@ -2899,7 +2900,11 @@ public class FeatureFileTransferTest
         typeof(ValidateFeature).GetField("_spec", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(f, spec);
         var ctx = h.Utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "create" }, h.Rootctx);
         ctx.Op = new Operation(new Dictionary<string, object?> { ["entity"] = "doc", ["name"] = "create" });
-        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = "t" };
+        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = title ?? "t" };
+        if (!strict)
+        {
+            ctx.Reqdata["password"] = "hunter22";
+        }
         ctx.Sources = lifted ? new Dictionary<string, object?> { ["audio"] = audio } : new Dictionary<string, object?>();
         f.PreSpec(ctx);
         return (ctx.Out.GetValueOrDefault("spec") as ProjectNameError, invalid);
@@ -2919,5 +2924,19 @@ public class FeatureFileTransferTest
         Assert.Contains("audio", missing?.Message ?? "");
         var (_, invalid) = Validate(BinarySource.Bytes("SECRET-CONTENT-x1y2"), strict: true);
         Assert.DoesNotContain(invalid, r => StructUtils.Jsonify(r, 0).Contains("SECRET-CONTENT"));
+
+        foreach (var mode in new[] { "throw", "report" })
+        {
+            foreach (var title in new object[] { "t", 5L })
+            {
+                var (err, reports) = Validate(7L, mode: mode, title: title);
+                Assert.Equal("report" == mode, err == null);
+                var report = Assert.Single(reports);
+                var errs = Assert.IsType<List<string>>(report["errs"]);
+                Assert.Equal(title is string ? 1 : 2, errs.Count);
+                Assert.Contains("audio to be file content", errs[0]);
+                Assert.Equal("[redacted]", ((Dictionary<string, object?>)report["data"]!)["password"]);
+            }
+        }
     }
 }

@@ -2945,6 +2945,10 @@ public class SecretsFeatureTest
         ["auth"] = new Dictionary<string, object?> { ["in"] = CredIn, ["name"] = CredName },
     };
 
+    // A value that went out as a credential is one the cleaned copies mask.
+    private static bool Registered(ProjectNameSDK client, string value) =>
+        !(Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent " + value), System.Globalization.CultureInfo.InvariantCulture) ?? "").Contains(value);
+
     // The values a request carries under a header name, however it is spelled.
     private static List<string> ValuesOf(WireCall call, string name) =>
         call.Headers.Where(h => name.Equals(h.Key, StringComparison.OrdinalIgnoreCase))
@@ -3007,11 +3011,16 @@ public class SecretsFeatureTest
                 {
                     client.Direct(new Dictionary<string, object?> { ["path"] = "/thing", [key] = value });
                 }
-                Operate(client, Owned, new Dictionary<string, object?> { [CredName] = "OWN01" });
+                // A query argument is not the call's own.
+                var argued = "query" != CredIn;
+                if (argued)
+                {
+                    Operate(client, Owned, new Dictionary<string, object?> { [CredName] = "OWN01" });
+                }
 
                 var which = state + ": ";
                 Assert.True(0 == w.Token().Count, which + "a token was bought");
-                Assert.True(3 == w.Api().Count, which + "a refusal was retried: " + w.Report());
+                Assert.True((argued ? 3 : 2) == w.Api().Count, which + "a refusal was retried: " + w.Report());
                 own += w.Api().Count;
                 foreach (var call in w.Api())
                 {
@@ -3028,21 +3037,32 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
+        var cases = Ways(Owned, "OWN01").Select(way => (Way: way, Match: new Dictionary<string, object?>())).ToList();
+        // A query argument does as the client's own parameter.
+        if ("query" == CredIn)
+        {
+            cases.Add((("params", null), new Dictionary<string, object?> { [CredName] = "OWN01" }));
+        }
+
         int sent = 0, replaced = 0;
         foreach (var on in new[] { true, false })
         {
             foreach (var state in States)
             {
-                foreach (var way in Ways(Owned, "OWN01"))
+                foreach (var (way, match) in cases)
                 {
                     var w = new Wire { ApiStatus = new List<int> { 401 } };
                     var opts = Chained(state);
-                    opts[way.Key] = way.Value;
+                    if (null != way.Value)
+                    {
+                        opts[way.Key] = way.Value;
+                    }
                     if (!on)
                     {
                         opts["auth"] = new Dictionary<string, object?> { ["active"] = false };
                     }
-                    Operate(SecretsClient(w, opts), Owned, new Dictionary<string, object?>());
+                    var client = SecretsClient(w, opts);
+                    Operate(client, Owned, match);
 
                     var bought = on && "token" == state;
                     var held = on && "empty" != state;
@@ -3065,6 +3085,7 @@ public class SecretsFeatureTest
                             sent++;
                         }
                     }
+                    Assert.True(0 == match.Count || held != Registered(client, "OWN01"), which + "registered");
                 }
             }
         }

@@ -1748,6 +1748,12 @@ defmodule ProjectName.SecretsTest do
        {"exchange", S.jm(["active", true])}]
     end
 
+    # A value that went out as a credential is one the cleaned copies mask.
+    defp registered?(client, value) do
+      cleaned = ProjectName.Utility.clean(ProjectName.get_root_ctx(client), value)
+      not String.contains?(cleaned, value)
+    end
+
     test "what a call passes itself goes out as passed, and its refusal buys nothing" do
       kept =
         for state <- @states, {at, value} = way <- ProjectName.Omni.ways(owned(), "OWN01") do
@@ -1765,10 +1771,12 @@ defmodule ProjectName.SecretsTest do
             ProjectName.direct(client, args)
           end
 
-          operate(client, owned(), [credname(), "OWN01"])
+          # A query argument is not the call's own.
+          argued = @credin != "query"
+          if argued, do: operate(client, owned(), [credname(), "OWN01"])
 
           assert token(r) == [], "#{state}: a token was bought"
-          assert length(api(r)) == 3, "#{state}: a refusal was retried"
+          assert length(api(r)) == if(argued, do: 3, else: 2), "#{state}: a refusal was retried"
 
           for call <- api(r) do
             assert carried(call, owned()) == "OWN01",
@@ -1776,22 +1784,29 @@ defmodule ProjectName.SecretsTest do
           end
         end
 
-      own = 3 * length(kept)
+      own = if(@credin == "query", do: 2, else: 3) * length(kept)
       IO.puts("secrets: the call's own #{@credin} kept on #{length(List.flatten(kept))} of #{own} request(s)")
     end
 
     test "what the client sets gives way to a credential the client holds, and to nothing else" do
+      # A query argument does as the client's own parameter.
+      argued = if @credin == "query", do: [{[], [credname(), "OWN01"]}], else: []
+      cases = Enum.map(ProjectName.Omni.ways(owned(), "OWN01"), &{[&1], []}) ++ argued
+
       placed =
-        for on <- [true, false], state <- @states, way <- ProjectName.Omni.ways(owned(), "OWN01") do
+        for on <- [true, false], state <- @states, {set, match} <- cases do
           r = recorder(%{api: [401]})
           off = if on, do: [], else: [{"auth", ProjectName.Omni.auth_off()}]
-          operate(client_in(r, state, [way | off]), owned())
+          client = client_in(r, state, set ++ off)
+          operate(client, owned(), match)
 
-          which = "auth #{if(on, do: "on", else: "off")}, #{state}: #{ProjectName.Omni.shown_way(way)}"
+          shown = Enum.map_join(set, ", ", &ProjectName.Omni.shown_way/1)
+          which = "auth #{if(on, do: "on", else: "off")}, #{state}: #{shown}"
           bought = on and state == :token
           held = on and state != :empty
           assert length(token(r)) == if(bought, do: 2, else: 0), which
           assert length(api(r)) == if(bought, do: 2, else: 1), which
+          assert match == [] or held != registered?(client, "OWN01"), which <> ": registered"
 
           for {call, i} <- Enum.with_index(api(r)) do
             pass = if state == :option, do: "PASS01", else: ""

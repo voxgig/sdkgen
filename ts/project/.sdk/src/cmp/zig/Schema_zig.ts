@@ -122,6 +122,7 @@ function optionEntry(entry: any): string {
       .map((k) => '.' + k + ' = ' + text(earlier[k])).join(', ') + ' }')
   }
   if (undefined !== entry.default) fields.push('.default = ' + text(JSON.stringify(entry.default)))
+  if (undefined !== entry.example) fields.push('.example = ' + text(JSON.stringify(entry.example)))
   if (null != entry.feature) fields.push('.feature = ' + text(entry.feature))
   if (null != entry.key) fields.push('.key = ' + text(entry.key))
   return '    .{ ' + fields.join(', ') + ' },\n'

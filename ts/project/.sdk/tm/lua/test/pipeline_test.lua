@@ -79,14 +79,22 @@ describe("pipeline", function()
     -- or a map (defaults test-first); make_options records the resolved order
     -- in the option table.
 
-    -- The config declares each feature named here: make_options refuses any other.
+    -- The config declares each feature named here, and the server the options
+    -- name: make_options refuses any other. The order is of the active ones, as
+    -- the constructor reads it: an option filled in names its feature too.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
       ctx.options = runner.at_path({ feature = feature })
-      ctx.config = { options = {}, feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
+      local named = runner.walk(ctx.options, runner.path_of("server.name"))
+      ctx.config = { options = {}, servers = { { name = named, url = "https://order.example.test" } },
+        feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
       ctx.utility.make_options(ctx)
-      return table.concat(optionmod.option(ctx, optionmod.DERIVED.featureorder), ",")
+      local active = {}
+      for _, name in ipairs(optionmod.option(ctx, optionmod.DERIVED.featureorder)) do
+        if optionmod.feature_option(ctx, name, "active") == true then active[#active + 1] = name end
+      end
+      return table.concat(active, ",")
     end
 
     it("map form is ordered test-first", function()
@@ -105,7 +113,7 @@ describe("pipeline", function()
 
     it("map form with no test orders deterministically", function()
       assert.are.equal("cache,retry", resolve({
-        retry = { active = true, jitter = false },
+        retry = { active = true },
         cache = { active = true },
       }))
     end)
@@ -580,9 +588,11 @@ describe("pipeline", function()
       for k, v in pairs(call or { ["content-type"] = "application/json" }) do
         headers[k] = v
       end
-      ctx.spec = Spec.new({ headers = headers })
+      ctx.spec = Spec.new({ base = "http://h", path = "a", headers = headers })
       ctx.spec.params = ctx.utility.prepare_params(ctx)
       ctx.spec.body = ctx.utility.prepare_body(ctx)
+      local _, err = ctx.utility.make_fetch_def(ctx)
+      assert.is_nil(err)
       return ctx.spec
     end
 
@@ -616,6 +626,35 @@ describe("pipeline", function()
       ctx.spec = nil
       local _, err = ctx.utility.make_fetch_def(ctx)
       assert.are.equal("fetchdef_no_spec", err.code)
+    end)
+
+    -- The headers a request goes out with: the call's own, or else the client's.
+    local function sent_headers(method, body, call)
+      local ctx = base_ctx({})
+      ctx.ctrl.headers = call
+      local headers = {}
+      for k, v in pairs(call or { ["content-type"] = "application/json" }) do
+        headers[k] = v
+      end
+      ctx.spec = Spec.new({ method = method, base = "http://h", path = "a", body = body, headers = headers })
+      local fetchdef, err = ctx.utility.make_fetch_def(ctx)
+      assert.is_nil(err)
+      return fetchdef["headers"]
+    end
+
+    it("a DELETE without a body states no content type", function()
+      assert.are.same({}, sent_headers("DELETE"))
+    end)
+
+    it("a DELETE without a body keeps the content type its call passes", function()
+      local own = { ["Content-Type"] = "text/plain" }
+      assert.are.same(own, sent_headers("DELETE", nil, own))
+    end)
+
+    it("a DELETE with a body keeps that of the client, as a GET does without one", function()
+      local client = { ["content-type"] = "application/json" }
+      assert.are.same(client, sent_headers("DELETE", { x = 1 }))
+      assert.are.same(client, sent_headers("GET"))
     end)
 
     it("serialises a table body to JSON and inits a missing result", function()
@@ -997,7 +1036,7 @@ describe("pipeline", function()
     end)
 
     -- A header's name has no case, the header that holds the cookies included; a
-    -- cookie's and a query parameter's name has one.
+    -- cookie's and a query parameter's name has one. A query argument gives way.
     it("a credential replaces the caller's under its name, and what a call passes stays", function()
       local cred = auth_credential()
       if nil == cred then return end
@@ -1014,7 +1053,8 @@ describe("pipeline", function()
         cookie = { cookie = "other=1; " .. upper .. "=2; " .. name .. "=K" },
         query = { other = "1", [upper] = "2", [name] = "K" },
       })[kind]
-      for _, case in ipairs({ { "the caller's", {}, wanted }, { "the call's own", { own = "stale" }, seeded } }) do
+      local passed = kind == "query" and wanted or seeded
+      for _, case in ipairs({ { "the caller's", {}, wanted }, { "the call's own", { own = "stale" }, passed } }) do
         local bag = {}
         for key, val in pairs(seeded) do bag[key] = val end
         local ctx = auth_ctx(credential_opts("K", nil, { auth = { prefix = "" } }), Spec.new({ [cred.where] = bag }))

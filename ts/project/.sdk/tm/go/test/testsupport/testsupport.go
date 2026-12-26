@@ -41,8 +41,14 @@ func deepest(moves [][2]string) [][2]string {
 }
 
 // AtPath moves options a test writes at the generator's paths to this SDK's
-// model paths.
+// model paths, with each one this SDK requires that the test leaves out.
 func AtPath(opts map[string]any) map[string]any {
+	return Filled(AsGiven(opts))
+}
+
+// AsGiven is AtPath with nothing added: for a test whose subject is an option
+// left out.
+func AsGiven(opts map[string]any) map[string]any {
 	return moved(opts, toPath)
 }
 
@@ -187,11 +193,76 @@ func renamed(path string, moves [][2]string) string {
 }
 
 // Deepest first, each value leaves the maps it emptied and merges into a map
-// already at its new path. A feature list is moved as the map it names.
+// already at its new path.
 func moved(opts map[string]any, moves [][2]string) map[string]any {
 	if 0 == len(moves) || nil == opts {
 		return opts
 	}
+	return changed(opts, func(out map[string]any) {
+		for _, move := range moves {
+			if val, ok := take(out, strings.Split(move[0], ".")); ok {
+				put(out, strings.Split(move[1], "."), val)
+			}
+		}
+	})
+}
+
+// The options the model requires, each with the value a test that leaves it out gives.
+var asked = slices.DeleteFunc(slices.Clone(entries), func(opt option) bool { return nil == opt.entry.Example })
+
+// Filled gives options at their paths the example of each required one a live
+// client lacks but those at `left`: a feature's only where they, or the model,
+// turn the feature on, and for the scheme the set their own credential chooses.
+func Filled(opts map[string]any, left ...string) map[string]any {
+	if 0 == len(asked) {
+		return opts
+	}
+	return changed(opts, func(out map[string]any) {
+		if true == Walk(out, PathOf("test.active")) || true == Walk(out, PathOf("feature.test.active")) {
+			return
+		}
+		for _, opt := range asked {
+			entry := opt.entry
+			if slices.Contains(left, entry.Path) || !vacant(out, entry.Path) ||
+				("" != entry.Feature && !turnedOn(out, entry.Feature)) {
+				continue
+			}
+			example := entry.Example
+			if "auth.scheme" == opt.id {
+				if name, _ := SetOf(out)["name"].(string); "" != name {
+					example = name
+				}
+			}
+			put(out, strings.Split(entry.Path, "."), copied(example))
+		}
+	})
+}
+
+// Whether a value put at a path would replace none.
+func vacant(node any, path string) bool {
+	for _, key := range strings.Split(path, ".") {
+		held, ok := node.(map[string]any)
+		if !ok {
+			return false
+		}
+		if node, ok = held[key]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func turnedOn(opts map[string]any, name string) bool {
+	path := PathOf("feature." + name + ".active")
+	given := Walk(opts, path)
+	if nil == given {
+		given = Walk(sdk.TestSDK(nil, nil).Options(), path)
+	}
+	return true == given
+}
+
+// A copy of options, changed while a feature list is the map it names.
+func changed(opts map[string]any, change func(out map[string]any)) map[string]any {
 	out := copyMap(opts)
 	list, listed := out["feature"].([]any)
 	if listed {
@@ -205,11 +276,7 @@ func moved(opts map[string]any, moves [][2]string) map[string]any {
 		}
 		out["feature"] = fmap
 	}
-	for _, move := range moves {
-		if val, ok := take(out, strings.Split(move[0], ".")); ok {
-			put(out, strings.Split(move[1], "."), val)
-		}
-	}
+	change(out)
 	if listed {
 		fmap, _ := out["feature"].(map[string]any)
 		entry := func(name string) map[string]any {
@@ -253,13 +320,16 @@ func named(item any) (map[string]any, string) {
 func copyMap(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		if vm, ok := v.(map[string]any); ok {
-			out[k] = copyMap(vm)
-		} else {
-			out[k] = v
-		}
+		out[k] = copied(v)
 	}
 	return out
+}
+
+func copied(val any) any {
+	if vm, ok := val.(map[string]any); ok {
+		return copyMap(vm)
+	}
+	return val
 }
 
 func take(node map[string]any, keys []string) (any, bool) {

@@ -161,7 +161,6 @@ end
     lone = 1 == schemes.length
     off = option(ctx, OPTION["auth.active"]) == false
     own = own_names(ctx)
-    register_caller(ctx)
 
     # What a call passes itself under the scheme's name is its credential.
     own_carries = ->(scheme) { (scheme_names(ctx, [scheme], lone) & own).any? }
@@ -206,6 +205,7 @@ end
       drop_caller(ctx, spec.headers, own, lacking).each { |name| spec.query.delete(name) }
     end
     # What the caller set carries, read before the credentials go in.
+    register_caller(ctx, own)
     carried = sent_names(ctx)
     sends.each { |at, value| auth_place(ctx, at["where"], at["name"], value) }
 

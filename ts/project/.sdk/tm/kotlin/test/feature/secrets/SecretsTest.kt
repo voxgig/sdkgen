@@ -1994,6 +1994,10 @@ class SecretsTest {
     return spellings(header).map { map("headers" to map(it to text)) }
   }
 
+  // Whether a value that went out as a credential is one the cleaned copies mask.
+  private fun registered(client: ProjectNameSDK, value: String): Boolean =
+    value !in client.getUtility().clean(client.getRootCtx(), map("probe" to value)).toString()
+
   // An operation that declares the scheme's name as an argument, which its match
   // gives or not, through the steps it takes to its response.
   private fun operate(client: ProjectNameSDK, scheme: Map<String, Any?>, vararg match: Pair<String, Any?>) {
@@ -2042,10 +2046,11 @@ class SecretsTest {
         val calls = if ("query" != CREDIN) listOf(map("ctrl" to way), way)
           else listOf(map("query" to map(CREDNAME to "OWN01")), map("path" to "/thing?$CREDNAME=OWN01"))
         for (call in calls) client.direct(LinkedHashMap(map("path" to "/thing") + call))
-        operate(client, owned, CREDNAME to "OWN01")
+        // A query argument is not the call's own.
+        if ("query" != CREDIN) operate(client, owned, CREDNAME to "OWN01")
 
         assertEquals(0, w.token().size, "$state: a token was bought")
-        assertEquals(3, w.api().size, "$state: a refusal was retried")
+        assertEquals(if ("query" == CREDIN) 2 else 3, w.api().size, "$state: a refusal was retried")
         own += w.api().size
         for (call in w.api()) {
           assertEquals("OWN01", carried(call, owned), "$state: $way: ${call.url} ${call.headers}")
@@ -2060,18 +2065,22 @@ class SecretsTest {
   fun whatTheClientSetsGivesWayToACredentialTheClientHoldsAndToNothingElse() {
     var sent = 0
     var replaced = 0
+    val given = ways(owned, "OWN01").map { it to arrayOf<Pair<String, Any?>>() }.toMutableList()
+    // A query argument does as the client's own parameter.
+    if ("query" == CREDIN) given.add(map() to arrayOf<Pair<String, Any?>>(CREDNAME to "OWN01"))
     for (on in listOf(true, false)) {
       for (state in states) {
-        for (way in ways(owned, "OWN01")) {
+        for ((way, match) in given) {
           val w = refusing()
           val opts = chained(state)
           opts.putAll(way)
           if (!on) opts["auth"] = map("active" to false)
-          operate(secretsClient(w, opts), owned)
+          val client = secretsClient(w, opts)
+          operate(client, owned, *match)
 
           val held = on && "empty" != state
           val bought = held && "token" == state
-          val which = (if (on) "" else "auth off, ") + "$state: $way"
+          val which = (if (on) "" else "auth off, ") + "$state: $way ${match.toList()}"
           assertEquals(if (bought) 2 else 0, w.token().size, which)
           assertEquals(if (bought) 2 else 1, w.api().size, which)
           w.api().forEachIndexed { i, call ->
@@ -2085,6 +2094,7 @@ class SecretsTest {
               sent++
             }
           }
+          if (match.isNotEmpty()) assertEquals(!held, registered(client, "OWN01"), which)
         }
       }
     }

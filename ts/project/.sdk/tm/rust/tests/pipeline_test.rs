@@ -7,6 +7,7 @@ use std::rc::Rc;
 use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp};
+use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -407,19 +408,60 @@ fn undeclared_body_spec(data: Vec<(&str, Value)>, call: Option<Value>) -> Rc<Ref
         ("body", jo(vec![("kind", Value::str("none"))])),
     ]);
     *ctx.reqdata.borrow_mut() = jo(data);
-    let headers = match &call {
-        Some(given) => vs::clone(given),
-        None => jo(vec![("content-type", Value::str("application/json"))]),
-    };
+    let spec = req_spec();
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec.clone());
     let control = ctx.ctrl.borrow().clone();
     control.borrow_mut().headers = call.unwrap_or(Value::Noval);
-    let spec = Rc::new(RefCell::new(Spec::new(&jo(vec![("headers", headers)]))));
-    *ctx.spec.borrow_mut() = Some(spec.clone());
     let params = utility.prepare_params(&ctx);
     let body = utility.prepare_body(&ctx).ok().expect("no refusal");
     spec.borrow_mut().params = params;
     spec.borrow_mut().body = body;
+    utility.make_fetch_def(&ctx).ok().expect("a fetch definition");
     spec
+}
+
+// The call's own headers, or else the client's.
+fn own_headers(call: &Option<Value>) -> Value {
+    match call {
+        Some(given) => vs::clone(given),
+        None => jo(vec![("content-type", Value::str("application/json"))]),
+    }
+}
+
+fn sent_headers(method: &str, body: Value, plan: Option<BodyPlan>, call: Option<Value>) -> Value {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let spec = req_spec();
+    spec.borrow_mut().method = method.to_string();
+    spec.borrow_mut().body = body;
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec);
+    *ctx.plan.borrow_mut() = plan.map(Rc::new);
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    getp(&utility.make_fetch_def(&ctx).ok().expect("a fetch definition"), "headers")
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_states_no_content_type() {
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, None), jo(vec![]));
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, Some(own())), own());
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one() {
+    let body = jo(vec![("x", Value::Num(1.0))]);
+    assert_eq!(sent_headers("DELETE", body, None, None), own_headers(&None));
+    let plan = BodyPlan::new(vec![PlanPart::Bytes(b"x".to_vec())], None);
+    let streamed = sent_headers("DELETE", Value::Noval, Some(plan), None);
+    assert_eq!(getp(&streamed, "content-type"), Value::str("application/json"));
+    assert_eq!(sent_headers("GET", Value::Noval, None, None), own_headers(&None));
 }
 
 #[test]
@@ -692,8 +734,14 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 
 // --- feature order (array form + test-first default) --------------------
 
-// The config declares each feature named here: make_options refuses any other.
+// The config declares each feature named here, and the server the options
+// name: make_options refuses any other.
 fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> {
+    let options = at_path(&jo(vec![("feature", feature)]));
+    let server = jo(vec![
+        ("name", walk(&options, &path_of("server.name"))),
+        ("url", Value::str("https://order.example.test")),
+    ]);
     let generated = ["cache", "metrics", "retry", "test"]
         .iter()
         .map(|name| (*name, Value::empty_map()))
@@ -701,9 +749,10 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
-            options: Some(at_path(&jo(vec![("feature", feature)]))),
+            options: Some(options),
             config: Some(jo(vec![
                 ("options", Value::empty_map()),
+                ("servers", ja(vec![server])),
                 ("feature", jo(generated)),
             ])),
             ..Default::default()
@@ -714,13 +763,15 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> 
     ctx
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 fn feature_order_str(ctx: &Context) -> String {
     match option(ctx, &DERIVED.featureorder) {
         Value::List(l) => l
             .borrow()
             .iter()
             .filter_map(|v| match v {
-                Value::Str(s) => Some(s.clone()),
+                Value::Str(s) if Value::Bool(true) == feature_option(ctx, s, "active") => Some(s.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -764,7 +815,7 @@ fn pipeline_feature_order_map_no_test_is_sorted() {
     let opts = make_opts_with_feature(
         &utility,
         jo(vec![
-            ("retry", jo(vec![("active", Value::Bool(true)), ("jitter", Value::Bool(false))])),
+            ("retry", jo(vec![("active", Value::Bool(true))])),
             ("cache", jo(vec![("active", Value::Bool(true))])),
         ]),
     );
@@ -1041,7 +1092,7 @@ fn pipeline_prepare_auth_missing_credential_places_none() {
 }
 
 // A header's name has no case, the header that holds the cookies included; a
-// cookie's and a query parameter's name has one.
+// cookie's and a query parameter's name has one. A query argument gives way.
 #[test]
 fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_stays() {
     if !pl_auth_keyed() {
@@ -1063,7 +1114,8 @@ fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_
         let bag = |key: &str, own: &str| jo(vec![(key, text(format!("other=1; {}=2; {}{}", upper, cred.pair, own)))]);
         ("cookie", bag("Cookie", "stale"), bag("cookie", "K"))
     };
-    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), vs::clone(&seeded))] {
+    let passed = vs::clone(if cred.query { &wanted } else { &seeded });
+    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), passed)] {
         let sdkopts = keyed(&pl_opts(Some("K"), None, pl_auth("")), &PLACING).unwrap_or(Value::Noval);
         let (client, utility) = pl_client(sdkopts);
         let ctx = pl_ctx(&client, &utility, None);

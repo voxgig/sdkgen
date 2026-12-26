@@ -2501,24 +2501,34 @@ describe('feature:file-transfer', () => {
         }
       }
       const seen: any[] = []
-      const run = (sources: any, strict = false) => {
+      const run = (sources: any, options: any = {}, reqdata: any = { title: 't' }) => {
         const v: any = new Validate()
-        v.init({ client: {} }, { active: true, strict, onInvalid: (x: any) => seen.push(x) })
+        v.init({ client: {} }, { active: true, onInvalid: (x: any) => seen.push(x), ...options })
         const ctx: any = bareCtx({
           op: { name: 'create', entity: 'episode' }, entity: { name: 'episode' }, out: {},
-          data: {}, reqdata: { title: 't' }, sources,
+          data: {}, reqdata, sources,
         })
         return v.PreSpec(ctx)
       }
       const src = B.binary.bytes('RIFF-CONTENT', { type: 'audio/wav' })
       strictEqual(run({ audio: src }), undefined)
-      strictEqual(run({ audio: src }, true), undefined)
+      strictEqual(run({ audio: src }, { strict: true }), undefined)
       strictEqual(run({ audio: [src, new Uint8Array(2), 'text'] }), undefined)
       const bad = run({ audio: 7 })
       strictEqual(bad.code, 'validate_failed')
       ok(/audio to be file content/.test(bad.message), bad.message)
       ok(/audio/.test(run({}).message), 'a required binary field may be left out')
       ok(!JSON.stringify(seen).includes('RIFF-CONTENT'))
+
+      for (const mode of ['throw', 'report']) {
+        for (const [title, count] of [['t', 1], [5, 2]]) {
+          seen.length = 0
+          const out = run({ audio: 7 }, { mode }, { title })
+          strictEqual(out?.code, 'throw' === mode ? 'validate_failed' : undefined)
+          deepStrictEqual(seen.map((r) => r.errs.length), [count], mode)
+          ok(/audio to be file content/.test(seen[0].errs[0]), seen[0].errs[0])
+        }
+      }
 
       // A source anywhere else never reaches validate: the lift refuses it.
       const refused = B.liftSources({
@@ -3000,6 +3010,22 @@ describe('feature:validate', () => {
     strictEqual(seen[0].op, 'create')
     strictEqual(seen[0].direction, 'request')
     ok(0 < seen[0].errs.length)
+  })
+
+  test('the record a sink gets is masked, and the request is not', async () => {
+    const seen: any[] = []
+    const rec = recordingServer()
+    const h = withSpec(makeClient({
+      features: [{
+        name: 'validate',
+        options: { mode: 'report', onInvalid: (r: any) => seen.push(r) },
+      }],
+      server: rec.server,
+    }))
+    const data = { id: 'w1', size: 'two', password: 'hunter22' }
+    strictEqual((await h.op({ op: 'create', data })).ok, true)
+    deepStrictEqual(seen.map((r) => r.data), [{ id: 'w1', size: 'two', password: '[redacted]' }])
+    strictEqual(data.password, 'hunter22')
   })
 
   test('onInvalid fires in throw mode too', async () => {

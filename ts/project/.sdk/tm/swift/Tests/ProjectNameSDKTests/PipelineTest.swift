@@ -91,28 +91,34 @@ final class PipelineTest: XCTestCase {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list),
   // returning the options and the context whose table holds the order it
-  // derives. The config declares each feature named here: makeOptions
-  // refuses any other.
+  // derives. The config declares each feature named here, and the server the
+  // options name: makeOptions refuses any other.
   private func resolveOpts(_ feature: Value) throws -> (opts: VMap, ctx: Context) {
     let (client, utility) = plClient(nil)
-    let options = VMap()
-    options.entries["feature"] = feature
+    let options = SdkRunner.atPath(vm(("feature", feature)))
+    let server = vm(
+      ("name", optionWalk(.map(options), SdkRunner.pathOf("server.name"))),
+      ("url", .string("https://order.example.test")))
     let cfg = VMap()
     cfg.entries["options"] = .map(VMap())
+    cfg.entries["servers"] = .list(VList([.map(server)]))
     let generated = VMap()
     for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
     cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
-      "client": client, "utility": utility, "options": SdkRunner.atPath(options), "config": cfg,
+      "client": client, "utility": utility, "options": options, "config": cfg,
     ]
     let ctx = utility.makeContext(ctxmap, client.getRootCtx())
     let made = try utility.makeOptions(ctx)
     return (SdkRunner.atHome(made), ctx)
   }
 
+  // Of the active ones, as the constructor reads it: an option filled in names
+  // its feature too.
   private func featureOrder(_ resolved: (opts: VMap, ctx: Context)) -> String {
     guard let list = option(resolved.ctx, DERIVED.featureorder).asList else { return "" }
-    return list.items.map { $0.asString ?? "" }.joined(separator: ",")
+    return list.items.compactMap { $0.asString }
+      .filter { featureOption(resolved.ctx, $0, "active") == .bool(true) }.joined(separator: ",")
   }
 
   func testFeatureOrderMapIsTestFirst() {
@@ -134,7 +140,7 @@ final class PipelineTest: XCTestCase {
 
   func testFeatureOrderMapNoTestIsSorted() {
     let feature = vm(
-      ("retry", .map(vm(("active", .bool(true)), ("jitter", .bool(false))))),
+      ("retry", .map(vm(("active", .bool(true))))),
       ("cache", .map(vm(("active", .bool(true))))))
     XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "cache,retry")
   }
@@ -405,15 +411,22 @@ final class PipelineTest: XCTestCase {
       ("body", .map(vm(("kind", .string("none"))))))
     ctx.reqdata = data
     ctx.ctrl.headers = call
+    let spec = reqSpec()
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = try utility.prepareBody(ctx)
+    _ = try utility.makeFetchDef(ctx)
+    return spec
+  }
+
+  // The call's own headers, or else the client's.
+  private func ownHeaders(_ call: VMap? = nil) -> VMap {
     let headers = VMap()
     for (key, val) in (call ?? vm(("content-type", .string("application/json")))).entries {
       headers.entries[key] = val
     }
-    let spec = Spec(vm(("headers", .map(headers))))
-    ctx.spec = spec
-    spec.params = utility.prepareParams(ctx)
-    spec.body = try utility.prepareBody(ctx)
-    return spec
+    return headers
   }
 
   func testPrepareBodyUndeclaredSendsTheArgumentsWithoutOne() throws {
@@ -437,6 +450,38 @@ final class PipelineTest: XCTestCase {
     XCTAssertTrue(SdkRunner.deepEqual(spec.body, .map(vm(("note", .string("n"))))))
     XCTAssertTrue(SdkRunner.deepEqual(
       .map(spec.headers), .map(vm(("content-type", .string("application/json"))))))
+  }
+
+  // --- makeFetchDef -------------------------------------------------------
+
+  private func sentHeaders(_ method: String, _ body: Value = .noval, _ call: VMap? = nil) throws -> Value {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    ctx.ctrl.headers = call
+    let spec = reqSpec()
+    spec.method = method
+    spec.body = body
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    return try utility.makeFetchDef(ctx).entries["headers"] ?? .noval
+  }
+
+  func testMakeFetchDefDeleteWithoutABodyStatesNoContentType() throws {
+    let sent = try sentHeaders("DELETE")
+    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())))
+  }
+
+  func testMakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses() throws {
+    let own = vm(("Content-Type", .string("text/plain")))
+    let sent = try sentHeaders("DELETE", .noval, own)
+    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(own)))
+  }
+
+  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() throws {
+    let removed = try sentHeaders("DELETE", .map(vm(("x", .string("1")))))
+    let read = try sentHeaders("GET")
+    XCTAssertTrue(SdkRunner.deepEqual(removed, .map(ownHeaders())))
+    XCTAssertTrue(SdkRunner.deepEqual(read, .map(ownHeaders())))
   }
 
   // With no origin in the base, a path that starts with // names a host.
@@ -752,7 +797,7 @@ final class PipelineTest: XCTestCase {
   }
 
   // A header's name has no case, the header that holds the cookies included; a
-  // cookie's and a query parameter's name has one.
+  // cookie's and a query parameter's name has one. A query argument gives way.
   func testPrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays() throws {
     try authKeyed()
     let sdkopts = authOpts("K", prefixed(""))
@@ -775,7 +820,8 @@ final class PipelineTest: XCTestCase {
       wanted = vm(("other", .string("1")), (other, .string("2")), (name, .string(key)))
     }
     let arg = vm(("name", .string("own")), ("orig", .string(name)))
-    for (match, want) in [(VMap(), wanted), (vm(("own", .string("stale"))), seeded)] {
+    let passed = cred.query ? wanted : seeded
+    for (match, want) in [(VMap(), wanted), (vm(("own", .string("stale"))), passed)] {
       let (client, utility) = plClient(pinned(sdkopts))
       let ctx = plCtx(client, utility, nil)
       ctx.point = vm(("args", .map(vm((at, .list([.map(arg)]))))))

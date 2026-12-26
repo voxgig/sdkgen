@@ -844,7 +844,10 @@ class PrimaryUtilityTest {
       val inm = Helpers.toMapAny(args.getOrNull(0))
       val ctxmap = linkedMapOf<String, Any?>()
       if (inm != null) {
-        ctxmap["options"] = inm["options"]
+        // Test mode, so a case may leave out an option this SDK requires.
+        val options = LinkedHashMap(Helpers.toMapAny(inm["options"]) ?: mapOf<String, Any?>())
+        RunnerSupport.place(options, RunnerSupport.pathOf("test.active"), true)
+        ctxmap["options"] = options
         ctxmap["config"] = inm["config"]
       }
       val ctx = utility().makeContext(ctxmap, null)
