@@ -325,6 +325,102 @@ func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 	}
 }
 
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+func TestConstructionARequiredOption(t *testing.T) {
+	required := []*core.OptionEntry{}
+	for _, entry := range core.OPTION {
+		if entry.Required {
+			required = append(required, entry)
+		}
+	}
+	if 0 == len(required) {
+		t.Skip("this SDK requires no option")
+	}
+	sort.Slice(required, func(i, j int) bool { return required[i].Slot < required[j].Slot })
+	at := func(name string) string { return pathOf("feature." + name + ".active") }
+	given := func(testmode bool, on ...string) map[string]any {
+		opts := atPath(merged(map[string]any{"base": "https://required.example.test"}, authOff()))
+		for _, name := range on {
+			place(opts, at(name), true)
+		}
+		if testmode {
+			place(opts, core.OPTION["test.active"].Path, true)
+		}
+		return opts
+	}
+	// The config as a model that turns the feature on leaves it.
+	switched := func(name string) map[string]any {
+		config := sdk.MakeConfig()
+		if inside, ok := strings.CutPrefix(at(name), pathOf("feature")+"."+name+"."); ok {
+			place(config, "feature."+name+".options."+inside, true)
+		} else {
+			place(config, "options."+at(name), true)
+		}
+		return config
+	}
+
+	// A test client is refused for none, and shows which start with no value.
+	names := []string{}
+	for _, entry := range required {
+		if "" != entry.Feature && "test" != entry.Feature && !slices.Contains(names, entry.Feature) {
+			names = append(names, entry.Feature)
+		}
+	}
+	held, err := constructAt(given(true, names...), sdk.MakeConfig())
+	if nil != err {
+		t.Fatalf("a test client should construct, got %v", err)
+	}
+	starts, err := constructAt(given(true), sdk.MakeConfig())
+	if nil != err {
+		t.Fatalf("a test client should construct, got %v", err)
+	}
+	unset := slices.DeleteFunc(required, func(entry *core.OptionEntry) bool {
+		val := walk(held, entry.Path)
+		return nil != val && "" != val
+	})
+	own := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return true != walk(starts, at(name)) })
+
+	refused, created := 0, 0
+	judge := func(options map[string]any, config map[string]any, on ...string) {
+		t.Helper()
+		i := slices.IndexFunc(unset, func(entry *core.OptionEntry) bool {
+			return "" == entry.Feature || slices.Contains(on, entry.Feature)
+		})
+		_, err := constructAt(options, config)
+		if i < 0 {
+			if nil != err {
+				t.Errorf("%v: expected a client, got %v", options, err)
+			}
+			created++
+			return
+		}
+		refusedAs(t, options, err, "option_required", ": the "+unset[i].Path+" option is required")
+		refused++
+	}
+
+	judge(given(false), sdk.MakeConfig(), own...)
+	for _, name := range names {
+		others := slices.DeleteFunc(slices.Clone(own), func(one string) bool { return name == one })
+		with := append(slices.Clone(others), name)
+		off := func() map[string]any {
+			opts := given(false)
+			place(opts, at(name), false)
+			return opts
+		}
+		judge(given(false, name), sdk.MakeConfig(), with...)
+		judge(given(false), switched(name), with...)
+		judge(off(), sdk.MakeConfig(), others...)
+		judge(off(), switched(name), others...)
+		if at(name) == pathOf("feature")+"."+name+".active" {
+			listed := given(false)
+			place(listed, pathOf("feature"), []any{map[string]any{"name": name, "active": true}}, true)
+			judge(listed, sdk.MakeConfig(), with...)
+		}
+	}
+	fmt.Printf("required: refused %d client(s), created %d with its feature off\n", refused, created)
+}
+
 // Every option a caller set as sdkgen 4 set it is refused before validation,
 // naming how to set it now.
 func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
@@ -527,7 +623,7 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 	t.Run("the form now constructs", func(t *testing.T) {
 		features := map[string]any{}
 		if hasOption("feature.retry.count") {
-			features["retry"] = map[string]any{"active": true, "count": 3, "delay": map[string]any{"max": 9}}
+			features["retry"] = map[string]any{"active": true, "count": 3, "delay": map[string]any{"max": 9}, "jitter": false}
 		}
 		if hasOption("feature.netsim.latency") {
 			features["netsim"] = map[string]any{"latency": map[string]any{"min": 1, "max": 2}}
@@ -591,7 +687,7 @@ func TestConstructionAListReplacesItsDefault(t *testing.T) {
 	}
 	if hasOption("feature.retry.statuses") {
 		opts, err := constructWith(merged(authOff(), map[string]any{"feature": map[string]any{
-			"retry": map[string]any{"active": true, "statuses": []any{503}}}}), sdkFeatures())
+			"retry": map[string]any{"active": true, "statuses": []any{503}, "jitter": false}}}), sdkFeatures())
 		if got := list(atHome(opts), "feature.retry.statuses"); nil != err || "[503]" != got {
 			t.Errorf("feature.retry.statuses: %s %v", got, err)
 		}

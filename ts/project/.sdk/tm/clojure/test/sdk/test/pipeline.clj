@@ -546,7 +546,8 @@
                       (t/is-eq (vs/getpath o "feature.metrics.active") true "metrics normalized")
                       (t/is-eq (vs/getpath o "feature.test.active") true "test normalized"))))
         (chk "feature-order-no-test-deterministic"
-             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true) "cache" (vs/jm "active" true)))]
+             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true "jitter" false)
+                                                                 "cache" (vs/jm "active" true)))]
                       (t/is-deep order ["cache" "retry"] "sorted")))))
 
       ;; ---- prepare-auth ----

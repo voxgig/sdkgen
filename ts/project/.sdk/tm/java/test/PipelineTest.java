@@ -146,6 +146,7 @@ public class PipelineTest {
   void featureOrderMapNoTestIsSorted() {
     Map<String, Object> retry = new LinkedHashMap<>();
     retry.put("active", true);
+    retry.put("jitter", false);
     Map<String, Object> cache = new LinkedHashMap<>();
     cache.put("active", true);
     Map<String, Object> feature = new LinkedHashMap<>();

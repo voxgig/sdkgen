@@ -466,9 +466,9 @@ test('construction: a write into the options changes no request', async () => {
 
 
 // What makeOptions refuses these with: its code and message.
-function refusal(options) {
+function refusal(options, config = CONFIG) {
   try {
-    made(options)
+    made(options, config)
   }
   catch (err) {
     return [err.code, err.message]
@@ -564,6 +564,70 @@ test('construction: refuses a retired option', () => {
   ok(0 < cases.length, "this SDK's table retires no option")
   check(cases)
   console.log('retired: refused ' + cases.length + ' option(s)')
+})
+
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+test('construction: a required option', (t) => {
+  const required = ENTRIES.filter((e) => e.required)
+  if (0 === required.length) {
+    return t.skip('this SDK requires no option')
+  }
+  const at = (name) => pathOf('feature.' + name + '.active')
+  const given = (on, testmode = false) => {
+    const opts = atPath({ base: BASE, auth: OFF })
+    const paths = [...on.map(at), ...(testmode ? [OPTION['test.active'].path] : [])]
+    paths.forEach((path) => place(opts, path, true))
+    return opts
+  }
+  // The config as a model that turns the feature on leaves it.
+  const switched = (name) => {
+    const cfg = JSON.parse(JSON.stringify(config))
+    const inside = pathOf('feature') + '.' + name + '.'
+    const path = at(name)
+    place(cfg, path.startsWith(inside) ? 'feature.' + name + '.options.' + path.slice(inside.length) :
+      'options.' + path, true)
+    return cfg
+  }
+
+  // A test client is refused for none, and shows which start with no value.
+  const names = [...new Set(required.flatMap((e) => e.feature ?? []))].filter((name) => 'test' !== name)
+  const held = made(given(names, true), config)
+  const unset = required.filter((e) => [undefined, null, ''].includes(walk(held, e.path)))
+  const own = names.filter((name) => true === walk(made(given([], true), config), at(name)))
+
+  let refused = 0
+  let created = 0
+  const judge = (options, on, cfg = config) => {
+    const want = unset.find((e) => null == e.feature || on.includes(e.feature))
+    const [code, message] = refusal(options, cfg)
+    if (null == want) {
+      strictEqual(code, '', message)
+      created++
+      return
+    }
+    strictEqual(code, 'option_required', message)
+    ok(message.endsWith(': the ' + want.path + ' option is required'), message)
+    refused++
+  }
+
+  judge(given([]), own)
+  for (const name of names) {
+    const others = own.filter((n) => n !== name)
+    const off = given([])
+    place(off, at(name), false)
+    judge(given([name]), [...others, name])
+    judge(given([]), [...others, name], switched(name))
+    judge(off, others)
+    judge(off, others, switched(name))
+    if (at(name) === pathOf('feature') + '.' + name + '.active') {
+      const listed = given([])
+      place(listed, pathOf('feature'), [{ name, active: true }], true)
+      judge(listed, [...others, name])
+    }
+  }
+  console.log('required: refused ' + refused + ' client(s), created ' + created + ' with its feature off')
 })
 
 

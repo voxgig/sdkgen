@@ -104,7 +104,7 @@ describe("pipeline", function()
 
     it("map form with no test orders deterministically", function()
       assert.are.equal("cache,retry", resolve({
-        retry = { active = true },
+        retry = { active = true, jitter = false },
         cache = { active = true },
       }))
     end)

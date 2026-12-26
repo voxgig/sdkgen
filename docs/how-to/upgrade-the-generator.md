@@ -6137,6 +6137,63 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
+## Upgrade to 5.6.0
+
+5.6.0 makes the records a project writes under `main: kit: option` do what
+[the model reference](../reference/model.md#mainkitoptionid) says of them. Most
+projects need do nothing beyond [the safe path](#the-safe-path). Read this
+section if your model gives a feature's option a `default`, or marks an option
+`required`.
+
+### A feature's required option is asked for only where the feature is on
+
+Where the model marks an option of a feature as required, a constructor asked
+for it whether the client had the feature on or not. With this line, a client
+that never retries could not be made without a `jitter`:
+
+```aontu
+main: kit: option: 'feature.retry.jitter': required: true
+```
+
+The refusal, `option_required`, now goes to a client that has the feature on and
+no value for the option. It is the same however the feature came to be on: by
+its `active` option, by the list form of `feature`, or by the model. A client
+that has the feature off is made without the option, in every target.
+
+### A test client is made without a required option of any type
+
+An option of your own declared with a `type` alone and marked `required` was
+refused by validation instead: with `options_invalid`, in test mode as well.
+
+```aontu
+main: kit: option: region: { type: '`$STRING`', required: true }
+```
+
+A client that leaves out such an option is now refused with `option_required`,
+naming it, and a client in test mode is made without it.
+
+### Set the default of a feature's option in the feature's config
+
+A `default` on the record of a feature's option changed no client, because a
+client starts the option from the feature's own config. Nothing said so, and the
+README and the REFERENCE printed the record's value as the default. Both now
+print the one the client starts from, and generation warns of each such record
+(`option-default`). The warning ends with the line that sets it:
+
+```aontu
+main: kit: feature: retry: config: options: retries: 5
+```
+
+Write that line in your model in place of the record's `default`.
+
+### Take the flag off a required option that has a default
+
+`required: true` on an option each client starts with a value of refuses no
+client. Generation now warns of it (`option-required`), and prints the value: it
+says so of `headers`, and of `base` where the API definition names a server.
+[The model reference](../reference/model.md#a-required-option-every-client-starts-with)
+lists the cases, and how to declare an option that a caller has to set.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

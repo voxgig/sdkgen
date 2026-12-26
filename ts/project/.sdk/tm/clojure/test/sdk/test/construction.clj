@@ -120,18 +120,22 @@
 
 (defn- extend-retired? [] (some? (:retired (core/OPTION "extend"))))
 
+;; What make-options makes of options under a config, each at its path. Returns [options ctx].
+(defn- made [options cfg]
+  (let [c (client/test-sdk nil nil)
+        ctx (core/make-context (vs/jm "options" options "config" cfg
+                                      "client" c "utility" (client/get-utility c))
+                               nil)]
+    [(core/u-make-options ctx) ctx]))
+
 ;; make-options over a config of the test's own, the options placed where this
 ;; SDK sets them, unless given as they stand. Returns [options ctx].
 (defn- construct
   ([options] (construct options nil false))
   ([options cfg] (construct options cfg false))
   ([options cfg given]
-   (let [c (client/test-sdk nil nil)
-         ctx (core/make-context (vs/jm "options" (if given options (t/at-path options))
-                                       "config" (or cfg (probe-config))
-                                       "client" c "utility" (client/get-utility c))
-                                nil)]
-     [(t/at-home (core/u-make-options ctx)) ctx])))
+   (let [[opts ctx] (made (if given options (t/at-path options)) (or cfg (probe-config)))]
+     [(t/at-home opts) ctx])))
 
 (defn- refusal
   ([options code label words] (refusal options code label words nil false))
@@ -583,6 +587,62 @@
         (doseq [[_ e] entries :let [earlier (:earlier e)] :when earlier]
           (says (t/place (vs/jm) (:at earlier) (former-of (:from earlier))) (:code earlier) (:at earlier)
                 (:text earlier) (str "earlier: " (:at earlier) " as a " (:from earlier)))))))
+
+  ;; A client outside test mode has to set a required option, and one of a
+  ;; feature's only where it turns the feature on, however it does.
+  (t/run-check rec "construction-a-required-option"
+    (fn []
+      (let [required (filterv :required (sort-by :slot (vals core/OPTION)))
+            names (vec (remove #{"test"} (distinct (keep :feature required))))
+            at (fn [name] (t/path-of (str "feature." name ".active")))
+            given (fn [on testmode]
+                    (let [opts (t/at-path (with-off (vs/jm "base" "https://required.example.test")))]
+                      (doseq [name on] (t/place opts (at name) true))
+                      (when testmode (t/place opts (:path (core/OPTION "test.active")) true))
+                      opts))
+            ;; The config as a model that turns the feature on leaves it.
+            switched (fn [name]
+                       (let [inside (str (t/path-of "feature") "." name ".")
+                             path (at name)]
+                         (t/place (config/make-config)
+                                  (if (str/starts-with? path inside)
+                                    (str "feature." name ".options." (subs path (count inside)))
+                                    (str "options." path))
+                                  true)))]
+        (if (empty? required)
+          (do (println "required: skipped, this SDK requires no option") :skipped)
+          ;; A test client is refused for none, and shows which start with no value.
+          (let [held (first (made (given names true) (config/make-config)))
+                starts (first (made (given [] true) (config/make-config)))
+                unset (filterv #(contains? #{nil ""} (t/walk held (:path %))) required)
+                own (filterv #(true? (t/walk starts (at %))) names)
+                counts (atom {:refused 0 :created 0})
+                judge (fn [opts cfg on]
+                        (let [want (first (filter #(or (nil? (:feature %)) (some #{(:feature %)} on)) unset))
+                              thrown (try (made opts cfg) nil (catch Throwable e e))
+                              e (when (some? thrown) (core/ex->sdk thrown))
+                              msg (str (or (:msg e) thrown))]
+                          (if (nil? want)
+                            (t/is-true (nil? thrown) (str "a client that needs no required option: " msg))
+                            (do (t/is-true (some? thrown) (str "a client without " (:path want) " is refused"))
+                                (t/is-eq (:code e) "option_required" msg)
+                                (t/is-true (str/ends-with? msg (str ": the " (:path want) " option is required"))
+                                           msg)))
+                          (swap! counts update (if (nil? want) :created :refused) inc)))]
+            (judge (given [] false) (config/make-config) own)
+            (doseq [name names]
+              (let [others (filterv #(not= name %) own)
+                    on (conj others name)
+                    without (fn [] (t/place (given [] false) (at name) false))]
+                (judge (given [name] false) (config/make-config) on)
+                (judge (given [] false) (switched name) on)
+                (judge (without) (config/make-config) others)
+                (judge (without) (switched name) others)
+                (when (= (at name) (str (t/path-of "feature") "." name ".active"))
+                  (judge (t/place (given [] false) (t/path-of "feature") (vs/jt (vs/jm "name" name "active" true)))
+                         (config/make-config) on))))
+            (println (str "required: refused " (:refused @counts) " client(s), created " (:created @counts)
+                          " with its feature off")))))))
 
   ;; Either switch puts the client in test mode, the mock transport included
   ;; unless the caller switched it off.

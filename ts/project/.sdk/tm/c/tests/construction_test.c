@@ -1098,12 +1098,12 @@ static voxgig_value* off_with(const char* path, voxgig_value* value) {
   return given;
 }
 
-// Each option the model moved, retyped, retired or requires: set where it
-// was, set as it was, set at all, or left unset, construction is refused,
-// naming where it is set now or what to pass.
+// Each option the model moved, retyped or retired: set where it was, set as it
+// was, or set at all, construction is refused, naming where it is set now or
+// what to pass.
 static void option_refusals(void) {
   int fails = CT_FAILS;
-  int moved = 0, earlier = 0, retired = 0, unused = 0, required = 0;
+  int moved = 0, earlier = 0, retired = 0, unused = 0;
   char want[1024];
   char msg[1024];
   for (size_t i = 0; i < OPTION_COUNT; i++) {
@@ -1147,18 +1147,162 @@ static void option_refusals(void) {
       free(to);
     }
   }
+  if (fails == CT_FAILS) {
+    printf("options: refused %d moved, %d in an earlier form, %d retired, %d unused\n",
+           moved, earlier, retired, unused);
+  }
+}
+
+#define CT_FEATURES 64
+
+static bool holds(const char* const* names, size_t n, const char* name) {
+  for (size_t i = 0; i < n; i++) {
+    if (0 == strcmp(names[i], name)) return true;
+  }
+  return false;
+}
+
+static void switch_feature(voxgig_value* opts, const char* name, bool on) {
+  char id[256];
+  snprintf(id, sizeof(id), "feature.%s.active", name);
+  char* path = path_of(id);
+  place(opts, path, v_bool(on), false);
+  free(path);
+}
+
+// Options for a live client that turns each of these features on.
+static voxgig_value* turning_on(const char* const* names, size_t n, bool testmode) {
+  voxgig_value* opts = at_path(cmap(2, "base", v_str("https://required.example.test"), "auth", off()));
+  for (size_t i = 0; i < n; i++) switch_feature(opts, names[i], true);
+  if (testmode) {
+    char* path = path_of("test.active");
+    place(opts, path, v_bool(true), false);
+    free(path);
+  }
+  return opts;
+}
+
+static voxgig_value* turning_off(const char* name) {
+  voxgig_value* opts = turning_on(NULL, 0, false);
+  switch_feature(opts, name, false);
+  return opts;
+}
+
+// Where a feature is switched on beneath its own block; NULL where the option sits elsewhere.
+static const char* inside_block(const char* name, const char* path) {
+  char block[320];
+  char* feature = path_of("feature");
+  snprintf(block, sizeof(block), "%s.%s.", feature, name);
+  free(feature);
+  return 0 == strncmp(path, block, strlen(block)) ? path + strlen(block) : NULL;
+}
+
+// The config as a model that turns the feature on leaves it.
+static voxgig_value* switched_on(const char* name) {
+  voxgig_value* config = make_config();
+  char id[256], where[512];
+  snprintf(id, sizeof(id), "feature.%s.active", name);
+  char* path = path_of(id);
+  const char* inside = inside_block(name, path);
+  if (NULL == inside) snprintf(where, sizeof(where), "options.%s", path);
+  else snprintf(where, sizeof(where), "feature.%s.options.%s", name, inside);
+  place(config, where, v_bool(true), false);
+  free(path);
+  return config;
+}
+
+// The first option a client with these features on has to set and starts without.
+static const OptionEntry* wanted(voxgig_value* held, const char* const* on, size_t n) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
-    if (!e->required) continue;
-    if (0 == required) {
-      snprintf(want, sizeof(want), "the %s option is required", e->path);
-      refused_raw(at_path(cmap(1, "auth", off())), "option_required", want, want);
+    voxgig_value* val = NULL;
+    bool unset = !option_lookup(held, e->path, &val) || voxgig_is_null(val) || v_str_eq(val, "");
+    if (e->required && unset && (NULL == e->feature || holds(on, n, e->feature))) return e;
+  }
+  return NULL;
+}
+
+static void judge_required(voxgig_value* config, voxgig_value* options, const OptionEntry* want, int* count) {
+  PNError* err = NULL;
+  voxgig_value* opts = construct_raw_in(config, options, &err);
+  if (NULL == want) {
+    CHECK(NULL != opts && NULL == err, NULL == err ? "a client that needs no required option" : err->msg);
+    count[1]++;
+    return;
+  }
+  char says[512];
+  snprintf(says, sizeof(says), ": the %s option is required", want->path);
+  refused_err(err, NULL != opts, "option_required", says, NULL, says);
+  count[0]++;
+}
+
+// A client outside test mode has to set a required option, and one of a
+// feature's only where it turns the feature on, however it does.
+static void a_required_option(void) {
+  int fails = CT_FAILS;
+  bool any = false;
+  const char* names[CT_FEATURES];
+  size_t n = 0;
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    any = any || e->required;
+    if (e->required && NULL != e->feature && 0 != strcmp("test", e->feature) && n < CT_FEATURES - 1 &&
+        !holds(names, n, e->feature)) names[n++] = e->feature;
+  }
+  if (!any) {
+    printf("required: skipped, this SDK requires no option\n");
+    return;
+  }
+
+  // A test client is refused for none, and shows which start with no value.
+  PNError* err = NULL;
+  voxgig_value* held = construct_raw_in(make_config(), turning_on(names, n, true), &err);
+  CHECK(NULL != held && NULL == err, NULL == err ? "a test client" : err->msg);
+  voxgig_value* starts = construct_raw_in(make_config(), turning_on(NULL, 0, true), &err);
+  CHECK(NULL != starts && NULL == err, NULL == err ? "a test client" : err->msg);
+  if (NULL == held || NULL == starts) return;
+  const char* own[CT_FEATURES];
+  size_t nown = 0;
+  for (size_t i = 0; i < n; i++) {
+    char id[256];
+    snprintf(id, sizeof(id), "feature.%s.active", names[i]);
+    char* path = path_of(id);
+    voxgig_value* on = NULL;
+    if (option_lookup(starts, path, &on) && voxgig_is_bool(on) && voxgig_as_bool(on)) own[nown++] = names[i];
+    free(path);
+  }
+
+  int count[2] = { 0, 0 };
+  judge_required(make_config(), turning_on(NULL, 0, false), wanted(held, own, nown), count);
+  for (size_t i = 0; i < n; i++) {
+    const char* with[CT_FEATURES];
+    size_t others = 0;
+    for (size_t o = 0; o < nown; o++) {
+      if (0 != strcmp(own[o], names[i])) with[others++] = own[o];
     }
-    required++;
+    with[others] = names[i];
+    const OptionEntry* on = wanted(held, with, others + 1);
+    const OptionEntry* off_ = wanted(held, with, others);
+    judge_required(make_config(), turning_on(&names[i], 1, false), on, count);
+    judge_required(switched_on(names[i]), turning_on(NULL, 0, false), on, count);
+    judge_required(make_config(), turning_off(names[i]), off_, count);
+    judge_required(switched_on(names[i]), turning_off(names[i]), off_, count);
+
+    char id[256];
+    snprintf(id, sizeof(id), "feature.%s.active", names[i]);
+    char* path = path_of(id);
+    const char* inside = inside_block(names[i], path);
+    if (NULL != inside && 0 == strcmp("active", inside)) {
+      voxgig_value* listed = turning_on(NULL, 0, false);
+      char* block = path_of("feature");
+      place(listed, block, clist(1, cmap(2, "name", v_str(names[i]), "active", v_bool(true))), true);
+      judge_required(make_config(), listed, on, count);
+      free(block);
+    }
+    free(path);
   }
   if (fails == CT_FAILS) {
-    printf("options: refused %d moved, %d in an earlier form, %d retired, %d unused, %d required\n",
-           moved, earlier, retired, unused, required);
+    printf("required: refused %d client(s), created %d with its feature off\n", count[0], count[1]);
   }
 }
 
@@ -2236,6 +2380,7 @@ int main(void) {
   keyless();
   keyless_401();
   option_refusals();
+  a_required_option();
   earlier_forms();
   deepest_key();
   written();

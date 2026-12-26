@@ -605,7 +605,7 @@ static void featureOrder_arrayIsExplicit() {
 
 static void featureOrder_mapNoTestSorted() {
   CtxPtr ctx = featureOrderCtx(fhMap({
-      {"retry", fhMap({{"active", Value(true)}})},
+      {"retry", fhMap({{"active", Value(true)}, {"jitter", Value(false)}})},
       {"cache", fhMap({{"active", Value(true)}})}}));
   ASSERT_EQ(orderJoin(ctx), std::string("cache,retry"), "map no-test sorted");
 }

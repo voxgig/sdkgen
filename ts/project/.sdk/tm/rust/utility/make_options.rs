@@ -193,11 +193,12 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         || Value::Bool(true) == walk(&opts, &testswitch);
 
     if !testmode {
+        // A feature's option is required only where that feature is active.
         let unset = OPTION.iter().find(|entry| entry.required && match walk(&opts, entry.path) {
             Value::Noval | Value::Null => true,
             Value::Str(s) => s.is_empty(),
             _ => false,
-        });
+        } && entry.feature.map_or(true, |name| feature_active(&opts, name)));
         if let Some(unset) = unset {
             return Err(refuse("option_required", format!("{}: the {} option is required", sdkname, unset.path)));
         }
@@ -417,6 +418,12 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
 pub fn secrets_active(options: &Value) -> bool {
     let ctx = Context::new(CtxSpec { options: Some(options.clone()), ..Default::default() }, None);
     option::secrets_active(&ctx)
+}
+
+// Whether the constructor turns a feature on, asked before there is a table.
+fn feature_active(options: &Value, name: &str) -> bool {
+    let ctx = Context::new(CtxSpec { options: Some(options.clone()), ..Default::default() }, None);
+    Value::Bool(true) == option::feature_option(&ctx, name, "active")
 }
 
 // The digests the signer carries: the vendored crypto has SHA-256 alone.

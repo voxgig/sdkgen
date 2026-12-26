@@ -331,6 +331,17 @@ bool make_options_secrets_active(voxgig_value* options) {
   return secrets_active(&bare);
 }
 
+// Whether the constructor turns a feature on, asked before there is a table.
+static bool mo_feature_active(voxgig_value* options, const char* name) {
+  Context bare;
+  memset(&bare, 0, sizeof(bare));
+  bare.options = options;
+  voxgig_value* active = feature_option(&bare, name, "active");
+  bool on = mo_true(active);
+  voxgig_release(active);
+  return on;
+}
+
 /* The digests the signer carries: the vendored crypto has SHA-256 alone. */
 static const char* const SIGN_DIGESTS[] = { "sha256", NULL };
 
@@ -1145,8 +1156,10 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   for (size_t i = 0; !testmode && i < OPTION_COUNT; i++) {
     const OptionEntry* entry = &OPTION_ENTRIES[i];
     voxgig_value* val = NULL;
+    // A feature's option is required only where that feature is active.
     if (entry->required && (!option_lookup(opts, entry->path, &val) || voxgig_is_null(val) ||
-        (voxgig_is_string(val) && '\0' == voxgig_as_string(val)[0]))) {
+        (voxgig_is_string(val) && '\0' == voxgig_as_string(val)[0])) &&
+        (NULL == entry->feature || mo_feature_active(opts, entry->feature))) {
       mo_refuse_fmt(cleancfg, "option_required", err, "%s: the %s option is required%s%s",
         sdkname, entry->path, "", "");
       return NULL;

@@ -10014,16 +10014,25 @@ main: kit: feature: secrets: config: options: { active: true, providers: [{ kind
 
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
+// `refuses` counts the clients the construction suite refuses for want of a
+// feature's required option: the feature on by the caller's switch, by the
+// config's, and by the list form where the switch sits in the feature's entry.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean, refuses?: number,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
+main: kit: option: {
+  'feature.retry.jitter': required: true
+  'feature.test.net.offline': required: true
+}
 `,
     names: 'apikey',
+    features: ['test', 'log', 'retry'],
+    refuses: 3,
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
@@ -10074,9 +10083,15 @@ main: kit: config: auth: { active: false }
     name: CREDNAME_REQUIRED,
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
+main: kit: option: {
+  'feature.retry.active': path: 'retry.on'
+  'feature.retry.jitter': { path: 'retry.wobble', required: true }
+}
 `,
     names: 'username and password',
     required: true,
+    features: ['test', 'log', 'retry'],
+    refuses: 2,
   },
   {
     name: CREDNAME_SIGNING,
@@ -10802,7 +10817,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the keyless construction test',
         keyless: true,
         cmd: () => zigTest('construction keyless', 'construction: refuses a value given where',
-          'construction sets'),
+          'construction: a required option', 'construction sets'),
         ran: KEYLESS_SENT,
       },
     ],
@@ -11180,6 +11195,10 @@ describe('generated auth tests discover the credential name', () => {
             ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
               '):\n' + tail(ran.out))
+            const option = 'required: refused ' + model.refuses + ' client(s), created 3 with its feature off'
+            ok(null == model.refuses || seen.includes(option), lane.target + ': ' + step.name +
+              " did not report refusing a client without a feature's required option only where the " +
+              'feature is on (' + option + '):\n' + tail(ran.out))
             ok(!STATION_KEYLESS.includes(lane.target) || STATION_BARE.test(seen), lane.target + ': ' +
               step.name + ' did not report a 401 with station active (' + STATION_BARE.source + '):\n' +
               tail(ran.out))
@@ -11237,10 +11256,10 @@ describe('the primary corpus passes where the credential is named by the API', (
 
     const project = Path.join(tmp, 'scala')
     const sdkroot = Path.join(project, 'scala')
-    const model = CREDNAME_MODELS[0].extra
+    const { extra, features } = CREDNAME_MODELS[0]
     try {
-      await generateTo('scala', sdkroot, model)
-      materialise(projectTestFiles(makeModel(['scala'], undefined, model), corpus), project)
+      await generateTo('scala', sdkroot, extra, features)
+      materialise(projectTestFiles(makeModel(['scala'], undefined, extra, features), corpus), project)
       const ran = run(scalacli, ['run', '.', '--main-class', 'PrimaryCorpusMain', '--',
         Path.join('..', '.sdk', 'test', 'test.json')], sdkroot)
       t.diagnostic('scala:\n' + tail(ran.out, 4))
@@ -11385,7 +11404,8 @@ describe('data() without a credential, as the SDK it wraps', () => {
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
       const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
-      await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
+      await generateBeside(['py', 'py-data'], root, model.extra,
+        [...new Set([...(model.features ?? ['test', 'log']), 'secrets'])])
       const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
         : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
       ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))

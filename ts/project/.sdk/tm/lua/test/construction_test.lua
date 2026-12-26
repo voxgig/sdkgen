@@ -739,6 +739,99 @@ describe("construction", function()
   end)
 
 
+  -- A client outside test mode has to set a required option, and one of a
+  -- feature's only where it turns the feature on, however it does.
+  it("a required option", function()
+    local required, names, seen = {}, {}, { test = true }
+    for _, entry in ipairs(optionmod.ENTRIES) do
+      if entry.required == true then
+        required[#required + 1] = entry
+        if entry.feature ~= nil and not seen[entry.feature] then
+          seen[entry.feature] = true
+          names[#names + 1] = entry.feature
+        end
+      end
+    end
+    if #required == 0 then
+      print("required: skipped, this SDK requires no option")
+      return
+    end
+    local make_config = require("config")
+    local function at(name) return runner.path_of("feature." .. name .. ".active") end
+    local function given(on, testmode)
+      local opts = runner.at_path(with(off(), { base = "https://required.example.test" }))
+      for _, name in ipairs(on) do runner.place(opts, at(name), true) end
+      if testmode then runner.place(opts, optionmod.OPTION["test.active"].path, true) end
+      return opts
+    end
+    -- The config as a model that turns the feature on leaves it.
+    local function switched(name)
+      local cfg = make_config()
+      local inside = runner.path_of("feature") .. "." .. name .. "."
+      local path = at(name)
+      runner.place(cfg, string.sub(path, 1, #inside) == inside
+        and "feature." .. name .. ".options." .. string.sub(path, #inside + 1) or "options." .. path, true)
+      return cfg
+    end
+
+    -- A test client is refused for none, and shows which start with no value.
+    local held, starts = made(given(names, true), make_config()), made(given({}, true), make_config())
+    local unset, own = {}, {}
+    for _, entry in ipairs(required) do
+      local val = runner.walk(held, entry.path)
+      if val == nil or val == "" then unset[#unset + 1] = entry end
+    end
+    for _, name in ipairs(names) do
+      if runner.walk(starts, at(name)) == true then own[#own + 1] = name end
+    end
+
+    local count = { refused = 0, created = 0 }
+    local function judge(options, cfg, on)
+      local want = nil
+      for _, entry in ipairs(unset) do
+        local needed = entry.feature == nil
+        for _, name in ipairs(on) do needed = needed or name == entry.feature end
+        if want == nil and needed then want = entry end
+      end
+      local ok, err = pcall(made, options, cfg)
+      if want == nil then
+        assert.is_true(ok, "a client that needs no required option: " .. message(err))
+        count.created = count.created + 1
+        return
+      end
+      assert.is_false(ok, "a client without " .. want.path .. " was created")
+      assert.are.equal("option_required", type(err) == "table" and err.code or nil, message(err))
+      local says = ": the " .. want.path .. " option is required"
+      assert.are.equal(says, string.sub(err.msg, -#says), err.msg)
+      count.refused = count.refused + 1
+    end
+
+    judge(given({}), make_config(), own)
+    for _, name in ipairs(names) do
+      local others = {}
+      for _, each in ipairs(own) do
+        if each ~= name then others[#others + 1] = each end
+      end
+      local on = { name, table.unpack(others) }
+      local function without()
+        local opts = given({})
+        runner.place(opts, at(name), false)
+        return opts
+      end
+      judge(given({ name }), make_config(), on)
+      judge(given({}), switched(name), on)
+      judge(without(), make_config(), others)
+      judge(without(), switched(name), others)
+      if at(name) == runner.path_of("feature") .. "." .. name .. ".active" then
+        local opts = given({})
+        runner.place(opts, runner.path_of("feature"), { { name = name, active = true } }, true)
+        judge(opts, make_config(), on)
+      end
+    end
+    print("required: refused " .. count.refused .. " client(s), created " .. count.created
+      .. " with its feature off")
+  end)
+
   -- A required option is unset when it is nil or empty, as in ts: false is
   -- a value.
   it("a required option given false is set", function()

@@ -826,7 +826,9 @@ local function make_options_util(ctx)
 
   if not testmode then
     for _, entry in ipairs(option.ENTRIES) do
-      if entry.required == true then
+      -- A feature's option is required only where that feature is active.
+      if entry.required == true and (entry.feature == nil
+        or option.feature_option({ options = opts }, entry.feature, "active") == true) then
         local val = walk(opts, entry.path)
         if val == nil or val == "" then
           refuse("option_required", "the " .. entry.path .. " option is required")

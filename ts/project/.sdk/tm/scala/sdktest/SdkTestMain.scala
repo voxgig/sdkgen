@@ -1270,7 +1270,7 @@ object SdkTestMain {
 
     // map form without test -> names ordered deterministically.
     eq("featureOrder.mapNoTest", "cache,retry",
-      order(resolve(om("retry" -> om("active" -> B(true)), "cache" -> om("active" -> B(true))))))
+      order(resolve(om("retry" -> om("active" -> B(true), "jitter" -> B(false)), "cache" -> om("active" -> B(true))))))
   }
 
   // ---- entity stream() through the mock transport --------------------------

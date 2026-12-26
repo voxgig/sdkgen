@@ -650,7 +650,7 @@ fn pipeline_feature_order_map_no_test_is_sorted() {
     let opts = make_opts_with_feature(
         &utility,
         jo(vec![
-            ("retry", jo(vec![("active", Value::Bool(true))])),
+            ("retry", jo(vec![("active", Value::Bool(true)), ("jitter", Value::Bool(false))])),
             ("cache", jo(vec![("active", Value::Bool(true))])),
         ]),
     );

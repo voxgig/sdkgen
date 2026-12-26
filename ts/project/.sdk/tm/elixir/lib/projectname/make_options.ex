@@ -21,6 +21,9 @@ defmodule ProjectName.MakeOptions do
   # after the construction check and the auth step.
   def secrets_active(options), do: O.secrets_active?(S.jm(["options", options]))
 
+  # Whether the constructor turns a feature on, asked before there is a table.
+  defp feature_active(options, name), do: true == O.feature_option(S.jm(["options", options]), name, "active")
+
   # Public camelCase option key -> snake_case utility member name, or nil
   # when the key is not a public name (see map_utility).
   defp util_member(key) when is_binary(key) do
@@ -201,9 +204,13 @@ defmodule ProjectName.MakeOptions do
 
     testmode = true == read(opts, "test.active") or true == read(opts, "feature.test.active")
 
+    # A feature's option is required only where that feature is active.
     unset =
       if not testmode do
-        Enum.find(O.entries(), &(&1["required"] == true and O.walk(opts, &1["path"]) in [nil, ""]))
+        Enum.find(O.entries(), fn entry ->
+          entry["required"] == true and O.walk(opts, entry["path"]) in [nil, ""] and
+            (entry["feature"] == nil or feature_active(opts, entry["feature"]))
+        end)
       end
 
     if unset != nil do

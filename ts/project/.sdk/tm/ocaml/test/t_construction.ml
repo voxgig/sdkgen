@@ -332,9 +332,9 @@ let () =
       check_vstr "shared config: the second client's base" (base_of two) "https://two.example.test";
       check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))
 
-(* Each option the model moved, retired, finds unused or requires: set where it
- * was, set at all, or left unset, construction is refused, naming where it is
- * set now or why it is not used. *)
+(* Each option the model moved, retired or finds unused: set where it was, or
+ * set at all, construction is refused, naming where it is set now or why it is
+ * not used. *)
 let () =
   test "construction.refuses an option where it was" (fun () ->
       let off () = at_path (jo [("auth", auth_off ())]) in
@@ -383,12 +383,98 @@ let () =
           let given = off () in
           ignore (setpath given (Str at) (Str "x"));
           refused given code [said]) unused;
-      let required = List.filter (fun (e : option_entry) -> e.oe_required) entries in
-      (match required with
-       | first :: _ -> refused (off ()) "option_required" ["the " ^ first.oe_path ^ " option is required"]
-       | [] -> ());
-      Printf.printf "options: refused %d moved, %d retired, %d unused, %d required\n"
-        !moved !retired (List.length unused) (List.length required))
+      Printf.printf "options: refused %d moved, %d retired, %d unused\n" !moved !retired (List.length unused))
+
+let active_path (name : string) : string = path_of ("feature." ^ name ^ ".active")
+
+(* Options for a live client that turns each of these features on. *)
+let turning_on ?(testmode = false) (names : string list) : value =
+  let opts = at_path (jo [("base", Str "https://required.example.test"); ("auth", auth_off ())]) in
+  List.iter (fun name -> place opts (active_path name) (Bool true)) names;
+  if testmode then place opts (path_of "test.active") (Bool true);
+  opts
+
+let turning_off (name : string) : value =
+  let opts = turning_on [] in
+  place opts (active_path name) (Bool false);
+  opts
+
+(* The config as a model that turns the feature on leaves it. *)
+let switched_on (name : string) : value =
+  let config = Sdk_config.make_config () in
+  let path = active_path name in
+  let inside = path_of "feature" ^ "." ^ name ^ "." in
+  let n = String.length inside in
+  place config
+    (if starts_with path inside
+     then "feature." ^ name ^ ".options." ^ String.sub path n (String.length path - n)
+     else "options." ^ path)
+    (Bool true);
+  config
+
+(* The options a client makes of these, each at its path, under a config, or
+ * the refusal. *)
+let made_under (options : value) (config : value) : (value, sdk_error) Stdlib.result =
+  let client = Sdk_client.test () in
+  let ctx = client.cl_utility.u_make_context
+      { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "load"; cs_options = Some options }
+      client.cl_rootctx in
+  ctx.c_config <- config;
+  match client.cl_utility.u_make_options ctx with
+  | opts -> Ok opts
+  | exception Sdk_error_exc e -> Error e
+
+(* A client outside test mode has to set a required option, and one of a
+ * feature's only where it turns the feature on, however it does. *)
+let () =
+  test "construction.a required option" (fun () ->
+      match List.filter (fun (e : option_entry) -> e.oe_required) (Array.to_list Sdk_option.entries) with
+      | [] -> print_endline "required: skipped, this SDK requires no option"
+      | required ->
+        let config = Sdk_config.make_config in
+        let names = List.fold_left (fun names (e : option_entry) -> match e.oe_feature with
+            | Some name when name <> "test" && not (List.mem name names) -> names @ [name]
+            | _ -> names) [] required in
+        (* A test client is refused for none, and shows which start with no value. *)
+        let testing names = match made_under (turning_on ~testmode:true names) (config ()) with
+          | Ok opts -> opts
+          | Error e -> failwith ("required: a test client was refused: " ^ e.err_msg) in
+        let held = testing names in
+        let starts = testing [] in
+        let unset = List.filter (fun (e : option_entry) -> match Sdk_option.walk held e.oe_keys with
+            | Noval | Null | Str "" -> true
+            | _ -> false) required in
+        let own = List.filter (fun name ->
+            is_true (Sdk_option.walk starts (String.split_on_char '.' (active_path name)))) names in
+        let refused = ref 0 and created = ref 0 in
+        let judge options config on =
+          let want = List.find_opt (fun (e : option_entry) -> match e.oe_feature with
+              | Some name -> List.mem name on
+              | None -> true) unset in
+          match made_under options config, want with
+          | Ok _, None -> incr created
+          | Ok _, Some e -> failwith ("required: a client without " ^ e.oe_path ^ " was created")
+          | Error err, None -> failwith ("required: a client that needs none was refused: " ^ err.err_msg)
+          | Error err, Some e ->
+            check_str ("required: " ^ err.err_msg) err.err_code "option_required";
+            check ("required: " ^ err.err_msg)
+              (String.ends_with ~suffix:(": the " ^ e.oe_path ^ " option is required") err.err_msg);
+            incr refused in
+        judge (turning_on []) (config ()) own;
+        List.iter (fun name ->
+            let others = List.filter (fun one -> one <> name) own in
+            let on = name :: others in
+            judge (turning_on [name]) (config ()) on;
+            judge (turning_on []) (switched_on name) on;
+            judge (turning_off name) (config ()) others;
+            judge (turning_off name) (switched_on name) others;
+            if active_path name = path_of "feature" ^ "." ^ name ^ ".active" then begin
+              let listed = turning_on [] in
+              place ~replace:true listed (path_of "feature")
+                (ja [jo [("name", Str name); ("active", Bool true)]]);
+              judge listed (config ()) on
+            end) names;
+        Printf.printf "required: refused %d client(s), created %d with its feature off\n" !refused !created)
 
 (* Of several keys a caller may not set, construction names the deepest, and
  * of keys as deep, the first in slot order. *)

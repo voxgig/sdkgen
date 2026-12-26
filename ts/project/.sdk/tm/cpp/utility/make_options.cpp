@@ -497,6 +497,13 @@ bool secretsActive(const Value& options) {
   return secretsActive(std::make_shared<Context>(cs, nullptr));
 }
 
+// Whether the constructor turns a feature on, asked before there is a table.
+static bool featureActive(const Value& options, const std::string& name) {
+  CtxSpec cs;
+  cs.options = options;
+  return is_true(featureOption(std::make_shared<Context>(cs, nullptr), name, "active"));
+}
+
 Value makeOptions(CtxPtr ctx) {
   Value options = ctx->options();
   if (!options.is_map()) options = vmap();
@@ -688,7 +695,8 @@ Value makeOptions(CtxPtr ctx) {
 
   if (!testmode) {
     for (const OptionEntry* entry : optionEntries()) {
-      if (!entry->required) continue;
+      // A feature's option is required only where that feature is active.
+      if (!entry->required || (!entry->feature.empty() && !featureActive(opts, entry->feature))) continue;
       Value val = optionWalk(opts, entry->path);
       if (is_nullish(val) || (val.is_string() && val.as_string().empty())) {
         throw std::make_shared<SdkError>("option_required", cleanString(derivedClean,

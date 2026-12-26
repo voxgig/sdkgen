@@ -1,14 +1,14 @@
 import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { configOff } from '../utility'
+import { configFeatures, configOff, configOptions } from '../utility'
 import { fact } from './facts'
 import { targetFeatures } from './applicability'
 import { entitySpecs } from './canonSpec'
 import { EXCHANGE_FEATURE, optionRead } from './credential'
 import {
-  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, legacyRoot, schemeBound,
-  schemeSlots, tableEntries,
+  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, legacyRoot, memberAt, modelText,
+  schemeBound, schemeSlots, startingOptions, tableEntries,
 } from './option'
 import type { OptionEntry, OptionRecord } from './option'
 
@@ -79,6 +79,62 @@ function heldOff(model: any, target: any): Set<string> {
 }
 
 
+// A default a project's record gives a feature's option, which the client
+// starts from the feature's own config instead.
+function warnFeatureDefaults(model: any, log: any): void {
+  const kit = model.main[KIT]
+  const records = Object.values(fact(kit, 'option')) as OptionRecord[]
+  for (const rec of records.filter((r) => null != r.feature)) {
+    const given = kit.option?.[rec.name]?.default
+    if (undefined === given || JSON.stringify(given) === JSON.stringify(rec.default)) {
+      continue
+    }
+    const write = modelText(['main', KIT, 'feature', rec.feature as string, 'config', 'options',
+      ...configKeys(kit.feature[rec.feature as string], rec.key as string)]) +
+      (rec.secret ? '...' : JSON.stringify(given))
+    log.warn({
+      point: 'option-default', option: rec.name, write,
+      note: 'the default of option `' + rec.name + '` changes nothing: a client starts the option ' +
+        "from its feature's own config. Set it there: " + write,
+    })
+  }
+}
+
+
+// A dotted key is a member of a map option, unless the feature declares the
+// key itself.
+function configKeys(feature: any, key: string): string[] {
+  const own = [feature?.config?.options, feature?.config?.optspec]
+    .some((at) => null != at && Object.prototype.hasOwnProperty.call(at, key))
+  return own ? [key] : key.split('.')
+}
+
+
+// A required option a client has a value of before its caller sets one, so no
+// client is refused for leaving it out.
+function warnIdleRequired(model: any, log: any): void {
+  const kit = model.main[KIT]
+  const records = Object.values(fact(kit, 'option')) as OptionRecord[]
+  const required = records.filter((rec) => rec.active && rec.required)
+  if (0 === required.length) {
+    return
+  }
+  const held = startingOptions(records, configOptions(model), configFeatures(model),
+    assembledOptionSpec(model))
+  for (const rec of required) {
+    const start = null != rec.feature ? rec.default : memberAt(held, rec.path)
+    if ([undefined, null, ''].includes(start)) {
+      continue
+    }
+    log.warn({
+      point: 'option-required', option: rec.name,
+      note: 'option `' + rec.name + '` is marked required, which refuses no client that leaves it ' +
+        'out: each starts from ' + (rec.secret ? 'a default' : JSON.stringify(start)) + '.',
+    })
+  }
+}
+
+
 function entitySpecMap(model: any, targetname?: string): Record<string, any> | null {
   const feats = targetFeatures(model, null == targetname ? undefined : targetname)
   const validate = (feats as any).validate
@@ -108,4 +164,6 @@ export {
   assembledOptionSpec,
   featureOptionSpec,
   entitySpecMap,
+  warnFeatureDefaults,
+  warnIdleRequired,
 }

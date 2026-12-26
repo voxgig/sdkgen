@@ -689,7 +689,7 @@ sub named_feature {
     'feature order: array normalized to a map (test opts preserved)');
 
   my $o3 = $resolve->({
-    'retry' => { 'active' => Voxgig::Struct::JTRUE() },
+    'retry' => { 'active' => Voxgig::Struct::JTRUE(), 'jitter' => Voxgig::Struct::JFALSE() },
     'cache' => { 'active' => Voxgig::Struct::JTRUE() },
   });
   is($order->($o3), 'cache,retry',

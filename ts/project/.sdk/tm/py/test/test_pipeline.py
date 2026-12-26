@@ -911,7 +911,7 @@ class TestFeatureOrder:
         ctx = client._utility.make_context({
             "client": client,
             "utility": client._utility,
-            "options": {"feature": feature},
+            "options": at_path({"feature": feature}),
             "config": {"options": {},
                        "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
@@ -929,4 +929,4 @@ class TestFeatureOrder:
 
     def test_map_form_no_test_deterministic(self):
         assert self._resolve(
-            {"retry": {"active": True}, "cache": {"active": True}}) == "cache,retry"
+            {"retry": {"active": True, "jitter": False}, "cache": {"active": True}}) == "cache,retry"

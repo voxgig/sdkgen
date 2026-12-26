@@ -84,7 +84,7 @@ let () =
       check_vbool "test active" (getpath_s o "feature.test.active") true);
 
   test "feature_order.map_no_test_deterministic" (fun () ->
-      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true)]);
+      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true); ("jitter", Bool false)]);
                                           ("cache", jo [("active", Bool true)])]) in
       check_str "order" order "cache,retry");
 

@@ -737,6 +737,19 @@ describe('generate', () => {
   })
 
 
+  test('an option record that changes no client is reported once per run', async () => {
+    const sink: any[] = []
+    await generate(['ts', 'go'], undefined, `main: kit: option: {
+  'feature.retry.count': { default: 5, required: true }
+  'feature.retry.jitter': required: true
+}
+`, sink, ['retry', 'test'])
+    deepStrictEqual(sink.filter((e: any) => /^option-/.test(e?.point)).map((e: any) => [e.point, e.option]), [
+      ['option-default', 'feature.retry.count'], ['option-required', 'feature.retry.count'],
+    ])
+  })
+
+
   test('elixir: an entity named after a built-in type declares a type it can', async () => {
     const files = filesFor(await generate(['elixir'], undefined, BUILTIN_TYPE_ENTITY), 'elixir')
 
