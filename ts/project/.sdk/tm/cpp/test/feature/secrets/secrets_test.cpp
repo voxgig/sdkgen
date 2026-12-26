@@ -149,63 +149,9 @@ static const std::string& credName() {
   return name;
 }
 
-static std::string pctDecode(const std::string& text) {
-  auto hex = [](char c) {
-    return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
-      'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
-  };
-  std::string out;
-  for (size_t i = 0; i < text.size(); i++) {
-    if ('%' == text[i] && i + 2 < text.size() && 0 <= hex(text[i + 1]) && 0 <= hex(text[i + 2])) {
-      out += static_cast<char>(hex(text[i + 1]) * 16 + hex(text[i + 2]));
-      i += 2;
-    } else {
-      out += text[i];
-    }
-  }
-  return out;
-}
-
-// What a request carries under a name where it is placed, or undef: every
-// copy, joined, so one still holding the refused credential fails.
-static Value foundAt(const std::string& url, const Value& headers, const std::string& where,
-                     const std::string& name) {
-  std::vector<std::string> found;
-  if ("query" == where) {
-    for (size_t from = url.find('?'); std::string::npos != from;) {
-      size_t end = url.find('&', from + 1);
-      std::string pair = url.substr(from + 1, std::string::npos == end ? end : end - from - 1);
-      size_t eq = pair.find('=');
-      if (name == pctDecode(pair.substr(0, eq))) {
-        found.push_back(std::string::npos == eq ? "" : pctDecode(pair.substr(eq + 1)));
-      }
-      from = end;
-    }
-  } else if ("cookie" == where) {
-    std::string cookie = as_str(getp(headers, "cookie"));
-    for (size_t from = 0; from <= cookie.size();) {
-      size_t end = std::min(cookie.find(';', from), cookie.size());
-      std::string piece = cookie.substr(from, end - from);
-      size_t a = piece.find_first_not_of(' ');
-      piece = std::string::npos == a ? "" : piece.substr(a, piece.find_last_not_of(' ') - a + 1);
-      size_t eq = piece.find('=');
-      if (name == piece.substr(0, eq)) {
-        found.push_back(std::string::npos == eq ? "" : piece.substr(eq + 1));
-      }
-      from = end + 1;
-    }
-  } else if (headers.is_map() && !mapget(headers, name).is_undef()) {
-    found.push_back(as_str(mapget(headers, name)));
-  }
-  if (found.empty()) return Value::undef();
-  std::string joined;
-  for (size_t i = 0; i < found.size(); i++) joined += (0 < i ? ", " : "") + found[i];
-  return Value(joined);
-}
-
 // The credential a request carries where the scheme places it, or undef.
 static Value placed(const std::string& url, const Value& headers) {
-  return foundAt(url, headers, credIn(), credName());
+  return sdktest::foundAt(url, sdktest::headersOf(headers), {credIn(), credName()});
 }
 
 // ---- the recording live transport ------------------------------------------
@@ -1729,25 +1675,7 @@ static void t_refusal_reads_bare() {
               seen[0], seen[1], seen[2]);
 }
 
-// ---- the caller's own header ------------------------------------------------------
-//
-// One that a call passes is kept, and one of the client's headers option gives
-// way to a credential the client holds. A query or cookie credential has no
-// header to set.
-
-using Values = std::vector<std::string>;
-
-// The values call i carried under a header name, however it was spelled.
-static Values valuesOf(const Rec& rec, size_t i, const std::string& name) {
-  Values out;
-  if (i >= rec.calls.size()) return out;
-  Value headers = getp(getp(rec.calls[i], "fetchdef"), "headers");
-  if (!headers.is_map()) return out;
-  for (const auto& kv : *headers.as_map()) {
-    if (sdktest::spellings(name) == sdktest::spellings(kv.first)) out.push_back(as_str(kv.second));
-  }
-  return out;
-}
+// ---- beside a credential the caller set -------------------------------------------
 
 static const std::vector<std::string> STATES = {"option", "empty", "key", "token"};
 
@@ -1764,60 +1692,73 @@ static std::shared_ptr<ProjectNameSDK> clientIn(std::shared_ptr<Rec> rec, const 
   return liveClient(rec, fopts, "option" == state ? withCred(cred("HELDKEY01", "PASS01"), given) : given);
 }
 
-// A call giving the header as an argument that its operation declares.
-static void callByArgument(std::shared_ptr<ProjectNameSDK> client, const std::string& name) {
+// An operation that declares the scheme's name as an argument, which its match
+// gives or not, through the steps it takes to its response.
+static void operate(std::shared_ptr<ProjectNameSDK> client, const Value& scheme, const Value& reqmatch) {
+  const auto at = sdktest::sentAt(scheme);
+  Value arg = vmap({{"name", Value(at.second)}, {"orig", Value(at.second)}, {"kind", Value(at.first)}});
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.setOpname("load");
-  cs.point = vmap({{"args", vmap({{"header", vlist({vmap({{"name", Value(std::string("own"))}, {"orig", Value(name)}})})}})}});
-  cs.reqmatch = vmap({{"own", Value(std::string("OWN01"))}});
+  cs.point = vmap({{"parts", vlist({Value(std::string("thing"))})},
+                   {"args", vmap({{"params", vlist()}, {at.first, vlist({arg})}})},
+                   {"params", vlist()}, {"alias", vmap()}, {"transform", vmap()}});
+  cs.reqmatch = reqmatch;
   CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
-  utility->fetcher(ctx, "http://api.test/thing",
-                   vmap({{"method", Value(std::string("GET"))},
-                         {"headers", vmap({{name, Value(std::string("OWN01"))}})}}));
+  utility->makeSpec(ctx);
+  utility->makeRequest(ctx);
 }
 
-static Values owned() {
-  return "header" == credIn() ? sdktest::spellings(credName()) : Values{};
-}
+// Where the credential goes, as a scheme declares it.
+static Value owned() { return sdktest::schemeAt(credIn(), credName()); }
 
-static void t_calls_own_header_goes_out_as_passed() {
+static std::string carried(const Rec& rec, size_t i, const Value& scheme);
+
+static void t_what_a_call_passes_itself_goes_out_as_passed() {
+  const Value scheme = owned(), passed = Value(std::string("OWN01"));
   int own = 0, kept = 0;
   for (const std::string& state : STATES) {
-    for (const std::string& name : owned()) {
-      std::string which = "own header: " + state + ": " + name;
+    for (const auto& way : sdktest::ways(scheme, "OWN01")) {
+      std::string which = "own " + credIn() + ": " + state + ": " + sdktest::vstr(way.second);
       auto rec = std::make_shared<Rec>();
       auto client = clientIn(rec, state, vmap());
-      client->direct(vmap({{"path", Value(std::string("/thing"))}, {"method", Value(std::string("GET"))},
-                           {"ctrl", vmap({{"headers", vmap({{name, Value(std::string("OWN01"))}})}})}}));
-      client->direct(vmap({{"path", Value(std::string("/thing"))}, {"method", Value(std::string("GET"))},
-                           {"headers", vmap({{name, Value(std::string("OWN01"))}})}}));
-      callByArgument(client, name);
+      std::vector<sdktest::Way> calls = {{"ctrl", vmap({way})}, way};
+      if ("query" == credIn()) {
+        calls = {{"query", vmap({{credName(), passed}})}, {"path", Value("/thing?" + credName() + "=OWN01")}};
+      }
+      for (const auto& call : calls) {
+        Value args = vmap({{"path", Value(std::string("/thing"))}, {"method", Value(std::string("GET"))}});
+        map_put(args, call.first, call.second);
+        client->direct(args);
+      }
+      operate(client, scheme, vmap({{credName(), passed}}));
 
       ASSERT_EQ(rec->token, 0, which);
       ASSERT_EQ(rec->api, 3, which);
       for (int i = 0; i < rec->api; i++) {
-        bool passed = Values{"OWN01"} == valuesOf(*rec, apiCall(*rec, i), name);
-        ASSERT_TRUE(passed, which);
+        bool stays = "OWN01" == carried(*rec, apiCall(*rec, i), scheme);
+        ASSERT_TRUE(stays, which);
         own++;
-        if (passed) kept++;
+        if (stays) kept++;
       }
     }
   }
-  std::printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, own);
+  std::printf("secrets: the call's own %s kept on %d of %d request(s)\n", credIn().c_str(), kept, own);
 }
 
-static void t_clients_header_gives_way_to_a_credential_alone() {
+static void t_what_the_client_sets_gives_way_to_a_credential_alone() {
+  const Value scheme = owned();
   int sent = 0, replaced = 0;
   for (bool on : {true, false}) {
     for (const std::string& state : STATES) {
-      for (const std::string& name : owned()) {
-        std::string which = std::string("client's header: auth ") + (on ? "on, " : "off, ") + state + ": " + name;
-        Value given = vmap({{"headers", vmap({{name, Value(std::string("OWN01"))}})}});
+      for (const auto& way : sdktest::ways(scheme, "OWN01")) {
+        std::string which = "the client's " + credIn() + ": auth " + (on ? "on, " : "off, ") + state + ": " +
+          sdktest::vstr(way.second);
+        Value given = vmap({way});
         if (!on) map_put(given, "auth", vmap({{"active", Value(false)}}));
         auto rec = std::make_shared<Rec>();
         auto client = clientIn(rec, state, given);
-        direct(client);
+        operate(client, scheme, Value::undef());
 
         bool bought = on && "token" == state;
         bool held = on && "empty" != state;
@@ -1826,14 +1767,13 @@ static void t_clients_header_gives_way_to_a_credential_alone() {
         for (int i = 0; i < rec->api; i++) {
           std::string token = bought ? "ACCESS0" + std::to_string(i + 1) : std::string("HELDKEY01");
           std::string want = held ? expectAuth(client.get(), token, "option" == state ? "PASS01" : "") : "OWN01";
-          bool right = Values{want} == valuesOf(*rec, apiCall(*rec, i), name);
-          ASSERT_TRUE(right, which);
-          if (right) (held ? replaced : sent)++;
+          ASSERT_EQ(carried(*rec, apiCall(*rec, i), scheme), want, which);
+          (held ? replaced : sent)++;
         }
       }
     }
   }
-  std::printf("secrets: the client's header sent on %d request(s), replaced on %d\n", sent, replaced);
+  std::printf("secrets: the client's %s sent on %d request(s), replaced on %d\n", credIn().c_str(), sent, replaced);
 }
 
 // ---- sets -----------------------------------------------------------------------
@@ -1915,20 +1855,11 @@ static Value loneSet(const std::string& kind, const std::function<bool(const Val
   return Value::undef();
 }
 
-// What call i carried under one scheme of a set, where that scheme places it.
+// What call i carried under a scheme, where that scheme places it.
 static std::string carried(const Rec& rec, size_t i, const Value& scheme) {
   if (i >= rec.calls.size()) return "";
-  Value auth = getp(scheme, "auth");
-  std::string in = as_str(getp(auth, "in"));
-  std::string where = "query" == in || "cookie" == in ? in : "header";
-  std::string name = as_str(getp(auth, "name"));
-  if (name.empty()) name = "Authorization";
-  if ("header" == where) {
-    for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  Value found = foundAt(as_str(getp(rec.calls[i], "url")), getp(getp(rec.calls[i], "fetchdef"), "headers"),
-                        where, name);
-  return found.is_string() ? found.as_string() : std::string();
+  Value headers = getp(getp(rec.calls[i], "fetchdef"), "headers");
+  return as_str(sdktest::foundAt(rec.url(i), sdktest::headersOf(headers), sdktest::sentAt(scheme)));
 }
 
 // The value a scheme places for a credential: a header's prefix, space-joined.
@@ -2097,25 +2028,28 @@ static void setsSigning(SetsSeen& seen) {
   seen.signing++;
 }
 
-// The one request of a client of a set, with the caller's header and a chain
-// that holds these options.
-static std::shared_ptr<Rec> called(const Value& set, const std::string& own, const std::vector<std::string>& ids) {
+// What the one request of a client of a set carries under a scheme and under
+// others, with what the caller set and a chain that holds these options.
+static std::string called(const Value& set, const Value& scheme, const sdktest::Way& way,
+                          const std::vector<std::string>& ids, const std::vector<Value>& others = {}) {
   Records records;
   for (const std::string& id : ids) records.push_back({id, "CHAINED01"});
   auto rec = std::make_shared<Rec>();
-  Value given = vmap({{"headers", vmap({{own, Value(std::string("CALLER01"))}})}});
-  sentOk(setClient(rec, "http://api.test", set, given, chained(records)), "/thing");
-  ASSERT_EQ(rec->api, 1, own);
-  return rec;
+  operate(setClient(rec, "http://api.test", set, vmap({way}), chained(records)), scheme, Value::undef());
+  ASSERT_EQ(rec->api, 1, sdktest::vstr(way.second));
+  for (const Value& other : others) {
+    ASSERT_EQ(carried(*rec, apiCall(*rec, 0), other), formed(other, "CHAINED01"), sdktest::vstr(way.second));
+  }
+  return carried(*rec, apiCall(*rec, 0), scheme);
 }
 
-// As the auth step has it for the options' own credentials: the caller's
-// header stands in for the scheme it names, and under the first set's name
+// As the auth step has it for the options' own credentials: what the caller
+// sets stands in for the scheme it names, and under the first set's name
 // gives way to another set the chain resolves.
 static void setsBeside(SetsSeen& seen) {
-  const Values caller = {"CALLER01"};
+  const std::string caller = "CALLER01";
   std::vector<Value> all = sdktest::sets();
-  std::vector<Value> first = all.empty() ? std::vector<Value>{} : sdktest::setSchemes(all[0]);
+  std::vector<Value> first = all.empty() ? std::vector<Value>{} : sdktest::placers(all[0]);
   bool leaves = false;
   for (const Value& set : all) {
     std::vector<Value> held = sdktest::setSchemes(set);
@@ -2123,43 +2057,33 @@ static void setsBeside(SetsSeen& seen) {
         !std::all_of(held.begin(), held.end(), [](const Value& s) { return sdktest::kinded(s, sdktest::RAW); })) {
       continue;
     }
-    leaves = leaves || 1 < held.size();
+    const std::string which = as_str(getp(set, "name"));
     for (size_t i = 0; 1 < held.size() && i < held.size(); i++) {
-      std::string name = sdktest::declaredHeader(held[i]);
-      if (name.empty()) continue;
-      std::vector<std::string> rest;
-      for (size_t j = 0; j < held.size(); j++) {
-        std::vector<std::string> ids = sdktest::slotIds(held[j]);
-        if (j != i) rest.insert(rest.end(), ids.begin(), ids.end());
+      std::vector<Value> rest = held;
+      rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(i));
+      std::vector<std::string> ids;
+      for (const Value& other : rest) {
+        for (const std::string& id : sdktest::slotIds(other)) ids.push_back(id);
       }
-      for (const std::string& own : sdktest::spellings(name)) {
-        auto rec = called(set, own, rest);
-        std::string which = as_str(getp(set, "name")) + ": " + own;
-        ASSERT_TRUE(caller == valuesOf(*rec, apiCall(*rec, 0), own), which);
-        for (size_t j = 0; j < held.size(); j++) {
-          if (j != i) ASSERT_EQ(carried(*rec, apiCall(*rec, 0), held[j]), formed(held[j], "CHAINED01"), which);
-        }
+      for (const auto& way : sdktest::ways(held[i], caller)) {
+        ASSERT_EQ(called(set, held[i], way, ids, rest), caller, which);
         seen.beside++;
       }
+      leaves = true;
     }
 
-    if (sdktest::sharesHeader(first, held)) continue;
+    if (sdktest::sharesName(first, held)) continue;
     for (const Value& scheme : first) {
-      std::string name = sdktest::declaredHeader(scheme);
-      if (name.empty()) continue;
-      leaves = true;
-      for (const std::string& own : sdktest::spellings(name)) {
-        std::string which = as_str(getp(set, "name")) + ": " + own;
-        auto rec = called(set, own, sdktest::setIds(set));
-        ASSERT_TRUE(valuesOf(*rec, apiCall(*rec, 0), own).empty(), which);
+      for (const auto& way : sdktest::ways(scheme, caller)) {
+        ASSERT_EQ(called(set, scheme, way, sdktest::setIds(set)), std::string(), which + ": beside the set");
         seen.gave++;
-        rec = called(set, own, {});
-        ASSERT_TRUE(caller == valuesOf(*rec, apiCall(*rec, 0), own), which);
+        ASSERT_EQ(called(set, scheme, way, {}), caller, which);
         seen.alone++;
       }
+      leaves = true;
     }
   }
-  if (!leaves) std::cout << "  SKIP [secrets]: no set of this SDK leaves a header for the caller to set\n";
+  if (!leaves) std::cout << "  SKIP [secrets]: no set of this SDK leaves a name for the caller to set\n";
 }
 
 // A client scheme spends the caller's token first, then buys with its declared exchange.
@@ -2269,7 +2193,7 @@ static void setsGiven(SetsSeen& seen) {
 static std::string formValue(const std::string& body, const std::string& name) {
   std::string query = "?" + body;
   std::replace(query.begin(), query.end(), '+', ' ');
-  return as_str(foundAt(query, Value::undef(), "query", name));
+  return as_str(sdktest::foundAt(query, {}, {"query", name}));
 }
 
 // Each client scheme asks for its token with the scope its own exchange declares.
@@ -2381,7 +2305,7 @@ static void t_sets() {
   std::printf("secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their "
               "scheme's scope, and %d set(s) resolved in part were asked again\n",
               seen.given, seen.scope, seen.again);
-  std::printf("secrets: the caller's header went out beside %d set(s) resolved in part, gave way to %d other set(s), "
+  std::printf("secrets: the caller's credential went out beside %d set(s) resolved in part, gave way to %d other set(s), "
               "and went out for %d that resolved none\n",
               seen.beside, seen.gave, seen.alone);
 }
@@ -2427,8 +2351,8 @@ int main() {
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);
     RUN(t_refusal_reads_bare);
-    RUN(t_calls_own_header_goes_out_as_passed);
-    RUN(t_clients_header_gives_way_to_a_credential_alone);
+    RUN(t_what_a_call_passes_itself_goes_out_as_passed);
+    RUN(t_what_the_client_sets_gives_way_to_a_credential_alone);
     RUN(t_exchange_retry_paired);
     RUN(t_exchange_retry_as_prepare_auth);
     RUN(t_exchange_renews_on_expiry);

@@ -506,11 +506,10 @@ static Value plPlaced(const Value& sdkopts, const AuthCredential& cred, bool see
   return authActual(ctx->spec, cred);
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 static void plLeft(const Value& sdkopts, const AuthCredential& cred, const std::string& what) {
-  bool stays = !cred.name.empty() && "query" != cred.bag && cred.pair.empty();
-  ASSERT_EQ_VAL(plPlaced(sdkopts, cred, true), stays ? Value("stale") : Value::undef(), what);
+  Value left = cred.name.empty() ? Value::undef() : Value(cred.pair + "stale");
+  ASSERT_EQ_VAL(plPlaced(sdkopts, cred, true), left, what);
 }
 
 static void prepareAuth_guardsMissingSpec() {
@@ -556,6 +555,38 @@ static void prepareAuth_missingCredentialPlacesNone() {
     }
   }
   plLeft(sdkopts, cred, "a missing credential places none");
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one.
+static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
+  const AuthCredential cred = plCredential();
+  if (cred.name.empty()) return;
+  const bool query = "query" == cred.bag, cookie = !cred.pair.empty();
+  const std::string name = cookie ? cred.pair.substr(0, cred.pair.size() - 1) : cred.name;
+  std::string other = name;
+  for (auto& c : other) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  if (other == name) other = sdktest::spellings(name)[0];
+  auto bag = [&](const std::string& key, const std::string& own) {
+    if (query) return vmap({{"other", Value("1")}, {other, Value("2")}, {name, Value(own)}});
+    if (cookie) return vmap({{key, Value("other=1; " + other + "=2; " + name + "=" + own)}});
+    return vmap({{"x-other", Value("1")}, {key, Value(own)}});
+  };
+  const Value seeded = bag(cookie ? "Cookie" : other, "stale");
+  const Value wanted = bag(cookie ? "cookie" : name, plSent("K", ""));
+  const Value arg = vmap({{"name", Value("own")}, {"orig", Value(name)}});
+  for (const bool passes : {false, true}) {
+    auto client = plClient(plOpts("K", nullptr, plAuth("")));
+    UtilityPtr utility = client->getUtility();
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = authSpec(Value::undef());
+    (query ? ctx->spec->query : ctx->spec->headers) = Struct::clone(seeded);
+    ctx->point = vmap({{"args", vmap({{query ? "query" : cookie ? "cookie" : "header", vlist({arg})}})}});
+    ctx->reqmatch = passes ? vmap({{"own", Value("stale")}}) : vmap();
+    utility->prepareAuth(ctx);
+    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes ? seeded : wanted,
+                  passes ? "what the call passes stays" : "the credential replaces the caller's");
+  }
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -727,6 +758,7 @@ int main() {
     T_RUN(prepareAuth_emptyCredentialPlacesNone);
     T_RUN(prepareAuth_switchedOffPlacesNoCredential);
     T_RUN(prepareAuth_missingCredentialPlacesNone);
+    T_RUN(prepareAuth_replacesTheCallersAndWhatACallPassesStays);
     T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
   }
   return sdktest::summary("pipeline_test");
