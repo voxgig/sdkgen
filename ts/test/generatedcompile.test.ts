@@ -16521,7 +16521,7 @@ describe('the README examples run for a slug carrying the word client', () => {
       async (t) => {
         await readmeLane(t, lane, lane.target + '-requests', undefined, undefined,
           'list with its body or create with its header',
-          /^(?=[\s\S]*project_id)(?=[\s\S]*idempotency_key)/, await requestSource())
+          /^(?=[\s\S]*project_id)(?=[\s\S]*Idempotency-Key)/, await requestSource())
       })
 
     test(lane.target + ': the README examples fail for a load the runtime refuses', async (t) => {
@@ -17928,7 +17928,7 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure
     test(lane.target + ': every documented example compiles, where a list posts a body and a create ' +
       'requires a header', async (t) => {
       await docLane(t, lane, 'requests', undefined, undefined, (blocks) =>
-        ok(['project_id', 'idempotency_key'].every((name) => blocks.some((b) => b.code.includes(name))),
+        ok(['project_id', 'Idempotency-Key'].every((name) => blocks.some((b) => b.code.includes(name))),
           lane.target + ': no compiled block lists with a body or creates with a header'), await requestSource())
     })
   }

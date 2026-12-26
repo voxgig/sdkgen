@@ -116,7 +116,7 @@ const TYPED: Record<string, Typed> = {
     file: /^src\/\w+Types\.js$/,
     read: (text, type) => text.includes(`{Object} ${type}\n`) ?
       members(after(text, `{Object} ${type}\n`, '*/'), /\} \[?([\w$]+)/, /\} \[/) :
-      members(after(text, `@typedef ${type}\n * @type {{\n`, '}}'), /^ +(?:"(.+)"|(\w+))\??: /, /^ +\S+\?: /),
+      members(after(text, `@typedef ${type}\n * @type {{\n`, '}}'), /^ +(?:"(.+)"|([\w$]+))\??: /, /^ +\S+\?: /),
   },
   kotlin: {
     file: /^core\/\w+Types\.kt$/, unmarked: true,
@@ -260,7 +260,7 @@ TranscriptCreateData script() { TranscriptCreateData d; d.file = std::string("\\
 PosterCreateData poster() { PosterCreateData d; d.title = "t"; d.art = {}; return d; }
 PosterUpdateData redone() { PosterUpdateData d; d.id = "p1"; d.art = std::string("\\x89\\xff", 2); return d; }
 TraceListMatch traces() { TraceListMatch m; m.cursor = {}; m.match = {}; m.project_id = {}; return m; }
-ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.idempotency_key = "k1"; d.tenant = "t1"; return d; }
+ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.tenant = "t1"; return d; }
 `,
     },
     run: [['g++|c++|clang++', '-std=c++17', '-fsyntax-only', '-I', '.', 'use.cpp']],
@@ -276,7 +276,7 @@ public static class Use {
     new PosterCreateData { title = "t", art = "https://art" },
     new PosterUpdateData { id = "p1", art = new byte[] { 0x89 } },
     new TraceListMatch { cursor = "c1", match = "m", project_id = "p1" },
-    new ThingCreateData { name = "n", idempotency_key = "k1", tenant = "t1" },
+    new ThingCreateData { name = "n", tenant = "t1" },
   };
 }
 `,
@@ -394,7 +394,7 @@ final class RequestUse {
     new RequestsTypes.PosterUpdateData("p1", new byte[] { 1 }, null),
     new RequestsTypes.SnapshotCreateData(null, null, new byte[] { 1 }),
     new RequestsTypes.TraceListMatch(20, "p1", null, null, null, "c1", "m"),
-    new RequestsTypes.ThingCreateData("n", null, "k1", "t1"),
+    new RequestsTypes.ThingCreateData("n", null, "t1"),
   };
 }
 `,
@@ -412,7 +412,7 @@ val requestUse = listOf(
   RequestsTypes.PosterUpdateData(id = "p1", art = byteArrayOf(1), title = null),
   RequestsTypes.TraceListMatch(limit = 20, project_id = "p1", start_time = null, tags = null, trace_id = null,
     cursor = "c1", match = "m"),
-  RequestsTypes.ThingCreateData(name = "n", note = null, idempotency_key = "k1", tenant = "t1"),
+  RequestsTypes.ThingCreateData(name = "n", note = null, tenant = "t1"),
 )
 `,
     },
@@ -431,7 +431,7 @@ foreach ([
   [PosterCreateData::class, ['title' => 't', 'art' => 'https://art']],
   [PosterUpdateData::class, ['id' => 'p1', 'art' => "\\x89\\xff"]],
   [TraceListMatch::class, ['cursor' => 'c1', 'match' => ['kind' => 'none'], 'project_id' => 'p1']],
-  [ThingCreateData::class, ['name' => 'n', 'idempotency_key' => 'k1', 'tenant' => 't1']],
+  [ThingCreateData::class, ['name' => 'n', 'tenant' => 't1']],
 ] as [$type, $members]) {
   $held = new $type();
   foreach ($members as $name => $value) { $held->$name = $value; }
@@ -457,7 +457,7 @@ poster: PosterCreateData = {"title": "t", "team_id": "t1", "art": "https://art"}
 redone: PosterUpdateData = {"id": "p1", "art": bytearray(b"\\x89")}
 snapshot: SnapshotCreateData = {"$body": io.BytesIO(b"\\x89")}
 traces: TraceListMatch = {"cursor": "c1", "match": {"kind": "none"}, "project_id": "p1"}
-thing: ThingCreateData = {"name": "n", "idempotency_key": "k1", "tenant": "t1"}
+thing: ThingCreateData = {"name": "n", "Idempotency-Key": "k1", "tenant": "t1"}
 `,
     },
     run: [['mypy', '--follow-imports=silent', '--no-error-summary', 'use.py']],
@@ -472,7 +472,7 @@ Requests::PosterCreateData.new(title: 't', team_id: 't1', art: 'https://art')
 Requests::PosterUpdateData.new(id: 'p1', art: "\\xFF".b)
 Requests::SnapshotCreateData.new('$body': "\\xFF".b)
 Requests::TraceListMatch.new(cursor: 'c1', match: { 'kind' => 'none' }, project_id: 'p1')
-Requests::ThingCreateData.new(name: 'n', idempotency_key: 'k1', tenant: 't1')
+Requests::ThingCreateData.new(name: 'n', 'Idempotency-Key': 'k1', tenant: 't1')
 `,
     },
     run: [['ruby', 'use.rb']],
@@ -524,7 +524,7 @@ object RequestUse {
     RequestsTypes.PosterUpdateData(id = "p1", art = Array[Byte](1), title = null),
     RequestsTypes.TraceListMatch(limit = null, project_id = "p1", start_time = null, tags = null, trace_id = null,
       cursor = "c1", \`match\` = "m"),
-    RequestsTypes.ThingCreateData(name = "n", note = null, idempotency_key = "k1", tenant = "t1"),
+    RequestsTypes.ThingCreateData(name = "n", note = null, tenant = "t1"),
   )
 }
 `,

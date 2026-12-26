@@ -5649,8 +5649,8 @@ release that requires 5.4.0, and until then behave as in 5.3.0.
 
 ### Move apidef to 9 or 10 with the generator
 
-The generator accepts `@voxgig/apidef` from 9.0.0 up to 11.0.0, which it
-excludes, where 5.3.0 accepted it from 8.25.0. `package update` raises a
+5.4.0 accepts `@voxgig/apidef` from 9.0.0 up to 11.0.0, which it excludes,
+where 5.3.0 accepted it from 8.25.0. `package update` raises a
 project's apidef 8 in the same install, as it raises any library that the
 release's range excludes, and the next `npm run generate` builds the model
 with it. A project that moves from apidef 8 reads
@@ -6136,6 +6136,39 @@ The feature also leaves a header of the `headers` option alone while its
 chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
+
+## Upgrade to 5.6.0
+
+5.6.0 reads a model built by apidef 11 as well as one built by apidef 9 or 10.
+A project that stays on apidef 9 or 10 needs do nothing beyond
+[the safe path](#the-safe-path).
+
+### Move apidef to 11 with this release, not before
+
+The generator accepts `@voxgig/apidef` from 9.0.0 up to 12.0.0, which it
+excludes. Each release from 5.4.0 to 5.5.0 accepts versions below 11.0.0 alone,
+so a project that installs one of them beside apidef 11 fails at `npm install`
+with a peer conflict. Move the generator first, by the safe path.
+
+Then move apidef, with a new install rather than an update of the old one:
+
+```bash
+npm pkg set 'devDependencies.@voxgig/apidef=~11.1.0'
+rm -rf node_modules package-lock.json
+npm install
+npx voxgig-sdkgen doctor
+npm run generate
+```
+
+apidef 11 needs a newer `@tabnas/parser` than the one that `aontu` pins. An
+update keeps the version of each package that the lockfile or `node_modules`
+holds, so `aontu` can be left with a grammar of one version on a parser of
+another. Every command that reads the model then stops with this error, and a
+new install repairs it:
+
+```text
+[jsonic/unexpected]: unexpected character(s):
+```
 
 ## Constructors in Go, Rust, Zig and C return an error
 

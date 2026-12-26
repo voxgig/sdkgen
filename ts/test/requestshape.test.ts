@@ -34,13 +34,13 @@ const REQUESTS: Record<string, string[]> = {
   SpanQueryLoadMatch: ['trace_id', 'fields?', 'limit?', 'project_id?'],
   ThreadIssueSummaryListMatch: ['project_id', 'thread_ids?'],
 
-  PhotoLoadMatch: ['id', 'x_tenant'],
-  PhotoUpdateData: ['id', 'size?', 'x_tenant', '$body?'],
-  ThingCreateData: ['name', 'note?', 'idempotency_key', 'tenant?'],
-  ThingListMatch: ['id?', 'name?', 'note?', 'x_session_affinity?'],
+  PhotoLoadMatch: ['id', 'X-Tenant'],
+  PhotoUpdateData: ['id', 'size?', 'X-Tenant', '$body?'],
+  ThingCreateData: ['name', 'note?', 'Idempotency-Key', 'tenant?'],
+  ThingListMatch: ['id?', 'name?', 'note?', 'X-Session-Affinity?'],
   ThingLoadMatch: ['id'],
-  ThingUpdateData: ['id', 'name?', 'note?', 'idempotency_key'],
-  ThingRemoveMatch: ['id', 'idempotency_key'],
+  ThingUpdateData: ['id', 'name?', 'note?', 'Idempotency-Key'],
+  ThingRemoveMatch: ['id', 'Idempotency-Key'],
 }
 
 const CONTENT = 'Uint8Array | ArrayBuffer | globalThis.Blob | BinarySourceBase'
@@ -85,12 +85,12 @@ const ART: Record<string, string[]> = {
 // one that carries the client's own credential has none, nor has a read of
 // bytes, whose handle takes no argument.
 const CARRIED: Record<string, string[]> = {
-  Job: ['| `idempotency_key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
-  Photo: ['| `x_tenant` | header `X-Tenant` | `update` | Yes |'],
+  Job: ['| `Idempotency-Key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
+  Photo: ['| `X-Tenant` | header `X-Tenant` | `update` | Yes |'],
   Thing: [
-    '| `idempotency_key` | header `Idempotency-Key` | `create`, `update`, `remove` | Yes |',
+    '| `Idempotency-Key` | header `Idempotency-Key` | `create`, `update`, `remove` | Yes |',
+    '| `X-Session-Affinity` | header `X-Session-Affinity` | `list` | No |',
     '| `tenant` | cookie `tenant` | `create` | No |',
-    '| `x_session_affinity` | header `X-Session-Affinity` | `list` | No |',
   ],
 }
 
@@ -155,15 +155,15 @@ describe('a request is typed by its own definition, not by the record it answers
       deepStrictEqual(tables, CARRIED)
 
       const blocks = page.match(/```[^\n]*\n[\s\S]*?```/g) ?? []
-      strictEqual(blocks.filter((block) => /\bidempotency_key\b/.test(block)).length, 3)
-      deepStrictEqual(blocks.filter((block) => /\b(?:tenant|x_session_affinity|x_api_key)\b/.test(block)), [])
+      strictEqual(blocks.filter((block) => /\bIdempotency-Key\b/.test(block)).length, 3)
+      deepStrictEqual(blocks.filter((block) => /\b(?:tenant|X-Session-Affinity|X-Api-Key)\b/.test(block)), [])
     })
 
     test(target + ': a file\'s own examples give its handle no header, and its update has one', () => {
       const shown = ['README.md', 'REFERENCE.md'].flatMap((page) =>
         files[target + '/' + page].match(/```[^\n]*\n[\s\S]*?```/g) ?? [])
         .filter((block) => /\bphoto_id\b/.test(block))
-      deepStrictEqual([shown.length, shown.filter((block) => /\bx_tenant\b/.test(block)).length], [4, 1])
+      deepStrictEqual([shown.length, shown.filter((block) => /\bX-Tenant\b/.test(block)).length], [4, 1])
     })
   }
 
@@ -229,7 +229,7 @@ exports.script = { file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'u
 /** @type {import('./RequestsTypes').TraceListMatch} */
 exports.traces = { cursor: 'c1', match: { kind: 'none' }, project_id: 'p1' }
 /** @type {import('./RequestsTypes').ThingCreateData} */
-exports.thing = { name: 'n', idempotency_key: 'k1', tenant: 't1' }
+exports.thing = { name: 'n', 'Idempotency-Key': 'k1', tenant: 't1' }
 /** @type {import('./RequestsTypes').TranscriptCreateData} */
 exports.upload = { file: new Uint8Array(1), 'photo-file': new Blob(['a']), 'granularities[]': ['word'] }
 /** @type {import('./RequestsTypes').PosterUpdateData} */
@@ -280,7 +280,7 @@ export async function content(client: RequestsSDK, bytes: Uint8Array, blob: Blob
     await client.Poster().create({ title: 't', art: file })
     await client.Poster().update({ id: 'p1', art: file })
     await client.Snapshot().create({ $body: file })
-    await client.Photo().update({ id: 'i1', x_tenant: 't1', $body: file })
+    await client.Photo().update({ id: 'i1', 'X-Tenant': 't1', $body: file })
   }
   await client.Snapshot().create({ $body: stream })
   // @ts-expect-error a part takes no bare stream
@@ -320,14 +320,14 @@ export async function reads(client: RequestsSDK, trace: TraceListMatch, spans: S
 
 // A header or a cookie goes beside the other arguments, or with the call's own headers.
 export async function carried(client: RequestsSDK, thing: ThingCreateData, match: ThingListMatch, ctrl: Control) {
-  await client.Thing().create({ name: 'n', idempotency_key: 'k1' })
+  await client.Thing().create({ name: 'n', 'Idempotency-Key': 'k1' })
   await client.Thing().create({ ...thing, tenant: 't1' })
-  await client.Thing().list({ x_session_affinity: 's1' })
+  await client.Thing().list({ 'X-Session-Affinity': 's1' })
   await client.Thing().list(match)
   await client.Thing().list()
   await client.Thing().load({ id: 'i1' })
-  await client.Thing().update({ id: 'i1', note: 'n', idempotency_key: 'k1' })
-  await client.Thing().remove({ id: 'i1', idempotency_key: 'k1' })
+  await client.Thing().update({ id: 'i1', note: 'n', 'Idempotency-Key': 'k1' })
+  await client.Thing().remove({ id: 'i1', 'Idempotency-Key': 'k1' })
   await client.Thing().create({ name: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
   await client.Thing().update({ id: 'i1', note: 'n' }, ctrl)
   await client.Thing().remove({ id: 'i1' }, { headers: { 'Idempotency-Key': 'k1' } })
@@ -338,13 +338,13 @@ export async function carried(client: RequestsSDK, thing: ThingCreateData, match
   // @ts-expect-error so does an update, whose arguments no action widens
   await client.Thing().update({ note: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
   // @ts-expect-error the client sends its own credential
-  await client.Thing().load({ id: 'i1', x_api_key: 'k1' })
+  await client.Thing().load({ id: 'i1', 'X-Api-Key': 'k1' })
 }
 
 // An action takes what its own route requires, not what the plain call does.
 export async function actions(client: RequestsSDK, action: string, job: JobCreateData, match: JobLoadMatch) {
   await client.Job().create({ box_id: 'b1', $action: 'launch' })
-  await client.Job().create({ box_id: 'b1', $action: 'schedule', idempotency_key: 'k1', when: 'noon', dry: true })
+  await client.Job().create({ box_id: 'b1', $action: 'schedule', 'Idempotency-Key': 'k1', when: 'noon', dry: true })
   await client.Job().load({ box_id: 'b1', $action: 'schema' })
   const launch: JobCreateAction = { $action: 'launch', box_id: 'b1' }
   await client.Job().create(launch)
@@ -455,9 +455,9 @@ describe('ts: the calls of a request typed by its own definition', () => {
         await client.Poster().update({ id: 'p1', art: file })
         await client.Snapshot().create({ $body: file })
         await client.Trace().list({ cursor: 'c1', project_id: 'p1' })
-        await client.Thing().create({ name: 'n', idempotency_key: 'k1', tenant: 't1' })
-        await client.Thing().list({ x_session_affinity: 's1' })
-        await client.Thing().remove({ id: 'i1', idempotency_key: 'k1' })
+        await client.Thing().create({ name: 'n', 'Idempotency-Key': 'k1', tenant: 't1' })
+        await client.Thing().list({ 'X-Session-Affinity': 's1' })
+        await client.Thing().remove({ id: 'i1', 'Idempotency-Key': 'k1' })
         deepStrictEqual(sent, SENT, 'validate ' + active)
       }
     }
