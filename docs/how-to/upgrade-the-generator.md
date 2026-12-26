@@ -6573,6 +6573,14 @@ these arguments out.
 has. Where the model gives that scheme no name, the C++ SDK refused the kind with
 `scheme_unknown`. It now sends the scheme, as every other target does.
 
+### The PHP SDK takes an empty map for an option moved out of its feature
+
+`feature.cost.rates` and `feature.rbac.rules` start as an empty map. Where the
+model gives one of them a `path` outside its feature, such as `pricing.rates`,
+the PHP SDK refused a client that passed it an empty map: `Expected field
+pricing.rates to be at least 1 of map, nil, but found list: []`. It now creates
+the client, as the `js`, `py`, `rb` and `perl` SDKs do.
+
 ### Expect a path to keep the query it holds
 
 The `path` of a `direct()` or `prepare()` call can hold a query, and so can a
