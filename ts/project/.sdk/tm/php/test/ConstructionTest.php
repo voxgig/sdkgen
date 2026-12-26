@@ -201,11 +201,47 @@ class ConstructionTest extends TestCase
         return [strtolower($name), ucfirst(strtolower($name))];
     }
 
-    // The values a request's headers carry under a name, however it is spelled.
-    private static function valuesOf(array $given, string $name): array
+    // What a request carries: its URL and each header by lower-cased name, a
+    // name spelled twice joined.
+    private static function wire(mixed $fullurl, mixed $fetchdef): array
     {
-        return array_values(array_filter($given,
-            fn ($key): bool => 0 === strcasecmp((string)$key, $name), ARRAY_FILTER_USE_KEY));
+        $headers = [];
+        foreach ((array)($fetchdef['headers'] ?? []) as $key => $value) {
+            $value = is_scalar($value) ? (string)$value : json_encode($value);
+            $name = strtolower((string)$key);
+            $headers[$name] = isset($headers[$name]) ? $headers[$name] . ', ' . $value : $value;
+        }
+        return ['url' => (string)$fullurl, 'headers' => $headers];
+    }
+
+    private static function whereOf(array $scheme): string
+    {
+        return (string)($scheme['auth']['in'] ?? 'header');
+    }
+
+    // The config omits the name where it is the default.
+    private static function nameOf(array $scheme): string
+    {
+        return (string)($scheme['auth']['name'] ?? 'Authorization');
+    }
+
+    private static function schemeAt(string $where, string $name): array
+    {
+        return ['auth' => ['in' => $where, 'name' => $name]];
+    }
+
+    // The options that set a value under a scheme's name for every call: a header
+    // or a cookie, in each spelling of the header, or a parameter's default.
+    private static function ways(array $scheme, string $value): array
+    {
+        [$where, $name] = [self::whereOf($scheme), self::nameOf($scheme)];
+        if ('query' === $where) {
+            return [['params' => [$name => $value]]];
+        }
+        if ('cookie' === $where) {
+            [$name, $value] = ['cookie', 'theme=dark; ' . $name . '=' . $value];
+        }
+        return array_map(fn (string $own): array => ['headers' => [$own => $value]], self::spellings($name));
     }
 
     // The options make_options makes of these under a config, each at its path.
@@ -469,33 +505,7 @@ class ConstructionTest extends TestCase
             $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
 
-        // The headers the transport was given last, as spelled.
-        $given = [];
-        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$given) {
-            $given = $fetchdef['headers'] ?? [];
-            return [['status' => 401, 'statusText' => 'Unauthorized',
-                'headers' => ['content-type' => 'application/json'],
-                'json' => function () { return []; }, 'body' => '{}'], null];
-        };
-        $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
-
-        $answer = function (array $set) use ($fetcher, $point): string {
-            $client = new ProjectNameSDK(Runner::atPath(array_merge(
-                ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $set)));
-            $utility = $client->get_utility();
-            $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $client->get_root_ctx());
-            foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
-                [, $err] = $step($ctx);
-                if (null !== $err) {
-                    throw $err;
-                }
-            }
-            $err = $ctx->result?->err;
-            $this->assertSame('request_status', $err instanceof ProjectNameError ? $err->sdk_code : null,
-                (string)($err?->msg ?? ''));
-            $this->assertSame(401, $ctx->result->status);
-            return $err->msg;
-        };
+        $answer = fn (array $set): string => $this->answer401($set)[2];
 
         $bare = 'request: 401: Unauthorized';
         $named = implode(' and ', $needs);
@@ -530,43 +540,35 @@ class ConstructionTest extends TestCase
             return;
         }
 
-        // The caller's own header under the scheme's name, in lower case and with its
-        // first letter upper case: it goes out where the client places no credential
-        // and gives way to the one it places, one header either way, and the refusal
-        // names no option. A set of several schemes has no one name.
-        $first = self::firstSet();
-        $lone = null === $first || 1 === count($first['scheme'] ?? []);
-        $auth = null === $first ? null : (($first['scheme'] ?? [])[0]['auth'] ?? null);
-        if (!is_array($auth)) {
-            $auth = is_array($options['auth'] ?? null) ? $options['auth'] : [];
-        }
-        // The config omits the name where it is the default.
-        $lower = strtolower(is_string($auth['name'] ?? null) ? $auth['name'] : (0 < count($needs) ? 'authorization' : ''));
-        $where = is_string($auth['in'] ?? null) && '' !== $auth['in'] ? $auth['in'] : 'header';
-        if (!$lone || 'header' !== $where || '' === $lower) {
-            fwrite(STDERR, "keyless: 401 with the caller's own header: none, the scheme places no header\n");
+        // What the caller sets under the scheme's name goes out where the client
+        // places no credential and gives way to the one it places, once either way,
+        // and the refusal names no option. A set of several schemes has no one name.
+        $schemes = self::firstSet()['scheme'] ?? [];
+        $scheme = $schemes[0] ?? ['auth' => $options['auth'] ?? null];
+        if (1 < count($schemes) || ([] === $needs && !isset($scheme['auth']['name']))) {
+            fwrite(STDERR, "keyless: 401 with the caller's own credential: none, the first set has no one name\n");
             return;
         }
         $sent = $replaced = $read = 0;
-        foreach (self::spellings($lower) as $own) {
+        foreach (self::ways($scheme, 'OWN01') as $way) {
             foreach ([[[], false], [['auth' => self::OFF], false], [$keys, true]] as [$opts, $held]) {
-                $which = $own . ' with ' . json_encode($opts);
-                $said = $answer(array_merge(['headers' => [$own => 'OWN01']], $opts));
-                $values = self::valuesOf($given, $lower);
-                $this->assertCount(1, $values, $which . ': ' . json_encode($given));
+                [, $wire, $said] = $this->answer401(array_merge($opts, $way), $scheme);
+                $which = json_encode([$way, $opts, $wire]);
+                $value = self::carried($wire, $scheme);
                 if ($held) {
-                    $this->assertNotSame('OWN01', $values[0], $which . ': not replaced by the credential');
+                    $this->assertNotNull($value, $which);
+                    $this->assertSame(0, preg_match('/OWN01|, /', $value), $which);
                     $replaced++;
                 } else {
-                    $this->assertSame('OWN01', $values[0], $which);
+                    $this->assertSame('OWN01', $value, $which);
                     $sent++;
                 }
                 $this->assertSame($bare, $said, $which);
                 $read++;
             }
         }
-        fwrite(STDERR, "keyless: 401 with the caller's own header: sent " . $sent . ', replaced ' . $replaced
-            . ', bare ' . $read . "\n");
+        fwrite(STDERR, "keyless: 401 with the caller's own " . self::whereOf($scheme) . ': sent ' . $sent
+            . ', replaced ' . $replaced . ', bare ' . $read . "\n");
     }
 
     // The client reads its options once, at construction, from a map of its
@@ -1044,22 +1046,7 @@ class ConstructionTest extends TestCase
     // What one request of a client of these options carried.
     private function sent(array $options): string
     {
-        $seen = [];
-        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$seen) {
-            $headers = [];
-            foreach ((array)($fetchdef['headers'] ?? []) as $k => $v) {
-                $headers[strtolower((string)$k)] = is_scalar($v) ? (string)$v : json_encode($v);
-            }
-            $seen[] = ['url' => (string)$fullurl, 'headers' => $headers];
-            return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
-                'json' => function () { return []; }, 'body' => '{}'], null];
-        };
-        $client = new ProjectNameSDK(Runner::atPath(array_merge($options,
-            ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]])));
-        $res = $client->direct(['path' => '/probe', 'method' => 'GET']);
-        $this->assertTrue(true === ($res['ok'] ?? null), 'the request failed: '
-            . (($res['err'] ?? null) instanceof \Throwable ? $res['err']->getMessage() : ''));
-        return (string) json_encode($seen[0], JSON_UNESCAPED_SLASHES);
+        return (string) json_encode($this->directly($options)[1], JSON_UNESCAPED_SLASHES);
     }
 
     // Each scheme a set sends alone, placing a credential, reads it from the
@@ -1161,12 +1148,14 @@ class ConstructionTest extends TestCase
         return array_map(fn ($s) => $s['name'] ?? null, $set['scheme'] ?? []);
     }
 
-    // The message of a request the server refused as unauthorized, for a
-    // client of these options, and the headers it sent as spelled.
-    private function answer401(array $options, ?array &$given = null): string
+    // A request the server refuses as unauthorized, for a client of these
+    // options: the client, what it sent, and the message. Its operation declares
+    // the scheme's name as an argument, which the match gives or not.
+    private function answer401(array $options, ?array $scheme = null, array $match = []): array
     {
-        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$given) {
-            $given = $fetchdef['headers'] ?? [];
+        $wire = null;
+        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$wire) {
+            $wire = self::wire($fullurl, $fetchdef);
             return [['status' => 401, 'statusText' => 'Unauthorized',
                 'headers' => ['content-type' => 'application/json'],
                 'json' => function () { return []; }, 'body' => '{}'], null];
@@ -1174,16 +1163,25 @@ class ConstructionTest extends TestCase
         $client = new ProjectNameSDK(Runner::atPath(array_merge(
             ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $options)));
         $utility = $client->get_utility();
-        $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
-        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $client->get_root_ctx());
+        $args = ['params' => []];
+        if (null !== $scheme) {
+            [$where, $name] = [self::whereOf($scheme), self::nameOf($scheme)];
+            $args[$where] = [['name' => $name, 'orig' => $name, 'kind' => $where]];
+        }
+        $point = ['parts' => [], 'args' => $args, 'params' => [], 'alias' => [], 'transform' => []];
+        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point, 'reqmatch' => $match],
+            $client->get_root_ctx());
         foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
             [, $err] = $step($ctx);
             if (null !== $err) {
                 throw $err;
             }
         }
-        $this->assertSame(401, $ctx->result?->status, (string)($ctx->result?->err?->msg ?? ''));
-        return (string)$ctx->result->err->msg;
+        $err = $ctx->result?->err;
+        $this->assertSame('request_status', $err instanceof ProjectNameError ? $err->sdk_code : null,
+            (string)($err?->msg ?? ''));
+        $this->assertSame(401, $ctx->result->status);
+        return [$client, $wire, $err->msg];
     }
 
     // A set is named by its schemes' declared names joined by +, in any order;
@@ -1354,8 +1352,7 @@ class ConstructionTest extends TestCase
     // What one request carries under a scheme, where that scheme places it.
     private static function carried(array $wire, array $scheme): ?string
     {
-        $where = $scheme['auth']['in'] ?? 'header';
-        $name = (string)($scheme['auth']['name'] ?? 'Authorization');
+        [$where, $name] = [self::whereOf($scheme), self::nameOf($scheme)];
         $found = [];
         if ('query' === $where) {
             $query = (string)parse_url((string)($wire['url'] ?? ''), PHP_URL_QUERY);
@@ -1422,12 +1419,12 @@ class ConstructionTest extends TestCase
             . " set(s) of several schemes, each where its scheme declares it\n");
     }
 
-    // A client of these options, and the headers of its one request as spelled.
-    private function headersOf(array $options, array $args = []): array
+    // A client of these options, and what its one direct call sent.
+    private function directly(array $options, array $args = []): array
     {
         $seen = [];
         $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$seen) {
-            $seen[] = $fetchdef['headers'] ?? [];
+            $seen[] = self::wire($fullurl, $fetchdef);
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
                 'json' => function () { return []; }, 'body' => '{}'], null];
         };
@@ -1440,28 +1437,41 @@ class ConstructionTest extends TestCase
         return [$client, $seen[0]];
     }
 
-    private static function declaredHeader(array $scheme): string
+    // The schemes of a set that place a credential, where a signer signs.
+    private static function placers(?array $set): array
     {
-        return 'hmac' === ($scheme['kind'] ?? null) || 'header' !== ($scheme['auth']['in'] ?? 'header') ? ''
-            : (string)($scheme['auth']['name'] ?? 'Authorization');
+        return array_values(array_filter($set['scheme'] ?? [], fn (array $s): bool => 'hmac' !== ($s['kind'] ?? null)));
     }
 
-    // The header names a set's schemes send a credential in, as declared.
-    private static function headerNames(?array $set): array
+    // Whether both schemes send under one name in one place.
+    private static function alike(array $one, array $two): bool
     {
-        return array_values(array_filter(array_map(fn (array $s): string => self::declaredHeader($s),
-            $set['scheme'] ?? []), fn (string $name): bool => '' !== $name));
+        $at = fn (array $s): string => self::whereOf($s) . ':'
+            . ('header' === self::whereOf($s) ? strtolower(self::nameOf($s)) : self::nameOf($s));
+        return $at($one) === $at($two);
     }
 
-    // auth.name moves the credential of a set of one scheme. The caller's header
+    // Whether a value that went out as a credential is one the cleaned copies mask.
+    private static function registered(ProjectNameSDK $client, string $value): bool
+    {
+        $cleaned = ($client->get_utility()->clean)($client->get_root_ctx(), ['probe' => $value]);
+        return !str_contains((string)json_encode($cleaned), $value);
+    }
+
+    // A key for the first set, which may need no option.
+    private static function firstKeys(string $value): array
+    {
+        return [] === self::firstNeeds() ? Runner::credential($value) : self::holding(self::firstNeeds(), $value);
+    }
+
+    // auth.name moves the credential of a set of one scheme. What the caller sets
     // under either name goes out where the client places none, and is a value to
     // clean; both names give way to a credential the client places.
-    public function test_construction_a_callers_header_under_a_renamed_credential(): void
+    public function test_construction_what_a_caller_sets_under_a_renamed_credential(): void
     {
-        $first = self::firstSet();
-        $declared = 1 !== count($first['scheme'] ?? []) ? '' : self::declaredHeader($first['scheme'][0]);
-        if ('' === $declared || self::keyed()) {
-            $this->markTestSkipped('the first set of this SDK places no one header a client could rename');
+        $declared = self::placers(self::firstSet());
+        if (1 !== count($declared) || 1 !== count(self::firstSet()['scheme']) || self::keyed()) {
+            $this->markTestSkipped('the first set of this SDK places no one credential a client could rename');
         }
         $this->skipResolved();
         $renamed = 'X-App-Id';
@@ -1469,23 +1479,27 @@ class ConstructionTest extends TestCase
         if ([] === self::firstRequired()) {
             $without[] = ['auth' => ['name' => $renamed]];
         }
+        $where = self::whereOf($declared[0]);
+        $moved = self::schemeAt($where, $renamed);
         $sent = $replaced = 0;
-        foreach (array_merge(self::spellings($declared), self::spellings($renamed)) as $own) {
-            $headers = [$own => 'RENAMED01'];
-            foreach ($without as $options) {
-                [$client, $given] = $this->headersOf(array_merge($options, ['headers' => $headers]));
-                $this->assertSame($headers, array_filter($given, fn ($value): bool => 'RENAMED01' === $value));
-                $cleaned = json_encode(($client->get_utility()->clean)($client->get_root_ctx(), ['probe' => 'RENAMED01']));
-                $this->assertStringNotContainsString('RENAMED01', $cleaned, $own . ' went out unregistered');
-                $sent++;
+        foreach ([$declared[0], $moved] as $scheme) {
+            foreach (self::ways($scheme, 'RENAMED01') as $way) {
+                foreach ($without as $options) {
+                    [$client, $wire] = $this->answer401(array_merge($options, $way), $scheme);
+                    $this->assertSame('RENAMED01', self::carried($wire, $scheme), json_encode([$way, $options, $wire]));
+                    $this->assertTrue(self::registered($client, 'RENAMED01'), json_encode($way) . ' went out unregistered');
+                    $sent++;
+                }
+                [, $wire] = $this->answer401(array_merge(self::firstKeys('KEYED01'),
+                    ['auth' => ['name' => $renamed]], $way), $scheme);
+                $this->assertStringNotContainsString('RENAMED01', json_encode($wire),
+                    json_encode($way) . ' went out beside the credential');
+                $this->assertNotNull(self::carried($wire, $moved), json_encode($wire));
+                $this->assertStringNotContainsString(', ', self::carried($wire, $moved), json_encode($wire));
+                $replaced++;
             }
-            [, $given] = $this->headersOf(array_merge(self::holding(self::firstNeeds(), 'KEYED01'),
-                ['headers' => $headers, 'auth' => ['name' => $renamed]]));
-            $this->assertStringNotContainsString('RENAMED01', json_encode($given), $own . ' went out beside the credential');
-            $this->assertCount(1, self::valuesOf($given, $renamed), json_encode($given));
-            $replaced++;
         }
-        fwrite(STDERR, "renamed: the caller's header went out " . $sent . ' time(s) and gave way ' . $replaced
+        fwrite(STDERR, "renamed: the caller's " . $where . ' went out ' . $sent . ' time(s) and gave way ' . $replaced
             . " time(s)\n");
     }
 
@@ -1498,67 +1512,74 @@ class ConstructionTest extends TestCase
         }
         foreach ($names as $name) {
             foreach (self::spellings((string)$name) as $own) {
-                [, $given] = $this->headersOf(['auth' => self::OFF, 'headers' => [$own => 'CLIENT01']]);
-                $this->assertSame(['CLIENT01'], self::valuesOf($given, $own), json_encode($given));
+                [, $wire] = $this->directly(['auth' => self::OFF, 'headers' => [$own => 'CLIENT01']]);
+                $this->assertSame('CLIENT01', $wire['headers'][strtolower($own)] ?? null, json_encode($wire));
             }
         }
     }
 
-    // A direct call's headers replace the client's of the same name, and the credential
-    // it would send there, so one goes out.
-    public function test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case(): void
+    // What a call passes under a name, itself or as its operation's argument, goes
+    // out in place of the client's and of the credential, and the call is not changed.
+    public function test_construction_what_a_call_passes_replaces_the_clients_whatever_a_headers_case(): void
     {
-        $first = self::firstSet();
-        $cases = [['x-probe-a', ['auth' => self::OFF]]];
-        foreach (array_slice(self::headerNames($first), 0, 1) as $declared) {
-            $cases[] = [$declared, ['auth' => self::OFF]];
-            if (1 === count($first['scheme'])) {
-                $cases[] = [$declared, self::holding(self::firstNeeds(), 'KEYED01')];
+        $cases = [[self::schemeAt('header', 'x-probe-a'), ['auth' => self::OFF]]];
+        foreach (array_slice(self::placers(self::firstSet()), 0, 1) as $first) {
+            $cases[] = [$first, ['auth' => self::OFF]];
+            if (1 === count(self::firstSet()['scheme'])) {
+                $cases[] = [$first, self::firstKeys('KEYED01')];
             }
         }
-        foreach ($cases as [$name, $options]) {
-            [$lower, $upper] = self::spellings($name);
-            foreach ([[$lower, $upper], [$upper, $lower]] as [$own, $call]) {
-                [, $given] = $this->headersOf(array_merge($options, ['headers' => [$own => 'CLIENT01']]),
-                    ['headers' => [$call => 'CALL01']]);
-                $this->assertSame(['CALL01'], self::valuesOf($given, $own), json_encode($given));
+        $sent = 0;
+        foreach ($cases as $i => [$scheme, $options]) {
+            $name = self::nameOf($scheme);
+            $clients = self::ways($scheme, 'CLIENT01');
+            $calls = 'query' !== self::whereOf($scheme) ? array_reverse(self::ways($scheme, 'CALL01'))
+                : [['query' => [$name => 'CALL01']], ['path' => '/probe?' . $name . '=CALL01']];
+            foreach ($calls as $j => $call) {
+                $given = array_merge($options, $clients[$j % count($clients)]);
+                $which = json_encode([$call, $given]);
+                [$client, $wire] = $this->directly($given, $call);
+                $this->assertSame('CALL01', self::carried($wire, $scheme), $which . json_encode($wire));
+                $this->assertTrue(0 === $i || self::registered($client, 'CALL01'), $which . ' went out unregistered');
+                [, $wire] = $this->answer401($given, $scheme, [$name => 'CALL01']);
+                $this->assertSame('CALL01', self::carried($wire, $scheme), 'an argument: ' . $which . json_encode($wire));
+                $sent += 2;
             }
         }
+        fwrite(STDERR, 'call: what a call passed went out ' . $sent . " time(s)\n");
     }
 
-    // In a set of several, the caller's header stands in for the scheme it names
+    // In a set of several, what the caller sets stands in for the scheme it names
     // and goes out beside the credentials of the others. Under the first set's
     // name it gives way to another set, and goes out where that one sends nothing.
-    public function test_construction_a_callers_header_beside_a_set(): void
+    public function test_construction_what_a_caller_sets_beside_a_set(): void
     {
         $raw = array_filter(self::sets(), fn ($s) => [] === ($s['credential'] ?? [])
             && [] === array_diff(array_column($s['scheme'] ?? [], 'kind'), ['apikey', 'bearer', 'basic']));
         $several = array_filter($raw, fn ($s) => 1 < count($s['scheme']));
-        $lowered = fn (?array $set): array => array_map('strtolower', self::headerNames($set));
-        $first = $lowered(self::firstSet());
+        $first = self::placers(self::firstSet());
+        $named = fn (array $x): bool => [] !== array_filter($first, fn ($one) => self::alike($one, $x));
         $others = [] === $first ? [] : array_filter($raw,
-            fn ($s) => $s !== self::firstSet() && [] === array_intersect($first, $lowered($s)));
+            fn ($s) => $s !== self::firstSet() && [] === array_filter($s['scheme'], $named));
         if ([] === $several && [] === $others) {
-            $this->markTestSkipped('no set of this SDK leaves a header for the caller to set');
+            $this->markTestSkipped('no set of this SDK leaves a name for the caller to set');
         }
         $this->skipResolved();
-        $given = [];
-        $send = function (array $set, string $own, array $keys) use (&$given): string {
-            return $this->answer401(array_merge($keys,
-                ['auth' => ['scheme' => $set['name']], 'headers' => [$own => 'CALLER01']]), $given);
+        $send = function (array $set, array $way, array $keys, array $scheme): array {
+            [, $wire, $said] = $this->answer401(array_merge($keys, ['auth' => ['scheme' => $set['name']]], $way), $scheme);
+            return [$wire, $said, $set['name'] . ': ' . json_encode([$way, $wire])];
         };
         $beside = $dropped = $kept = 0;
         foreach ($several as $set) {
             foreach ($set['scheme'] as $scheme) {
                 $rest = array_filter($set['scheme'], fn ($x) => $x !== $scheme);
                 $keys = array_merge(...array_map(fn ($x) => Runner::credential('SETKEY01', null, $x), array_values($rest)));
-                $name = self::declaredHeader($scheme);
-                foreach ('' === $name ? [] : self::spellings($name) as $own) {
-                    $said = $send($set, $own, $keys);
-                    $which = $set['name'] . ': ' . $own . ': ' . json_encode($given);
-                    $this->assertSame(['CALLER01'], self::valuesOf($given, $own), $which);
-                    foreach (self::headerNames(['scheme' => $rest]) as $other) {
-                        $this->assertCount(1, self::valuesOf($given, $other), $which);
+                foreach (self::ways($scheme, 'CALLER01') as $way) {
+                    [$wire, $said, $which] = $send($set, $way, $keys, $scheme);
+                    $this->assertSame('CALLER01', self::carried($wire, $scheme), $which);
+                    foreach ($rest as $other) {
+                        $this->assertNotNull(self::carried($wire, $other), $which);
+                        $this->assertStringNotContainsString(', ', self::carried($wire, $other), $which);
                     }
                     $this->assertSame('request: 401: Unauthorized', $said, $which);
                     $beside++;
@@ -1566,23 +1587,25 @@ class ConstructionTest extends TestCase
             }
         }
         foreach ($others as $set) {
-            foreach (array_merge(...array_map(fn ($name) => self::spellings($name), $first)) as $own) {
-                $send($set, $own, self::keysOf($set));
-                $this->assertSame([], self::valuesOf($given, $own), $set['name'] . ': ' . json_encode($given));
-                $dropped++;
-                $send($set, $own, []);
-                $this->assertSame(['CALLER01'], self::valuesOf($given, $own), $set['name'] . ': ' . json_encode($given));
-                $kept++;
+            foreach ($first as $scheme) {
+                foreach (self::ways($scheme, 'CALLER01') as $way) {
+                    [$wire, , $which] = $send($set, $way, self::keysOf($set), $scheme);
+                    $this->assertNull(self::carried($wire, $scheme), $which);
+                    $dropped++;
+                    [$wire, , $which] = $send($set, $way, [], $scheme);
+                    $this->assertSame('CALLER01', self::carried($wire, $scheme), $which);
+                    $kept++;
+                }
             }
         }
-        fwrite(STDERR, "sets: the caller's header went out beside " . $beside . ' credential(s), gave way to '
+        fwrite(STDERR, "sets: the caller's credential went out beside " . $beside . ' credential(s), gave way to '
             . $dropped . ' other set(s), and went out for ' . $kept . " that sent none\n");
     }
 
     // A set whose scheme needs a feature that is off, the signer or the secrets
     // feature that buys a token the caller does not hold, constructs where the
     // project does not require its credential, and an unauthorized answer names it.
-    // The caller's own header under the scheme's name goes out in its place.
+    // What the caller sets under the scheme's name goes out in its place.
     public function test_construction_a_401_names_the_feature_a_set_needs_that_is_off(): void
     {
         $needing = array_values(array_filter(self::sets(), fn ($s) => '' !== ($s['name'] ?? '')
@@ -1608,7 +1631,7 @@ class ConstructionTest extends TestCase
                 $refused++;
                 continue;
             }
-            $said = $this->answer401($options);
+            [, , $said] = $this->answer401($options);
             foreach ($set['scheme'] as $scheme) {
                 if (isset($scheme['feature'])) {
                     $this->assertStringContainsString('the ' . $scheme['feature'] . ' feature is not active', $said);
@@ -1616,16 +1639,17 @@ class ConstructionTest extends TestCase
             }
             $named++;
             $one = $set['scheme'][0];
-            $header = $signs ? (string)($one['hmac']['header'] ?? '') : self::declaredHeader($one);
-            foreach (1 < count($set['scheme']) || '' === $header ? [] : self::spellings($header) as $own) {
-                $given = [];
-                $this->assertSame('request: 401: Unauthorized',
-                    $this->answer401(array_merge($options, ['headers' => [$own => 'CALLER01']]), $given), $own);
-                $this->assertSame(['CALLER01'], self::valuesOf($given, $own), json_encode($given));
+            $header = (string)($one['hmac']['header'] ?? '');
+            $scheme = $signs ? self::schemeAt('header', $header) : $one;
+            $lone = 1 === count($set['scheme']) && (!$signs || '' !== $header);
+            foreach ($lone ? self::ways($scheme, 'CALLER01') : [] as $way) {
+                [, $wire, $said] = $this->answer401(array_merge($options, $way), $scheme);
+                $this->assertSame('request: 401: Unauthorized', $said, json_encode($way));
+                $this->assertSame('CALLER01', self::carried($wire, $scheme), json_encode([$way, $wire]));
                 $stood++;
             }
         }
         fwrite(STDERR, 'features: ' . $named . ' set(s) constructed with a feature off and a 401 named it, '
-            . $refused . " refused, the caller's header sent for one on " . $stood . " request(s)\n");
+            . $refused . " refused, the caller's credential sent for one on " . $stood . " request(s)\n");
     }
 }

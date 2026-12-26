@@ -58,7 +58,7 @@ final class PrepareBody {
       return body;
     }
     if (ctx.spec != null && ctx.spec.headers != null
-        && !PrepareHeaders.ownHeaders(ctx).contains("content-type")) {
+        && !PrepareHeaders.ownNames(ctx).contains(PrepareHeaders.placed("header", "content-type"))) {
       PrepareHeaders.dropHeaders(ctx.spec.headers, List.of("content-type"));
     }
     return null;

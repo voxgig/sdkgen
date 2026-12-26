@@ -128,6 +128,7 @@ bool allows(const Value& set, const std::string& item);
 bool allowed(const Value& names, const std::string& item);
 std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
+Value copied(const Value& val);
 Value directCtrl(const Value& fetchargs);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
@@ -1754,6 +1755,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   cs.setOpname("prepare");
   cs.ctrlMap = util::directCtrl(fetchargs);
   CtxPtr ctx = u->makeContext(cs, rootctx);
+  ctx->out.extra["direct"] = fetchargs;
 
   Value pathRaw = getp(fetchargs, "path");
   std::string path = pathRaw.is_string() ? pathRaw.as_string() : "";
@@ -1770,8 +1772,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   }
 
   Value params = u->directParams(ctx, path, Helpers::toMapAny(getp(fetchargs, "params")));
-  Value query = Helpers::toMapAny(getp(fetchargs, "query"));
-  if (!query.is_map()) query = vmap();
+  Value query = util::copied(getp(fetchargs, "query"));
 
   Value headers = u->prepareHeaders(ctx);
 
@@ -1895,6 +1896,7 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
   cs.setOpname("direct");
   cs.ctrlMap = util::directCtrl(fetchargs);
   CtxPtr ctx = u->makeContext(cs, rootctx);
+  ctx->out.extra["direct"] = fetchargs;
 
   Value out = vmap();
 

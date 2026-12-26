@@ -1948,13 +1948,35 @@ function spellings(name) {
 }
 
 
-// The caller's own header under the credential's name. One that a call passes
-// is kept, and one of the client's headers option gives way to a credential
-// the client holds. A query or cookie credential has no header to set.
-describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, () => {
+// The options that set a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+function ways(scheme, value) {
+  const { in: where = 'header', name = 'Authorization' } = scheme.auth ?? {}
+  return 'query' === where ? [{ params: { [name]: value } }] :
+    spellings('cookie' === where ? 'cookie' : name).map((header) =>
+      ({ headers: { [header]: 'cookie' === where ? 'theme=dark; ' + name + '=' + value : value } }))
+}
+
+// An operation that declares the scheme's name as an argument, which its match
+// gives or not, through the steps it takes to its response.
+async function operate(sdk, scheme, match) {
+  const { in: where = 'header', name = 'Authorization' } = scheme.auth ?? {}
+  const utility = sdk.utility()
+  const args = { params: [], [where]: [{ name, orig: name, kind: where }] }
+  const point = { parts: ['thing'], args, params: [], alias: {}, transform: {} }
+  const ctx = utility.makeContext({ opname: 'load', point, reqmatch: match }, sdk._rootctx)
+  await utility.featureHook(ctx, 'PreSpec')
+  for (const step of [utility.makeSpec, utility.makeRequest]) {
+    const out = await step(ctx)
+    if (out instanceof Error) throw out
+  }
+}
+
+
+describe('secrets beside a credential the caller set', { skip: NOAUTH || KEYLESS }, () => {
 
   const BASE = 'http://own.test/api'
-  const OWNED = 'header' === CREDIN ? spellings(CREDNAME) : []
+  const OWNED = { auth: { in: CREDIN, name: CREDNAME } }
   const seen = { own: 0, kept: 0, sent: 0, replaced: 0 }
 
 
@@ -1965,8 +1987,9 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
 
 
   after(() => {
-    console.log('secrets: the call\'s own header kept on ' + seen.kept + ' of ' + seen.own + ' request(s)')
-    console.log('secrets: the client\'s header sent on ' + seen.sent + ' request(s), replaced on ' + seen.replaced)
+    console.log('secrets: the call\'s own ' + CREDIN + ' kept on ' + seen.kept + ' of ' + seen.own + ' request(s)')
+    console.log('secrets: the client\'s ' + CREDIN + ' sent on ' + seen.sent + ' request(s), replaced on ' +
+      seen.replaced)
   })
 
 
@@ -1985,32 +2008,23 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
   }
 
 
-  // A call giving the header as an argument that its operation declares.
-  async function byArgument(sdk, name) {
-    const utility = sdk.utility()
-    const ctx = utility.makeContext({
-      opname: 'load',
-      point: { args: { header: [{ name: 'own', orig: name }] } },
-      reqmatch: { own: 'OWN01' },
-    }, sdk._rootctx)
-    await utility.fetcher(ctx, BASE + '/thing', { method: 'GET', headers: { [name]: 'OWN01' } })
-  }
-
-
-  test('a call\'s own header goes out as passed, and its refusal buys nothing', async () => {
+  test('what a call passes itself goes out as passed, and its refusal buys nothing', async () => {
     for (const state of ['option', 'empty', 'key', 'token']) {
-      for (const name of OWNED) {
+      for (const way of ways(OWNED, 'OWN01')) {
         const stub = stubfetch({ apiStatus: [401] })
         const sdk = ownSdk(stub, chained(state))
-        await sdk.direct({ path: '/thing', ctrl: { headers: { [name]: 'OWN01' } } })
-        await sdk.direct({ path: '/thing', headers: { [name]: 'OWN01' } })
-        await byArgument(sdk, name)
+        const calls = 'query' === CREDIN ?
+          [{ query: { [CREDNAME]: 'OWN01' } }, { path: '/thing?' + CREDNAME + '=OWN01' }] : [{ ctrl: way }, way]
+        for (const call of calls) {
+          await sdk.direct({ path: '/thing', ...call })
+        }
+        await operate(sdk, OWNED, { [CREDNAME]: 'OWN01' })
 
         assert.equal(stub.token().length, 0, state + ': a token was bought')
         assert.equal(stub.api().length, 3, state + ': a refusal was retried')
         seen.own += stub.api().length
         for (const call of stub.api()) {
-          assert.deepEqual(valuesOf(call.headers, name), ['OWN01'], state + ': ' + name)
+          assert.equal(carried(call, OWNED), 'OWN01', state + ': ' + JSON.stringify(way))
           seen.kept++
         }
       }
@@ -2018,28 +2032,27 @@ describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, 
   })
 
 
-  test('the client\'s header gives way to a credential the client holds, and to nothing else', async () => {
+  test('what the client sets gives way to a credential the client holds, and to nothing else', async () => {
     for (const auth of [{}, { auth: { active: false } }]) {
       for (const state of ['option', 'empty', 'key', 'token']) {
-        for (const name of OWNED) {
+        for (const way of ways(OWNED, 'OWN01')) {
           const stub = stubfetch({ apiStatus: [401] })
-          const sdk = ownSdk(stub, { ...auth, headers: { [name]: 'OWN01' }, ...chained(state) })
-          await sdk.direct({ path: '/thing' })
+          const sdk = ownSdk(stub, { ...auth, ...way, ...chained(state) })
+          await operate(sdk, OWNED, {})
 
           const held = !('auth' in auth) && 'empty' !== state
           const refused = held && 'token' === state
-          const which = JSON.stringify(auth) + ' ' + state + ': ' + name
+          const which = JSON.stringify(auth) + ' ' + state + ': ' + JSON.stringify(way)
           assert.equal(stub.token().length, refused ? 2 : 0, which)
           assert.equal(stub.api().length, refused ? 2 : 1, which)
           stub.api().forEach((call, i) => {
-            const values = valuesOf(call.headers, name)
-            assert.equal(values.length, 1, which + ': ' + JSON.stringify(call.headers))
+            const value = carried(call, OWNED)
             if (held) {
-              credentialIs(values[0], refused ? 'ACCESS0' + (1 + i) : 'HELDKEY01', 'option' === state ? 'PASS01' : '')
+              credentialIs(value, refused ? 'ACCESS0' + (1 + i) : 'HELDKEY01', 'option' === state ? 'PASS01' : '')
               seen.replaced++
             }
             else {
-              assert.equal(values[0], 'OWN01', which)
+              assert.equal(value, 'OWN01', which)
               seen.sent++
             }
           })
@@ -2068,13 +2081,13 @@ function carried(fetchdef, scheme) {
     }
   }
   else if ('cookie' === where) {
-    for (const piece of String(fetchdef?.headers?.cookie ?? '').split(';')) {
+    for (const piece of valuesOf(fetchdef?.headers, 'cookie').join(', ').split(';')) {
       const [key, ...val] = piece.trim().split('=')
       if (name === key) found.push(val.join('='))
     }
   }
-  else if (undefined !== fetchdef?.headers?.[name.toLowerCase()]) {
-    found.push(fetchdef.headers[name.toLowerCase()])
+  else {
+    found.push(...valuesOf(fetchdef?.headers, name))
   }
   return 0 === found.length ? undefined : found.join(', ')
 }
@@ -2121,7 +2134,7 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
     console.log('secrets: ' + seen.given + ' value(s) given in code reached their own scheme, ' +
       seen.scope + ' token request(s) carried their scheme\'s scope, and ' + seen.again +
       ' set(s) resolved in part were asked again')
-    console.log('secrets: the caller\'s header went out beside ' + seen.beside + ' set(s) resolved in part, gave way to ' +
+    console.log('secrets: the caller\'s credential went out beside ' + seen.beside + ' set(s) resolved in part, gave way to ' +
       seen.gave + ' other set(s), and went out for ' + seen.alone + ' that resolved none')
   })
 
@@ -2255,23 +2268,25 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
-  // As the auth step has it for the options' own credentials: the caller's
-  // header stands in for the scheme it names, and under the first set's name
+  // As the auth step has it for the options' own credentials: what the caller
+  // sets stands in for the scheme it names, and under the first set's name
   // gives way to another set the chain resolves.
-  test('the caller\'s header goes out beside a set the chain resolves in part, and not beside another', async (t) => {
+  test('what the caller sets goes out beside a set the chain resolves in part, and not beside another', async (t) => {
     const raw = (set) => set.scheme.every((x) => RAWKINDS.includes(x.kind)) &&
       new Set(setIds(set).map(envOf)).size === setIds(set).length
-    const named = (scheme) => 'header' === (scheme.auth?.in ?? 'header') ?
-      String(scheme.auth?.name ?? 'Authorization') : ''
-    const several = SETS.filter((s) => 1 < s.scheme.length && raw(s))
-    const first = (SETS[0]?.scheme ?? []).filter((x) => 'hmac' !== x.kind).map(named)
-      .filter((name) => '' !== name)
-    const others = SETS.slice(1).filter((s) => raw(s) && 0 < first.length && !s.scheme.some((x) =>
-      first.some((name) => name.toLowerCase() === named(x).toLowerCase())))
-    if (0 === several.length && 0 === others.length) {
-      return t.skip('no set of this SDK leaves a header for the caller to set')
+    // Where a scheme sends, and under what name, whatever a header's case.
+    const named = (scheme) => {
+      const { in: where = 'header', name = 'Authorization' } = scheme.auth ?? {}
+      return where + ' ' + ('header' === where ? name.toLowerCase() : name)
     }
-    const send = async (set, own, ids) => {
+    const several = SETS.filter((s) => 1 < s.scheme.length && raw(s))
+    const first = (SETS[0]?.scheme ?? []).filter((x) => 'hmac' !== x.kind)
+    const others = SETS.slice(1).filter((s) => raw(s) && 0 < first.length &&
+      !s.scheme.some((x) => first.map(named).includes(named(x))))
+    if (0 === several.length && 0 === others.length) {
+      return t.skip('no set of this SDK leaves a name for the caller to set')
+    }
+    const send = async (set, scheme, way, ids) => {
       ids.forEach((id) => { process.env[envOf(id)] = 'CHAINED01' })
       try {
         const stub = stubfetch()
@@ -2279,10 +2294,10 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
           base: 'http://set.test/api',
           system: { fetch: stub.fetch },
           auth: { scheme: set.name },
-          headers: { [own]: 'CALLER01' },
+          ...way,
           ...envchain(),
         }))
-        await sdk.direct({ path: '/thing' })
+        await operate(sdk, scheme, {})
         assert.equal(stub.api().length, 1, set.name)
         return stub.api()[0]
       }
@@ -2292,11 +2307,11 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
     }
 
     for (const set of several) {
-      for (const scheme of set.scheme.filter((x) => '' !== named(x))) {
+      for (const scheme of set.scheme) {
         const rest = set.scheme.filter((x) => scheme !== x)
-        for (const own of spellings(named(scheme))) {
-          const call = await send(set, own, rest.flatMap(slotIds))
-          assert.deepEqual(valuesOf(call.headers, own), ['CALLER01'], set.name + ': ' + JSON.stringify(call.headers))
+        for (const way of ways(scheme, 'CALLER01')) {
+          const call = await send(set, scheme, way, rest.flatMap(slotIds))
+          assert.equal(carried(call, scheme), 'CALLER01', set.name + ': ' + JSON.stringify(call))
           for (const other of rest) {
             assert.equal(carried(call, other), formed(other, 'CHAINED01'), set.name + ': ' + other.name)
           }
@@ -2305,11 +2320,14 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
       }
     }
     for (const set of others) {
-      for (const own of first.flatMap(spellings)) {
-        assert.deepEqual(valuesOf((await send(set, own, setIds(set))).headers, own), [], set.name + ': ' + own)
-        seen.gave++
-        assert.deepEqual(valuesOf((await send(set, own, [])).headers, own), ['CALLER01'], set.name + ': ' + own)
-        seen.alone++
+      for (const scheme of first) {
+        for (const way of ways(scheme, 'CALLER01')) {
+          const which = set.name + ': ' + JSON.stringify(way)
+          assert.equal(carried(await send(set, scheme, way, setIds(set)), scheme), undefined, which)
+          seen.gave++
+          assert.equal(carried(await send(set, scheme, way, []), scheme), 'CALLER01', which)
+          seen.alone++
+        }
       }
     }
   })

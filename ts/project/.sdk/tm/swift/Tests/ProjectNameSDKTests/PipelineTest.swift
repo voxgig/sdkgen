@@ -456,6 +456,31 @@ final class PipelineTest: XCTestCase {
     }
   }
 
+  func testMakeUrlTheParametersFollowTheQueryAPathHolds() {
+    let (client, utility) = plClient(nil)
+    func asked(_ path: String, _ query: VMap) -> String {
+      let ctx = plCtx(client, utility, nil)
+      let spec = Spec(vm(("base", .string("http://h")), ("path", .string(path)),
+        ("params", .map(vm(("id", .string("u1"))))), ("query", .map(query))))
+      spec.authquery = ["api_key"]
+      ctx.spec = spec
+      let result = Result(nil)
+      ctx.result = result
+      var url = ""
+      let code = errCode { url = try utility.makeUrl(ctx) }
+      XCTAssertNil(result.resmatch?.entries["api_key"])
+      return "" == code ? url : code
+    }
+    XCTAssertEqual(asked("/x?page=2", VMap()), "http://h/x?page=2")
+    XCTAssertEqual(asked("/x?page=2", vm(("size", .string("5")))), "http://h/x?page=2&size=5")
+    XCTAssertEqual(asked("/x?page=2", vm(("api_key", .string("KEY01")))), "http://h/x?page=2&api_key=KEY01")
+    XCTAssertEqual(asked("/x?page=2#top", vm(("size", .string("5")))), "http://h/x?page=2&size=5#top")
+    XCTAssertEqual(asked("/x?", vm(("size", .string("5")))), "http://h/x?size=5")
+    XCTAssertEqual(asked("/x/?next=https://a/b", VMap()), "http://h/x/?next=https://a/b")
+    XCTAssertEqual(asked("/x/{id}?user={id}", VMap()), "http://h/x/u1?user=u1")
+    XCTAssertEqual(asked("/x?user={name}", VMap()), "url_param_missing")
+  }
+
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     let field = "CANARY-PW-j4k8m2n6p0"
     var sent = ""
@@ -653,11 +678,9 @@ final class PipelineTest: XCTestCase {
     return authBag(spec, cred.query).entries[cred.name]
   }
 
-  // Where no credential is placed, a header under the scheme's name is the
-  // caller's and goes out; a query or cookie credential is dropped.
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
   private func authLeft() -> Value? {
-    guard let cred = authCredential(), !cred.query, "" == cred.pair else { return nil }
-    return .string("stale")
+    authCredential().map { Value.string($0.pair + "stale") }
   }
 
   func testPrepareAuthGuardsMissingSpec() throws {
@@ -726,6 +749,43 @@ final class PipelineTest: XCTestCase {
   func testPrepareAuthAuthOffPlacesNoCredential() throws {
     try authKeyed()
     XCTAssertEqual(authPlaced(authOpts("K", vm(("active", .bool(false)))), "stale"), authLeft())
+  }
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one.
+  func testPrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays() throws {
+    try authKeyed()
+    let sdkopts = authOpts("K", prefixed(""))
+    guard let cred = authCredential() else { return }
+    let at = cred.query ? "query" : "" == cred.pair ? "header" : "cookie"
+    let name = "" == cred.pair ? cred.name : String(cred.pair.dropLast())
+    let other = name.uppercased() == name ? name.lowercased() : name.uppercased()
+    let key = sent(sdkopts, "K")
+    let seeded: VMap
+    let wanted: VMap
+    switch at {
+    case "header":
+      seeded = vm(("x-other", .string("1")), (other, .string("stale")))
+      wanted = vm(("x-other", .string("1")), (name, .string(key)))
+    case "cookie":
+      seeded = vm(("Cookie", .string("other=1; \(other)=2; \(name)=stale")))
+      wanted = vm(("cookie", .string("other=1; \(other)=2; \(name)=\(key)")))
+    default:
+      seeded = vm(("other", .string("1")), (other, .string("2")), (name, .string("stale")))
+      wanted = vm(("other", .string("1")), (other, .string("2")), (name, .string(key)))
+    }
+    let arg = vm(("name", .string("own")), ("orig", .string(name)))
+    for (match, want) in [(VMap(), wanted), (vm(("own", .string("stale"))), seeded)] {
+      let (client, utility) = plClient(pinned(sdkopts))
+      let ctx = plCtx(client, utility, nil)
+      ctx.point = vm(("args", .map(vm((at, .list([.map(arg)]))))))
+      ctx.reqmatch = match
+      let spec = authBags()
+      for (slot, value) in seeded.entries { authBag(spec, cred.query).entries[slot] = value }
+      ctx.spec = spec
+      _ = try utility.prepareAuth(ctx)
+      XCTAssertEqual(Value.map(want), Value.map(authBag(spec, cred.query)))
+    }
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

@@ -117,11 +117,11 @@ static voxgig_value* raw_body(Context* ctx) {
 static voxgig_value* undeclared_body(Context* ctx, voxgig_value* body) {
   if (!voxgig_isempty(body)) return body;
   voxgig_release(body);
-  HeaderNames own = own_headers(ctx);
-  if (NULL != ctx->spec && !header_names_has(&own, "content-type")) {
+  voxgig_strvec own = own_names(ctx);
+  if (NULL != ctx->spec && !names_hold(&own, "header", "content-type")) {
     drop_header(ctx->spec->headers, "content-type");
   }
-  header_names_free(&own);
+  voxgig_strvec_free(&own);
   return voxgig_new_undef();
 }
 

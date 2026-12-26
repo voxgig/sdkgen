@@ -133,20 +133,118 @@ local function spellings(name)
   return { lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }
 end
 
--- A request's headers as spelled.
-local function spelled(fetchdef)
+-- What a request carries: its URL and each header by lower-cased name, a name
+-- spelled twice joined.
+local function lowered(fullurl, fetchdef)
+  local headers = {}
+  for k, v in pairs((fetchdef or {}).headers or {}) do
+    local name = string.lower(tostring(k))
+    headers[name] = (headers[name] ~= nil and headers[name] .. ", " or "") .. tostring(v)
+  end
+  return { url = tostring(fullurl), headers = headers }
+end
+
+-- Where a scheme sends its credential, and under what name, which the config
+-- omits where it is the default.
+local function place_of(scheme)
+  local auth = type(scheme.auth) == "table" and scheme.auth or {}
+  return auth["in"] or "header", auth.name or "Authorization"
+end
+
+local function scheme_at(where, name)
+  return { auth = { ["in"] = where, name = name } }
+end
+
+-- The options that set a value under a scheme's name for every call: a header
+-- or a cookie, in each spelling of the header, or a parameter's default.
+local function ways(scheme, value)
+  local where, name = place_of(scheme)
+  if where == "query" then return { { params = { [name] = value } } } end
+  if where == "cookie" then name, value = "cookie", "theme=dark; " .. name .. "=" .. value end
   local out = {}
-  for k, v in pairs((fetchdef or {}).headers or {}) do out[tostring(k)] = tostring(v) end
+  for i, own in ipairs(spellings(name)) do out[i] = { headers = { [own] = value } } end
   return out
 end
 
--- The values a request carries under a header name, however it is spelled.
-local function values_of(headers, name)
-  local out = {}
-  for k, v in pairs(headers) do
-    if string.lower(k) == string.lower(name) then out[#out + 1] = v end
+local function shown(val)
+  return vs.jsonify(val, { indent = 0 })
+end
+
+-- What one request carries under a scheme, where that scheme places it.
+local function carried(wire, scheme)
+  local where, name = place_of(scheme)
+  local function decoded(text)
+    return (string.gsub(text, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
   end
-  return out
+  local found = {}
+  if where == "query" then
+    for pair in string.gmatch(string.match(wire.url, "%?(.*)$") or "", "[^&]+") do
+      local key, val = string.match(pair, "^([^=]*)=?(.*)$")
+      if name == decoded(key) then found[#found + 1] = decoded(val) end
+    end
+  elseif where == "cookie" then
+    for piece in string.gmatch(wire.headers.cookie or "", "[^;]+") do
+      local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
+      if name == key then found[#found + 1] = val end
+    end
+  elseif wire.headers[string.lower(name)] ~= nil then
+    found[#found + 1] = wire.headers[string.lower(name)]
+  end
+  if #found == 0 then return nil end
+  return table.concat(found, ", ")
+end
+
+-- Whether a value went out, and once.
+local function once(value)
+  return value ~= nil and value ~= "" and string.find(value, ", ", 1, true) == nil
+end
+
+-- A request the server refuses as unauthorized, for a client of these options:
+-- the client, what it sent, and the message. Its operation declares the
+-- scheme's name as an argument, which the match gives or not.
+local function answer_401(options, scheme, match)
+  local wire
+  local fetcher = function(_ctx, fullurl, fetchdef)
+    wire = lowered(fullurl, fetchdef)
+    return { status = 401, statusText = "Unauthorized", headers = { ["content-type"] = "application/json" },
+      json = function() return {} end, body = "{}" }, nil
+  end
+  local client = sdk.new(runner.at_path(with({ base = KEYLESS_BASE, utility = { fetcher = fetcher } }, options)))
+  local utility = client:get_utility()
+  local args = { params = {} }
+  if scheme ~= nil then
+    local where, name = place_of(scheme)
+    args[where] = { { name = name, orig = name, kind = where } }
+  end
+  local point = { parts = {}, args = args, params = {}, alias = {}, transform = {} }
+  local ctx = utility.make_context({ opname = "list", point = point, reqmatch = match or {} }, client:get_root_ctx())
+  for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
+    local _, err = step(ctx)
+    if err ~= nil then
+      error(err)
+    end
+  end
+  local err = ctx.result ~= nil and ctx.result.err or nil
+  local msg = message(err)
+  assert.are.equal("request_status", type(err) == "table" and err.code or nil, msg)
+  assert.are.equal(401, ctx.result.status)
+  return client, wire, msg
+end
+
+-- A client of these options, and what its one direct call sent.
+local function directly(options, args)
+  local seen = {}
+  local fetcher = function(_ctx, fullurl, fetchdef)
+    seen[#seen + 1] = lowered(fullurl, fetchdef)
+    return { status = 200, statusText = "OK", headers = {},
+      json = function() return {} end, body = "{}" }, nil
+  end
+  local client = sdk.new(runner.at_path(with(options, { base = KEYLESS_BASE, utility = { fetcher = fetcher } })))
+  local res = client:direct(with({ path = "/probe", method = "GET" }, args or {}))
+  assert.is_true(type(res) == "table" and res.ok == true,
+    "the request failed: " .. (type(res) == "table" and message(res.err) or tostring(res)))
+  assert.are.equal(1, #seen, "one request")
+  return client, seen[1]
 end
 
 
@@ -643,30 +741,9 @@ describe("construction", function()
       return
     end
 
-    -- The headers the transport was given last, as spelled.
-    local given = {}
-    local fetcher = function(_ctx, _fullurl, fetchdef)
-      given = spelled(fetchdef)
-      return { status = 401, statusText = "Unauthorized", headers = { ["content-type"] = "application/json" },
-        json = function() return {} end, body = "{}" }, nil
-    end
-    local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
-
     local function answer(set)
-      local client = sdk.new(runner.at_path(with({ base = KEYLESS_BASE, utility = { fetcher = fetcher } }, set)))
-      local utility = client:get_utility()
-      local ctx = utility.make_context({ opname = "list", point = point }, client:get_root_ctx())
-      for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
-        local _, err = step(ctx)
-        if err ~= nil then
-          error(err)
-        end
-      end
-      local err = ctx.result ~= nil and ctx.result.err or nil
-      local msg = message(err)
-      assert.are.equal("request_status", type(err) == "table" and err.code or nil, msg)
-      assert.are.equal(401, ctx.result.status)
-      return msg
+      local _, _, said = answer_401(set)
+      return said
     end
 
     local bare = "request: 401: Unauthorized"
@@ -701,40 +778,33 @@ describe("construction", function()
       return
     end
 
-    -- The caller's own header under the scheme's name, in lower case and with
-    -- its first letter upper case: it goes out where the client places no
-    -- credential and gives way to the one it places, one header either way, and
-    -- the refusal names no option. A set of several schemes has no one name.
-    local first = FIRST ~= nil and schemes_of(FIRST) or {}
-    local lone = FIRST == nil or #first == 1
-    local auth = (first[1] ~= nil and type(first[1].auth) == "table" and first[1].auth)
-      or (type(CONFIGURED.auth) == "table" and CONFIGURED.auth or {})
-    -- The config omits the name where it is the default.
-    local lower = type(auth.name) == "string" and string.lower(auth.name) or (#needs > 0 and "authorization" or "")
-    local where = type(auth["in"]) == "string" and auth["in"] ~= "" and auth["in"] or "header"
-    if not lone or where ~= "header" or lower == "" then
-      print("keyless: 401 with the caller's own header: none, the scheme places no header")
+    -- What the caller sets under the scheme's name goes out where the client
+    -- places no credential and gives way to the one it places, once either way,
+    -- and the refusal names no option. A set of several schemes has no one name.
+    local first = FIRST ~= nil and schemes_of(FIRST) or { { auth = CONFIGURED.auth } }
+    if #first ~= 1 or (#needs == 0 and vs.getpath(first[1], "auth.name") == nil) then
+      print("keyless: 401 with the caller's own credential: none, the first set has no one name")
       return
     end
+    local where = place_of(first[1])
     local sent, replaced, read = 0, 0, 0
-    for _, own in ipairs(spellings(lower)) do
+    for _, way in ipairs(ways(first[1], "OWN01")) do
       for _, case in ipairs({ { "no credential", {} }, { "auth off", off() }, { "a credential", keys } }) do
-        local label = own .. " with " .. case[1]
-        local said = answer(with({ headers = { [own] = "OWN01" } }, case[2]))
-        local values = values_of(given, lower)
-        assert.are.equal(1, #values, label .. ": the headers sent under one name")
+        local _, wire, said = answer_401(with(case[2], way), first[1])
+        local label = shown(way) .. " with " .. case[1] .. ": " .. shown(wire)
+        local value = carried(wire, first[1])
         if case[1] == "a credential" then
-          assert.are_not.equal("OWN01", values[1], label .. ": the caller's went out")
+          assert.is_true(once(value) and string.find(value, "OWN01", 1, true) == nil, label)
           replaced = replaced + 1
         else
-          assert.are.equal("OWN01", values[1], label)
+          assert.are.equal("OWN01", value, label)
           sent = sent + 1
         end
         assert.are.equal(bare, said, label)
         read = read + 1
       end
     end
-    print("keyless: 401 with the caller's own header: sent " .. sent .. ", replaced " .. replaced ..
+    print("keyless: 401 with the caller's own " .. where .. ": sent " .. sent .. ", replaced " .. replaced ..
       ", bare " .. read)
   end)
 
@@ -984,29 +1054,6 @@ describe("construction", function()
     return not signing(schemes_of(set)) or has_feature("hmac") or #(listed(set, "credential") or {}) == 0
   end
 
-  -- The message a request answered 401 fails with, for a client of these
-  -- options, and the headers it carried as spelled.
-  local function answer_401(options)
-    local given = {}
-    local fetcher = function(_ctx, _fullurl, fetchdef)
-      given = spelled(fetchdef)
-      return { status = 401, statusText = "Unauthorized", headers = { ["content-type"] = "application/json" },
-        json = function() return {} end, body = "{}" }, nil
-    end
-    local client = sdk.new(runner.at_path(with({ base = KEYLESS_BASE, utility = { fetcher = fetcher } }, options)))
-    local utility = client:get_utility()
-    local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
-    local ctx = utility.make_context({ opname = "list", point = point }, client:get_root_ctx())
-    for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
-      local _, err = step(ctx)
-      if err ~= nil then
-        error(err)
-      end
-    end
-    assert.are.equal(401, ctx.result ~= nil and ctx.result.status or nil)
-    return message(ctx.result.err), given
-  end
-
 
   -- A set is named by its schemes' declared names joined by +, in any order; a
   -- set of one scheme by that name, or by a kind no other scheme has. A name no
@@ -1200,51 +1247,6 @@ describe("construction", function()
   end)
 
 
-  -- What one request of a client of these options carried.
-  local function sent_with(options)
-    local seen = {}
-    local fetcher = function(_ctx, fullurl, fetchdef)
-      local headers = {}
-      for k, v in pairs((fetchdef or {}).headers or {}) do
-        headers[string.lower(tostring(k))] = tostring(v)
-      end
-      seen[#seen + 1] = { url = tostring(fullurl), headers = headers }
-      return { status = 200, statusText = "OK", headers = {},
-        json = function() return {} end, body = "{}" }, nil
-    end
-    local client = sdk.new(runner.at_path(with(options, { base = KEYLESS_BASE, utility = { fetcher = fetcher } })))
-    local res = client:direct({ path = "/probe", method = "GET" })
-    assert.is_true(type(res) == "table" and res.ok == true,
-      "the request failed: " .. (type(res) == "table" and message(res.err) or tostring(res)))
-    return seen[1] or { url = "", headers = {} }
-  end
-
-  -- What one request carries under a scheme, where that scheme places it.
-  local function carried(wire, scheme)
-    local auth = type(scheme.auth) == "table" and scheme.auth or {}
-    local where = auth["in"] or "header"
-    local name = tostring(auth.name or "Authorization")
-    local function decoded(text)
-      return (string.gsub(text, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
-    end
-    local found = {}
-    if where == "query" then
-      for pair in string.gmatch(string.match(wire.url, "%?(.*)$") or "", "[^&]+") do
-        local key, val = string.match(pair, "^([^=]*)=?(.*)$")
-        if name == decoded(key) then found[#found + 1] = decoded(val) end
-      end
-    elseif where == "cookie" then
-      for piece in string.gmatch(wire.headers.cookie or "", "[^;]+") do
-        local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
-        if name == key then found[#found + 1] = val end
-      end
-    elseif wire.headers[string.lower(name)] ~= nil then
-      found[#found + 1] = wire.headers[string.lower(name)]
-    end
-    if #found == 0 then return nil end
-    return table.concat(found, ", ")
-  end
-
   local function formed(scheme, value)
     local auth = type(scheme.auth) == "table" and scheme.auth or {}
     local prefix = ""
@@ -1283,7 +1285,7 @@ describe("construction", function()
       local ways = { with(keys, { auth = { scheme = set.name } }) }
       if set.name == chosen_set(keys) then ways[#ways + 1] = keys end
       for _, options in ipairs(ways) do
-        local wire = sent_with(quietly(options))
+        local _, wire = directly(quietly(options))
         for i, scheme in ipairs(schemes) do
           local value = scheme.kind == "basic" and sha.base64(own[i][1] .. ":" .. own[i][2]) or own[i][1]
           assert.are.equal(formed(scheme, value), carried(wire, scheme),
@@ -1297,54 +1299,42 @@ describe("construction", function()
   end)
 
 
-  -- A client of these options, and the headers of its one request as spelled.
-  local function headers_of(options, args)
-    local seen = {}
-    local fetcher = function(_ctx, _fullurl, fetchdef)
-      seen[#seen + 1] = spelled(fetchdef)
-      return { status = 200, statusText = "OK", headers = {},
-        json = function() return {} end, body = "{}" }, nil
-    end
-    local client = sdk.new(runner.at_path(with(options, { base = KEYLESS_BASE, utility = { fetcher = fetcher } })))
-    local res = client:direct(with({ path = "/probe", method = "GET" }, args or {}))
-    assert.is_true(type(res) == "table" and res.ok == true,
-      "the request failed: " .. (type(res) == "table" and message(res.err) or tostring(res)))
-    assert.are.equal(1, #seen, "one request")
-    return client, seen[1]
-  end
-
-  -- The header a scheme declares for its credential, else none.
-  local function declared_header(scheme)
-    local auth = type(scheme.auth) == "table" and scheme.auth or {}
-    if scheme.kind == "hmac" or (auth["in"] or "header") ~= "header" then return "" end
-    return auth.name or "Authorization"
-  end
-
-  local function headers_in(schemes)
+  -- The schemes of a set that place a credential, where a signer signs.
+  local function placers(set)
     local out = {}
-    for _, scheme in ipairs(schemes) do
-      if declared_header(scheme) ~= "" then out[#out + 1] = declared_header(scheme) end
+    for _, scheme in ipairs(schemes_of(set)) do
+      if scheme.kind ~= "hmac" then out[#out + 1] = scheme end
     end
     return out
   end
 
-  local function carrying(headers, value)
-    local out = {}
-    for k, v in pairs(headers) do
-      if string.find(v, value, 1, true) then out[k] = v end
-    end
-    return out
+  -- Whether both schemes send under one name in one place.
+  local function alike(one, two)
+    local where, name = place_of(one)
+    local there, named = place_of(two)
+    if where == "header" then name, named = string.lower(name), string.lower(named) end
+    return where == there and name == named
+  end
+
+  -- A value that went out as a credential is one the cleaned copies mask.
+  local function assert_registered(client, value)
+    local cleaned = shown(client:get_utility().clean(client:get_root_ctx(), { probe = value }))
+    assert.is_nil(string.find(cleaned, value, 1, true), value .. " is a value to clean")
+  end
+
+  -- A key for the first set, which may need no option.
+  local function first_keys(value)
+    return #FIRST_NEEDS > 0 and holding(FIRST_NEEDS, value) or runner.credential(value)
   end
 
 
-  -- auth.name moves the credential of a set of one scheme. The caller's header
+  -- auth.name moves the credential of a set of one scheme. What the caller sets
   -- under either name goes out where the client places none, and is a value to
   -- clean; both names give way to a credential the client places.
-  it("a caller's header beside a renamed credential", function()
-    local first = FIRST ~= nil and schemes_of(FIRST) or {}
-    local declared = #first == 1 and declared_header(first[1]) or ""
-    if declared == "" or KEYED then
-      pending("renamed: skipped, the first set of this SDK places no one header a client could rename")
+  it("what a caller sets under a renamed credential", function()
+    local first = placers(FIRST)
+    if #first ~= 1 or #schemes_of(FIRST) ~= 1 or KEYED then
+      pending("renamed: skipped, the first set of this SDK places no one credential a client could rename")
       return
     end
     local why = resolved()
@@ -1355,25 +1345,26 @@ describe("construction", function()
     local renamed = "X-App-Id"
     local without = { { auth = { name = renamed, active = false } } }
     if #FIRST_REQUIRED == 0 then without[2] = { auth = { name = renamed } } end
-    local names = spellings(declared)
-    for _, name in ipairs(spellings(renamed)) do names[#names + 1] = name end
+    local where = place_of(first[1])
+    local moved = scheme_at(where, renamed)
     local sent, replaced = 0, 0
-    for _, own in ipairs(names) do
-      local headers = { [own] = "RENAMED01" }
-      for _, options in ipairs(without) do
-        local client, given = headers_of(with(options, { headers = headers }))
-        assert.are.same(headers, carrying(given, "RENAMED01"), "renamed: " .. own .. " goes out as set")
-        local cleaned = vs.jsonify(client:get_utility().clean(client:get_root_ctx(), { probe = "RENAMED01" }))
-        assert.is_nil(string.find(cleaned, "RENAMED01", 1, true), "renamed: the value of " .. own .. " is one to clean")
-        sent = sent + 1
+    for _, scheme in ipairs({ first[1], moved }) do
+      for _, way in ipairs(ways(scheme, "RENAMED01")) do
+        local label = "renamed: " .. shown(way)
+        for _, options in ipairs(without) do
+          local client, wire = answer_401(with(options, way), scheme)
+          assert.are.equal("RENAMED01", carried(wire, scheme), label .. " goes out")
+          assert_registered(client, "RENAMED01")
+          sent = sent + 1
+        end
+        local _, wire = answer_401(with(first_keys("KEYED01"), { auth = { name = renamed } }, way), scheme)
+        assert.is_nil(string.find(shown(wire), "RENAMED01", 1, true), label .. " gives way to the credential")
+        assert.is_true(once(carried(wire, moved)), label .. ": one credential goes out")
+        replaced = replaced + 1
       end
-      local _, given = headers_of(with(holding(FIRST_NEEDS, "KEYED01"),
-        { headers = headers, auth = { name = renamed } }))
-      assert.are.same({}, carrying(given, "RENAMED01"), "renamed: " .. own .. " gives way to the credential")
-      assert.are.equal(1, #values_of(given, renamed), "renamed: one credential goes out beside no " .. own)
-      replaced = replaced + 1
     end
-    print("renamed: the caller's header went out " .. sent .. " time(s) and gave way " .. replaced .. " time(s)")
+    print("renamed: the caller's " .. where .. " went out " .. sent .. " time(s) and gave way " .. replaced ..
+      " time(s)")
   end)
 
 
@@ -1388,54 +1379,68 @@ describe("construction", function()
     end
     for _, name in ipairs(names) do
       for _, own in ipairs(spellings(name)) do
-        local _, given = headers_of(with(off(), { headers = { [own] = "CLIENT01" } }))
-        assert.are.same({ "CLIENT01" }, values_of(given, name), "the client's " .. own)
+        local _, wire = directly(with(off(), { headers = { [own] = "CLIENT01" } }))
+        assert.are.equal("CLIENT01", wire.headers[string.lower(name)], "the client's " .. own)
       end
     end
   end)
 
 
-  -- And the credential the client would send there.
-  it("a direct call's headers replace the client's of the same name", function()
-    local first = FIRST ~= nil and schemes_of(FIRST) or {}
-    local declared = headers_in({ first[1] })[1]
-    local cases = { { "x-probe-a", off() } }
-    if declared ~= nil then cases[2] = { declared, off() } end
-    if declared ~= nil and #first == 1 then cases[3] = { declared, holding(FIRST_NEEDS, "KEYED01") } end
-    for _, case in ipairs(cases) do
-      local name = case[1]
-      local lower, upper = table.unpack(spellings(name))
-      for _, pair in ipairs({ { lower, upper }, { upper, lower } }) do
-        local _, given = headers_of(with(case[2], { headers = { [pair[1]] = "CLIENT01" } }),
-          { headers = { [pair[2]] = "CALL01" } })
-        assert.are.same({ "CALL01" }, values_of(given, name),
-          "the call's " .. pair[2] .. " beside the client's " .. pair[1])
+  -- What a call passes under a name, itself or as its operation's argument, goes
+  -- out in place of the client's and of the credential, and the call is not changed.
+  it("what a call passes replaces the client's, whatever a header's case", function()
+    local first = placers(FIRST)[1]
+    local cases = { { scheme_at("header", "x-probe-a"), off() } }
+    if first ~= nil then cases[2] = { first, off() } end
+    if first ~= nil and #schemes_of(FIRST) == 1 then cases[3] = { first, first_keys("KEYED01") } end
+    local sent = 0
+    for i, case in ipairs(cases) do
+      local scheme, options = case[1], case[2]
+      local where, name = place_of(scheme)
+      local clients, calls = ways(scheme, "CLIENT01"), ways(scheme, "CALL01")
+      if where == "query" then
+        calls = { { query = { [name] = "CALL01" } }, { path = "/probe?" .. name .. "=CALL01" } }
+      else
+        calls = { calls[2], calls[1] }
+      end
+      for j, passed in ipairs(calls) do
+        local given = with(options, clients[(j - 1) % #clients + 1])
+        local call = vs.clone(passed)
+        local label = "call: " .. shown(call) .. " beside " .. shown(given)
+        local client, wire = directly(given, call)
+        assert.are.equal("CALL01", carried(wire, scheme), label .. " goes out")
+        assert.are.same(passed, call, label .. " is not changed")
+        if i > 1 then assert_registered(client, "CALL01") end
+        local _, argued = answer_401(given, scheme, { [name] = "CALL01" })
+        assert.are.equal("CALL01", carried(argued, scheme), label .. ": an argument goes out")
+        sent = sent + 2
       end
     end
+    print("call: what a call passed went out " .. sent .. " time(s)")
   end)
 
 
-  -- In a set of several, the caller's header stands in for the scheme it names
+  -- In a set of several, what the caller sets stands in for the scheme it names
   -- and goes out beside the credentials of the others. Under the first set's
   -- name it gives way to another set, and goes out where that one sends nothing.
-  it("a caller's header beside a set of schemes", function()
+  it("what a caller sets beside a set of schemes", function()
     local placing = { apikey = true, bearer = true, basic = true }
-    local first = headers_in(FIRST ~= nil and schemes_of(FIRST) or {})
-    local named = {}
-    for _, name in ipairs(first) do named[string.lower(name)] = true end
+    local first = placers(FIRST)
     local several, others = {}, {}
     for _, set in ipairs(SETS) do
       local schemes = schemes_of(set)
       local raw, shares = #(listed(set, "credential") or {}) == 0, false
       for _, scheme in ipairs(schemes) do
         if not placing[scheme.kind or ""] then raw = false end
-        if named[string.lower(declared_header(scheme))] then shares = true end
+        for _, named in ipairs(first) do
+          if alike(scheme, named) then shares = true end
+        end
       end
       if raw and #schemes > 1 then several[#several + 1] = set end
       if raw and #first > 0 and set ~= FIRST and not shares then others[#others + 1] = set end
     end
     if #several + #others == 0 then
-      pending("sets: skipped, no set of this SDK leaves a header for the caller to set")
+      pending("sets: skipped, no set of this SDK leaves a name for the caller to set")
       return
     end
     local why = resolved()
@@ -1443,8 +1448,9 @@ describe("construction", function()
       pending(why)
       return
     end
-    local function send(set, own, keys)
-      return answer_401(with(keys, { auth = { scheme = set.name }, headers = { [own] = "CALLER01" } }))
+    local function send(set, way, keys, scheme)
+      local _, wire, said = answer_401(with(keys, { auth = { scheme = set.name } }, way), scheme)
+      return wire, said, "sets: '" .. set.name .. "' with " .. shown(way)
     end
 
     local beside, dropped, kept = 0, 0, 0
@@ -1457,13 +1463,11 @@ describe("construction", function()
             keys = with(keys, runner.credential("SETKEY01", nil, other))
           end
         end
-        local name = declared_header(scheme)
-        for _, own in ipairs(name ~= "" and spellings(name) or {}) do
-          local label = "sets: '" .. set.name .. "' with " .. own
-          local said, given = send(set, own, keys)
-          assert.are.same({ "CALLER01" }, values_of(given, own), label)
-          for _, theirs in ipairs(headers_in(rest)) do
-            assert.are.equal(1, #values_of(given, theirs), label .. " sends its " .. theirs)
+        for _, way in ipairs(ways(scheme, "CALLER01")) do
+          local wire, said, label = send(set, way, keys, scheme)
+          assert.are.equal("CALLER01", carried(wire, scheme), label .. " goes out")
+          for _, other in ipairs(rest) do
+            assert.is_true(once(carried(wire, other)), label .. " beside " .. tostring(other.name))
           end
           assert.are.equal("request: 401: Unauthorized", said, label)
           beside = beside + 1
@@ -1471,19 +1475,18 @@ describe("construction", function()
       end
     end
     for _, set in ipairs(others) do
-      for _, name in ipairs(first) do
-        for _, own in ipairs(spellings(name)) do
-          local _, given = send(set, own, keys_of(set))
-          assert.are.same({}, values_of(given, own), "sets: " .. own .. " beside '" .. set.name .. "'")
+      for _, scheme in ipairs(first) do
+        for _, way in ipairs(ways(scheme, "CALLER01")) do
+          local wire, _, label = send(set, way, keys_of(set), scheme)
+          assert.is_nil(carried(wire, scheme), label .. " gives way")
           dropped = dropped + 1
-          _, given = send(set, own, {})
-          assert.are.same({ "CALLER01" }, values_of(given, own),
-            "sets: " .. own .. " where '" .. set.name .. "' sends nothing")
+          wire = send(set, way, {}, scheme)
+          assert.are.equal("CALLER01", carried(wire, scheme), label .. " goes out where the set sends nothing")
           kept = kept + 1
         end
       end
     end
-    print("sets: the caller's header went out beside " .. beside .. " credential(s), gave way to " .. dropped ..
+    print("sets: the caller's credential went out beside " .. beside .. " credential(s), gave way to " .. dropped ..
       " other set(s), and went out for " .. kept .. " that sent none")
   end)
 
@@ -1491,7 +1494,7 @@ describe("construction", function()
   -- A set whose scheme needs a feature that is off, the signer or the secrets
   -- feature that buys a token the caller does not hold, constructs where the
   -- project does not require its credential, and a 401 to it names the feature.
-  -- The caller's own header under the scheme's name goes out in its place.
+  -- What the caller sets under the scheme's name goes out in its place.
   it("a 401 names the feature a set needs that is off", function()
     local needing = {}
     for _, set in ipairs(SETS) do
@@ -1521,7 +1524,7 @@ describe("construction", function()
           "features: '" .. set.name .. "' with its feature off")
         refusals = refusals + 1
       else
-        local said = answer_401(options)
+        local _, _, said = answer_401(options)
         for _, scheme in ipairs(schemes_of(set)) do
           if scheme.feature ~= nil then
             assert.is_truthy(string.find(said, "the " .. scheme.feature .. " feature is not active", 1, true),
@@ -1530,17 +1533,19 @@ describe("construction", function()
         end
         named = named + 1
         local schemes = schemes_of(set)
-        local header = declared_header(schemes[1])
-        if signs then header = type(schemes[1].hmac) == "table" and schemes[1].hmac.header or "" end
-        for _, own in ipairs(#schemes == 1 and header ~= "" and spellings(header) or {}) do
-          local bare, given = answer_401(with(options, { headers = { [own] = "CALLER01" } }))
-          assert.are.equal("request: 401: Unauthorized", bare, "features: a 401 to the caller's " .. own)
-          assert.are.same({ "CALLER01" }, values_of(given, own), "features: the caller's " .. own)
+        local scheme = schemes[1]
+        if signs then
+          scheme = scheme_at("header", type(scheme.hmac) == "table" and scheme.hmac.header or "")
+        end
+        for _, way in ipairs(#schemes == 1 and scheme.auth.name ~= "" and ways(scheme, "CALLER01") or {}) do
+          local _, wire, bare = answer_401(with(options, way), scheme)
+          assert.are.equal("request: 401: Unauthorized", bare, "features: a 401 to " .. shown(way))
+          assert.are.equal("CALLER01", carried(wire, scheme), "features: " .. shown(way) .. " goes out")
           stood = stood + 1
         end
       end
     end
     print("features: " .. named .. " set(s) constructed with a feature off and a 401 named it, " ..
-      refusals .. " refused, the caller's header sent for one on " .. stood .. " request(s)")
+      refusals .. " refused, the caller's credential sent for one on " .. stood .. " request(s)")
   end)
 end)

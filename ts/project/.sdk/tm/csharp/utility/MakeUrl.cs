@@ -18,13 +18,16 @@ public static partial class SdkUtility
         var result = ctx.Result ?? throw ctx.MakeError("url_no_result",
             "Expected context result property to be defined.");
 
+        // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+        var path = spec.Path ?? "";
+        var route = PartUrl(path).Route;
+        var tail = path.Substring(route.Length);
         var url = StructUtils.Join(
-            StructUtils.Jt(spec.Base, spec.Prefix, spec.Path, spec.Suffix), "/", true);
-        // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+            StructUtils.Jt(spec.Base, spec.Prefix, route, spec.Suffix), "/", true);
         if (spec.Followed)
         {
-            var path = spec.Path.StartsWith('/') ? spec.Path.Substring(1) : spec.Path;
-            url = spec.Base + "/" + ("" == spec.Base ? path.TrimStart('/') : path);
+            var rest = route.StartsWith('/') ? route.Substring(1) : route;
+            url = spec.Base + "/" + ("" == spec.Base ? rest.TrimStart('/') : rest);
         }
         var resmatch = new Dictionary<string, object?>();
 
@@ -36,7 +39,7 @@ public static partial class SdkUtility
         // A followed link keeps its own ending, whatever the route's.
         var slashed = (!spec.Followed && ctx.Point != null &&
             StructUtils.GetProp(ctx.Point, "orig") is string orig &&
-            orig.EndsWith("/")) || (spec.Path?.EndsWith("/") ?? false);
+            PartUrl(orig).Route.EndsWith('/')) || route.EndsWith('/');
         if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith("/"))
         {
             url += "/";
@@ -62,6 +65,7 @@ public static partial class SdkUtility
                 }
                 var re = new Regex("\\{" + StructUtils.EscRe(key) + "\\}");
                 url = re.Replace(url, StructUtils.EscUrl(text));
+                tail = re.Replace(tail, StructUtils.EscUrl(text));
                 resmatch[key] = val;
             }
         }
@@ -70,8 +74,8 @@ public static partial class SdkUtility
         // route. The base's own placeholders are server variables, resolved
         // with the options.
         var baseUrl = (spec.Base ?? "").TrimEnd('/');
-        var route = url.StartsWith(baseUrl, System.StringComparison.Ordinal) ? url.Substring(baseUrl.Length) : url;
-        var unfilled = PlaceholderRe.Matches(route).Select(m => m.Value).ToList();
+        var filled = url.StartsWith(baseUrl, System.StringComparison.Ordinal) ? url.Substring(baseUrl.Length) : url;
+        var unfilled = PlaceholderRe.Matches(filled + tail).Select(m => m.Value).ToList();
         if (unfilled.Count > 0)
         {
             throw ctx.MakeError("url_param_missing",
@@ -79,7 +83,9 @@ public static partial class SdkUtility
         }
 
         // Append query string from spec.Query.
-        var qsep = "?";
+        var (_, own, fragment) = PartUrl(tail);
+        url += own;
+        var qsep = "" == own ? "?" : own.EndsWith('?') || own.EndsWith('&') ? "" : "&";
         foreach (var item in StructUtils.Items(spec.Query))
         {
             var key = item[0] as string ?? "";
@@ -100,7 +106,15 @@ public static partial class SdkUtility
 
         result.Resmatch = resmatch;
 
-        return url;
+        return url + fragment;
+    }
+
+    // A URL's or a path's route, its query with the ?, and its fragment with the #.
+    internal static (string Route, string Query, string Fragment) PartUrl(string url)
+    {
+        var bare = url.Split('#')[0];
+        var route = bare.Split('?')[0];
+        return (route, bare.Substring(route.Length), url.Substring(bare.Length));
     }
 
     private static readonly Dictionary<string, string> QueryDelimiter = new()

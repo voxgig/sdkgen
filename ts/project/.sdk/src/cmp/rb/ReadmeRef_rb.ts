@@ -160,10 +160,10 @@ does not raise — inspect \`result["ok"]\`.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. |
+| \`fetchargs["path"]\` | \`String\` | URL path with optional \`{param}\` placeholders. It can hold a query. |
 | \`fetchargs["method"]\` | \`String\` | HTTP method (default: \`"GET"\`). |
 | \`fetchargs["params"]\` | \`Hash\` | Path parameter values for \`{param}\` substitution. |
-| \`fetchargs["query"]\` | \`Hash\` | Query string parameters. |
+| \`fetchargs["query"]\` | \`Hash\` | Query string parameters, added after a query in the path. |
 | \`fetchargs["headers"]\` | \`Hash\` | Request headers (merged with defaults). |
 | \`fetchargs["body"]\` | \`any\` | Request body (hashes are JSON-serialized). |
 | \`fetchargs["ctrl"]\` | \`Hash\` | Control options (e.g. \`{ "explain" => true }\`). |

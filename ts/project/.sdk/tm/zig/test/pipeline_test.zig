@@ -357,6 +357,36 @@ test "pipeline make_url: a followed link is sent as written, and names no host" 
     }
 }
 
+test "pipeline make_url: the parameters follow the query a path holds" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_]struct { path: []const u8, query: Value, want: []const u8 }{
+        .{ .path = "/x?page=2", .query = h.omap(), .want = "http://h/x?page=2" },
+        .{ .path = "/x?page=2", .query = h.jo(&.{.{ "size", h.vnum(5) }}), .want = "http://h/x?page=2&size=5" },
+        .{ .path = "/x?page=2", .query = h.jo(&.{.{ "api_key", h.vstr("KEY01") }}), .want = "http://h/x?page=2&api_key=KEY01" },
+        .{ .path = "/x?page=2#top", .query = h.jo(&.{.{ "size", h.vnum(5) }}), .want = "http://h/x?page=2&size=5#top" },
+        .{ .path = "/x?", .query = h.jo(&.{.{ "size", h.vnum(5) }}), .want = "http://h/x?size=5" },
+        .{ .path = "/x/?next=https://a/b", .query = h.omap(), .want = "http://h/x/?next=https://a/b" },
+        .{ .path = "/x/{id}?user={id}", .query = h.omap(), .want = "http://h/x/u1?user=u1" },
+        .{ .path = "/x?user={name}", .query = h.omap(), .want = "url_param_missing" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        const spec = sdk.Spec.make(h.jo(&.{
+            .{ "base", h.vstr("http://h") },
+            .{ "path", h.vstr(case.path) },
+            .{ "params", h.jo(&.{.{ "id", h.vstr("u1") }}) },
+            .{ "query", case.query },
+        }));
+        spec.authquery = &.{"api_key"};
+        ctx.spec = spec;
+        ctx.result = sdk.SdkResult.make(h.omap());
+        const url = utility.make_url(ctx) catch ctx.pending_err.?.code;
+        try testing.expectEqualStrings(case.want, url);
+        try testing.expect(h.is_noval(h.getp(ctx.result.?.resmatch, "api_key")));
+    }
+}
+
 test "pipeline done: the cleaned explain record keeps the body size, never a sensitive field" {
     const field = "CANARY-PW-j4k8m2n6p0";
     const client = sdk.test_sdk(vnull(), vnull());
@@ -674,15 +704,11 @@ test "pipeline prepare_auth: raw apikey empty prefix as is" {
     try testing.expect(placed != null and h.veq(placed.?, h.vstr(want)));
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 fn plAuthLeft(left: ?Value) !void {
-    const cred = plAuthCredential();
-    if (cred != null and !cred.?.query and 0 == cred.?.pair.len) {
-        try testing.expect(left != null and h.veq(left.?, h.vstr("stale")));
-        return;
-    }
-    try testing.expect(null == left);
+    const cred = plAuthCredential() orelse return testing.expect(null == left);
+    const want = try std.mem.concat(h.A(), u8, &.{ cred.pair, "stale" });
+    try testing.expect(left != null and h.veq(left.?, h.vstr(want)));
 }
 
 test "pipeline prepare_auth: empty apikey places no credential" {
@@ -707,6 +733,47 @@ test "pipeline prepare_auth: auth switched off places no credential" {
     try plAuthKeyed();
     const opts = plKeyed("K", h.jo(&.{.{ "auth", h.jo(&.{ .{ "prefix", h.vstr("Bearer") }, .{ "active", h.vbool(false) } }) }})) orelse return;
     try plAuthLeft(plAuthPlaced(opts, "stale"));
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one.
+test "pipeline prepare_auth: replaces the caller's credential, and what a call passes stays" {
+    try plAuthKeyed();
+    const opts = plKeyed("K", h.jo(&.{.{ "auth", plAuth("") }})) orelse return;
+    const cred = plAuthCredential() orelse return;
+    const where: []const u8 = if (cred.query) "query" else if (0 == cred.pair.len) "header" else "cookie";
+    const name = if (0 == cred.pair.len) cred.name else cred.pair[0 .. cred.pair.len - 1];
+    const lower = try std.ascii.allocLowerString(h.A(), name);
+    const other = if (std.mem.eql(u8, lower, name)) try std.ascii.allocUpperString(h.A(), name) else lower;
+    const seeded = h.omap();
+    const wanted = h.omap();
+    if (std.mem.eql(u8, where, "cookie")) {
+        const kept = try std.fmt.allocPrint(h.A(), "other=1; {s}=2; {s}=", .{ other, name });
+        h.setp(seeded, "Cookie", h.vstr(try std.mem.concat(h.A(), u8, &.{ kept, "stale" })));
+        h.setp(wanted, "cookie", h.vstr(try std.mem.concat(h.A(), u8, &.{ kept, "K" })));
+    } else {
+        h.setp(seeded, "x-other", h.vstr("1"));
+        h.setp(wanted, "x-other", h.vstr("1"));
+        h.setp(seeded, other, h.vstr(if (cred.query) "2" else "stale"));
+        if (cred.query) h.setp(wanted, other, h.vstr("2"));
+        if (cred.query) h.setp(seeded, name, h.vstr("stale"));
+        h.setp(wanted, name, h.vstr(if (cred.query) "K" else plSent("K")));
+    }
+    const arg = h.jo(&.{ .{ "name", h.vstr("own") }, .{ "orig", h.vstr(name) } });
+    const matches = [_]Value{ h.omap(), h.jo(&.{.{ "own", h.vstr("stale") }}) };
+    for (matches, [_]Value{ wanted, seeded }) |match, want| {
+        const client = sdk.test_sdk(vnull(), fh.at_path(opts));
+        const utility = client.get_utility();
+        const ctx = plCtx(client, utility, null);
+        ctx.point = h.jo(&.{.{ "args", h.jo(&.{.{ where, h.ja(&.{arg}) }}) }});
+        ctx.reqmatch = match;
+        const spec = plBags();
+        const bag = plBag(spec, cred.query);
+        for (h.items_vec(seeded)) |kv| h.setp(bag, kv.k, kv.v);
+        ctx.spec = spec;
+        _ = try utility.prepare_auth(ctx);
+        try testing.expectEqualStrings(h.stringify(want), h.stringify(bag));
+    }
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -962,35 +1029,6 @@ fn idPaths(ids: Value) []const []const u8 {
     return out.items;
 }
 
-// A header name in lower case, and with its first letter upper case.
-fn spellings(name: []const u8) [2][]const u8 {
-    const lower = std.ascii.allocLowerString(h.A(), name) catch unreachable;
-    const upper = h.A().dupe(u8, lower) catch unreachable;
-    upper[0] = std.ascii.toUpper(upper[0]);
-    return .{ lower, upper };
-}
-
-fn oneHeader(name: []const u8, value: []const u8) Value {
-    return h.jo(&.{.{ name, h.vstr(value) }});
-}
-
-// The header a scheme's credential goes in, "" where it goes in none.
-fn declaredHeader(scheme: Value) []const u8 {
-    const auth = h.getp(scheme, "auth");
-    if (std.mem.eql(u8, fh.kind_of(scheme), "hmac") or !std.mem.eql(u8, fh.placement(auth), "header")) return "";
-    const name = h.get_str(auth, "name") orelse "";
-    return if (0 == name.len) "Authorization" else name;
-}
-
-fn declaredHeaders(set: Value) []const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    for (fh.schemes_of(set)) |scheme| {
-        const name = declaredHeader(scheme);
-        if (0 < name.len) out.append(h.A(), name) catch {};
-    }
-    return out.items;
-}
-
 // What the first set is refused without, by path.
 fn firstRequired() []const []const u8 {
     const first = firstSet();
@@ -1138,45 +1176,67 @@ test "construction keyless" {
     std.debug.print("keyless: sent 1 request, no credential\n", .{});
 }
 
-// Answers every request 401, with a JSON body of {}, and keeps the headers
-// it was given last.
+// Answers every request 401, with a JSON body of {}, and keeps what it was given last.
 const Keyless401Fetch = struct {
     given: Value,
     fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
         const self: *Keyless401Fetch = @ptrCast(@alignCast(p));
-        self.given = h.getp(h.get_elem(arg, h.vnum(1), h.vnull()), "headers");
+        self.given = arg;
         const res = fh.fh_response(401, h.omap(), h.jo(&.{.{ "content-type", h.vstr("application/json") }}));
         h.setp(res, "statusText", h.vstr("Unauthorized"));
         return res;
     }
 };
 
-// The error message a client built with the extra options gets, its request
-// answered 401 through the steps an operation takes from its point to its
-// response.
-fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
-    const opts = h.jo(&.{
-        .{ "base", h.vstr(KEYLESS_BASE) },
-        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), Keyless401Fetch.call) }}) },
+// A client, the URL and headers of the request it sent, and the message of a refused one.
+const Asked = struct { client: *sdk.SDK, wire: Value, said: []const u8 = "" };
+
+fn wireOf(call: Value) Value {
+    return h.jo(&.{
+        .{ "url", h.get_elem(call, h.vnum(0), h.vnull()) },
+        .{ "headers", h.getp(h.get_elem(call, h.vnum(1), h.vnull()), "headers") },
     });
-    for (extra) |pair| sdk.option.place(opts, pair[0], pair[1]);
-    const client = switch (sdk.SDK.new(fh.at_path(opts))) {
+}
+
+// A client of these options, with a base of its own, which leaves the set to
+// the caller and the values.
+fn probeClient(options: Value, fetch: Value) !*sdk.SDK {
+    const given = if (options == .object) h.clone(options) else h.omap();
+    sdk.option.place(given, fh.id_home("base"), h.vstr(KEYLESS_BASE));
+    h.setp(given, "system", h.jo(&.{.{ "fetch", fetch }}));
+    return switch (sdk.SDK.new(fh.at_path(given))) {
         .ok => |c| c,
         .err => |e| {
-            std.debug.print("a client for the 401 was refused: {s}\n", .{e.msg});
+            std.debug.print("the client was refused: {s}: {s}\n", .{ e.code, e.msg });
             return error.KeylessClientRefused;
         },
     };
+}
+
+// A request the server refuses as unauthorized, for a client of these options.
+// Its operation declares the scheme's name as an argument, which the match
+// gives or not.
+fn answer401(options: Value, scheme: Value, match: Value) !Asked {
+    const rec = h.A().create(Keyless401Fetch) catch unreachable;
+    rec.* = .{ .given = h.vnull() };
+    const client = try probeClient(options, h.callable(@ptrCast(rec), Keyless401Fetch.call));
+    const args = h.jo(&.{.{ "params", h.olist() }});
+    if (scheme == .object) {
+        const at = fh.sent_at(scheme);
+        const arg = h.jo(&.{ .{ "name", h.vstr(at.name) }, .{ "orig", h.vstr(at.name) }, .{ "kind", h.vstr(at.where) } });
+        h.setp(args, at.where, h.ja(&.{arg}));
+    }
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .opname = "list",
         .point = h.jo(&.{
             .{ "parts", h.olist() },
-            .{ "args", h.jo(&.{.{ "params", h.olist() }}) },
+            .{ "args", args },
             .{ "params", h.olist() },
             .{ "alias", h.omap() },
             .{ "transform", h.omap() },
         }),
+        .reqmatch = match,
     }, client.get_root_ctx());
     _ = try utility.make_spec(ctx);
     _ = try utility.make_request(ctx);
@@ -1185,7 +1245,69 @@ fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
     const e = res.err orelse return error.KeylessNoError;
     try testing.expectEqualStrings("request_status", e.code);
     try testing.expectEqual(@as(i64, 401), res.status);
-    return e.msg;
+    return .{ .client = client, .wire = wireOf(rec.given), .said = e.msg };
+}
+
+fn keylessAnswer(options: Value) ![]const u8 {
+    return (try answer401(options, h.vnull(), h.omap())).said;
+}
+
+// The client of these options, and the one request a direct call of it makes.
+fn directly(options: Value, call: []const h.Pair) !Asked {
+    const rec = h.A().create(KeylessFetch) catch unreachable;
+    rec.* = .{ .calls = .empty };
+    const client = try probeClient(options, h.callable(@ptrCast(rec), KeylessFetch.call));
+    const args = h.jo(&.{ .{ "path", h.vstr("/probe") }, .{ "method", h.vstr("GET") } });
+    for (call) |pair| h.setp(args, pair[0], pair[1]);
+    const res = client.direct(args);
+    if (!h.veq(h.getp(res, "ok"), h.vbool(true))) std.debug.print("the request failed: {s}\n", .{h.stringify(h.getp(res, "err"))});
+    try testing.expect(h.veq(h.getp(res, "ok"), h.vbool(true)) and 1 == rec.calls.items.len);
+    return .{ .client = client, .wire = wireOf(rec.calls.items[0]) };
+}
+
+// These options with others set over them, each at its path.
+fn over(options: Value, others: []const h.Pair) Value {
+    const out = h.clone(options);
+    for (others) |pair| sdk.option.place(out, pair[0], pair[1]);
+    return out;
+}
+
+// A key for the first set, which may need no option.
+fn firstKeys(value: []const u8) Value {
+    const keys = h.omap();
+    const needs = firstNeeds();
+    if (0 == needs.len) {
+        if (sdk.option.slot_id(firstScheme(), null)) |id| sdk.option.place(keys, fh.id_home(id), h.vstr(value));
+    }
+    for (needs) |need| sdk.option.place(keys, fh.home_of(need), h.vstr(value));
+    return keys;
+}
+
+// What one request carries under a scheme, where that scheme places it.
+fn carried(wire: Value, scheme: Value) ?[]const u8 {
+    return fh.found_at(h.get_str(wire, "url") orelse "", h.getp(wire, "headers"), scheme);
+}
+
+fn expectCarried(wire: Value, scheme: Value, want: []const u8) !void {
+    const got = carried(wire, scheme) orelse "";
+    if (!std.mem.eql(u8, want, got)) std.debug.print("{s}\n", .{h.stringify(wire)});
+    try testing.expectEqualStrings(want, got);
+}
+
+// The request carries one credential under the scheme, and nowhere this value.
+fn expectOne(wire: Value, scheme: Value, but: []const u8) !void {
+    const got = carried(wire, scheme) orelse "";
+    const text = h.stringify(wire);
+    const one = 0 < got.len and null == std.mem.indexOf(u8, got, ", ") and null == std.mem.indexOf(u8, text, but);
+    if (!one) std.debug.print("{s}\n", .{text});
+    try testing.expect(one);
+}
+
+// A value that went out as a credential is one the cleaned copies mask.
+fn expectRegistered(client: *sdk.SDK, value: []const u8) !void {
+    const cleaned = sdk.utilmod.clean_str_util(client.get_root_ctx(), value);
+    if (std.mem.indexOf(u8, cleaned, value) != null) std.debug.print("{s} went out unregistered\n", .{value});
+    try testing.expect(null == std.mem.indexOf(u8, cleaned, value));
 }
 
 // The keyless client's request answered 401, through the steps an operation
@@ -1209,154 +1331,139 @@ test "construction keyless 401" {
 
     const joined = try std.mem.join(h.A(), " and ", needs);
     const bare = "request: 401: Unauthorized";
-    const rec = h.A().create(Keyless401Fetch) catch unreachable;
-    rec.* = .{ .given = h.vnull() };
-
     if (required.len == 0) {
         const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined, if (needs.len > 1) "options are" else "option is" });
-        try testing.expectEqualStrings(want, try keylessAnswer(rec, &.{}));
+        try testing.expectEqualStrings(want, try keylessAnswer(h.omap()));
         std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined});
         if (needs.len > 1) {
             // Only the options the client has not set are named.
-            var only: std.ArrayList(h.Pair) = .empty;
-            for (needs[1..]) |name| try only.append(h.A(), .{ fh.home_of(name), h.vstr("k1") });
+            const only = h.omap();
+            for (needs[1..]) |name| sdk.option.place(only, fh.home_of(name), h.vstr("k1"));
             const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, needs[0] });
-            try testing.expectEqualStrings(one, try keylessAnswer(rec, only.items));
+            try testing.expectEqualStrings(one, try keylessAnswer(only));
             std.debug.print("keyless: 401 with {s} set names {s}\n", .{ try std.mem.join(h.A(), " and ", needs[1..]), needs[0] });
         }
     }
+    const off = h.jo(&.{.{ "auth", fh.auth_off() }});
     if (needs.len > 0) {
-        try testing.expectEqualStrings(bare ++ ": auth is switched off for this client", try keylessAnswer(rec, &.{.{ "auth", fh.auth_off() }}));
+        try testing.expectEqualStrings(bare ++ ": auth is switched off for this client", try keylessAnswer(off));
         std.debug.print("keyless: 401 with auth off says so\n", .{});
     }
-    var keyed_opts: std.ArrayList(h.Pair) = .empty;
-    if (needs.len == 0) {
-        if (sdk.option.slot_id(firstScheme(), null)) |id| try keyed_opts.append(h.A(), .{ fh.id_home(id), h.vstr("k1") });
-    }
-    for (needs) |name| try keyed_opts.append(h.A(), .{ fh.home_of(name), h.vstr("k1") });
-    const keyed = try keylessAnswer(rec, keyed_opts.items);
+    const keyed = try keylessAnswer(firstKeys("k1"));
     try testing.expectEqualStrings(bare, keyed);
     std.debug.print("keyless: 401 with a credential reads {s}\n", .{keyed});
     if (required.len > 0) return;
 
-    // The caller's own header under the scheme's name, in lower case and with its
-    // first letter upper case: it goes out where the client places no credential
-    // and gives way to the one it places, one header either way, and the refusal
-    // names no option. A set of several schemes has no one name.
+    // What the caller sets under the scheme's name goes out where the client
+    // places no credential and gives way to the one it places, once either way,
+    // and the refusal names no option. A set of several schemes has no one name.
     const first = firstSet();
-    const lone = first != .object or 1 == fh.schemes_of(first).len;
-    const declared_auth = if (first == .object) h.getp(fh.schemes_of(first)[0], "auth") else h.vnull();
-    const auth = if (declared_auth == .object) declared_auth else h.getp(options, "auth");
-    // The config omits the name where it is the default.
-    const declared: []const u8 = h.get_str(auth, "name") orelse "";
-    const name: []const u8 = if (declared.len == 0 and needs.len > 0) "authorization" else declared;
-    const where_in: []const u8 = h.get_str(auth, "in") orelse "";
-    if (!lone or !(where_in.len == 0 or std.mem.eql(u8, where_in, "header")) or name.len == 0) {
-        std.debug.print("keyless: 401 with the caller's own header: none, the scheme places no header\n", .{});
+    const scheme = if (first == .object) fh.schemes_of(first)[0] else h.jo(&.{.{ "auth", h.getp(options, "auth") }});
+    const unnamed = 0 == (h.get_str(h.getp(scheme, "auth"), "name") orelse "").len;
+    if (1 < fh.schemes_of(first).len or (unnamed and 0 == needs.len)) {
+        std.debug.print("keyless: 401 with the caller's own credential: none, the first set has no one name\n", .{});
         return;
     }
-    const off = [_]h.Pair{.{ "auth", fh.auth_off() }};
     var sent: usize = 0;
     var replaced: usize = 0;
-    var read: usize = 0;
-    for (spellings(name)) |own| {
-        for ([_][]const h.Pair{ &.{}, &off, keyed_opts.items }, [_]bool{ false, false, true }) |way, holds| {
-            var extra: std.ArrayList(h.Pair) = .empty;
-            try extra.appendSlice(h.A(), way);
-            try extra.append(h.A(), .{ "headers", oneHeader(own, "OWN01") });
-            const said = try keylessAnswer(rec, extra.items);
-            const went = sentHeader(rec.given, name);
-            const theirs = std.mem.eql(u8, went.value, "OWN01");
-            if (1 != went.count or holds == theirs) std.debug.print("{s}: {s}\n", .{ own, h.stringify(rec.given) });
-            try testing.expectEqual(@as(usize, 1), went.count);
-            try testing.expect(holds != theirs);
-            try testing.expectEqualStrings(bare, said);
-            if (holds) replaced += 1 else sent += 1;
-            read += 1;
+    for (fh.ways(scheme, "OWN01")) |way| {
+        for ([_]Value{ h.omap(), off, firstKeys("k1") }, [_]bool{ false, false, true }) |given, holds| {
+            const got = try answer401(over(given, &.{way}), scheme, h.omap());
+            if (holds) {
+                try expectOne(got.wire, scheme, "OWN01");
+                replaced += 1;
+            } else {
+                try expectCarried(got.wire, scheme, "OWN01");
+                sent += 1;
+            }
+            try testing.expectEqualStrings(bare, got.said);
         }
     }
-    std.debug.print("keyless: 401 with the caller's own header: sent {d}, replaced {d}, bare {d}\n", .{ sent, replaced, read });
+    std.debug.print("keyless: 401 with the caller's own {s}: sent {d}, replaced {d}, bare {d}\n", .{ fh.sent_at(scheme).where, sent, replaced, sent + replaced });
 }
 
-// auth.name moves the credential of a set of one scheme. The caller's header
+// auth.name moves the credential of a set of one scheme. What the caller sets
 // under either name goes out where the client places none, and is a value to
 // clean; both names give way to a credential the client places.
-test "construction keyless: a caller's header under a renamed credential" {
-    const declared = declaredHeaders(firstSet());
+test "construction keyless: what a caller sets under a renamed credential" {
+    const placing = fh.placers(firstSet());
     const options = fh.at_home(h.getp(sdk.make_config(), "options"));
-    if (1 != fh.schemes_of(firstSet()).len or 0 == declared.len or fh.credentialed(options)) {
-        std.debug.print("renamed: skipped, the first set of this SDK places no one header a client could rename\n", .{});
+    if (1 != fh.schemes_of(firstSet()).len or 0 == placing.len or fh.credentialed(options)) {
+        std.debug.print("renamed: skipped, the first set of this SDK places no one credential a client could rename\n", .{});
         return error.SkipZigTest;
     }
     if (try keylessResolved()) return error.SkipZigTest;
     const renamed = "X-App-Id";
-    const both = spellings(declared[0]) ++ spellings(renamed);
+    const name = h.Pair{ fh.id_home("auth.name"), h.vstr(renamed) };
+    const where = fh.sent_at(placing[0]).where;
+    const moved = fh.scheme_at(where, renamed);
     var sent: usize = 0;
     var replaced: usize = 0;
-    for (both) |own| {
-        const given = h.jo(&.{.{ "headers", oneHeader(own, "RENAMED01") }});
-        sdk.option.place(given, fh.id_home("auth.name"), h.vstr(renamed));
-        for ([_]bool{ false, true }) |active| {
-            if (active and 0 < firstRequired().len) continue;
-            const opts = h.clone(given);
-            if (!active) sdk.option.place(opts, fh.id_home("auth.active"), h.vbool(false));
-            const out = try sentWith(opts, h.vnull());
-            var held: std.ArrayList([]const u8) = .empty;
-            for (h.items_vec(out.headers)) |kv| {
-                if (std.mem.indexOf(u8, h.stringify(kv.v), "RENAMED01") != null) try held.append(h.A(), kv.k);
+    for ([_]Value{ placing[0], moved }) |scheme| {
+        for (fh.ways(scheme, "RENAMED01")) |way| {
+            for ([_]bool{ false, true }) |active| {
+                if (active and 0 < firstRequired().len) continue;
+                const given = over(h.omap(), &.{ way, name });
+                if (!active) sdk.option.place(given, fh.id_home("auth.active"), h.vbool(false));
+                const kept = try answer401(given, scheme, h.omap());
+                try expectCarried(kept.wire, scheme, "RENAMED01");
+                try expectRegistered(kept.client, "RENAMED01");
+                sent += 1;
             }
-            try testing.expectEqualStrings(own, try std.mem.join(h.A(), ", ", held.items));
-            const cleaned = sdk.utilmod.clean_str_util(out.client.get_root_ctx(), "RENAMED01");
-            if (std.mem.eql(u8, cleaned, "RENAMED01")) std.debug.print("{s} went out unregistered\n", .{own});
-            try testing.expect(null == std.mem.indexOf(u8, cleaned, "RENAMED01"));
-            sent += 1;
+            const gave = try answer401(over(firstKeys("KEYED01"), &.{ way, name }), scheme, h.omap());
+            try expectOne(gave.wire, moved, "RENAMED01");
+            replaced += 1;
         }
-        for (firstNeeds()) |at| sdk.option.place(given, fh.home_of(at), h.vstr("KEYED01"));
-        const out = try sentWith(given, h.vnull());
-        const text = h.stringify(out.headers);
-        if (std.mem.indexOf(u8, text, "RENAMED01") != null) std.debug.print("{s} went out beside the credential: {s}\n", .{ own, text });
-        try testing.expect(null == std.mem.indexOf(u8, text, "RENAMED01"));
-        try testing.expectEqual(@as(usize, 1), sentHeader(out.headers, renamed).count);
-        replaced += 1;
     }
-    std.debug.print("renamed: the caller's header went out {d} time(s) and gave way {d} time(s)\n", .{ sent, replaced });
+    std.debug.print("renamed: the caller's {s} went out {d} time(s) and gave way {d} time(s)\n", .{ where, sent, replaced });
 }
 
 // A client's header replaces the default of the same name, so one goes out.
 test "construction keyless: a client's header replaces a default whatever its case" {
     const defaults = h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "headers");
     for (h.keysof_vec(defaults)) |name| {
-        for (spellings(name)) |own| {
-            const opts = h.jo(&.{ .{ "auth", fh.auth_off() }, .{ "headers", oneHeader(own, "CLIENT01") } });
-            const out = try sentWith(opts, h.vnull());
-            const went = sentHeader(out.headers, name);
-            if (1 != went.count) std.debug.print("{s}: {s}\n", .{ own, h.stringify(out.headers) });
-            try testing.expectEqual(@as(usize, 1), went.count);
-            try testing.expectEqualStrings("CLIENT01", went.value);
+        const scheme = fh.scheme_at("header", name);
+        for (fh.ways(scheme, "CLIENT01")) |way| {
+            const out = try directly(h.jo(&.{ .{ "auth", fh.auth_off() }, way }), &.{});
+            try expectCarried(out.wire, scheme, "CLIENT01");
         }
     }
 }
 
-// A direct call's headers replace the client's of the same name, and the credential
-// it would send there, so one goes out.
-test "construction keyless: a direct call's header replaces the client's whatever its case" {
-    const declared = declaredHeaders(firstSet());
-    const lone = 0 < declared.len and 1 == fh.schemes_of(firstSet()).len;
-    const own = if (0 < declared.len) declared[0] else "x-probe-b";
-    for ([_][]const u8{ "x-probe-a", own, own }, 0..) |name, at| {
-        if (2 == at and !lone) continue;
-        const both = spellings(name);
-        for ([_]usize{ 0, 1 }) |i| {
-            const opts = h.jo(&.{.{ "headers", oneHeader(both[i], "CLIENT01") }});
-            if (2 > at) h.setp(opts, "auth", fh.auth_off());
-            if (2 == at) for (firstNeeds()) |need| sdk.option.place(opts, fh.home_of(need), h.vstr("KEYED01"));
-            const out = try sentWith(opts, oneHeader(both[1 - i], "CALL01"));
-            const went = sentHeader(out.headers, name);
-            if (1 != went.count) std.debug.print("{s} over {s}: {s}\n", .{ both[1 - i], both[i], h.stringify(out.headers) });
-            try testing.expectEqual(@as(usize, 1), went.count);
-            try testing.expectEqualStrings("CALL01", went.value);
+// What a call passes under a name, itself or as its operation's argument, goes
+// out in place of the client's and of the credential, and the call is not changed.
+test "construction keyless: what a call passes replaces the client's whatever a header's case" {
+    const placing = fh.placers(firstSet());
+    const lone = 1 == fh.schemes_of(firstSet()).len;
+    const own = if (0 < placing.len) placing[0] else h.vnull();
+    var sent: usize = 0;
+    for ([_]Value{ fh.scheme_at("header", "x-probe-a"), own, own }, 0..) |scheme, at| {
+        if (scheme != .object or (2 == at and !lone)) continue;
+        const options = if (2 == at) firstKeys("KEYED01") else h.jo(&.{.{ "auth", fh.auth_off() }});
+        const name = fh.sent_at(scheme).name;
+        const clients = fh.ways(scheme, "CLIENT01");
+        var calls: std.ArrayList(h.Pair) = .empty;
+        if (std.mem.eql(u8, fh.sent_at(scheme).where, "query")) {
+            const path = try std.fmt.allocPrint(h.A(), "/probe?{s}=CALL01", .{name});
+            try calls.append(h.A(), .{ "query", h.jo(&.{.{ name, h.vstr("CALL01") }}) });
+            try calls.append(h.A(), .{ "path", h.vstr(path) });
+        } else {
+            const spelled = fh.ways(scheme, "CALL01");
+            for (0..spelled.len) |i| try calls.append(h.A(), spelled[spelled.len - 1 - i]);
+        }
+        for (calls.items, 0..) |call, i| {
+            const given = over(options, &.{clients[i % clients.len]});
+            const passed = h.stringify(call[1]);
+            const out = try directly(given, &.{call});
+            try expectCarried(out.wire, scheme, "CALL01");
+            try testing.expectEqualStrings(passed, h.stringify(call[1]));
+            if (0 < at) try expectRegistered(out.client, "CALL01");
+            const argued = try answer401(given, scheme, h.jo(&.{.{ name, h.vstr("CALL01") }}));
+            try expectCarried(argued.wire, scheme, "CALL01");
+            sent += 2;
         }
     }
+    std.debug.print("call: what a call passed went out {d} time(s)\n", .{sent});
 }
 
 // ---- sets of schemes ----------------------------------------------------------
@@ -1641,70 +1748,6 @@ test "construction sets: a set of several schemes takes no auth.name or auth.pre
     std.debug.print("sets: refused auth.name and auth.prefix for {d} set(s) of several schemes\n", .{several});
 }
 
-// A client of these options, and what one direct call of it carried.
-const Direct = struct { client: *sdk.SDK, wire: Value, headers: Value };
-
-fn sentWith(options: Value, headers: Value) !Direct {
-    const rec = h.A().create(KeylessFetch) catch unreachable;
-    rec.* = .{ .calls = .empty };
-    const given = if (options == .object) h.clone(options) else h.omap();
-    sdk.option.place(given, fh.id_home("base"), h.vstr(KEYLESS_BASE));
-    h.setp(given, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), KeylessFetch.call) }}));
-    const client = switch (sdk.SDK.new(fh.at_path(given))) {
-        .ok => |c| c,
-        .err => |e| {
-            std.debug.print("{s}: {s}\n", .{ e.code, e.msg });
-            return error.SetClientRefused;
-        },
-    };
-    const args = h.jo(&.{ .{ "path", h.vstr("/probe") }, .{ "method", h.vstr("GET") } });
-    if (headers == .object) h.setp(args, "headers", headers);
-    const res = client.direct(args);
-    if (!h.veq(h.getp(res, "ok"), h.vbool(true))) std.debug.print("the request failed: {s}\n", .{h.stringify(h.getp(res, "err"))});
-    try testing.expect(h.veq(h.getp(res, "ok"), h.vbool(true)) and 1 == rec.calls.items.len);
-    const call = rec.calls.items[0];
-    const went = h.getp(h.get_elem(call, h.vnum(1), h.vnull()), "headers");
-    return .{
-        .client = client,
-        .wire = h.jo(&.{ .{ "url", h.get_elem(call, h.vnum(0), h.vnull()) }, .{ "headers", went } }),
-        .headers = went,
-    };
-}
-
-// What one request carries under a scheme, where that scheme places it.
-fn carried(gpa: std.mem.Allocator, wire: Value, scheme: Value) !?[]u8 {
-    const auth = h.getp(scheme, "auth");
-    const where = fh.placement(auth);
-    const name = h.get_str(auth, "name") orelse "Authorization";
-    const headers = h.getp(wire, "headers");
-    var scratch = std.heap.ArenaAllocator.init(gpa);
-    defer scratch.deinit();
-    const a = scratch.allocator();
-    var found: std.ArrayList([]const u8) = .empty;
-    if (std.mem.eql(u8, where, "query")) {
-        const url = h.get_str(wire, "url") orelse "";
-        if (std.mem.indexOfScalar(u8, url, '?')) |at| {
-            var pairs = std.mem.splitScalar(u8, url[at + 1 ..], '&');
-            while (pairs.next()) |pair| {
-                const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
-                if (!std.mem.eql(u8, std.Uri.percentDecodeInPlace(try a.dupe(u8, pair[0..eq])), name)) continue;
-                try found.append(a, std.Uri.percentDecodeInPlace(try a.dupe(u8, pair[@min(eq + 1, pair.len)..])));
-            }
-        }
-    } else if (std.mem.eql(u8, where, "cookie")) {
-        var pieces = std.mem.splitScalar(u8, sentHeader(headers, "cookie").value, ';');
-        while (pieces.next()) |piece| {
-            const pair = std.mem.trim(u8, piece, &std.ascii.whitespace);
-            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
-            if (std.mem.eql(u8, pair[0..eq], name)) try found.append(a, pair[@min(eq + 1, pair.len)..]);
-        }
-    } else {
-        const sent = sentHeader(headers, name);
-        if (0 < sent.count) try found.append(a, sent.value);
-    }
-    return if (0 == found.items.len) null else try std.mem.join(gpa, ", ", found.items);
-}
-
 fn formed(gpa: std.mem.Allocator, scheme: Value, value: []const u8) ![]u8 {
     const auth = h.getp(scheme, "auth");
     const prefix: []const u8 = if (std.mem.eql(u8, fh.placement(auth), "header")) (h.get_str(auth, "prefix") orelse "") else "";
@@ -1747,7 +1790,7 @@ test "construction sets: a set of several schemes places each credential where i
         try ways.append(gpa, withScheme(keys, setName(set)));
         if (std.mem.eql(u8, setName(set), try chose(keys))) try ways.append(gpa, keys);
         for (ways.items) |options| {
-            const wire = (try sentWith(quietly(options), h.vnull())).wire;
+            const wire = (try directly(quietly(options), &.{})).wire;
             for (schemes, own) |scheme, pair| {
                 var joined: [64]u8 = undefined;
                 var encoded: [128]u8 = undefined;
@@ -1757,8 +1800,7 @@ test "construction sets: a set of several schemes places each credential where i
                     pair[0];
                 const want = try formed(gpa, scheme, value);
                 defer gpa.free(want);
-                const got = try carried(gpa, wire, scheme);
-                defer if (got) |g| gpa.free(g);
+                const got = carried(wire, scheme);
                 if (got == null or !std.mem.eql(u8, want, got.?)) std.debug.print("{s}: {s}: {s}\n", .{ setName(set), h.get_str(scheme, "name") orelse "", h.stringify(wire) });
                 try testing.expectEqualStrings(want, got orelse "");
                 count += 1;
@@ -1768,80 +1810,24 @@ test "construction sets: a set of several schemes places each credential where i
     std.debug.print("sets: placed {d} credential(s) of {d} set(s) of several schemes, each where its scheme declares it\n", .{ count, several.items.len });
 }
 
-// The message of a request the server refused as unauthorized, and the headers
-// it carried, for a client of these options.
-const Refusal = struct { said: []const u8, headers: Value };
-
-fn answer401(options: Value) !Refusal {
-    const rec = h.A().create(Keyless401Fetch) catch unreachable;
-    rec.* = .{ .given = h.vnull() };
-    const given = if (options == .object) h.clone(options) else h.omap();
-    sdk.option.place(given, fh.id_home("base"), h.vstr(KEYLESS_BASE));
-    h.setp(given, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), Keyless401Fetch.call) }}));
-    const client = switch (sdk.SDK.new(fh.at_path(given))) {
-        .ok => |c| c,
-        .err => |e| {
-            std.debug.print("a client for the 401 was refused: {s}: {s}\n", .{ e.code, e.msg });
-            return error.SetClientRefused;
-        },
-    };
-    const utility = client.get_utility();
-    const ctx = utility.make_context(sdk.CtxSpec{
-        .opname = "list",
-        .point = h.jo(&.{
-            .{ "parts", h.olist() },
-            .{ "args", h.jo(&.{.{ "params", h.olist() }}) },
-            .{ "params", h.olist() },
-            .{ "alias", h.omap() },
-            .{ "transform", h.omap() },
-        }),
-    }, client.get_root_ctx());
-    _ = try utility.make_spec(ctx);
-    _ = try utility.make_request(ctx);
-    _ = try utility.make_response(ctx);
-    const res = ctx.result orelse return error.SetNoResult;
-    const e = res.err orelse return error.SetNoError;
-    try testing.expectEqual(@as(i64, 401), res.status);
-    return .{ .said = e.msg, .headers = rec.given };
+// The refused request of a client of a set, with what the caller set beside its options.
+fn callerBeside(set: Value, scheme: Value, way: h.Pair, keys: Value) !Asked {
+    return answer401(over(withScheme(keys, setName(set)), &.{way}), scheme, h.omap());
 }
 
-// The message of a request by a client of a set, the caller's header beside
-// its options, and what that request carried.
-fn callerBeside(set: Value, own: []const u8, keys: Value) !Refusal {
-    const given = withScheme(keys, setName(set));
-    h.setp(given, "headers", oneHeader(own, "CALLER01"));
-    return answer401(given);
-}
-
-fn expectCaller(set: Value, own: []const u8, out: Refusal) !void {
-    const went = sentHeader(out.headers, own);
-    if (1 != went.count or !std.mem.eql(u8, "CALLER01", went.value)) std.debug.print("{s}: {s}: {s}\n", .{ setName(set), own, h.stringify(out.headers) });
-    try testing.expectEqual(@as(usize, 1), went.count);
-    try testing.expectEqualStrings("CALLER01", went.value);
-}
-
-fn shareHeader(ours: []const []const u8, others: []const []const u8) bool {
-    for (ours) |name| {
-        for (others) |other| {
-            if (std.ascii.eqlIgnoreCase(name, other)) return true;
-        }
-    }
-    return false;
-}
-
-// In a set of several, the caller's header stands in for the scheme it names
+// In a set of several, what the caller sets stands in for the scheme it names
 // and goes out beside the credentials of the others. Under the first set's
 // name it gives way to another set, and goes out where that one sends nothing.
-test "construction sets: a caller's header beside a set" {
-    const first = declaredHeaders(firstSet());
+test "construction sets: what a caller sets beside a set" {
+    const first = fh.placers(firstSet());
     var several: std.ArrayList(Value) = .empty;
     var others: std.ArrayList(Value) = .empty;
     for (fh.sets()) |set| {
         if (0 < setCredential(set).len or !placesEach(set)) continue;
         if (1 < fh.schemes_of(set).len) try several.append(h.A(), set);
-        if (0 < first.len and !shareHeader(first, declaredHeaders(set))) try others.append(h.A(), set);
+        if (0 < first.len and !fh.shares_name(first, fh.schemes_of(set))) try others.append(h.A(), set);
     }
-    if (0 == several.items.len + others.items.len) return setSkip("no set of this SDK leaves a header for the caller to set");
+    if (0 == several.items.len + others.items.len) return setSkip("no set of this SDK leaves a name for the caller to set");
     if (try keylessResolved()) return error.SkipZigTest;
     var beside: usize = 0;
     var dropped: usize = 0;
@@ -1849,19 +1835,16 @@ test "construction sets: a caller's header beside a set" {
     for (several.items) |set| {
         const schemes = fh.schemes_of(set);
         for (schemes, 0..) |scheme, i| {
-            const name = declaredHeader(scheme);
-            if (0 == name.len) continue;
             const keys = h.omap();
             for (schemes, 0..) |other, j| {
                 if (i == j) continue;
                 for (fh.slot_ids(other)) |id| sdk.option.place(keys, fh.id_home(id), h.vstr("SETKEY01"));
             }
-            for (spellings(name)) |own| {
-                const out = try callerBeside(set, own, keys);
-                try expectCaller(set, own, out);
+            for (fh.ways(scheme, "CALLER01")) |way| {
+                const out = try callerBeside(set, scheme, way, keys);
+                try expectCarried(out.wire, scheme, "CALLER01");
                 for (schemes, 0..) |other, j| {
-                    const theirs = declaredHeader(other);
-                    if (i != j and 0 < theirs.len) try testing.expectEqual(@as(usize, 1), sentHeader(out.headers, theirs).count);
+                    if (i != j) try expectCarried(out.wire, other, carried(out.wire, other) orelse "a credential of its own");
                 }
                 try testing.expectEqualStrings("request: 401: Unauthorized", out.said);
                 beside += 1;
@@ -1869,23 +1852,25 @@ test "construction sets: a caller's header beside a set" {
         }
     }
     for (others.items) |set| {
-        for (first) |name| {
-            for (spellings(name)) |own| {
-                const out = try callerBeside(set, own, keysOf(set));
-                try testing.expectEqual(@as(usize, 0), sentHeader(out.headers, own).count);
+        for (first) |scheme| {
+            for (fh.ways(scheme, "CALLER01")) |way| {
+                const gave = try callerBeside(set, scheme, way, keysOf(set));
+                if (carried(gave.wire, scheme) != null) std.debug.print("{s}: {s}\n", .{ setName(set), h.stringify(gave.wire) });
+                try testing.expect(null == carried(gave.wire, scheme));
                 dropped += 1;
-                try expectCaller(set, own, try callerBeside(set, own, h.omap()));
+                const alone = try callerBeside(set, scheme, way, h.omap());
+                try expectCarried(alone.wire, scheme, "CALLER01");
                 kept += 1;
             }
         }
     }
-    std.debug.print("sets: the caller's header went out beside {d} credential(s), gave way to {d} other set(s), and went out for {d} that sent none\n", .{ beside, dropped, kept });
+    std.debug.print("sets: the caller's credential went out beside {d} credential(s), gave way to {d} other set(s), and went out for {d} that sent none\n", .{ beside, dropped, kept });
 }
 
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
-// The caller's own header under the scheme's name goes out in its place.
+// What the caller sets under the scheme's name goes out in its place.
 test "construction sets: a 401 names the feature a set needs that is off" {
     var stood: usize = 0;
     var answered: usize = 0;
@@ -1915,7 +1900,7 @@ test "construction sets: a 401 names the feature a set needs that is off" {
             refused += 1;
             continue;
         }
-        const said = (try answer401(given)).said;
+        const said = try keylessAnswer(given);
         for (fh.schemes_of(set)) |s| {
             const feature = h.get_str(s, "feature") orelse continue;
             const words = try std.fmt.allocPrint(h.A(), "the {s} feature is not active", .{feature});
@@ -1924,17 +1909,18 @@ test "construction sets: a 401 names the feature a set needs that is off" {
         }
         answered += 1;
         const only = fh.schemes_of(set)[0];
-        const name = if (signs) h.get_str(h.getp(only, "hmac"), "header") orelse "" else declaredHeader(only);
-        if (1 != fh.schemes_of(set).len or 0 == name.len) continue;
-        for (spellings(name)) |own| {
-            const out = try callerBeside(set, own, options);
-            try expectCaller(set, own, out);
+        const signer = h.get_str(h.getp(only, "hmac"), "header") orelse "";
+        if (1 != fh.schemes_of(set).len or (signs and 0 == signer.len)) continue;
+        const sender = if (signs) fh.scheme_at("header", signer) else only;
+        for (fh.ways(sender, "CALLER01")) |way| {
+            const out = try callerBeside(set, sender, way, options);
+            try expectCarried(out.wire, sender, "CALLER01");
             try testing.expectEqualStrings("request: 401: Unauthorized", out.said);
             stood += 1;
         }
     }
     if (0 == needing) return setSkip("no set of this SDK needs a feature");
-    std.debug.print("features: {d} set(s) constructed with a feature off and a 401 named it, {d} refused, the caller's header sent for one on {d} request(s)\n", .{ answered, refused, stood });
+    std.debug.print("features: {d} set(s) constructed with a feature off and a 401 named it, {d} refused, the caller's credential sent for one on {d} request(s)\n", .{ answered, refused, stood });
 }
 
 // Each option the model moved, retired or finds unused: set where it was, or

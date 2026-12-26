@@ -28,6 +28,13 @@ pub(crate) fn placeholders(text: &str) -> Vec<String> {
     out
 }
 
+// A URL's or a path's route, its query with the ?, and its fragment with the #.
+pub(crate) fn part_url(url: &str) -> (&str, &str, &str) {
+    let (bare, fragment) = url.split_at(url.find('#').unwrap_or(url.len()));
+    let (route, query) = bare.split_at(bare.find('?').unwrap_or(bare.len()));
+    (route, query, fragment)
+}
+
 pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
     let spec = ctx.spec.borrow().clone().ok_or_else(|| {
         ctx.make_error("url_no_spec", "Expected context spec property to be defined.")
@@ -50,17 +57,18 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
     };
 
     let suffixless = suffix.is_empty();
-    let path_slash = path.ends_with('/');
-    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    // join merges the // in a path's own query or a followed link; with no origin before it, a leading // names a host.
+    let route = part_url(&path).0;
+    let mut tail = path[route.len()..].to_string();
     let mut url = if followed {
-        let path = path.strip_prefix('/').unwrap_or(&path);
-        format!("{}/{}", base, if base.is_empty() { path.trim_start_matches('/') } else { path })
+        let route = route.strip_prefix('/').unwrap_or(route);
+        format!("{}/{}", base, if base.is_empty() { route.trim_start_matches('/') } else { route })
     } else {
         vs::join(
             &Value::list(vec![
                 Value::str(base.clone()),
                 Value::str(prefix),
-                Value::str(path),
+                Value::str(route),
                 Value::str(suffix),
             ]),
             Some("/"),
@@ -72,8 +80,8 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
     // A followed link keeps its own ending, whatever the route's.
     let orig_slash = !followed && matches!(getp(&ctx.point.borrow().clone(), "orig"),
-        Value::Str(orig) if orig.ends_with('/'));
-    if (orig_slash || path_slash) && suffixless && !url.ends_with('/') {
+        Value::Str(orig) if part_url(&orig).0.ends_with('/'));
+    if (orig_slash || route.ends_with('/')) && suffixless && !url.ends_with('/') {
         url.push('/');
     }
     if let Some(authority) = url.find("://") {
@@ -106,6 +114,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
                 let pat = format!("\\{{{}\\}}", vs::esc_re(&Value::str(key.clone())));
                 let sub = vs::esc_url(&Value::str(text));
                 url = vs::re_replace(&pat, &url, &sub);
+                tail = vs::re_replace(&pat, &tail, &sub);
                 setp(&resmatch, &key, val);
             }
         }
@@ -113,7 +122,8 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 
     // A placeholder left in the route would send the request to the wrong route.
     // The base's own placeholders are server variables, resolved with the options.
-    let unfilled = placeholders(url.strip_prefix(base.trim_end_matches('/')).unwrap_or(url.as_str()));
+    let filled = url.strip_prefix(base.trim_end_matches('/')).unwrap_or(url.as_str());
+    let unfilled = placeholders(&format!("{}{}", filled, tail));
     if !unfilled.is_empty() {
         return Err(ctx.make_error(
             "url_param_missing",
@@ -122,7 +132,15 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
     }
 
     // Append query string from spec.query.
-    let mut qsep = "?";
+    let (_, own, fragment) = part_url(&tail);
+    url.push_str(own);
+    let mut qsep = if own.is_empty() {
+        "?"
+    } else if own.ends_with(|c| matches!(c, '?' | '&')) {
+        ""
+    } else {
+        "&"
+    };
     let point = ctx.point.borrow().clone();
     if let Value::Map(qm) = &query {
         let entries: Vec<(String, Value)> = qm
@@ -146,6 +164,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 
     result.borrow_mut().resmatch = resmatch;
 
+    url.push_str(fragment);
     Ok(url)
 }
 

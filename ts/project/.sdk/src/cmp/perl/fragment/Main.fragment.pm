@@ -197,6 +197,9 @@ sub prepare {
     'opname' => 'prepare',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
+  $ctx->{out}{direct} = {
+    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
+  };
 
   my $path = ProjectNameHelpers::gp($fetchargs, 'path');
   $path = '' unless defined $path && !ref $path;
@@ -212,8 +215,7 @@ sub prepare {
   }
   my $params = ProjectNameUtilities::direct_params($ctx, $path,
     ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'params')));
-  my $query = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'query')) || {};
+  my $query = { %{ ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'query')) || {} } };
   my $headers = $utility->{prepare_headers}->($ctx);
 
   my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
@@ -299,6 +301,9 @@ sub _raw_request {
     'opname' => 'direct',
     'ctrl' => ProjectNameUtilities::direct_ctrl($fetchargs),
   }, $self->{_rootctx});
+  $ctx->{out}{direct} = {
+    'query' => ProjectNameHelpers::gp($fetchargs, 'query'), 'path' => ProjectNameHelpers::gp($fetchargs, 'path'),
+  };
 
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);

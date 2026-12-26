@@ -76,7 +76,7 @@ Value encodeBody(CtxPtr ctx, const std::string& kind, const Value& data) {
 // declare it.
 Value undeclaredBody(const CtxPtr& ctx, const Value& body) {
   if (!Struct::isempty(body)) return body;
-  if (ctx->spec && !holds(ownHeaders(ctx), "content-type")) {
+  if (ctx->spec && !holds(ownNames(ctx), placed("header", "content-type"))) {
     dropHeaders(ctx->spec->headers, {"content-type"});
   }
   return Value::undef();

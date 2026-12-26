@@ -55,7 +55,8 @@ class ProjectNamePrepareBody
         if (!\Voxgig\Struct\Struct::isempty($body)) {
             return $body;
         }
-        if (null !== $ctx->spec && !in_array('content-type', ProjectNamePrepareHeaders::ownHeaders($ctx), true)) {
+        $type = ProjectNamePrepareHeaders::placed('header', 'content-type');
+        if (null !== $ctx->spec && !in_array($type, ProjectNamePrepareHeaders::ownNames($ctx), true)) {
             ProjectNamePrepareHeaders::dropHeaders($ctx->spec->headers, ['content-type']);
         }
         return null;

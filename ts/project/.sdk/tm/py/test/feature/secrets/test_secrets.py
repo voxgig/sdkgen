@@ -1339,16 +1339,49 @@ def spellings(name):
     return [name.lower(), name[:1].upper() + name[1:].lower()]
 
 
+def where_of(scheme):
+    return (scheme.get("auth") or {}).get("in") or "header"
+
+
+def name_of(scheme):
+    return str((scheme.get("auth") or {}).get("name") or "Authorization")
+
+
+def ways(scheme, value):
+    """The options that set a value under a scheme's name for every call: a header
+    or a cookie, in each spelling of the header, or a parameter's default."""
+    where, name = where_of(scheme), name_of(scheme)
+    if "query" == where:
+        return [{"params": {name: value}}]
+    if "cookie" == where:
+        name, value = "cookie", "theme=dark; " + name + "=" + value
+    return [{"headers": {own: value}} for own in spellings(name)]
+
+
+def operate(sdk, scheme, match=None):
+    """An operation that declares the scheme's name as an argument, which its match
+    gives or not, through the steps it takes to its response."""
+    utility = sdk._utility
+    where, name = where_of(scheme), name_of(scheme)
+    args = {"params": [], where: [{"name": name, "orig": name, "kind": where}]}
+    ctx = utility.make_context({
+        "opname": "load",
+        "point": {"parts": ["thing"], "args": args, "params": [], "alias": {}, "transform": {}},
+        "reqmatch": match,
+    }, sdk.get_root_ctx())
+    utility.feature_hook(ctx, "PreSpec")
+    for step in (utility.make_spec, utility.make_request):
+        _, err = step(ctx)
+        if err is not None:
+            raise err
+
+
 @keying
 @placing
-class TestSecretsBesideACallersHeader(unittest.TestCase):
-    """The caller's own header under the credential's name. One that a call
-    passes is kept, and one of the client's headers option gives way to a
-    credential the client holds. A query or cookie credential has no header to
-    set."""
+class TestSecretsBesideACredentialTheCallerSet(unittest.TestCase):
 
     BASE = "http://own.test/api"
-    OWNED = spellings(CREDNAME) if "header" == CREDIN else []
+    OWNED = {"auth": {"in": CREDIN, "name": CREDNAME}}
     seen = {"own": 0, "kept": 0, "sent": 0, "replaced": 0}
 
     def setUp(self):
@@ -1360,9 +1393,9 @@ class TestSecretsBesideACallersHeader(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         seen = cls.seen
-        print("secrets: the call's own header kept on %d of %d request(s)" % (seen["kept"], seen["own"]))
-        print("secrets: the client's header sent on %d request(s), replaced on %d" %
-              (seen["sent"], seen["replaced"]))
+        print("secrets: the call's own %s kept on %d of %d request(s)" % (CREDIN, seen["kept"], seen["own"]))
+        print("secrets: the client's %s sent on %d request(s), replaced on %d" %
+              (CREDIN, seen["sent"], seen["replaced"]))
 
     def _chained(self, state):
         """The key as the client's option with the feature off, or the feature on
@@ -1379,53 +1412,44 @@ class TestSecretsBesideACallersHeader(unittest.TestCase):
     def _ownsdk(self, stub, sdkopts):
         return secrets_sdk(dict(sdkopts, base=self.BASE, system={"fetch": stub}))
 
-    def _by_argument(self, sdk, name):
-        """A call giving the header as an argument that its operation declares."""
-        utility = sdk._utility
-        ctx = utility.make_context({
-            "opname": "load",
-            "point": {"args": {"header": [{"name": "own", "orig": name}]}},
-            "reqmatch": {"own": "OWN01"},
-        }, sdk.get_root_ctx())
-        _, err = utility.fetcher(ctx, self.BASE + "/thing", {"method": "GET", "headers": {name: "OWN01"}})
-        self.assertIsNone(err)
-
-    def test_a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing(self):
-        seen = TestSecretsBesideACallersHeader.seen
+    def test_what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing(self):
+        seen = TestSecretsBesideACredentialTheCallerSet.seen
         for state in ("option", "empty", "key", "token"):
-            for name in self.OWNED:
+            for way in ways(self.OWNED, "OWN01"):
                 stub = StubFetch([401])
                 sdk = self._ownsdk(stub, self._chained(state))
-                sdk.direct({"path": "/thing", "ctrl": {"headers": {name: "OWN01"}}})
-                sdk.direct({"path": "/thing", "headers": {name: "OWN01"}})
-                self._by_argument(sdk, name)
+                calls = [{"query": {CREDNAME: "OWN01"}}, {"path": "/thing?" + CREDNAME + "=OWN01"}] \
+                    if "query" == CREDIN else [{"ctrl": way}, way]
+                for call in calls:
+                    sdk.direct(dict({"path": "/thing"}, **call))
+                operate(sdk, self.OWNED, {CREDNAME: "OWN01"})
 
                 self.assertEqual(0, len(stub.token()), state + ": a token was bought")
                 self.assertEqual(3, len(stub.api()), state + ": a refusal was retried")
                 seen["own"] += len(stub.api())
                 for call in stub.api():
-                    self.assertEqual(["OWN01"], values_of(call["headers"], name), state + ": " + name)
+                    self.assertEqual("OWN01", carried(call, self.OWNED), state + ": " + repr(way))
                     seen["kept"] += 1
 
-    def test_the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else(self):
-        seen = TestSecretsBesideACallersHeader.seen
+    def test_what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else(self):
+        seen = TestSecretsBesideACredentialTheCallerSet.seen
         for auth in ({}, {"auth": {"active": False}}):
             for state in ("option", "empty", "key", "token"):
-                for name in self.OWNED:
+                for way in ways(self.OWNED, "OWN01"):
                     stub = StubFetch([401])
-                    sdk = self._ownsdk(stub, {**auth, "headers": {name: "OWN01"}, **self._chained(state)})
-                    sdk.direct({"path": "/thing"})
+                    sdk = self._ownsdk(stub, {**auth, **way, **self._chained(state)})
+                    operate(sdk, self.OWNED)
 
                     held = not auth and "empty" != state
                     refused = held and "token" == state
-                    which = json.dumps(auth) + " " + state + ": " + name
+                    which = json.dumps(auth) + " " + state + ": " + repr(way)
                     self.assertEqual(2 if refused else 0, len(stub.token()), which)
                     self.assertEqual(2 if refused else 1, len(stub.api()), which)
                     for i, call in enumerate(stub.api()):
                         value = "OWN01" if not held else \
                             credential("ACCESS0%d" % (1 + i) if refused else "HELDKEY01",
                                        "PASS01" if "option" == state else "")
-                        self.assertEqual([value], values_of(call["headers"], name), which)
+                        self.assertEqual(value, carried(call, self.OWNED), which)
                         seen["replaced" if held else "sent"] += 1
 
 
@@ -1435,9 +1459,7 @@ SETS = shared_config().get("sets") or []
 
 def carried(fetchdef, scheme):
     """What a request carries under one scheme of a set, where that scheme places it."""
-    auth = scheme.get("auth") or {}
-    where = auth.get("in") or "header"
-    name = str(auth.get("name") or "Authorization")
+    where, name = where_of(scheme), name_of(scheme)
     url = str((fetchdef or {}).get("url") or "")
     headers = (fetchdef or {}).get("headers") or {}
     found = []
@@ -1448,12 +1470,12 @@ def carried(fetchdef, scheme):
             if name == urllib.parse.unquote(key):
                 found.append(urllib.parse.unquote(val))
     elif "cookie" == where:
-        for piece in str(headers.get("cookie") or "").split(";"):
+        for piece in ", ".join(values_of(headers, "cookie")).split(";"):
             key, _, val = piece.strip().partition("=")
             if name == key:
                 found.append(val)
-    elif name.lower() in headers:
-        found.append(str(headers[name.lower()]))
+    else:
+        found = values_of(headers, name)
     return ", ".join(found) if found else None
 
 
@@ -1506,7 +1528,7 @@ class TestSecretsSets(unittest.TestCase):
         print("secrets: %d value(s) given in code reached their own scheme, %d token request(s) "
               "carried their scheme's scope, and %d set(s) resolved in part were asked again" %
               (seen["given"], seen["scope"], seen["again"]))
-        print("secrets: the caller's header went out beside %d set(s) resolved in part, gave way to "
+        print("secrets: the caller's credential went out beside %d set(s) resolved in part, gave way to "
               "%d other set(s), and went out for %d that resolved none" %
               (seen["beside"], seen["gave"], seen["alone"]))
 
@@ -1629,36 +1651,35 @@ class TestSecretsSets(unittest.TestCase):
             os.environ.pop(env_of(id), None)
             os.environ.pop(env_of(secret), None)
 
-    # As the auth step has it for the options' own credentials: the caller's
-    # header stands in for the scheme it names, and under the first set's name
+    # As the auth step has it for the options' own credentials: what the caller
+    # sets stands in for the scheme it names, and under the first set's name
     # gives way to another set the chain resolves.
-    def test_the_callers_header_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another(self):
+    def test_what_the_caller_sets_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another(self):
         def raw(found):
             return all(x.get("kind") in RAWKINDS for x in found["scheme"]) and \
                 len({env_of(id) for id in set_ids(found)}) == len(set_ids(found))
 
         def named(scheme):
-            auth = scheme.get("auth") or {}
-            return str(auth.get("name") or "Authorization") if "header" == (auth.get("in") or "header") else ""
+            """Where a scheme sends, and under what name, whatever a header's case."""
+            where, name = where_of(scheme), name_of(scheme)
+            return where, name.lower() if "header" == where else name
 
         several = [s for s in SETS if 1 < len(s["scheme"]) and raw(s)]
-        first = [named(x) for x in (SETS[0]["scheme"] if SETS else [])
-                 if "hmac" != x.get("kind") and "" != named(x)]
-        lowered = [name.lower() for name in first]
+        first = [x for x in (SETS[0]["scheme"] if SETS else []) if "hmac" != x.get("kind")]
         others = [s for s in SETS[1:] if raw(s) and first and
-                  not any(named(x).lower() in lowered for x in s["scheme"])]
+                  not any(named(x) in [named(one) for one in first] for x in s["scheme"])]
         if not several and not others:
-            self.skipTest("no set of this SDK leaves a header for the caller to set")
+            self.skipTest("no set of this SDK leaves a name for the caller to set")
 
-        def send(found, own, ids):
+        def send(found, scheme, way, ids):
             for id in ids:
                 os.environ[env_of(id)] = "CHAINED01"
             try:
                 stub = StubFetch()
-                ProjectNameSDK(at_path(dict({
+                operate(ProjectNameSDK(at_path(dict({
                     "base": "http://set.test/api", "system": {"fetch": stub},
-                    "auth": {"scheme": found["name"]}, "headers": {own: "CALLER01"},
-                }, **envchain()))).direct({"path": "/thing"})
+                    "auth": {"scheme": found["name"]},
+                }, **dict(way, **envchain())))), scheme)
                 self.assertEqual(1, len(stub.api()), found["name"])
                 return stub.api()[0]
             finally:
@@ -1667,20 +1688,22 @@ class TestSecretsSets(unittest.TestCase):
 
         seen = TestSecretsSets.seen
         for found in several:
-            for scheme in [x for x in found["scheme"] if "" != named(x)]:
+            for scheme in found["scheme"]:
                 rest = [x for x in found["scheme"] if x is not scheme]
-                for own in spellings(named(scheme)):
-                    call = send(found, own, [id for x in rest for id in slot_ids(x)])
-                    self.assertEqual(["CALLER01"], values_of(call["headers"], own), found["name"])
+                for way in ways(scheme, "CALLER01"):
+                    call = send(found, scheme, way, [id for x in rest for id in slot_ids(x)])
+                    self.assertEqual("CALLER01", carried(call, scheme), found["name"] + ": " + repr(call))
                     for other in rest:
                         self.assertEqual(formed(other, "CHAINED01"), carried(call, other), other["name"])
                     seen["beside"] += 1
         for found in others:
-            for own in [each for name in first for each in spellings(name)]:
-                self.assertEqual([], values_of(send(found, own, set_ids(found))["headers"], own), found["name"])
-                seen["gave"] += 1
-                self.assertEqual(["CALLER01"], values_of(send(found, own, [])["headers"], own), found["name"])
-                seen["alone"] += 1
+            for scheme in first:
+                for way in ways(scheme, "CALLER01"):
+                    which = found["name"] + ": " + repr(way)
+                    self.assertIsNone(carried(send(found, scheme, way, set_ids(found)), scheme), which)
+                    seen["gave"] += 1
+                    self.assertEqual("CALLER01", carried(send(found, scheme, way, []), scheme), which)
+                    seen["alone"] += 1
 
     def test_a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange(self):
         found = next((s for s in SETS if 1 == len(s["scheme"]) and

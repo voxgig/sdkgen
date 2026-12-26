@@ -5,7 +5,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_bool, get_str, getp, setp};
 use crate::utility::binary::{bytes_body, lift_sources, BodyPlan, Lifted, PlanPart};
 use crate::utility::media::{is_raw_request, RAW_BODY};
-use crate::utility::prepare_headers::{drop_headers, own_headers};
+use crate::utility::prepare_headers::{drop_headers, own_names, placed};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -46,7 +46,7 @@ fn undeclared_body(ctx: &Rc<Context>, body: Value) -> Value {
     if !vs::is_empty(&body) {
         return body;
     }
-    if !own_headers(ctx).iter().any(|name| "content-type" == name) {
+    if !own_names(ctx).contains(&placed("header", "content-type")) {
         if let Some(spec) = ctx.spec.borrow().clone() {
             drop_headers(&spec.borrow().headers, &["content-type".to_string()]);
         }

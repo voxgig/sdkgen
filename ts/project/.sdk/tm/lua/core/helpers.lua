@@ -229,6 +229,15 @@ function helpers.call_args(ctx, kind)
 end
 
 
+-- A URL's or a path's route, its query with the ?, and its fragment with the #.
+---@param url string
+---@return string, string, string
+function helpers.part_url(url)
+  local route, query, fragment = string.match(url, "^([^?#]*)(%??[^#]*)(.*)$")
+  return route, query, fragment
+end
+
+
 -- The caller's cookie pieces with the named cookies removed: a cookie is one
 -- ;-delimited piece, whatever its value holds.
 ---@param header string
@@ -244,6 +253,61 @@ function helpers.cookie_keep(header, names)
     end
   end
   return kept
+end
+
+
+-- The form style of a cookie parameter: a list repeats the name, a map sends
+-- its own keys, and every value is percent-encoded.
+---@param wire string
+---@param val any
+---@return string
+function helpers.cookie_pair(wire, val)
+  local function esc(v)
+    return vs.escurl(vs.stringify(v))
+  end
+  local pairs_ = {}
+  if vs.islist(val) then
+    for _, item in ipairs(val) do
+      pairs_[#pairs_ + 1] = wire .. "=" .. esc(item)
+    end
+  elseif vs.ismap(val) then
+    for _, key in ipairs(vs.keysof(val)) do
+      pairs_[#pairs_ + 1] = vs.escurl(key) .. "=" .. esc(val[key])
+    end
+  else
+    pairs_[#pairs_ + 1] = wire .. "=" .. esc(val)
+  end
+  return table.concat(pairs_, "; ")
+end
+
+
+-- The cookies these headers send, however the header is spelled, less the named ones.
+---@param headers any
+---@param names string[]
+---@return string[]
+function helpers.sent_cookies(headers, names)
+  local out, less = {}, {}
+  for _, name in ipairs(names) do
+    less[name] = true
+  end
+  for _, key in ipairs(type(headers) == "table" and vs.keysof(headers) or {}) do
+    if helpers.fold(key) == "cookie" and type(headers[key]) == "string" then
+      for _, cookie in ipairs(helpers.cookie_keep(headers[key], less)) do
+        out[#out + 1] = cookie
+      end
+    end
+  end
+  return out
+end
+
+
+---@param headers table
+---@param cookies string[]
+function helpers.set_cookies(headers, cookies)
+  helpers.drop_headers(headers, { "cookie" })
+  if #cookies > 0 then
+    headers["cookie"] = table.concat(cookies, "; ")
+  end
 end
 
 
@@ -300,23 +364,94 @@ function helpers.direct_ctrl(fetchargs)
 end
 
 
--- The lower-case names of the headers a call passes itself, as a set.
----@param ctx ProjectNameContext
+-- A name after the place it is sent in. A header's has no case; a cookie's
+-- and a query parameter's have one.
+---@param where string
+---@param name any
+---@return string
+function helpers.placed(where, name)
+  return where .. ":" .. (where == "header" and helpers.fold(name) or tostring(name))
+end
+
+
+---@param pair string
+---@return string, string
+local function parted(pair)
+  local name, value = pair:match("^%s*([^=]-)%s*=%s*(.-)%s*$")
+  return name or pair:match("^%s*(.-)%s*$"), value or ""
+end
+
+
+---@param text string
+---@return string
+local function unescaped(text)
+  return (string.gsub(text, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+end
+
+
+---@param path any
+---@return { [1]: string, [2]: string }[]
+local function path_query(path)
+  local _, query = helpers.part_url(type(path) == "string" and path or "")
+  local out = {}
+  for pair in string.gmatch(string.sub(query, 2), "[^&]+") do
+    local name, value = parted(pair)
+    out[#out + 1] = { unescaped(name), value }
+  end
+  return out
+end
+
+
 ---@return table<string, boolean>
-function helpers.own_headers(ctx)
-  local own = {}
-  for _, arg in ipairs(helpers.call_args(ctx, "header")) do
-    if arg.val ~= nil then
-      own[helpers.fold(arg.wire)] = true
+local function names_in(headers, query, path)
+  local out = {}
+  for name, val in pairs(type(headers) == "table" and headers or {}) do
+    if val ~= false then
+      out[helpers.placed("header", name)] = true
     end
   end
-  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
-  for name, val in pairs(type(call) == "table" and call or {}) do
-    if val ~= false then
-      own[helpers.fold(name)] = true
+  for _, cookie in ipairs(helpers.sent_cookies(headers, {})) do
+    out[helpers.placed("cookie", (parted(cookie)))] = true
+  end
+  for name in pairs(type(query) == "table" and query or {}) do
+    out[helpers.placed("query", name)] = true
+  end
+  for _, pair in ipairs(path_query(path)) do
+    out[helpers.placed("query", pair[1])] = true
+  end
+  return out
+end
+
+
+-- The names a call passes itself, as a set: in its headers, in the arguments
+-- its operation declares, and in the query of a direct call or of the path.
+---@param ctx ProjectNameContext
+---@return table<string, boolean>
+function helpers.own_names(ctx)
+  local direct = type(ctx.out) == "table" and ctx.out.direct or {}
+  local path = direct.path ~= nil and direct.path or vs.getprop(ctx.point, "orig")
+  local own = names_in(type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil, direct.query, path)
+  for _, where in ipairs({ "header", "cookie", "query" }) do
+    -- The arguments of a GraphQL operation are variables of its body.
+    local sends = where ~= "query" or vs.getprop(ctx.point, "kind") ~= "graphql"
+    for _, arg in ipairs(sends and helpers.call_args(ctx, where) or {}) do
+      if arg.val ~= nil and where == "cookie" then
+        for _, cookie in ipairs(helpers.cookie_keep(helpers.cookie_pair(arg.wire, arg.val), {})) do
+          own[helpers.placed(where, (parted(cookie)))] = true
+        end
+      elseif arg.val ~= nil then
+        own[helpers.placed(where, arg.wire)] = true
+      end
     end
   end
   return own
+end
+
+
+---@param ctx ProjectNameContext
+---@return table<string, boolean>
+function helpers.sent_names(ctx)
+  return names_in(ctx.spec.headers, ctx.spec.query, ctx.spec.path)
 end
 
 
@@ -342,77 +477,109 @@ function helpers.config_sets(ctx)
 end
 
 
--- The lower-case names of the headers the schemes send a credential in.
 ---@param ctx ProjectNameContext
 ---@param schemes table[]
 ---@param lone boolean
 ---@return string[]
-function helpers.scheme_headers(ctx, schemes, lone)
+function helpers.scheme_names(ctx, schemes, lone)
   local asked = lone and optionmod.option(ctx, optionmod.OPTION["auth.name"]) or nil
   local out = {}
-  local function add(name)
+  local function add(where, name)
     if type(name) == "string" and name ~= "" then
-      out[#out + 1] = helpers.fold(name)
+      out[#out + 1] = helpers.placed(where, name)
     end
   end
   for _, scheme in ipairs(schemes) do
     local auth = type(scheme.auth) == "table" and scheme.auth or {}
     if scheme.kind == "hmac" then
-      add(type(scheme.hmac) == "table" and scheme.hmac.header or nil)
-    elseif (auth["in"] or "header") == "header" then
-      add(auth.name)
-      add(asked)
+      add("header", type(scheme.hmac) == "table" and scheme.hmac.header or nil)
+    else
+      add(auth["in"] or "header", auth.name)
+      add(auth["in"] or "header", asked)
     end
   end
   return out
 end
 
 
--- Beside a credential of the client's, a caller's header under a scheme's name
--- stays only where the call passes it or its scheme lacks a credential.
+-- The names these sets and the client's own send a credential under.
+---@param ctx ProjectNameContext
+---@param sets table[]
+---@return string[]
+function helpers.credential_names(ctx, sets)
+  local schemes = helpers.set_schemes(optionmod.declared_set(ctx))
+  local out = helpers.scheme_names(ctx, schemes, #schemes == 1)
+  for _, set in ipairs(sets) do
+    for _, name in ipairs(helpers.scheme_names(ctx, helpers.set_schemes(set), false)) do
+      out[#out + 1] = name
+    end
+  end
+  return out
+end
+
+
+-- Beside a credential of the client's, what the caller set under a scheme's
+-- name stays only where the call passes it or its scheme lacks a credential.
+-- Takes the rest out of the headers, and returns the query parameters that go.
 ---@param ctx ProjectNameContext
 ---@param headers any
 ---@param own table<string, boolean>
 ---@param lacking table[]
-function helpers.drop_caller_headers(ctx, headers, own, lacking)
-  local schemes = helpers.set_schemes(optionmod.declared_set(ctx))
-  local lone = #schemes == 1
+---@return string[]
+function helpers.drop_caller(ctx, headers, own, lacking)
+  local lone = #helpers.set_schemes(optionmod.declared_set(ctx)) == 1
   local kept = {}
-  for _, name in ipairs(helpers.scheme_headers(ctx, lacking, lone)) do
+  for _, name in ipairs(helpers.scheme_names(ctx, lacking, lone)) do
     kept[name] = true
   end
-  local names = {}
-  for _, each in ipairs({
-    helpers.scheme_headers(ctx, helpers.set_schemes(helpers.config_sets(ctx)[1]), false),
-    helpers.scheme_headers(ctx, schemes, lone),
-  }) do
-    for _, name in ipairs(each) do
-      if not own[name] and not kept[name] then
-        names[#names + 1] = name
-      end
+  local out = { header = {}, cookie = {}, query = {} }
+  for _, name in ipairs(helpers.credential_names(ctx, { helpers.config_sets(ctx)[1] })) do
+    local where, bare = string.match(name, "^(%a+):(.*)$")
+    if not own[name] and not kept[name] then
+      table.insert(out[where], bare)
     end
   end
-  helpers.drop_headers(headers, names)
+  helpers.drop_headers(headers, out.header)
+  local cookies = helpers.sent_cookies(headers, out.cookie)
+  if #cookies < #helpers.sent_cookies(headers, {}) then
+    helpers.set_cookies(headers, cookies)
+  end
+  return out.query
 end
 
 
--- A redirect to another origin drops only the headers the registry knows.
+-- A value the caller sends under a scheme's name is a credential: a redirect
+-- to another origin and a cleaned copy drop only what the registry knows.
 ---@param ctx ProjectNameContext
-function helpers.register_headers(ctx)
-  local schemes = helpers.set_schemes(optionmod.declared_set(ctx))
+function helpers.register_caller(ctx)
   local named = {}
-  for _, name in ipairs(helpers.scheme_headers(ctx, schemes, #schemes == 1)) do
+  for _, name in ipairs(helpers.credential_names(ctx, helpers.config_sets(ctx))) do
     named[name] = true
   end
-  for _, set in ipairs(helpers.config_sets(ctx)) do
-    for _, name in ipairs(helpers.scheme_headers(ctx, helpers.set_schemes(set), false)) do
-      named[name] = true
+  local function add(where, name, val)
+    if val ~= nil and val ~= false and named[helpers.placed(where, name)] then
+      ctx.utility.clean_add(ctx, vs.stringify(val))
     end
   end
-  local headers = type(ctx.spec) == "table" and ctx.spec.headers or nil
-  for name, val in pairs(type(headers) == "table" and headers or {}) do
-    if val ~= false and named[helpers.fold(name)] then
-      ctx.utility.clean_add(ctx, vs.stringify(val))
+  local spec = ctx.spec
+  for where, bag in pairs({ header = spec.headers, query = spec.query }) do
+    for name, val in pairs(type(bag) == "table" and bag or {}) do
+      add(where, name, val)
+    end
+  end
+  for _, cookie in ipairs(helpers.sent_cookies(spec.headers, {})) do
+    local name, value = parted(cookie)
+    add("cookie", name, value)
+    add("cookie", name, unescaped(value))
+  end
+  for _, pair in ipairs(path_query(spec.path)) do
+    local name, value = pair[1], pair[2]
+    local param = string.match(value, "^{(.*)}$")
+    if param ~= nil then
+      add("query", name, vs.getprop(spec.params, param))
+    else
+      add("query", name, value)
+      add("query", name, unescaped(value))
     end
   end
 end

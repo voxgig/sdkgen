@@ -51,7 +51,7 @@ func undeclaredBody(ctx *core.Context, body any) any {
 	if !vs.IsEmpty(body) {
 		return body
 	}
-	if ctx.Spec != nil && !slices.Contains(OwnHeaders(ctx), "content-type") {
+	if ctx.Spec != nil && !slices.Contains(OwnNames(ctx), placed("header", "content-type")) {
 		core.DropHeaders(ctx.Spec.Headers, "content-type")
 	}
 	return nil

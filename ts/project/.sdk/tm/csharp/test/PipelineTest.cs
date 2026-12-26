@@ -754,6 +754,34 @@ public class PipelineTest
         Assert.Equal(url, utility.MakeUrl(ctx));
     }
 
+    [Theory]
+    [InlineData("/x?page=2", null, null, "http://h/x?page=2")]
+    [InlineData("/x?page=2", "size", 5, "http://h/x?page=2&size=5")]
+    [InlineData("/x?page=2", "api_key", "KEY01", "http://h/x?page=2&api_key=KEY01")]
+    [InlineData("/x?page=2#top", "size", 5, "http://h/x?page=2&size=5#top")]
+    [InlineData("/x?", "size", 5, "http://h/x?size=5")]
+    [InlineData("/x/?next=https://a/b", null, null, "http://h/x/?next=https://a/b")]
+    [InlineData("/x/{id}?user={id}", null, null, "http://h/x/u1?user=u1")]
+    [InlineData("/x?user={name}", null, null, "url_param_missing")]
+    public void MakeUrlTheParametersFollowTheQueryAPathHolds(string path, string? name, object? value, string want)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        var query = new Dictionary<string, object?>();
+        if (null != name) query[name] = value;
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["base"] = "http://h", ["path"] = path, ["query"] = query,
+            ["params"] = new Dictionary<string, object?> { ["id"] = "u1" },
+        });
+        ctx.Spec.AuthQuery.Add("api_key");
+        ctx.Result = new Result(new Dictionary<string, object?>());
+        var url = "";
+        var code = ErrCode(() => url = utility.MakeUrl(ctx));
+        Assert.Equal(want, "" == code ? url : code);
+        Assert.False(ctx.Result.Resmatch?.ContainsKey("api_key") ?? false);
+    }
+
     // --- Done / MakeError -------------------------------------------------------
 
     [Fact]
@@ -930,10 +958,8 @@ public class PipelineTest
         return AuthCredential.Actual(ctx.Spec!, cred);
     }
 
-    // Where no credential is placed, a header under the scheme's name is the
-    // caller's and goes out; a query or cookie credential is dropped.
-    private static object? Left(AuthCredential? cred) =>
-        cred is { Bag: "headers", Pair: "" } ? "stale" : null;
+    // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+    private static object? Left(AuthCredential? cred) => null == cred ? null : cred.Pair + "stale";
 
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
@@ -1013,6 +1039,53 @@ public class PipelineTest
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         Assert.Equal(Left(cred), PlacedOver(sdkopts, cred));
+    }
+
+    // A header's name has no case, the header that holds the cookies included; a
+    // cookie's and a query parameter's name has one.
+    [Fact]
+    public void PrepareAuthReplacesTheCallersCredentialAndWhatACallPassesStays()
+    {
+        if (Several()) return;
+        var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "" }));
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        if (null == cred) return;
+        var kind = "" != cred.Pair ? "cookie" : "query" == cred.Bag ? "query" : "header";
+        var name = "" == cred.Pair ? cred.Name : cred.Pair[..^1];
+        var upper = name.ToUpperInvariant();
+        if (upper == name) upper = name.ToLowerInvariant();
+        var seeded = kind switch
+        {
+            "header" => new Dictionary<string, object?> { ["x-other"] = "1", [upper] = "stale" },
+            "cookie" => new Dictionary<string, object?> { ["Cookie"] = "other=1; " + upper + "=2; " + name + "=stale" },
+            _ => new Dictionary<string, object?> { ["other"] = "1", [upper] = "2", [name] = "stale" },
+        };
+        var wanted = kind switch
+        {
+            "header" => new Dictionary<string, object?> { ["x-other"] = "1", [name] = Sent(sdkopts, "K") },
+            "cookie" => new Dictionary<string, object?> { ["cookie"] = "other=1; " + upper + "=2; " + name + "=K" },
+            _ => new Dictionary<string, object?> { ["other"] = "1", [upper] = "2", [name] = "K" },
+        };
+        foreach (var passed in new[] { false, true })
+        {
+            var (client, utility) = PlClient(sdkopts);
+            var ctx = PlCtx(client, utility, null);
+            ctx.Spec = AuthSpec(null);
+            ctx.Point = new Dictionary<string, object?>
+            {
+                ["args"] = new Dictionary<string, object?>
+                {
+                    [kind] = new List<object?> { new Dictionary<string, object?> { ["name"] = "own", ["orig"] = name } },
+                },
+            };
+            ctx.Reqmatch = new Dictionary<string, object?>();
+            if (passed) ctx.Reqmatch["own"] = "stale";
+            var bag = cred.Container(ctx.Spec);
+            foreach (var kv in seeded) bag[kv.Key] = kv.Value;
+            utility.PrepareAuth(ctx);
+            Assert.Equal(passed ? seeded : wanted, bag);
+        }
     }
 
     // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

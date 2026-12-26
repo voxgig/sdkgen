@@ -75,23 +75,15 @@ func prepareHeadersUtil(_ ctx: Context) -> VMap {
   }
 
   // A cookie argument travels in the cookie header, form serialized and
-  // percent-encoded, replacing a cookie of the same name among those the
-  // caller's headers already send.
-  let sent = callArgs(ctx, "cookie").filter { !isNil($0.val) }
-  if !sent.isEmpty {
-    let names = sent.flatMap { arg in
-      arg.val.asMap != nil ? keysof(arg.val).map { escurl(.string($0)) } : [arg.wire]
-    }
-    var kept: [String] = []
-    for k in out.entries.keys where k.lowercased() == "cookie" {
-      if let given = out.entries[k]?.asString { kept.append(contentsOf: cookieKeep(given, names)) }
-      _ = out.entries.removeValue(forKey: k)
-    }
-    for arg in sent {
-      let pair = cookiePair(arg.wire, arg.val)
-      if !pair.isEmpty { kept.append(pair) }
-    }
-    if !kept.isEmpty { out.entries["cookie"] = .string(kept.joined(separator: "; ")) }
+  // percent-encoded, replacing a same-named cookie the caller's headers send.
+  let args = callArgs(ctx, "cookie").filter { !isNil($0.val) }
+  let names = args.flatMap { arg in
+    arg.val.asMap != nil ? keysof(arg.val).map { escurl(.string($0)) } : [arg.wire]
+  }
+  // One cookie header goes out, however often the caller spells its name.
+  if !names.isEmpty || 1 < out.entries.keys.filter({ "cookie" == $0.lowercased() }).count {
+    let pairs = args.map { cookiePair($0.wire, $0.val) }.filter { !$0.isEmpty }
+    setCookies(out, sentCookies(out, names) + pairs)
   }
   return out
 }
@@ -113,7 +105,7 @@ private func cookiePair(_ wire: String, _ val: Value) -> String {
 
 // The caller's cookie pieces with the named cookies removed: a cookie is one
 // ;-delimited piece, whatever its value holds.
-func cookieKeep(_ header: String, _ names: [String]) -> [String] {
+private func cookieKeep(_ header: String, _ names: [String]) -> [String] {
   var kept: [String] = []
   for piece in header.split(separator: ";", omittingEmptySubsequences: false) {
     let cookie = piece.trimmingCharacters(in: .whitespaces)
@@ -122,6 +114,20 @@ func cookieKeep(_ header: String, _ names: [String]) -> [String] {
     if !cookie.isEmpty && !names.contains(name) { kept.append(cookie) }
   }
   return kept
+}
+
+// The cookies these headers send, however the header is spelled, less the named ones.
+func sentCookies(_ headers: VMap, _ names: [String]) -> [String] {
+  headers.entries.keys.filter { "cookie" == $0.lowercased() }.flatMap { key in
+    headers.entries[key]?.asString.map { cookieKeep($0, names) } ?? []
+  }
+}
+
+func setCookies(_ headers: VMap, _ cookies: [String]) {
+  dropHeaders(headers, ["cookie"])
+  if !cookies.isEmpty {
+    headers.entries["cookie"] = .string(cookies.joined(separator: "; "))
+  }
 }
 
 // Removes every header of these names, whatever its case.
@@ -152,58 +158,134 @@ func directCtrl(_ fetchargs: VMap?) -> VMap {
   return ctrl
 }
 
-// The lower-case names of the headers a call passes itself.
-func ownHeaders(_ ctx: Context) -> [String] {
-  var own = callArgs(ctx, "header").filter { !isNil($0.val) }.map { $0.wire }
-  for (name, val) in ctx.ctrl.headers?.entries ?? [:] where !isNil(val) {
-    own.append(name)
-  }
-  return own.map { $0.lowercased() }
+// A name after the place it is sent in. A header's has no case; a cookie's
+// and a query parameter's have one.
+func placed(_ at: String, _ name: String) -> String {
+  at + ":" + ("header" == at ? name.lowercased() : name)
 }
 
-// The lower-case names of the headers the schemes send a credential in.
-func schemeHeaders(_ ctx: Context?, _ schemes: [VMap], _ lone: Bool) -> [String] {
-  let asked: Value = lone ? option(ctx, OPTION["auth.name"]) : .noval
-  var names: [Value] = []
-  for scheme in schemes {
-    let auth = gp(scheme, "auth")
-    if "hmac" == gp(scheme, "kind").asString {
-      names.append(gpath(scheme, "hmac", "header"))
-    } else if "header" == (gp(auth, "in").asString ?? "header") {
-      names += [gp(auth, "name"), asked]
+private func parted(_ pair: String) -> (name: String, value: String) {
+  let at = pair.firstIndex(of: "=") ?? pair.endIndex
+  return (name: pair[..<at].trimmingCharacters(in: .whitespaces),
+    value: pair[at...].dropFirst().trimmingCharacters(in: .whitespaces))
+}
+
+private func unescaped(_ text: String) -> String {
+  text.removingPercentEncoding ?? text
+}
+
+// The names, decoded, and the values of the query a path holds.
+private func pathQuery(_ path: String) -> [(name: String, value: String)] {
+  partUrl(path).query.dropFirst().split(separator: "&").map { pair in
+    let (name, value) = parted(String(pair))
+    return (name: unescaped(name), value: value)
+  }
+}
+
+private func namesIn(_ headers: VMap?, _ query: VMap?, _ path: String) -> [String] {
+  var names: [String] = []
+  for (name, val) in headers?.entries ?? [:] where !isNil(val) {
+    names.append(placed("header", name))
+  }
+  for (name, val) in query?.entries ?? [:] where !isNil(val) {
+    names.append(placed("query", name))
+  }
+  names += sentCookies(headers ?? VMap(), []).map { placed("cookie", parted($0).name) }
+  names += pathQuery(path).map { placed("query", $0.name) }
+  return names
+}
+
+// The names a call passes itself: in its headers, in the arguments its
+// operation declares, and in the query of a direct call or of the path.
+func ownNames(_ ctx: Context) -> [String] {
+  let direct = ctx.out["direct"] as? VMap
+  let path = gp(direct, "path").asString ?? gp(ctx.point, "orig").asString ?? ""
+  var own = namesIn(ctx.ctrl.headers, gp(direct, "query").asMap, path)
+  // The arguments of a GraphQL operation are variables of its body.
+  let places = "graphql" == gp(ctx.point, "kind").asString ? ["header", "cookie"] : ["header", "cookie", "query"]
+  for at in places {
+    for arg in callArgs(ctx, at) where !isNil(arg.val) {
+      let names = "cookie" == at ? cookieKeep(cookiePair(arg.wire, arg.val), []).map { parted($0).name } : [arg.wire]
+      own += names.map { placed(at, $0) }
     }
   }
-  return names.compactMap { $0.asString }.filter { !$0.isEmpty }.map { $0.lowercased() }
+  return own
 }
 
-// Beside a credential of the client's, a caller's header under a scheme's name
-// stays only where the call passes it or its scheme lacks a credential.
-func dropCallerHeaders(_ ctx: Context?, _ headers: VMap, _ own: [String], _ lacking: [VMap]) {
-  let set = setSchemes(declaredSet(ctx))
-  let lone = 1 == set.count
-  let kept = own + schemeHeaders(ctx, lacking, lone)
-  let names = schemeHeaders(ctx, firstSchemes(ctx), false) + schemeHeaders(ctx, set, lone)
-  dropHeaders(headers, names.filter { !kept.contains($0) })
+// The names what the request carries is sent under.
+func sentNames(_ ctx: Context) -> [String] {
+  namesIn(ctx.spec?.headers, ctx.spec?.query, ctx.spec?.path ?? "")
 }
 
-// A redirect to another origin drops only the headers the registry knows.
-func registerHeaders(_ ctx: Context) {
-  let set = setSchemes(declaredSet(ctx))
-  var names = schemeHeaders(ctx, set, 1 == set.count)
-  for each in configSets(ctx) {
-    names += schemeHeaders(ctx, setSchemes(each), false)
-  }
-  for (name, val) in ctx.spec?.headers.entries ?? [:] where !isNil(val) && names.contains(name.lowercased()) {
-    ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
+func schemeNames(_ ctx: Context?, _ schemes: [VMap], _ lone: Bool) -> [String] {
+  let asked: Value = lone ? option(ctx, OPTION["auth.name"]) : .noval
+  return schemes.flatMap { scheme -> [String] in
+    let auth = gp(scheme, "auth")
+    let signs = "hmac" == gp(scheme, "kind").asString
+    let at = signs ? "header" : gp(auth, "in").asString ?? "header"
+    let names: [Value] = signs ? [gpath(scheme, "hmac", "header")] : [gp(auth, "name"), asked]
+    return names.compactMap { $0.asString }.filter { !$0.isEmpty }.map { placed(at, $0) }
   }
 }
 
-// The schemes of the API's first set.
-func firstSchemes(_ ctx: Context?) -> [VMap] {
-  setSchemes(configSets(ctx).first)
+// The names these sets and the client's own send a credential under.
+func credentialNames(_ ctx: Context?, _ sets: [VMap]) -> [String] {
+  let set = setSchemes(declaredSet(ctx))
+  return schemeNames(ctx, set, 1 == set.count) + sets.flatMap { schemeNames(ctx, setSchemes($0), false) }
 }
 
-private func configSets(_ ctx: Context?) -> [VMap] {
+// Beside a credential of the client's, what the caller set under a scheme's
+// name stays only where the call passes it or its scheme lacks a credential.
+// Takes the rest out of the headers, and returns the query parameters that go.
+func dropCaller(_ ctx: Context?, _ headers: VMap, _ own: [String], _ lacking: [VMap]) -> [String] {
+  let lone = 1 == setSchemes(declaredSet(ctx)).count
+  let kept = own + schemeNames(ctx, lacking, lone)
+  let gone = credentialNames(ctx, Array(configSets(ctx).prefix(1))).filter { !kept.contains($0) }
+  let goneFrom = { (at: String) -> [String] in
+    gone.filter { $0.hasPrefix(at + ":") }.map { String($0.dropFirst(at.count + 1)) }
+  }
+  dropHeaders(headers, goneFrom("header"))
+  let cookies = sentCookies(headers, goneFrom("cookie"))
+  if cookies.count < sentCookies(headers, []).count {
+    setCookies(headers, cookies)
+  }
+  return goneFrom("query")
+}
+
+// A value the caller sends under a scheme's name is a credential: a redirect
+// to another origin and a cleaned copy drop only what the registry knows.
+func registerCaller(_ ctx: Context) {
+  guard let spec = ctx.spec else {
+    return
+  }
+  let names = credentialNames(ctx, configSets(ctx))
+  func add(_ at: String, _ name: String, _ val: Value) {
+    if !isNil(val) && names.contains(placed(at, name)) {
+      ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
+    }
+  }
+  for (name, val) in spec.headers.entries {
+    add("header", name, val)
+  }
+  for (name, val) in spec.query.entries {
+    add("query", name, val)
+  }
+  for cookie in sentCookies(spec.headers, []) {
+    let (name, value) = parted(cookie)
+    add("cookie", name, .string(value))
+    add("cookie", name, .string(unescaped(value)))
+  }
+  for (name, value) in pathQuery(spec.path) {
+    if value.hasPrefix("{") && value.hasSuffix("}") {
+      add("query", name, gp(spec.params, String(value.dropFirst().dropLast())))
+    } else {
+      add("query", name, .string(value))
+      add("query", name, .string(unescaped(value)))
+    }
+  }
+}
+
+func configSets(_ ctx: Context?) -> [VMap] {
   (gp(ctx?.config, "sets").asList?.items ?? []).compactMap { $0.asMap }
 }
 
@@ -319,7 +401,7 @@ func prepareBodyUtil(_ ctx: Context) throws -> Value {
 // declare it.
 private func undeclaredBody(_ ctx: Context, _ body: Value) -> Value {
   if !isempty(body) { return body }
-  if let headers = ctx.spec?.headers, !ownHeaders(ctx).contains("content-type") {
+  if let headers = ctx.spec?.headers, !ownNames(ctx).contains(placed("header", "content-type")) {
     dropHeaders(headers, ["content-type"])
   }
   return .noval

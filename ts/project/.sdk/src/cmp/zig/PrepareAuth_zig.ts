@@ -98,12 +98,9 @@ fn fmt(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(h.A(), f, args) catch "";
 }
 ` + facts(spec.where, spec.basic, true) + `
-const COOKIE_HEADER = "cookie";
-
 /// Where a scheme sends its credential, and under what name.
 pub const Placement = struct {
     where: []const u8,
-    declared: []const u8,
     name: []const u8,
     prefix: []const u8,
 };
@@ -124,8 +121,7 @@ pub fn placement(ctx: *Context, scheme: Value, lone: bool) Placement {
     const auth = h.getp(scheme, "auth");
     const in = h.get_str(auth, "in") orelse "";
     const where: []const u8 = if (0 == in.len) "header" else in;
-    const declared = fold(where, h.get_str(auth, "name") orelse "");
-    var name = declared;
+    var name = fold(where, h.get_str(auth, "name") orelse "");
     var prefix: []const u8 = h.get_str(auth, "prefix") orelse "";
     if (lone) {
         const asked = option.held(ctx, option.entry("auth.name"));
@@ -135,29 +131,25 @@ pub fn placement(ctx: *Context, scheme: Value, lone: bool) Placement {
             else => "",
         };
     }
-    return .{ .where = where, .declared = declared, .name = name, .prefix = prefix };
+    return .{ .where = where, .name = name, .prefix = prefix };
 }
 
-/// Sets the credential under a name in a spec, or with none removes it.
-pub fn place(spec: *Spec, where: []const u8, name: []const u8, value: ?[]const u8) void {
-    if (std.mem.eql(u8, where, "query")) {
-        if (value) |v| h.setp(spec.query, name, h.vstr(v)) else h.del_prop(spec.query, h.vstr(name));
+/// Sets the credential where its scheme places it.
+pub fn place(spec: *Spec, at: Placement, value: []const u8) void {
+    if (std.mem.eql(u8, at.where, "query")) {
+        h.setp(spec.query, at.name, h.vstr(value));
         return;
     }
     // A cookie has no header of its own: its pair sits in the cookie header.
-    if (std.mem.eql(u8, where, "cookie")) {
-        var kept: std.ArrayList([]const u8) = .empty;
-        kept.appendSlice(h.A(), h.cookie_keep(h.get_str(spec.headers, COOKIE_HEADER) orelse "", &[_][]const u8{name})) catch {};
-        if (value) |v| kept.append(h.A(), fmt("{s}={s}", .{ name, v })) catch {};
-        if (0 == kept.items.len) {
-            h.del_prop(spec.headers, h.vstr(COOKIE_HEADER));
-        } else {
-            h.setp(spec.headers, COOKIE_HEADER, h.vstr(std.mem.join(h.A(), "; ", kept.items) catch ""));
-        }
+    if (std.mem.eql(u8, at.where, "cookie")) {
+        var cookies: std.ArrayList([]const u8) = .empty;
+        cookies.appendSlice(h.A(), utility.sent_cookies(spec.headers, &.{at.name})) catch {};
+        cookies.append(h.A(), fmt("{s}={s}", .{ at.name, value })) catch {};
+        utility.set_cookies(spec.headers, cookies.items);
         return;
     }
-    utility.drop_headers(spec.headers, &.{name});
-    if (value) |v| h.setp(spec.headers, name, h.vstr(v));
+    utility.drop_headers(spec.headers, &.{at.name});
+    h.setp(spec.headers, at.name, h.vstr(value));
 }
 
 fn text(v: Value) []const u8 {
@@ -192,8 +184,8 @@ fn credential(ctx: *Context, scheme: Value) []const u8 {${spec.basic ? `
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later and
 // perhaps on another thread.
 fn credential_mark(ctx: *Context, set: Value, lacking: []const Value, carried: []const []const u8, feature: ?[]const u8) void {
@@ -241,20 +233,8 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const schemes = utility.set_schemes(set);
     const lone = 1 == schemes.len;
     const off = auth_off(ctx);
-    const own = utility.own_headers(ctx);
-    utility.register_headers(ctx);
-
-    // Every query parameter and cookie the API's first set and this set send
-    // under is this step's, and what it does not send there goes: a credential
-    // left under one would travel beside the set's.
-    for ([_][]const Value{ utility.first_schemes(ctx), schemes }, 0..) |list, i| {
-        for (list) |scheme| {
-            const at = placement(ctx, scheme, lone and 1 == i);
-            if (std.mem.eql(u8, at.where, "header")) continue;
-            place(spec, at.where, at.declared, null);
-            place(spec, at.where, at.name, null);
-        }
-    }
+    const own = utility.own_names(ctx);
+    utility.register_caller(ctx);
 
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
@@ -265,7 +245,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     var lacking: std.ArrayList(Value) = .empty;
     var feature: ?[]const u8 = null;
     for (schemes) |scheme| {
-        // A call's own header under the scheme's name is its credential.
+        // What a call passes itself under the scheme's name is its credential.
         const owned = utility.carries(ctx, scheme, lone, own);
         if (off) {
             if (!owned) lacking.append(h.A(), scheme) catch {};
@@ -298,13 +278,14 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         sends.append(h.A(), .{ .at = at, .value = value }) catch {};
     }
 
-    if (signed or 0 < sends.items.len) utility.drop_caller_headers(ctx, spec.headers, own, lacking.items);
-    // What the caller's own headers carry, read before the credentials go in.
-    var carried: std.ArrayList([]const u8) = .empty;
-    for (h.keysof_vec(spec.headers)) |key| carried.append(h.A(), fold("header", key)) catch {};
-    for (sends.items) |send| place(spec, send.at.where, send.at.name, send.value);
+    if (signed or 0 < sends.items.len) {
+        for (utility.drop_caller(ctx, spec.headers, own, lacking.items)) |name| h.del_prop(spec.query, h.vstr(name));
+    }
+    // What the caller set carries, read before the credentials go in.
+    const carried = utility.sent_names(ctx);
+    for (sends.items) |send| place(spec, send.at, send.value);
 
-    if (marked) credential_mark(ctx, set, lacking.items, carried.items, feature);
+    if (marked) credential_mark(ctx, set, lacking.items, carried, feature);
     return spec;
 }
 `

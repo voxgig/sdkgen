@@ -1013,6 +1013,28 @@ class PipelineTest extends TestCase
         }
     }
 
+    public function test_make_url_the_parameters_follow_the_query_a_path_holds(): void
+    {
+        $asked = function (string $path, array $query = []): string {
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['base' => 'http://h', 'path' => $path, 'params' => ['id' => 'u1'],
+                    'query' => $query, 'authquery' => ['api_key']]),
+                'result' => new ProjectNameResult([]),
+            ]);
+            [$url, $err] = ProjectNameMakeUrl::call($ctx);
+            $this->assertArrayNotHasKey('api_key', $ctx->result->resmatch ?? []);
+            return null === $err ? $url : $err->sdk_code;
+        };
+        $this->assertSame('http://h/x?page=2', $asked('/x?page=2'));
+        $this->assertSame('http://h/x?page=2&size=5', $asked('/x?page=2', ['size' => 5]));
+        $this->assertSame('http://h/x?page=2&api_key=KEY01', $asked('/x?page=2', ['api_key' => 'KEY01']));
+        $this->assertSame('http://h/x?page=2&size=5#top', $asked('/x?page=2#top', ['size' => 5]));
+        $this->assertSame('http://h/x?size=5', $asked('/x?', ['size' => 5]));
+        $this->assertSame('http://h/x/?next=https://a/b', $asked('/x/?next=https://a/b'));
+        $this->assertSame('http://h/x/u1?user=u1', $asked('/x/{id}?user={id}'));
+        $this->assertSame('url_param_missing', $asked('/x?user={name}'));
+    }
+
 
     // --- make_error + done ---------------------------------------------------------
 
@@ -1293,13 +1315,12 @@ class PipelineTest extends TestCase
         $this->assertSame($cred['pair'] . self::auth_sent('K'), $value);
     }
 
-    // Where no credential is placed, a header under the scheme's name is the
-    // caller's and goes out; a query or cookie credential is dropped.
+    // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
     private function assertNonePlaced(array $options): void
     {
         $cred = self::auth_credential();
-        $header = null !== $cred && 'headers' === $cred['where'] && '' === $cred['pair'];
-        $this->assertSame($header ? ['stale', true] : [null, false], self::auth_placed($options, 'stale'));
+        $this->assertSame(null === $cred ? [null, false] : [$cred['pair'] . 'stale', true],
+            self::auth_placed($options, 'stale'));
     }
 
     public function test_prepare_auth_an_empty_credential_places_none(): void
@@ -1318,6 +1339,39 @@ class PipelineTest extends TestCase
     {
         $this->several();
         $this->assertNonePlaced(['auth' => ['prefix' => 'Bearer']]);
+    }
+
+    // A header's name has no case, the header that holds the cookies included; a
+    // cookie's and a query parameter's name has one.
+    public function test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays(): void
+    {
+        $this->several();
+        $cred = self::auth_credential();
+        if (null === $cred) {
+            $this->assertTrue(true);
+            return;
+        }
+        $kind = '' !== $cred['pair'] ? 'cookie' : ('query' === $cred['where'] ? 'query' : 'header');
+        $name = 'cookie' === $kind ? substr($cred['pair'], 0, -1) : $cred['name'];
+        $upper = strtoupper($name) === $name ? strtolower($name) : strtoupper($name);
+        $seeded = [
+            'header' => ['x-other' => '1', $upper => 'stale'],
+            'cookie' => ['Cookie' => 'other=1; ' . $upper . '=2; ' . $name . '=stale'],
+            'query' => ['other' => '1', $upper => '2', $name => 'stale'],
+        ][$kind];
+        $wanted = [
+            'header' => ['x-other' => '1', $name => self::auth_sent('K')],
+            'cookie' => ['cookie' => 'other=1; ' . $upper . '=2; ' . $name . '=K'],
+            'query' => ['other' => '1', $upper => '2', $name => 'K'],
+        ][$kind];
+        foreach ([[[], $wanted], [['own' => 'stale'], $seeded]] as [$given, $want]) {
+            $bags = ['headers' => [], 'query' => [], $cred['where'] => $seeded];
+            $ctx = self::auth_ctx(self::cred('K') + ['auth' => ['prefix' => '']], new ProjectNameSpec($bags));
+            $ctx->point = ['args' => [$kind => [['name' => 'own', 'orig' => $name]]]];
+            $ctx->reqmatch = $given;
+            ProjectNamePrepareAuth::call($ctx);
+            $this->assertSame($want, 'query' === $kind ? $ctx->spec->query : $ctx->spec->headers, json_encode($given));
+        }
     }
 
     /**

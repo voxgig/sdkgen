@@ -337,6 +337,32 @@ static void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
   }
 }
 
+static void makeUrl_theParametersFollowTheQueryAPathHolds() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto asked = [&](const std::string& path, const Value& query) -> std::string {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value("http://h")}, {"path", Value(path)},
+      {"params", fhMap({{"id", Value("u1")}})}, {"query", query}}));
+    ctx->spec->authquery.push_back("api_key");
+    ctx->result = std::make_shared<Result>(vmap());
+    std::string url;
+    std::string code = errCodeOf([&] { url = utility->makeUrl(ctx); });
+    ASSERT_TRUE(getp(ctx->result->resmatch, "api_key").is_undef(), "no credential in the match of " + path);
+    return code.empty() ? url : code;
+  };
+  Value size = fhMap({{"size", Value(static_cast<int64_t>(5))}});
+  ASSERT_EQ(asked("/x?page=2", vmap()), "http://h/x?page=2", "the path's own query");
+  ASSERT_EQ(asked("/x?page=2", size), "http://h/x?page=2&size=5", "a parameter follows it");
+  ASSERT_EQ(asked("/x?page=2", fhMap({{"api_key", Value("KEY01")}})), "http://h/x?page=2&api_key=KEY01",
+    "a credential follows it");
+  ASSERT_EQ(asked("/x?page=2#top", size), "http://h/x?page=2&size=5#top", "the fragment ends the URL");
+  ASSERT_EQ(asked("/x?", size), "http://h/x?size=5", "an empty query");
+  ASSERT_EQ(asked("/x/?next=https://a/b", vmap()), "http://h/x/?next=https://a/b", "a URL in the query");
+  ASSERT_EQ(asked("/x/{id}?user={id}", vmap()), "http://h/x/u1?user=u1", "a placeholder in the query");
+  ASSERT_EQ(asked("/x?user={name}", vmap()), "url_param_missing", "a placeholder left in the query");
+}
+
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
   const std::string field = "CANARY-PW-j4k8m2n6p0";
   auto client = plClient(Value::undef());
@@ -527,11 +553,10 @@ static Value plPlaced(const Value& sdkopts, const AuthCredential& cred, bool see
   return authActual(ctx->spec, cred);
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 static void plLeft(const Value& sdkopts, const AuthCredential& cred, const std::string& what) {
-  bool stays = !cred.name.empty() && "query" != cred.bag && cred.pair.empty();
-  ASSERT_EQ_VAL(plPlaced(sdkopts, cred, true), stays ? Value("stale") : Value::undef(), what);
+  Value left = cred.name.empty() ? Value::undef() : Value(cred.pair + "stale");
+  ASSERT_EQ_VAL(plPlaced(sdkopts, cred, true), left, what);
 }
 
 static void prepareAuth_guardsMissingSpec() {
@@ -577,6 +602,38 @@ static void prepareAuth_missingCredentialPlacesNone() {
     }
   }
   plLeft(sdkopts, cred, "a missing credential places none");
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one.
+static void prepareAuth_replacesTheCallersAndWhatACallPassesStays() {
+  const AuthCredential cred = plCredential();
+  if (cred.name.empty()) return;
+  const bool query = "query" == cred.bag, cookie = !cred.pair.empty();
+  const std::string name = cookie ? cred.pair.substr(0, cred.pair.size() - 1) : cred.name;
+  std::string other = name;
+  for (auto& c : other) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  if (other == name) other = sdktest::spellings(name)[0];
+  auto bag = [&](const std::string& key, const std::string& own) {
+    if (query) return vmap({{"other", Value("1")}, {other, Value("2")}, {name, Value(own)}});
+    if (cookie) return vmap({{key, Value("other=1; " + other + "=2; " + name + "=" + own)}});
+    return vmap({{"x-other", Value("1")}, {key, Value(own)}});
+  };
+  const Value seeded = bag(cookie ? "Cookie" : other, "stale");
+  const Value wanted = bag(cookie ? "cookie" : name, plSent("K", ""));
+  const Value arg = vmap({{"name", Value("own")}, {"orig", Value(name)}});
+  for (const bool passes : {false, true}) {
+    auto client = plClient(plOpts("K", nullptr, plAuth("")));
+    UtilityPtr utility = client->getUtility();
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = authSpec(Value::undef());
+    (query ? ctx->spec->query : ctx->spec->headers) = Struct::clone(seeded);
+    ctx->point = vmap({{"args", vmap({{query ? "query" : cookie ? "cookie" : "header", vlist({arg})}})}});
+    ctx->reqmatch = passes ? vmap({{"own", Value("stale")}}) : vmap();
+    utility->prepareAuth(ctx);
+    ASSERT_EQ_VAL(authBag(ctx->spec, cred), passes ? seeded : wanted,
+                  passes ? "what the call passes stays" : "the credential replaces the caller's");
+  }
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -721,6 +778,7 @@ int main() {
   T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
   T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
+  T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
@@ -750,6 +808,7 @@ int main() {
     T_RUN(prepareAuth_emptyCredentialPlacesNone);
     T_RUN(prepareAuth_switchedOffPlacesNoCredential);
     T_RUN(prepareAuth_missingCredentialPlacesNone);
+    T_RUN(prepareAuth_replacesTheCallersAndWhatACallPassesStays);
     T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
   }
   return sdktest::summary("pipeline_test");

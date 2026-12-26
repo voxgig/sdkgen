@@ -181,6 +181,7 @@ class ProjectNameSDK implements \JsonSerializable
             "opname" => "prepare",
             "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
+        $ctx->out["direct"] = ["query" => $fetchargs["query"] ?? null, "path" => $fetchargs["path"] ?? null];
 
         $path = Struct::getprop($fetchargs, "path") ?? "";
         $path = is_string($path) ? $path : "";
@@ -292,6 +293,7 @@ class ProjectNameSDK implements \JsonSerializable
             "opname" => "direct",
             "ctrl" => ProjectNamePrepareHeaders::directCtrl($fetchargs),
         ], $this->_rootctx);
+        $ctx->out["direct"] = ["query" => $fetchargs["query"] ?? null, "path" => $fetchargs["path"] ?? null];
 
         $url = $fetchdef["url"] ?? "";
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);

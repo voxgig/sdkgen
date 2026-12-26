@@ -473,6 +473,40 @@ fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
     }
 }
 
+// The parameters follow the query a path holds, and its fragment ends the URL.
+#[test]
+fn pipeline_make_url_the_parameters_follow_the_query_a_path_holds() {
+    let (client, utility) = pl_client(Value::Noval);
+    let asked = |path: &str, query: Vec<(&str, Value)>| -> String {
+        let ctx = pl_ctx(&client, &utility, None);
+        let mut spec = Spec::new(&jo(vec![
+            ("base", Value::str("http://h")),
+            ("path", Value::str(path)),
+            ("params", jo(vec![("id", Value::str("u1"))])),
+            ("query", jo(query)),
+        ]));
+        spec.authquery.push("api_key".to_string());
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(spec)));
+        let result = Rc::new(RefCell::new(SdkResult::new(&jo(vec![]))));
+        *ctx.result.borrow_mut() = Some(result.clone());
+        let url = utility.make_url(&ctx).unwrap_or_else(|e| e.code);
+        assert!(getp(&result.borrow().resmatch, "api_key").is_noval());
+        url
+    };
+    let size = || vec![("size", Value::Num(5.0))];
+    assert_eq!(asked("/x?page=2", vec![]), "http://h/x?page=2");
+    assert_eq!(asked("/x?page=2", size()), "http://h/x?page=2&size=5");
+    assert_eq!(
+        asked("/x?page=2", vec![("api_key", Value::str("KEY01"))]),
+        "http://h/x?page=2&api_key=KEY01"
+    );
+    assert_eq!(asked("/x?page=2#top", size()), "http://h/x?page=2&size=5#top");
+    assert_eq!(asked("/x?", size()), "http://h/x?size=5");
+    assert_eq!(asked("/x/?next=https://a/b", vec![]), "http://h/x/?next=https://a/b");
+    assert_eq!(asked("/x/{id}?user={id}", vec![]), "http://h/x/u1?user=u1");
+    assert_eq!(asked("/x?user={name}", vec![]), "url_param_missing");
+}
+
 #[test]
 fn pipeline_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field() {
     let field = "CANARY-PW-j4k8m2n6p0";
@@ -964,10 +998,9 @@ fn pipeline_prepare_auth_raw_credential_empty_prefix_as_is() {
     }
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 fn pl_auth_left() -> Option<Value> {
-    pl_auth_credential().filter(|cred| !cred.query && cred.pair.is_empty()).map(|_| Value::str("stale"))
+    pl_auth_credential().map(|cred| Value::str(format!("{}stale", cred.pair)))
 }
 
 #[test]
@@ -1005,6 +1038,48 @@ fn pipeline_prepare_auth_missing_credential_places_none() {
     }
     let placed = pl_auth_placed(sdkopts, Some("stale"));
     assert_eq!(placed, pl_auth_left());
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one.
+#[test]
+fn pipeline_prepare_auth_credential_replaces_the_callers_and_what_a_call_passes_stays() {
+    if !pl_auth_keyed() {
+        return;
+    }
+    let Some(cred) = pl_auth_credential() else {
+        return;
+    };
+    let name = if cred.pair.is_empty() { cred.name.as_str() } else { &cred.pair[..cred.pair.len() - 1] };
+    let upper = if name == name.to_uppercase() { name.to_lowercase() } else { name.to_uppercase() };
+    let text = |value: String| Value::Str(value);
+    let (place, seeded, wanted) = if cred.query {
+        let bag = |own: &str| jo(vec![("other", Value::str("1")), (&upper, Value::str("2")), (name, Value::str(own))]);
+        ("query", bag("stale"), bag("K"))
+    } else if cred.pair.is_empty() {
+        let bag = |key: &str, own: String| jo(vec![("x-other", Value::str("1")), (key, text(own))]);
+        ("header", bag(&upper, "stale".to_string()), bag(name, pl_sent("K", "")))
+    } else {
+        let bag = |key: &str, own: &str| jo(vec![(key, text(format!("other=1; {}=2; {}{}", upper, cred.pair, own)))]);
+        ("cookie", bag("Cookie", "stale"), bag("cookie", "K"))
+    };
+    for (given, want) in [(Value::empty_map(), wanted), (jo(vec![("own", Value::str("stale"))]), vs::clone(&seeded))] {
+        let sdkopts = keyed(&pl_opts(Some("K"), None, pl_auth("")), &PLACING).unwrap_or(Value::Noval);
+        let (client, utility) = pl_client(sdkopts);
+        let ctx = pl_ctx(&client, &utility, None);
+        let spec = auth_spec(Value::Noval);
+        if cred.query {
+            spec.borrow_mut().query = vs::clone(&seeded);
+        } else {
+            spec.borrow_mut().headers = vs::clone(&seeded);
+        }
+        *ctx.spec.borrow_mut() = Some(spec.clone());
+        let arg = jo(vec![("name", Value::str("own")), ("orig", Value::str(name))]);
+        *ctx.point.borrow_mut() = jo(vec![("args", jo(vec![(place, ja(vec![arg]))]))]);
+        *ctx.reqmatch.borrow_mut() = given;
+        utility.prepare_auth(&ctx).expect("no error");
+        assert_eq!(pl_bag(&spec, cred.query), want);
+    }
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).

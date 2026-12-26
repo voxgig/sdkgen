@@ -42,39 +42,16 @@ public static partial class SdkUtility
         }
 
         // A cookie argument travels in the cookie header, form serialized and
-        // percent-encoded, replacing a cookie of the same name among those the
-        // caller's headers already send.
-        var sent = CallArgs(ctx, "cookie").Where(arg => arg.Val != null).ToList();
-        if (0 < sent.Count)
+        // percent-encoded, replacing a same-named cookie the caller's headers send.
+        var args = CallArgs(ctx, "cookie").Where(arg => arg.Val != null).ToList();
+        var names = args.SelectMany(arg => arg.Val is IDictionary map
+            ? CookieKeys(map).Select(key => StructUtils.EscUrl(key))
+            : new List<string> { arg.Wire }).ToList();
+        // One cookie header goes out, however often the caller spells its name.
+        if (0 < names.Count || 1 < result.Keys.Count(key => "cookie" == key.ToLowerInvariant()))
         {
-            var names = sent.SelectMany(arg => arg.Val is IDictionary map
-                ? CookieKeys(map).Select(key => StructUtils.EscUrl(key))
-                : new List<string> { arg.Wire }).ToList();
-            var kept = new List<string>();
-            foreach (var k in new List<string>(result.Keys))
-            {
-                if (k.ToLowerInvariant() != "cookie")
-                {
-                    continue;
-                }
-                if (result[k] is string given)
-                {
-                    kept.AddRange(CookieKeep(given, names));
-                }
-                result.Remove(k);
-            }
-            foreach (var arg in sent)
-            {
-                var pair = CookiePair(arg.Wire, arg.Val);
-                if ("" != pair)
-                {
-                    kept.Add(pair);
-                }
-            }
-            if (0 < kept.Count)
-            {
-                result["cookie"] = string.Join("; ", kept);
-            }
+            var pairs = args.Select(arg => CookiePair(arg.Wire, arg.Val)).Where(pair => "" != pair);
+            SetCookies(result, SentCookies(result, names).Concat(pairs).ToList());
         }
 
         return result;
@@ -82,7 +59,7 @@ public static partial class SdkUtility
 
     // The caller's cookie pieces with the named cookies removed: a cookie is
     // one ;-delimited piece, whatever its value holds.
-    internal static List<string> CookieKeep(string header, List<string> names)
+    private static List<string> CookieKeep(string header, List<string> names)
     {
         var kept = new List<string>();
         foreach (var piece in header.Split(';'))
@@ -94,6 +71,20 @@ public static partial class SdkUtility
             }
         }
         return kept;
+    }
+
+    // The cookies these headers send, however the header is spelled, less the named ones.
+    internal static List<string> SentCookies(Dictionary<string, object?> headers, List<string> names) =>
+        headers.Where(kv => "cookie" == kv.Key.ToLowerInvariant()).Select(kv => kv.Value).OfType<string>()
+            .SelectMany(header => CookieKeep(header, names)).ToList();
+
+    internal static void SetCookies(Dictionary<string, object?> headers, List<string> cookies)
+    {
+        DropHeaders(headers, new[] { "cookie" });
+        if (0 < cookies.Count)
+        {
+            headers["cookie"] = string.Join("; ", cookies);
+        }
     }
 
     // Removes every header of these names, whatever its case.
@@ -123,70 +114,156 @@ public static partial class SdkUtility
         return ctrl;
     }
 
-    private static Dictionary<string, object?> Copied(object? val)
+    internal static Dictionary<string, object?> Copied(object? val)
         => new(Helpers.ToMapAny(val) ?? new Dictionary<string, object?>());
 
-    // The lower-case names of the headers a call passes itself.
-    internal static List<string> OwnHeaders(Context ctx)
+    // A name after the place it is sent in. A header's has no case; a cookie's
+    // and a query parameter's have one.
+    private static string Placed(string place, string name) =>
+        place + ":" + ("header" == place ? name.ToLowerInvariant() : name);
+
+    private static (string Name, string Value) Parted(string pair)
     {
-        var call = ctx.Ctrl?.Headers ?? new Dictionary<string, object?>();
-        return CallArgs(ctx, "header").Where(arg => null != arg.Val).Select(arg => arg.Wire)
-            .Concat(call.Where(kv => null != kv.Value).Select(kv => kv.Key))
-            .Select(name => name.ToLowerInvariant()).ToList();
+        var at = pair.Split('=', 2);
+        return (at[0].Trim(), 1 < at.Length ? at[1].Trim() : "");
     }
 
-    // The lower-case names of the headers the schemes send a credential in.
-    internal static List<string> SchemeHeaders(Context? ctx, IEnumerable<Dictionary<string, object?>> schemes,
+    // The names, decoded, and the values of the query a path holds.
+    private static List<(string Name, string Value)> PathQuery(object? path)
+    {
+        var query = path is string text ? PartUrl(text).Query : "";
+        return query.Substring(Math.Min(1, query.Length)).Split('&').Where(piece => "" != piece)
+            .Select(piece => Parted(piece)).Select(pair => (Uri.UnescapeDataString(pair.Name), pair.Value)).ToList();
+    }
+
+    private static List<string> NamesIn(Dictionary<string, object?> headers, Dictionary<string, object?> query,
+        object? path)
+    {
+        var names = headers.Where(kv => null != kv.Value).Select(kv => Placed("header", kv.Key)).ToList();
+        names.AddRange(query.Where(kv => null != kv.Value).Select(kv => Placed("query", kv.Key)));
+        names.AddRange(SentCookies(headers, new List<string>()).Select(cookie => Placed("cookie", Parted(cookie).Name)));
+        names.AddRange(PathQuery(path).Select(pair => Placed("query", pair.Name)));
+        return names;
+    }
+
+    // The names a call passes itself: in its headers, in the arguments its
+    // operation declares, and in the query of a direct call or of the path.
+    internal static List<string> OwnNames(Context ctx)
+    {
+        ctx.Out.TryGetValue("direct", out var direct);
+        var own = NamesIn(ctx.Ctrl?.Headers ?? new Dictionary<string, object?>(),
+            Copied(StructUtils.GetProp(direct, "query")),
+            StructUtils.GetProp(direct, "path") ?? StructUtils.GetProp(ctx.Point, "orig"));
+        // The arguments of a GraphQL operation are variables of its body.
+        var graphql = "graphql".Equals(StructUtils.GetProp(ctx.Point, "kind"));
+        foreach (var place in new[] { "header", "cookie", "query" })
+        {
+            foreach (var arg in CallArgs(ctx, place))
+            {
+                if (null == arg.Val || (graphql && "query" == place))
+                {
+                    continue;
+                }
+                var names = "cookie" != place ? new List<string> { arg.Wire }
+                    : CookieKeep(CookiePair(arg.Wire, arg.Val), new List<string>())
+                        .Select(cookie => Parted(cookie).Name).ToList();
+                own.AddRange(names.Select(name => Placed(place, name)));
+            }
+        }
+        return own;
+    }
+
+    // The names what the request carries is sent under.
+    private static List<string> SentNames(Context ctx) =>
+        NamesIn(ctx.Spec!.Headers, ctx.Spec.Query, ctx.Spec.Path);
+
+    internal static List<string> SchemeNames(Context? ctx, IEnumerable<Dictionary<string, object?>> schemes,
         bool lone)
     {
         var asked = lone ? SdkOption.Option(ctx, SdkOption.OPTION["auth.name"]) : null;
-        var names = new List<object?>();
+        var names = new List<string>();
         foreach (var scheme in schemes)
         {
             var auth = StructUtils.GetProp(scheme, "auth");
+            var place = StructUtils.GetProp(auth, "in") as string ?? "header";
+            var held = new List<object?> { StructUtils.GetProp(auth, "name"), asked };
             if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")))
             {
-                names.Add(StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")));
+                place = "header";
+                held = new List<object?> { StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")) };
             }
-            else if ("header" == (StructUtils.GetProp(auth, "in") as string ?? "header"))
-            {
-                names.Add(StructUtils.GetProp(auth, "name"));
-                names.Add(asked);
-            }
+            names.AddRange(held.OfType<string>().Where(name => "" != name).Select(name => Placed(place, name)));
         }
-        return names.OfType<string>().Where(name => "" != name).Select(name => name.ToLowerInvariant()).ToList();
+        return names;
     }
 
-    // Beside a credential of the client's, a caller's header under a scheme's name
-    // stays only where the call passes it or its scheme lacks a credential.
-    internal static void DropCallerHeaders(Context? ctx, Dictionary<string, object?> headers, List<string> own,
+    // The names these sets and the client's own send a credential under.
+    private static List<string> CredentialNames(Context? ctx, IEnumerable<object?> sets)
+    {
+        var set = SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx));
+        return SchemeNames(ctx, set, 1 == set.Count)
+            .Concat(sets.SelectMany(each => SchemeNames(ctx, SdkOption.SetSchemes(each), false))).ToList();
+    }
+
+    // Beside a credential of the client's, what the caller set under a scheme's
+    // name stays only where the call passes it or its scheme lacks a credential.
+    // Takes the rest out of the headers, and returns the query parameters that go.
+    internal static List<string> DropCaller(Context? ctx, Dictionary<string, object?> headers, List<string> own,
         List<Dictionary<string, object?>> lacking)
     {
-        var set = SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx));
-        var lone = 1 == set.Count;
-        var kept = own.Concat(SchemeHeaders(ctx, lacking, lone)).ToList();
-        DropHeaders(headers, SchemeHeaders(ctx, FirstSchemes(ctx), false).Concat(SchemeHeaders(ctx, set, lone))
-            .Where(name => !kept.Contains(name)).ToList());
+        var lone = 1 == SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx)).Count;
+        var kept = own.Concat(SchemeNames(ctx, lacking, lone)).ToList();
+        var gone = CredentialNames(ctx, ConfigSets(ctx).Take(1)).Where(name => !kept.Contains(name)).ToList();
+        List<string> GoneFrom(string place) => gone
+            .Where(name => name.StartsWith(place + ":", StringComparison.Ordinal))
+            .Select(name => name.Substring(place.Length + 1)).ToList();
+        DropHeaders(headers, GoneFrom("header"));
+        var cookies = SentCookies(headers, GoneFrom("cookie"));
+        if (cookies.Count < SentCookies(headers, new List<string>()).Count)
+        {
+            SetCookies(headers, cookies);
+        }
+        return GoneFrom("query");
     }
 
-    // A redirect to another origin drops only the headers the registry knows.
-    internal static void RegisterHeaders(Context ctx)
+    // A value the caller sends under a scheme's name is a credential: a redirect
+    // to another origin and a cleaned copy drop only what the registry knows.
+    private static void RegisterCaller(Context ctx)
     {
-        var set = SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx));
-        var names = ConfigSets(ctx).SelectMany(each => SchemeHeaders(ctx, SdkOption.SetSchemes(each), false))
-            .Concat(SchemeHeaders(ctx, set, 1 == set.Count)).ToList();
-        foreach (var kv in ctx.Spec!.Headers)
+        var spec = ctx.Spec!;
+        var names = CredentialNames(ctx, ConfigSets(ctx));
+        void Add(string place, string name, object? value)
         {
-            if (null != kv.Value && names.Contains(kv.Key.ToLowerInvariant()))
+            if (null != value && names.Contains(Placed(place, name)))
             {
-                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(kv.Value));
+                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(value));
             }
         }
+        foreach (var kv in spec.Headers)
+        {
+            Add("header", kv.Key, kv.Value);
+        }
+        foreach (var kv in spec.Query)
+        {
+            Add("query", kv.Key, kv.Value);
+        }
+        foreach (var cookie in SentCookies(spec.Headers, new List<string>()))
+        {
+            var (name, value) = Parted(cookie);
+            Add("cookie", name, value);
+            Add("cookie", name, Uri.UnescapeDataString(value));
+        }
+        foreach (var (name, value) in PathQuery(spec.Path))
+        {
+            if (value.StartsWith("{", StringComparison.Ordinal) && value.EndsWith("}", StringComparison.Ordinal))
+            {
+                Add("query", name, StructUtils.GetProp(spec.Params, value.Substring(1, value.Length - 2)));
+                continue;
+            }
+            Add("query", name, value);
+            Add("query", name, Uri.UnescapeDataString(value));
+        }
     }
-
-    // The schemes of the API's first set.
-    internal static List<Dictionary<string, object?>> FirstSchemes(Context? ctx) =>
-        SdkOption.SetSchemes(ConfigSets(ctx).FirstOrDefault());
 
     private static IEnumerable<object?> ConfigSets(Context? ctx) =>
         (StructUtils.GetProp(ctx?.Config, "sets") as IList)?.Cast<object?>() ?? Enumerable.Empty<object?>();

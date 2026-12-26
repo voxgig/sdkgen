@@ -378,6 +378,34 @@ static void test_make_url_followed_link_is_sent_as_written_and_names_no_host(voi
   }
 }
 
+// The parameters follow the query a path holds, and its fragment ends the URL.
+static void test_make_url_the_parameters_follow_the_query_a_path_holds(void) {
+  static const char* CASES[][4] = {
+    {"/x?page=2", NULL, NULL, "http://h/x?page=2"},
+    {"/x?page=2", "size", "5", "http://h/x?page=2&size=5"},
+    {"/x?page=2", "api_key", "KEY01", "http://h/x?page=2&api_key=KEY01"},
+    {"/x?page=2#top", "size", "5", "http://h/x?page=2&size=5#top"},
+    {"/x?", "size", "5", "http://h/x?size=5"},
+    {"/x/?next=https://a/b", NULL, NULL, "http://h/x/?next=https://a/b"},
+    {"/x/{id}?user={id}", NULL, NULL, "http://h/x/u1?user=u1"},
+    {"/x?user={name}", NULL, NULL, "url_param_missing"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    voxgig_value* query = NULL == CASES[i][1] ? v_map() : cmap(1, CASES[i][1], v_str(CASES[i][2]));
+    ctx->spec = spec_new(cmap(4, "base", v_str("http://h"), "path", v_str(CASES[i][0]),
+                              "params", cmap(1, "id", v_str("u1")), "query", query));
+    voxgig_list_push(voxgig_as_list(ctx->spec->authquery), v_str("api_key"));
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK_STR_EQ(err ? err->code : url, CASES[i][3], CASES[i][0]);
+    CHECK(v_is_noval(getp(ctx->result->resmatch, "api_key")), "make_url: no credential in the match");
+    if (NULL == err) free(url);
+  }
+}
+
 static voxgig_value* FX_SENT = NULL;
 static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; *e = NULL;
@@ -672,11 +700,13 @@ static void test_prepare_auth_raw_credential_empty_prefix_as_is(void) {
   free(sent);
 }
 
-// Where no credential is placed, a header under the scheme's name is the
-// caller's and goes out; a query or cookie credential is dropped.
+// Where no credential is placed, what holds the scheme's name is the caller's
+// and goes out.
 static void pl_auth_left(const char* left, const char* what) {
   PlCred cred = pl_auth_credential();
-  if (cred.found && !cred.query && '\0' == cred.pair[0]) CHECK_STR_EQ(left, "stale", what);
+  char want[256];
+  snprintf(want, sizeof(want), "%sstale", cred.pair);
+  if (cred.found) CHECK_STR_EQ(left, want, what);
   else CHECK(NULL == left, what);
 }
 
@@ -708,6 +738,55 @@ static void test_prepare_auth_missing_credential_places_none(void) {
     }
   }
   pl_auth_left(pl_auth_placed(sdkopts, "stale"), "prepare_auth: a missing credential places none");
+}
+
+// What a request holds beside a credential of this name: under another name, the
+// name in the other case, and the name itself, a cookie's in the header as spelled.
+static voxgig_value* pl_seeded(PlCred cred, const char* name, const char* upper, const char* key, const char* own) {
+  char pairs[512];
+  snprintf(pairs, sizeof(pairs), "other=1; %s=2; %s=%s", upper, name, own);
+  if (cred.query) return cmap(3, "other", v_str("1"), upper, v_str("2"), name, v_str(own));
+  if ('\0' != cred.pair[0]) return cmap(1, key, v_str(pairs));
+  return cmap(2, "x-other", v_str("1"), key, v_str(own));
+}
+
+// A header's name has no case, the header that holds the cookies included; a
+// cookie's and a query parameter's name has one.
+static void test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays(void) {
+  PlCred cred = pl_auth_credential();
+  if (!cred.found) return;
+  bool cookie = '\0' != cred.pair[0];
+  char name[128], upper[128];
+  snprintf(name, sizeof(name), "%.*s", cookie ? (int)strlen(cred.pair) - 1 : (int)sizeof(name) - 1,
+    cookie ? cred.pair : cred.name);
+  bool low = false;
+  for (const char* c = name; '\0' != *c; c++) low = low || islower((unsigned char)*c);
+  for (size_t i = 0; i <= strlen(name); i++) {
+    upper[i] = (char)(low ? toupper((unsigned char)name[i]) : tolower((unsigned char)name[i]));
+  }
+  const char* where = cred.query ? "query" : cookie ? "cookie" : "header";
+  char* sent = pl_sent("K", "");
+  for (int own = 0; own < 2; own++) {
+    voxgig_value* seeded = pl_seeded(cred, name, upper, cookie ? "Cookie" : upper, "stale");
+    pl_client(keyed(pl_opts("K", NULL, pl_auth("")), PLACING));
+    Context* ctx = pl_ctx(NULL);
+    ctx->spec = auth_spec(v_undef());
+    if (cred.query) ctx->spec->query = v_clone(seeded);
+    else ctx->spec->headers = v_clone(seeded);
+    ctx->point = cmap(1, "args", cmap(1, where, clist(1, cmap(2, "name", v_str("own"), "orig", v_str(name)))));
+    ctx->reqmatch = own ? cmap(1, "own", v_str("stale")) : v_map();
+    PNError* err = NULL;
+    prepare_auth_util(ctx, &err);
+    CHECK(NULL == err, "prepare_auth: no error");
+    voxgig_value* want = own ? seeded : pl_seeded(cred, name, upper, cookie ? "cookie" : name, sent);
+    char* got = voxgig_jsonify(pl_bag(ctx->spec, cred.query), NULL);
+    char* wanted = voxgig_jsonify(want, NULL);
+    CHECK_STR_EQ(got, wanted, own ? "prepare_auth: what a call passes stays" :
+      "prepare_auth: the credential replaces the caller's");
+    free(got);
+    free(wanted);
+  }
+  free(sent);
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -878,6 +957,7 @@ int main(void) {
   RUN(test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays);
   RUN(test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
+  RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);
@@ -908,6 +988,7 @@ int main(void) {
       RUN(test_prepare_auth_empty_credential_places_none);
       RUN(test_prepare_auth_switched_off_places_no_credential);
       RUN(test_prepare_auth_missing_credential_places_none);
+      RUN(test_prepare_auth_replaces_the_callers_and_what_a_call_passes_stays);
       RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
     }
   }

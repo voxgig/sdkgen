@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
@@ -627,6 +628,29 @@ public class PipelineTest {
   }
 
   @Test
+  public void makeUrl_theParametersFollowTheQueryAPathHolds() {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    java.util.function.BiFunction<String, Map<String, Object>, String> asked = (path, query) -> {
+      Context ctx = plCtx(client, utility, null);
+      ctx.spec = new Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query));
+      ctx.spec.authquery.add("api_key");
+      ctx.result = new Result(new LinkedHashMap<>());
+      String url = utility.makeUrl.apply(ctx);
+      assertFalse(ctx.result.resmatch.containsKey("api_key"));
+      return url;
+    };
+    assertEquals("http://h/x?page=2", asked.apply("/x?page=2", fhMap()));
+    assertEquals("http://h/x?page=2&size=5", asked.apply("/x?page=2", fhMap("size", 5)));
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked.apply("/x?page=2", fhMap("api_key", "KEY01")));
+    assertEquals("http://h/x?page=2&size=5#top", asked.apply("/x?page=2#top", fhMap("size", 5)));
+    assertEquals("http://h/x?size=5", asked.apply("/x?", fhMap("size", 5)));
+    assertEquals("http://h/x/?next=https://a/b", asked.apply("/x/?next=https://a/b", fhMap()));
+    assertEquals("http://h/x/u1?user=u1", asked.apply("/x/{id}?user={id}", fhMap()));
+    assertEquals("url_param_missing", errCodeOf(() -> asked.apply("/x?user={name}", fhMap())));
+  }
+
+  @Test
   public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     String field = "CANARY-PW-j4k8m2n6p0";
     ProjectNameSDK client = plClient(null);
@@ -928,11 +952,10 @@ public class PipelineTest {
     return new Object[] { bag.get(cred.name()), bag.containsKey(cred.name()) };
   }
 
-  // Where no credential is placed, a header under the scheme's name is the
-  // caller's and goes out; a query or cookie credential is dropped.
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
   static Object authLeft() {
     AuthCred cred = authCredential();
-    return null != cred && "headers".equals(cred.where()) && "".equals(cred.pair()) ? "stale" : null;
+    return null == cred ? null : cred.pair() + "stale";
   }
 
   @Test
@@ -1019,6 +1042,44 @@ public class PipelineTest {
           "SDK options carry a configured credential; case not reproducible here");
     }
     assertEquals(authLeft(), authPlaced(sdkopts, "stale")[0]);
+  }
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one.
+  @Test
+  public void prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
+    authSingle();
+    AuthCred cred = authCredential();
+    if (null == cred) {
+      return;
+    }
+    String pair = cred.pair();
+    String kind = !pair.isEmpty() ? "cookie" : "query".equals(cred.where()) ? "query" : "header";
+    String name = pair.isEmpty() ? cred.name() : pair.substring(0, pair.length() - 1);
+    String upper = name.toUpperCase(Locale.ROOT);
+    if (upper.equals(name)) {
+      upper = name.toLowerCase(Locale.ROOT);
+    }
+    Map<String, Object> seeded = switch (kind) {
+      case "header" -> fhMap("x-other", "1", upper, "stale");
+      case "cookie" -> fhMap("Cookie", "other=1; " + upper + "=2; " + name + "=stale");
+      default -> fhMap("other", "1", upper, "2", name, "stale");
+    };
+    Map<String, Object> wanted = switch (kind) {
+      case "header" -> fhMap("x-other", "1", name, authSent("K"));
+      case "cookie" -> fhMap("cookie", "other=1; " + upper + "=2; " + name + "=K");
+      default -> fhMap("other", "1", upper, "2", name, "K");
+    };
+    for (boolean passed : new boolean[] {false, true}) {
+      ProjectNameSDK client = plClient(authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("")))));
+      Context ctx = plCtx(client, client.getUtility(), null);
+      ctx.spec = authSpec();
+      ctx.point = fhMap("args", fhMap(kind, List.of(fhMap("name", "own", "orig", name))));
+      ctx.reqmatch = passed ? fhMap("own", "stale") : fhMap();
+      authBag(ctx.spec, cred.where()).putAll(seeded);
+      client.getUtility().prepareAuth.apply(ctx);
+      assertEquals(passed ? seeded : wanted, authBag(ctx.spec, cred.where()), "passed: " + passed);
+    }
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

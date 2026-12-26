@@ -188,6 +188,7 @@ public abstract class SdkClient {
     ctxmap.put("opname", "prepare");
     ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
+    ctx.out.put("direct", fetchargs);
 
     Object pathRaw = Struct.getprop(fetchargs, "path");
     String path = pathRaw instanceof String ? (String) pathRaw : "";
@@ -207,10 +208,8 @@ public abstract class SdkClient {
 
     Map<String, Object> params =
         utility.directParams.apply(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")));
-    Map<String, Object> query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
-    if (query == null) {
-      query = new LinkedHashMap<>();
-    }
+    Map<String, Object> given = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
+    Map<String, Object> query = given == null ? new LinkedHashMap<>() : new LinkedHashMap<>(given);
 
     Map<String, Object> headers = utility.prepareHeaders.apply(ctx);
 
@@ -346,6 +345,7 @@ public abstract class SdkClient {
     ctxmap.put("opname", "direct");
     ctxmap.put("ctrl", PrepareHeaders.directCtrl(fetchargs));
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
+    ctx.out.put("direct", fetchargs);
 
     Map<String, Object> out = new LinkedHashMap<>();
 

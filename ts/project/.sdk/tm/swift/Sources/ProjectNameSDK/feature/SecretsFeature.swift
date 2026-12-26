@@ -572,7 +572,7 @@ public final class SecretsFeature: BaseFeature {
 
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
-    let own = ownHeaders(ctx)
+    let own = ownNames(ctx)
     let owned = owns(own, target)
     if lone && owned {
       return try inner(ctx, url, fetchdef)
@@ -695,7 +695,8 @@ public final class SecretsFeature: BaseFeature {
   }
 
   // Puts what the chain resolved, and the exchange bought, where prepareAuth
-  // placed each scheme's credential: the token held for the scheme it goes
+  // placed each scheme's credential, over what the caller set under a scheme's
+  // name and beside what the call passes: the token held for the scheme it goes
   // to, each other scheme's record. The hmac feature reads a signing scheme's
   // records itself, beneath this wrapper.
   private func place(_ own: [String], _ url: String, _ fetchdef: VMap) -> String {
@@ -716,41 +717,39 @@ public final class SecretsFeature: BaseFeature {
       }
     }
 
-    if !tokens.isEmpty, authon(), let headers = gp(fetchdef, "headers").asMap {
-      dropCallerHeaders(rootctx, headers, own, lacking)
+    if tokens.isEmpty || !authon() {
+      return url
     }
     var sendurl = url
+    for name in dropCaller(rootctx, gp(fetchdef, "headers").asMap ?? VMap(), own, lacking) {
+      sendurl = SecretsFeature.requery(sendurl, name, nil)
+    }
     for (scheme, token) in tokens {
       sendurl = reauth(sendurl, fetchdef, scheme, token)
     }
     return sendurl
   }
 
-  // Whether a call's own headers hold the one a scheme's credential goes in.
+  // Whether a call passes a scheme's credential itself.
   private func owns(_ own: [String], _ scheme: VMap?) -> Bool {
     guard let scheme = scheme else {
       return false
     }
-    return schemeHeaders(rootctx, [scheme], lone).contains { own.contains($0) }
+    return schemeNames(rootctx, [scheme], lone).contains { own.contains($0) }
   }
 
   // A scheme's credential where prepareAuth places it: a header, the query of
   // the URL sent, or the cookie. A set of one scheme takes the client's
   // auth.name and auth.prefix options; several, the scheme's own.
   private func reauth(_ url: String, _ fetchdef: VMap, _ scheme: VMap?, _ token: String) -> String {
-    // Auth switched off means NO credential, the same answer prepareAuth
-    // gives. Reached defensively - withrefresh does not retry at all when
-    // auth is off - but this is the function that writes the credential, so
-    // it is where the rule has to hold. The option table is FROZEN after
-    // construction (this feature never writes it), so the read is safe
-    // on any thread.
-    let on = authon()
+    // The option table is FROZEN after construction (this feature never
+    // writes it), so the read is safe on any thread.
     let auth = gp(scheme, "auth")
     let given = lone ? (option(rootctx, OPTION["auth.name"]).asString ?? "") : ""
     let declared = gp(auth, "name").asString ?? ""
     let name = !given.isEmpty ? given : declared.isEmpty ? "Authorization" : declared
     let prefix = (lone ? option(rootctx, OPTION["auth.prefix"]) : gp(auth, "prefix")).asString ?? ""
-    let value: String? = !on ? nil : "basic" == gp(scheme, "kind").asString ? pair(scheme, token) : token
+    let value = "basic" == gp(scheme, "kind").asString ? pair(scheme, token) : token
 
     let authin = gp(auth, "in").asString ?? ""
     if "query" == authin {
@@ -760,8 +759,8 @@ public final class SecretsFeature: BaseFeature {
       return url
     }
     if "cookie" == authin {
-      SecretsFeature.recookie(headers, name, value)
-    } else if let value = value {
+      setCookies(headers, sentCookies(headers, [name]) + [name + "=" + value])
+    } else {
       // The header prepareAuth wrote, lower-cased. Empty prefix (raw apiKey
       // credential) must not add a leading space - prepareAuth's rule,
       // repeated here because this is the other writer.
@@ -987,30 +986,14 @@ public final class SecretsFeature: BaseFeature {
   // the URL with no such pair.
   private static func requery(_ url: String, _ name: String, _ token: String?) -> String {
     let key = escurl(.string(name))
-    let at = url.firstIndex(of: "?")
-    let pairs = at.map { url[url.index(after: $0)...].components(separatedBy: "&") } ?? []
+    let (bare, query, fragment) = partUrl(url)
+    let pairs = query.count < 2 ? [] : query.dropFirst().components(separatedBy: "&")
     let named = { (pair: String) in key == pair.components(separatedBy: "=")[0] }
     var kept = pairs.filter { !named($0) }
     if let token = token {
       kept.insert(key + "=" + escurl(.string(token)), at: pairs.firstIndex(where: named) ?? kept.count)
     }
-    let bare = at.map { String(url[..<$0]) } ?? url
-    return kept.isEmpty ? bare : bare + "?" + kept.joined(separator: "&")
-  }
-
-  // The cookie header as prepareAuth's cookie helper writes it: the other
-  // cookies kept in order, the credential's replaced, and no header when
-  // none is left.
-  private static func recookie(_ headers: VMap, _ name: String, _ token: String?) {
-    var kept = headers.entries["cookie"]?.asString.map { cookieKeep($0, [name]) } ?? []
-    if let token = token {
-      kept.append(name + "=" + token)
-    }
-    if kept.isEmpty {
-      headers.entries.removeValue(forKey: "cookie")
-    } else {
-      headers.entries["cookie"] = .string(kept.joined(separator: "; "))
-    }
+    return bare + (kept.isEmpty ? "" : "?" + kept.joined(separator: "&")) + fragment
   }
 
   // Renewed a minute early, as sekreto renews its own tokens, and never within

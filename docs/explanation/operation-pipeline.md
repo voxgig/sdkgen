@@ -287,7 +287,9 @@ and `body`. A request whose headers name no `accept` asks for
 `application/json`, the format the SDK reads. A `{name}` placeholder in
 `path` that `params` leaves out takes the value the client's `params`
 option gives that name, as an operation's own path parameter does; the
-query is sent as given.
+query is sent as given. `path` can hold a query too, such as
+`/planet?page=2`: the parameters of `query` follow it, and a fragment stays
+at the end of the URL.
 
 `direct()` answers with `ok`, `status`, `headers`, `data`, the parsed
 body, and `text`, the body as the transport read it before parsing, so a

@@ -7,7 +7,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
 from projectname_sdk.utility.binary import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
-from projectname_sdk.utility.prepare_headers import drop_headers, own_headers
+from projectname_sdk.utility.prepare_headers import drop_headers, own_names, placed
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -49,7 +49,7 @@ def prepare_body_util(ctx: ProjectNameContext) -> Any:
 def _undeclared_body(ctx: ProjectNameContext, body: Any) -> Any:
     if not vs.isempty(body):
         return body
-    if ctx.spec is not None and "content-type" not in own_headers(ctx):
+    if ctx.spec is not None and placed("header", "content-type") not in own_names(ctx):
         drop_headers(ctx.spec.headers, ["content-type"])
     return None
 

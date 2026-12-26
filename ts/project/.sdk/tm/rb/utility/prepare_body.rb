@@ -32,7 +32,8 @@ module ProjectNameUtilities
   # @return [Object]
   def self.undeclared_body(ctx, body)
     return body unless ProjectNameStruct.isempty(body)
-    drop_headers(ctx.spec.headers, ["content-type"]) if ctx.spec && !own_headers(ctx).include?("content-type")
+    own = ctx.spec && own_names(ctx).include?(placed("header", "content-type"))
+    drop_headers(ctx.spec.headers, ["content-type"]) if ctx.spec && !own
     nil
   end
 

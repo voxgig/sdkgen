@@ -95,7 +95,8 @@ let undeclared_body (ctx : ctx) (body : value) : value =
   if not (isempty body) then body
   else begin
     (match ctx.c_spec with
-     | Some sp when not (List.mem "content-type" (Sdk_prepare_headers.own_headers ctx)) ->
+     | Some sp when not (List.mem (Sdk_prepare_headers.placed "header" "content-type")
+                           (Sdk_prepare_headers.own_names ctx)) ->
        Sdk_prepare_headers.drop_headers sp.sp_headers ["content-type"]
      | _ -> ());
     Noval

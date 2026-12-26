@@ -75,9 +75,7 @@ local optionmod = require("${spec.own}.utility.option")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
-${cookie ? `
-local HEADER_COOKIE = "cookie"
-` : ''}
+
 
 local function text(v)
   return type(v) == "string" and v ~= "" and v or nil
@@ -90,43 +88,26 @@ end
 local function placement(ctx, scheme, lone)
   local auth = type(scheme.auth) == "table" and scheme.auth or {}
   local where = text(auth["in"]) or "header"
-  local function named(name)
-    return where == "header" and helpers.fold(name) or name
-  end
-  local declared = named(text(auth.name) or "")
   local asked = lone and text(option(ctx, OPTION["auth.name"])) or nil
+  local name = asked or text(auth.name) or ""
   local prefix = auth.prefix
   if lone then
     prefix = option(ctx, OPTION["auth.prefix"])
   end
   return {
     where = where,
-    declared = declared,
-    name = asked ~= nil and named(asked) or declared,
+    name = where == "header" and helpers.fold(name) or name,
     prefix = type(prefix) == "string" and prefix or "",
   }
 end
-${cookie ? `
 
-local function cookie_set(headers, name, value)
-  local existing = headers[HEADER_COOKIE]
-  local kept = type(existing) == "string" and helpers.cookie_keep(existing, { [name] = true }) or {}
-  if value ~= nil then
-    kept[#kept + 1] = name .. "=" .. value
-  end
-  headers[HEADER_COOKIE] = #kept > 0 and table.concat(kept, "; ") or nil
-end
-` : ''}
 
--- Sets the credential under a name, or with none removes it.
+-- Sets the credential under a name.
 local function place(ctx, where, name, value)
   local spec = ctx.spec
 ${query ? `
   if where == "query" then
     if type(spec.query) ~= "table" then
-      if value == nil then
-        return
-      end
       spec.query = {}
     end
     spec.query[name] = value
@@ -134,15 +115,14 @@ ${query ? `
   end
 ` : ''}
   if type(spec.headers) ~= "table" then
-    if value == nil then
-      return
-    end
     spec.headers = {}
   end
 ${cookie ? `
   -- A cookie has no header of its own: its pair sits in the cookie header.
   if where == "cookie" then
-    cookie_set(spec.headers, name, value)
+    local cookies = helpers.sent_cookies(spec.headers, { name })
+    cookies[#cookies + 1] = name .. "=" .. value
+    helpers.set_cookies(spec.headers, cookies)
     return
   end
 ` : ''}
@@ -178,10 +158,10 @@ local function credential(ctx, scheme)${spec.basic ? `
 end
 
 
--- Whether a call's or a caller's headers hold the one a scheme sends its credential in.
-local function carries(ctx, scheme, lone, held)
-  for _, name in ipairs(helpers.scheme_headers(ctx, { scheme }, lone)) do
-    if held[name] then
+-- Whether one of these names is one the scheme sends under.
+local function carries(ctx, scheme, lone, names)
+  for _, name in ipairs(helpers.scheme_names(ctx, { scheme }, lone)) do
+    if names[name] then
       return true
     end
   end
@@ -191,8 +171,8 @@ end
 
 -- Whether the set's credential went onto this request, kept on the call's
 -- context for the error a 401 or 403 becomes, with the feature it needed and
--- lacked. A scheme this step did not place counts as sent where the caller's
--- own header carries it, and with every one so carried there is no mark. None
+-- lacked. A scheme this step did not place counts as sent where what the
+-- caller set carries it, and with every one so carried there is no mark. None
 -- where the secrets or station feature places the credential, later and
 -- perhaps on another thread.
 local function credential_mark(ctx, set, lacking, carried, feature)
@@ -256,23 +236,9 @@ local function prepare_auth_util(ctx)
   local schemes = helpers.set_schemes(set)
   local lone = #schemes == 1
   local off = option(ctx, OPTION["auth.active"]) == false
-  local own = helpers.own_headers(ctx)
-  helpers.register_headers(ctx)
-${query || cookie ? `
-  -- Every query parameter and cookie the API's first set and this set send
-  -- under is this step's, and what it does not send there goes: a credential
-  -- left under one would travel beside the set's.
-  local first = helpers.set_schemes(helpers.config_sets(ctx)[1])
-  for _, each in ipairs({ { first, false }, { schemes, lone } }) do
-    for _, scheme in ipairs(each[1]) do
-      local at = placement(ctx, scheme, each[2])
-      if at.where ~= "header" then
-        place(ctx, at.where, at.declared, nil)
-        place(ctx, at.where, at.name, nil)
-      end
-    end
-  end
-` : ''}
+  local own = helpers.own_names(ctx)
+  helpers.register_caller(ctx)
+
   -- A client with auth switched off sends no credential, and is marked
   -- before its set is read.
   local marked = off
@@ -281,7 +247,7 @@ ${query || cookie ? `
   local lacking = {}
   local feature = nil
   for _, scheme in ipairs(schemes) do
-    -- A call's own header under the scheme's name is its credential.
+    -- What a call passes itself under the scheme's name is its credential.
     local owned = carries(ctx, scheme, lone, own)
     local signs = scheme.kind == "hmac"
     if off then
@@ -320,13 +286,12 @@ ${query || cookie ? `
   end
 
   if signed or #sends > 0 then
-    helpers.drop_caller_headers(ctx, spec.headers, own, lacking)
+    for _, name in ipairs(helpers.drop_caller(ctx, spec.headers, own, lacking)) do
+      (spec.query or {})[name] = nil
+    end
   end
-  -- What the caller's own headers carry, read before the credentials go in.
-  local carried = {}
-  for name in pairs(type(spec.headers) == "table" and spec.headers or {}) do
-    carried[helpers.fold(name)] = true
-  end
+  -- What the caller set carries, read before the credentials go in.
+  local carried = helpers.sent_names(ctx)
   for _, send in ipairs(sends) do
     place(ctx, send.where, send.name, send.value)
   end

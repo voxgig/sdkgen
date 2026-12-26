@@ -804,6 +804,38 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
+  test "make_url puts the parameters after the query a path holds, and its fragment last" do
+    for {path, query, want} <- [
+          {"/x?page=2", %{}, "http://h/x?page=2"},
+          {"/x?page=2", %{"size" => 5}, "http://h/x?page=2&size=5"},
+          {"/x?page=2", %{"api_key" => "KEY01"}, "http://h/x?page=2&api_key=KEY01"},
+          {"/x?page=2#top", %{"size" => 5}, "http://h/x?page=2&size=5#top"},
+          {"/x?", %{"size" => 5}, "http://h/x?size=5"},
+          {"/x/?next=https://a/b", %{}, "http://h/x/?next=https://a/b"},
+          {"/x/{id}?user={id}", %{}, "http://h/x/u1?user=u1"},
+          {"/x?user={name}", %{}, "url_param_missing"}
+        ] do
+      ctx = make_ctx(client())
+      S.setprop(ctx, "result", Result.new(S.jm([])))
+
+      S.setprop(
+        ctx,
+        "spec",
+        spec_of(%{
+          "base" => "http://h",
+          "path" => path,
+          "params" => %{"id" => "u1"},
+          "query" => query,
+          "authquery" => ["api_key"]
+        })
+      )
+
+      {url, err} = Utility.make_url(ctx)
+      assert (if err == nil, do: url, else: err.code) == want
+      assert S.getpath(ctx, "result.resmatch.api_key") == nil
+    end
+  end
+
   # === make_error + done ===
 
   test "done returns resdata on success" do

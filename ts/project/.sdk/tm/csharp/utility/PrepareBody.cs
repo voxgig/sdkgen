@@ -44,7 +44,7 @@ public static partial class SdkUtility
         {
             return body;
         }
-        if (ctx.Spec?.Headers is { } headers && !OwnHeaders(ctx).Contains("content-type"))
+        if (ctx.Spec?.Headers is { } headers && !OwnNames(ctx).Contains(Placed("header", "content-type")))
         {
             DropHeaders(headers, new[] { "content-type" });
         }

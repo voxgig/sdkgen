@@ -507,6 +507,24 @@
                       (let [[got err] ((core/uget ctx :make-url) ctx)]
                         (t/is-nil err "no err")
                         (t/is-eq got url path))))))
+      (chk "url-the-parameters-follow-the-query-a-path-holds"
+           (fn [] (doseq [[path query want] [["/x?page=2" (vs/jm) "http://h/x?page=2"]
+                                             ["/x?page=2" (vs/jm "size" 5) "http://h/x?page=2&size=5"]
+                                             ["/x?page=2" (vs/jm "api_key" "KEY01") "http://h/x?page=2&api_key=KEY01"]
+                                             ["/x?page=2#top" (vs/jm "size" 5) "http://h/x?page=2&size=5#top"]
+                                             ["/x?" (vs/jm "size" 5) "http://h/x?size=5"]
+                                             ["/x/?next=https://a/b" (vs/jm) "http://h/x/?next=https://a/b"]
+                                             ["/x/{id}?user={id}" (vs/jm) "http://h/x/u1?user=u1"]
+                                             ["/x?user={name}" (vs/jm) "url_param_missing"]]]
+                    (let [ctx (make-ctx sdk "load")]
+                      (core/oset! ctx :result (core/make-result (vs/jm)))
+                      (core/oset! ctx :spec (spec-of "base" "http://h" "path" path "params" (vs/jm "id" "u1")
+                                                     "query" query))
+                      (core/oset! (core/oget ctx :spec) :authquery ["api_key"])
+                      (let [[got err] ((core/uget ctx :make-url) ctx)]
+                        (t/is-eq (if err (:code err) got) want path)
+                        (t/is-nil (vs/getprop (core/oget (core/oget ctx :result) :resmatch) "api_key")
+                                  "no credential in the match"))))))
 
       ;; ---- done + make-error ----
       (chk "done-returns-resdata"

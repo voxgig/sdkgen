@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static int CT_CHECKS = 0;
 static int CT_FAILS = 0;
@@ -781,11 +782,14 @@ static inline const char* ct_placed(voxgig_value* scheme) {
   return NULL == at || '\0' == at[0] ? "header" : at;
 }
 
-// The header a scheme's credential goes in; NULL where it goes in none.
-static inline const char* declared_header(voxgig_value* scheme) {
+// The name a scheme sends its credential under.
+static inline const char* sent_as(voxgig_value* scheme) {
   const char* name = get_str(getp(scheme, "auth"), "name");
-  if (0 != strcmp(ct_placed(scheme), "header") || v_str_eq(getp(scheme, "kind"), "hmac")) return NULL;
   return NULL == name || '\0' == name[0] ? "Authorization" : name;
+}
+
+static inline voxgig_value* scheme_at(const char* in, const char* name) {
+  return cmap(1, "auth", cmap(2, "in", v_str(in), "name", v_str(name)));
 }
 
 // A header name in lower case, or with its first letter upper case. Malloc'd.
@@ -796,21 +800,144 @@ static inline char* spelled(const char* name, bool upper) {
   return out;
 }
 
-// Whether a scheme of each of these sets sends its credential in one header.
-static inline bool shares_header(voxgig_list* one, voxgig_list* other) {
-  bool shares = false;
-  for (size_t i = 0; i < one->len && !shares; i++) {
-    const char* name = declared_header(one->items[i]);
-    char* held = NULL == name ? NULL : spelled(name, false);
-    for (size_t k = 0; NULL != held && k < other->len && !shares; k++) {
-      const char* theirs = declared_header(other->items[k]);
-      char* its = NULL == theirs ? NULL : spelled(theirs, false);
-      shares = NULL != its && 0 == strcmp(held, its);
-      free(its);
-    }
-    free(held);
+static inline int way_count(voxgig_value* scheme) {
+  return 0 == strcmp("query", ct_placed(scheme)) ? 1 : 2;
+}
+
+// Options with a value set under a scheme's name for every call, the i-th way:
+// a header or a cookie, in each spelling of the header, or a parameter's default.
+static inline voxgig_value* with_way(voxgig_value* opts, voxgig_value* scheme, const char* value, int i) {
+  const char* name = sent_as(scheme);
+  if (1 == way_count(scheme)) {
+    setp(opts, "params", cmap(1, name, v_str(value)));
+    return opts;
   }
-  return shares;
+  bool cookie = 0 == strcmp("cookie", ct_placed(scheme));
+  char pair[256];
+  snprintf(pair, sizeof(pair), "theme=dark; %s=%s", name, value);
+  char* own = spelled(cookie ? "cookie" : name, 1 == i);
+  setp(opts, "headers", cmap(1, own, v_str(cookie ? pair : value)));
+  free(own);
+  return opts;
+}
+
+// An operation's point that declares the scheme's name as an argument.
+static inline voxgig_value* point_with(voxgig_value* scheme) {
+  voxgig_value* args = cmap(1, "params", v_list());
+  if (NULL != scheme) {
+    const char* in = ct_placed(scheme);
+    voxgig_value* name = v_str(sent_as(scheme));
+    setp(args, in, clist(1, cmap(3, "name", name, "orig", name, "kind", v_str(in))));
+  }
+  return cmap(5,
+    "parts", clist(1, v_str("thing")),
+    "args", args,
+    "params", v_list(),
+    "alias", v_map(),
+    "transform", v_map());
+}
+
+// Whether a scheme of each of these sets sends its credential under one name,
+// a header's in any case.
+static inline bool shares_name(voxgig_list* one, voxgig_list* other) {
+  for (size_t i = 0; i < one->len; i++) {
+    for (size_t k = 0; k < other->len; k++) {
+      if (v_str_eq(getp(one->items[i], "kind"), "hmac")) continue;
+      const char* in = ct_placed(one->items[i]);
+      const char* name = sent_as(one->items[i]);
+      const char* theirs = sent_as(other->items[k]);
+      bool same = 0 == strcmp("header", in) ? 0 == strcasecmp(name, theirs) : 0 == strcmp(name, theirs);
+      if (same && 0 == strcmp(in, ct_placed(other->items[k]))) return true;
+    }
+  }
+  return false;
+}
+
+static inline int hex_digit(char c) {
+  if ('0' <= c && c <= '9') return c - '0';
+  if ('a' <= c && c <= 'f') return c - 'a' + 10;
+  if ('A' <= c && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// n bytes of a query, percent-decoded, malloc'd.
+static inline char* pct_decode(const char* text, size_t n) {
+  char* out = (char*)malloc(n + 1);
+  size_t len = 0;
+  for (size_t i = 0; i < n; i++) {
+    if ('%' == text[i] && i + 2 < n && 0 <= hex_digit(text[i + 1]) && 0 <= hex_digit(text[i + 2])) {
+      out[len++] = (char)(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]));
+      i += 2;
+    } else {
+      out[len++] = text[i];
+    }
+  }
+  out[len] = '\0';
+  return out;
+}
+
+// n bytes of text after *found, a malloc'd text or NULL, joined with ", ".
+static inline void found_add(char** found, const char* text, size_t n) {
+  size_t have = NULL == *found ? 0 : strlen(*found) + 2;
+  char* next = (char*)realloc(*found, have + n + 1);
+  if (0 < have) memcpy(next + have - 2, ", ", 2);
+  memcpy(next + have, text, n);
+  next[have + n] = '\0';
+  *found = next;
+}
+
+static inline void found_in_query(char** found, const char* url, const char* name) {
+  const char* at = NULL == url ? NULL : strchr(url, '?');
+  for (const char* pair = NULL == at ? NULL : at + 1; NULL != pair;) {
+    size_t plen = strcspn(pair, "&");
+    size_t klen = strcspn(pair, "=&");
+    char* key = pct_decode(pair, klen);
+    if (0 == strcmp(key, name)) {
+      size_t from = klen < plen ? klen + 1 : plen;
+      char* value = pct_decode(pair + from, plen - from);
+      found_add(found, value, strlen(value));
+      free(value);
+    }
+    free(key);
+    pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+  }
+}
+
+static inline void found_in_cookie(char** found, const char* header, const char* name) {
+  for (const char* piece = header; NULL != piece;) {
+    size_t plen = strcspn(piece, ";");
+    size_t from = 0;
+    while (from < plen && ' ' == piece[from]) from++;
+    size_t to = plen;
+    while (from < to && ' ' == piece[to - 1]) to--;
+    size_t klen = strcspn(piece + from, "=;");
+    if (klen > to - from) klen = to - from;
+    if (strlen(name) == klen && 0 == strncmp(piece + from, name, klen)) {
+      size_t vfrom = from + klen < to ? from + klen + 1 : to;
+      found_add(found, piece + vfrom, to - vfrom);
+    }
+    piece = '\0' == piece[plen] ? NULL : piece + plen + 1;
+  }
+}
+
+// What a request carries under a name where it is placed, a header's name in
+// any case: every copy, joined, so one still holding a refused credential
+// fails. Malloc'd; NULL where none.
+static inline char* found_at(const char* url, voxgig_value* headers, const char* where, const char* name) {
+  char* found = NULL;
+  if (0 == strcmp(where, "query")) {
+    found_in_query(&found, url, name);
+    return found;
+  }
+  bool cookie = 0 == strcmp(where, "cookie");
+  voxgig_map* hm = voxgig_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+    voxgig_value* value = hm->entries[i].value;
+    if (0 != strcasecmp(hm->entries[i].key, cookie ? "cookie" : name) || !voxgig_is_string(value)) continue;
+    if (cookie) found_in_cookie(&found, voxgig_as_string(value), name);
+    else found_add(&found, voxgig_as_string(value), strlen(voxgig_as_string(value)));
+  }
+  return found;
 }
 
 static inline bool ct_holds(voxgig_value* opts, const char* id) {

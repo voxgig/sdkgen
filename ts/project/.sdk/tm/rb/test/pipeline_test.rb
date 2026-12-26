@@ -646,6 +646,26 @@ class PipelineTest < Minitest::Test
     end
   end
 
+  def test_make_url_the_parameters_follow_the_query_a_path_holds
+    asked = lambda do |path, query = {}|
+      ctx = make_ctx
+      ctx.result = ProjectNameResult.new({})
+      ctx.spec = spec_of("base" => "http://h", "path" => path, "params" => { "id" => "u1" },
+                         "query" => query, "authquery" => ["api_key"])
+      url, err = @utility.make_url.call(ctx)
+      refute (ctx.result.resmatch || {}).key?("api_key")
+      err.nil? ? url : err.code
+    end
+    assert_equal "http://h/x?page=2", asked.call("/x?page=2")
+    assert_equal "http://h/x?page=2&size=5", asked.call("/x?page=2", { "size" => 5 })
+    assert_equal "http://h/x?page=2&api_key=KEY01", asked.call("/x?page=2", { "api_key" => "KEY01" })
+    assert_equal "http://h/x?page=2&size=5#top", asked.call("/x?page=2#top", { "size" => 5 })
+    assert_equal "http://h/x?size=5", asked.call("/x?", { "size" => 5 })
+    assert_equal "http://h/x/?next=https://a/b", asked.call("/x/?next=https://a/b")
+    assert_equal "http://h/x/u1?user=u1", asked.call("/x/{id}?user={id}")
+    assert_equal "url_param_missing", asked.call("/x?user={name}")
+  end
+
 
   # === make_error + done ===
 
@@ -914,13 +934,12 @@ class PipelineTest < Minitest::Test
     assert_equal found["pair"] + auth_sent("K"), placed
   end
 
-  # Where no credential is placed, a header under the scheme's name is the
-  # caller's and goes out; a query or cookie credential is dropped.
+  # Where no credential is placed, what holds the scheme's name is the caller's and goes out.
   def assert_none_placed(options)
     found = auth_credential
     placed = auth_placed(options, "stale")
-    return assert_equal "stale", placed if !found.nil? && "headers" == found["where"] && "" == found["pair"]
-    assert_nil placed
+    return assert_nil placed if found.nil?
+    assert_equal found["pair"] + "stale", placed
   end
 
   def test_prepare_auth_an_empty_credential_places_none
@@ -936,6 +955,35 @@ class PipelineTest < Minitest::Test
   def test_prepare_auth_a_missing_credential_option_places_no_credential
     skip(SEVERAL) unless SEVERAL.nil?
     assert_none_placed({ "auth" => { "prefix" => "Bearer" } })
+  end
+
+  # A header's name has no case, the header that holds the cookies included; a
+  # cookie's and a query parameter's name has one.
+  def test_prepare_auth_a_credential_replaces_the_callers_under_its_name_and_what_a_call_passes_stays
+    skip(SEVERAL) unless SEVERAL.nil?
+    found = auth_credential
+    return if found.nil?
+    kind = "" != found["pair"] ? "cookie" : "query" == found["where"] ? "query" : "header"
+    name = "cookie" == kind ? found["pair"][0..-2] : found["name"]
+    upper = name.upcase == name ? name.downcase : name.upcase
+    seeded = {
+      "header" => { "x-other" => "1", upper => "stale" },
+      "cookie" => { "Cookie" => "other=1; #{upper}=2; #{name}=stale" },
+      "query" => { "other" => "1", upper => "2", name => "stale" },
+    }[kind]
+    wanted = {
+      "header" => { "x-other" => "1", name => auth_sent("K") },
+      "cookie" => { "cookie" => "other=1; #{upper}=2; #{name}=K" },
+      "query" => { "other" => "1", upper => "2", name => "K" },
+    }[kind]
+    [[{}, wanted], [{ "own" => "stale" }, seeded]].each do |given, want|
+      ctx = auth_ctx(cred("K").merge("auth" => { "prefix" => "" }), auth_bags)
+      ctx.point = { "args" => { kind => [{ "name" => "own", "orig" => name }] } }
+      ctx.reqmatch = given
+      bag = auth_bag(ctx.spec, found["where"]).merge!(seeded)
+      @utility.prepare_auth.call(ctx)
+      assert_equal want, bag, given.inspect
+    end
   end
 
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):

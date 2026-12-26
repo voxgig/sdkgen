@@ -596,7 +596,7 @@ describe('actionstrip: every SDK target keeps an undeclared body off the wire', 
     test(lang + ': prepare-body reads the kind that declares none, and the call\'s own headers', () => {
       const text = siteText(UNDECLARED[lang] ?? BODY_SITES[lang])
       ok(/["']none["']/.test(text), lang + ': ' + BODY_SITES[lang][0] + ' sends an undeclared body')
-      ok(/own[_-]?headers/i.test(text) && /content-type/.test(text),
+      ok(/own[_-]?(names|headers)/i.test(text) && /content-type/.test(text),
         lang + ': ' + BODY_SITES[lang][0] + ' drops a content type the call passes itself')
     })
   }

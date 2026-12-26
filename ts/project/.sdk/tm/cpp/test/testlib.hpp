@@ -605,13 +605,6 @@ inline std::string placed(const sdk::Value& scheme) {
   return at.empty() ? "header" : at;
 }
 
-// The header a scheme's credential goes in; empty where it goes in none.
-inline std::string declaredHeader(const sdk::Value& scheme) {
-  if ("header" != placed(scheme) || "hmac" == sdk::as_str(sdk::mapget(scheme, "kind"))) return "";
-  std::string name = sdk::as_str(sdk::mapget(sdk::mapget(scheme, "auth"), "name"));
-  return name.empty() ? "Authorization" : name;
-}
-
 // A header name in lower case, and with its first letter upper case.
 inline std::vector<std::string> spellings(const std::string& name) {
   std::string low = name;
@@ -621,22 +614,111 @@ inline std::vector<std::string> spellings(const std::string& name) {
   return {low, up};
 }
 
-// Whether a scheme of each of these sets sends its credential in one header.
-inline bool sharesHeader(const std::vector<sdk::Value>& one, const std::vector<sdk::Value>& other) {
-  for (const sdk::Value& scheme : one) {
-    std::string name = declaredHeader(scheme);
-    for (const sdk::Value& theirs : other) {
-      std::string its = declaredHeader(theirs);
-      if (!name.empty() && !its.empty() && spellings(name) == spellings(its)) return true;
+// Where a scheme sends its credential, and under what name, a header's in lower case.
+using Place = std::pair<std::string, std::string>;
+
+inline Place sentAt(const sdk::Value& scheme) {
+  std::string where = placed(scheme);
+  std::string name = sdk::as_str(sdk::mapget(sdk::mapget(scheme, "auth"), "name"));
+  if (name.empty()) name = "Authorization";
+  return {where, "header" == where ? spellings(name)[0] : name};
+}
+
+inline sdk::Value schemeAt(const std::string& where, const std::string& name) {
+  return sdk::vmap({{"auth", sdk::vmap({{"in", sdk::Value(where)}, {"name", sdk::Value(name)}})}});
+}
+
+// The option that sets a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+using Way = std::pair<std::string, sdk::Value>;
+
+inline std::vector<Way> ways(const sdk::Value& scheme, const std::string& value) {
+  const Place at = sentAt(scheme);
+  if ("query" == at.first) return {{"params", sdk::vmap({{at.second, sdk::Value(value)}})}};
+  bool cookie = "cookie" == at.first;
+  std::vector<Way> out;
+  for (const std::string& own : spellings(cookie ? "cookie" : at.second)) {
+    std::string text = cookie ? "theme=dark; " + at.second + "=" + value : value;
+    out.push_back({"headers", sdk::vmap({{own, sdk::Value(text)}})});
+  }
+  return out;
+}
+
+// Whether a scheme of each of these lists sends its credential under one name.
+inline bool sharesName(const std::vector<sdk::Value>& one, const std::vector<sdk::Value>& other) {
+  return std::any_of(one.begin(), one.end(), [&other](const sdk::Value& scheme) {
+    return std::any_of(other.begin(), other.end(),
+                       [&scheme](const sdk::Value& theirs) { return sentAt(scheme) == sentAt(theirs); });
+  });
+}
+
+// A request's headers, each name in lower case, so every spelling of one is an entry.
+using Headers = std::vector<std::pair<std::string, std::string>>;
+
+inline Headers headersOf(const sdk::Value& headers) {
+  Headers out;
+  if (!headers.is_map()) return out;
+  for (const auto& kv : *headers.as_map()) out.push_back({spellings(kv.first)[0], sdk::as_str(kv.second)});
+  return out;
+}
+
+inline std::string pctDecode(const std::string& text) {
+  auto hex = [](char c) {
+    return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
+      'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
+  };
+  std::string out;
+  for (size_t i = 0; i < text.size(); i++) {
+    if ('%' == text[i] && i + 2 < text.size() && 0 <= hex(text[i + 1]) && 0 <= hex(text[i + 2])) {
+      out += static_cast<char>(hex(text[i + 1]) * 16 + hex(text[i + 2]));
+      i += 2;
+    } else {
+      out += text[i];
     }
   }
-  return false;
+  return out;
+}
+
+// What a request carries under a name where it is sent, or undef: every copy,
+// joined, so one still holding a refused credential fails.
+inline sdk::Value foundAt(const std::string& url, const Headers& headers, const Place& at) {
+  std::vector<std::string> found;
+  auto split = [&found, &at](const std::string& text, char by) {
+    bool query = '&' == by;
+    for (size_t from = 0; from <= text.size();) {
+      size_t end = std::min(text.find(by, from), text.size());
+      std::string piece = text.substr(from, end - from);
+      piece.erase(0, piece.find_first_not_of(' '));
+      size_t eq = std::min(piece.find('='), piece.size());
+      std::string name = piece.substr(0, eq), value = piece.substr(std::min(eq + 1, piece.size()));
+      if (at.second == (query ? pctDecode(name) : name)) found.push_back(query ? pctDecode(value) : value);
+      from = end + 1;
+    }
+  };
+  if ("query" == at.first && std::string::npos != url.find('?')) split(url.substr(url.find('?') + 1), '&');
+  for (const auto& kv : headers) {
+    if ("cookie" == at.first && "cookie" == kv.first) split(kv.second, ';');
+    if ("header" == at.first && at.second == kv.first) found.push_back(kv.second);
+  }
+  if (found.empty()) return sdk::Value::undef();
+  std::string all;
+  for (size_t i = 0; i < found.size(); i++) all += (0 < i ? ", " : "") + found[i];
+  return sdk::Value(all);
 }
 
 // The schemes of a set.
 inline std::vector<sdk::Value> setSchemes(const sdk::Value& set) {
   sdk::Value held = set.is_map() ? sdk::mapget(set, "scheme") : sdk::Value::undef();
   return held.is_list() ? *held.as_list() : std::vector<sdk::Value>{};
+}
+
+// The schemes of a set that place a credential, where a signer signs.
+inline std::vector<sdk::Value> placers(const sdk::Value& set) {
+  std::vector<sdk::Value> out;
+  for (const sdk::Value& scheme : setSchemes(set)) {
+    if ("hmac" != sdk::as_str(sdk::mapget(scheme, "kind"))) out.push_back(scheme);
+  }
+  return out;
 }
 
 // The set a client of these options uses; undef where none. A set is chosen by

@@ -924,8 +924,8 @@ defmodule ProjectName.Feature.Secrets do
   # pair is taken out.
   defp requery(url, name, token) do
     key = S.escurl(name)
-    [base | query] = String.split(url, "?", parts: 2)
-    pairs = if query == [], do: [], else: String.split(hd(query), "&")
+    {base, query, fragment} = ProjectName.MakeUrl.part_url(url)
+    pairs = if query in ["", "?"], do: [], else: String.split(String.replace_prefix(query, "?", ""), "&")
     ours? = &(hd(String.split(&1, "=", parts: 2)) == key)
     kept = Enum.reject(pairs, ours?)
 
@@ -934,7 +934,7 @@ defmodule ProjectName.Feature.Secrets do
         do: kept,
         else: List.insert_at(kept, Enum.find_index(pairs, ours?) || length(kept), key <> "=" <> S.escurl(token))
 
-    if kept == [], do: base, else: base <> "?" <> Enum.join(kept, "&")
+    base <> if(kept == [], do: "", else: "?" <> Enum.join(kept, "&")) <> fragment
   end
 
   # The cookie header as prepare_auth's apply_cookie writes it: the caller's

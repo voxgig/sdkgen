@@ -553,6 +553,29 @@ class PipelineTest {
   }
 
   @Test
+  fun makeUrl_theParametersFollowTheQueryAPathHolds() {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    fun asked(path: String, query: MutableMap<String, Any?> = linkedMapOf()): String {
+      val ctx = plCtx(client, utility, null)
+      ctx.spec = Spec(fhMap("base", "http://h", "path", path, "params", fhMap("id", "u1"), "query", query))
+        .also { it.authquery.add("api_key") }
+      ctx.result = Result(linkedMapOf())
+      val url = utility.makeUrl(ctx)
+      assertFalse(ctx.result!!.resmatch!!.containsKey("api_key"))
+      return url
+    }
+    assertEquals("http://h/x?page=2", asked("/x?page=2"))
+    assertEquals("http://h/x?page=2&size=5", asked("/x?page=2", fhMap("size", 5)))
+    assertEquals("http://h/x?page=2&api_key=KEY01", asked("/x?page=2", fhMap("api_key", "KEY01")))
+    assertEquals("http://h/x?page=2&size=5#top", asked("/x?page=2#top", fhMap("size", 5)))
+    assertEquals("http://h/x?size=5", asked("/x?", fhMap("size", 5)))
+    assertEquals("http://h/x/?next=https://a/b", asked("/x/?next=https://a/b"))
+    assertEquals("http://h/x/u1?user=u1", asked("/x/{id}?user={id}"))
+    assertEquals("url_param_missing", errCodeOf { asked("/x?user={name}") })
+  }
+
+  @Test
   fun done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     val field = "CANARY-PW-j4k8m2n6p0"
     var sent: Any? = null
@@ -760,10 +783,8 @@ class PipelineTest {
     return AuthCredential.actual(ctx.spec!!, cred)
   }
 
-  // Where no credential is placed, a header under the scheme's name is the
-  // caller's and goes out; a query or cookie credential is dropped.
-  private fun left(cred: AuthCredential?): Any? =
-    if ("headers" == cred?.bag && "" == cred.pair) "stale" else null
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+  private fun left(cred: AuthCredential?): Any? = cred?.let { it.pair + "stale" }
 
   @Test
   fun prepareAuth_guardsMissingSpec() {
@@ -829,6 +850,33 @@ class PipelineTest {
     val sdkopts = authKeyed(authOpts("K", fhMap("active", false)))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     assertEquals(left(cred), placedOver(sdkopts, cred))
+  }
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one.
+  @Test
+  fun prepareAuth_credentialReplacesTheCallersAndWhatACallPassesStays() {
+    several()
+    val sdkopts = authKeyed(authOpts("K", fhMap("prefix", "")))
+    val cred = AuthCredential.discover(authScheme(sdkopts)) ?: return
+    val kind = if ("" != cred.pair) "cookie" else if ("query" == cred.bag) "query" else "header"
+    val name = if ("cookie" == kind) cred.pair.dropLast(1) else cred.name
+    val upper = name.uppercase().let { if (it == name) name.lowercase() else it }
+    val (seeded, wanted) = when (kind) {
+      "header" -> fhMap("x-other", "1", upper, "stale") to fhMap("x-other", "1", name, sent(sdkopts, "K"))
+      "cookie" -> fhMap("Cookie", "other=1; $upper=2; $name=stale") to fhMap("cookie", "other=1; $upper=2; $name=K")
+      else -> fhMap("other", "1", upper, "2", name, "stale") to fhMap("other", "1", upper, "2", name, "K")
+    }
+    for ((given, want) in listOf(fhMap() to wanted, fhMap("own", "stale") to seeded)) {
+      val client = plClient(sdkopts)
+      val ctx = plCtx(client, client.getUtility(), null)
+      ctx.spec = authSpec(null)
+      ctx.point = fhMap("args", fhMap(kind, mutableListOf<Any?>(fhMap("name", "own", "orig", name))))
+      ctx.reqmatch = given
+      cred.container(ctx.spec!!).putAll(seeded)
+      client.getUtility().prepareAuth(ctx)
+      assertEquals(want, cred.container(ctx.spec!!), "$given")
+    }
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

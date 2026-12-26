@@ -127,18 +127,37 @@ sub holding {
 # A header name in lower case, and with its first letter upper case.
 sub spellings { return (lc $_[0], ucfirst lc $_[0]) }
 
-# A request's headers as spelled, each [name, value].
-sub spelled {
-  my ($fetchdef) = @_;
+# What a request carries: its URL and each header by lower-cased name, a name
+# spelled twice joined.
+sub lowered {
+  my ($fullurl, $fetchdef) = @_;
   my $headers = ref $fetchdef eq 'HASH' && ref $fetchdef->{headers} eq 'HASH' ? $fetchdef->{headers} : {};
-  return [map { [$_, "$headers->{$_}"] } sort keys %$headers];
+  my %lowered;
+  push @{ $lowered{lc $_} }, "$headers->{$_}" for sort keys %$headers;
+  return { 'url' => "$fullurl", 'headers' => { map { ($_ => join(', ', @{ $lowered{$_} })) } keys %lowered } };
 }
 
-# The values a request carries under a header name, however it is spelled.
-sub values_of {
-  my ($given, $name) = @_;
-  return [map { $_->[1] } grep { lc $name eq lc $_->[0] } @$given];
+# Where a scheme sends its credential, and under what name, which the config
+# omits where it is the default.
+sub place_of {
+  my ($scheme) = @_;
+  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
+  return ($auth->{in} // 'header', $auth->{name} // 'Authorization');
 }
+
+sub scheme_at { return { 'auth' => { 'in' => $_[0], 'name' => $_[1] } } }
+
+# The options that set a value under a scheme's name for every call: a header
+# or a cookie, in each spelling of the header, or a parameter's default.
+sub ways {
+  my ($scheme, $value) = @_;
+  my ($where, $name) = place_of($scheme);
+  return ({ 'params' => { $name => $value } }) if 'query' eq $where;
+  ($name, $value) = ('cookie', "theme=dark; $name=$value") if 'cookie' eq $where;
+  return map { +{ 'headers' => { $_ => $value } } } spellings($name);
+}
+
+sub shown { return Voxgig::Struct::jsonify([@_], { 'indent' => 0 }) }
 
 # Set where the test writes them, as the generator places them, unless given as they stand.
 our $AS_GIVEN = 0;
@@ -722,31 +741,7 @@ SKIP: {
   skip $why, 1 if defined $why;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
-  # The headers the transport was given last, as spelled.
-  my $given = [];
-  my $fetcher = sub {
-    $given = spelled($_[2]);
-    return ({ 'status' => 401, 'statusText' => 'Unauthorized',
-      'headers' => { 'content-type' => 'application/json' }, 'json' => sub { {} }, 'body' => '{}' }, undef);
-  };
-  my $point = { 'parts' => [], 'args' => { 'params' => [] }, 'params' => [], 'alias' => {}, 'transform' => {} };
-
-  my $answer = sub {
-    my ($set) = @_;
-    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
-      { 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher }, %$set }));
-    my $utility = $client->get_utility;
-    my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point }, $client->get_root_ctx);
-    for my $step (qw(make_spec make_request make_response)) {
-      my (undef, $err) = $utility->{$step}->($ctx);
-      die $err if defined $err;
-    }
-    my $err = $ctx->{result} ? $ctx->{result}{err} : undef;
-    is(ref $err ? $err->{code} : '', 'request_status', 'keyless 401: the error carries request_status')
-      or diag(defined $err ? "$err" : 'no error');
-    is($ctx->{result}{status}, 401, 'keyless 401: the status is 401');
-    return defined $err ? "$err" : '';
-  };
+  my $answer = sub { return (answer_401($_[0]))[2] };
 
   my $bare = 'request: 401: Unauthorized';
   my $named = join(' and ', @$needs);
@@ -782,39 +777,32 @@ SKIP: {
   }
   last SKIP if @$credential;
 
-  # The caller's own header under the scheme's name, in lower case and with its
-  # first letter upper case: it goes out where the client places no credential
-  # and gives way to the one it places, one header either way, and the refusal
-  # names no option. A set of several schemes has no one name.
-  my @first = defined $FIRST ? schemes_of($FIRST) : ();
-  my $lone = !defined $FIRST || 1 == @first;
-  my $auth = @first && Voxgig::Struct::ismap($first[0]{auth}) ? $first[0]{auth}
-    : Voxgig::Struct::ismap($CONFIGURED->{auth}) ? $CONFIGURED->{auth} : {};
-  # The config omits the name where it is the default.
-  my $lower = defined $auth->{name} && !ref $auth->{name} ? lc $auth->{name} : @$needs ? 'authorization' : '';
-  my $where = defined $auth->{in} && !ref $auth->{in} && '' ne $auth->{in} ? $auth->{in} : 'header';
-  if (!$lone || 'header' ne $where || '' eq $lower) {
-    note("keyless: 401 with the caller's own header: none, the scheme places no header");
+  # What the caller sets under the scheme's name goes out where the client
+  # places no credential and gives way to the one it places, once either way,
+  # and the refusal names no option. A set of several schemes has no one name.
+  my @first = defined $FIRST ? schemes_of($FIRST) : { 'auth' => $CONFIGURED->{auth} };
+  if (1 != @first || (!@$needs && !defined Voxgig::Struct::getpath($first[0], 'auth.name'))) {
+    note("keyless: 401 with the caller's own credential: none, the first set has no one name");
     last SKIP;
   }
+  my ($where) = place_of($first[0]);
   my ($sent, $replaced, $read) = (0, 0, 0);
-  for my $own (spellings($lower)) {
+  for my $way (ways($first[0], 'OWN01')) {
     for my $case (['no credential', {}], ['auth off', $OFF], ['a credential', $keys]) {
       my ($label, $opts) = @$case;
-      my $said = $answer->({ 'headers' => { $own => 'OWN01' }, %$opts });
-      my $values = values_of($given, $lower);
-      is(scalar @$values, 1, "keyless 401: one $lower goes out for $own with $label");
-      my $theirs = 'OWN01' eq ($values->[0] // '');
+      my (undef, $wire, $said) = answer_401({ %$opts, %$way }, $first[0]);
+      my $value = carried($wire, $first[0]) // '';
+      my $which = shown($way) . " with $label";
       if ('a credential' eq $label) {
-        ok(!$theirs, "keyless 401: $own gives way to $label") and $replaced++;
+        ok('' ne $value && $value !~ /OWN01|, /, "keyless 401: $which: replaced") ? $replaced++ : diag(shown($wire));
       }
       else {
-        ok($theirs, "keyless 401: $own goes out with $label") and $sent++;
+        is($value, 'OWN01', "keyless 401: $which: sent") ? $sent++ : diag(shown($wire));
       }
-      is($said, $bare, "keyless 401: the refusal of $own with $label reads bare") and $read++;
+      is($said, $bare, "keyless 401: $which: reads bare") and $read++;
     }
   }
-  note("keyless: 401 with the caller's own header: sent $sent, replaced $replaced, bare $read");
+  note("keyless: 401 with the caller's own $where: sent $sent, replaced $replaced, bare $read");
 }
 
 
@@ -866,28 +854,37 @@ sub buildable {
   return !signing(schemes_of($set)) || has_feature('hmac') || !@{ listed($set, 'credential') // [] };
 }
 
-# The message a request answered 401 fails with, for a client of these
-# options, and the headers it carried as spelled.
+# A request the server refuses as unauthorized, for a client of these options:
+# the client, what it sent, and the message. Its operation declares the
+# scheme's name as an argument, which the match gives or not.
 sub answer_401 {
-  my ($options, $given) = @_;
+  my ($options, $scheme, $match) = @_;
+  my $wire;
   my $fetcher = sub {
-    @$given = @{ spelled($_[2]) } if defined $given;
+    $wire = lowered($_[1], $_[2]);
     return ({ 'status' => 401, 'statusText' => 'Unauthorized',
       'headers' => { 'content-type' => 'application/json' }, 'json' => sub { {} }, 'body' => '{}' }, undef);
   };
   my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
     { 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher }, %$options }));
   my $utility = $client->get_utility;
-  my $point = { 'parts' => [], 'args' => { 'params' => [] }, 'params' => [], 'alias' => {}, 'transform' => {} };
-  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point }, $client->get_root_ctx);
+  my $args = { 'params' => [] };
+  if (defined $scheme) {
+    my ($where, $name) = place_of($scheme);
+    $args->{$where} = [{ 'name' => $name, 'orig' => $name, 'kind' => $where }];
+  }
+  my $point = { 'parts' => [], 'args' => $args, 'params' => [], 'alias' => {}, 'transform' => {} };
+  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point, 'reqmatch' => $match // {} },
+    $client->get_root_ctx);
   for my $step (qw(make_spec make_request make_response)) {
     my (undef, $err) = $utility->{$step}->($ctx);
     die $err if defined $err;
   }
   my $err = $ctx->{result} ? $ctx->{result}{err} : undef;
-  is($ctx->{result} ? $ctx->{result}{status} : undef, 401, 'a 401: the status is 401')
+  is(ref $err ? $err->{code} : '', 'request_status', 'a 401: the error carries request_status')
     or diag(defined $err ? "$err" : 'no error');
-  return defined $err ? "$err" : '';
+  is($ctx->{result} ? $ctx->{result}{status} : undef, 401, 'a 401: the status is 401');
+  return ($client, $wire, defined $err ? "$err" : '');
 }
 
 
@@ -1002,31 +999,27 @@ SKIP: {
 }
 
 
-# What one request of a client of these options carried.
-sub sent_with {
-  my ($options) = @_;
+# A client of these options, and what its one direct call sent.
+sub directly {
+  my ($options, $args) = @_;
   my @seen;
   my $fetcher = sub {
-    my (undef, $fullurl, $fetchdef) = @_;
-    my $headers = ref $fetchdef eq 'HASH' && ref $fetchdef->{headers} eq 'HASH' ? $fetchdef->{headers} : {};
-    push @seen, { 'url' => "$fullurl", 'headers' => { map { (lc $_ => "$headers->{$_}") } keys %$headers } };
+    push @seen, lowered($_[1], $_[2]);
     return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' },
       undef);
   };
   my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
     { %$options, 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher } }));
-  my $res = $client->direct({ 'path' => '/probe', 'method' => 'GET' });
-  ok(ref $res eq 'HASH' && $res->{ok}, 'sets: the request succeeds')
+  my $res = $client->direct({ 'path' => '/probe', 'method' => 'GET', %{ $args // {} } });
+  ok(ref $res eq 'HASH' && $res->{ok} && 1 == @seen, 'direct: the one request succeeds')
     or diag(ref $res eq 'HASH' ? "$res->{err}" : 'no result');
-  return $seen[0] // { 'url' => '', 'headers' => {} };
+  return ($client, $seen[0] // { 'url' => '', 'headers' => {} });
 }
 
 # What one request carries under a scheme, where that scheme places it.
 sub carried {
   my ($wire, $scheme) = @_;
-  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
-  my $where = $auth->{in} // 'header';
-  my $name = $auth->{name} // 'Authorization';
+  my ($where, $name) = place_of($scheme);
   my $decoded = sub { (my $text = $_[0] // '') =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; return $text };
   my @found;
   if ('query' eq $where) {
@@ -1073,7 +1066,7 @@ SKIP: {
     my @ways = ({ %$keys, 'auth' => { 'scheme' => $set->{name} } });
     push @ways, $keys if $set->{name} eq (chose($keys)->{auth}{scheme} // '');
     for my $options (@ways) {
-      my $wire = sent_with(quietly($options));
+      my (undef, $wire) = directly(quietly($options));
       for my $i (0 .. $#schemes) {
         my $value = 'basic' eq ($schemes[$i]{kind} // '')
           ? MIME::Base64::encode_base64("$own[$i][0]:$own[$i][1]", '') : $own[$i][0];
@@ -1088,66 +1081,60 @@ SKIP: {
 }
 
 
-# A client of these options, and the headers of its one request as spelled.
-sub headers_of {
-  my ($options, $args) = @_;
-  my @seen;
-  my $fetcher = sub {
-    push @seen, spelled($_[2]);
-    return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' },
-      undef);
-  };
-  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
-    { %$options, 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher } }));
-  my $res = $client->direct({ 'path' => '/probe', 'method' => 'GET', %{ $args // {} } });
-  ok(ref $res eq 'HASH' && $res->{ok} && 1 == @seen, 'headers: the one request succeeds')
-    or diag(ref $res eq 'HASH' ? "$res->{err}" : 'no result');
-  return ($client, $seen[0] // []);
+# The schemes of a set that place a credential, where a signer signs.
+sub placers { return grep { 'hmac' ne ($_->{kind} // '') } schemes_of($_[0]) }
+
+# Whether both schemes send under one name in one place.
+sub alike {
+  my ($one, $two) = map {
+    my ($where, $name) = place_of($_);
+    "$where:" . ('header' eq $where ? lc $name : $name);
+  } @_;
+  return $one eq $two;
 }
 
-sub declared_header {
-  my ($scheme) = @_;
-  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
-  return '' if 'hmac' eq ($scheme->{kind} // '') || 'header' ne ($auth->{in} // 'header');
-  return $auth->{name} // 'Authorization';
+# Whether a value that went out as a credential is one the cleaned copies mask.
+sub registered {
+  my ($client, $value) = @_;
+  my $cleaned = shown($client->get_utility->{clean}->($client->get_root_ctx, { 'probe' => $value }));
+  return unlike($cleaned, qr/\Q$value\E/, "$value is a value to clean");
 }
 
-sub carries {
-  my ($given, $value) = @_;
-  return grep { 0 <= index($_->[1], $value) } @$given;
+# A key for the first set, which may need no option.
+sub first_keys {
+  return @FIRST_NEEDS ? holding(\@FIRST_NEEDS, $_[0]) : ProjectNameTestRunner::credential($_[0]);
 }
 
 
-# auth.name moves the credential of a set of one scheme. The caller's header
+# auth.name moves the credential of a set of one scheme. What the caller sets
 # under either name goes out where the client places none, and is a value to
 # clean; both names give way to a credential the client places.
 SKIP: {
-  my @first = defined $FIRST ? schemes_of($FIRST) : ();
-  my $declared = 1 == @first ? declared_header($first[0]) : '';
-  skip 'renamed: the first set of this SDK places no one header a client could rename', 1
-    if '' eq $declared || $KEYED;
+  my @first = placers($FIRST);
+  skip 'renamed: the first set of this SDK places no one credential a client could rename', 1
+    if 1 != @first || 1 != scheme_count($FIRST) || $KEYED;
   my $why = resolved();
   skip $why, 1 if defined $why;
   my $renamed = 'X-App-Id';
   my @without = ({ 'auth' => { 'name' => $renamed, 'active' => Voxgig::Struct::JFALSE() } });
   push @without, { 'auth' => { 'name' => $renamed } } unless @FIRST_REQUIRED;
+  my ($where) = place_of($first[0]);
+  my $moved = scheme_at($where, $renamed);
   my ($sent, $replaced) = (0, 0);
-  for my $own (spellings($declared), spellings($renamed)) {
-    my $headers = { $own => 'RENAMED01' };
-    for my $options (@without) {
-      my ($client, $given) = headers_of({ %$options, 'headers' => $headers });
-      is_deeply([carries($given, 'RENAMED01')], [[$own, 'RENAMED01']], "renamed: $own goes out as set") and $sent++;
-      my $cleaned = Voxgig::Struct::jsonify(
-        $client->get_utility->{clean}->($client->get_root_ctx, { 'probe' => 'RENAMED01' }));
-      unlike($cleaned, qr/RENAMED01/, "renamed: the value of $own is one to clean");
+  for my $scheme ($first[0], $moved) {
+    for my $way (ways($scheme, 'RENAMED01')) {
+      my $which = 'renamed: ' . shown($way);
+      for my $options (@without) {
+        my ($client, $wire) = answer_401({ %$options, %$way }, $scheme);
+        $sent++ if is(carried($wire, $scheme), 'RENAMED01', "$which goes out") && registered($client, 'RENAMED01');
+      }
+      my (undef, $wire) = answer_401(
+        { %{ first_keys('KEYED01') }, 'auth' => { 'name' => $renamed }, %$way }, $scheme);
+      $replaced++ if unlike(shown($wire), qr/RENAMED01/, "$which gives way to the credential")
+        && like(carried($wire, $moved) // '', qr/\A(?:(?!, ).)+\z/, "$which: one credential goes out");
     }
-    my (undef, $given) = headers_of({ %{ holding(\@FIRST_NEEDS, 'KEYED01') },
-      'headers' => $headers, 'auth' => { 'name' => $renamed } });
-    ok(!carries($given, 'RENAMED01'), "renamed: $own gives way to the credential")
-      && is(scalar @{ values_of($given, $renamed) }, 1, "renamed: one credential goes out beside no $own")
-      && $replaced++;
   }
-  note("renamed: the caller's header went out $sent time(s) and gave way $replaced time(s)");
+  note("renamed: the caller's $where went out $sent time(s) and gave way $replaced time(s)");
 }
 
 
@@ -1155,80 +1142,86 @@ SKIP: {
 {
   my $defaults = Voxgig::Struct::ismap($CONFIGURED->{headers}) ? $CONFIGURED->{headers} : {};
   for my $own (map { spellings($_) } sort keys %$defaults) {
-    my (undef, $given) = headers_of({ %$OFF, 'headers' => { $own => 'CLIENT01' } });
-    is_deeply(values_of($given, $own), ['CLIENT01'], "default: the client's $own replaces it");
+    my (undef, $wire) = directly({ %$OFF, 'headers' => { $own => 'CLIENT01' } });
+    is($wire->{headers}{lc $own}, 'CLIENT01', "default: the client's $own replaces it");
   }
 }
 
 
-# A direct call's headers replace the client's of the same name, and the credential
-# it would send there, so one goes out.
+# What a call passes under a name, itself or as its operation's argument, goes
+# out in place of the client's and of the credential, and the call is not changed.
 {
-  my @first = defined $FIRST ? schemes_of($FIRST) : ();
-  my $declared = @first ? declared_header($first[0]) : '';
-  my @cases = (['x-probe-a', $OFF]);
-  push @cases, [$declared, $OFF] if '' ne $declared;
-  push @cases, [$declared, holding(\@FIRST_NEEDS, 'KEYED01')] if '' ne $declared && 1 == @first;
-  for my $case (@cases) {
-    my ($name, $options) = @$case;
-    my ($lower, $upper) = spellings($name);
-    for my $pair ([$lower, $upper], [$upper, $lower]) {
-      my ($own, $call) = @$pair;
-      my (undef, $given) = headers_of({ %$options, 'headers' => { $own => 'CLIENT01' } },
-        { 'headers' => { $call => 'CALL01' } });
-      is_deeply(values_of($given, $own), ['CALL01'], "direct: the call's $call replaces the client's $own");
+  my ($first) = placers($FIRST);
+  my @cases = ([scheme_at('header', 'x-probe-a'), $OFF]);
+  push @cases, [$first, $OFF] if defined $first;
+  push @cases, [$first, first_keys('KEYED01')] if defined $first && 1 == scheme_count($FIRST);
+  my $sent = 0;
+  for my $i (0 .. $#cases) {
+    my ($scheme, $options) = @{ $cases[$i] };
+    my ($where, $name) = place_of($scheme);
+    my @clients = ways($scheme, 'CLIENT01');
+    my @calls = 'query' ne $where ? reverse ways($scheme, 'CALL01')
+      : ({ 'query' => { $name => 'CALL01' } }, { 'path' => "/probe?$name=CALL01" });
+    for my $j (0 .. $#calls) {
+      my $given = { %$options, %{ $clients[$j % @clients] } };
+      my $call = Voxgig::Struct::clone($calls[$j]);
+      my $which = 'call: ' . shown($call, $given);
+      my ($client, $wire) = directly($given, $call);
+      $sent++ if is(carried($wire, $scheme), 'CALL01', "$which goes out")
+        && is_deeply($call, $calls[$j], "$which is not changed") && (0 == $i || registered($client, 'CALL01'));
+      (undef, $wire) = answer_401($given, $scheme, { $name => 'CALL01' });
+      $sent++ if is(carried($wire, $scheme), 'CALL01', "$which: an argument goes out");
     }
   }
+  note("call: what a call passed went out $sent time(s)");
 }
 
 
-# In a set of several, the caller's header stands in for the scheme it names
+# In a set of several, what the caller sets stands in for the scheme it names
 # and goes out beside the credentials of the others. Under the first set's
 # name it gives way to another set, and goes out where that one sends nothing.
 SKIP: {
   my %placing = map { ($_ => 1) } qw(apikey bearer basic);
   my @raw = grep { !@{ listed($_, 'credential') // [] } && !grep { !$placing{ $_->{kind} // '' } } schemes_of($_) } @SETS;
   my @several = grep { 1 < scheme_count($_) } @raw;
-  my @first = grep { '' ne $_ } map { declared_header($_) } defined $FIRST ? schemes_of($FIRST) : ();
-  my %first = map { (lc $_ => 1) } @first;
-  my @others = !@first ? () : grep {
-    my $set = $_;
-    $set != $FIRST && !grep { $first{ lc declared_header($_) } } schemes_of($set)
-  } @raw;
-  skip 'sets: no set of this SDK leaves a header for the caller to set', 1 unless @several || @others;
+  my @first = placers($FIRST);
+  my $named = sub { my ($scheme) = @_; return scalar grep { alike($scheme, $_) } @first };
+  my @others = !@first ? () : grep { $_ != $FIRST && !grep { $named->($_) } schemes_of($_) } @raw;
+  skip 'sets: no set of this SDK leaves a name for the caller to set', 1 unless @several || @others;
   my $why = resolved();
   skip $why, 1 if defined $why;
-  my $given = [];
   my $send = sub {
-    my ($set, $own, $keys) = @_;
-    return answer_401({ %$keys, 'auth' => { 'scheme' => $set->{name} }, 'headers' => { $own => 'CALLER01' } }, $given);
+    my ($set, $way, $keys, $scheme) = @_;
+    my (undef, $wire, $said) = answer_401({ %$keys, 'auth' => { 'scheme' => $set->{name} }, %$way }, $scheme);
+    return ($wire, $said, "sets: '$set->{name}' with " . shown($way));
   };
   my ($beside, $dropped, $kept) = (0, 0, 0);
   for my $set (@several) {
-    for my $scheme (grep { '' ne declared_header($_) } schemes_of($set)) {
+    for my $scheme (schemes_of($set)) {
       my @rest = grep { $_ != $scheme } schemes_of($set);
       my $keys = { map { %{ ProjectNameTestRunner::credential('SETKEY01', undef, $_) } } @rest };
-      for my $own (spellings(declared_header($scheme))) {
-        my $said = $send->($set, $own, $keys);
-        my $passed = is_deeply(values_of($given, $own), ['CALLER01'], "sets: '$set->{name}' keeps the caller's $own");
-        for my $name (grep { '' ne $_ } map { declared_header($_) } @rest) {
-          $passed = is(scalar @{ values_of($given, $name) }, 1, "sets: '$set->{name}' sends its $name") && $passed;
+      for my $way (ways($scheme, 'CALLER01')) {
+        my ($wire, $said, $which) = $send->($set, $way, $keys, $scheme);
+        my $passed = is(carried($wire, $scheme), 'CALLER01', "$which goes out");
+        for my $other (@rest) {
+          $passed = like(carried($wire, $other) // '', qr/\A(?:(?!, ).)+\z/, "$which beside $other->{name}") && $passed;
         }
-        $passed = is($said, 'request: 401: Unauthorized', "sets: '$set->{name}' with $own reads bare") && $passed;
+        $passed = is($said, 'request: 401: Unauthorized', "$which reads bare") && $passed;
         $beside++ if $passed;
       }
     }
   }
   for my $set (@others) {
-    for my $own (map { spellings($_) } @first) {
-      $send->($set, $own, keys_of($set));
-      is_deeply(values_of($given, $own), [], "sets: $own gives way to '$set->{name}'") and $dropped++;
-      $send->($set, $own, {});
-      is_deeply(values_of($given, $own), ['CALLER01'], "sets: $own goes out where '$set->{name}' sends nothing")
-        and $kept++;
+    for my $scheme (@first) {
+      for my $way (ways($scheme, 'CALLER01')) {
+        my ($wire, undef, $which) = $send->($set, $way, keys_of($set), $scheme);
+        is(carried($wire, $scheme), undef, "$which gives way") and $dropped++;
+        ($wire) = $send->($set, $way, {}, $scheme);
+        is(carried($wire, $scheme), 'CALLER01', "$which goes out where the set sends nothing") and $kept++;
+      }
     }
   }
-  note("sets: the caller's header went out beside $beside credential(s), gave way to $dropped other set(s), "
+  note("sets: the caller's credential went out beside $beside credential(s), gave way to $dropped other set(s), "
     . "and went out for $kept that sent none");
 }
 
@@ -1236,7 +1229,7 @@ SKIP: {
 # A set whose scheme needs a feature that is off, the signer or the secrets
 # feature that buys a token the caller does not hold, constructs where the
 # project does not require its credential, and a 401 to it names the feature.
-# The caller's own header under the scheme's name goes out in its place.
+# What the caller sets under the scheme's name goes out in its place.
 SKIP: {
   my @needing = grep { my $set = $_; '' ne ($set->{name} // '') && grep { defined $_->{feature} } schemes_of($set) }
     @SETS;
@@ -1256,25 +1249,25 @@ SKIP: {
       $refused++;
       next;
     }
-    my $said = answer_401($options);
+    my (undef, undef, $said) = answer_401($options);
     for my $scheme (grep { defined $_->{feature} } schemes_of($set)) {
       like($said, qr/\Qthe $scheme->{feature} feature is not active\E/,
         "features: a 401 to '$set->{name}' names the $scheme->{feature} feature");
     }
     $named++;
     my ($one) = schemes_of($set);
-    my $header = !$signs ? declared_header($one)
-      : Voxgig::Struct::ismap($one->{hmac}) ? $one->{hmac}{header} // '' : '';
-    next if 1 < scheme_count($set) || '' eq $header;
-    for my $own (spellings($header)) {
-      my $given = [];
-      is(answer_401({ %$options, 'headers' => { $own => 'CALLER01' } }, $given), 'request: 401: Unauthorized',
-        "features: a 401 to the caller's $own reads bare");
-      is_deeply(values_of($given, $own), ['CALLER01'], "features: the caller's $own goes out") and $stood++;
+    my $header = Voxgig::Struct::ismap($one->{hmac}) ? $one->{hmac}{header} // '' : '';
+    next if 1 < scheme_count($set) || ($signs && '' eq $header);
+    my $scheme = $signs ? scheme_at('header', $header) : $one;
+    for my $way (ways($scheme, 'CALLER01')) {
+      my (undef, $wire, $bare) = answer_401({ %$options, %$way }, $scheme);
+      my $which = 'features: ' . shown($way);
+      is($bare, 'request: 401: Unauthorized', "$which: a 401 reads bare");
+      is(carried($wire, $scheme), 'CALLER01', "$which goes out") and $stood++;
     }
   }
   note("features: $named set(s) constructed with a feature off and a 401 named it, $refused refused, "
-    . "the caller's header sent for one on $stood request(s)");
+    . "the caller's credential sent for one on $stood request(s)");
 }
 
 done_testing();

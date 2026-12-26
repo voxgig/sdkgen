@@ -2827,11 +2827,7 @@ fn a_refusal_reads_bare_with_the_feature_active() {
         seen[0], seen[1], seen[2]);
 }
 
-// ---- the caller's own header ----------------------------------------------
-//
-// One that a call passes is kept, and one of the client's headers option gives
-// way to a credential the client holds. A query or cookie credential has no
-// header to set.
+// ---- beside a credential the caller set -----------------------------------
 
 // A header name in lower case, and with its first letter upper case.
 fn spellings(name: &str) -> Vec<String> {
@@ -2848,8 +2844,32 @@ fn values_of(call: &Call, name: &str) -> Vec<String> {
     call.headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone()).collect()
 }
 
-fn owned() -> Vec<String> {
-    if "header" == cred_in() { spellings(cred_name()) } else { Vec::new() }
+// Where a scheme sends its credential, and under what name, a header's in lower case.
+fn sent_at(scheme: &Value) -> (String, String) {
+    let auth = getp(scheme, "auth");
+    let place = get_str(&auth, "in").filter(|place| !place.is_empty()).unwrap_or_else(|| "header".to_string());
+    let name = get_str(&auth, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| "Authorization".to_string());
+    if "header" == place {
+        return (place, name.to_lowercase());
+    }
+    (place, name)
+}
+
+// The option that sets a value under a scheme's name for every call: a header
+// or a cookie, in each spelling of the header, or a parameter's default.
+fn ways(scheme: &Value, value: &str) -> Vec<(&'static str, Value)> {
+    let (place, name) = sent_at(scheme);
+    let (key, text) = match place.as_str() {
+        "query" => return vec![("params", header(&name, value))],
+        "cookie" => ("cookie".to_string(), format!("theme=dark; {}={}", name, value)),
+        _ => (name, value.to_string()),
+    };
+    spellings(&key).iter().map(|own| ("headers", header(own, &text))).collect()
+}
+
+// Where the credential goes, as a scheme declares it.
+fn owned() -> Value {
+    jo(vec![("auth", jo(vec![("in", Value::str(cred_in())), ("name", Value::str(cred_name()))]))])
 }
 
 const STATES: [&str; 4] = ["option", "empty", "key", "token"];
@@ -2868,91 +2888,103 @@ fn sdk_in(wire: &Wire, state: &str, given: Value) -> Rc<ProjectNameSDK> {
     }
 }
 
-// A call giving the header as an argument that its operation declares.
-fn call_by_argument(client: &Rc<ProjectNameSDK>, name: &str) {
+// An operation that declares the scheme's name as an argument, which its match
+// gives or not, through the steps it takes to its response.
+fn operate(client: &Rc<ProjectNameSDK>, scheme: &Value, reqmatch: Value) {
+    let (place, name) = sent_at(scheme);
+    let arg = jo(vec![("name", Value::str(&name)), ("orig", Value::str(&name)), ("kind", Value::str(&place))]);
+    let point = jo(vec![
+        ("parts", ja(vec![Value::str("thing")])),
+        ("args", jo(vec![("params", ja(vec![])), (&place, ja(vec![arg]))])),
+        ("params", ja(vec![])),
+        ("alias", jo(vec![])),
+        ("transform", jo(vec![])),
+    ]);
     let utility = client.get_utility();
-    let arg = jo(vec![("name", Value::str("own")), ("orig", Value::str(name))]);
     let ctx = utility.make_context(
         CtxSpec {
             opname: Some("load".to_string()),
-            point: Some(jo(vec![("args", jo(vec![("header", ja(vec![arg]))]))])),
-            reqmatch: Some(header("own", "OWN01")),
+            point: Some(point),
+            reqmatch: Some(reqmatch),
             ..Default::default()
         },
         Some(&client.get_root_ctx()),
     );
-    let fetchdef = jo(vec![("method", Value::str("GET")), ("headers", header(name, "OWN01"))]);
-    let fetcher = utility.fetcher.borrow().clone();
-    fetcher(&ctx, &format!("{}/thing", BASE), &fetchdef).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_request(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
 }
 
 #[test]
-fn a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing() {
+fn what_a_call_passes_itself_goes_out_as_passed_and_its_refusal_buys_nothing() {
     if skipped_without_auth() {
         return;
     }
     let (mut own, mut kept) = (0, 0);
+    let scheme = owned();
     for state in STATES {
-        for name in owned() {
+        for way in ways(&scheme, "OWN01") {
             let wire = Wire::new().apistatus(&[401]);
             let client = sdk_in(&wire, state, Value::empty_map());
-            let ctrl = jo(vec![("headers", header(&name, "OWN01"))]);
-            client.direct(jo(vec![("path", Value::str("/thing")), ("ctrl", ctrl)])).expect("direct answers");
-            let beside = jo(vec![("path", Value::str("/thing")), ("headers", header(&name, "OWN01"))]);
-            client.direct(beside).expect("direct answers");
-            call_by_argument(&client, &name);
+            let calls = if "query" == cred_in() {
+                vec![("query", header(cred_name(), "OWN01")), ("path", Value::Str(format!("/thing?{}=OWN01", cred_name())))]
+            } else {
+                vec![("ctrl", jo(vec![way.clone()])), way.clone()]
+            };
+            for call in calls {
+                client.direct(jo(vec![("path", Value::str("/thing")), call])).expect("direct answers");
+            }
+            operate(&client, &scheme, header(cred_name(), "OWN01"));
 
             assert_eq!(wire.token().len(), 0, "{}: a token was bought", state);
             assert_eq!(wire.api().len(), 3, "{}: a refusal was retried", state);
             for call in wire.api() {
                 own += 1;
-                assert_eq!(values_of(&call, &name), ["OWN01"], "{}: {}: {:?}", state, name, call.headers);
+                assert_eq!(carried(&call, &scheme).as_deref(), Some("OWN01"),
+                    "{}: {:?}: {} {:?}", state, way, call.url, call.headers);
                 kept += 1;
             }
         }
     }
-    println!("secrets: the call's own header kept on {} of {} request(s)", kept, own);
+    println!("secrets: the call's own {} kept on {} of {} request(s)", cred_in(), kept, own);
 }
 
 #[test]
-fn the_clients_header_gives_way_to_a_credential_the_client_holds_and_to_nothing_else() {
+fn what_the_client_sets_gives_way_to_a_credential_the_client_holds_and_to_nothing_else() {
     if skipped_without_auth() {
         return;
     }
     let (mut sent, mut replaced) = (0, 0);
+    let scheme = owned();
     for on in [true, false] {
         for state in STATES {
-            for name in owned() {
-                let given = jo(vec![("headers", header(&name, "OWN01"))]);
+            for way in ways(&scheme, "OWN01") {
+                let given = jo(vec![way.clone()]);
                 if !on {
                     place(&given, "auth", jo(vec![("active", Value::Bool(false))]), false);
                 }
                 let wire = Wire::new().apistatus(&[401]);
-                sdk_in(&wire, state, given)
-                    .direct(jo(vec![("path", Value::str("/thing"))]))
-                    .expect("direct answers");
+                operate(&sdk_in(&wire, state, given), &scheme, Value::Noval);
 
-                let which = format!("auth {}, {}: {}", on, state, name);
+                let which = format!("auth {}, {}: {:?}", on, state, way);
                 let bought = on && "token" == state;
                 let held = on && "empty" != state;
                 assert_eq!(wire.token().len(), if bought { 2 } else { 0 }, "{}", which);
                 assert_eq!(wire.api().len(), if bought { 2 } else { 1 }, "{}", which);
                 for (i, call) in wire.api().iter().enumerate() {
-                    let values = values_of(call, &name);
-                    assert_eq!(values.len(), 1, "{}: {:?}", which, call.headers);
+                    let value = carried(call, &scheme);
                     if held {
                         let token = if bought { format!("ACCESS0{}", 1 + i) } else { "HELDKEY01".to_string() };
-                        paired_is(values.first().cloned(), &token, if "option" == state { "PASS01" } else { "" });
+                        paired_is(value, &token, if "option" == state { "PASS01" } else { "" });
                         replaced += 1;
                     } else {
-                        assert_eq!(values[0], "OWN01", "{}", which);
+                        assert_eq!(value.as_deref(), Some("OWN01"), "{}: {} {:?}", which, call.url, call.headers);
                         sent += 1;
                     }
                 }
             }
         }
     }
-    println!("secrets: the client's header sent on {} request(s), replaced on {}", sent, replaced);
+    println!("secrets: the client's {} sent on {} request(s), replaced on {}", cred_in(), sent, replaced);
 }
 
 
@@ -3004,9 +3036,7 @@ fn lone_set(kind: &str, check: &dyn Fn(&Value) -> bool) -> Option<Value> {
 
 // What a request carries under one scheme of a set, where that scheme places it.
 fn carried(call: &Call, scheme: &Value) -> Option<String> {
-    let auth = getp(scheme, "auth");
-    let place = get_str(&auth, "in").unwrap_or_else(|| "header".to_string());
-    let name = get_str(&auth, "name").unwrap_or_else(|| "Authorization".to_string());
+    let (place, name) = sent_at(scheme);
     let mut found: Vec<String> = Vec::new();
     if "query" == place {
         let query = call.url.split_once('?').map_or("", |(_, query)| query);
@@ -3017,15 +3047,14 @@ fn carried(call: &Call, scheme: &Value) -> Option<String> {
             }
         }
     } else if "cookie" == place {
-        let cookie = call.headers.iter().find(|(key, _)| "cookie" == key).map(|(_, v)| v.clone()).unwrap_or_default();
-        for piece in cookie.split(';') {
+        for piece in values_of(call, "cookie").join(", ").split(';') {
             let (key, val) = piece.trim().split_once('=').unwrap_or((piece.trim(), ""));
             if name == key {
                 found.push(val.to_string());
             }
         }
-    } else if let Some((_, value)) = call.headers.iter().find(|(key, _)| *key == name.to_lowercase()) {
-        found.push(value.clone());
+    } else {
+        found.extend(values_of(call, &name));
     }
     if found.is_empty() {
         None
@@ -3228,24 +3257,14 @@ fn sets_signing(seen: &mut SetsSeen) {
     seen.signing += 1;
 }
 
-// The header a scheme sends its credential in, where it goes in one.
-fn header_of(scheme: &Value) -> Option<String> {
-    let auth = getp(scheme, "auth");
-    let place = get_str(&auth, "in").unwrap_or_else(|| "header".to_string());
-    if kind_is(scheme, "hmac") || "header" != place {
-        return None;
-    }
-    Some(get_str(&auth, "name").unwrap_or_else(|| "Authorization".to_string()))
-}
-
-// As the auth step has it for the options' own credentials: the caller's
-// header stands in for the scheme it names, and under the first set's name
+// As the auth step has it for the options' own credentials: what the caller
+// sets stands in for the scheme it names, and under the first set's name
 // gives way to another set the chain resolves.
 fn sets_beside(seen: &mut SetsSeen) {
-    let named = |set: &Value| -> Vec<String> { items(set, "scheme").iter().filter_map(header_of).collect() };
-    let first = sets().first().map(named).unwrap_or_default();
+    let mut first = sets().first().map(|set| items(set, "scheme")).unwrap_or_default();
+    first.retain(|scheme| !kind_is(scheme, "hmac"));
     let shares =
-        |set: &Value| named(set).iter().any(|name| first.iter().any(|held| held.eq_ignore_ascii_case(name)));
+        |set: &Value| items(set, "scheme").iter().any(|scheme| first.iter().any(|one| sent_at(one) == sent_at(scheme)));
     let raw: Vec<Value> = sets()
         .into_iter()
         .filter(|set| items(set, "scheme").iter().all(|scheme| kind_in(scheme, &RAWKINDS)) && env_apart(set))
@@ -3253,17 +3272,17 @@ fn sets_beside(seen: &mut SetsSeen) {
     let several: Vec<&Value> = raw.iter().filter(|set| 1 < items(set, "scheme").len()).collect();
     let others: Vec<&Value> = raw.iter().filter(|set| !first.is_empty() && !shares(set)).collect();
     if several.is_empty() && others.is_empty() {
-        println!("SKIP secrets: no set of this SDK leaves a header for the caller to set");
+        println!("SKIP secrets: no set of this SDK leaves a name for the caller to set");
         return;
     }
-    // The one request of a client of a set, with the caller's header and a chain
+    // The one request of a client of a set, with what the caller set and a chain
     // that holds these options.
-    let called = |set: &Value, own: &str, ids: Vec<String>| -> Call {
+    let called = |set: &Value, scheme: &Value, way: &(&'static str, Value), ids: Vec<String>| -> Call {
         let records: Vec<(String, String)> = ids.into_iter().map(|id| (id, "CHAINED01".to_string())).collect();
         let wire = Wire::new();
-        let client = set_sdk(&wire, BASE, set, jo(vec![("headers", header(own, "CALLER01"))]), chained(&records, vec![]))
+        let client = set_sdk(&wire, BASE, set, jo(vec![way.clone()]), chained(&records, vec![]))
             .unwrap_or_else(|err| panic!("no client: {}", err.msg));
-        sent_ok(&client, "/thing");
+        operate(&client, scheme, Value::Noval);
         assert_eq!(wire.api().len(), 1, "expected one request: {}", wire.trace());
         wire.api().remove(0)
     };
@@ -3272,24 +3291,26 @@ fn sets_beside(seen: &mut SetsSeen) {
         let held = items(set, "scheme");
         for (i, scheme) in held.iter().enumerate() {
             let rest: Vec<&Value> = held.iter().enumerate().filter(|(j, _)| i != *j).map(|(_, other)| other).collect();
-            for own in header_of(scheme).iter().flat_map(|name| spellings(name)) {
-                let call = called(set, &own, rest.iter().flat_map(|other| slot_ids(other)).collect());
-                assert_eq!(values_of(&call, &own), ["CALLER01"], "{:?}", call.headers);
+            for way in ways(scheme, "CALLER01") {
+                let call = called(set, scheme, &way, rest.iter().flat_map(|other| slot_ids(other)).collect());
+                assert_eq!(carried(&call, scheme).as_deref(), Some("CALLER01"), "{} {:?}", call.url, call.headers);
                 for other in &rest {
-                    assert_eq!(carried(&call, other), Some(formed(other, "CHAINED01")), "{}: {:?}", own, call.headers);
+                    assert_eq!(carried(&call, other), Some(formed(other, "CHAINED01")), "{:?}: {} {:?}", way, call.url, call.headers);
                 }
                 seen.beside += 1;
             }
         }
     }
     for set in others {
-        for own in first.iter().flat_map(|name| spellings(name)) {
-            let call = called(set, &own, set_ids(set));
-            assert!(values_of(&call, &own).is_empty(), "{} beside the set: {:?}", own, call.headers);
-            seen.gave += 1;
-            let call = called(set, &own, vec![]);
-            assert_eq!(values_of(&call, &own), ["CALLER01"], "{:?}", call.headers);
-            seen.alone += 1;
+        for scheme in &first {
+            for way in ways(scheme, "CALLER01") {
+                let call = called(set, scheme, &way, set_ids(set));
+                assert_eq!(carried(&call, scheme), None, "{:?} beside the set: {} {:?}", way, call.url, call.headers);
+                seen.gave += 1;
+                let call = called(set, scheme, &way, vec![]);
+                assert_eq!(carried(&call, scheme).as_deref(), Some("CALLER01"), "{} {:?}", call.url, call.headers);
+                seen.alone += 1;
+            }
         }
     }
 }
@@ -3539,7 +3560,7 @@ fn secrets_sets() {
         seen.given, seen.scope, seen.again
     );
     println!(
-        "secrets: the caller's header went out beside {} set(s) resolved in part, gave way to {} other set(s), \
+        "secrets: the caller's credential went out beside {} set(s) resolved in part, gave way to {} other set(s), \
          and went out for {} that resolved none",
         seen.beside, seen.gave, seen.alone
     );

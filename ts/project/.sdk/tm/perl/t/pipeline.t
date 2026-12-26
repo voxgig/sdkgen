@@ -582,6 +582,28 @@ for my $case (
   is($got, $url, "make_url: the followed link $path is sent as written, and names no host");
 }
 
+# The parameters follow the query a path holds, and its fragment ends the URL.
+for my $case (
+  ['/x?page=2', {}, 'http://h/x?page=2'],
+  ['/x?page=2', { 'size' => 5 }, 'http://h/x?page=2&size=5'],
+  ['/x?page=2', { 'api_key' => 'KEY01' }, 'http://h/x?page=2&api_key=KEY01'],
+  ['/x?page=2#top', { 'size' => 5 }, 'http://h/x?page=2&size=5#top'],
+  ['/x?', { 'size' => 5 }, 'http://h/x?size=5'],
+  ['/x/?next=https://a/b', {}, 'http://h/x/?next=https://a/b'],
+  ['/x/{id}?user={id}', {}, 'http://h/x/u1?user=u1'],
+  ['/x?user={name}', {}, 'url_param_missing'],
+) {
+  my ($path, $query, $url) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => $path, 'params' => { 'id' => 'u1' },
+    'query' => $query, 'authquery' => ['api_key']);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  is(defined $err ? $err->{code} : $got, $url, "make_url: the path $path makes $url");
+  ok(!exists(($ctx->{result}{resmatch} || {})->{api_key}),
+    "make_url: no credential in the match of $path");
+}
+
 
 # === make_error + done ===
 
@@ -852,14 +874,12 @@ sub auth_placed {
   return ($bag->{ $cred->{name} }, exists $bag->{ $cred->{name} } ? 1 : 0);
 }
 
-# Where no credential is placed, a header under the scheme's name is the
-# caller's and goes out; a query or cookie credential is dropped.
+# Where no credential is placed, what holds the scheme's name is the caller's and goes out.
 sub none_placed {
   my ($options, $label) = @_;
   my $cred = auth_credential();
   my ($value, $has) = auth_placed($options, 'stale');
-  return is($value, 'stale', $label) if defined $cred && 'headers' eq $cred->{where} && '' eq $cred->{pair};
-  return ok(!$has, $label);
+  return defined $cred ? is($value, "$cred->{pair}stale", $label) : ok(!$has, $label);
 }
 
 # A first set of several schemes places each where the API declares it, and
@@ -929,6 +949,34 @@ SKIP: {
     'prepare_auth with auth switched off places no credential');
   none_placed({ 'auth' => { 'prefix' => 'Bearer' } },
     'prepare_auth a missing credential option places no credential');
+
+  # A header's name has no case, the header that holds the cookies included; a
+  # cookie's and a query parameter's name has one.
+  if (defined(my $cred = auth_credential())) {
+    my $kind = '' ne $cred->{pair} ? 'cookie' : 'query' eq $cred->{where} ? 'query' : 'header';
+    my $name = 'cookie' eq $kind ? substr($cred->{pair}, 0, -1) : $cred->{name};
+    my $upper = uc($name) eq $name ? lc $name : uc $name;
+    my $seeded = {
+      'header' => { 'x-other' => '1', $upper => 'stale' },
+      'cookie' => { 'Cookie' => "other=1; $upper=2; $name=stale" },
+      'query' => { 'other' => '1', $upper => '2', $name => 'stale' },
+    }->{$kind};
+    my $wanted = {
+      'header' => { 'x-other' => '1', $name => sent('K') },
+      'cookie' => { 'cookie' => "other=1; $upper=2; $name=K" },
+      'query' => { 'other' => '1', $upper => '2', $name => 'K' },
+    }->{$kind};
+    for my $case ([{}, $wanted, "a credential replaces the caller's under its name"],
+      [{ 'own' => 'stale' }, $seeded, 'what a call passes stays']) {
+      my ($given, $want, $label) = @$case;
+      my $ctx = auth_ctx(with_credential('K', undef, 'auth' => { 'prefix' => '' }),
+        ProjectNameSpec->new({ $cred->{where} => { %$seeded } }));
+      $ctx->{point} = { 'args' => { $kind => [{ 'name' => 'own', 'orig' => $name }] } };
+      $ctx->{reqmatch} = $given;
+      $utility->{prepare_auth}->($ctx);
+      is_deeply(auth_bag($ctx->{spec}, $cred->{where}), $want, "prepare_auth $label");
+    }
+  }
 
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   # Lob documents its key as the user with a blank password.

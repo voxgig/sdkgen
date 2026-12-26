@@ -2092,6 +2092,10 @@
               []
               [(str (vs/escurl k) "=" (str/join (get query-delimiter style ",") parts))])))))))
 
+;; A URL's or a path's route, its query with the ?, and its fragment with the #.
+(defn part-url [url]
+  (subvec (re-find #"(?s)^([^?#]*)(\??[^#]*)(.*)$" url) 1))
+
 (defn u-make-url
   "The full request URL. ctx: the context atom. Returns [url err], url a
   string."
@@ -2101,12 +2105,15 @@
       (nil? spec) ["" (ctx-error ctx "url_no_spec" "Expected context spec property to be defined.")]
       (nil? result) ["" (ctx-error ctx "url_no_result" "Expected context result property to be defined.")]
       :else
-      (let [;; join merges the // a followed link may hold; with no origin before it,
-            ;; a leading // names a host.
+      (let [;; join merges the // in a path's own query or a followed link; with no
+            ;; origin before it, a leading // names a host.
+            path (str (oget spec :path))
+            route (first (part-url path))
+            tail (atom (subs path (count route)))
             url (atom (if (oget spec :followed)
                         (str (oget spec :base) "/"
-                             (str/replace-first (oget spec :path) (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
-                        (vs/join (vs/jt (oget spec :base) (oget spec :prefix) (oget spec :path) (oget spec :suffix)) "/" true)))
+                             (str/replace-first route (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
+                        (vs/join (vs/jt (oget spec :base) (oget spec :prefix) route (oget spec :suffix)) "/" true)))
             resmatch (vs/jm)
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
@@ -2115,8 +2122,8 @@
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
         ;; A followed link keeps its own ending, whatever the route's.
-        (when (and (or (and (string? orig) (str/ends-with? orig "/"))
-                       (str/ends-with? (str (oget spec :path)) "/"))
+        (when (and (or (and (string? orig) (str/ends-with? (first (part-url orig)) "/"))
+                       (str/ends-with? route "/"))
                    (empty? (str (oget spec :suffix)))
                    (not (str/ends-with? @url "/")))
           (swap! url str "/"))
@@ -2130,6 +2137,7 @@
                     val-str (if (string? v) v (vs/stringify v))
                     encoded (vs/escurl val-str)]
                 (reset! url (str/replace @url placeholder encoded))
+                (reset! tail (str/replace @tail placeholder encoded))
                 (.put ^java.util.Map resmatch k v)))))
         ;; A placeholder left in the route would send the request to the wrong
         ;; route. The base's own placeholders are server variables, resolved
@@ -2138,11 +2146,14 @@
           ["" (ctx-error ctx "url_param_invalid" (str "URL path parameter " dk " cannot be \"" dv "\"."))]
           (if-let [unfilled (let [base (str/replace (str (or (oget spec :base) "")) #"/+$" "")]
                               (seq (re-seq #"\{[^{}/]+\}"
-                                           (if (str/starts-with? @url base) (subs @url (count base)) @url))))]
+                                           (str (if (str/starts-with? @url base) (subs @url (count base)) @url)
+                                                @tail))))]
             ["" (ctx-error ctx "url_param_missing"
                            (str "URL path has no value for " (str/join ", " unfilled) "."))]
             (do
-              (let [qsep (atom "?")]
+              (let [[_ own fragment] (part-url @tail)
+                    qsep (atom (cond (= "" own) "?" (re-find #"[?&]$" own) "" :else "&"))]
+                (swap! url str own)
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
@@ -2150,7 +2161,8 @@
                         (reset! url (str @url @qsep pair))
                         (reset! qsep "&"))
                       (when-not (contains? authquery k)
-                        (.put ^java.util.Map resmatch k v))))))
+                        (.put ^java.util.Map resmatch k v)))))
+                (swap! url str fragment))
               (oset! result :resmatch resmatch)
               [@url nil])))))))
 

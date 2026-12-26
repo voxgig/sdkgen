@@ -417,6 +417,24 @@ describe('pipeline:makeUrl', () => {
       strictEqual(stdutil.makeUrl(base({ result: {}, spec })), url)
     }
   })
+
+  test('the parameters follow the query a path holds, and its fragment ends the URL', () => {
+    const asked = (path, query) => {
+      const result = {}
+      const spec = { base: 'http://h', path, params: { id: 'u1' }, query: query || {}, authquery: ['api_key'] }
+      const url = stdutil.makeUrl(base({ result, spec }))
+      ok(!('api_key' in (result.resmatch || {})))
+      return url
+    }
+    strictEqual(asked('/x?page=2'), 'http://h/x?page=2')
+    strictEqual(asked('/x?page=2', { size: 5 }), 'http://h/x?page=2&size=5')
+    strictEqual(asked('/x?page=2', { api_key: 'KEY01' }), 'http://h/x?page=2&api_key=KEY01')
+    strictEqual(asked('/x?page=2#top', { size: 5 }), 'http://h/x?page=2&size=5#top')
+    strictEqual(asked('/x?', { size: 5 }), 'http://h/x?size=5')
+    strictEqual(asked('/x/?next=https://a/b'), 'http://h/x/?next=https://a/b')
+    strictEqual(asked('/x/{id}?user={id}'), 'http://h/x/u1?user=u1')
+    strictEqual(asked('/x?user={name}').code, 'url_param_missing')
+  })
 })
 
 
@@ -654,9 +672,8 @@ describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
     strictEqual(placed({ ...credential('K'), auth: { prefix: '' } }), raw)
   })
 
-  // Where no credential is placed, a header under the scheme's name is the
-  // caller's and goes out; a query or cookie credential is dropped.
-  const left = null == CRED || 'headers' !== CRED.where || '' !== CRED.pair ? undefined : 'stale'
+  // Where no credential is placed, what holds the scheme's name is the caller's and goes out.
+  const left = null == CRED ? undefined : CRED.pair + 'stale'
 
   test('an empty credential places none', () => {
     strictEqual(placed({ ...credential(''), auth: { prefix: 'Bearer' } }, 'stale'), left)
@@ -668,6 +685,33 @@ describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
 
   test('a missing credential option places no credential', () => {
     strictEqual(placed({ auth: { prefix: 'Bearer' } }, 'stale'), left)
+  })
+
+  // A header's name has no case, the header that holds the cookies included; a
+  // cookie's and a query parameter's name has one.
+  test('a credential replaces the caller\'s under its name, and what a call passes stays', () => {
+    if (null == CRED) return
+    const cookie = '' !== CRED.pair
+    const name = cookie ? CRED.pair.slice(0, -1) : CRED.name
+    const upper = name.toUpperCase() === name ? name.toLowerCase() : name.toUpperCase()
+    const kind = cookie ? 'cookie' : 'query' === CRED.where ? 'query' : 'header'
+    const raw = { ...credential('K'), auth: { prefix: '' } }
+    const seeded = {
+      header: { 'x-other': '1', [upper]: 'stale' },
+      cookie: { Cookie: 'other=1; ' + upper + '=2; ' + name + '=stale' },
+      query: { other: '1', [upper]: '2', [name]: 'stale' },
+    }[kind]
+    const wanted = {
+      header: { 'x-other': '1', [name]: sent('K') },
+      cookie: { cookie: 'other=1; ' + upper + '=2; ' + name + '=K' },
+      query: { other: '1', [upper]: '2', [name]: 'K' },
+    }[kind]
+    const point = { args: { [kind]: [{ name: 'own', orig: name }] } }
+    for (const [given, want] of [[{}, wanted], [{ own: 'stale' }, seeded]]) {
+      const ctx = authCtx(raw, { ...bags(), [CRED.where]: { ...seeded } })
+      stdutil.prepareAuth(Object.assign(ctx, { point, reqmatch: given }))
+      deepStrictEqual(ctx.spec[CRED.where], want)
+    }
   })
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):

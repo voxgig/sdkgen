@@ -75,7 +75,7 @@ my $undeclared_body = sub {
   my ($ctx, $body) = @_;
   return $body unless Voxgig::Struct::isempty($body);
   drop_headers($ctx->{spec}{headers}, 'content-type')
-    if $ctx->{spec} && !grep { 'content-type' eq $_ } own_headers($ctx);
+    if $ctx->{spec} && !grep { placed('header', 'content-type') eq $_ } own_names($ctx);
   return undef;
 };
 

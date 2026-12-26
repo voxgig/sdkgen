@@ -77,7 +77,7 @@ local function undeclared_body(ctx, body)
   if not vs.isempty(body) then
     return body
   end
-  if ctx.spec ~= nil and not helpers.own_headers(ctx)["content-type"] then
+  if ctx.spec ~= nil and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
     helpers.drop_headers(ctx.spec.headers, { "content-type" })
   end
   return nil

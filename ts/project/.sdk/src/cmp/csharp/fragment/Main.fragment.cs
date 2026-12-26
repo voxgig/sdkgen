@@ -151,6 +151,7 @@ public class ProjectNameSDK
             ["opname"] = "prepare",
             ["ctrl"] = global::ProjectNameSdk.Util.SdkUtility.DirectCtrl(fetchargs),
         }, _rootctx);
+        ctx.Out["direct"] = fetchargs;
 
         var path = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "path") as string ?? "";
         var method = global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "method") as string ?? "";
@@ -173,8 +174,8 @@ public class ProjectNameSDK
 
         var pathParams = global::ProjectNameSdk.Util.SdkUtility.DirectParams(ctx, path,
             global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "params")));
-        var query = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "query"))
-            ?? new Dictionary<string, object?>();
+        var query = global::ProjectNameSdk.Util.SdkUtility.Copied(
+            global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "query"));
 
         var headers = utility.PrepareHeaders(ctx);
 
@@ -282,6 +283,7 @@ public class ProjectNameSDK
             ["opname"] = "direct",
             ["ctrl"] = global::ProjectNameSdk.Util.SdkUtility.DirectCtrl(fetchargs),
         }, _rootctx);
+        ctx.Out["direct"] = fetchargs;
 
         var url = fetchdef.TryGetValue("url", out var u) ? u as string ?? "" : "";
 

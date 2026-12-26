@@ -37,7 +37,9 @@ fun prepareBody(ctx: Context): Any? {
 // than the operation's arguments. Without one, no content type is left to declare it.
 private fun undeclaredBody(ctx: Context, body: Any?): Any? {
   if (!Struct.isempty(body)) return body
-  if ("content-type" !in ownHeaders(ctx)) ctx.spec?.headers?.let { dropHeaders(it, listOf("content-type")) }
+  if (placed("header", "content-type") !in ownNames(ctx)) {
+    ctx.spec?.headers?.let { dropHeaders(it, listOf("content-type")) }
+  }
   return null
 }
 

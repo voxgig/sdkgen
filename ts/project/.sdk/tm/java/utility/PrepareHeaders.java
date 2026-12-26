@@ -1,5 +1,7 @@
 package JAVAPACKAGE.utility;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -8,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
@@ -48,44 +51,31 @@ public final class PrepareHeaders {
     }
 
     // A cookie argument travels in the cookie header, form serialized and
-    // percent-encoded, replacing a cookie of the same name among those the
-    // caller's headers already send.
-    List<Param.CallArg> sent = new ArrayList<>();
+    // percent-encoded, replacing a same-named cookie the caller's headers send.
+    List<String> names = new ArrayList<>();
+    List<String> pairs = new ArrayList<>();
     for (Param.CallArg arg : Param.callArgs(ctx, "cookie")) {
-      if (arg.val() != null) {
-        sent.add(arg);
+      if (arg.val() == null) {
+        continue;
+      }
+      if (arg.val() instanceof Map<?, ?> map) {
+        for (String key : Struct.keysof(map)) {
+          names.add(Struct.escurl(key));
+        }
+      } else {
+        names.add(arg.wire());
+      }
+      String pair = cookiePair(arg.wire(), arg.val());
+      if (!pair.isEmpty()) {
+        pairs.add(pair);
       }
     }
-    if (!sent.isEmpty()) {
-      List<String> names = new ArrayList<>();
-      for (Param.CallArg arg : sent) {
-        if (arg.val() instanceof Map<?, ?> map) {
-          for (String key : Struct.keysof(map)) {
-            names.add(Struct.escurl(key));
-          }
-        } else {
-          names.add(arg.wire());
-        }
-      }
-      List<String> kept = new ArrayList<>();
-      for (String k : new ArrayList<>(out.keySet())) {
-        if (k == null || !"cookie".equals(k.toLowerCase(Locale.ROOT))) {
-          continue;
-        }
-        Object given = out.remove(k);
-        if (given instanceof String) {
-          kept.addAll(cookieKeep((String) given, names));
-        }
-      }
-      for (Param.CallArg arg : sent) {
-        String pair = cookiePair(arg.wire(), arg.val());
-        if (!pair.isEmpty()) {
-          kept.add(pair);
-        }
-      }
-      if (!kept.isEmpty()) {
-        out.put("cookie", String.join("; ", kept));
-      }
+    // One cookie header goes out, however often the caller spells its name.
+    long spelled = out.keySet().stream().filter("cookie"::equalsIgnoreCase).count();
+    if (!names.isEmpty() || 1 < spelled) {
+      List<String> cookies = sentCookies(out, names);
+      cookies.addAll(pairs);
+      setCookies(out, cookies);
     }
 
     return out;
@@ -122,6 +112,24 @@ public final class PrepareHeaders {
     return kept;
   }
 
+  /** The cookies these headers send, however the header is spelled, less the named ones. */
+  public static List<String> sentCookies(Map<String, Object> headers, List<String> names) {
+    List<String> out = new ArrayList<>();
+    for (Map.Entry<String, Object> e : headers.entrySet()) {
+      if ("cookie".equalsIgnoreCase(e.getKey()) && e.getValue() instanceof String text) {
+        out.addAll(cookieKeep(text, names));
+      }
+    }
+    return out;
+  }
+
+  public static void setCookies(Map<String, Object> headers, List<String> cookies) {
+    dropHeaders(headers, List.of("cookie"));
+    if (!cookies.isEmpty()) {
+      headers.put("cookie", String.join("; ", cookies));
+    }
+  }
+
   public static void dropHeaders(Map<String, Object> headers, Collection<String> names) {
     Set<String> drop = new HashSet<>();
     for (String name : names) {
@@ -148,83 +156,157 @@ public final class PrepareHeaders {
     return given == null ? new LinkedHashMap<>() : new LinkedHashMap<>(given);
   }
 
-  /** The lower-case names of the headers a call passes itself. */
-  public static List<String> ownHeaders(Context ctx) {
-    List<String> own = new ArrayList<>();
-    for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
-      if (arg.val() != null) {
-        own.add(arg.wire().toLowerCase(Locale.ROOT));
+  // A name after the place it is sent in. A header's has no case; a cookie's
+  // and a query parameter's have one.
+  static String placed(String where, String name) {
+    return where + ":" + ("header".equals(where) ? String.valueOf(name).toLowerCase(Locale.ROOT) : name);
+  }
+
+  private static String[] parted(String pair) {
+    String[] parts = pair.split("=", 2);
+    return new String[] { parts[0].trim(), 2 == parts.length ? parts[1].trim() : "" };
+  }
+
+  private static String unescaped(String text) {
+    try {
+      return URLDecoder.decode(text.replace("+", "%2B"), StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException err) {
+      return text;
+    }
+  }
+
+  private static List<String[]> pathQuery(Object path) {
+    List<String[]> out = new ArrayList<>();
+    String query = path instanceof String text ? MakeUrl.partUrl(text)[1] : "";
+    for (String piece : query.isEmpty() ? new String[0] : query.substring(1).split("&")) {
+      if (!piece.isEmpty()) {
+        String[] pair = parted(piece);
+        out.add(new String[] { unescaped(pair[0]), pair[1] });
       }
     }
-    if (ctx.ctrl != null && ctx.ctrl.headers != null) {
-      for (Map.Entry<String, Object> e : ctx.ctrl.headers.entrySet()) {
-        if (e.getValue() != null) {
-          own.add(String.valueOf(e.getKey()).toLowerCase(Locale.ROOT));
+    return out;
+  }
+
+  private static List<String> namesIn(Map<String, Object> headers, Map<String, Object> query, Object path) {
+    List<String> out = new ArrayList<>();
+    BiConsumer<String, Map<String, Object>> given = (where, bag) -> bag.forEach((name, val) -> {
+      if (val != null) {
+        out.add(placed(where, name));
+      }
+    });
+    given.accept("header", headers);
+    given.accept("query", query);
+    sentCookies(headers, List.of()).forEach((cookie) -> out.add(placed("cookie", parted(cookie)[0])));
+    pathQuery(path).forEach((pair) -> out.add(placed("query", pair[0])));
+    return out;
+  }
+
+  /**
+   * The names a call passes itself: in its headers, in the arguments its
+   * operation declares, and in the query of a direct call or of the path.
+   */
+  public static List<String> ownNames(Context ctx) {
+    Object direct = ctx.out == null ? null : ctx.out.get("direct");
+    Object path = Struct.getprop(direct, "path", Struct.getprop(ctx.point, "orig", null));
+    List<String> own = namesIn(copied(ctx.ctrl == null ? null : ctx.ctrl.headers),
+        copied(Struct.getprop(direct, "query", null)), path);
+    // The arguments of a GraphQL operation are variables of its body.
+    boolean graphql = "graphql".equals(Struct.getprop(ctx.point, "kind", null));
+    for (String where : graphql ? List.of("header", "cookie") : List.of("header", "cookie", "query")) {
+      for (Param.CallArg arg : Param.callArgs(ctx, where)) {
+        if (arg.val() != null && "cookie".equals(where)) {
+          for (String cookie : cookieKeep(cookiePair(arg.wire(), arg.val()), List.of())) {
+            own.add(placed(where, parted(cookie)[0]));
+          }
+        } else if (arg.val() != null) {
+          own.add(placed(where, arg.wire()));
         }
       }
     }
     return own;
   }
 
-  /** The lower-case names of the headers the schemes send a credential in. */
-  public static List<String> schemeHeaders(Context ctx, List<Map<String, Object>> schemes,
-      boolean lone) {
-    List<Object> names = new ArrayList<>();
-    for (Map<String, Object> scheme : schemes) {
-      Object where = Struct.getprop(scheme.get("auth"), "in");
-      if ("hmac".equals(scheme.get("kind"))) {
-        names.add(Struct.getprop(scheme.get("hmac"), "header"));
-      }
-      else if (where == null || "header".equals(where)) {
-        names.add(Struct.getprop(scheme.get("auth"), "name"));
-        names.add(lone ? Option.option(ctx, Option.OPTION.get("auth.name")) : null);
-      }
-    }
+  static List<String> sentNames(Context ctx) {
+    return namesIn(ctx.spec.headers, ctx.spec.query, ctx.spec.path);
+  }
+
+  public static List<String> schemeNames(Context ctx, List<Map<String, Object>> schemes, boolean lone) {
+    Object asked = lone ? Option.option(ctx, Option.OPTION.get("auth.name")) : null;
     List<String> out = new ArrayList<>();
-    for (Object name : names) {
-      if (name instanceof String text && !text.isEmpty()) {
-        out.add(text.toLowerCase(Locale.ROOT));
+    for (Map<String, Object> scheme : schemes) {
+      boolean signs = "hmac".equals(scheme.get("kind"));
+      Object in = signs ? null : Struct.getprop(scheme.get("auth"), "in", null);
+      Object name = Struct.getprop(scheme.get(signs ? "hmac" : "auth"), signs ? "header" : "name", null);
+      for (Object each : new Object[] { name, signs ? null : asked }) {
+        if (each instanceof String text && !text.isEmpty()) {
+          out.add(placed(in instanceof String where ? where : "header", text));
+        }
       }
     }
     return out;
   }
 
-  /**
-   * Beside a credential of the client's, a caller's header under a scheme's name
-   * stays only where the call passes it or its scheme lacks a credential.
-   */
-  public static void dropCallerHeaders(Context ctx, Map<String, Object> headers, List<String> own,
-      List<Map<String, Object>> lacking) {
+  // The names these sets and the client's own send a credential under.
+  static List<String> credentialNames(Context ctx, List<Map<String, Object>> sets) {
     List<Map<String, Object>> schemes = Option.setSchemes(Option.declaredSet(ctx));
-    boolean lone = 1 == schemes.size();
-    List<String> names = schemeHeaders(ctx, schemes, lone);
-    names.addAll(schemeHeaders(ctx, firstSchemes(ctx), false));
-    names.removeAll(own);
-    names.removeAll(schemeHeaders(ctx, lacking, lone));
-    dropHeaders(headers, names);
+    List<String> out = schemeNames(ctx, schemes, 1 == schemes.size());
+    for (Map<String, Object> set : sets) {
+      out.addAll(schemeNames(ctx, Option.setSchemes(set), false));
+    }
+    return out;
   }
 
-  // A redirect to another origin drops only the headers the registry knows.
-  static void registerHeaders(Context ctx) {
-    List<Map<String, Object>> schemes = Option.setSchemes(Option.declaredSet(ctx));
-    List<String> names = schemeHeaders(ctx, schemes, 1 == schemes.size());
-    for (Map<String, Object> set : configSets(ctx)) {
-      names.addAll(schemeHeaders(ctx, Option.setSchemes(set), false));
+  /**
+   * Beside a credential of the client's, what the caller set under a scheme's
+   * name stays only where the call passes it or its scheme lacks a credential.
+   * Takes the rest out of the headers, and returns the query parameters that go.
+   */
+  public static List<String> dropCaller(Context ctx, Map<String, Object> headers, List<String> own,
+      List<Map<String, Object>> lacking) {
+    List<String> names = credentialNames(ctx, configSets(ctx).stream().limit(1).toList());
+    names.removeAll(own);
+    names.removeAll(schemeNames(ctx, lacking, 1 == Option.setSchemes(Option.declaredSet(ctx)).size()));
+    dropHeaders(headers, sentIn("header", names));
+    List<String> cookies = sentCookies(headers, sentIn("cookie", names));
+    if (cookies.size() < sentCookies(headers, List.of()).size()) {
+      setCookies(headers, cookies);
     }
-    for (Map.Entry<String, Object> e : ctx.spec.headers.entrySet()) {
-      if (e.getValue() != null && names.contains(String.valueOf(e.getKey()).toLowerCase(Locale.ROOT))) {
-        ctx.utility.cleanAdd.apply(ctx, Struct.stringify(e.getValue()));
+    return sentIn("query", names);
+  }
+
+  private static List<String> sentIn(String where, List<String> names) {
+    return names.stream().filter((name) -> name.startsWith(where + ":"))
+        .map((name) -> name.substring(where.length() + 1)).toList();
+  }
+
+  // A value the caller sends under a scheme's name is a credential: a redirect
+  // to another origin and a cleaned copy drop only what the registry knows.
+  static void registerCaller(Context ctx) {
+    List<String> names = credentialNames(ctx, configSets(ctx));
+    BiConsumer<String, Object> add = (name, val) -> {
+      if (val != null && names.contains(name)) {
+        ctx.utility.cleanAdd.apply(ctx, Struct.stringify(val));
+      }
+    };
+    ctx.spec.headers.forEach((name, val) -> add.accept(placed("header", name), val));
+    ctx.spec.query.forEach((name, val) -> add.accept(placed("query", name), val));
+    for (String cookie : sentCookies(ctx.spec.headers, List.of())) {
+      String[] pair = parted(cookie);
+      add.accept(placed("cookie", pair[0]), pair[1]);
+      add.accept(placed("cookie", pair[0]), unescaped(pair[1]));
+    }
+    for (String[] pair : pathQuery(ctx.spec.path)) {
+      String name = placed("query", pair[0]);
+      if (pair[1].matches("\\{.*\\}")) {
+        add.accept(name, Struct.getprop(ctx.spec.params, pair[1].substring(1, pair[1].length() - 1), null));
+      } else {
+        add.accept(name, pair[1]);
+        add.accept(name, unescaped(pair[1]));
       }
     }
   }
 
-  // The schemes of the API's first set.
-  static List<Map<String, Object>> firstSchemes(Context ctx) {
-    List<Map<String, Object>> sets = configSets(ctx);
-    return sets.isEmpty() ? List.of() : Option.setSchemes(sets.get(0));
-  }
-
-  private static List<Map<String, Object>> configSets(Context ctx) {
+  static List<Map<String, Object>> configSets(Context ctx) {
     List<Map<String, Object>> out = new ArrayList<>();
     Object sets = ctx.config == null ? null : ctx.config.get("sets");
     for (Object set : sets instanceof List<?> list ? list : List.of()) {

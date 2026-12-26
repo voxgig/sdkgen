@@ -670,6 +670,26 @@ describe("pipeline", function()
       assert.are.equal("http://h//other.test/a", url_for("http://h", "//other.test/a", nil, true))
       assert.are.equal("/other.test/a", url_for("", "//other.test/a", nil, true))
     end)
+
+    it("puts the parameters after the query a path holds, and its fragment last", function()
+      local function asked(path, query)
+        local ctx = base_ctx({})
+        ctx.spec = Spec.new({ base = "http://h", path = path, params = { id = "u1" }, query = query,
+          authquery = { "api_key" } })
+        ctx.result = Result.new({})
+        local url, err = ctx.utility.make_url(ctx)
+        assert.is_nil((ctx.result.resmatch or {})["api_key"])
+        return err == nil and url or err.code
+      end
+      assert.are.equal("http://h/x?page=2", asked("/x?page=2"))
+      assert.are.equal("http://h/x?page=2&size=5", asked("/x?page=2", { size = 5 }))
+      assert.are.equal("http://h/x?page=2&api_key=KEY01", asked("/x?page=2", { api_key = "KEY01" }))
+      assert.are.equal("http://h/x?page=2&size=5#top", asked("/x?page=2#top", { size = 5 }))
+      assert.are.equal("http://h/x?size=5", asked("/x?", { size = 5 }))
+      assert.are.equal("http://h/x/?next=https://a/b", asked("/x/?next=https://a/b"))
+      assert.are.equal("http://h/x/u1?user=u1", asked("/x/{id}?user={id}"))
+      assert.are.equal("url_param_missing", asked("/x?user={name}"))
+    end)
   end)
 
 
@@ -950,12 +970,11 @@ describe("pipeline", function()
       assert.are.equal(want, auth_placed(credential_opts("K", nil, { auth = { prefix = "" } })))
     end)
 
-    -- Where no credential is placed, a header under the scheme's name is the
-    -- caller's and goes out; a query or cookie credential is dropped.
+    -- Where no credential is placed, what holds the scheme's name is the
+    -- caller's and goes out.
     local function assert_none_placed(options)
       local cred = auth_credential()
-      local theirs = nil ~= cred and "headers" == cred.where and "" == cred.pair
-      assert.are.equal(theirs and "stale" or nil, auth_placed(options, "stale"))
+      assert.are.equal(nil ~= cred and cred.pair .. "stale" or nil, auth_placed(options, "stale"))
     end
 
     it("an empty credential places none", function()
@@ -968,6 +987,35 @@ describe("pipeline", function()
 
     it("a missing credential option places no credential", function()
       assert_none_placed({ auth = { prefix = "Bearer" } })
+    end)
+
+    -- A header's name has no case, the header that holds the cookies included; a
+    -- cookie's and a query parameter's name has one.
+    it("a credential replaces the caller's under its name, and what a call passes stays", function()
+      local cred = auth_credential()
+      if nil == cred then return end
+      local kind = "" ~= cred.pair and "cookie" or ("query" == cred.where and "query" or "header")
+      local name = "cookie" == kind and cred.pair:sub(1, -2) or cred.name
+      local upper = name:upper() == name and name:lower() or name:upper()
+      local seeded = ({
+        header = { ["x-other"] = "1", [upper] = "stale" },
+        cookie = { Cookie = "other=1; " .. upper .. "=2; " .. name .. "=stale" },
+        query = { other = "1", [upper] = "2", [name] = "stale" },
+      })[kind]
+      local wanted = ({
+        header = { ["x-other"] = "1", [name] = sent("K") },
+        cookie = { cookie = "other=1; " .. upper .. "=2; " .. name .. "=K" },
+        query = { other = "1", [upper] = "2", [name] = "K" },
+      })[kind]
+      for _, case in ipairs({ { "the caller's", {}, wanted }, { "the call's own", { own = "stale" }, seeded } }) do
+        local bag = {}
+        for key, val in pairs(seeded) do bag[key] = val end
+        local ctx = auth_ctx(credential_opts("K", nil, { auth = { prefix = "" } }), Spec.new({ [cred.where] = bag }))
+        ctx.point = { args = { [kind] = { { name = "own", orig = name } } } }
+        ctx.reqmatch = case[2]
+        ctx.utility.prepare_auth(ctx)
+        assert.are.same(case[3], auth_bag(ctx.spec, cred.where), case[1])
+      end
     end)
 
     -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):

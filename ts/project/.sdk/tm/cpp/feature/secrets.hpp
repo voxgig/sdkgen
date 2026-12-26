@@ -114,6 +114,7 @@
 #include <vector>
 
 #include "../core/types.hpp"
+#include "../utility/make_url.hpp"
 #include "../utility/option.hpp"
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
@@ -636,17 +637,18 @@ private:
 
   // ---- credential injection ---------------------------------------------------
 
-  // Whether the call passes this scheme's header itself.
+  // Whether a call passes a scheme's credential itself.
   bool owns(const std::vector<std::string>& own, const Value& scheme) const {
-    std::vector<std::string> names = util::schemeHeaders(rootctx(), {scheme}, lone_);
+    std::vector<std::string> names = util::schemeNames(rootctx(), {scheme}, lone_);
     return std::any_of(names.begin(), names.end(),
                        [&own](const std::string& name) { return util::holds(own, name); });
   }
 
   // prepareAuth runs before the chain is asked here, at the transport, so
   // each scheme of the set whose credential the chain resolved, or the
-  // exchange holds, is placed again where prepareAuth places it. A signing
-  // scheme is the hmac feature's, which reads the resolved key itself.
+  // exchange holds, is placed again where prepareAuth places it, over what
+  // the caller set under a scheme's name and beside what the call passes. A
+  // signing scheme is the hmac feature's, which reads the resolved key itself.
   // Nothing is placed with auth off, as prepareAuth places nothing. Answers
   // the URL to send. Called under mu_.
   std::string place(const std::vector<std::string>& own, const std::string& url, const Value& fetchdef) {
@@ -675,10 +677,12 @@ private:
       if (token.empty()) lacking.push_back(scheme);
     }
 
-    if (std::any_of(tokens.begin(), tokens.end(), [](const std::string& token) { return !token.empty(); })) {
-      util::dropCallerHeaders(rootctx(), getp(fetchdef, "headers"), own, lacking);
-    }
     std::string sent = url;
+    if (std::any_of(tokens.begin(), tokens.end(), [](const std::string& token) { return !token.empty(); })) {
+      for (const auto& name : util::dropCaller(rootctx(), getp(fetchdef, "headers"), own, lacking)) {
+        sent = requery(sent, name, std::nullopt);
+      }
+    }
     for (size_t i = 0; i < schemes_.size(); i++) {
       if (!tokens[i].empty()) sent = replace(sent, fetchdef, schemes_[i], tokens[i]);
     }
@@ -693,9 +697,7 @@ private:
   }
 
   // A scheme's credential where prepareAuth places it: a set of one scheme
-  // takes the client's auth.name and auth.prefix options. With auth off a
-  // query parameter or cookie is removed, as prepareAuth places none. Answers
-  // the URL to send.
+  // takes the client's auth.name and auth.prefix options. Answers the URL to send.
   std::string replace(const std::string& url, const Value& fetchdef, const Value& scheme,
                       const std::string& cred) {
     Value auth = getp(scheme, "auth");
@@ -706,23 +708,20 @@ private:
     std::string given = lone_ ? as_str(util::option(rootctx(), util::OPTION("auth.name"))) : "";
     if (!given.empty()) name = given;
 
-    std::optional<std::string> token;
-    if (!authSuppressed()) token = cred;
-
-    if ("query" == where) return requery(url, name, token);
+    if ("query" == where) return requery(url, name, cred);
 
     Value headers = getp(fetchdef, "headers");
     if (!headers.is_map()) return url;
 
     if ("cookie" == where) {
-      recookie(headers, name, token);
+      std::vector<std::string> cookies = util::sentCookies(headers, {name});
+      cookies.push_back(name + "=" + cred);
+      util::setCookies(headers, cookies);
       return url;
     }
 
-    if (!token) return url;
-
     util::dropHeaders(headers, {name});
-    std::string value = "basic" == as_str(getp(scheme, "kind")) ? pair(scheme, *token) : *token;
+    std::string value = "basic" == as_str(getp(scheme, "kind")) ? pair(scheme, cred) : cred;
     Value prefix = lone_ ? util::option(rootctx(), util::OPTION("auth.prefix")) : getp(auth, "prefix");
     std::string pre = as_str(prefix);
     // An empty prefix (a raw apiKey credential) adds no leading space.
@@ -737,13 +736,13 @@ private:
   static std::string requery(const std::string& url, const std::string& name,
                              const std::optional<std::string>& token) {
     std::string key = Struct::escurl(Value(name));
-    size_t at = url.find('?');
-    std::string out = url.substr(0, at);
+    const auto [base, query, fragment] = util::partUrl(url);
+    std::string out = base;
     std::string sep = "?";
     bool held = false;
-    for (size_t from = at; std::string::npos != from;) {
-      size_t end = url.find('&', from + 1);
-      std::string pair = url.substr(from + 1, std::string::npos == end ? end : end - from - 1);
+    for (size_t from = query.size() < 2 ? std::string::npos : 0; std::string::npos != from;) {
+      size_t end = query.find('&', from + 1);
+      std::string pair = query.substr(from + 1, std::string::npos == end ? end : end - from - 1);
       if (key != pair.substr(0, pair.find('='))) {
         out += sep + pair;
         sep = "&";
@@ -755,23 +754,7 @@ private:
       from = end;
     }
     if (token && !held) out += sep + key + "=" + Struct::escurl(Value(*token));
-    return out;
-  }
-
-  // The cookie header with the credential's cookie holding the token, every
-  // other cookie kept. No token leaves no cookie of that name, and no header
-  // when no cookie is left.
-  static void recookie(const Value& headers, const std::string& name,
-                       const std::optional<std::string>& token) {
-    std::vector<std::string> kept = util::cookieKeep(as_str(getp(headers, "cookie")), {name});
-    if (token) kept.push_back(name + "=" + *token);
-    if (kept.empty()) {
-      map_remove(headers, "cookie");
-      return;
-    }
-    std::string joined;
-    for (size_t i = 0; i < kept.size(); i++) joined += (0 < i ? "; " : "") + kept[i];
-    map_put(headers, "cookie", Value(joined));
+    return out + fragment;
   }
 
   // prepareAuth's decision: suppressed where the config declares no auth,
@@ -1187,7 +1170,7 @@ private:
                   const Fetcher& inner) {
     // A call that passes the client's one credential itself needs nothing
     // resolved or bought for it.
-    std::vector<std::string> own = util::ownHeaders(ctx);
+    std::vector<std::string> own = util::ownNames(ctx);
     bool owned = 0 <= target_ && owns(own, schemes_[target_]);
     if (lone_ && owned && initerr_.empty()) return inner(ctx, url, fetchdef);
 

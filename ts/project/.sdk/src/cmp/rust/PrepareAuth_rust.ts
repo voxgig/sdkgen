@@ -95,19 +95,16 @@ use crate::core::types::OutVal;
     declared_set, entry, feature_option, option, option_at, path, secrets_active, slot_id,
 };
 use crate::utility::prepare_headers::{
-    ${cookie ? 'cookie_keep, ' : ''}drop_caller_headers, drop_headers,${query || cookie ? ' first_schemes,' : ''} own_headers, register_headers,
-    scheme_headers, set_schemes,
+    drop_caller, drop_headers, own_names, register_caller, scheme_names, sent_names, set_schemes,
 };
-${query || cookie ? `use crate::utility::voxgigstruct as vs;
-` : ''}use crate::utility::voxgigstruct::Value;
-${cookie ? `
-const COOKIE_HEADER: &str = "cookie";
-` : ''}
+${cookie ? `use crate::utility::prepare_headers::{sent_cookies, set_cookies};
+` : ''}use crate::utility::voxgigstruct as vs;
+use crate::utility::voxgigstruct::Value;
+
 // \`where\` is a keyword in Rust, so the placement's field is \`place_in\`.
 struct Placement {
     place_in: String,
-${query || cookie ? `    declared: String,
-` : ''}    name: String,
+    name: String,
     prefix: String,
 }
 
@@ -126,12 +123,11 @@ fn placement(ctx: &Context, scheme: &Value, lone: bool) -> Placement {
     let prefix = if lone { option(ctx, entry("auth.prefix")) } else { getp(&auth, "prefix") };
     let name = match asked {
         Value::Str(s) if !s.is_empty() => fold(s),
-        _ => declared${query || cookie ? '.clone()' : ''},
+        _ => declared,
     };
     Placement {
         place_in,
-${query || cookie ? `        declared,
-` : ''}        name,
+        name,
         prefix: match prefix {
             Value::Str(s) => s,
             _ => String::new(),
@@ -139,43 +135,25 @@ ${query || cookie ? `        declared,
     }
 }
 
-// Sets the credential under a name, or with none removes it.
-fn place(spec: &Rc<RefCell<Spec>>, ${query || cookie ? '' : '_'}place_in: &str, name: &str, value: Option<&str>) {
+// Sets the credential under a name.
+fn place(spec: &Rc<RefCell<Spec>>, at: &Placement, value: &str) {
     let headers = spec.borrow().headers.clone();
 ${query ? `
-    if "query" == place_in {
-        let query = spec.borrow().query.clone();
-        match value {
-            None => {
-                vs::del_prop(query, &Value::str(name));
-            }
-            Some(value) => setp(&query, name, Value::str(value)),
-        }
+    if "query" == at.place_in {
+        setp(&spec.borrow().query, &at.name, Value::str(value));
         return;
     }
 ` : ''}${cookie ? `
     // A cookie has no header of its own: its pair sits in the cookie header.
-    if "cookie" == place_in {
-        let existing = match getp(&headers, COOKIE_HEADER) {
-            Value::Str(s) => s,
-            _ => String::new(),
-        };
-        let mut kept = cookie_keep(&existing, &[name.to_string()]);
-        if let Some(value) = value {
-            kept.push(format!("{}={}", name, value));
-        }
-        if kept.is_empty() {
-            vs::del_prop(headers, &Value::str(COOKIE_HEADER));
-        } else {
-            setp(&headers, COOKIE_HEADER, Value::str(kept.join("; ")));
-        }
+    if "cookie" == at.place_in {
+        let mut cookies = sent_cookies(&headers, &[at.name.clone()]);
+        cookies.push(format!("{}={}", at.name, value));
+        set_cookies(&headers, &cookies);
         return;
     }
 ` : ''}
-    drop_headers(&headers, &[name.to_string()]);
-    if let Some(value) = value {
-        setp(&headers, name, Value::str(value));
-    }
+    drop_headers(&headers, &[at.name.clone()]);
+    setp(&headers, &at.name, Value::str(value));
 }
 
 // A record's option. Where ts reads the secrets feature's value first, here
@@ -205,15 +183,15 @@ fn credential(ctx: &Rc<Context>, scheme: &Value) -> Option<String> {${spec.basic
     filled(given(ctx, slot_id(scheme, None).as_deref()))
 }
 
-// Whether a call's or a caller's headers hold the one a scheme sends its credential in.
-fn carries(ctx: &Context, scheme: &Value, lone: bool, held: &[String]) -> bool {
-    scheme_headers(ctx, std::slice::from_ref(scheme), lone).iter().any(|name| held.contains(name))
+// Whether one of these names is one the scheme sends under.
+fn carries(ctx: &Context, scheme: &Value, lone: bool, names: &[String]) -> bool {
+    scheme_names(ctx, std::slice::from_ref(scheme), lone).iter().any(|name| names.contains(name))
 }
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later and
 // perhaps on another thread.
 fn credential_mark(ctx: &Rc<Context>, set: &Value, lacking: &[Value], carried: &[String],
@@ -273,21 +251,9 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
     let schemes = set_schemes(&set);
     let lone = 1 == schemes.len();
     let off = Value::Bool(false) == option(ctx, entry("auth.active"));
-    let own = own_headers(ctx);
-    register_headers(ctx);
-${query || cookie ? `
-    // Every query parameter and cookie the API's first set and this set send
-    // under is this step's, and what it does not send there goes: a credential
-    // left under one would travel beside the set's.
-    let first = first_schemes(ctx);
-    for (scheme, mine) in first.iter().map(|s| (s, false)).chain(schemes.iter().map(|s| (s, true))) {
-        let at = placement(ctx, scheme, lone && mine);
-        if "header" != at.place_in {
-            place(&spec, &at.place_in, &at.declared, None);
-            place(&spec, &at.place_in, &at.name, None);
-        }
-    }
-` : ''}
+    let own = own_names(ctx);
+    register_caller(ctx);
+
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
     let mut marked = off;
@@ -296,7 +262,7 @@ ${query || cookie ? `
     let mut lacking: Vec<Value> = Vec::new();
     let mut feature: Option<&str> = None;
     for scheme in &schemes {
-        // A call's own header under the scheme's name is its credential.
+        // What a call passes itself under the scheme's name is its credential.
         let owned = carries(ctx, scheme, lone, &own);
         if off {
             if !owned {
@@ -339,17 +305,16 @@ ${query || cookie ? `
         }
     }
 
-    let headers = spec.borrow().headers.clone();
     if signed || !sends.is_empty() {
-        drop_caller_headers(ctx, &headers, &own, &lacking);
+        let headers = spec.borrow().headers.clone();
+        for name in drop_caller(ctx, &headers, &own, &lacking) {
+            vs::del_prop(spec.borrow().query.clone(), &Value::Str(name));
+        }
     }
-    // What the caller's own headers carry, read before the credentials go in.
-    let carried: Vec<String> = match &headers {
-        Value::Map(m) => m.borrow().keys().map(|key| key.to_lowercase()).collect(),
-        _ => Vec::new(),
-    };
+    // What the caller set carries, read before the credentials go in.
+    let carried = sent_names(ctx);
     for (at, value) in &sends {
-        place(&spec, &at.place_in, &at.name, Some(value));
+        place(&spec, at, value);
     }
 
     if marked {

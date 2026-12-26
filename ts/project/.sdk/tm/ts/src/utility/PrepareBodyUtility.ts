@@ -2,7 +2,7 @@ import { Context } from '../types'
 
 import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
 import { RAW_BODY, isRawRequest, isRawValue } from './MediaUtility'
-import { dropHeaders, ownHeaders } from './PrepareHeadersUtility'
+import { dropHeaders, ownNames, placed } from './PrepareHeadersUtility'
 
 function prepareBody(ctx: Context) {
   const op = ctx.op
@@ -52,7 +52,7 @@ function undeclaredBody(ctx: Context, body: any): any {
   if (isRawValue(body) || !ctx.utility.struct.isempty(body)) {
     return body
   }
-  if (!ownHeaders(ctx).includes('content-type')) {
+  if (!ownNames(ctx).includes(placed('header', 'content-type'))) {
     dropHeaders(ctx.spec?.headers, ['content-type'])
   }
   return undefined

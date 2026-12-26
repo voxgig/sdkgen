@@ -2,6 +2,7 @@
 const { Spec } = require('../Spec')
 const { chosenMedia, declaredMedia } = require('./MediaUtility')
 const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
+const { credentialNames, placed } = require('./PrepareHeadersUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
@@ -90,15 +91,16 @@ function makeSpec(ctx) {
     ctx.ctrl.explain.spec = ctx.spec
   }
 
-  // Whatever prepareAuth sets in the query, under whichever name, is the
-  // credential; a key it leaves as it was is the caller's.
+  // Whatever prepareAuth sets in the query, under whichever name, is a
+  // credential, and so is what the caller sends under a scheme's name.
   const query = { ...ctx.spec.query }
 
   const spec = prepareAuth(ctx)
 
   if (!(spec instanceof Error)) {
+    const names = credentialNames(ctx, ctx.config?.sets)
     spec.authquery = Object.keys(spec.query || {})
-      .filter((key) => spec.query[key] !== query[key])
+      .filter((key) => spec.query[key] !== query[key] || names.includes(placed('query', key)))
     ctx.spec = spec
   }
 

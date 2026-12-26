@@ -66,14 +66,12 @@ import {
   OPTION, declaredSet, featureOption, heldOption, option, optionAt, secretsActive, slotId,
 } from './OptionUtility'
 import {
-  ` + (cookie ? 'cookieKeep, ' : '') + `dropCallerHeaders, dropHeaders, ownHeaders, registerHeaders,
-  schemeHeaders,
+  dropCaller, dropHeaders, ownNames, registerCaller, schemeNames, sentNames,` + (cookie ? `
+  sentCookies, setCookies,` : '') + `
 } from './PrepareHeadersUtility'
 
-${cookie ? `
-const COOKIE_header = 'cookie'
-` : ''}
-type Placement = { where: string, declared: string, name: string, prefix: string }
+
+type Placement = { where: string, name: string, prefix: string }
 
 
 // Where a scheme sends its credential, and under what name. A set of one
@@ -82,52 +80,34 @@ type Placement = { where: string, declared: string, name: string, prefix: string
 function placement(ctx: Context, scheme: any, lone: boolean): Placement {
   const where: string = scheme?.auth?.in ?? 'header'
   const fold = (name: string) => 'header' === where ? name.toLowerCase() : name
-  const declared = fold(String(scheme?.auth?.name ?? ''))
   const asked = lone ? option(ctx, OPTION['auth.name']) : undefined
   const prefix = lone ? option(ctx, OPTION['auth.prefix']) : scheme?.auth?.prefix
   return {
-    where, declared,
-    name: 'string' === typeof asked && '' !== asked ? fold(asked) : declared,
+    where,
+    name: fold('string' === typeof asked && '' !== asked ? asked : String(scheme?.auth?.name ?? '')),
     prefix: 'string' === typeof prefix ? prefix : '',
   }
 }
 
 
-// Sets the credential under a name, or with none removes it.
-function place(ctx: Context, where: string, name: string, value: any): void {
+// Sets the credential under a name.
+function place(ctx: Context, where: string, name: string, value: string): void {
   const struct = ctx.utility.struct
   const spec: any = ctx.spec
 ${query ? `
   if ('query' === where) {
-    if (null == value) {
-      struct.delprop(spec.query, name)
-    }
-    else {
-      struct.setprop(spec.query, name, value)
-    }
+    struct.setprop(spec.query, name, value)
     return
   }
 ` : ''}${cookie ? `
   // A cookie has no header of its own: its pair sits in the cookie header.
   if ('cookie' === where) {
-    const existing = struct.getprop(spec.headers, COOKIE_header, '')
-    const kept: string[] = 'string' === typeof existing ? cookieKeep(existing, [name]) : []
-    if (null != value) {
-      kept.push(name + '=' + value)
-    }
-    if (0 === kept.length) {
-      struct.delprop(spec.headers, COOKIE_header)
-    }
-    else {
-      struct.setprop(spec.headers, COOKIE_header, kept.join('; '))
-    }
+    setCookies(spec.headers, [...sentCookies(spec.headers, [name]), name + '=' + value])
     return
   }
 ` : ''}
   dropHeaders(spec.headers, [name.toLowerCase()])
-  if (null != value) {
-    struct.setprop(spec.headers, name, value)
-  }
+  struct.setprop(spec.headers, name, value)
 }
 
 
@@ -155,8 +135,8 @@ function credential(ctx: Context, scheme: any): any {${spec.basic ? `
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. A scheme this step did not place counts as sent where the caller's
-// own header carries it, and with every one so carried there is no mark. None
+// lacked. A scheme this step did not place counts as sent where what the
+// caller set carries it, and with every one so carried there is no mark. None
 // where the secrets or station feature places the credential, later and
 // perhaps on another thread.
 function credentialMark(ctx: Context, set: any, lacking: any[], carried: string[],
@@ -165,7 +145,7 @@ function credentialMark(ctx: Context, set: any, lacking: any[], carried: string[
     return
   }
   const lone = 1 === (Array.isArray(set?.scheme) ? set.scheme.length : 0)
-  const missing = lacking.filter((scheme) => !schemeHeaders(ctx, [scheme], lone)
+  const missing = lacking.filter((scheme) => !schemeNames(ctx, [scheme], lone)
     .some((name) => carried.includes(name)))
   if (0 === missing.length) {
     if (0 === lacking.length) {
@@ -196,23 +176,12 @@ function prepareAuth(ctx: Context): Spec | Error {
   const schemes: any[] = Array.isArray(set?.scheme) ? set.scheme : []
   const lone = 1 === schemes.length
   const off = false === option(ctx, OPTION['auth.active'])
-  const own = ownHeaders(ctx)
-  registerHeaders(ctx)
-${query || cookie ? `
-  // Every query parameter and cookie the API's first set and this set send
-  // under is this step's, and what it does not send there goes: a credential
-  // left under one would travel beside the set's.
-  for (const scheme of [...(ctx.config?.sets?.[0]?.scheme ?? []), ...schemes]) {
-    const at = placement(ctx, scheme, lone && schemes.includes(scheme))
-    if ('header' !== at.where) {
-      place(ctx, at.where, at.declared, undefined)
-      place(ctx, at.where, at.name, undefined)
-    }
-  }
-` : ''}
-  // A call's own header under the scheme's name is its credential.
+  const own = ownNames(ctx)
+  registerCaller(ctx)
+
+  // What a call passes itself under the scheme's name is its credential.
   const ownCarries = (scheme: any) =>
-    schemeHeaders(ctx, [scheme], lone).some((name) => own.includes(name))
+    schemeNames(ctx, [scheme], lone).some((name) => own.includes(name))
 
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
@@ -254,10 +223,12 @@ ${query || cookie ? `
   }
 
   if (signed || 0 < sends.length) {
-    dropCallerHeaders(ctx, spec.headers, own, lacking)
+    for (const name of dropCaller(ctx, spec.headers, own, lacking)) {
+      ctx.utility.struct.delprop(spec.query, name)
+    }
   }
-  // What the caller's own headers carry, read before the credentials go in.
-  const carried = Object.keys(spec.headers ?? {}).map((key) => key.toLowerCase())
+  // What the caller set carries, read before the credentials go in.
+  const carried = sentNames(ctx)
   for (const [at, value] of sends) {
     place(ctx, at.where, at.name, value)
   }
