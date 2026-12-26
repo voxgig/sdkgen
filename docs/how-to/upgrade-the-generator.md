@@ -5929,7 +5929,7 @@ alone, so two spellings of one header went two ways:
 | The client | `authorization` in `headers` | `Authorization` in `headers` |
 | --- | --- | --- |
 | Places no credential: it holds none, `auth.active` is `false`, or its scheme signs and the `hmac` feature is off | Goes out as set. It was removed. | Goes out as set, as before. |
-| Places a credential | Gives way to the credential, as before. | Gives way to the credential. It went out beside it. |
+| Places a credential | Gives way to the credential, as before. | Gives way to the credential. The request held both. |
 
 So a client that holds no credential now sends an `authorization` header you
 give it, and the message of a `401` to that request no longer names an option
@@ -5954,8 +5954,8 @@ before.
 A header that you pass in the `headers` of `direct()` or `prepare()` now
 replaces the client's header of that name whatever the case of either, as a
 header of an entity operation's control does. Earlier releases compared the
-two names as written, so `X-Trace` on the client and `x-trace` on the call
-both went out.
+two names as written, so a request held both the client's `X-Trace` and the
+call's `x-trace`.
 
 ### Expect the `secrets` feature to leave the header a call passes
 
