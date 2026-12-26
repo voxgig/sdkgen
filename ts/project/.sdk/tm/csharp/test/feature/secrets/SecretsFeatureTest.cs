@@ -2455,7 +2455,7 @@ public class SecretsFeatureTest
             var refused = new Wire { ApiStatus = new List<int> { 401 }, TokenOk = 1 };
             var moved = new Wire();
             Func<string, Dictionary<string, object?>, Dictionary<string, object?>> movedfetch =
-                (url, fetchdef) => url.EndsWith("/auth/token")
+                (url, fetchdef) => url.EndsWith("/auth/token", StringComparison.Ordinal)
                     ? new Dictionary<string, object?>
                     {
                         ["status"] = 307,
