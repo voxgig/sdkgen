@@ -706,16 +706,17 @@ public class PipelineTest
         };
         ctx.Reqdata = data;
         ctx.Ctrl!.Headers = call;
-        ctx.Spec = new Spec(new Dictionary<string, object?>
-        {
-            ["headers"] = call == null
-                ? new Dictionary<string, object?> { ["content-type"] = "application/json" }
-                : new Dictionary<string, object?>(call),
-        });
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Headers = OwnHeaders(call);
         ctx.Spec.Params = utility.PrepareParams(ctx);
         ctx.Spec.Body = utility.PrepareBody(ctx);
+        utility.MakeFetchDef(ctx);
         return ctx.Spec;
     }
+
+    // The call's own headers, or else the client's.
+    private static Dictionary<string, object?> OwnHeaders(Dictionary<string, object?>? call = null) =>
+        new(call ?? new Dictionary<string, object?> { ["content-type"] = "application/json" });
 
     [Fact]
     public void PrepareBodyUndeclaredSendsTheArgumentsWithoutOne()
@@ -747,6 +748,41 @@ public class PipelineTest
         });
         Assert.Equal(new Dictionary<string, object?> { ["note"] = "n" }, Assert.IsType<Dictionary<string, object?>>(spec.Body));
         Assert.Equal(new Dictionary<string, object?> { ["content-type"] = "application/json" }, spec.Headers);
+    }
+
+    // --- MakeFetchDef ----------------------------------------------------------
+
+    private static Dictionary<string, object?> SentHeaders(string method, object? body = null,
+        Dictionary<string, object?>? call = null)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Ctrl!.Headers = call;
+        ctx.Spec = ReqSpec();
+        ctx.Spec.Method = method;
+        ctx.Spec.Body = body;
+        ctx.Spec.Headers = OwnHeaders(call);
+        return Assert.IsType<Dictionary<string, object?>>(utility.MakeFetchDef(ctx)["headers"]);
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithoutABodyStatesNoContentType()
+    {
+        Assert.Empty(SentHeaders("DELETE"));
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses()
+    {
+        var own = new Dictionary<string, object?> { ["Content-Type"] = "text/plain" };
+        Assert.Equal(own, SentHeaders("DELETE", null, own));
+    }
+
+    [Fact]
+    public void MakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne()
+    {
+        Assert.Equal(OwnHeaders(), SentHeaders("DELETE", new Dictionary<string, object?> { ["x"] = 1 }));
+        Assert.Equal(OwnHeaders(), SentHeaders("GET"));
     }
 
     // --- MakeUrl ---------------------------------------------------------------

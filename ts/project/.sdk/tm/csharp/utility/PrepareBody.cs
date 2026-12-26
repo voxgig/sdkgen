@@ -32,24 +32,12 @@ public static partial class SdkUtility
             body = MatchBody(ctx, fields);
         }
 
-        return "none" == kind ? UndeclaredBody(ctx, body) : body;
+        return "none" == kind ? UndeclaredBody(body) : body;
     }
 
     // The definition declares no body, so one goes out only where the call gives
-    // more than the operation's arguments. Without one, no content type is left to
-    // declare it.
-    private static object? UndeclaredBody(Context ctx, object? body)
-    {
-        if (!StructUtils.IsEmpty(body))
-        {
-            return body;
-        }
-        if (ctx.Spec?.Headers is { } headers && !OwnNames(ctx).Contains(Placed("header", "content-type")))
-        {
-            DropHeaders(headers, new[] { "content-type" });
-        }
-        return null;
-    }
+    // more than the operation's arguments.
+    private static object? UndeclaredBody(object? body) => StructUtils.IsEmpty(body) ? null : body;
 
     // The encoded body, with its content type replacing any the headers carry:
     // a multipart boundary is the encoder's alone to choose.

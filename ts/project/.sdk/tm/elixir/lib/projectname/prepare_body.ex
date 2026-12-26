@@ -4,7 +4,6 @@ defmodule ProjectName.PrepareBody do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Context, Media, PreparePath, Utility}
-  alias ProjectName.PrepareHeaders, as: P
 
   @spec prepare_body_impl(Utility.vmap()) :: term()
   def prepare_body_impl(ctx) do
@@ -36,22 +35,12 @@ defmodule ProjectName.PrepareBody do
         end
       end
 
-    if kind == "none", do: undeclared_body(ctx, body), else: body
+    if kind == "none", do: undeclared_body(body), else: body
   end
 
   # The definition declares no body, so one goes out only where the call gives
-  # more than the operation's arguments. Without one, no content type is left to
-  # declare it.
-  defp undeclared_body(ctx, body) do
-    if S.isempty(body) do
-      headers = S.getprop(S.getprop(ctx, "spec"), "headers")
-      own = P.placed("header", "content-type") in P.own_names(ctx)
-      if not own, do: P.drop_headers(headers, ["content-type"])
-      nil
-    else
-      body
-    end
-  end
+  # more than the operation's arguments.
+  defp undeclared_body(body), do: if(S.isempty(body), do: nil, else: body)
 
   # A caller's bare stream as the body is read into memory before the first
   # attempt, so a retry sends the same bytes; past maxBuffer the read stops

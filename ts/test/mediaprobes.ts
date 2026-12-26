@@ -5,6 +5,7 @@
 type MediaCase = {
   name: string
   entity: string
+  // An operation of the entity, or `direct`, whose input is the raw request.
   op: string
   input: Record<string, any>
   // Client `headers` option for this case alone.
@@ -470,6 +471,22 @@ const MEDIA_CASES: MediaCase[] = [
     expect: { method: 'PATCH', path: '/finding/f01', accept: null, noBody: true, contentType: 'text/plain' },
   },
   {
+    name: 'a DELETE without a body states no content type',
+    entity: 'cat', op: 'remove', input: { id: 'c01' },
+    expect: { method: 'DELETE', path: '/cat/c01', accept: null, noBody: true },
+  },
+  {
+    name: 'a direct DELETE without a body states no content type',
+    entity: 'cat', op: 'direct', input: { method: 'DELETE', path: '/cat/{id}', params: { id: 'c01' } },
+    expect: { method: 'DELETE', path: '/cat/c01', accept: 'application/json', noBody: true },
+  },
+  {
+    name: 'a direct DELETE without a body keeps the content type it gives itself',
+    entity: 'cat', op: 'direct',
+    input: { method: 'DELETE', path: '/cat/{id}', params: { id: 'c01' }, headers: { 'Content-Type': 'text/plain' } },
+    expect: { method: 'DELETE', path: '/cat/c01', accept: 'application/json', noBody: true, contentType: 'text/plain' },
+  },
+  {
     name: 'a name beyond the arguments goes out as JSON where no body is declared',
     entity: 'finding', op: 'update', input: { id: 'f01', trace: 't1', title: 'Cracked', note: 'n' },
     expect: {
@@ -669,9 +686,10 @@ function mediaPrinted(out: string): MediaRecord[] {
 
 
 // Records every request it is sent, and answers JSON: a list for a
-// collection route, else a record. A write is refused where servers refuse
-// one: it states no length, its empty body is declared as JSON or as a type
-// Fastify has no parser for, or its body is declared as nothing.
+// collection route, else a record. A write or a DELETE is refused where servers
+// refuse one: its empty body is declared as JSON or as a type Fastify has no
+// parser for, its body is declared as nothing, or it is a write that states no
+// length.
 const MEDIA_SERVER = `
 const http = require('node:http')
 const fs = require('node:fs')
@@ -688,8 +706,8 @@ const server = http.createServer((req, res) => {
     const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase()
     const chunked = null != req.headers['transfer-encoding']
     const length = req.headers['content-length']
-    const refused = !['POST', 'PUT', 'PATCH'].includes(req.method) ? 0 :
-      !chunked && null == length ? 411 :
+    const refused = !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? 0 :
+      'DELETE' !== req.method && !chunked && null == length ? 411 :
         null == type ? (chunked || 0 < Number(length) ? 415 : 0) :
           0 < sent.length || 'text/plain' === type ? 0 : 'application/json' === type ? 400 : 415
     const list = 'GET' === req.method && /^\\/c\\d+\\/[^/]+$/.test(req.url.split('?')[0])
@@ -717,7 +735,8 @@ const base = process.env.MEDIA_BASE
     if (null != c.bodyText) input.$body = c.bodyText
     const accessor = c.entity.charAt(0).toUpperCase() + c.entity.slice(1)
     try {
-      await client[accessor]()[c.op](input, c.ctrl)
+      if ('direct' !== c.op) await client[accessor]()[c.op](input, c.ctrl)
+      else if (!(await client.direct(input)).ok) throw new Error('the direct call failed')
     }
     catch (err) {
       console.log('media-probe: case ' + i + ': ' + err.message)
@@ -797,6 +816,12 @@ func TestMediaProbe(t *testing.T) {
 			_, cerr = ent.Patch(input, ctrl)
 		case "remove":
 			_, cerr = ent.Remove(input, ctrl)
+		case "direct":
+			var res map[string]any
+			res, cerr = client.Direct(input)
+			if cerr == nil && res["ok"] != true {
+				cerr = fmt.Errorf("the direct call failed")
+			}
 		}
 		if cerr != nil {
 			fmt.Printf("media-probe: case %d: %v\n", i, cerr)
@@ -846,7 +871,10 @@ for i, c in enumerate(cases):
         data['$body'] = c['bodyText']
     ent = getattr(client, c['entity'].capitalize())()
     try:
-        getattr(ent, c['op'])(data, c.get('ctrl'))
+        if 'direct' != c['op']:
+            getattr(ent, c['op'])(data, c.get('ctrl'))
+        elif not client.direct(data).get('ok'):
+            raise Exception('the direct call failed')
     except Exception as e:
         print('media-probe: case %d: %s' % (i, e))
 print('media-probe: ran %d cases' % len(cases))
@@ -868,7 +896,11 @@ cases.each_with_index do |c, i|
   data['$body'] = c['bodyText'] if c['bodyText']
   ent = client.send(c['entity'].capitalize)
   begin
-    ent.send(c['op'], data, c['ctrl'])
+    if 'direct' != c['op']
+      ent.send(c['op'], data, c['ctrl'])
+    elsif !client.direct(data)['ok']
+      raise 'the direct call failed'
+    end
   rescue StandardError => e
     puts "media-probe: case #{i}: #{e.message}"
   end
@@ -896,7 +928,11 @@ foreach ($cases as $i => $c) {
     }
     $accessor = ucfirst($c['entity']);
     try {
-        $client->$accessor()->{$c['op']}($data, $c['ctrl'] ?? null);
+        if ('direct' !== $c['op']) {
+            $client->$accessor()->{$c['op']}($data, $c['ctrl'] ?? null);
+        } elseif (empty($client->direct($data)['ok'])) {
+            throw new Exception('the direct call failed');
+        }
     } catch (Throwable $e) {
         echo 'media-probe: case ' . $i . ': ' . $e->getMessage() . "\n";
     }
@@ -925,7 +961,11 @@ for my $i (0 .. $#$cases) {
   $data{'$body'} = $c->{bodyText} if defined $c->{bodyText};
   my $accessor = ucfirst $c->{entity};
   my $op = $c->{op};
-  eval { $client->$accessor->$op(\%data, $c->{ctrl}); 1 } or print "media-probe: case $i: $@\n";
+  eval {
+    if ('direct' ne $op) { $client->$accessor->$op(\%data, $c->{ctrl}) }
+    elsif (!$client->direct(\%data)->{ok}) { die "the direct call failed\n" }
+    1;
+  } or print "media-probe: case $i: $@\n";
 }
 print 'media-probe: ran ' . scalar(@$cases) . " cases\n";
 `
@@ -972,6 +1012,9 @@ for i, c in ipairs(cases) do
   if c.bodyText then data["$body"] = c.bodyText end
   local accessor = c.entity:sub(1, 1):upper() .. c.entity:sub(2)
   local ok, res, err = pcall(function()
+    if c.op == "direct" then
+      return nil, not client:direct(data).ok and "the direct call failed" or nil
+    end
     local ent = client[accessor](client)
     return ent[c.op](ent, data, c.ctrl)
   end)
@@ -1015,6 +1058,9 @@ public class MediaProbe {
         };
         var ctrl = (Map<String, Object>) c.get("ctrl");
         switch ((String) c.get("op")) {
+          case "direct" -> {
+            if (!Boolean.TRUE.equals(client.direct(data).get("ok"))) throw new Exception("the direct call failed");
+          }
           case "load" -> ent.load(data, ctrl);
           case "list" -> ent.list(data, ctrl);
           case "create" -> ent.create(data, ctrl);
@@ -1069,6 +1115,7 @@ class MediaProbe {
         }
         val ctrl = c["ctrl"] as MutableMap<String, Any?>?
         when (c["op"]) {
+          "direct" -> check(client.direct(data)["ok"] == true) { "the direct call failed" }
           "load" -> ent.load(data, ctrl)
           "list" -> ent.list(data, ctrl)
           "create" -> ent.create(data, ctrl)
@@ -1122,6 +1169,8 @@ object MediaProbeMain {
         }
         val ctrl = c.get("ctrl").asInstanceOf[JMap[String, Object]]
         c.get("op") match {
+          case "direct" =>
+            if (java.lang.Boolean.TRUE != client.direct(data).get("ok")) throw new Exception("the direct call failed")
           case "load" => ent.load(data, ctrl)
           case "list" => ent.list(data, ctrl)
           case "create" => ent.create(data, ctrl)
@@ -1184,6 +1233,9 @@ public static class MediaProbe
                 var ctrl = c.TryGetValue("ctrl", out var cv) ? cv as Dictionary<string, object?> : null;
                 switch ((string)c["op"]!)
                 {
+                    case "direct":
+                        if (client.Direct(data).GetValueOrDefault("ok") is not true) throw new Exception("the direct call failed");
+                        break;
                     case "load": ent.Load(data, ctrl); break;
                     case "list": ent.List(data, ctrl); break;
                     case "create": ent.Create(data, ctrl); break;
@@ -1243,6 +1295,8 @@ final class MediaProbeTest: XCTestCase {
         }
         let ctrl = gp(c, "ctrl").asMap
         switch gp(c, "op").asString {
+        case "direct":
+          if gp(client.direct(data), "ok") != .bool(true) { print("media-probe: case \(i): the direct call failed") }
         case "load": _ = try ent.load(data, ctrl)
         case "list": _ = try ent.list(data, ctrl)
         case "create": _ = try ent.create(data, ctrl)
@@ -1293,7 +1347,13 @@ defmodule Demo.MediaProbeTest do
             _ -> {Demo.planet(client), Demo.Entity.Planet}
           end
 
-        apply(mod, String.to_atom(S.getprop(c, "op")), [ent, data, S.getprop(c, "ctrl")])
+        case S.getprop(c, "op") do
+          "direct" ->
+            if S.getprop(Demo.direct(client, data), "ok") != true, do: raise("the direct call failed")
+
+          op ->
+            apply(mod, String.to_atom(op), [ent, data, S.getprop(c, "ctrl")])
+        end
       rescue
         e -> IO.puts("media-probe: case #{i}: #{Exception.message(e)}")
       end
@@ -1345,6 +1405,9 @@ const CLOJURE_PROBE = String.raw`
                 ["cat" "create"] e-cat/create
                 ["cat" "update"] e-cat/update
                 ["cat" "remove"] e-cat/remove
+                ["cat" "direct"] (fn [_ent args _ctrl]
+                                   (when-not (true? (vs/getprop (api/direct client args) "ok"))
+                                     (throw (Exception. "the direct call failed"))))
                 ["picture" "load"] e-picture/load
                 ["picture" "update"] e-picture/update
                 ["picture" "patch"] e-picture/patch
@@ -1412,6 +1475,11 @@ fn media_probe() {
             ("cat", "create") => call!(client.cat(Value::Noval), create, data, getp(&c, "ctrl")),
             ("cat", "update") => call!(client.cat(Value::Noval), update, data, getp(&c, "ctrl")),
             ("cat", "remove") => call!(client.cat(Value::Noval), remove, data, getp(&c, "ctrl")),
+            ("cat", "direct") => match client.direct(data) {
+                Ok(res) if matches!(getp(&res, "ok"), Value::Bool(true)) => Ok(()),
+                Ok(_) => Err(String::from("the direct call failed")),
+                Err(e) => Err(e.to_string()),
+            },
             ("picture", "load") => call!(client.picture(Value::Noval), load, data, getp(&c, "ctrl")),
             ("picture", "update") => call!(client.picture(Value::Noval), update, data, getp(&c, "ctrl")),
             ("picture", "patch") => call!(client.picture(Value::Noval), patch, data, getp(&c, "ctrl")),
@@ -1500,7 +1568,12 @@ int main(void) {
       0 == strcmp(entity, "card") ? demo_card(sdk, NULL) : demo_planet(sdk, NULL);
     PNError* err = NULL;
     voxgig_value* ctrl = voxgig_is_map(getp(c, "ctrl")) ? getp(c, "ctrl") : v_map();
-    if (0 == strcmp(op, "load")) e->vt->load(e, input, ctrl, &err);
+    if (0 == strcmp(op, "direct")) {
+      bool done = false;
+      voxgig_value* res = sdk_direct(sdk, input, &err);
+      if (!err && !(get_bool(res, "ok", &done) && done)) printf("media-probe: case %zu: the direct call failed\n", i);
+    }
+    else if (0 == strcmp(op, "load")) e->vt->load(e, input, ctrl, &err);
     else if (0 == strcmp(op, "list")) e->vt->list(e, input, ctrl, &err);
     else if (0 == strcmp(op, "create")) e->vt->create(e, input, ctrl, &err);
     else if (0 == strcmp(op, "update")) e->vt->update(e, input, ctrl, &err);
@@ -1519,6 +1592,7 @@ const CPP_PROBE = String.raw`
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 #include "harness.hpp"
 
@@ -1586,7 +1660,11 @@ int main() {
         "finding" == entity ? SdkEntityPtr(client->finding()) :
         "card" == entity ? SdkEntityPtr(client->card()) : SdkEntityPtr(client->planet());
       Value ctrl = getp(c, "ctrl").is_map() ? getp(c, "ctrl") : vmap();
-      if ("load" == op) ent->load(data, ctrl);
+      if ("direct" == op) {
+        Value ok = getp(client->direct(data), "ok");
+        if (!ok.is_bool() || !ok.as_bool()) throw std::runtime_error("the direct call failed");
+      }
+      else if ("load" == op) ent->load(data, ctrl);
       else if ("list" == op) ent->list(data, ctrl);
       else if ("create" == op) ent->create(data, ctrl);
       else if ("update" == op) ent->update(data, ctrl);
@@ -1690,6 +1768,10 @@ test "media probe" {
         if (is(u8, entity, "cat") and is(u8, op, "create")) report(i, client.cat(vnull()).create(data, ctrl));
         if (is(u8, entity, "cat") and is(u8, op, "update")) report(i, client.cat(vnull()).update(data, ctrl));
         if (is(u8, entity, "cat") and is(u8, op, "remove")) report(i, client.cat(vnull()).remove(data, ctrl));
+        if (is(u8, op, "direct")) {
+            const okv = h.getp(client.direct(data), "ok");
+            if (okv != .bool or !okv.bool) std.debug.print("media-probe: case {d}: the direct call failed\n", .{i});
+        }
         if (is(u8, entity, "picture") and is(u8, op, "load")) report(i, client.picture(vnull()).load(data, ctrl));
         if (is(u8, entity, "picture") and is(u8, op, "update")) report(i, client.picture(vnull()).update(data, ctrl));
         if (is(u8, entity, "picture") and is(u8, op, "patch")) report(i, client.picture(vnull()).patch(data, ctrl));
@@ -1763,7 +1845,12 @@ let () =
         | Str "card" -> Sdk_client.card client Noval
         | _ -> Sdk_client.planet client Noval in
       let ctrl = match getp c "ctrl" with Map _ as m -> m | _ -> empty_map () in
-      try run ent (getp c "op") input ctrl
+      try match getp c "op" with
+        | Str "direct" ->
+          (match getp (Sdk_client.direct client input) "ok" with
+           | Bool true -> ()
+           | _ -> failwith "the direct call failed")
+        | op -> run ent op input ctrl
       with e -> Printf.printf "media-probe: case %d: %s\n" i (Printexc.to_string e))
     cases;
   Printf.printf "media-probe: ran %d cases\n" (List.length cases)

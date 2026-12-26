@@ -218,9 +218,12 @@ sub undeclared_body_spec {
   };
   $ctx->{reqdata} = $data;
   $ctx->{ctrl}{headers} = $call;
-  $ctx->{spec} = spec_of('headers' => { %{ $call || { 'content-type' => 'application/json' } } });
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a',
+    'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
   $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
   $ctx->{spec}{body} = $utility->{prepare_body}->($ctx);
+  my (undef, $err) = $utility->{make_fetch_def}->($ctx);
+  die $err if $err;
   return $ctx->{spec};
 }
 
@@ -242,6 +245,31 @@ sub undeclared_body_spec {
   my $spec = undeclared_body_spec({ 'id' => 't1', 'trace' => 'a1', 'note' => 'n' });
   is_deeply($spec->{body}, { 'note' => 'n' }, 'a name beyond the arguments is sent as the body');
   is_deeply($spec->{headers}, { 'content-type' => 'application/json' }, 'with the client\'s content type');
+}
+
+
+# === make_fetch_def ===
+
+# The headers a request goes out with: the call's own, or else the client's.
+sub sent_headers {
+  my ($method, $body, $call) = @_;
+  my $ctx = make_ctx();
+  $ctx->{ctrl}{headers} = $call;
+  $ctx->{spec} = spec_of('method' => $method, 'base' => 'http://h', 'path' => 'a', 'body' => $body,
+    'headers' => { %{ $call || { 'content-type' => 'application/json' } } });
+  my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  die $err if $err;
+  return $fetchdef->{headers};
+}
+
+{
+  my $client = { 'content-type' => 'application/json' };
+  my $own = { 'Content-Type' => 'text/plain' };
+  is_deeply(sent_headers('DELETE'), {}, 'a DELETE without a body states no content type');
+  is_deeply(sent_headers('DELETE', undef, $own), $own,
+    'a DELETE without a body keeps the content type its call passes');
+  is_deeply(sent_headers('DELETE', { 'x' => 1 }), $client, 'a DELETE with a body keeps that of the client');
+  is_deeply(sent_headers('GET'), $client, 'and so does a GET without one');
 }
 
 

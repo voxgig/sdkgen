@@ -358,18 +358,23 @@ describe('actionstrip: a point that declares no request body', () => {
   for (const [lang, , transformRequest] of IMPL) {
     const shims = { '../types': {}, '../Schema': schema() }
     const { prepareBody } = loadTemplate(lang + '/src/utility/PrepareBodyUtility.' + lang, shims)
+    const { makeFetchDef } = loadTemplate(lang + '/src/utility/MakeFetchDefUtility.' + lang, shims)
 
     const send = (reqdata: any, over: any = {}, input = 'data') => {
-      const headers: any = { 'Content-Type': 'application/json', 'x-client': 'c1', ...over.headers }
-      const body = prepareBody({
-        utility: { ...utility, transformRequest },
+      const ctx: any = {
+        utility: { ...utility, transformRequest, makeUrl: () => 'https://api.test/things/t1' },
         op: { name: 'update', input },
-        spec: { headers },
+        spec: {
+          method: over.method ?? 'PUT',
+          headers: { 'Content-Type': 'application/json', 'x-client': 'c1', ...over.headers },
+        },
         point: over.point ?? bodiless(),
         ctrl: over.ctrl ?? {},
+        result: {},
         ['data' === input ? 'reqdata' : 'reqmatch']: reqdata,
-      })
-      return { body, headers }
+      }
+      const body = ctx.spec.body = prepareBody(ctx)
+      return { body, headers: makeFetchDef(ctx).headers }
     }
     const ARGS = { id: 't1', locale: 'en', trace: 't1', theme: 'dark', lang: 'fr', version: '2' }
 
@@ -404,6 +409,20 @@ describe('actionstrip: a point that declares no request body', () => {
     test(lang + ': without the mark an empty object is sent, as before', () => {
       const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
       deepStrictEqual(send({ id: 't1' }, { point: updatePoint(['title']) }), { body: {}, headers })
+    })
+
+
+    test(lang + ': a DELETE states a content type for a body, or where the call passes one', () => {
+      const headers = { 'Content-Type': 'application/json', 'x-client': 'c1' }
+      const remove = (reqmatch: any, over: any = {}) =>
+        send(reqmatch, { point: updatePoint(undefined, {}, 'remove'), method: 'DELETE', ...over }, 'match')
+      deepStrictEqual(remove({ id: 't1' }), { body: undefined, headers: { 'x-client': 'c1' } })
+      deepStrictEqual(remove({ id: 't1' }, { method: 'GET' }), { body: undefined, headers })
+      deepStrictEqual(remove({ id: 't1', title: 'x' }, { point: updatePoint(['title'], {}, 'remove') }),
+        { body: { title: 'x' }, headers })
+      const own = { 'Content-Type': 'text/plain' }
+      deepStrictEqual(remove({ id: 't1' }, { headers: own, ctrl: { headers: own } }),
+        { body: undefined, headers: { ...headers, ...own } })
     })
   }
 })
@@ -584,6 +603,31 @@ const BODY_SITES: Record<string, Site> = {
 }
 
 
+// Where each target builds the fetch definition, and settles the content type.
+const FETCH_SITES: Record<string, Site> = {
+  ts: ['ts/src/utility/MakeFetchDefUtility.ts'],
+  js: ['js/src/utility/MakeFetchDefUtility.js'],
+  go: ['go/utility/make_fetch_def.go'],
+  py: ['py/pkg/utility/make_fetch_def.py'],
+  rb: ['rb/utility/make_fetch_def.rb'],
+  php: ['php/utility/MakeFetchDef.php'],
+  java: ['java/utility/MakeFetchDef.java'],
+  c: ['c/utility/make_fetch_def.c'],
+  csharp: ['csharp/utility/MakeFetchDef.cs'],
+  lua: ['lua/utility/make_fetch_def.lua'],
+  perl: ['perl/utility/make_fetch_def.pm'],
+  rust: ['rust/utility/make_fetch_def.rs'],
+  cpp: ['cpp/utility/make_fetch_def.cpp'],
+  zig: ['zig/core/utility.zig', 'fn drop_unused_type('],
+  swift: ['swift/Sources/ProjectNameSDK/utility/Make.swift', 'func dropUnusedType('],
+  kotlin: ['kotlin/utility/MakeFetchDef.kt'],
+  scala: ['scala/utility/Make.scala', 'def dropUnusedType('],
+  elixir: ['elixir/lib/projectname/make_fetch_def.ex'],
+  clojure: ['clojure/src/sdk/core.clj', '(defn- drop-unused-type! '],
+  ocaml: ['ocaml/sdk_make_fetch_def.ml'],
+}
+
+
 describe('actionstrip: every SDK target keeps an undeclared body off the wire', () => {
 
   // Those whose rule stands too far from the match body to share its window.
@@ -592,13 +636,24 @@ describe('actionstrip: every SDK target keeps an undeclared body off the wire', 
     clojure: ['clojure/src/sdk/core.clj', '(defn- undeclared-body '],
   }
 
+  test('the fetch site table covers exactly the SDK targets', () => {
+    deepStrictEqual(Object.keys(FETCH_SITES).sort(), [...SDK_TARGETS].sort())
+  })
+
   for (const lang of SDK_TARGETS) {
-    test(lang + ': prepare-body reads the kind that declares none, and the call\'s own headers', () => {
-      const text = siteText(UNDECLARED[lang] ?? BODY_SITES[lang])
-      ok(/["']none["']/.test(text), lang + ': ' + BODY_SITES[lang][0] + ' sends an undeclared body')
-      ok(/own[_-]?names/i.test(text) && /content-type/.test(text),
-        lang + ': ' + BODY_SITES[lang][0] + ' drops a content type the call passes itself')
+    test(lang + ': prepare-body reads the kind that declares none', () => {
+      ok(/["']none["']/.test(siteText(UNDECLARED[lang] ?? BODY_SITES[lang])),
+        lang + ': ' + BODY_SITES[lang][0] + ' sends an undeclared body')
     })
+
+    test(lang + ': the fetch definition of a DELETE, or of a point that declares no body, ' +
+      'reads the call\'s own headers', () => {
+        const text = siteText(FETCH_SITES[lang])
+        ok(/["']DELETE["']/.test(text) && /["']none["']/.test(text) && /["']content-type["']/.test(text),
+          lang + ': ' + FETCH_SITES[lang][0] + ' states a content type without a body')
+        ok(/own[_-]?names/i.test(text),
+          lang + ': ' + FETCH_SITES[lang][0] + ' drops a content type the call passes itself')
+      })
   }
 })
 

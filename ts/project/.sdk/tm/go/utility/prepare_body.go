@@ -1,7 +1,6 @@
 package utility
 
 import (
-	"slices"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -39,22 +38,18 @@ func prepareBodyUtil(ctx *core.Context) any {
 	}
 
 	if "none" == kind {
-		return undeclaredBody(ctx, body)
+		return undeclaredBody(body)
 	}
 	return body
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-func undeclaredBody(ctx *core.Context, body any) any {
-	if !vs.IsEmpty(body) {
-		return body
+// more than the operation's arguments.
+func undeclaredBody(body any) any {
+	if vs.IsEmpty(body) {
+		return nil
 	}
-	if ctx.Spec != nil && !slices.Contains(OwnNames(ctx), placed("header", "content-type")) {
-		core.DropHeaders(ctx.Spec.Headers, "content-type")
-	}
-	return nil
+	return body
 }
 
 // The encoded body, with its content type replacing any the headers carry:

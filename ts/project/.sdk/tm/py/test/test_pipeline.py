@@ -573,6 +573,8 @@ class TestPrepareBody:
         ctx.spec.headers = dict(call or {"content-type": "application/json"})
         ctx.spec.params = client._utility.prepare_params(ctx)
         ctx.spec.body = client._utility.prepare_body(ctx)
+        _, err = client._utility.make_fetch_def(ctx)
+        assert err is None
         return ctx.spec
 
     def test_an_operation_that_declares_no_body_sends_its_arguments_without_one(self):
@@ -615,6 +617,29 @@ class TestMakeFetchDef:
         assert '"x"' in fetchdef["body"]
         assert "http://h" in fetchdef["url"]
         assert ctx.result is not None  # result was lazily created
+
+    def _sent(self, method, body=None, call=None):
+        """The headers a request goes out with: the call's own, or else the client's."""
+        client = _client()
+        ctx = _ctx(client, ctrl={"headers": call})
+        ctx.spec = _full_spec()
+        ctx.spec.method = method
+        ctx.spec.body = body
+        ctx.spec.headers = dict(call or {"content-type": "application/json"})
+        fetchdef, err = client._utility.make_fetch_def(ctx)
+        assert err is None
+        return fetchdef["headers"]
+
+    def test_a_delete_without_a_body_states_no_content_type(self):
+        assert self._sent("DELETE") == {}
+
+    def test_a_delete_without_a_body_keeps_the_content_type_its_call_passes(self):
+        own = {"Content-Type": "text/plain"}
+        assert self._sent("DELETE", call=own) == own
+
+    def test_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(self):
+        assert self._sent("DELETE", {"x": 1}) == {"content-type": "application/json"}
+        assert self._sent("GET") == {"content-type": "application/json"}
 
 
 class TestMakeUrl:

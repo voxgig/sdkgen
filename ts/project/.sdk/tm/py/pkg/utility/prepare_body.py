@@ -7,7 +7,6 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
 from projectname_sdk.utility.binary import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
-from projectname_sdk.utility.prepare_headers import drop_headers, own_names, placed
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -41,17 +40,13 @@ def prepare_body_util(ctx: ProjectNameContext) -> Any:
         if isinstance(fields, list) and 0 < len(fields):
             body = _match_body(ctx, fields)
 
-    return _undeclared_body(ctx, body) if "none" == kind else body
+    return _undeclared_body(body) if "none" == kind else body
 
 
 # The definition declares no body, so one goes out only where the call gives more
-# than the operation's arguments. Without one, no content type is left to declare it.
-def _undeclared_body(ctx: ProjectNameContext, body: Any) -> Any:
-    if not vs.isempty(body):
-        return body
-    if ctx.spec is not None and placed("header", "content-type") not in own_names(ctx):
-        drop_headers(ctx.spec.headers, ["content-type"])
-    return None
+# than the operation's arguments.
+def _undeclared_body(body: Any) -> Any:
+    return None if vs.isempty(body) else body
 
 
 # The encoded body, with its content type replacing any the headers carry:

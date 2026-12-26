@@ -1793,12 +1793,16 @@ object SdkTestMain {
       "body" -> om("kind" -> "none"))
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = new Spec(om("headers" ->
-      (if (null == call) om("content-type" -> "application/json") else new LinkedHashMap[String, Object](call))))
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "headers" -> ownHeaders(call)))
     ctx.spec.params = utility.prepareParams(ctx)
     ctx.spec.body = utility.prepareBody(ctx)
+    utility.makeFetchDef(ctx)
     ctx.spec
   }
+
+  // The call's own headers, or else the client's.
+  private def ownHeaders(call: JMap[String, Object] = null): JMap[String, Object] =
+    if (null == call) om("content-type" -> "application/json") else new LinkedHashMap[String, Object](call)
 
   private def testUndeclaredBody(): Unit = {
     val bare = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "full" -> B(true)))
@@ -1813,6 +1817,23 @@ object SdkTestMain {
     val beyond = undeclaredBodySpec(om("id" -> "t1", "trace" -> "a1", "note" -> "n"))
     eq("undeclaredBody.beyond.body", om("note" -> "n"), beyond.body)
     eq("undeclaredBody.beyond.headers", om("content-type" -> "application/json"), beyond.headers)
+  }
+
+  private def testUnusedContentType(): Unit = {
+    def sentHeaders(method: String, body: Object = null, call: JMap[String, Object] = null): Object = {
+      val client = ProjectNameSDK.testSDK()
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
+      ctx.ctrl.headers = call
+      ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> method, "headers" -> ownHeaders(call)))
+      ctx.spec.body = body
+      utility.makeFetchDef(ctx).get("headers")
+    }
+    val own = om("Content-Type" -> "text/plain")
+    eq("unusedContentType.delete", om(), sentHeaders("DELETE"))
+    eq("unusedContentType.deleteOwn", own, sentHeaders("DELETE", null, own))
+    eq("unusedContentType.deleteBody", ownHeaders(), sentHeaders("DELETE", om("x" -> I(1))))
+    eq("unusedContentType.get", ownHeaders(), sentHeaders("GET"))
   }
 
   // A buffer limit that is not a whole number of bytes is no limit: a stream
@@ -1857,6 +1878,7 @@ object SdkTestMain {
       "prepareAuthCaller" -> testPrepareAuthCaller,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "undeclaredBody" -> testUndeclaredBody,
+      "unusedContentType" -> testUnusedContentType,
       "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
     suites.foreach { case (name, fn) =>

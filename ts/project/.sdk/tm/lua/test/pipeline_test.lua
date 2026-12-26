@@ -588,9 +588,11 @@ describe("pipeline", function()
       for k, v in pairs(call or { ["content-type"] = "application/json" }) do
         headers[k] = v
       end
-      ctx.spec = Spec.new({ headers = headers })
+      ctx.spec = Spec.new({ base = "http://h", path = "a", headers = headers })
       ctx.spec.params = ctx.utility.prepare_params(ctx)
       ctx.spec.body = ctx.utility.prepare_body(ctx)
+      local _, err = ctx.utility.make_fetch_def(ctx)
+      assert.is_nil(err)
       return ctx.spec
     end
 
@@ -624,6 +626,35 @@ describe("pipeline", function()
       ctx.spec = nil
       local _, err = ctx.utility.make_fetch_def(ctx)
       assert.are.equal("fetchdef_no_spec", err.code)
+    end)
+
+    -- The headers a request goes out with: the call's own, or else the client's.
+    local function sent_headers(method, body, call)
+      local ctx = base_ctx({})
+      ctx.ctrl.headers = call
+      local headers = {}
+      for k, v in pairs(call or { ["content-type"] = "application/json" }) do
+        headers[k] = v
+      end
+      ctx.spec = Spec.new({ method = method, base = "http://h", path = "a", body = body, headers = headers })
+      local fetchdef, err = ctx.utility.make_fetch_def(ctx)
+      assert.is_nil(err)
+      return fetchdef["headers"]
+    end
+
+    it("a DELETE without a body states no content type", function()
+      assert.are.same({}, sent_headers("DELETE"))
+    end)
+
+    it("a DELETE without a body keeps the content type its call passes", function()
+      local own = { ["Content-Type"] = "text/plain" }
+      assert.are.same(own, sent_headers("DELETE", nil, own))
+    end)
+
+    it("a DELETE with a body keeps that of the client, as a GET does without one", function()
+      local client = { ["content-type"] = "application/json" }
+      assert.are.same(client, sent_headers("DELETE", { x = 1 }))
+      assert.are.same(client, sent_headers("GET"))
     end)
 
     it("serialises a table body to JSON and inits a missing result", function()

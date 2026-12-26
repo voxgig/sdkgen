@@ -301,17 +301,55 @@ fn undeclaredBodySpec(data: Value, call: Value) !*sdk.Spec {
     });
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
-    const headers = h.omap();
-    if (call == .object) {
-        for (h.keysof_vec(call)) |key| h.setp(headers, key, h.getp(call, key));
-    } else {
-        h.setp(headers, "content-type", h.vstr("application/json"));
-    }
-    const spec = sdk.Spec.make(h.jo(&.{.{ "headers", headers }}));
+    const spec = reqSpec();
+    spec.headers = ownHeaders(call);
     ctx.spec = spec;
     spec.params = sdk.utilmod.prepare_params_util(ctx);
     spec.body = try sdk.utilmod.prepare_body_util(ctx);
+    _ = try sdk.utilmod.make_fetch_def_util(ctx);
     return spec;
+}
+
+// The call's own headers, or else the client's.
+fn ownHeaders(call: Value) Value {
+    if (call != .object) return h.jo(&.{.{ "content-type", h.vstr("application/json") }});
+    const headers = h.omap();
+    for (h.keysof_vec(call)) |key| h.setp(headers, key, h.getp(call, key));
+    return headers;
+}
+
+fn sentHeaders(method: []const u8, body: Value, plan: ?*sdk.binary.BodyPlan, call: Value) ![]const u8 {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = plCtx(client, client.get_utility(), null);
+    ctx.ctrl.headers = call;
+    ctx.plan = plan;
+    const spec = reqSpec();
+    spec.method = method;
+    spec.body = body;
+    spec.headers = ownHeaders(call);
+    ctx.spec = spec;
+    return h.jsonify_compact(h.getp(try sdk.utilmod.make_fetch_def_util(ctx), "headers"));
+}
+
+test "pipeline make_fetch_def: a DELETE without a body states no content type" {
+    try testing.expectEqualStrings("{}", try sentHeaders("DELETE", vnull(), null, vnull()));
+}
+
+test "pipeline make_fetch_def: a DELETE without a body keeps the content type its call passes" {
+    const own = h.jo(&.{.{ "Content-Type", h.vstr("text/plain") }});
+    try testing.expectEqualStrings("{\"Content-Type\":\"text/plain\"}", try sentHeaders("DELETE", vnull(), null, own));
+}
+
+test "pipeline make_fetch_def: a DELETE with a body keeps that of the client, as a GET does without one" {
+    const kept = "{\"content-type\":\"application/json\"}";
+    const given = h.jo(&.{.{ "x", h.vnum(1) }});
+    try testing.expectEqualStrings(kept, try sentHeaders("DELETE", given, null, vnull()));
+    const plan = sdk.binary.BodyPlan.make(&.{.{ .bytes = "x" }}, null);
+    try testing.expectEqualStrings(
+        "{\"content-type\":\"application/json\",\"content-length\":\"1\"}",
+        try sentHeaders("DELETE", vnull(), plan, vnull()),
+    );
+    try testing.expectEqualStrings(kept, try sentHeaders("GET", vnull(), null, vnull()));
 }
 
 test "pipeline prepare_body: undeclared, the arguments go out without one" {

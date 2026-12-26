@@ -7,6 +7,7 @@ use std::rc::Rc;
 use common::*;
 
 use RUSTCRATE::core::helpers::{getp, ja, jo, setp};
+use RUSTCRATE::utility::binary::{BodyPlan, PlanPart};
 use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
@@ -407,19 +408,60 @@ fn undeclared_body_spec(data: Vec<(&str, Value)>, call: Option<Value>) -> Rc<Ref
         ("body", jo(vec![("kind", Value::str("none"))])),
     ]);
     *ctx.reqdata.borrow_mut() = jo(data);
-    let headers = match &call {
-        Some(given) => vs::clone(given),
-        None => jo(vec![("content-type", Value::str("application/json"))]),
-    };
+    let spec = req_spec();
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec.clone());
     let control = ctx.ctrl.borrow().clone();
     control.borrow_mut().headers = call.unwrap_or(Value::Noval);
-    let spec = Rc::new(RefCell::new(Spec::new(&jo(vec![("headers", headers)]))));
-    *ctx.spec.borrow_mut() = Some(spec.clone());
     let params = utility.prepare_params(&ctx);
     let body = utility.prepare_body(&ctx).ok().expect("no refusal");
     spec.borrow_mut().params = params;
     spec.borrow_mut().body = body;
+    utility.make_fetch_def(&ctx).ok().expect("a fetch definition");
     spec
+}
+
+// The call's own headers, or else the client's.
+fn own_headers(call: &Option<Value>) -> Value {
+    match call {
+        Some(given) => vs::clone(given),
+        None => jo(vec![("content-type", Value::str("application/json"))]),
+    }
+}
+
+fn sent_headers(method: &str, body: Value, plan: Option<BodyPlan>, call: Option<Value>) -> Value {
+    let (client, utility) = pl_client(Value::Noval);
+    let ctx = pl_ctx(&client, &utility, None);
+    let spec = req_spec();
+    spec.borrow_mut().method = method.to_string();
+    spec.borrow_mut().body = body;
+    spec.borrow_mut().headers = own_headers(&call);
+    *ctx.spec.borrow_mut() = Some(spec);
+    *ctx.plan.borrow_mut() = plan.map(Rc::new);
+    let control = ctx.ctrl.borrow().clone();
+    control.borrow_mut().headers = call.unwrap_or(Value::Noval);
+    getp(&utility.make_fetch_def(&ctx).ok().expect("a fetch definition"), "headers")
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_states_no_content_type() {
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, None), jo(vec![]));
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes() {
+    let own = || jo(vec![("Content-Type", Value::str("text/plain"))]);
+    assert_eq!(sent_headers("DELETE", Value::Noval, None, Some(own())), own());
+}
+
+#[test]
+fn pipeline_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one() {
+    let body = jo(vec![("x", Value::Num(1.0))]);
+    assert_eq!(sent_headers("DELETE", body, None, None), own_headers(&None));
+    let plan = BodyPlan::new(vec![PlanPart::Bytes(b"x".to_vec())], None);
+    let streamed = sent_headers("DELETE", Value::Noval, Some(plan), None);
+    assert_eq!(getp(&streamed, "content-type"), Value::str("application/json"));
+    assert_eq!(sent_headers("GET", Value::Noval, None, None), own_headers(&None));
 }
 
 #[test]

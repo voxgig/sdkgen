@@ -586,9 +586,12 @@ class PipelineTest < Minitest::Test
     ctx.point = UNDECLARED_BODY
     ctx.reqdata = data
     ctx.ctrl.headers = call
-    ctx.spec = spec_of("headers" => (call || { "content-type" => "application/json" }).dup)
+    ctx.spec = spec_of("base" => "http://h", "path" => "a",
+                       "headers" => (call || { "content-type" => "application/json" }).dup)
     ctx.spec.params = @utility.prepare_params.call(ctx)
     ctx.spec.body = @utility.prepare_body.call(ctx)
+    _, err = @utility.make_fetch_def.call(ctx)
+    assert_nil err
     ctx.spec
   end
 
@@ -619,6 +622,32 @@ class PipelineTest < Minitest::Test
     ctx.spec = nil
     _, err = @utility.make_fetch_def.call(ctx)
     assert_equal "fetchdef_no_spec", err.code
+  end
+
+  # The headers a request goes out with: the call's own, or else the client's.
+  def sent_headers(method, body = nil, call = nil)
+    ctx = make_ctx
+    ctx.ctrl.headers = call
+    ctx.spec = spec_of("method" => method, "base" => "http://h", "path" => "a", "body" => body,
+                       "headers" => (call || { "content-type" => "application/json" }).dup)
+    fetchdef, err = @utility.make_fetch_def.call(ctx)
+    assert_nil err
+    fetchdef["headers"]
+  end
+
+  def test_make_fetch_def_a_delete_without_a_body_states_no_content_type
+    assert_equal({}, sent_headers("DELETE"))
+  end
+
+  def test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes
+    own = { "Content-Type" => "text/plain" }
+    assert_equal own, sent_headers("DELETE", nil, own)
+  end
+
+  def test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one
+    client = { "content-type" => "application/json" }
+    assert_equal client, sent_headers("DELETE", { "x" => 1 })
+    assert_equal client, sent_headers("GET")
   end
 
   def test_make_fetch_def_serialises_a_hash_body_and_inits_a_missing_result

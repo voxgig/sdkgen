@@ -591,11 +591,45 @@ public class PipelineTest {
         "body", fhMap("kind", "none"));
     ctx.reqdata = data;
     ctx.ctrl.headers = call;
-    ctx.spec = new Spec(fhMap("headers",
-        call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call)));
+    ctx.spec = new Spec(fhMap("base", "http://h", "path", "a", "headers", ownHeaders(call)));
     ctx.spec.params = utility.prepareParams.apply(ctx);
     ctx.spec.body = utility.prepareBody.apply(ctx);
+    utility.makeFetchDef.apply(ctx);
     return ctx.spec;
+  }
+
+  // The call's own headers, or else the client's.
+  static Map<String, Object> ownHeaders(Map<String, Object> call) {
+    return call == null ? fhMap("content-type", "application/json") : new LinkedHashMap<>(call);
+  }
+
+  static Object sentHeaders(String method, Object body, Map<String, Object> call) {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.ctrl.headers = call;
+    ctx.spec = reqSpec();
+    ctx.spec.method = method;
+    ctx.spec.body = body;
+    ctx.spec.headers = ownHeaders(call);
+    return utility.makeFetchDef.apply(ctx).get("headers");
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+    assertEquals(fhMap(), sentHeaders("DELETE", null, null));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+    Map<String, Object> own = fhMap("Content-Type", "text/plain");
+    assertEquals(own, sentHeaders("DELETE", null, own));
+  }
+
+  @Test
+  public void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+    assertEquals(ownHeaders(null), sentHeaders("DELETE", fhMap("x", 1), null));
+    assertEquals(ownHeaders(null), sentHeaders("GET", null, null));
   }
 
   @Test

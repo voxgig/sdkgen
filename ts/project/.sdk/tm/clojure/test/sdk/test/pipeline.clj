@@ -457,10 +457,21 @@
                       (t/is-true (string? (vs/getprop fetchdef "body")) "body string")
                       (t/is-some (core/oget ctx :result) "result created")))))
 
-      ;; ---- prepare-body ----
+      ;; ---- prepare-body, and the content type of a request without one ----
       ;; The point is what the generated config holds for an update whose
       ;; definition declares no body.
       (let [arg (fn [kind name orig] (vs/jt (vs/jm "name" name "orig" orig "kind" kind)))
+            ;; The headers a request goes out with: the call's own, or else the client's.
+            fetched (fn [ctx method body call]
+                      (core/oset! (core/oget ctx :ctrl) :headers call)
+                      (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a" "method" method "body" body
+                                                     "headers" (if (nil? call)
+                                                                 (vs/jm "content-type" "application/json")
+                                                                 (vs/clone call))))
+                      (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+                        (t/is-nil err "no err")
+                        (vs/getprop fetchdef "headers")))
+            sent (fn [method body call] (fetched (make-ctx sdk "load") method body call))
             spec-for (fn [data call]
                        (let [ctx (make-ctx sdk "update")]
                          (core/oset! ctx :op (core/make-operation (vs/jm "name" "update" "input" "data")))
@@ -473,13 +484,10 @@
                                             "transform" (vs/jm "req" "`reqdata`" "res" "`body`")
                                             "body" (vs/jm "kind" "none")))
                          (core/oset! ctx :reqdata data)
-                         (core/oset! (core/oget ctx :ctrl) :headers call)
-                         (core/oset! ctx :spec (spec-of "headers" (if (nil? call)
-                                                                    (vs/jm "content-type" "application/json")
-                                                                    (vs/clone call))))
-                         {:params ((core/uget ctx :prepare-params) ctx)
-                          :body ((core/uget ctx :prepare-body) ctx)
-                          :headers (core/oget (core/oget ctx :spec) :headers)}))]
+                         (let [body ((core/uget ctx :prepare-body) ctx)]
+                           {:params ((core/uget ctx :prepare-params) ctx)
+                            :body body
+                            :headers (fetched ctx "PUT" body call)})))]
         (chk "body-undeclared-sends-the-arguments-without-one"
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "full" true) nil)]
                       (t/is-nil (:body spec) "body")
@@ -493,7 +501,16 @@
         (chk "body-undeclared-is-sent-for-a-name-beyond-the-arguments"
              (fn [] (let [spec (spec-for (vs/jm "id" "t1" "trace" "a1" "note" "n") nil)]
                       (t/is-eq (:body spec) (vs/jm "note" "n") "body")
-                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers")))))
+                      (t/is-eq (:headers spec) (vs/jm "content-type" "application/json") "headers"))))
+        (chk "fetchdef-a-delete-without-a-body-states-no-content-type"
+             (fn [] (t/is-eq (sent "DELETE" nil nil) (vs/jm) "headers")))
+        (chk "fetchdef-a-delete-without-a-body-keeps-the-content-type-its-call-passes"
+             (fn [] (let [own (vs/jm "Content-Type" "text/plain")]
+                      (t/is-eq (sent "DELETE" nil own) own "headers"))))
+        (chk "fetchdef-a-delete-with-a-body-keeps-that-of-the-client-as-a-get-does-without-one"
+             (fn [] (let [client (vs/jm "content-type" "application/json")]
+                      (t/is-eq (sent "DELETE" (vs/jm "x" 1) nil) client "with a body")
+                      (t/is-eq (sent "GET" nil nil) client "a GET")))))
 
       ;; ---- make-url ----
       ;; With no origin in the base, a path that starts with // names a host.

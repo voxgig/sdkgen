@@ -1,7 +1,9 @@
 -- ProjectName SDK utility: make_fetch_def
 
+local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
+local helpers = require("core.helpers")
 local ascii = require("utility.ascii")
 
 
@@ -24,6 +26,16 @@ local function plan_body(ctx, plan, fetchdef)
   fetchdef["headers"] = headers
   if plan:replayable() then
     fetchdef["reopen"] = function() return plan:open(ctx) end
+  end
+end
+
+-- A server may refuse a content type without a body. A GET, where none does,
+-- keeps the client's, and a call that passes a type itself keeps its own.
+local function drop_unused_type(ctx, spec)
+  local bare = spec.body == nil
+    and ("DELETE" == spec.method or "none" == vs.getpath(ctx.point, "body.kind"))
+  if bare and not helpers.own_names(ctx)[helpers.placed("header", "content-type")] then
+    helpers.drop_headers(spec.headers, { "content-type" })
   end
 end
 
@@ -50,6 +62,7 @@ local function make_fetch_def_util(ctx)
   end
 
   spec.url = url
+  drop_unused_type(ctx, spec)
 
   local fetchdef = {
     url = url,

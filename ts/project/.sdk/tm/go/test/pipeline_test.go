@@ -571,22 +571,59 @@ func TestPipelinePrepareBody(t *testing.T) {
 				"body":      map[string]any{"kind": "none"},
 			}
 			ctx.Reqdata = c.data
-			headers := map[string]any{}
-			for key, val := range c.call {
-				headers[key] = val
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "headers": plHeaders(c.call)})
+			ctx.Spec.Body = utility.PrepareBody(ctx)
+			if !reflect.DeepEqual(c.body, ctx.Spec.Body) {
+				t.Errorf("body: got %v, want %v", ctx.Spec.Body, c.body)
 			}
-			if nil == c.call {
-				headers["content-type"] = "application/json"
-			}
-			ctx.Spec = sdk.NewSpec(map[string]any{"headers": headers})
-			if body := utility.PrepareBody(ctx); !reflect.DeepEqual(c.body, body) {
-				t.Errorf("body: got %v, want %v", body, c.body)
+			if _, err := utility.MakeFetchDef(ctx); err != nil {
+				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(c.headers, ctx.Spec.Headers) {
 				t.Errorf("headers: got %v, want %v", ctx.Spec.Headers, c.headers)
 			}
 			if params := utility.PrepareParams(ctx); !reflect.DeepEqual(map[string]any{"id": "t1"}, params) {
 				t.Errorf("params: got %v", params)
+			}
+		})
+	}
+}
+
+// The headers a request goes out with: the call's own, or else the client's.
+func plHeaders(call map[string]any) map[string]any {
+	if nil == call {
+		return map[string]any{"content-type": "application/json"}
+	}
+	headers := map[string]any{}
+	for key, val := range call {
+		headers[key] = val
+	}
+	return headers
+}
+
+func TestPipelineMakeFetchDefContentType(t *testing.T) {
+	own := map[string]any{"Content-Type": "text/plain"}
+	for name, c := range map[string]struct {
+		method     string
+		body       any
+		call, want map[string]any
+	}{
+		"a-delete-without-a-body-states-none":                   {method: "DELETE", want: map[string]any{}},
+		"a-delete-without-a-body-keeps-the-one-its-call-passes": {method: "DELETE", call: own, want: own},
+		"a-delete-with-a-body-keeps-that-of-the-client":         {method: "DELETE", body: map[string]any{"x": 1}, want: plHeaders(nil)},
+		"a-get-without-a-body-keeps-that-of-the-client":         {method: "GET", want: plHeaders(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, utility := plClient(t, nil)
+			ctx := plCtx(client, utility, map[string]any{"headers": c.call})
+			ctx.Spec = sdk.NewSpec(map[string]any{"base": "http://h", "path": "a", "method": c.method, "headers": plHeaders(c.call)})
+			ctx.Spec.Body = c.body
+			fetchdef, err := utility.MakeFetchDef(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.want, fetchdef["headers"]) {
+				t.Errorf("headers: got %v, want %v", fetchdef["headers"], c.want)
 			}
 		})
 	}

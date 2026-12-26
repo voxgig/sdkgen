@@ -6153,7 +6153,7 @@ beyond [the safe path](#the-safe-path). Read the part that names your project:
 | sets a credential of its own in a cookie or in the query | [Expect a credential you set in a cookie or in the query to go out](#expect-a-credential-you-set-in-a-cookie-or-in-the-query-to-go-out) |
 | has an API definition that names the API's own key, or a header of `main.kit.config.headers`, as a parameter of its operations | [Leave out what the client sends by itself](#leave-out-what-the-client-sends-by-itself) |
 | passes `direct()` or `prepare()` a path that holds a query | [Expect a path to keep the query it holds](#expect-a-path-to-keep-the-query-it-holds) |
-| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
+| sends a write without a body from a `php`, `rust`, `lua`, `perl`, `elixir` or `rb` SDK, or a `DELETE` without one from any SDK | [Expect a write without a body to state its length](#expect-a-write-without-a-body-to-state-its-length) |
 | gives the `validate` feature a `sink` | [Expect a `validate` sink to be called for a wrong file, with masked values](#expect-a-validate-sink-to-be-called-for-a-wrong-file-with-masked-values) |
 | runs a `c`, `cpp`, `lua`, `java`, `scala`, `clojure` or `csharp` SDK in a language other than English | [Send the same request in every language](#send-the-same-request-in-every-language) |
 
@@ -6608,6 +6608,11 @@ In `elixir`, whose HTTP client refuses a `POST` or a `PATCH` without a body, suc
 a request failed. It is now sent, with an empty one. In `rb`, such a request
 declared its empty body as a form where it had no `Content-Type`, and now
 declares none.
+
+In every target, a `DELETE` without a body no longer states the client's
+`Content-Type`, because Fastify 5 answers `400` to an empty body that is declared
+as JSON. A `Content-Type` that the call passes in its own `headers` still goes
+out.
 
 ### Expect a `validate` sink to be called for a wrong file, with masked values
 

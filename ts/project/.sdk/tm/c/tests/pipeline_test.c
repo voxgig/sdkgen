@@ -327,11 +327,14 @@ static Spec* undeclared_body_spec(voxgig_value* data, voxgig_value* call, voxgig
     "body", cmap(1, "kind", v_str("none")));
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
-  ctx->spec = spec_new(cmap(1, "headers", headers));
+  ctx->spec = req_spec();
+  ctx->spec->headers = headers;
   PNError* err = NULL;
   ctx->spec->params = prepare_params_util(ctx);
   ctx->spec->body = prepare_body_util(ctx, &err);
   CHECK(NULL == err, "prepare_body: no refusal");
+  make_fetch_def_util(ctx, &err);
+  CHECK(NULL == err, "prepare_body: no error from the fetch definition");
   return ctx->spec;
 }
 
@@ -357,6 +360,44 @@ static void test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments
   CHECK(v_eq(spec->body, cmap(1, "note", v_str("n"))), "prepare_body: a name beyond the arguments is sent");
   CHECK(v_eq(spec->headers, cmap(1, "content-type", v_str("application/json"))),
         "prepare_body: a body keeps its content type");
+}
+
+static voxgig_value* sent_headers(const char* method, voxgig_value* body, BodyPlan* plan,
+                                  voxgig_value* call, voxgig_value* headers) {
+  pl_client(v_undef());
+  Context* ctx = pl_ctx(v_undef());
+  ctx->ctrl->headers = call;
+  ctx->spec = spec_new(cmap(5, "base", v_str("http://h"), "path", v_str("a"), "method", v_str(method),
+                            "headers", headers, "body", body));
+  ctx->spec->plan = plan;
+  PNError* err = NULL;
+  voxgig_value* fetchdef = make_fetch_def_util(ctx, &err);
+  CHECK(NULL == err, "make_fetch_def: no error");
+  return getp(fetchdef, "headers");
+}
+
+static void test_make_fetch_def_a_delete_without_a_body_states_no_content_type(void) {
+  CHECK(v_eq(sent_headers("DELETE", v_undef(), NULL, v_undef(), cmap(1, "content-type", v_str("application/json"))),
+             v_map()), "make_fetch_def: a DELETE without a body states no content type");
+}
+
+static void test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes(void) {
+  voxgig_value* sent = sent_headers("DELETE", v_undef(), NULL,
+    cmap(1, "Content-Type", v_str("text/plain")), cmap(1, "Content-Type", v_str("text/plain")));
+  CHECK(v_eq(sent, cmap(1, "Content-Type", v_str("text/plain"))),
+        "make_fetch_def: a DELETE without a body keeps the content type its call passes");
+}
+
+static void test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one(void) {
+  BodyPlan* plan = body_plan_new(NULL);
+  body_plan_add_bytes(plan, "x", 1);
+  const char* wants[] = {"DELETE", "DELETE", "GET"};
+  for (size_t i = 0; i < 3; i++) {
+    voxgig_value* sent = sent_headers(wants[i], 0 == i ? cmap(1, "x", v_int(1)) : v_undef(), 1 == i ? plan : NULL,
+      v_undef(), cmap(1, "content-type", v_str("application/json")));
+    CHECK_STR_EQ(get_str(sent, "content-type"), "application/json",
+                 "make_fetch_def: a DELETE with a body, streamed or not, and a GET keep that of the client");
+  }
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -971,6 +1012,9 @@ int main(void) {
   RUN(test_prepare_body_undeclared_sends_the_arguments_without_one);
   RUN(test_prepare_body_without_one_the_content_type_a_call_passes_itself_stays);
   RUN(test_prepare_body_undeclared_is_sent_for_a_name_beyond_the_arguments);
+  RUN(test_make_fetch_def_a_delete_without_a_body_states_no_content_type);
+  RUN(test_make_fetch_def_a_delete_without_a_body_keeps_the_content_type_its_call_passes);
+  RUN(test_make_fetch_def_a_delete_with_a_body_keeps_that_of_the_client_as_a_get_does_without_one);
   RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_make_url_the_parameters_follow_the_query_a_path_holds);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);

@@ -7,7 +7,6 @@
 
 #include "binary.hpp"
 #include "media.hpp"
-#include "prepare_headers.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -72,14 +71,9 @@ Value encodeBody(CtxPtr ctx, const std::string& kind, const Value& data) {
 }
 
 // The definition declares no body, so one goes out only where the call gives
-// more than the operation's arguments. Without one, no content type is left to
-// declare it.
-Value undeclaredBody(const CtxPtr& ctx, const Value& body) {
-  if (!Struct::isempty(body)) return body;
-  if (ctx->spec && !holds(ownNames(ctx), placed("header", "content-type"))) {
-    dropHeaders(ctx->spec->headers, {"content-type"});
-  }
-  return Value::undef();
+// more than the operation's arguments.
+Value undeclaredBody(const Value& body) {
+  return Struct::isempty(body) ? Value::undef() : body;
 }
 
 }  // namespace
@@ -107,7 +101,7 @@ Value prepareBody(CtxPtr ctx) {
     Value fields = getp(ctx->point, "fields");
     if (fields.is_list() && !fields.as_list()->empty()) body = matchBody(ctx, fields);
   }
-  return "none" == kind ? undeclaredBody(ctx, body) : body;
+  return "none" == kind ? undeclaredBody(body) : body;
 }
 
 }  // namespace util

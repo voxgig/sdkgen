@@ -411,15 +411,22 @@ final class PipelineTest: XCTestCase {
       ("body", .map(vm(("kind", .string("none"))))))
     ctx.reqdata = data
     ctx.ctrl.headers = call
+    let spec = reqSpec()
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    spec.params = utility.prepareParams(ctx)
+    spec.body = try utility.prepareBody(ctx)
+    _ = try utility.makeFetchDef(ctx)
+    return spec
+  }
+
+  // The call's own headers, or else the client's.
+  private func ownHeaders(_ call: VMap? = nil) -> VMap {
     let headers = VMap()
     for (key, val) in (call ?? vm(("content-type", .string("application/json")))).entries {
       headers.entries[key] = val
     }
-    let spec = Spec(vm(("headers", .map(headers))))
-    ctx.spec = spec
-    spec.params = utility.prepareParams(ctx)
-    spec.body = try utility.prepareBody(ctx)
-    return spec
+    return headers
   }
 
   func testPrepareBodyUndeclaredSendsTheArgumentsWithoutOne() throws {
@@ -443,6 +450,38 @@ final class PipelineTest: XCTestCase {
     XCTAssertTrue(SdkRunner.deepEqual(spec.body, .map(vm(("note", .string("n"))))))
     XCTAssertTrue(SdkRunner.deepEqual(
       .map(spec.headers), .map(vm(("content-type", .string("application/json"))))))
+  }
+
+  // --- makeFetchDef -------------------------------------------------------
+
+  private func sentHeaders(_ method: String, _ body: Value = .noval, _ call: VMap? = nil) throws -> Value {
+    let (client, utility) = plClient(nil)
+    let ctx = plCtx(client, utility, nil)
+    ctx.ctrl.headers = call
+    let spec = reqSpec()
+    spec.method = method
+    spec.body = body
+    spec.headers = ownHeaders(call)
+    ctx.spec = spec
+    return try utility.makeFetchDef(ctx).entries["headers"] ?? .noval
+  }
+
+  func testMakeFetchDefDeleteWithoutABodyStatesNoContentType() throws {
+    let sent = try sentHeaders("DELETE")
+    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(VMap())))
+  }
+
+  func testMakeFetchDefDeleteWithoutABodyKeepsTheContentTypeItsCallPasses() throws {
+    let own = vm(("Content-Type", .string("text/plain")))
+    let sent = try sentHeaders("DELETE", .noval, own)
+    XCTAssertTrue(SdkRunner.deepEqual(sent, .map(own)))
+  }
+
+  func testMakeFetchDefDeleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() throws {
+    let removed = try sentHeaders("DELETE", .map(vm(("x", .string("1")))))
+    let read = try sentHeaders("GET")
+    XCTAssertTrue(SdkRunner.deepEqual(removed, .map(ownHeaders())))
+    XCTAssertTrue(SdkRunner.deepEqual(read, .map(ownHeaders())))
   }
 
   // With no origin in the base, a path that starts with // names a host.

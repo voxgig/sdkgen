@@ -14,7 +14,6 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
-require(Cwd::abs_path("$__dir/prepare_headers.pm"));
 
 package ProjectNameUtilities;
 
@@ -70,13 +69,10 @@ my $encode_body = sub {
 };
 
 # The definition declares no body, so one goes out only where the call gives more
-# than the operation's arguments. Without one, no content type is left to declare it.
+# than the operation's arguments.
 my $undeclared_body = sub {
-  my ($ctx, $body) = @_;
-  return $body unless Voxgig::Struct::isempty($body);
-  drop_headers($ctx->{spec}{headers}, 'content-type')
-    if $ctx->{spec} && !grep { placed('header', 'content-type') eq $_ } own_names($ctx);
-  return undef;
+  my ($body) = @_;
+  return Voxgig::Struct::isempty($body) ? undef : $body;
 };
 
 # (ProjectNameContext $ctx) -> Any
@@ -111,7 +107,7 @@ $REGISTRY{prepare_body} = sub {
     my $fields = $ctx->{point} ? ProjectNameHelpers::gp($ctx->{point}, 'fields') : undef;
     $body = $match_body->($ctx, $fields) if Voxgig::Struct::islist($fields) && @$fields;
   }
-  return 'none' eq $kind ? $undeclared_body->($ctx, $body) : $body;
+  return 'none' eq $kind ? $undeclared_body->($body) : $body;
 };
 
 1;

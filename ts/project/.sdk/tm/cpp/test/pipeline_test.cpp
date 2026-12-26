@@ -272,6 +272,11 @@ static void makeRequest_recordsFetchdefToCtrlExplain() {
   ASSERT_NOVAL(getp(ctx->ctrl->explain, "fetchdef"), "expected explain.fetchdef recorded");
 }
 
+// The call's own headers, or else the client's.
+static Value ownHeaders(const Value& call = Value::undef()) {
+  return call.is_map() ? Struct::clone(call) : vmap({{"content-type", Value("application/json")}});
+}
+
 // The point is what the generated config holds for an update whose definition
 // declares no body.
 static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& call = Value::undef()) {
@@ -291,10 +296,11 @@ static std::shared_ptr<Spec> undeclaredBodySpec(const Value& data, const Value& 
     {"body", vmap({{"kind", Value("none")}})}});
   ctx->reqdata = data;
   ctx->ctrl->headers = call;
-  Value headers = call.is_map() ? Struct::clone(call) : vmap({{"content-type", Value("application/json")}});
-  ctx->spec = std::make_shared<Spec>(vmap({{"headers", headers}}));
+  ctx->spec = reqSpec();
+  ctx->spec->headers = ownHeaders(call);
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->body = utility->prepareBody(ctx);
+  utility->makeFetchDef(ctx);
   return ctx->spec;
 }
 
@@ -317,6 +323,39 @@ static void prepareBody_undeclaredIsSentForANameBeyondTheArguments() {
   ASSERT_EQ_VAL(spec->body, vmap({{"note", Value("n")}}), "a name beyond the arguments is sent");
   ASSERT_EQ_VAL(spec->headers, vmap({{"content-type", Value("application/json")}}),
                 "a body keeps its content type");
+}
+
+static Value sentHeaders(const std::string& method, const Value& body = Value::undef(),
+                         const Value& call = Value::undef(), const BodyPlanPtr& plan = nullptr) {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  CtxPtr ctx = plCtx(client, utility, Value::undef());
+  ctx->ctrl->headers = call;
+  ctx->spec = reqSpec();
+  ctx->spec->method = method;
+  ctx->spec->body = body;
+  ctx->spec->plan = plan;
+  ctx->spec->headers = ownHeaders(call);
+  return getp(utility->makeFetchDef(ctx), "headers");
+}
+
+static void makeFetchDef_deleteWithoutABodyStatesNoContentType() {
+  ASSERT_EQ_VAL(sentHeaders("DELETE"), vmap(), "a DELETE without a body states no content type");
+}
+
+static void makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses() {
+  Value own = vmap({{"Content-Type", Value("text/plain")}});
+  ASSERT_EQ_VAL(sentHeaders("DELETE", Value::undef(), own), own,
+                "a DELETE without a body keeps the content type its call passes");
+}
+
+static void makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne() {
+  auto plan = std::make_shared<BodyPlan>();
+  plan->addBytes("x");
+  ASSERT_EQ_VAL(sentHeaders("DELETE", vmap({{"x", Value(1)}})), ownHeaders(), "a DELETE with a body keeps it");
+  ASSERT_EQ_VAL(getp(sentHeaders("DELETE", Value::undef(), Value::undef(), plan), "content-type"),
+                Value("application/json"), "a DELETE with a streamed body keeps it");
+  ASSERT_EQ_VAL(sentHeaders("GET"), ownHeaders(), "a GET without a body keeps it");
 }
 
 // With no origin in the base, a path that starts with // names a host.
@@ -781,6 +820,9 @@ int main() {
   T_RUN(prepareBody_undeclaredSendsTheArgumentsWithoutOne);
   T_RUN(prepareBody_withoutOneTheContentTypeACallPassesItselfStays);
   T_RUN(prepareBody_undeclaredIsSentForANameBeyondTheArguments);
+  T_RUN(makeFetchDef_deleteWithoutABodyStatesNoContentType);
+  T_RUN(makeFetchDef_deleteWithoutABodyKeepsTheContentTypeItsCallPasses);
+  T_RUN(makeFetchDef_deleteWithABodyKeepsThatOfTheClientAsAGetDoesWithoutOne);
   T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(makeUrl_theParametersFollowTheQueryAPathHolds);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
