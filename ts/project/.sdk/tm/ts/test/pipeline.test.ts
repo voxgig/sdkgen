@@ -4,7 +4,7 @@ import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 
 import { ProjectNameSDK, config, stdutil } from '..'
-import { DERIVED, option } from '../dist/utility/OptionUtility'
+import { DERIVED, featureOption, option } from '../dist/utility/OptionUtility'
 import { atHome, atPath, credential, pathOf, place, walk } from './utility/index'
 
 
@@ -496,14 +496,17 @@ describe('pipeline:featureAdd ordering', () => {
 describe('pipeline:feature order', () => {
 
   // The config declares each feature named here, and the server the options
-  // name: makeOptions refuses any other.
+  // name: makeOptions refuses any other. The order is of the active ones, as
+  // the constructor reads it: an option filled in names its feature too.
   function resolve(feature: any) {
     const options = atPath({ feature })
     const servers = [{ name: walk(options, pathOf('server.name')), url: 'https://order.example.test' }]
     const config = { options: {}, servers, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
     const ctx = { utility: stdutil, options, config } as any
     const o = atHome((stdutil as any).makeOptions(ctx))
-    return { o, order: option(ctx, DERIVED.featureorder).join(',') }
+    const order = option(ctx, DERIVED.featureorder)
+      .filter((name: string) => true === featureOption(ctx, name, 'active'))
+    return { o, order: order.join(',') }
   }
 
   test('map form is ordered test-first (test is the base transport)', () => {

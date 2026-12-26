@@ -675,15 +675,16 @@ static CtxPtr featureOrderCtx(const Value& feature, Value* validated = nullptr) 
   return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 static std::string orderJoin(const CtxPtr& ctx) {
   Value order = util::option(ctx, util::DERIVED().featureorder);
   std::string out;
   if (order.is_list()) {
-    bool first = true;
     for (const auto& v : *order.as_list()) {
-      if (!first) out += ",";
-      if (v.is_string()) out += v.as_string();
-      first = false;
+      if (!v.is_string() || !is_true(util::featureOption(ctx, v.as_string(), "active"))) continue;
+      if (!out.empty()) out += ",";
+      out += v.as_string();
     }
   }
   return out;

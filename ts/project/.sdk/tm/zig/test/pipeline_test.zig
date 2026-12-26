@@ -868,13 +868,17 @@ fn makeOptsFeature(feature: Value) *sdk.Context {
     return ctx;
 }
 
+// Of the active ones, as the constructor reads it: an option filled in names
+// its feature too.
 fn orderJoin(ctx: *sdk.Context) []const u8 {
     const order = sdk.option.held(ctx, &sdk.option.DERIVED.featureorder);
     var out: std.ArrayList(u8) = .empty;
     if (order == .array) {
-        for (order.array.data.items, 0..) |v, i| {
-            if (i > 0) out.appendSlice(h.A(), ",") catch {};
-            if (v == .string) out.appendSlice(h.A(), v.string) catch {};
+        for (order.array.data.items) |v| {
+            if (v != .string) continue;
+            if (!h.veq(sdk.option.feature_option(ctx, v.string, "active"), h.vbool(true))) continue;
+            if (out.items.len > 0) out.appendSlice(h.A(), ",") catch {};
+            out.appendSlice(h.A(), v.string) catch {};
         }
     }
     return out.toOwnedSlice(h.A()) catch "";

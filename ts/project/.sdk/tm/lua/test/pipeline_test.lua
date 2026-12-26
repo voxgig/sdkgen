@@ -80,7 +80,8 @@ describe("pipeline", function()
     -- in the option table.
 
     -- The config declares each feature named here, and the server the options
-    -- name: make_options refuses any other.
+    -- name: make_options refuses any other. The order is of the active ones, as
+    -- the constructor reads it: an option filled in names its feature too.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
@@ -89,7 +90,11 @@ describe("pipeline", function()
       ctx.config = { options = {}, servers = { { name = named, url = "https://order.example.test" } },
         feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
       ctx.utility.make_options(ctx)
-      return table.concat(optionmod.option(ctx, optionmod.DERIVED.featureorder), ",")
+      local active = {}
+      for _, name in ipairs(optionmod.option(ctx, optionmod.DERIVED.featureorder)) do
+        if optionmod.feature_option(ctx, name, "active") == true then active[#active + 1] = name end
+      end
+      return table.concat(active, ",")
     end
 
     it("map form is ordered test-first", function()

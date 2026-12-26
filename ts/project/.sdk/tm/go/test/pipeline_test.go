@@ -911,7 +911,8 @@ func TestPipelineFeatureAdd(t *testing.T) {
 
 func TestPipelineFeatureOrder(t *testing.T) {
 	// The config declares each feature named here, and the server the options
-	// name: makeOptions refuses any other.
+	// name: makeOptions refuses any other. The order is of the active ones, as
+	// the constructor reads it: an option filled in names its feature too.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -928,8 +929,14 @@ func TestPipelineFeatureOrder(t *testing.T) {
 		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
-		fo, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
-		return strings.Join(fo, ",")
+		order, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
+		active := []string{}
+		for _, name := range order {
+			if true == core.FeatureOption(ctx, name, "active") {
+				active = append(active, name)
+			}
+		}
+		return strings.Join(active, ",")
 	}
 
 	t.Run("map-form-is-test-first", func(t *testing.T) {

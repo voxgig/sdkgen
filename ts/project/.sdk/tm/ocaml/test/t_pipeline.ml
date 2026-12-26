@@ -58,7 +58,8 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
    array preserves the developer order, and a map without test is
    deterministic (names sorted). The config declares each feature named here,
    and the server the options name: make_options refuses any other. Answers the
-   order and the options. *)
+   order of the active ones, as the constructor reads it (an option filled in
+   names its feature too), and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
   let options = at_path (jo [("feature", feature)]) in
@@ -70,7 +71,9 @@ let resolve_order (feature : value) : string * value =
                                       ("retry", empty_map ()); ("test", empty_map ())])];
   let opts = cl.cl_utility.u_make_options ctx in
   let order = match Sdk_option.option ctx Sdk_option.derived_featureorder with
-    | List r -> String.concat "," (List.map (function Str s -> s | _ -> "") !r)
+    | List r -> String.concat "," (List.filter_map (function
+        | Str s when is_true (Sdk_option.feature_option ctx s "active") -> Some s
+        | _ -> None) !r)
     | _ -> "" in
   (order, at_home opts)
 
