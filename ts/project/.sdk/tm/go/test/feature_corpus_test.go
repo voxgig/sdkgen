@@ -41,8 +41,8 @@ type fcOp struct {
 // fcFetcher builds a scripted transport from a case's `res` list. Responses
 // are consumed in order and the last one repeats, so a case that does not
 // care how many attempts happen need only declare one. Each URL it is sent is
-// kept in sent, with the time it was sent and its headers and body; a `cut`
-// response is one whose body stops before its end.
+// kept in sent, with the time it was sent and its method, headers and body; a
+// `cut` response is one whose body stops before its end.
 func fcFetcher(res []any, sent *fcSent) sdk.FetcherFunc {
 	n := -1
 	return func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
@@ -52,7 +52,8 @@ func fcFetcher(res []any, sent *fcSent) sdk.FetcherFunc {
 		sent.at = append(sent.at, time.Now().UnixMilli())
 		sent.url = append(sent.url, fullurl)
 		reqheaders, _ := fetchdef["headers"].(map[string]any)
-		sent.got = append(sent.got, fcGot{headers: reqheaders, body: fetchdef["body"]})
+		reqmethod, _ := fetchdef["method"].(string)
+		sent.got = append(sent.got, fcGot{method: reqmethod, headers: reqheaders, body: fetchdef["body"]})
 		sent.mu.Unlock()
 		var spec map[string]any
 		if len(res) > 0 {
@@ -142,6 +143,7 @@ type fcSent struct {
 }
 
 type fcGot struct {
+	method  string
 	headers map[string]any
 	body    any
 }
@@ -368,9 +370,6 @@ func fcCandidates(client *sdk.ProjectNameSDK) []fcOp {
 		}
 	}
 
-	// SAFE OPS FIRST — see the ts harness for the reasoning: the cache stores
-	// only successful GETs, so an SDK whose first usable op is a `create`
-	// (POST) can never satisfy "a hit served from cache costs nothing".
 	safe := map[string]int{"list": 0, "load": 1}
 	rank := func(o fcOp) int {
 		if r, ok := safe[strings.ToLower(o.method)]; ok {
@@ -427,19 +426,32 @@ func fcInvokeArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl
 	return fmt.Errorf("no entity accessor for %s", op.accessor)
 }
 
-// fcUsableOps picks operations by DRIVING them: an op is usable when it
-// completes against a plain 200 with no feature active. Declared operations
-// are not all callable with no arguments (a required path parameter, a body),
-// and a case failing for that reason would read as a feature defect.
-func fcUsableOps(want int, acts []string) []fcOp {
+// fcMethodSent is the method of the request an operation sends against a plain
+// 200 with no feature active; "" where the call does not complete.
+func fcMethodSent(cand fcOp, args map[string]any) string {
+	sent := &fcSent{}
+	err := fcInvokeArgs(fcClientSent(map[string]any{}, sent), cand, args, map[string]any{})
+	if err != nil || len(sent.got) == 0 {
+		return ""
+	}
+	return sent.got[0].method
+}
+
+// fcUsableOps picks operations by DRIVING them. Declared operations are not
+// all callable with no arguments (a required path parameter, a body), and a
+// case failing for that reason would read as a feature defect. So would one
+// driving an op that a feature of the case does not act on.
+func fcUsableOps(want int, acts fcActs) []fcOp {
 	picked := []fcOp{}
-	probe := fcClient(map[string]any{})
-	for _, cand := range fcCandidates(probe) {
-		if acts != nil && !slices.Contains(acts, strings.ToLower(cand.method)) {
+	each := func(lists [][]string, val string) bool {
+		return !slices.ContainsFunc(lists, func(list []string) bool { return !slices.Contains(list, val) })
+	}
+	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+		if !each(acts.ops, strings.ToLower(cand.method)) {
 			continue
 		}
-		client := fcClient(map[string]any{})
-		if err := fcInvoke(client, cand, map[string]any{}); err != nil {
+		method := fcMethodSent(cand, map[string]any{})
+		if method == "" || !each(acts.methods, method) {
 			continue
 		}
 		picked = append(picked, cand)
@@ -450,25 +462,44 @@ func fcUsableOps(want int, acts []string) []fcOp {
 	return picked
 }
 
-// fcActsOn names the operations a feature acts on, where its ops option does.
-func fcActsOn(feature string) []string {
-	node := sdk.SharedConfig()
-	for _, key := range []string{"feature", feature, "options"} {
-		node, _ = node[key].(map[string]any)
+// fcActs is what some features act on: a list for each `ops` option, which
+// names operations, and for each `methods` option, which names request methods.
+type fcActs struct{ ops, methods [][]string }
+
+func fcActsOn(features []string) fcActs {
+	named := func(key string) [][]string {
+		out := [][]string{}
+		for _, feature := range features {
+			node := sdk.SharedConfig()
+			for _, at := range []string{"feature", feature, "options"} {
+				node, _ = node[at].(map[string]any)
+			}
+			if vals, ok := node[key].([]any); ok {
+				list := []string{}
+				for _, val := range vals {
+					list = append(list, fmt.Sprint(val))
+				}
+				out = append(out, list)
+			}
+		}
+		return out
 	}
-	named, ok := node["ops"].([]any)
-	if !ok {
-		return nil
-	}
-	acts := []string{}
-	for _, op := range named {
-		acts = append(acts, fmt.Sprint(op))
-	}
-	return acts
+	return fcActs{ops: named("ops"), methods: named("methods")}
 }
 
-// fcUsablePair finds a read and a write of one entity (#READ, #WRITE), each
-// driven as fcUsableOps drives an op.
+// fcActingOps finds what a case may drive as `#OP1` and `#OP2`: each of its
+// features acts on them.
+func fcActingOps(found map[string][]fcOp, features ...string) []fcOp {
+	acts := fcActsOn(features)
+	key := fmt.Sprintf("%q", acts)
+	if _, done := found[key]; !done {
+		found[key] = fcUsableOps(2, acts)
+	}
+	return found[key]
+}
+
+// fcUsablePair finds a read and a write of one entity (#READ, #WRITE), a read
+// being sent as a GET and a write as anything else.
 func fcUsablePair() (fcOp, fcOp, bool) {
 	reads := map[string]fcOp{}
 	writes := map[string]fcOp{}
@@ -487,7 +518,8 @@ func fcUsablePair() (fcOp, fcOp, bool) {
 		if _, done := seen[cand.accessor]; role == "" || done {
 			continue
 		}
-		if err := fcInvoke(fcClient(map[string]any{}), cand, map[string]any{}); err != nil {
+		method := fcMethodSent(cand, map[string]any{})
+		if method == "" || (role == "read") != (method == "GET") {
 			continue
 		}
 		seen[cand.accessor] = cand
@@ -512,7 +544,7 @@ func fcUsableItem(entity string) (fcOp, bool) {
 		if cand.accessor != entity {
 			continue
 		}
-		if err := fcInvokeArgs(fcClient(map[string]any{}), cand, fcItemArgs(), map[string]any{}); err == nil {
+		if method := fcMethodSent(cand, fcItemArgs()); method != "" && method != "GET" {
 			return cand, true
 		}
 	}
@@ -1498,18 +1530,8 @@ func fcRecord(client *sdk.ProjectNameSDK, name string) any {
 	return nil
 }
 
-// fcMissingFeature names the first feature a case composes that this SDK
-// neither generates nor is extended with by the case. Such a case is skipped
-// rather than failed.
-func fcMissingFeature(kase map[string]any, have map[string]bool) string {
-	carried := map[string]bool{}
-	extend, _ := core.ToMapAny(kase["options"])["extend"].([]any)
-	for _, item := range extend {
-		if name, ok := core.ToMapAny(item)["name"].(string); ok {
-			carried[name] = true
-		}
-	}
-	var names []string
+func fcFeaturesOf(kase map[string]any) []string {
+	names := []string{}
 	switch f := kase["feature"].(type) {
 	case []any:
 		for _, one := range f {
@@ -1525,8 +1547,22 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 		}
 		sort.Strings(names)
 	}
+	return names
+}
 
-	for _, name := range names {
+// fcMissingFeature names the first feature a case composes that this SDK
+// neither generates nor is extended with by the case. Such a case is skipped
+// rather than failed.
+func fcMissingFeature(kase map[string]any, have map[string]bool) string {
+	carried := map[string]bool{}
+	extend, _ := core.ToMapAny(kase["options"])["extend"].([]any)
+	for _, item := range extend {
+		if name, ok := core.ToMapAny(item)["name"].(string); ok {
+			carried[name] = true
+		}
+	}
+
+	for _, name := range fcFeaturesOf(kase) {
 		known, seen := have[name]
 		if !seen {
 			known = fhHasFeature(name)
@@ -1905,19 +1941,14 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 		t.Skip("this project's test.json has no `feature` section - re-scaffold the project with the current create-sdkgen to add it")
 	}
 
-	ops := fcUsableOps(2, nil)
+	found := map[string][]fcOp{}
+	ops := fcActingOps(found)
 	have := map[string]bool{}
 	pairRead, pairWrite, paired := fcUsablePair()
-	var pairItem, pairOther fcOp
-	hasItem, hasOther := false, false
+	var pairItem fcOp
+	hasItem := false
 	if paired {
 		pairItem, hasItem = fcUsableItem(pairRead.accessor)
-		for _, o := range ops {
-			if o.accessor != pairRead.accessor {
-				pairOther, hasOther = o, true
-				break
-			}
-		}
 	}
 
 	actionOp, actionName, hasAction := fcUsableAction()
@@ -1962,13 +1993,14 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				return
 			}
 
-			acts, acting := fcActsOn(name), ops
-			if acts != nil {
-				acting = fcUsableOps(2, acts)
+			acts, usable := fcActsOn([]string{name}), fcActingOps(found, name)
+			actedOn := []string{}
+			for _, list := range append(acts.ops, acts.methods...) {
+				actedOn = append(actedOn, list...)
 			}
-			if acts != nil && len(acting) == 0 {
+			if len(actedOn) > 0 && len(usable) == 0 {
 				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
-					name, strings.Join(acts, ", "))
+					name, strings.Join(actedOn, ", "))
 				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
 			}
 
@@ -1985,8 +2017,9 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				}
 
 				need := fcTokensUsed(kase)
+				acting := fcActingOps(found, append([]string{name}, fcFeaturesOf(kase)...)...)
 				if need > len(acting) {
-					t.Logf("skip %q: needs %d operations, this SDK offers %d",
+					t.Logf("skip %q: needs %d operation(s) its features act on, this SDK offers %d",
 						kase["name"], need, len(acting))
 					continue
 				}
@@ -1999,6 +2032,8 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 						kase["name"])
 					continue
 				}
+				at := slices.IndexFunc(acting, func(o fcOp) bool { return o.accessor != pairRead.accessor })
+				hasOther := paired && at >= 0
 
 				schemes := fcSchemeTokens(probe, kase["format"])
 				drivable := map[string]bool{
@@ -2042,7 +2077,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 						tokens["#ITEM"] = pairItem.key
 					}
 					if hasOther {
-						tokens["#OTHER"] = pairOther.key
+						tokens["#OTHER"] = acting[at].key
 					}
 				}
 				if hasAction {
@@ -2094,7 +2129,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 			// operation skips the cases needing two) but it should be visible
 			// rather than inferred from a green tick.
 			t.Logf("feature.%s: ran %d of %d case(s) against %d operation(s)",
-				name, ran, len(cases), len(acting))
+				name, ran, len(cases), len(usable))
 		})
 	}
 }
@@ -2165,11 +2200,7 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 		t.Skip("this project's test.json has no `option` section - re-scaffold the project with the current create-sdkgen to add it")
 	}
 
-	ops := fcUsableOps(2, nil)
-	byKey := map[string]fcOp{}
-	for _, o := range ops {
-		byKey[o.key] = o
-	}
+	found := map[string][]fcOp{}
 	have := map[string]bool{}
 
 	for _, name := range fcKeys(optionSection) {
@@ -2229,8 +2260,10 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 				}
 				kase = fcCredentialed(kase, credential)
 				need := fcTokensUsed(kase)
-				if need > len(ops) {
-					t.Logf("skip %q: needs %d operations, this SDK offers %d", kase["name"], need, len(ops))
+				acting := fcActingOps(found, fcFeaturesOf(kase)...)
+				if need > len(acting) {
+					t.Logf("skip %q: needs %d operation(s) its features act on, this SDK offers %d",
+						kase["name"], need, len(acting))
 					continue
 				}
 				if missing := fcMissingFeature(kase, have); missing != "" {
@@ -2251,8 +2284,12 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 				for tok, name := range schemes {
 					tokens[tok] = name
 				}
+				byKey := map[string]fcOp{}
+				for _, o := range acting {
+					byKey[o.key] = o
+				}
 				for i := 0; i < need; i++ {
-					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
+					tokens[fmt.Sprintf("#OP%d", i+1)] = acting[i].key
 				}
 				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
 				fcRunCase(t, resolved, byKey, "")

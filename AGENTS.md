@@ -539,11 +539,15 @@ Rules:
   Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
-  the client — no case may name an entity. Where the feature's generated
-  config names the operations it acts on (`ops`, as `paging` and `streaming`
-  do), the two are found among those, and the section is inert, by name, on an
-  SDK with none. `#READ`/`#WRITE` are a read and a
-  write of one entity, found the same way; a case using them skips, by name,
+  the client — no case may name an entity. Each is one that every feature of
+  the case acts on, by the lists in its generated config: `ops` names
+  operations, as `paging` and `streaming` do, and `methods` request methods, as
+  `cache` does, which keeps the answer to a GET alone. The runner reads the
+  method off the request the call sends, since a `list` may be a POST. A
+  section is inert, by name, on an SDK with no operation its feature acts on,
+  and a case skips, by name, where there are fewer than it drives.
+  `#READ`/`#WRITE` are a read sent as a GET and a write sent as anything else,
+  of one entity; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`
   (milliseconds slept before it); a scripted response may carry `delay`

@@ -64,8 +64,8 @@ def _scripted_fetcher(res, sent=None, at=None, got=None):
 
     Responses are consumed in order and the last one repeats, so a case that
     does not care how many attempts happen need only declare one. Each URL it
-    is sent is kept in `sent`, when it arrived in `at`, and its headers and
-    body in `got`; a `cut` response is one whose body stops before its end.
+    is sent is kept in `sent`, when it arrived in `at`, and its method, headers
+    and body in `got`; a `cut` response is one whose body stops before its end.
     """
     state = {"n": -1}
     lock = threading.Lock()
@@ -79,7 +79,8 @@ def _scripted_fetcher(res, sent=None, at=None, got=None):
             n = state["n"]
             sent.append(fullurl)
             at.append(time.monotonic() * 1000)
-            got.append({"headers": dict((fetchdef or {}).get("headers") or {}),
+            got.append({"method": (fetchdef or {}).get("method"),
+                        "headers": dict((fetchdef or {}).get("headers") or {}),
                         "body": (fetchdef or {}).get("body")})
         spec = {}
         if res:
@@ -230,9 +231,6 @@ def _candidates(client):
                     "op": opname,
                 })
 
-    # SAFE OPS FIRST - see the ts harness for the reasoning: the cache stores
-    # only successful GETs, so an SDK whose first usable op is a `create`
-    # (POST) can never satisfy "a hit served from cache costs nothing".
     safe = {"list": 0, "load": 1}
     out.sort(key=lambda o: (safe.get(o["op"], 2), o["key"]))
     return out
@@ -243,6 +241,17 @@ def _invoke(client, op, ctrl, args=None):
     return getattr(ent, op["op"])(dict(args or {}), ctrl)
 
 
+def _method_sent(cand, args=None):
+    """The method of the request an operation sends against a plain 200 with no
+    feature active; None where the call does not complete."""
+    got = []
+    try:
+        _invoke(_client({}, None, None, got), cand, {}, args)
+    except Exception:
+        return None
+    return got[0]["method"] if got else None
+
+
 ITEM_ARGS = {"id": "corpus-item"}
 
 
@@ -251,29 +260,26 @@ def _usable_item(accessor):
     for cand in _candidates(_client({})):
         if cand["accessor"] != accessor or cand["op"] not in ("update", "patch", "remove"):
             continue
-        try:
-            _invoke(_client({}), cand, {}, ITEM_ARGS)
-        except Exception:
-            continue
-        return cand
+        if _method_sent(cand, ITEM_ARGS) not in (None, "GET"):
+            return cand
     return None
 
 
-def _usable_ops(want, acts=None):
+def _usable_ops(want, acts):
     """Pick operations by DRIVING them.
 
-    An op is usable when it completes against a plain 200 with no feature
-    active. Declared operations are not all callable with no arguments (a
-    required path parameter, a body), and a case failing for that reason
-    would read as a feature defect.
+    Declared operations are not all callable with no arguments (a required
+    path parameter, a body), and a case failing for that reason would read as
+    a feature defect. So would one driving an op that a feature of the case
+    does not act on.
     """
+    ops, methods = acts
     picked = []
     for cand in _candidates(_client({})):
-        if acts is not None and cand["op"] not in acts:
+        if not all(cand["op"] in named for named in ops):
             continue
-        try:
-            _invoke(_client({}), cand, {})
-        except Exception:
+        method = _method_sent(cand)
+        if method is None or not all(method in named for named in methods):
             continue
         picked.append(cand)
         if len(picked) >= want:
@@ -286,17 +292,16 @@ WRITE_OPS = ("create", "update", "patch", "remove")
 
 
 def _usable_pair():
-    """A read and a write of one entity (#READ, #WRITE), each driven as
-    _usable_ops drives an op."""
+    """A read and a write of one entity (#READ, #WRITE), a read being sent as
+    a GET and a write as anything else."""
     found = {}
     for cand in _candidates(_client({})):
         role = "read" if cand["op"] in READ_OPS else "write" if cand["op"] in WRITE_OPS else None
         seen = found.setdefault(cand["accessor"], {})
         if role is None or role in seen:
             continue
-        try:
-            _invoke(_client({}), cand, {})
-        except Exception:
+        method = _method_sent(cand)
+        if method is None or (role == "read") != (method == "GET"):
             continue
         seen[role] = cand
         if "read" in seen and "write" in seen:
@@ -722,29 +727,44 @@ def _generated(name):
     return isinstance(feature, dict) and feature.get(name) is not None
 
 
-def _acts_on(name):
-    """The operations a feature acts on, where its `ops` option names them."""
-    acts = (shared_config()["feature"][name].get("options") or {}).get("ops")
-    return acts if isinstance(acts, list) else None
+def _acts_on(features):
+    """What some features act on: a list for each `ops` option, which names
+    operations, and for each `methods` option, which names request methods."""
+    config = shared_config().get("feature") or {}
+    options = [(config.get(name) or {}).get("options") or {} for name in features]
+    return tuple([opts[key] for opts in options if isinstance(opts.get(key), list)]
+                 for key in ("ops", "methods"))
+
+
+_FOUND = {}
+
+
+def _acting_ops(*features):
+    """What a case may drive as `#OP1` and `#OP2`: each of its features acts on them."""
+    acts = _acts_on(features)
+    key = json.dumps(acts)
+    if key not in _FOUND:
+        _FOUND[key] = _usable_ops(2, acts)
+    return _FOUND[key]
 
 
 def _record(client, name):
     return getattr(client, "_" + name, None)
 
 
+def _features_of(kase):
+    spec = kase.get("feature")
+    if isinstance(spec, list):
+        return [f.get("name") for f in spec if isinstance(f, dict)]
+    return sorted(spec.keys()) if isinstance(spec, dict) else []
+
+
 # The first feature a case composes that this SDK neither generates nor is
 # extended with by the case. Such a case is skipped rather than failed.
 def _missing_feature(kase, have):
-    spec = kase.get("feature")
-    if isinstance(spec, list):
-        names = [f.get("name") for f in spec if isinstance(f, dict)]
-    elif isinstance(spec, dict):
-        names = sorted(spec.keys())
-    else:
-        names = []
     extend = (kase.get("options") or {}).get("extend")
     carried = [f.get("name") for f in extend if isinstance(f, dict)] if isinstance(extend, list) else []
-    for name in names:
+    for name in _features_of(kase):
         if not isinstance(name, str) or name in carried:
             continue
         if name not in have:
@@ -1102,9 +1122,9 @@ class TestFeatureCorpus:
     def test_sdk_has_an_operation_the_corpus_can_drive(self):
         # With every operation needing an argument there is nothing to drive:
         # skip and say so, as the clean test does, rather than fail.
-        if not _usable_ops(2):
+        if not _acting_ops():
             pytest.skip("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive")
-        assert len(_usable_ops(2)) > 0
+        assert len(_acting_ops()) > 0
 
     @pytest.mark.parametrize("name", FEATURE_CORPUS_NAMES)
     def test_feature(self, name):
@@ -1126,8 +1146,7 @@ class TestFeatureCorpus:
             _run_binary(cases)
             return
 
-        ops = _usable_ops(2)
-        by_key = {o["key"]: o for o in ops}
+        by_key = {}
         pair = _usable_pair()
         if pair is not None:
             by_key[pair["read"]["key"]] = pair["read"]
@@ -1135,21 +1154,18 @@ class TestFeatureCorpus:
             pair["item"] = _usable_item(pair["read"]["accessor"])
             if pair["item"] is not None:
                 by_key[pair["item"]["key"]] = pair["item"]
-            pair["other"] = next((o for o in ops if o["accessor"] != pair["read"]["accessor"]), None)
         action = _usable_action()
         alt = _usable_alt()
         for found in (action, alt):
             if found is not None:
                 by_key[found[0]["key"]] = found[0]
 
-        acts = _acts_on(name)
-        if acts is not None:
-            ops = _usable_ops(2, acts)
-            by_key.update((o["key"], o) for o in ops)
-            if not ops:
-                print("feature.{}: inert (this SDK has no usable operation the feature acts on: {})".format(
-                    name, ", ".join(acts)))
-                pytest.skip("this SDK has no usable operation the {} feature acts on".format(name))
+        acted_on = [act for lists in _acts_on([name]) for named in lists for act in named]
+        usable = _acting_ops(name)
+        if acted_on and not usable:
+            print("feature.{}: inert (this SDK has no usable operation the feature acts on: {})".format(
+                name, ", ".join(acted_on)))
+            pytest.skip("this SDK has no usable operation the {} feature acts on".format(name))
 
         ran = 0
         failed = []
@@ -1161,8 +1177,10 @@ class TestFeatureCorpus:
                 print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), unmet))
                 continue
             need = _tokens_used(raw)
+            ops = _acting_ops(name, *_features_of(raw))
+            by_key.update((o["key"], o) for o in ops)
             if need > len(ops):
-                print('skip "{}": needs {} operations, this SDK offers {}'.format(
+                print('skip "{}": needs {} operation(s) its features act on, this SDK offers {}'.format(
                     raw.get("name"), need, len(ops)))
                 continue
 
@@ -1171,6 +1189,9 @@ class TestFeatureCorpus:
                 print('skip "{}": needs a read and a write of one entity, this SDK offers none'.format(
                     raw.get("name")))
                 continue
+            if pair is not None:
+                pair["other"] = next(
+                    (o for o in ops if o["accessor"] != pair["read"]["accessor"]), None)
             schemes = _scheme_tokens(probe, raw.get("format"))
             lacking = next((tok for tok, found in (
                 ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
@@ -1236,7 +1257,7 @@ class TestFeatureCorpus:
         # operation skips the cases needing two) but it should be visible
         # rather than inferred from a green tick.
         print("feature.{}: ran {} of {} case(s) against {} operation(s)".format(
-            name, ran, len(cases), len(ops)))
+            name, ran, len(cases), len(usable)))
         assert not failed, "feature.{}: {} case(s) failed:\n  {}".format(
             name, len(failed), "\n  ".join(failed))
 
@@ -1255,8 +1276,6 @@ class TestFeatureCorpus:
         assert len(cases) > 0, "corpus section option.{} ran ZERO cases".format(name)
 
         options = _option_tokens()
-        ops = _usable_ops(2)
-        by_key = {o["key"]: o for o in ops}
         probe = _client({})
         ran = 0
         lacking = []
@@ -1284,8 +1303,9 @@ class TestFeatureCorpus:
                 print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), undriven))
                 continue
             raw = dict(raw, options=dict(raw.get("options") or {}, **credential))
+            ops = _acting_ops(*_features_of(raw))
             if need > len(ops):
-                print('skip "{}": needs {} operations, this SDK offers {}'.format(
+                print('skip "{}": needs {} operation(s) its features act on, this SDK offers {}'.format(
                     raw.get("name"), need, len(ops)))
                 continue
             missing = _missing_feature(raw, have)
@@ -1306,7 +1326,7 @@ class TestFeatureCorpus:
             label = kase.get("name")
             ran += 1
             try:
-                _run_case(kase, by_key)
+                _run_case(kase, {o["key"]: o for o in ops})
             except Exception as err:
                 msg = str(err)
                 failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))

@@ -44,8 +44,8 @@ class FeatureCorpusTest < Minitest::Test
   # the parsed body behind a `json` lambda and `body` as the raw string. A
   # script that only set `body` would look like an empty result, which reads
   # as a feature defect rather than a mis-shaped script. Each URL it is sent
-  # is kept in `sent`, when it arrived in `times`, and its headers and body in
-  # `got`; a `cut` response is one whose body stops before its end.
+  # is kept in `sent`, when it arrived in `times`, and its method, headers and
+  # body in `got`; a `cut` response is one whose body stops before its end.
   def scripted_fetcher(res, sent = [], times = [], got = [])
     n = -1
     lock = Mutex.new
@@ -53,7 +53,8 @@ class FeatureCorpusTest < Minitest::Test
       at = lock.synchronize do
         sent << fullurl
         fetchdef = fetchdef.is_a?(Hash) ? fetchdef : {}
-        got << { "headers" => (fetchdef["headers"] || {}).dup, "body" => fetchdef["body"] }
+        got << { "method" => fetchdef["method"], "headers" => (fetchdef["headers"] || {}).dup,
+                 "body" => fetchdef["body"] }
         times << Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
         n += 1
       end
@@ -188,9 +189,6 @@ class FeatureCorpusTest < Minitest::Test
       end
     end
 
-    # SAFE OPS FIRST - see the ts harness for the reasoning: the cache stores
-    # only successful GETs, so an SDK whose first usable op is a `create`
-    # (POST) can never satisfy "a hit served from cache costs nothing".
     safe = { "list" => 0, "load" => 1 }
     out.sort_by { |o| [safe.fetch(o["op"], 2), o["key"]] }
   end
@@ -199,35 +197,41 @@ class FeatureCorpusTest < Minitest::Test
     client.public_send(op["accessor"]).public_send(op["op"], (args || {}).dup, ctrl)
   end
 
+  # The method of the request an operation sends against a plain 200 with no
+  # feature active; nil where the call does not complete.
+  def method_sent(cand, args = nil)
+    got = []
+    begin
+      invoke(build_client({}, [], [], got), cand, {}, args)
+    rescue StandardError
+      return nil
+    end
+    got.empty? ? nil : got[0]["method"]
+  end
+
   ITEM_ARGS = { "id" => "corpus-item" }.freeze
 
   # A write of one entity (#ITEM) that completes when driven with ITEM_ARGS.
   def usable_item(accessor)
     candidates(build_client({})).each do |cand|
       next unless cand["accessor"] == accessor && %w[update patch remove].include?(cand["op"])
-      begin
-        invoke(build_client({}), cand, {}, ITEM_ARGS)
-      rescue StandardError
-        next
-      end
-      return cand
+      return cand unless [nil, "GET"].include?(method_sent(cand, ITEM_ARGS))
     end
     nil
   end
 
-  # Pick operations by DRIVING them: an op is usable when it completes
-  # against a plain 200 with no feature active. Declared operations are not
-  # all callable with no arguments, and a case failing for that reason would
-  # read as a feature defect.
-  def usable_ops(want, acts = nil)
+  # Pick operations by DRIVING them. Declared operations are not all callable
+  # with no arguments, and a case failing for that reason would read as a
+  # feature defect. So would one driving an op that a feature of the case does
+  # not act on.
+  def usable_ops(want, acts)
     picked = []
     candidates(build_client({})).each do |cand|
-      next unless acts.nil? || acts.include?(cand["op"])
-      begin
-        invoke(build_client({}), cand, {})
-      rescue StandardError
-        next
-      end
+      next unless acts["ops"].all? { |ops| ops.include?(cand["op"]) }
+
+      method = method_sent(cand)
+      next if method.nil? || !acts["methods"].all? { |methods| methods.include?(method) }
+
       picked << cand
       break if picked.length >= want
     end
@@ -237,19 +241,18 @@ class FeatureCorpusTest < Minitest::Test
   READ_OPS = ["list", "load"].freeze
   WRITE_OPS = ["create", "update", "patch", "remove"].freeze
 
-  # A read and a write of one entity (#READ, #WRITE), each driven as
-  # usable_ops drives an op.
+  # A read and a write of one entity (#READ, #WRITE), a read being sent as a
+  # GET and a write as anything else.
   def usable_pair
     found = {}
     candidates(build_client({})).each do |cand|
       role = READ_OPS.include?(cand["op"]) ? "read" : (WRITE_OPS.include?(cand["op"]) ? "write" : nil)
       seen = (found[cand["accessor"]] ||= {})
       next if role.nil? || seen.key?(role)
-      begin
-        invoke(build_client({}), cand, {})
-      rescue StandardError
-        next
-      end
+
+      method = method_sent(cand)
+      next if method.nil? || (role == "read") != (method == "GET")
+
       seen[role] = cand
       return seen if seen.key?("read") && seen.key?("write")
     end
@@ -682,10 +685,19 @@ class FeatureCorpusTest < Minitest::Test
     f.is_a?(Hash) && !f[name].nil?
   end
 
-  # The operations a feature acts on, where its `ops` option names them.
-  def acts_on(name)
-    acts = ProjectNameConfig.shared_config["feature"][name].dig("options", "ops")
-    acts.is_a?(Array) ? acts : nil
+  # What some features act on: a list for each `ops` option, which names
+  # operations, and for each `methods` option, which names request methods.
+  def acts_on(features)
+    config = ProjectNameConfig.shared_config["feature"] || {}
+    %w[ops methods].to_h do |key|
+      [key, features.map { |name| config.dig(name, "options", key) }.select { |list| list.is_a?(Array) }]
+    end
+  end
+
+  # What a case may drive as `#OP1` and `#OP2`: each of its features acts on them.
+  def acting_ops(*features)
+    acts = acts_on(features)
+    (@acting ||= {})[acts] ||= usable_ops(2, acts)
   end
 
   def record(client, name)
@@ -699,20 +711,19 @@ class FeatureCorpusTest < Minitest::Test
     client.instance_variable_get(:"@_#{name}")
   end
 
+  def features_of(kase)
+    spec = kase["feature"]
+    return spec.map { |f| f.is_a?(Hash) ? f["name"] : nil } if spec.is_a?(Array)
+
+    spec.is_a?(Hash) ? spec.keys.sort : []
+  end
+
   # The first feature a case composes that this SDK neither generates nor is
   # extended with by the case. Such a case is skipped rather than failed.
   def missing_feature(kase, have)
-    spec = kase["feature"]
-    names = if spec.is_a?(Array)
-              spec.map { |f| f.is_a?(Hash) ? f["name"] : nil }
-            elsif spec.is_a?(Hash)
-              spec.keys.sort
-            else
-              []
-            end
     extend = (kase["options"] || {})["extend"]
     carried = extend.is_a?(Array) ? extend.map { |f| f.is_a?(Hash) ? f["name"] : nil } : []
-    names.each do |name|
+    features_of(kase).each do |name|
       next unless name.is_a?(String)
       next if carried.include?(name)
 
@@ -993,8 +1004,8 @@ class FeatureCorpusTest < Minitest::Test
   # With every operation needing an argument there is nothing to drive:
   # skip and say so, as the clean test does, rather than fail.
   def test_sdk_has_an_operation_the_corpus_can_drive
-    skip("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive") if usable_ops(2).empty?
-    refute_empty usable_ops(2)
+    skip("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive") if acting_ops.empty?
+    refute_empty acting_ops
   end
 
   def test_feature_corpus
@@ -1020,26 +1031,21 @@ class FeatureCorpusTest < Minitest::Test
         next
       end
 
-      ops = usable_ops(2)
-      by_key = ops.each_with_object({}) { |o, h| h[o["key"]] = o }
+      by_key = {}
       pair = usable_pair
       pair&.each_value { |o| by_key[o["key"]] = o }
       item = pair && usable_item(pair["read"]["accessor"])
       by_key[item["key"]] = item unless item.nil?
-      other = pair && ops.find { |o| o["accessor"] != pair["read"]["accessor"] }
       action = usable_action
       alt = usable_alt
       [action, alt].compact.each { |found| by_key[found[0]["key"]] = found[0] }
 
-      acts = acts_on(name)
-      unless acts.nil?
-        ops = usable_ops(2, acts)
-        ops.each { |o| by_key[o["key"]] = o }
-        if ops.empty?
-          puts "feature.#{name}: inert (this SDK has no usable operation " \
-               "the feature acts on: #{acts.join(', ')})"
-          next
-        end
+      acted_on = acts_on([name]).values.flatten
+      usable = acting_ops(name)
+      if usable.empty? && !acted_on.empty?
+        puts "feature.#{name}: inert (this SDK has no usable operation " \
+             "the feature acts on: #{acted_on.join(', ')})"
+        next
       end
 
       probe = build_client({})
@@ -1051,8 +1057,11 @@ class FeatureCorpusTest < Minitest::Test
           next
         end
         need = tokens_used(raw)
+        ops = acting_ops(name, *features_of(raw))
+        ops.each { |o| by_key[o["key"]] = o }
         if need > ops.length
-          puts "skip \"#{raw['name']}\": needs #{need} operations, this SDK offers #{ops.length}"
+          puts "skip \"#{raw['name']}\": needs #{need} operation(s) its features act on, " \
+               "this SDK offers #{ops.length}"
           next
         end
 
@@ -1061,6 +1070,7 @@ class FeatureCorpusTest < Minitest::Test
           puts "skip \"#{raw['name']}\": needs a read and a write of one entity, this SDK offers none"
           next
         end
+        other = pair && ops.find { |o| o["accessor"] != pair["read"]["accessor"] }
         schemes = scheme_tokens(probe, raw["format"])
         lacking = ([["#ITEM", item], ["#OTHER", other], ["#ACTION", action], ["#ACTNAME", action],
                     ["#ALT", alt], ["#ACCEPT", alt]] + SCHEME_TOKENS.map { |tok| [tok, schemes[tok]] }).find do |tok, op|
@@ -1129,7 +1139,7 @@ class FeatureCorpusTest < Minitest::Test
       # operation skips the cases needing two) but it should be visible
       # rather than inferred from a green tick.
       puts "feature.#{name}: ran #{ran} of #{cases.length} case(s) " \
-           "against #{ops.length} operation(s)"
+           "against #{usable.length} operation(s)"
     end
 
     assert failed.empty?,
@@ -1151,8 +1161,6 @@ class FeatureCorpusTest < Minitest::Test
 
     failed = []
     options = option_tokens
-    ops = usable_ops(2)
-    by_key = ops.each_with_object({}) { |o, h| h[o["key"]] = o }
     probe = build_client({})
     sections.keys.sort.each do |name|
       section = sections[name] || {}
@@ -1185,8 +1193,10 @@ class FeatureCorpusTest < Minitest::Test
           next
         end
         raw = raw.merge("options" => (raw["options"] || {}).merge(credential))
+        ops = acting_ops(*features_of(raw))
         if need > ops.length
-          puts "skip \"#{raw['name']}\": needs #{need} operations, this SDK offers #{ops.length}"
+          puts "skip \"#{raw['name']}\": needs #{need} operation(s) its features act on, " \
+               "this SDK offers #{ops.length}"
           next
         end
         missing = missing_feature(raw, have)
@@ -1207,7 +1217,7 @@ class FeatureCorpusTest < Minitest::Test
         label = kase["name"].to_s
         ran += 1
         begin
-          run_case(kase, by_key)
+          run_case(kase, ops.to_h { |o| [o["key"], o] })
         rescue Minitest::Assertion, StandardError => e
           failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
         end
