@@ -6759,6 +6759,9 @@ answer from the cache is parsed from that text. So each call gets a value of its
 own, at the cost of one parse. Until now every answer from one entry was the
 same value, and a program that changed it changed what the next call got.
 
+A C or Zig SDK never frees the values of a call. There, each answer from the
+cache now adds its parsed body to the memory the program holds.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

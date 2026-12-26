@@ -749,7 +749,9 @@ bound evicts the oldest entries until it fits.
 Response bodies are one-shot streams, so a hit cannot simply replay the
 original object. An entry keeps the text of the body, and each answer served
 from it is parsed from that text afresh. So a hit gives what the miss gave,
-and changing the value one call returned changes no other call's.
+and changing the value one call returned changes no other call's. In `c` and
+`zig`, where an SDK never frees the values of a call, each hit adds a parsed
+body to the memory the program holds.
 
 A transport can also hand over values that its text does not give: the mock
 of the [`test`](#test) feature, a `system.fetch` whose answer has only a
