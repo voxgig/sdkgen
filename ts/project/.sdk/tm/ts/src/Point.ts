@@ -25,9 +25,9 @@ class Point {
   fields?: string[]
   body?: Record<string, any>
   response?: Record<string, any>
-  // The operation's declared servers: origins of the API for this point
-  // alone, while the request still goes to the client's base.
-  servers?: { url: string, variables?: Record<string, string> }[]
+  // The operation's declared servers, which the request goes to the first of
+  // unless the caller gave a base: origins of the API for this point alone.
+  servers?: { url: string, template?: string, variables?: Record<string, string> }[]
 
   constructor(altmap: Record<string, any>) {
     this.args = getprop(altmap, 'args', { params: [] })

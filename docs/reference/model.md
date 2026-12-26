@@ -45,12 +45,21 @@ it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
 Optional `sv` lists the servers the operation declares for itself, or those
 its path item declares where it declares none, in declared order. Each has
-`url`, with every variable at its default, and may have `description` and
-`variables`. apidef writes `sv` from 10.2.0. `configDefinition` gives such a
-point `servers`, each with its `url` and, where it declares any, `variables`
-mapping each name to its default. Every target's generated config carries
-it, and only the `ts` and `js` clients read it. An operation is still sent
-to the client's base. In `ts` and `js` each server is one of the API's
+`url`, with each variable that has a default at it, and may have
+`description` and `variables`. apidef writes `sv` from 11.0.0. Where a
+default changed the URL, a later apidef also writes `template`, the URL
+before the defaults went in. `configDefinition` gives such a point
+`servers`, each with its `url`, its `template` where it has one and, where
+it declares any, `variables` mapping each name to its default. Every
+target's generated config carries it, and only the `ts` and `js` clients
+read it. They send the operation to the first server unless the caller sets
+`base`. Each variable of its `template`, else of its `url`, takes the value
+of the `server.variable` option under the variable's name, else its
+default; a call that leaves one without a value fails with
+`server_var_required`. A variable that opens the URL stands for its origin,
+so a value that names no scheme and is not a path gets `https://`, as
+apidef gives it. The other targets send the operation to
+the client's base. In `ts` and `js` each server is also one of the API's
 origins for that operation's requests, so a redirect between it and the
 base's origin keeps the credential.
 
@@ -1455,7 +1464,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `test.active` | Test mode: the `test` feature's mock transport answers every request, unless the caller sets `feature.test.active` itself. |
 | `clean` | Redaction of everything the SDK emits: `active`, the lists `keys` and `values`, `mask`, and the integers `hint` and `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server.name` | The name of a server the API declares, whose URL becomes the base. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
-| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. |
+| `server.variable` | Values for the variables of a templated base URL, keyed by variable name. In `ts` and `js` it also fills, by name, the variables of the server an operation declares. |
 | `limit.buffer` | The most bytes a response body read into memory may hold: a raw text body, an event stream, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. Some targets check an event stream only once it has ended: see [Event streams](#event-streams). |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
