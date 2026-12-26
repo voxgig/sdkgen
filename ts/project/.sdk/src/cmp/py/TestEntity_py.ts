@@ -229,7 +229,7 @@ ${hasList ? `
                 else:
                     got.append(item)
             assert len(got) == 3
-${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}${routeTest(model, entity)}${dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''}`)
+${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, props.entity)}${routeTest(model, entity)}${dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''}`)
 
     if (dobasic) {
     Content(`

@@ -285,7 +285,7 @@ fn ${evar}_entity_stream() {
     }
 
     if (dobasic) {
-    Content(failureTests(rustcrate, entity, evar, method))
+    Content(failureTests(rustcrate, props.entity, evar, method))
     Content(routeTest(entity, evar, method))
     Content(directRouteTest(model, entity, evar))
 

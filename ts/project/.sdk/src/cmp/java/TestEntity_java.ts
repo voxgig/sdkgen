@@ -357,7 +357,7 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
 
     const hasList = opReachable((entity.op as any)?.list, [])
     if (dobasic) {
-      Content(failureTests(SDK, entity, accessor, hasList))
+      Content(failureTests(SDK, props.entity, accessor, hasList))
     }
     Content(routeTest(SDK, entity, accessor))
     Content(directRouteTest(SDK, model, entity))

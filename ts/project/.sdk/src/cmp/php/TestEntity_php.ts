@@ -252,7 +252,7 @@ ${hasList ? `
             $this->assertCount(3, $got);
         }
     }
-${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}${filetest}
+${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, props.entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}${filetest}
     public function test_basic_flow(): void
     {
         $setup = ${entity.name}_basic_setup(null);
