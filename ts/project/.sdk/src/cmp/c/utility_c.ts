@@ -47,7 +47,7 @@ function cName(model: any): string {
 
 
 // Render a JSON-shaped JS value as C source constructing the equivalent
-// voxgig struct Value (the C twin of formatRustValue / formatGoMap). Uses
+// voxgig struct Value (the C twin of go's formatGoMap). Uses
 // the SDK helper builders declared in sdk.h: cmap / clist / v_str / v_num /
 // v_bool / v_null.
 function formatCValue(val: any, indent: number = 0): string {

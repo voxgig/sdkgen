@@ -66,8 +66,8 @@ function ocamlString(s: string): string {
 
 
 // Render a JSON-shaped JS value as OCaml source constructing the equivalent
-// voxgig struct `value` (the OCaml twin of go's formatGoMap / rust's
-// formatRustValue). Uses the sdk_helpers `jo`/`ja` builders.
+// voxgig struct `value` (the OCaml twin of go's formatGoMap). Uses the
+// sdk_helpers `jo`/`ja` builders.
 function formatOcamlValue(val: any, indent: number = 0): string {
   const pad = '  '.repeat(indent)
   const padInner = '  '.repeat(indent + 1)

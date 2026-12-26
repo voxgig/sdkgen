@@ -296,6 +296,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. The Go targets' own model files declare these slots. |
 | `main.kit.config.headers` | The headers that every client sends, such as the version of the API it was generated for (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.config.docs_order` | The order the root documents list the languages in, as a list of target names. Unset, each target's own rank decides (see [below](#mainkitconfig-from-apidef)). |
+| `main.kit.config.repr` | Whether an SDK's source holds its config as code in its language or as JSON text (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.target.<t>.output.path` / `.repo` / `.create` | Generate this target into ANOTHER repo and optionally require that repo to exist already (see [below](#generating-outside-the-sdk-repo-output)). |
 | `main.kit.target.<t>.active` | Whether the target is generated. `false` keeps it in the model, where a target wrapping it can still read it. |
 | `main.kit.target.<t>.output.root` / `main.kit.phase` | A repository that is one package rather than an SDK: generate that target at the project root, and none of the SDK repository's own files (see [below](#generating-at-the-project-root-outputroot)). |
@@ -1653,6 +1654,22 @@ the MCP server come last under either rule.
 ```aontu
 # .sdk/model/project.aontu
 main: kit: config: docs_order: ['go', 'ts', 'py']
+```
+
+`config.repr` is the project's to set too: how an SDK's source holds its
+config, the part of the model that a client reads when it runs. `'data'`
+embeds it as JSON text, which the SDK parses when it is first used.
+`'literal'` writes it as code in the SDK's language, which is easier to read
+while you debug and costs the compiler more. Unset, it is `'auto'`: a
+literal up to 256 KB of JSON, or up to 64 KB in `csharp`, and data above that.
+`cpp`, `java`, `kotlin`, `perl`, `rust`, `scala`, and `swift` embed data at
+every size, whatever the key says, and some others do where
+[an option record moves a default](#targets-that-read-options-through-the-table).
+The values are the same either way.
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: repr: 'data'
 ```
 
 ## Index files

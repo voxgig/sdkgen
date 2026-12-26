@@ -12,7 +12,7 @@ import { memfs } from 'memfs'
 import { cmp, each, names, Project, Folder } from 'jostraca'
 import * as sucrase from 'sucrase'
 
-import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
+import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs, configDefinition } from '../dist/sdkgen.js'
 
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
@@ -23,7 +23,7 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
+  bundledLanguage, largeModel, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -2152,7 +2152,6 @@ main: kit: feature: station: {
     ['php', /config\.php$/, /const CONFIG_DATA = '/, /"main" => \[/],
     ['lua', /config\.lua$/, /local CONFIG_DATA = \[=*\[/, /^\s*main = \{$/m],
     ['c', /core\/config\.c$/, /static const char CONFIG_DATA\[\] =/, /return cmap\(/],
-    ['rust', /core\/config\.rs$/, /const CONFIG_DATA: &str = r/, /Value::map_of\(\[/],
     ['zig', /core\/config\.zig$/, /const CONFIG_DATA: \[\]const u8 =/, /return h\.jo\(&\./],
     ['elixir', /lib\/config\.ex$/, /@config_data "/, /Helpers\.deep\(%\{/],
     ['clojure', /src\/sdk\/config\.clj$/, /def \^:private config-data/, /formatCljValue|vs\/jm/],
@@ -2210,33 +2209,57 @@ main: kit: feature: station: {
   }
 
 
-  // The targets whose config a component assembles rather than embeds as
-  // data; with L1_DATA, every SDK target. A block built from a feature's
-  // options alone loses the transport role the client orders a signer by,
-  // which only a suite with a signer and a wrapper notices.
-  const ASSEMBLED_CONFIG: [string, RegExp][] = [
+  // The sizes: one below either threshold, one between them.
+  test('csharp: a config of more than 64 KB is data, where another target writes a literal', async () => {
+    const forms = await Promise.all([20, 30].map(async (entities) => {
+      const extra = largeModel(entities, 10)
+      const model = makeModel(['csharp'], undefined, extra)
+      model.const = { name: model.name, year: 2026 }
+      names(model.const, model.name)
+      const { json } = configDefinition(model, 'csharp')
+      const out = await generate(['csharp', 'go'], undefined, extra)
+      const data = ['csharp', 'go'].map((target) => {
+        const [, file, dataMark, litMark] = L1_DATA.find(([t]) => t === target)!
+        const src = String(filesFor(out, target).find(([n]) => file.test(n))![1])
+        ok(dataMark.test(src) !== litMark.test(src), target + ': both forms, or neither')
+        return dataMark.test(src)
+      })
+      return [64 * 1024 < Buffer.byteLength(json), ...data]
+    }))
+    deepStrictEqual(forms, [[false, false, false], [true, true, false]])
+  })
+
+
+  // The targets whose config is data at every size; with L1_DATA, every SDK
+  // target. A block built from a feature's options alone loses the transport
+  // role the client orders a signer by, which only a suite with a signer and a
+  // wrapper notices.
+  const ALWAYS_DATA: [string, RegExp][] = [
     ['java', /Config\.java$/],
     ['kotlin', /Config\.kt$/],
     ['scala', /Config\.scala$/],
     ['swift', /Config\.swift$/],
     ['perl', /config\.pm$/],
+    ['rust', /core\/config\.rs$/],
     // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
     ['cpp', /core\/config\.cpp$/],
   ]
 
   test('every SDK target\'s config is checked for the feature transport role', () => {
     deepStrictEqual(
-      [...L1_DATA.map(([t]) => t), ...ASSEMBLED_CONFIG.map(([t]) => t)].sort(), sdkTargets())
+      [...L1_DATA.map(([t]) => t), ...ALWAYS_DATA.map(([t]) => t)].sort(), sdkTargets())
   })
 
-  for (const [target, file] of ASSEMBLED_CONFIG) {
-    test(target + ': the assembled config JSON carries the transport role', async () => {
-      const out = await generate([target])
-      const config = filesFor(out, target).find(([n]) => file.test(n))
-      ok(config, target + ': no config file matching ' + file)
-      const src = String(config![1])
-      ok(/transport/.test(src),
-        target + ': assembled config lost the feature transport role')
+  for (const [target, file] of ALWAYS_DATA) {
+    test(target + ': the config is data whatever main.kit.config.repr says, with the transport role', async () => {
+      const [literal, data] = await Promise.all(['literal', 'data'].map(async (repr) => {
+        const out = await generate([target], undefined, `main: kit: config: repr: '${repr}'`)
+        const config = filesFor(out, target).find(([n]) => file.test(n))
+        ok(config, target + ': no config file matching ' + file)
+        return String(config![1])
+      }))
+      strictEqual(literal, data, target + ': a pinned literal changes the config')
+      ok(/transport/.test(data), target + ': the config lost the feature transport role')
     })
   }
 

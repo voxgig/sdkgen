@@ -239,7 +239,8 @@ const CONFIG_DATA_THRESHOLD = 256 * 1024
 
 const CONFIG_REPR_VALUES = ['auto', 'data', 'literal']
 
-function isConfigData(configJson: string, repr?: string): boolean {
+// A target whose compiler pays more for a literal passes a lower threshold.
+function isConfigData(configJson: string, repr?: string, threshold = CONFIG_DATA_THRESHOLD): boolean {
   // An unknown value is REJECTED, not ignored. The aontu declaration
   // documents the closed set but does not enforce it here, and silently
   // treating `repr: 'date'` as `auto` would quietly restore the compile cost
@@ -256,15 +257,15 @@ function isConfigData(configJson: string, repr?: string): boolean {
   if ('literal' === repr) {
     return false
   }
-  return CONFIG_DATA_THRESHOLD < Buffer.byteLength(configJson, 'utf8')
+  return threshold < Buffer.byteLength(configJson, 'utf8')
 }
 
 
 // The chosen representation, as a word - for generation logs and for the
 // per-SDK reporting the fleet regen needs, so a model crossing the threshold
 // is visible rather than showing up as an unexplained whole-file diff.
-function configRepr(configJson: string, repr?: string): string {
-  return isConfigData(configJson, repr) ? 'data' : 'literal'
+function configRepr(configJson: string, repr?: string, threshold?: number): string {
+  return isConfigData(configJson, repr, threshold) ? 'data' : 'literal'
 }
 
 
