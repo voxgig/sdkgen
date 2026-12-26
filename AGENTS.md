@@ -185,8 +185,9 @@ lanes, have run such a machine out of memory. So:
   the test ends. Every workflow sets `SDKGEN_LANE_LEAN=0`, which keeps each
   toolchain's own defaults on a runner.
 - `npm run test-whole` is every test file at the runner's default
-  concurrency, the lanes and the text guard subset included. The nightly
-  Windows job runs it. Do not run it on a small machine, nor `make all` beside
+  concurrency, the lanes and the text guard subset included. No workflow
+  runs it: the nightly runs the same commands in parts, on Windows as on
+  ubuntu and macOS. Do not run it on a small machine, nor `make all` beside
   anything else, nor `npm run textguard` (the full matrix) at all there.
 
 `ts/` is the self-contained npm package root: `package.json`,
@@ -1942,8 +1943,10 @@ The FULL run, every target's toolchain installed, is
 macOS, since a single job outruns the hosted runner's job time limit:
 `ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
 its `rest` part runs every other test and the comment and dependency gates of
-`npm test`. Its windows job runs the whole suite in one job
-(`npm run test-whole`), with only the toolchains the runner image carries. It is the only run on macOS and
+`npm test`. Its windows job runs the same parts as three jobs, the cpp lanes,
+every other target's lanes and `rest`, with only the toolchains the runner
+image carries: as one job (`npm run test-whole`) it ran past the runner's job
+time limit. It is the only run on macOS and
 Windows, and the first of a lane changed only in its test: read it before a
 release that follows such a change. The local `make all` runs the
 pull-request suite, not the lanes, and a release does not wait for it.
