@@ -756,8 +756,8 @@ class PipelineTest extends TestCase
 
     private static function direct(callable $fetch): array
     {
-        $client = new ProjectNameSDK(Runner::atPath(['auth' => null, 'base' => 'http://direct.test/api',
-            'system' => ['fetch' => $fetch]]));
+        $client = new ProjectNameSDK(Runner::atPath(['auth' => ['active' => false],
+            'base' => 'http://direct.test/api', 'system' => ['fetch' => $fetch]]));
         return $client->direct(['path' => '/thing']);
     }
 
