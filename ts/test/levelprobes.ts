@@ -20,6 +20,10 @@ const LEVEL_SILENT = ['warn', 'error', 'fatal', 'silent']
 // ts and js refuse a level no logger has; every other target reads it as info.
 const LEVEL_REFUSES = ['ts', 'js']
 
+// Their probe hands the logger a stream that keeps each piece it is given: a
+// line in several pieces mixes with those of calls on other threads.
+const LEVEL_PIECES = ['cpp', 'clojure']
+
 // Each fires once in a load, whatever else a target's entity fires.
 const LEVEL_STAGES = ['PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult']
 
@@ -29,12 +33,16 @@ type LevelOut = {
   refused: string[]
   // The records a caller's logger took from a client whose level is silent.
   supplied: number | null
+  // Of the pieces a stream was given, those that are one whole line.
+  whole: [number, number] | null
 }
 
 function levelOutcomes(out: string): LevelOut {
-  const found: LevelOut = { lines: {}, refused: [], supplied: null }
+  const found: LevelOut = { lines: {}, refused: [], supplied: null, whole: null }
   let current: string | null = null
   for (const line of out.split('\n')) {
+    const whole = /level-probe: whole (\d+) of (\d+)/.exec(line)
+    if (null != whole) found.whole = [Number(whole[1]), Number(whole[2])]
     const mark = /level-probe: (begin|end|refused|supplied) (\w+)/.exec(line)
     if (null != mark) {
       if ('begin' === mark[1]) found.lines[current = mark[2]] = []
@@ -72,6 +80,12 @@ function levelFailures(target: string, out: string): string[] {
   if ((found.supplied ?? 0) < LEVEL_STAGES.length) {
     fails.push('a caller\'s logger took ' + found.supplied + ' record(s) from a silent client')
   }
+  if (LEVEL_PIECES.includes(target)) {
+    const [whole, pieces] = found.whole ?? [0, 0]
+    if (pieces < LEVEL_STAGES.length || whole !== pieces) {
+      fails.push(whole + ' of the ' + pieces + ' piece(s) written are a whole line')
+    }
+  }
   return fails
 }
 
@@ -80,7 +94,8 @@ function levelSummary(out: string): string {
   const found = levelOutcomes(out)
   return LEVEL_CASES.map(([name]) => name + ' ' +
     (found.refused.includes(name) ? 'refused' : found.lines[name]?.length ?? 'not run'))
-    .concat('supplied ' + found.supplied).join(', ')
+    .concat('supplied ' + found.supplied)
+    .concat(null == found.whole ? [] : ['whole ' + found.whole.join(' of ')]).join(', ')
 }
 
 
@@ -584,6 +599,19 @@ const CLOJURE_PROBE = String.raw`
       sdk (client "level" "silent" "logger" (fn [_record] (swap! taken inc)))]
   (e-cat/load (api/cat sdk nil) (vs/jm "id" "c1") nil)
   (mark "supplied " @taken))
+
+(let [pieces (atom [])
+      text (fn [x] (cond (string? x) x (number? x) (str (char x)) :else (String. ^chars x)))
+      stream (proxy [java.io.Writer] []
+               (write
+                 ([x] (swap! pieces conj (text x)))
+                 ([x off len] (swap! pieces conj (subs (text x) off (+ off len)))))
+               (flush [])
+               (close []))
+      whole? (fn [piece] (re-matches #"[^\n]*hook=[^\n]*\n" piece))]
+  (binding [*err* stream]
+    (e-cat/load (api/cat (client "level" "info") nil) (vs/jm "id" "c1") nil))
+  (mark "whole " (count (filter whole? @pieces)) " of " (count @pieces)))
 `
 
 
@@ -684,11 +712,27 @@ int main(void) {
 
 const CPP_PROBE = String.raw`
 #include <iostream>
+#include <streambuf>
 #include <string>
+#include <vector>
 
 #include "harness.hpp"
 
 using namespace sdk;
+
+struct Pieces : std::streambuf {
+  std::vector<std::string> got;
+
+  std::streamsize xsputn(const char* text, std::streamsize size) override {
+    got.emplace_back(text, static_cast<size_t>(size));
+    return size;
+  }
+
+  int overflow(int c) override {
+    if (c != traits_type::eof()) got.emplace_back(1, static_cast<char>(c));
+    return c;
+  }
+};
 
 static std::shared_ptr<DemoSDK> client(const char* level, Value logger) {
   Value log = vmap({{"active", Value(true)}});
@@ -717,6 +761,17 @@ int main() {
   auto sdk = client("silent", Value(count));
   sdk->cat()->load(vmap({{"id", Value("c1")}}), vmap());
   std::cerr << "level-probe: supplied " << taken << std::endl;
+
+  Pieces pieces;
+  std::streambuf* stream = std::cerr.rdbuf(&pieces);
+  client("info", Value::undef())->cat()->load(vmap({{"id", Value("c1")}}), vmap());
+  std::cerr.rdbuf(stream);
+  size_t whole = 0;
+  for (const std::string& piece : pieces.got) {
+    const size_t end = piece.find('\n');
+    if (end != std::string::npos && end + 1 == piece.size() && piece.find("hook=") < end) whole++;
+  }
+  std::cerr << "level-probe: whole " << whole << " of " << pieces.got.size() << std::endl;
   return 0;
 }
 `

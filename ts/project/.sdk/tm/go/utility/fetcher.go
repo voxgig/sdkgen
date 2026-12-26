@@ -47,7 +47,7 @@ func tlsTrust(ctx *core.Context) ([]byte, string, error) {
 	hexpin = strings.ReplaceAll(strings.TrimPrefix(hexpin, "sha256:"), ":", "")
 	pin, err := hex.DecodeString(hexpin)
 	if nil != err || 32 != len(pin) {
-		return nil, "", errors.New(core.OptionPath("tls.fingerprint") +
+		return nil, "", ctx.MakeError("fetch_tls", core.OptionPath("tls.fingerprint")+
 			" is not a SHA-256 fingerprint of 64 hex digits")
 	}
 	return pin, ca, nil
@@ -135,7 +135,7 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error)
 			var roundtrip http.RoundTripper = transport
 			if nil != pin || "" != ca {
 				if _, cerr := tlsConfig(pin, ca, ""); nil != cerr {
-					return nil, cerr
+					return nil, ctx.MakeError("fetch_tls", cerr.Error())
 				}
 				// net/http would meet an https proxy with TLSClientConfig, the
 				// destination's trust; the proxy is met with the normal trust.

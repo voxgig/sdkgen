@@ -193,7 +193,7 @@ our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
   my ($trust, $untrusted) = _tls_trust($ctx);
-  return (undef, $untrusted) if defined $untrusted;
+  return (undef, $ctx->make_error('fetch_tls', $untrusted)) if defined $untrusted;
 
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
   my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}

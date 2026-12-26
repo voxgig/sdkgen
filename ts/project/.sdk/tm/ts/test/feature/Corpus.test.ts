@@ -198,8 +198,10 @@ async function methodSent(cand: OpRef, args: any = {}): Promise<string | undefin
 // would one driving an op that a feature of the case does not act on.
 async function usableOps(want: number, acts: Acts): Promise<OpRef[]> {
   const picked: OpRef[] = []
-  for (const cand of candidates(makeClient({}))) {
+  const probe = makeClient({})
+  for (const cand of candidates(probe)) {
     if (!acts.ops.every((ops) => ops.includes(cand.op))) { continue }
+    if (acts.numbered && !pagesByNumber(probe, cand)) { continue }
     const method = await methodSent(cand)
     if (null == method || !acts.methods.every((methods) => methods.includes(method))) { continue }
     picked.push(cand)
@@ -209,14 +211,38 @@ async function usableOps(want: number, acts: Acts): Promise<OpRef[]> {
 }
 
 
-type Acts = { ops: string[][], methods: string[][] }
+type Acts = { ops: string[][], methods: string[][], numbered: boolean }
 
 // What some features act on: a list for each `ops` option, which names
-// operations, and for each `methods` option, which names request methods.
+// operations, and for each `methods` option, which names request methods. The
+// cases of `paging` script a list that is asked for by page number.
 function actsOn(client: any, features: string[]): Acts {
+  const config = client._rootctx.config
   const named = (key: string): string[][] => features
-    .map((name) => client._rootctx.config.feature?.[name]?.options?.[key]).filter(Array.isArray)
-  return { ops: named('ops'), methods: named('methods') }
+    .map((name) => config.feature?.[name]?.options?.[key]).filter(Array.isArray)
+  return {
+    ops: named('ops'), methods: named('methods'),
+    numbered: features.includes('paging') && config.hasFeature('paging'),
+  }
+}
+
+
+// Whether every endpoint of an operation is asked for by page number and
+// keeps the parts of a page where the cases of `paging` script them.
+function pagesByNumber(client: any, ref: OpRef): boolean {
+  const param = client._rootctx.config.feature.paging.options?.param || {}
+  const page = param.page || 'page'
+  const cursor = param.cursor || 'cursor'
+  return pointsOf(client, ref).every((pt: any) => {
+    const form = pt?.transform?.page || {}
+    const at = (part: string) => String(form[part] ?? '').replace(/`/g, '')
+    const query = (pt?.args?.query || []).flatMap((arg: any) => [arg?.name, arg?.orig])
+    const body = pt?.fields || []
+    return 'graphql' !== pt?.kind && '' === at('cursor') &&
+      ['', 'body.next'].includes(at('next')) && ['', 'body.has_more'].includes(at('more')) &&
+      !body.includes(page) && !body.includes(cursor) &&
+      (query.includes(page) || !query.includes(cursor))
+  })
 }
 
 
@@ -1039,7 +1065,7 @@ describe('FeatureCorpus', () => {
       const usable = await actingOps([name])
       if (0 < actedOn.length && 0 === usable.length) {
         t.diagnostic(`feature.${name}: inert (this SDK has no usable operation ` +
-          `the feature acts on: ${actedOn.join(', ')})`)
+          `the feature acts on: ${actedOn.join(', ')}${acts.numbered ? ', by page number' : ''})`)
         return t.skip(`this SDK has no usable operation the ${name} feature acts on`)
       }
 

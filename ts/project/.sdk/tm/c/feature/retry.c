@@ -29,8 +29,20 @@ typedef struct {
   RetryTrack* track;
 } RetryState;
 
+// The SDK's own refusals: another attempt would be refused the same way.
+static const char* REFUSED[] = {
+  "binary_redirect_refused", "binary_source_refused", "binary_source_spent",
+  "fetch_getonly_block", "fetch_invalid", "fetch_mode_block", "fetch_no_client", "fetch_test_block",
+  "fetch_tls", "hmac_body", "hmac_credential", "hmac_digest", "hmac_secret", "request_aborted",
+};
+
 static bool retryable(voxgig_value* options, voxgig_value* out, PNError* e) {
-  if (e) return true;
+  if (e) {
+    for (size_t i = 0; i < sizeof(REFUSED) / sizeof(REFUSED[0]); i++) {
+      if (NULL != e->code && 0 == strcmp(REFUSED[i], e->code)) return false;
+    }
+    return true;
+  }
   if (v_is_noval(out) || v_is_null(out)) return true;
   int64_t status;
   if (!fres_status(out, &status)) return false;
@@ -120,8 +132,9 @@ static int64_t backoff(voxgig_value* options, voxgig_value* out, PNError* e, int
   return wait < max_delay ? wait : max_delay;
 }
 
-static void track_attempt(Context* ctx, RetryTrack* track, int64_t attempt, voxgig_value* out,
+static void track_attempt(Context* ctx, RetryState* st, int64_t attempt, voxgig_value* out,
                           PNError* e, int64_t wait) {
+  RetryTrack* track = st->track;
   track->attempts += 1;
   voxgig_value* entry = voxgig_new_map();
   setp(entry, "attempt", v_num((double)attempt));
@@ -132,7 +145,10 @@ static void track_attempt(Context* ctx, RetryTrack* track, int64_t attempt, voxg
   } else {
     setp(entry, "error", clean_util(ctx, v_str(e->msg)));
   }
-  voxgig_list_push(voxgig_as_list(track->retries), entry);
+  voxgig_list* retries = voxgig_as_list(track->retries);
+  voxgig_list_push(retries, entry);
+  int64_t max = fopt_int(st->options, "max", 1000);
+  while (0 < retries->len && max < (int64_t)retries->len) voxgig_list_erase(retries, 0);
 }
 
 static PNError* spent(Context* ctx, voxgig_value* out, PNError* e) {
@@ -186,7 +202,7 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
     }
 
     int64_t wait = backoff(options, out, e, attempt, min_delay, max_delay, factor);
-    track_attempt(ctx, st->track, attempt + 1, out, e, wait);
+    track_attempt(ctx, st, attempt + 1, out, e, wait);
     if (fwait(options, fetchdef, wait)) {
       *err = context_make_error(ctx, "request_aborted", "request aborted");
       return NULL;

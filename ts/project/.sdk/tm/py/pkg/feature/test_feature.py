@@ -39,12 +39,44 @@ def _declared_id_field(config, entity_name):
     return field if isinstance(field, str) and field not in ("", "id") else None
 
 
+# The keys besides `id` a record is found by: declared field, then route
+# parameter.
+def _own_id_fields(config, entity_name):
+    fields = [_declared_id_field(config, entity_name), _route_id_field(config, entity_name)]
+    return [f for i, f in enumerate(fields) if f not in (None, "id") and i == fields.index(f)]
+
+
+# The parameter the entity's own route ends in, else the one query parameter
+# it requires. A route that ends in a literal gives its last parameter, where
+# no operation has a better answer.
+def _route_id_field(config, entity_name):
+    fallback = None
+    for opname in ("load", "remove", "update", "patch"):
+        points = vs.getpath(config, ["entity", entity_name, "op", opname, "points"]) or []
+        canonical = [p for p in points if vs.getpath(p, ["select", "$action"]) is None] or points
+        routes = [([str(part) for part in p.get("parts") or []], p) for p in canonical]
+        if not routes:
+            continue
+        parts, point = min(routes, key=lambda r: (not (r[0] and r[0][-1].startswith("{")), len(r[0])))
+        names = [m.group(1) for m in map(_PATH_PARAM.match, parts) if m is not None]
+        if names and parts[-1].startswith("{"):
+            return names[-1]
+        reqd = [q for q in vs.getpath(point, ["args", "query"]) or [] if q.get("reqd") is True]
+        if 1 == len(reqd):
+            return reqd[0].get("name")
+        if fallback is None and names:
+            fallback = names[-1]
+    return "id" if fallback is None else fallback
+
+
 def _seed_id(config, key, val, path):
     if len(path) == 2 and isinstance(val, dict) and key is not None:
         val["id"] = key
-        id_field = _declared_id_field(config, path[0])
-        if id_field is not None:
-            val[id_field] = key
+        declared = _declared_id_field(config, path[0])
+        for id_field in _own_id_fields(config, path[0]):
+            # A seed that says what its route's parameter holds keeps it.
+            if id_field == declared or val.get(id_field) is None:
+                val[id_field] = key
     return val
 
 
@@ -203,9 +235,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 ent = vs.clone(_record(fctx.reqdata))
                 if isinstance(ent, dict):
                     ent["id"] = eid
-                    id_field = _declared_id_field(fctx.config, op.entity)
-                    if id_field is not None and ent.get(id_field) is None:
-                        ent[id_field] = eid
+                    for id_field in _own_id_fields(fctx.config, op.entity):
+                        if ent.get(id_field) is None:
+                            ent[id_field] = eid
                     if isinstance(eid, str):
                         entmap[eid] = ent
                     vs.delprop(ent, "$KEY")

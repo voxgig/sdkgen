@@ -65,24 +65,23 @@ public final class PagingFeature: BaseFeature {
     }
 
     if hasCursor {
-      spec.query.entries[cursorParam] = cursor
+      PagingFeature.place(ctx, cursorParam).entries[cursorParam] = cursor
     } else if let paging = paging, let link = gp(paging, "next").asString,
       !PagingFeature.foreign(link, spec.base) {
       PagingFeature.follow(spec, link)
-    } else if isNil(gp(spec.query, pageParam)) {
-      var page: Value? = nil
-      if let paging = paging {
-        // A record written back by preResult holds the page just fetched as
-        // "page" and the one to fetch as "nextPage", so nextPage wins.
-        let np = gp(paging, "nextPage")
-        let p = gp(paging, "page")
-        if !isNil(np) { page = np } else if !isNil(p) { page = p }
+    } else {
+      // A record written back by preResult holds the page just fetched as
+      // "page" and the one to fetch as "nextPage", so nextPage wins.
+      var page = gp(paging, "nextPage")
+      if isNil(page) { page = gp(paging, "page") }
+      if isNil(page) && !PagingFeature.byCursor(ctx.point, cursorParam, pageParam) {
+        page = .int(Int64(foptInt(options, "startPage", 1)))
       }
-      spec.query.entries[pageParam] = page ?? .int(Int64(foptInt(options, "startPage", 1)))
+      PagingFeature.fill(ctx, pageParam, page)
     }
 
-    if !isNil(fopt(options, "limit")) && isNil(gp(spec.query, limitParam)) {
-      spec.query.entries[limitParam] = .int(Int64(foptInt(options, "limit", 0)))
+    if !isNil(fopt(options, "limit")) {
+      PagingFeature.fill(ctx, limitParam, .int(Int64(foptInt(options, "limit", 0))))
     }
   }
 
@@ -140,9 +139,14 @@ public final class PagingFeature: BaseFeature {
     let headers = result.headers
     let body = result.body
 
+    // The parts of a page the model finds in the answer. Each is read at its
+    // path alone, and the others under their usual names in the body.
+    let form = PagingFeature.form(ctx.point)
+
     let paging = VMap()
     paging.entries["hasMore"] = .bool(false)
     headerNum(headers, "x-page", paging, "page")
+    num(PagingFeature.at(result, gp(form, "total")), paging, "totalCount")
     headerNum(headers, "x-total-count", paging, "totalCount")
     headerNum(headers, "x-next-page", paging, "nextPage")
 
@@ -184,27 +188,37 @@ public final class PagingFeature: BaseFeature {
       }
     }
 
+    let mode = foptStr(options, "next", "auto")
+    let next = PagingFeature.mark(PagingFeature.at(result, gp(form, "next")))
+    if !isNil(next) {
+      paging.entries[PagingFeature.isLink(next.asString, mode) ? "next" : "cursor"] = next
+    }
+    if !isNil(gp(form, "cursor")) {
+      _ = paging.entries.removeValue(forKey: "cursor")
+      let cursor = PagingFeature.mark(PagingFeature.at(result, gp(form, "cursor")))
+      if !isNil(cursor) {
+        paging.entries["cursor"] = cursor
+      }
+    }
+    if let more = PagingFeature.at(result, gp(form, "more")).asBool {
+      paging.entries["hasMore"] = .bool(more)
+      explicitMore = true
+    }
+
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if let bm = body.asMap {
       let next = gp(bm, "next")
-      if !isNil(next) {
-        if !PagingFeature.isLink(next.asString, foptStr(options, "next", "auto")) {
-          paging.entries["cursor"] = next
+      if isNil(gp(form, "next")) && !isNil(next) {
+        if !PagingFeature.isLink(next.asString, mode) {
+          if isNil(gp(form, "cursor")) { paging.entries["cursor"] = next }
         } else if isNil(gp(paging, "next")) {
           paging.entries["next"] = next
         }
       }
-      let snakeCursor = gp(bm, "next_cursor")
-      if !isNil(snakeCursor) {
-        paging.entries["cursor"] = snakeCursor
-      }
-      let cursor = gp(bm, "cursor")
-      if !isNil(cursor) {
-        paging.entries["cursor"] = cursor
-      }
-      let nextCursor = gp(bm, "nextCursor")
-      if !isNil(nextCursor) {
-        paging.entries["cursor"] = nextCursor
+      if isNil(gp(form, "cursor")) {
+        for name in ["next_cursor", "cursor", "nextCursor"] where !isNil(gp(bm, name)) {
+          paging.entries["cursor"] = gp(bm, name)
+        }
       }
       if isNil(gp(paging, "nextPage")) {
         var np = gp(bm, "nextPage")
@@ -214,13 +228,11 @@ public final class PagingFeature: BaseFeature {
         default: break
         }
       }
-      if let smb = gp(bm, "has_more").asBool {
-        paging.entries["hasMore"] = .bool(smb)
-        explicitMore = true
-      }
-      if let hmb = gp(bm, "hasMore").asBool {
-        paging.entries["hasMore"] = .bool(hmb)
-        explicitMore = true
+      for name in ["has_more", "hasMore"] where isNil(gp(form, "more")) {
+        if let more = gp(bm, name).asBool {
+          paging.entries["hasMore"] = .bool(more)
+          explicitMore = true
+        }
       }
     }
 
@@ -261,6 +273,59 @@ public final class PagingFeature: BaseFeature {
     } else {
       ctx.ctrl.paging = paging
     }
+  }
+
+  // Where the model says a list on this point puts the parts of a page.
+  static func form(_ point: VMap?) -> VMap? { gpath(point, "transform", "page").asMap }
+
+  // What the answer holds at a path the model writes between backticks.
+  static func at(_ result: Result, _ path: Value) -> Value {
+    guard let path = path.asString else { return .noval }
+    let answer = mapv(("headers", .map(result.headers)), ("body", result.body))
+    return getpath(answer, .string(path.replacingOccurrences(of: "`", with: "")))
+  }
+
+  // A cursor or a link is text or a number. An empty text is none, as a last
+  // page's cursor often is.
+  static func mark(_ val: Value) -> Value {
+    val.isNumber || !(val.asString ?? "").isEmpty ? val : .noval
+  }
+
+  // Where a name travels: in the body where the route's body declares it,
+  // else in the query.
+  static func place(_ ctx: Context, _ name: String) -> VMap {
+    let spec = ctx.spec!
+    if !inBody(ctx.point, name) {
+      return spec.query
+    }
+    if isNil(spec.body) {
+      spec.body = .map(VMap())
+    }
+    return spec.body.asMap ?? spec.query
+  }
+
+  static func fill(_ ctx: Context, _ name: String, _ val: Value) {
+    let to = place(ctx, name)
+    if !isNil(val) && isNil(gp(to, name)) {
+      to.entries[name] = val
+    }
+  }
+
+  static func inBody(_ point: VMap?, _ name: String) -> Bool {
+    (gp(point, "fields").asList?.items ?? []).contains { name == $0.asString }
+  }
+
+  static func declares(_ point: VMap?, _ name: String) -> Bool {
+    let query = gpath(point, "args", "query").asList?.items ?? []
+    return inBody(point, name)
+      || query.contains { name == gp($0, "name").asString || name == gp($0, "orig").asString }
+  }
+
+  // A route that takes or answers a cursor and declares no page number starts
+  // without one, since its server may refuse a parameter it does not declare.
+  static func byCursor(_ point: VMap?, _ cursorParam: String, _ pageParam: String) -> Bool {
+    !declares(point, pageParam)
+      && (!isNil(gp(form(point), "cursor")) || declares(point, cursorParam))
   }
 
   private static let origin = try! NSRegularExpression(
@@ -350,10 +415,10 @@ public final class PagingFeature: BaseFeature {
   }
 
   private func headerNum(_ headers: VMap?, _ name: String, _ paging: VMap, _ key: String) {
-    let (v, has) = fheaderGet(headers, name)
-    if !has {
-      return
-    }
+    num(fheaderGet(headers, name).0, paging, key)
+  }
+
+  private func num(_ v: Value, _ paging: VMap, _ key: String) {
     if let s = v.asString {
       let n = fparseInt(s, -1)
       if n >= 0 {

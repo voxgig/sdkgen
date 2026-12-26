@@ -55,6 +55,13 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # What a feature that lists its records on the client keeps of them: the
+  # records made, those kept, and its options. The default keeps a thousand.
+  @max_cases [{3, 2, %{"max" => 2}}, {3, 0, %{"max" => 0}}, {1001, 1000, %{}}]
+
+  # What the oldest record the feature still has says under a key.
+  defp oldest(records, key), do: S.getprop(S.getelem(records, 0), key)
+
   test "at least the test feature is present" do
     assert has?("test")
   end
@@ -74,6 +81,19 @@ defmodule ProjectName.FeatureTest do
   end
 
   # === netsim ===
+
+  test "netsim keeps the last max records" do
+    if has?("netsim") do
+      for {records, kept, opts} <- @max_cases do
+        h = harness([fspec("netsim", Map.merge(%{"errorTimes" => 1, "failTimes" => 2}, opts))])
+        for _ <- 1..records, do: FH.op(h, %{})
+        netsim = track(h, "_netsim")
+        assert S.getprop(netsim, "calls") == records
+        assert S.size(S.getprop(netsim, "applied")) == kept
+        assert oldest(S.getprop(netsim, "applied"), "failStatus") == if(kept > 0, do: 503)
+      end
+    end
+  end
 
   test "netsim fixed latency then delegate" do
     if has?("netsim") do
@@ -258,6 +278,30 @@ defmodule ProjectName.FeatureTest do
 
   # === retry ===
 
+  test "retry keeps the last max records" do
+    if has?("retry") do
+      for {records, kept, opts} <- @max_cases do
+        clock = FH.make_clock()
+
+        {server, _calls} =
+          FH.recording_server(fn n, _fd ->
+            {FH.make_response(if(n <= records, do: 503, else: 200), S.jm([])), nil}
+          end)
+
+        options =
+          Map.merge(%{"retries" => records, "minDelay" => 1, "factor" => 1, "jitter" => false,
+                      "sleep" => FH.clock_sleep(clock)}, opts)
+
+        h = harness([fspec("retry", options)], %{server: server})
+        assert FH.op(h, %{}).ok == true
+        retry = track(h, "_retry")
+        assert S.getprop(retry, "attempts") == records
+        assert S.size(S.getprop(retry, "retries")) == kept
+        assert oldest(S.getprop(retry, "retries"), "attempt") == if(kept > 0, do: 2)
+      end
+    end
+  end
+
   test "retry retries transient failures then succeeds" do
     if has?("retry") and has?("netsim") do
       clock = FH.make_clock()
@@ -329,6 +373,54 @@ defmodule ProjectName.FeatureTest do
       res = FH.op(h, %{})
       assert res.ok == false
       assert S.size(calls) == 3
+    end
+  end
+
+  test "retry does not repeat a refusal of the SDK's own, but a failure" do
+    if has?("retry") do
+      once = [1, 0, 0]
+      thrice = [3, 2, 3]
+
+      for raised <- [true, false],
+          {code, want} <- %{
+            "fetch_getonly_block" => once,
+            "fetch_tls" => once,
+            "hmac_secret" => once,
+            "request_aborted" => once,
+            "timeout" => thrice,
+            "netsim_conn" => thrice,
+            "" => thrice
+          } do
+        clock = FH.make_clock()
+
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            failed = ProjectName.Error.new(code, "no answer")
+            if raised, do: raise(failed), else: {nil, failed}
+          end)
+
+        h =
+          harness([fspec("retry", %{"retries" => 2, "minDelay" => 1, "jitter" => false, "sleep" => FH.clock_sleep(clock)})],
+            %{server: server})
+
+        assert FH.op(h, %{}).ok == false
+        records = S.size(S.getprop(track(h, "_retry"), "retries"))
+        assert {code, [S.size(calls), records, FH.clock_time(clock)]} == {code, want}
+      end
+    end
+  end
+
+  test "retry refuses a fingerprint that is none once" do
+    if has?("retry") do
+      clock = FH.make_clock()
+
+      client =
+        ProjectName.new(ProjectName.Omni.at_path(
+          S.jm(["base", "https://127.0.0.1:1", "auth", ProjectName.Omni.auth_off(), "tls", S.jm(["fingerprint", "none"]),
+            "feature", S.jm(["retry", S.jm(["active", true, "sleep", FH.clock_sleep(clock)])])])))
+
+      res = ProjectName.direct(client, S.jm(["path", "/w"]))
+      assert {S.getprop(res, "err").code, FH.clock_time(clock)} == {"fetch_tls", 0}
     end
   end
 
@@ -649,6 +741,210 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  defp shown(data), do: S.jsonify(data, S.jm(["indent", 0]))
+
+  # Changes an answer where a later one would show it: at its top and below it.
+  defp change(data) do
+    S.setprop(S.getelem(S.getprop(data, "list"), 1), "deep", "changed")
+    S.setprop(data, "id", "changed")
+  end
+
+  test "cache each answer has a body of its own" do
+    if has?("cache") do
+      text = ~s({"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null,"empty":[],"bare":{}})
+      {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_texted(text), nil} end)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+      miss = FH.op(h, %{path: "/w/1"})
+      hit = FH.op(h, %{path: "/w/1"})
+
+      for answer <- [miss, hit] do
+        assert shown(answer.data) == text
+        change(answer.data)
+
+        assert shown(FH.op(h, %{path: "/w/1"}).data) == text,
+               "a change to one answer reached a later one"
+      end
+
+      assert S.size(calls) == 1
+      assert S.getprop(S.getprop(hit.ctx, "response"), "body") == text
+      # An entry counts the values it holds beside its text.
+      assert S.getprop(FH.feature(h, "cache"), "size") == byte_size(text)
+    end
+  end
+
+  # Read from its text, the float would be an integer.
+  test "cache values come back as the transport gave them" do
+    if has?("cache") do
+      for text <- ["not-used", ~s({"id":"w1","moons":3,"list":[1,{"deep":true}]})] do
+        seed = S.jm(["id", "w1", "moons", 3.0, "list", S.jt([1, S.jm(["deep", true])])])
+        want = shown(seed)
+
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            {S.setprop(FH.make_response(200, seed), "body", text), nil}
+          end)
+
+        h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+        for _ <- 1..2 do
+          seen = FH.op(h, %{path: "/w/1"}).data
+          assert shown(seen) == want
+          assert is_float(S.getprop(seen, "moons"))
+          change(seen)
+          assert shown(seed) == want, "a change reached the transport's own value"
+        end
+
+        S.setprop(seed, "id", "theirs")
+        assert shown(FH.op(h, %{path: "/w/1"}).data) == want
+        assert S.size(calls) == 1
+      end
+    end
+  end
+
+  test "cache keeps each element of a long list" do
+    if has?("cache") do
+      floats = Enum.map(1..100, &(&1 / 1))
+      seed = S.jt(floats)
+      {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(200, seed), nil} end)
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+      for _ <- 1..2 do
+        seen = FH.op(h, %{path: "/w/1"}).data
+        assert Enum.map(0..99, &S.getelem(seen, &1)) === floats
+      end
+
+      assert S.size(calls) == 1
+    end
+  end
+
+  test "cache keeps what a wrapper beneath it changed" do
+    if has?("cache") do
+      wraps = %{
+        "in place" => fn res -> S.setprop(S.getprop(res, "json").(), "name", "ours") end,
+        "its own json" => fn res ->
+          S.setprop(res, "json", fn -> S.jm(["id", "w1", "name", "ours"]) end)
+        end
+      }
+
+      for {how, wrap} <- wraps do
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            res = FH.make_texted(~s({"id":"w1","name":"theirs"}))
+            wrap.(res)
+            {res, nil}
+          end)
+
+        h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+
+        for _ <- 1..2 do
+          assert shown(FH.op(h, %{path: "/w/1"}).data) == ~s({"id":"w1","name":"ours"}), how
+        end
+
+        assert S.size(calls) == 1, how
+      end
+    end
+  end
+
+  test "cache hands on unread what it will not store" do
+    if has?("cache") do
+      long = String.duplicate("x", 99)
+
+      for {what, res, reads} <- [
+            {"a text over the bound", FH.make_texted("\"" <> long <> "\""), 0},
+            {"no lifetime", FH.make_texted("\"x\"", S.jm(["cache-control", "no-store"])), 0},
+            # How long values are shows only once they are read.
+            {"values over the bound", FH.make_response(200, long), 1}
+          ] do
+        want = S.getprop(res, "json").()
+        seen = S.jm(["n", 0])
+
+        S.setprop(res, "json", fn ->
+          S.setprop(seen, "n", S.getprop(seen, "n") + 1)
+          want
+        end)
+
+        server = fn _ctx, _url, _fd -> {res, nil} end
+        h = harness([fspec("cache", %{"ttl" => 10000, "size" => %{"max" => 100}})], %{server: server})
+        fetcher = S.getprop(h.utility, "fetcher")
+        {out, err} = fetcher.(h.rootctx, "http://api.test/w/1", S.jm(["method", "GET"]))
+        assert err == nil, what
+        assert S.getprop(seen, "n") == reads, what
+        assert S.getprop(out, "json").() == want, what
+        assert S.getprop(track(h, "_cache"), "bypass") == 1, what
+        assert S.getprop(FH.feature(h, "cache"), "size") == 0, what
+      end
+    end
+  end
+
+  test "cache bounds the text of the store" do
+    if has?("cache") do
+      sizes = %{"/a" => 40, "/b" => 40, "/c" => 40, "/large" => 90, "/over" => 101}
+
+      {server, calls} =
+        FH.recording_server(fn _n, fd ->
+          long = sizes[String.replace(S.getprop(fd, "url"), "http://api.test", "")]
+          {FH.make_texted("\"" <> String.duplicate("x", long - 2) <> "\""), nil}
+        end)
+
+      h = harness([fspec("cache", %{"ttl" => 10000, "size" => %{"max" => 100}})], %{server: server})
+      cache = FH.feature(h, "cache")
+
+      for {path, wanted, total} <- [
+            {"/a", 1, 40},
+            {"/b", 2, 80},
+            # The oldest goes, and the two newest stay.
+            {"/c", 3, 80},
+            {"/b", 3, 80},
+            {"/c", 3, 80},
+            # Longer than the bound by itself: handed on whole, and nothing goes.
+            {"/over", 4, 80},
+            {"/b", 4, 80},
+            {"/large", 5, 90},
+            {"/large", 5, 90},
+            {"/b", 6, 40}
+          ] do
+        assert String.length(FH.op(h, %{path: path}).data) == sizes[path] - 2, path
+        assert {S.size(calls), S.getprop(cache, "size")} == {wanted, total}, path
+      end
+
+      assert S.getprop(track(h, "_cache"), "bypass") == 1
+    end
+  end
+
+  test "cache an entry gives its text back" do
+    if has?("cache") do
+      clock = FH.make_clock()
+
+      {server, _calls} =
+        FH.recording_server(fn
+          9, _fd -> {FH.make_response(500), nil}
+          n, _fd -> {FH.make_texted("\"" <> Integer.to_string(n) <> "\""), nil}
+        end)
+
+      options = %{"ttl" => 10000, "max" => 2, "now" => FH.clock_now(clock)}
+      h = harness([fspec("cache", options)], %{server: server})
+
+      for {op, path, wait, total} <- [
+            {"load", "/a", 0, 3},
+            # Replaces the expired one.
+            {"load", "/a", 20000, 3},
+            {"load", "/b", 0, 6},
+            # Evicts /a.
+            {"load", "/c", 0, 6},
+            {"update", "/b", 0, 3},
+            {"update", "/c", 0, 0},
+            {"load", "/d", 0, 3},
+            {"load", "/e", 20000, 6},
+            # Expired, and the read then failed.
+            {"load", "/d", 0, 3}
+          ] do
+        FH.clock_advance(clock, wait)
+        FH.op(h, %{op: op, path: path})
+        assert S.getprop(FH.feature(h, "cache"), "size") == total, op <> " " <> path
+      end
+    end
+  end
+
   test "cache keys on the request headers" do
     if has?("cache") do
       {server, calls} = FH.recording_server()
@@ -657,6 +953,43 @@ defmodule ProjectName.FeatureTest do
       FH.op(h, %{path: "/w/1", headers: S.jm(["X-Tenant", "tenant-b"])})
       assert S.size(calls) == 2
       FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", "tenant-b"])})
+      assert S.size(calls) == 2
+    end
+  end
+
+  # Each writer, under names of its own as well, and a header of the caller's.
+  for {writer, names, own} <- [
+        {"clienttrack", %{}, "X-Client-Id"},
+        {"clienttrack", %{"request" => "X-Call"}, "X-Request-Id"},
+        {"telemetry", %{}, "X-Mine"},
+        {"telemetry", %{"trace" => "X-A", "span" => "X-B", "parent" => "X-C"}, "traceparent"}
+      ] do
+    test "cache leaves out a header #{writer} writes anew for each call, not #{own}" do
+      writer = unquote(writer)
+      own = unquote(own)
+
+      if has?("cache") and has?(writer) do
+        {server, calls} = FH.recording_server()
+        specs = [fspec("cache", %{"ttl" => 10000}), fspec(writer, %{"headers" => unquote(Macro.escape(names))})]
+        h = harness(specs, %{server: server})
+
+        sent =
+          for mine <- [nil, nil, "a", "b", "b"] do
+            FH.op(h, %{path: "/w/1", headers: S.jm(if(mine == nil, do: [], else: [own, mine]))})
+            S.size(calls)
+          end
+
+        assert sent == [1, 1, 2, 3, 3]
+      end
+    end
+  end
+
+  test "cache keeps two equal writes apart by their idempotency keys" do
+    if has?("cache") and has?("idempotency") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"methods" => ["GET", "POST"]}), fspec("idempotency")], %{server: server})
+      FH.op(h, %{op: "create", path: "/w"})
+      FH.op(h, %{op: "create", path: "/w"})
       assert S.size(calls) == 2
     end
   end
@@ -883,6 +1216,22 @@ defmodule ProjectName.FeatureTest do
   end
 
   # === telemetry ===
+
+  test "telemetry keeps the last max spans" do
+    if has?("telemetry") do
+      for {records, kept, opts} <- @max_cases do
+        exported = S.jm(["n", 0])
+        exporter = fn _span -> S.setprop(exported, "n", S.getprop(exported, "n") + 1) end
+        h = harness([fspec("telemetry", Map.merge(%{"exporter" => exporter}, opts))])
+        for n <- 1..records, do: FH.op(h, %{entity: "w" <> Integer.to_string(n)})
+        t = track(h, "_telemetry")
+        assert S.getprop(exported, "n") == records
+        assert S.size(S.getprop(t, "spans")) == kept
+        assert S.getprop(t, "active") == 0
+        assert oldest(S.getprop(t, "spans"), "name") == if(kept > 0, do: "w2.load")
+      end
+    end
+  end
 
   test "telemetry opens spans and propagates trace headers" do
     if has?("telemetry") do
@@ -1329,6 +1678,114 @@ defmodule ProjectName.FeatureTest do
   end
 
   # === paging ===
+
+  # What the config says of a list's paging, the answer the list gets, the
+  # requests it sends and the record it leaves.
+  @paging_cases ~S"""
+  [
+    {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+      "res": {"cursor": "c1", "meta": {"after": "c2"}},
+      "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+    {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+      "res": {"cursor": "c1", "meta": {"after": ""}},
+      "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+    {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+      "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+      "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+      "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+    {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+      "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+      "bodies": [{"page": 1}, {"page": 2}]},
+    {"name": "a more flag that wins over a cursor",
+      "page": {"cursor": "body.page.end", "more": "body.page.more"},
+      "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+      "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+    {"name": "a total", "page": {"total": "body.meta.count"},
+      "res": {"meta": {"count": 240}},
+      "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    {"name": "a total the header states", "page": {"total": "body.meta.count"},
+      "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+      "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+      "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+      "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    {"name": "a route that takes a cursor", "query": ["cursor"],
+      "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+    {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+      "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+  ]
+  """
+
+  # A point as the generated config writes it.
+  defp paging_point(c) do
+    transform = S.jm(["res", "`body.items`"])
+    page = S.getprop(c, "page")
+
+    if S.ismap(page) do
+      parts = Enum.flat_map(H.entries(page), fn {part, path} -> [part, "`" <> path <> "`"] end)
+      S.setprop(transform, "page", S.jm(parts))
+    end
+
+    query =
+      for name <- elems(S.getprop(c, "query")), do: S.jm(["name", name, "orig", name, "kind", "query"])
+
+    point =
+      S.jm(["kind", "http", "method", "GET", "args", S.jm(["query", S.jt(query)]), "transform", transform])
+
+    if S.getprop(c, "fields") != nil do
+      S.setprop(point, "method", "POST")
+      S.setprop(point, "fields", S.getprop(c, "fields"))
+    end
+
+    point
+  end
+
+  defp elems(list) do
+    if S.islist(list) and S.size(list) > 0,
+      do: for(i <- 0..(S.size(list) - 1), do: S.getelem(list, i)),
+      else: []
+  end
+
+  test "paging follows what the config says" do
+    if has?("paging") do
+      for c <- elems(ProjectName.Json.parse(@paging_cases)) do
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            {FH.make_response(200, S.getprop(c, "res"), S.getprop(c, "headers")), nil}
+          end)
+
+        h = harness([fspec("paging", S.getprop(c, "options") || %{})], %{server: server})
+        paging = S.jm([])
+
+        for {path, n} <- Enum.with_index(elems(S.getprop(c, "urls"))) do
+          point = paging_point(c)
+
+          FH.op(h, %{
+            op: "list",
+            method: S.getprop(point, "method"),
+            path: "/w",
+            point: point,
+            body: S.clone(S.getprop(c, "body")),
+            ctrl: S.jm(["paging", paging])
+          })
+
+          assert call_url(calls, n) == "http://api.test" <> path
+
+          if S.getprop(c, "bodies") != nil do
+            sent = ProjectName.Json.parse(fd_prop(calls, n, "body"))
+            assert S.stringify(sent) == S.stringify(S.getelem(S.getprop(c, "bodies"), n))
+          end
+
+          if n == 0 do
+            for key <- S.keysof(S.getprop(c, "paging")) do
+              assert {S.getprop(c, "name"), key, S.getprop(paging, key)} ==
+                       {S.getprop(c, "name"), key, S.getprop(S.getprop(c, "paging"), key)}
+            end
+          end
+        end
+      end
+    end
+  end
 
   test "paging stamps page limit and reads header signals" do
     if has?("paging") do

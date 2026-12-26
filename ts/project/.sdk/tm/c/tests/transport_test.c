@@ -531,14 +531,23 @@ static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
     REDIRECT_SECRET);
 }
 
+// With retry on, where this SDK carries it: it repeats no refusal.
+static voxgig_value* retrying_opts(const char* base) {
+  voxgig_value* opts = binary_opts(base, v_map());
+  if (fh_has_feature("retry")) {
+    setp(getp(opts, "feature"), "retry", cmap(2, "active", v_bool(true), "delay", cmap(1, "min", v_num(1))));
+  }
+  return opts;
+}
+
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
   return projectname_sdk_new(at_path(binary_opts(base, binary)), NULL);
 }
 
 // A signer that hashes the body cannot read a stream, so a stream goes out on
 // the scheme keyed pins; NULL where the API declares none.
-static ProjectNameSDK* stream_client(const char* base, voxgig_value* binary) {
-  voxgig_value* opts = keyed(binary_opts(base, binary), PLACING);
+static ProjectNameSDK* stream_client(voxgig_value* opts) {
+  opts = keyed(opts, PLACING);
   return NULL == opts ? NULL : projectname_sdk_new(at_path(opts), NULL);
 }
 
@@ -989,10 +998,11 @@ int main(void) {
   CHECK(NULL == err && 307 == to_int(getp(res, "status")), "O2: a PUT with a body answers the 307");
   seen_by(sdk, port);
 
-  ProjectNameSDK* streamer = stream_client(base, v_map());
+  ProjectNameSDK* uploader = projectname_sdk_new(at_path(retrying_opts(base)), NULL);
+  ProjectNameSDK* streamer = stream_client(retrying_opts(base));
   const char* upwhat[] = { "bytes, write", "a stream, write", "bytes, read" };
   for (int i = 0; i < 3; i++) {
-    ProjectNameSDK* via = 1 == i ? streamer : plain;
+    ProjectNameSDK* via = 1 == i ? streamer : uploader;
     if (NULL == via) {
       printf("transport: O3 (%s) skipped: %s\n", upwhat[i], UNKEYED);
       continue;
@@ -1114,7 +1124,7 @@ int main(void) {
   }
 
   snprintf(url, sizeof(url), "%s/stall-upload", lbase);
-  ProjectNameSDK* stalled = stream_client(lbase, cmap(1, "idle", v_num(100)));
+  ProjectNameSDK* stalled = stream_client(binary_opts(lbase, cmap(1, "idle", v_num(100))));
   if (NULL == stalled) {
     printf("transport: L4 (an upload the server never reads) skipped: %s\n", UNKEYED);
   } else {

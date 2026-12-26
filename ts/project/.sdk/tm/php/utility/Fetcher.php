@@ -302,7 +302,7 @@ class ProjectNameFetcher
     ): array {
         [$trust, $untrusted] = self::tlsTrust($ctx);
         if (null !== $untrusted) {
-            return [null, $untrusted];
+            return [null, $ctx->make_error('fetch_tls', $untrusted)];
         }
         $method_str = strtoupper($fetchdef['method'] ?? 'GET');
         $transfer = ProjectNameTransfer::of($ctx, $fetchdef);

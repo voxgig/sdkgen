@@ -103,7 +103,9 @@ private:
       Value spec = getp(record, "spec");
       msg += " spec=" + as_str(getp(spec, "method")) + " " + as_str(getp(spec, "path"));
     }
-    std::cerr << "ProjectNameSDK.log " << at.tag << ": " << msg << "\n";
+    // One write, or the lines of calls on other threads mix.
+    const std::string line = "ProjectNameSDK.log " + at.tag + ": " + msg + "\n";
+    std::cerr.write(line.data(), static_cast<std::streamsize>(line.size()));
   }
 };
 

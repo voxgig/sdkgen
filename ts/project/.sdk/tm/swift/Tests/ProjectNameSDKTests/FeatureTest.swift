@@ -42,6 +42,7 @@ struct FhOpSpec {
   var op = ""
   var method = ""
   var path = ""
+  var point: VMap?
   var query: VMap?
   var headers: VMap?
   var body: Value?
@@ -101,6 +102,7 @@ final class FhHarness {
     let ctx = utility.makeContext(["opname": opname, "ctrl": ctrl], rootctx)
     ctx.op = Operation(vm(("entity", .string(entity)), ("name", .string(opname)),
       ("input", .string(FhHarness.opInput(opname)))))
+    ctx.point = o.point
     ctx.reqmatch = o.reqmatch ?? VMap()
     ctx.reqdata = o.reqdata ?? VMap()
 
@@ -221,6 +223,15 @@ enum Fh {
     return .map(m)
   }
 
+  // texted is response as the SDK's own transport answers: the text it read,
+  // and the values it parsed from it.
+  static func texted(_ text: String, _ headers: VMap? = nil) -> Value {
+    let res = response(200, (try? readJson(text)) ?? .noval, headers)
+    res.asMap?.entries["body"] = .string(text)
+    res.asMap?.entries["unreadable"] = .bool(false)
+    return res
+  }
+
   static func make(_ server: FetcherFunc?, _ features: (BaseFeature, VMap?)...) -> FhHarness {
     makeWith(nil, server, features)
   }
@@ -261,9 +272,40 @@ enum Fh {
   }
 }
 
+// What a feature that lists its records on the client keeps of them: the
+// records made, those kept, and its max. The default keeps a thousand.
+enum FhMax {
+  static let cases: [(records: Int, kept: Int, max: Int?)] = [
+    (3, 2, 2), (3, 0, 0), (1001, 1000, nil),
+  ]
+
+  static func with(_ max: Int?, _ options: VMap) -> VMap {
+    if let max = max { options.entries["max"] = .int(Int64(max)) }
+    return options
+  }
+
+  // What the oldest record the feature still has says under a key.
+  static func oldest(_ records: [VMap], _ key: String) -> Value {
+    return records.first?.entries[key] ?? .noval
+  }
+}
+
 // --- netsim ------------------------------------------------------------------
 
 final class FeatureNetsimTest: XCTestCase {
+  func testKeepsTheLastMaxRecords() {
+    if Fh.skipWithout("netsim") { return }
+    for (records, kept, max) in FhMax.cases {
+      let f = NetsimFeature()
+      let h = Fh.make(nil, (f, FhMax.with(max, vm(
+        ("errorTimes", .int(1)), ("failTimes", .int(2))))))
+      for _ in 0..<records { _ = h.op(FhOpSpec(op: "load")) }
+      XCTAssertEqual(f.calls, records)
+      XCTAssertEqual(f.applied.count, kept)
+      XCTAssertEqual(FhMax.oldest(f.applied, "failStatus"), 0 < kept ? .int(503) : .noval)
+    }
+  }
+
   func testFixedLatencyThenDelegate() {
     if Fh.skipWithout("netsim") { return }
     let clock = FhClock()
@@ -358,6 +400,24 @@ final class FeatureNetsimTest: XCTestCase {
 // --- retry -------------------------------------------------------------------
 
 final class FeatureRetryTest: XCTestCase {
+  func testKeepsTheLastMaxRecords() {
+    if Fh.skipWithout("retry") { return }
+    for (records, kept, max) in FhMax.cases {
+      let clock = FhClock()
+      let rec = FhRecorder()
+      rec.reply = { n, _ in Fh.response(n <= records ? 503 : 200, .map(VMap()), nil) }
+      let f = RetryFeature()
+      let h = Fh.make(rec.fetch, (f, FhMax.with(max, vm(
+        ("retries", .int(Int64(records))), ("minDelay", .int(1)), ("factor", .int(1)),
+        ("jitter", .bool(false)), ("sleep", .nat(clock.sleep))))))
+      let res = h.op(FhOpSpec(op: "load"))
+      XCTAssertTrue(res.ok, "expected success after \(records) retries: \(String(describing: res.err))")
+      XCTAssertEqual(f.attempts, records)
+      XCTAssertEqual(f.retries.count, kept)
+      XCTAssertEqual(FhMax.oldest(f.retries, "attempt"), 0 < kept ? .int(2) : .noval)
+    }
+  }
+
   func testRetriesTransientThenSucceeds() {
     if Fh.skipWithout("retry", "netsim") { return }
     let clock = FhClock()
@@ -402,6 +462,50 @@ final class FeatureRetryTest: XCTestCase {
     let res = h.op(FhOpSpec(op: "load"))
     XCTAssertFalse(res.ok, "expected failure")
     XCTAssertEqual(n, 3)
+  }
+
+  func testARefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    if Fh.skipWithout("retry") { return }
+    for code in ["fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted"] {
+      XCTAssertEqual(retried(code), "\(code): 1 sent, 0 records, 0 ms")
+    }
+    for code in ["timeout", "netsim_conn", ""] {
+      XCTAssertEqual(retried(code), "\(code): 3 sent, 2 records, 3 ms")
+    }
+  }
+
+  func testAFingerprintThatIsNoneIsRefusedOnce() throws {
+    if Fh.skipWithout("retry") { return }
+    let clock = FhClock()
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("https://127.0.0.1:1")),
+      ("auth", .map(vm(("active", .bool(false))))), ("tls", .map(vm(("fingerprint", .string("none"))))),
+      ("feature", .map(vm(("retry", .map(vm(("active", .bool(true)), ("sleep", .nat(clock.sleep)))))))))))
+    let ctx = client.getUtility().makeContext(["opname": "load"], client.getRootCtx())
+    var code = "answered"
+    do {
+      _ = try client.getUtility().fetcher(ctx, "https://127.0.0.1:1/w",
+        vm(("method", .string("GET")), ("headers", .map(VMap()))))
+    } catch let err as ProjectNameError {
+      code = err.code
+    }
+    XCTAssertEqual("\(code) after \(clock.t) ms", "fetch_tls after 0 ms")
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private func retried(_ code: String) -> String {
+    let clock = FhClock()
+    let rf = RetryFeature()
+    var n = 0
+    let server: FetcherFunc = { ctx, _, _ in
+      n += 1
+      if code.isEmpty { throw NSError(domain: "test", code: 1) }
+      throw ctx.makeError(code, "no answer")
+    }
+    let h = Fh.make(server, (rf, vm(
+      ("retries", .int(2)), ("minDelay", .int(1)), ("jitter", .bool(false)),
+      ("sleep", .nat(clock.sleep)))))
+    XCTAssertFalse(h.op(FhOpSpec(op: "load")).ok, "expected failure")
+    return "\(code): \(n) sent, \(rf.retries.count) records, \(clock.t) ms"
   }
 
   func testTheRecordMasksASecretItsErrorQuotes() {
@@ -724,6 +828,182 @@ final class FeatureCacheTest: XCTestCase {
     XCTAssertEqual(rec.calls.count, 2)
   }
 
+  private func shown(_ data: Value) -> String { jsonify(data, indent: 0) }
+
+  // Changes an answer where a later one would show it: at its top and below it.
+  private func change(_ data: Value) {
+    let seen = data.asMap
+    seen?.entries["list"]?.asList?.items[1].asMap?.entries["deep"] = .string("changed")
+    seen?.entries["id"] = .string("changed")
+  }
+
+  private func readBody(_ res: Value) -> Value {
+    guard let read = gp(res, "json").asNative as? NativeCall0 else { return .noval }
+    return read()
+  }
+
+  func testEachAnswerHasABodyOfItsOwn() {
+    if Fh.skipWithout("cache") { return }
+    let text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5,"
+      + "\"none\":null,\"empty\":[],\"bare\":{}}"
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Fh.texted(text) }
+    let f = CacheFeature()
+    let h = Fh.make(rec.fetch, (f, vm(("ttl", .int(10000)))))
+    let load = { () -> FhOpResult in h.op(FhOpSpec(op: "load", path: "/w/1")) }
+    let miss = load()
+    let hit = load()
+    for answer in [miss, hit] {
+      XCTAssertEqual(shown(answer.data), text)
+      change(answer.data)
+      XCTAssertEqual(shown(load().data), text)
+    }
+    XCTAssertEqual(rec.calls.count, 1)
+    XCTAssertEqual(hit.ctx?.response?.body.asString, text)
+    // An entry counts the values it holds beside its text.
+    XCTAssertEqual(f.size, text.utf8.count)
+  }
+
+  // Read from its text, each number would be an int.
+  func testValuesComeBackAsTheTransportGaveThem() {
+    if Fh.skipWithout("cache") { return }
+    let made = { () -> Value in
+      mapv(("id", .string("w1")), ("moons", .double(3)),
+        ("list", .list([.int(1), mapv(("deep", .bool(true)))])))
+    }
+    let want = shown(made())
+    for text in ["not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}"] {
+      let seed = made()
+      let rec = FhRecorder()
+      rec.reply = { _, _ in
+        let res = Fh.response(200, seed, nil)
+        res.asMap?.entries["body"] = .string(text)
+        return res
+      }
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))))
+      let load = { () -> Value in h.op(FhOpSpec(op: "load", path: "/w/1")).data }
+      for _ in 0..<2 {
+        let seen = load()
+        XCTAssertEqual(shown(seen), want)
+        XCTAssertTrue(gp(seen, "moons").isDouble, "a number changed its kind, beside " + text)
+        change(seen)
+        XCTAssertEqual(shown(seed), want, "a change reached the transport's own value")
+      }
+      seed.asMap?.entries["id"] = .string("theirs")
+      XCTAssertEqual(shown(load()), want, "the entry holds the transport's own value")
+      XCTAssertEqual(rec.calls.count, 1)
+    }
+  }
+
+  func testKeepsWhatAWrapperBeneathItChanged() {
+    if Fh.skipWithout("cache") { return }
+    let ours = "{\"id\":\"w1\",\"name\":\"ours\"}"
+    for inPlace in [true, false] {
+      let how = inPlace ? "in place" : "its own json"
+      let rec = FhRecorder()
+      rec.reply = { _, _ in
+        let res = Fh.texted("{\"id\":\"w1\",\"name\":\"theirs\"}")
+        if inPlace {
+          self.readBody(res).asMap?.entries["name"] = .string("ours")
+        } else {
+          let own: NativeCall0 = { (try? readJson(ours)) ?? .noval }
+          res.asMap?.entries["json"] = .nat(own)
+        }
+        return res
+      }
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))))
+      for _ in 0..<2 {
+        XCTAssertEqual(shown(h.op(FhOpSpec(op: "load", path: "/w/1")).data), ours, how)
+      }
+      XCTAssertEqual(rec.calls.count, 1, how)
+    }
+  }
+
+  func testHandsOnUnreadWhatItWillNotStore() throws {
+    if Fh.skipWithout("cache") { return }
+    let over = String(repeating: "x", count: 99)
+    let cases: [(what: String, res: Value, reads: Int)] = [
+      ("a text over the bound", Fh.texted("\"" + over + "\""), 0),
+      ("no lifetime", Fh.texted("\"x\"", vm(("cache-control", .string("no-store")))), 0),
+      // How long values are shows only once they are read.
+      ("values over the bound", Fh.response(200, .string(over), nil), 1),
+    ]
+    for (what, res, reads) in cases {
+      let want = readBody(res)
+      var seen = 0
+      let counted: NativeCall0 = {
+        seen += 1
+        return want
+      }
+      res.asMap?.entries["json"] = .nat(counted)
+      let f = CacheFeature()
+      let server: FetcherFunc = { _, _, _ in res }
+      let h = Fh.make(server, (f, vm(("ttl", .int(10000)), ("size", .map(vm(("max", .int(100))))))))
+      let answer = try h.utility.fetcher(
+        h.rootctx, "http://api.test/w/1", vm(("method", .string("GET"))))
+      XCTAssertEqual(seen, reads, what)
+      XCTAssertEqual(readBody(answer), want, what)
+      XCTAssertEqual(f.bypass, 1, what)
+      XCTAssertEqual(f.size, 0, what)
+    }
+  }
+
+  func testBoundsTheTextOfTheStore() {
+    if Fh.skipWithout("cache") { return }
+    let sizes = ["/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101]
+    var calls = 0
+    let server: FetcherFunc = { _, url, _ in
+      calls += 1
+      let size = sizes[String(url.dropFirst("http://api.test".count))] ?? 2
+      return Fh.texted("\"" + String(repeating: "x", count: size - 2) + "\"")
+    }
+    let f = CacheFeature()
+    let h = Fh.make(server, (f, vm(("ttl", .int(10000)), ("size", .map(vm(("max", .int(100))))))))
+    let steps: [(path: String, calls: Int, size: Int)] = [
+      ("/a", 1, 40), ("/b", 2, 80),
+      // The oldest goes, and the two newest stay.
+      ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+      // Longer than the bound by itself: handed on whole, and nothing goes.
+      ("/over", 4, 80), ("/b", 4, 80),
+      ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40),
+    ]
+    for (path, wanted, size) in steps {
+      let data = h.op(FhOpSpec(op: "load", path: path)).data.asString ?? ""
+      XCTAssertEqual(data.count + 2, sizes[path], path)
+      XCTAssertEqual(calls, wanted, path)
+      XCTAssertEqual(f.size, size, path)
+    }
+    XCTAssertEqual(f.bypass, 1)
+  }
+
+  func testAnEntryGivesItsTextBack() {
+    if Fh.skipWithout("cache") { return }
+    let clock = FhClock()
+    let rec = FhRecorder()
+    rec.reply = { n, _ in
+      n == 9 ? Fh.response(500, .noval, nil) : Fh.texted("\"" + String(n) + "\"")
+    }
+    let f = CacheFeature()
+    let h = Fh.make(rec.fetch, (f, vm(
+      ("ttl", .int(10000)), ("max", .int(2)), ("now", .nat(clock.now)))))
+    let steps: [(op: String, path: String, wait: Int, size: Int)] = [
+      ("load", "/a", 0, 3),
+      ("load", "/a", 20000, 3),  // replaces the expired one
+      ("load", "/b", 0, 6),
+      ("load", "/c", 0, 6),  // evicts /a
+      ("update", "/b", 0, 3),
+      ("update", "/c", 0, 0),
+      ("load", "/d", 0, 3),
+      ("load", "/e", 20000, 6),
+      ("load", "/d", 0, 3),  // expired, and the read then failed
+    ]
+    for (op, path, wait, size) in steps {
+      clock.advance(wait)
+      _ = h.op(FhOpSpec(op: op, path: path))
+      XCTAssertEqual(f.size, size, op + " " + path)
+    }
+  }
+
   func testKeysOnRequestHeaders() {
     if Fh.skipWithout("cache") { return }
     let rec = FhRecorder()
@@ -733,6 +1013,43 @@ final class FeatureCacheTest: XCTestCase {
     XCTAssertEqual(rec.calls.count, 2, "a second tenant was served the first tenant's entry")
     _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: vm(("x-tenant", .string("tenant-b")))))
     XCTAssertEqual(rec.calls.count, 2, "the same headers did not share an entry")
+  }
+
+  func testAHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    if Fh.skipWithout("cache", "clienttrack", "telemetry") { return }
+    // Each writer, under names of its own as well, and a header of the caller's.
+    let cases: [(BaseFeature, VMap, String)] = [
+      (ClienttrackFeature(), vm(), "X-Client-Id"),
+      (ClienttrackFeature(), vm(("request", .string("X-Call"))), "X-Request-Id"),
+      (TelemetryFeature(), vm(), "X-Mine"),
+      (TelemetryFeature(),
+       vm(("trace", .string("X-A")), ("span", .string("X-B")), ("parent", .string("X-C"))),
+       "traceparent"),
+    ]
+    for (writer, names, own) in cases {
+      let rec = FhRecorder()
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))),
+                      (writer, vm(("headers", .map(names)))))
+      var sent: [Int] = []
+      for mine in ["", "", "a", "b", "b"] {
+        let headers = VMap()
+        if "" != mine { headers.entries[own] = .string(mine) }
+        _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: headers))
+        sent.append(rec.calls.count)
+      }
+      XCTAssertEqual(sent, [1, 1, 2, 3, 3], "beside " + own)
+    }
+  }
+
+  func testIdempotencyKeysKeepTwoEqualWritesApart() {
+    if Fh.skipWithout("cache", "idempotency") { return }
+    let rec = FhRecorder()
+    let h = Fh.make(rec.fetch,
+                    (CacheFeature(), vm(("methods", .list(VList([.string("GET"), .string("POST")]))))),
+                    (IdempotencyFeature(), nil))
+    _ = h.op(FhOpSpec(op: "create", path: "/w"))
+    _ = h.op(FhOpSpec(op: "create", path: "/w"))
+    XCTAssertEqual(rec.calls.count, 2, "the second write was served from the cache")
   }
 
   func testAWriteDropsItsCollection() {
@@ -959,6 +1276,21 @@ final class FeatureSensitiveNamesTest: XCTestCase {
 // --- telemetry ---------------------------------------------------------------
 
 final class FeatureTelemetryTest: XCTestCase {
+  func testKeepsTheLastMaxSpans() {
+    if Fh.skipWithout("telemetry") { return }
+    for (records, kept, max) in FhMax.cases {
+      var exported = 0
+      let exporter: (VMap) -> Void = { _ in exported += 1 }
+      let f = TelemetryFeature()
+      let h = Fh.make(nil, (f, FhMax.with(max, vm(("exporter", .nat(exporter))))))
+      for n in 1...records { _ = h.op(FhOpSpec(entity: "w" + String(n), op: "load")) }
+      XCTAssertEqual(exported, records)
+      XCTAssertEqual(f.spans.count, kept)
+      XCTAssertEqual(f.activeSpans, 0)
+      XCTAssertEqual(FhMax.oldest(f.spans, "name"), 0 < kept ? .string("w2.load") : .noval)
+    }
+  }
+
   func testOpensSpansAndPropagatesHeaders() {
     if Fh.skipWithout("telemetry") { return }
     let rec = FhRecorder()
@@ -1415,6 +1747,91 @@ final class FeatureClienttrackTest: XCTestCase {
 // --- paging ------------------------------------------------------------------
 
 final class FeaturePagingTest: XCTestCase {
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves.
+  private static let pagingCases = """
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+    """
+
+  // A point as the generated config writes it.
+  private func pagingPoint(_ c: Value) -> VMap {
+    let transform = vm(("res", .string("`body.items`")))
+    if let page = gp(c, "page").asMap {
+      let parts = VMap()
+      for (part, path) in page.entries { parts.entries[part] = .string("`\(path.asString!)`") }
+      transform.entries["page"] = .map(parts)
+    }
+    let query: [Value] = (gp(c, "query").asList?.items ?? []).map {
+      mapv(("name", $0), ("orig", $0), ("kind", .string("query")))
+    }
+    let point = vm(("kind", .string("http")), ("method", .string("GET")),
+      ("args", mapv(("query", .list(query)))), ("transform", .map(transform)))
+    let fields = gp(c, "fields")
+    if !isNil(fields) {
+      point.entries["method"] = .string("POST")
+      point.entries["fields"] = fields
+    }
+    return point
+  }
+
+  func testFollowsWhatTheConfigSays() throws {
+    if Fh.skipWithout("paging") { return }
+    for c in try JSON.parse(FeaturePagingTest.pagingCases).asList!.items {
+      let name = gp(c, "name").asString!
+      let rec = FhRecorder()
+      rec.reply = { _, _ in Fh.response(200, gp(c, "res"), gp(c, "headers").asMap) }
+      let h = Fh.make(rec.fetch, (PagingFeature(), gp(c, "options").asMap))
+      let pg = VMap()
+      for (n, url) in gp(c, "urls").asList!.items.enumerated() {
+        let point = pagingPoint(c)
+        _ = h.op(FhOpSpec(op: "list", method: point.entries["method"]!.asString!, path: "/w",
+          point: point, body: clone(gp(c, "body")), ctrl: vm(("paging", .map(pg)))))
+        XCTAssertEqual(rec.url(n), "http://api.test" + url.asString!, name)
+        if let bodies = gp(c, "bodies").asList?.items {
+          let sent = try JSON.parse(rec.fetchdef(n).entries["body"]!.asString!)
+          XCTAssertEqual(sent, bodies[n], name)
+        }
+        if 0 == n {
+          for (part, want) in gp(c, "paging").asMap!.entries {
+            let got = gp(pg, part)
+            XCTAssertTrue(isNil(want) ? isNil(got) : want == got, "\(name): \(part) is \(got)")
+          }
+        }
+      }
+    }
+  }
+
   func testStampsPageLimitAndReadsHeaders() {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()

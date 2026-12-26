@@ -1340,8 +1340,11 @@ class ProjectNameTransferTest < Minitest::Test
     assert_equal 307, res["status"]
   end
 
+  # With retry on, where this SDK carries it: it repeats no refusal.
   def test_o3_an_upload_never_follows_to_another_origin
-    ctx, utility = ctx_for
+    feature = ProjectNameConfig.shared_config["feature"] || {}
+    retrying = feature.key?("retry") ? { "retry" => { "active" => true, "delay" => { "min" => 1 } } } : {}
+    ctx, utility = ctx_for({}, { "feature" => retrying })
     [fetchdef("PUT", { "direction" => "write" }, "UP"),
       fetchdef("PUT", { "direction" => "write" }, StringIO.new("UP")),
       fetchdef("PUT", { "direction" => "read" }, "UP")].each do |defn|

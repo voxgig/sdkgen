@@ -402,6 +402,13 @@ describe('feature:test parity', () => {
         target + ': the mock no longer reads entity.id.field (' + rel + ')')
     })
 
+    test(target + ': a record carries the parameter its own route names', () => {
+      const src = Fs.readFileSync(Path.join(TM, target, rel), 'utf8')
+      const read = (src.match(/own[-_]?id[-_]?fields/gi) || []).length
+      ok(3 <= read && /route[-_]?id[-_]?field/i.test(src), target + ': a seed and a create no longer ' +
+        'both read the route\'s own parameter (' + rel + ', ' + read + ' mentions)')
+    })
+
     test(target + ': a number is matched by its text as well', () => {
       ok(TEXT.test(Fs.readFileSync(Path.join(TM, target, rel), 'utf8')),
         target + ': the mock no longer finds a record by a numeric id (' + rel + ')')

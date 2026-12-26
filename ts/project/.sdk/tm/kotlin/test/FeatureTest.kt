@@ -43,6 +43,7 @@ import KOTLINPACKAGE.feature.TimeoutFeature
 import KOTLINPACKAGE.feature.ValidateFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhClock
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhHarness
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhOpResult
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhOpSpec
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhRecorder
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
@@ -53,6 +54,9 @@ import KOTLINPACKAGE.sdktest.FeatureHarness.fhMakeWith
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhOp
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
+import KOTLINPACKAGE.sdktest.FeatureHarness.fhTexted
+import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.struct.Struct
 
 @Suppress("UNCHECKED_CAST")
 class FeatureTest {
@@ -65,6 +69,20 @@ class FeatureTest {
 
   private fun sleepFn(clock: FhClock): IntConsumer = IntConsumer { clock.sleep(it) }
   private fun nowFn(clock: FhClock): LongSupplier = LongSupplier { clock.now() }
+
+  // What a feature that lists its records on the client keeps of them. The
+  // default keeps a thousand.
+  private val maxCases: List<Triple<Int, Int, Map<String, Any?>>> = listOf(
+    Triple(3, 2, mapOf("max" to 2)), Triple(3, 0, mapOf("max" to 0)), Triple(1001, 1000, mapOf()))
+
+  // A private field of a feature, or of what one holds.
+  private fun held(of: Any, name: String): Any? {
+    val field = of.javaClass.getDeclaredField(name)
+    field.isAccessible = true
+    return field.get(of)
+  }
+
+  private fun dataOf(res: FhOpResult): MutableMap<String, Any?> = res.data as MutableMap<String, Any?>
 
   // --- netsim -----------------------------------------------------------------
 
@@ -192,6 +210,20 @@ class FeatureTest {
   }
 
   @Test
+  fun netsim_keepsTheLastMaxRecords() {
+    assumeFeatures("netsim")
+    for ((records, kept, options) in maxCases) {
+      val f = NetsimFeature()
+      val given = fhMap("errorTimes", 1, "failTimes", 2)
+      given.putAll(options)
+      val h = fhMake(null, fhF(f, given))
+      repeat(records) { h.op(fhOp("load")) }
+      assertEquals(listOf(records, kept), listOf(f.calls, f.applied.size))
+      assertEquals(if (0 < kept) 503 else null, f.applied.firstOrNull()?.get("failStatus"), "the oldest record went first")
+    }
+  }
+
+  @Test
   fun netsim_inactiveDoesNotWrap() {
     assumeFeatures("netsim")
     val f = NetsimFeature()
@@ -233,6 +265,22 @@ class FeatureTest {
   }
 
   @Test
+  fun retry_keepsTheLastMaxRecords() {
+    assumeFeatures("retry")
+    for ((records, kept, options) in maxCases) {
+      val rec = FhRecorder()
+      rec.reply = { n, _ -> fhResponse(if (n <= records) 503 else 200, fhMap(), null) }
+      val f = RetryFeature()
+      val given = fhMap("retries", records, "minDelay", 1, "factor", 1, "jitter", false, "sleep", sleepFn(FhClock()))
+      given.putAll(options)
+      val h = fhMake(rec::fetch, fhF(f, given))
+      assertTrue(h.op(fhOp("load")).ok, "expected success after $records retries")
+      assertEquals(listOf(records, kept), listOf(f.attempts, f.retries.size))
+      assertEquals(if (0 < kept) 2 else null, f.retries.firstOrNull()?.get("attempt"), "the oldest record went first")
+    }
+  }
+
+  @Test
   fun retry_doesNotRetryNonRetryableStatus() {
     assumeFeatures("retry")
     val rec = FhRecorder()
@@ -254,6 +302,47 @@ class FeatureTest {
     val res = h.op(fhOp("load"))
     assertFalse(res.ok, "expected failure")
     assertEquals(3, n[0], "expected 3 attempts")
+  }
+
+  @Test
+  fun retry_aRefusalOfTheSdksOwnIsNotRepeatedAFailureIs() {
+    assumeFeatures("retry")
+    for (code in listOf("fetch_getonly_block", "fetch_tls", "hmac_secret", "request_aborted")) {
+      assertEquals("$code: 1 sent, 0 records, 0 ms", retried(code))
+    }
+    for (code in listOf("timeout", "netsim_conn", null)) {
+      assertEquals("$code: 3 sent, 2 records, 3 ms", retried(code))
+    }
+  }
+
+  // What a call with retry on does where the transport fails with `code`.
+  private fun retried(code: String?): String {
+    val clock = FhClock()
+    val rf = RetryFeature()
+    val n = intArrayOf(0)
+    val h = fhMake(
+      { ctx, _, _ ->
+        n[0]++
+        throw if (null == code) IllegalStateException("no answer") else ctx.makeError(code, "no answer")
+      },
+      fhF(rf, fhMap("retries", 2, "minDelay", 1, "jitter", false, "sleep", sleepFn(clock))),
+    )
+    assertFalse(h.op(fhOp("load")).ok, "expected failure")
+    return "$code: ${n[0]} sent, ${rf.retries.size} records, ${clock.t} ms"
+  }
+
+  @Test
+  fun retry_aFingerprintThatIsNoneIsRefusedOnce() {
+    assumeFeatures("retry")
+    val clock = FhClock()
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "https://127.0.0.1:1",
+      "auth", mapOf("active" to false), "tls", fhMap("fingerprint", "none"),
+      "feature", fhMap("retry", fhMap("active", true, "sleep", sleepFn(clock))))))
+    val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
+    val err = org.junit.jupiter.api.Assertions.assertThrows(KOTLINPACKAGE.core.SdkError::class.java) {
+      ctx.utility!!.fetcher(ctx, "https://127.0.0.1:1/w", fhMap("method", "GET", "headers", fhMap()))
+    }
+    assertEquals("fetch_tls after 0 ms", err.code + " after " + clock.t + " ms")
   }
 
   @Test
@@ -558,6 +647,157 @@ class FeatureTest {
   }
 
   @Test
+  fun cache_eachAnswerHasABodyOfItsOwn() {
+    assumeFeatures("cache")
+    val text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5," +
+      "\"none\":null,\"empty\":[],\"bare\":{}}"
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhTexted(text) }
+    val f = CacheFeature()
+    val h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)))
+    val miss = h.op(fhOp("load").path("/w/1"))
+    val hit = h.op(fhOp("load").path("/w/1"))
+    for (answer in listOf(miss, hit)) {
+      val seen = dataOf(answer)
+      assertEquals(Json.parse(text), seen)
+      ((seen["list"] as List<Any?>)[1] as MutableMap<String, Any?>)["deep"] = "changed"
+      seen["id"] = "changed"
+      assertEquals(text, Struct.jsonify(h.op(fhOp("load").path("/w/1")).data, fhMap("indent", 0)),
+        "a change to one answer reached a later one")
+    }
+    assertEquals(1, rec.calls.size)
+    assertEquals(text, hit.ctx?.response?.body)
+    for (entry in (held(f, "store") as Map<String, Any>).values) {
+      assertNull(held(held(entry, "snapshot")!!, "data"), "the entry holds a parsed body beside the text")
+      assertEquals(text.length.toLong(), held(entry, "size"))
+    }
+  }
+
+  // Read from its text, each number would be a Long.
+  @Test
+  fun cache_valuesComeBackAsTheTransportGaveThem() {
+    assumeFeatures("cache")
+    val made = { fhMap("id", "w1", "moons", 3, "list", mutableListOf<Any?>(1, fhMap("deep", true))) }
+    for (text in listOf("not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}")) {
+      val seed = made()
+      val rec = FhRecorder()
+      rec.reply = { _, _ ->
+        val res = fhResponse(200, seed, null)
+        res["body"] = text
+        res
+      }
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)))
+      for (n in 0..1) {
+        val seen = dataOf(h.op(fhOp("load").path("/w/1")))
+        assertEquals(made(), seen, "answer $n")
+        ((seen["list"] as List<Any?>)[1] as MutableMap<String, Any?>)["deep"] = "changed"
+        seen["id"] = "changed"
+        assertEquals(made(), seed, "a change reached the transport's own value")
+      }
+      seed["id"] = "theirs"
+      assertEquals(made(), h.op(fhOp("load").path("/w/1")).data)
+      assertEquals(1, rec.calls.size)
+    }
+  }
+
+  @Test
+  fun cache_keepsWhatAWrapperBeneathItChanged() {
+    assumeFeatures("cache")
+    val changes = mapOf<String, (MutableMap<String, Any?>) -> Unit>(
+      "in place" to { res -> ((res["json"] as Supplier<*>).get() as MutableMap<String, Any?>)["name"] = "ours" },
+      "its own json" to { res -> res["json"] = Supplier<Any?> { fhMap("id", "w1", "name", "ours") } },
+    )
+    for ((how, change) in changes) {
+      val rec = FhRecorder()
+      rec.reply = { _, _ ->
+        val res = fhTexted("{\"id\":\"w1\",\"name\":\"theirs\"}")
+        change(res)
+        res
+      }
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)))
+      for (n in 0..1) {
+        assertEquals(fhMap("id", "w1", "name", "ours"), h.op(fhOp("load").path("/w/1")).data, "$how: answer $n")
+      }
+      assertEquals(1, rec.calls.size, how)
+    }
+  }
+
+  @Test
+  fun cache_handsOnUnreadWhatItWillNotStore() {
+    assumeFeatures("cache")
+    val over = "x".repeat(99)
+    val cases = listOf(
+      Triple("a text over the bound", fhTexted("\"$over\""), 0),
+      Triple("no lifetime", fhTexted("\"x\"", mapOf("cache-control" to "no-store")), 0),
+      // How long values are shows only once they are read.
+      Triple("values over the bound", fhResponse(200, over, null), 1),
+    )
+    for ((what, res, reads) in cases) {
+      val want = (res["json"] as Supplier<*>).get()
+      var seen = 0
+      res["json"] = Supplier<Any?> { seen++; want }
+      val f = CacheFeature()
+      val h = fhMake({ _, _, _ -> res }, fhF(f, fhMap("ttl", 10000, "size", fhMap("max", 100))))
+      val out = h.utility.fetcher(h.rootctx, "http://api.test/w/1", fhMap("method", "GET")) as Map<String, Any?>
+      assertEquals(reads, seen, "times the json was read: $what")
+      assertEquals(want, (out["json"] as Supplier<*>).get(), what)
+      assertEquals(1, f.bypass, what)
+      assertEquals(0, (held(f, "store") as Map<*, *>).size, what)
+    }
+  }
+
+  @Test
+  fun cache_boundsTheTextOfTheStore() {
+    assumeFeatures("cache")
+    val sizes = mapOf("/a" to 40, "/b" to 40, "/c" to 40, "/large" to 90, "/over" to 101)
+    var calls = 0
+    val f = CacheFeature()
+    val h = fhMake({ _, url, _ ->
+      calls++
+      fhTexted("\"" + "x".repeat(sizes[url.replace("http://api.test", "")]!! - 2) + "\"")
+    }, fhF(f, fhMap("ttl", 10000, "size", fhMap("max", 100))))
+    val steps = listOf(
+      Triple("/a", 1, 40L), Triple("/b", 2, 80L),
+      // The oldest goes, and the two newest stay.
+      Triple("/c", 3, 80L), Triple("/b", 3, 80L), Triple("/c", 3, 80L),
+      // Longer than the bound by itself: handed on whole, and nothing goes.
+      Triple("/over", 4, 80L), Triple("/b", 4, 80L),
+      Triple("/large", 5, 90L), Triple("/large", 5, 90L), Triple("/b", 6, 40L),
+    )
+    for ((n, step) in steps.withIndex()) {
+      val (path, wanted, total) = step
+      val data = h.op(fhOp("load").path(path)).data as String
+      assertEquals(sizes[path]!! - 2, data.length, "read $n")
+      assertEquals(listOf<Any?>(wanted, total), listOf(calls, held(f, "size")), "calls and total after read $n, $path")
+    }
+    assertEquals(1, f.bypass)
+  }
+
+  @Test
+  fun cache_anEntryGivesItsTextBack() {
+    assumeFeatures("cache")
+    val clock = FhClock()
+    val rec = FhRecorder()
+    rec.reply = { n, _ -> if (9 == n) fhResponse(500, null, null) else fhTexted("\"$n\"") }
+    val f = CacheFeature()
+    val h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000, "max", 2, "now", nowFn(clock))))
+    fun step(op: String, path: String, wait: Int, total: Long) {
+      clock.advance(wait)
+      h.op(fhOp(op).path(path))
+      assertEquals(total, held(f, "size"), "$op $path")
+    }
+    step("load", "/a", 0, 3)
+    step("load", "/a", 20000, 3) // replaces the expired one
+    step("load", "/b", 0, 6)
+    step("load", "/c", 0, 6) // evicts /a
+    step("update", "/b", 0, 3)
+    step("update", "/c", 0, 0)
+    step("load", "/d", 0, 3)
+    step("load", "/e", 20000, 6)
+    step("load", "/d", 0, 3) // expired, and the read then failed
+  }
+
+  @Test
   fun cache_aBodyThatDeclaresAnotherTypeThanJsonPassesByUnread() {
     assumeFeatures("cache")
     val sent = mutableListOf<MutableMap<String, Any?>>()
@@ -613,6 +853,41 @@ class FeatureTest {
     assertEquals(2, rec.calls.size, "a second tenant was served the first tenant's entry")
     h.op(fhOp("load").path("/w/1").headers(fhMap("x-tenant", "tenant-b")))
     assertEquals(2, rec.calls.size, "the same headers did not share an entry")
+  }
+
+  @Test
+  fun cache_aHeaderWrittenAnewForEachCallStaysOutOfTheKey() {
+    assumeFeatures("cache", "clienttrack", "telemetry")
+    // Each writer, under names of its own as well, and a header of the caller's.
+    val cases = listOf(
+      fhF(ClienttrackFeature(), fhMap()) to "X-Client-Id",
+      fhF(ClienttrackFeature(), fhMap("headers", fhMap("request", "X-Call"))) to "X-Request-Id",
+      fhF(TelemetryFeature(), fhMap()) to "X-Mine",
+      fhF(TelemetryFeature(),
+        fhMap("headers", fhMap("trace", "X-A", "span", "X-B", "parent", "X-C"))) to "traceparent",
+    )
+    for ((i, case) in cases.withIndex()) {
+      val (writer, own) = case
+      val rec = FhRecorder()
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)), writer)
+      val sent = listOf(null, null, "a", "b", "b").map { mine ->
+        h.op(fhOp("load").path("/w/1").headers(if (mine == null) fhMap() else fhMap(own, mine)))
+        rec.calls.size
+      }
+      assertEquals(listOf(1, 1, 2, 3, 3), sent, "case $i, beside $own")
+    }
+  }
+
+  @Test
+  fun cache_idempotencyKeysKeepTwoEqualWritesApart() {
+    assumeFeatures("cache", "idempotency")
+    val rec = FhRecorder()
+    val h = fhMake(rec::fetch,
+      fhF(CacheFeature(), fhMap("methods", listOf("GET", "POST"))),
+      fhF(IdempotencyFeature(), null))
+    h.op(fhOp("create").path("/w"))
+    h.op(fhOp("create").path("/w"))
+    assertEquals(2, rec.calls.size, "the second write was served from the cache")
   }
 
   @Test
@@ -1108,6 +1383,23 @@ class FeatureTest {
   }
 
   @Test
+  fun telemetry_keepsTheLastMaxSpans() {
+    assumeFeatures("telemetry")
+    for ((records, kept, options) in maxCases) {
+      var exported = 0
+      val f = TelemetryFeature()
+      val given = fhMap("exporter", Consumer<MutableMap<String, Any?>> { exported++ })
+      given.putAll(options)
+      val h = fhMake(null, fhF(f, given))
+      for (n in 1..records) {
+        h.op(fhOp("load").entity("w$n"))
+      }
+      assertEquals(listOf(records, kept, 0), listOf(exported, f.spans.size, f.activeSpans))
+      assertEquals(if (0 < kept) "w2.load" else null, f.spans.firstOrNull()?.get("name"), "the oldest span went first")
+    }
+  }
+
+  @Test
   fun telemetry_inactiveRecordsNothing() {
     assumeFeatures("telemetry")
     val f = TelemetryFeature()
@@ -1336,6 +1628,87 @@ class FeatureTest {
   }
 
   // --- paging ---------------------------------------------------------------------
+
+  // What the config says of a list's paging, the answer the list gets, the
+  // requests it sends and the record it leaves.
+  private val pagingCases = """
+    [
+      {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": "c2"}},
+        "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+      {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+        "res": {"cursor": "c1", "meta": {"after": ""}},
+        "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+      {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+        "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+        "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+        "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+      {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+        "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+        "bodies": [{"page": 1}, {"page": 2}]},
+      {"name": "a more flag that wins over a cursor",
+        "page": {"cursor": "body.page.end", "more": "body.page.more"},
+        "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+        "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+      {"name": "a total", "page": {"total": "body.meta.count"},
+        "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+      {"name": "a total the header states", "page": {"total": "body.meta.count"},
+        "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+        "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+      {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+        "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+        "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+      {"name": "a route that takes a cursor", "query": ["cursor"],
+        "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+      {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+        "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    ]
+  """
+
+  // A point as the generated config writes it.
+  private fun pagingPoint(c: Map<String, Any?>): MutableMap<String, Any?> {
+    val transform = fhMap("res", "`body.items`")
+    (c["page"] as? Map<String, Any?>)?.let { page ->
+      transform["page"] = page.mapValues { "`${it.value}`" }
+    }
+    val query = (c["query"] as? List<Any?> ?: listOf())
+      .map { fhMap("name", it, "orig", it, "kind", "query") }
+    val point = fhMap("kind", "http", "method", "GET", "args", fhMap("query", query),
+      "transform", transform)
+    if (c["fields"] != null) {
+      point["method"] = "POST"
+      point["fields"] = c["fields"]
+    }
+    return point
+  }
+
+  @Test
+  fun paging_followsWhatTheConfigSays() {
+    assumeFeatures("paging")
+    for (c in Json.parse(pagingCases) as List<Map<String, Any?>>) {
+      val name = c["name"] as String
+      val rec = FhRecorder()
+      rec.reply = { _, _ -> fhResponse(200, c["res"], c["headers"] as? Map<String, Any?>) }
+      val h = fhMake(rec::fetch, fhF(PagingFeature(), c["options"] as? MutableMap<String, Any?>))
+      val pg = linkedMapOf<String, Any?>()
+      for ((n, url) in (c["urls"] as List<Any?>).withIndex()) {
+        val point = pagingPoint(c)
+        val body = (c["body"] as? Map<String, Any?>)?.toMutableMap()
+        h.op(fhOp("list").method(point["method"] as String).path("/w").point(point)
+          .body(body).ctrl(fhMap("paging", pg)))
+        assertEquals("http://api.test$url", rec.url(n), name)
+        (c["bodies"] as? List<Any?>)?.let {
+          assertEquals(it[n], Json.parse(rec.fetchdef(n)["body"] as String), name)
+        }
+        if (0 == n) {
+          for ((part, want) in c["paging"] as Map<String, Any?>) {
+            assertEquals(want.toString(), pg[part].toString(), "$name: $part")
+          }
+        }
+      }
+    }
+  }
 
   @Test
   fun paging_stampsPageLimitAndReadsHeaders() {

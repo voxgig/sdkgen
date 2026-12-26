@@ -4,6 +4,7 @@
 -- Accept header, and `body` (the model's `rb`) for the request body.
 
 local vs = require("utility.struct.struct")
+local json = require("dkjson")
 local ascii = require("utility.ascii")
 
 local M = {}
@@ -17,6 +18,22 @@ M.RAW_BODY = "$body"
 function M.is_json_media(media)
   local m = ascii.lower((tostring(media or ""):match("^[^;]*")):match("^%s*(.-)%s*$"))
   return m == "application/json" or m == "text/json" or m:sub(-5) == "+json"
+end
+
+-- The values of a body's text, and whether it is not JSON. A blank one has no
+-- values.
+---@param text string
+---@return any
+---@return boolean
+function M.read_json(text)
+  if not string.find(text, "%S") then
+    return nil, false
+  end
+  local decoded, pos, err = json.decode(text)
+  if err ~= nil or string.find(text, "%S", pos) then
+    return nil, true
+  end
+  return decoded, false
 end
 
 local TEXT_MEDIA = { "json", "xml", "html", "javascript", "ecmascript", "yaml", "urlencoded", "graphql" }

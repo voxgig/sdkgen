@@ -173,6 +173,10 @@ func (f *NetsimFeature) rand() float64 {
 func (f *NetsimFeature) track(ctx *core.Context, applied map[string]any) {
 	f.mu.Lock()
 	f.Applied = append(f.Applied, applied)
+	max := foptInt(f.options, "max", 1000)
+	for 0 < len(f.Applied) && max < len(f.Applied) {
+		f.Applied = f.Applied[1:]
+	}
 	calls, all := f.Calls, f.Applied
 	f.mu.Unlock()
 	if ctx.Ctrl != nil && ctx.Ctrl.Explain != nil {

@@ -2,6 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isJsonMedia } = require('../../utility/MediaUtility')
+const { jsonify } = require('../../utility/StructUtility')
 
 
 // Response caching for safe (read) requests. Wraps the active transport and
@@ -16,6 +17,7 @@ class CacheFeature extends BaseFeature {
   _client
   _options = {}
   _store = new Map()
+  _size = 0
   _key = undefined
 
 
@@ -29,6 +31,7 @@ class CacheFeature extends BaseFeature {
     }
 
     this._store = new Map()
+    this._size = 0
     this._key = cacheKey()
 
     const self = this
@@ -57,7 +60,7 @@ class CacheFeature extends BaseFeature {
       }
     }
 
-    const key = method + ' ' + url + ' ' + await this._digest(fetchdef && fetchdef.headers)
+    const key = method + ' ' + url + ' ' + await this._digest(ctx, fetchdef && fetchdef.headers)
     const now = this._now()
     const hit = this._store.get(key)
 
@@ -65,6 +68,7 @@ class CacheFeature extends BaseFeature {
       this._track('hit')
       return this._replay(hit.snapshot)
     }
+    this._drop(key)
 
     const res = await inner(ctx, url, fetchdef)
 
@@ -75,7 +79,7 @@ class CacheFeature extends BaseFeature {
     }
 
     if (this._cacheable(res)) {
-      const snapshot = await this._snapshot(res)
+      const { snapshot, data } = await this._snapshot(res)
 
       // A body that is not JSON is not stored, and the replay hands its text
       // on: the operation reports it as it would without the cache.
@@ -86,16 +90,15 @@ class CacheFeature extends BaseFeature {
 
       const ttl = cacheLifetime(snapshot.headers,
         null == this._options.ttl ? 5000 : this._options.ttl)
-      if (ttl <= 0) {
+      const size = (snapshot.reads ? snapshot.text : jsonify(snapshot.data, { indent: 0 })).length
+      if (ttl <= 0 || this._sizeMax() < size) {
         this._track('bypass')
-        return this._replay(snapshot)
+        return this._replay(snapshot, data)
       }
 
-      this._store.delete(key)
-      this._evict()
-      this._store.set(key, { expiry: now + ttl, scope: urlScope(url), snapshot })
+      this._put(key, { expiry: now + ttl, scope: urlScope(url), size, snapshot })
       this._track('miss')
-      return this._replay(snapshot)
+      return this._replay(snapshot, data)
     }
 
     this._track('bypass')
@@ -103,10 +106,11 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  async _digest(headers) {
+  // A header that a feature writes anew for each call is no part of the request.
+  async _digest(ctx, headers) {
     const subtle = globalThis.crypto.subtle
     const mac = await subtle.sign('HMAC', await this._key,
-      new TextEncoder().encode(headerText(headers)))
+      new TextEncoder().encode(headerText(headers, ctx?.out?.percall || [])))
     return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('')
   }
 
@@ -116,7 +120,7 @@ class CacheFeature extends BaseFeature {
     const collection = urlParent(path)
     for (const [key, entry] of this._store) {
       if (scopeUnder(entry.scope, path) || entry.scope === collection) {
-        this._store.delete(key)
+        this._drop(key)
       }
     }
   }
@@ -137,15 +141,19 @@ class CacheFeature extends BaseFeature {
   }
 
 
+  // An entry keeps one form of the body: its text where the transport offers
+  // it, else a copy of the values it handed over. The body beside it is this
+  // answer's own.
   async _snapshot(res) {
+    const reads = 'function' === typeof res.text
     let data = undefined
     let text = undefined
     let unread = undefined
     let failed = false
-    if ('function' === typeof res.text) {
+    if (reads) {
       try {
         text = await res.text()
-        data = '' === text.trim() ? undefined : JSON.parse(text)
+        data = parseBody(text)
       }
       catch (err) {
         // Unread, or not JSON: the replay's text() hands the same failure on.
@@ -153,25 +161,38 @@ class CacheFeature extends BaseFeature {
         unread = null == text ? err : undefined
       }
     }
-    else if ('function' === typeof res.json) {
-      try { data = await res.json() } catch (_e) { data = undefined }
+    else {
+      try { data = await res.json?.() } catch (_e) { }
     }
     const headers = {}
     if (res.headers && 'function' === typeof res.headers.forEach) {
       res.headers.forEach((v, k) => headers[k] = v)
     }
-    return { status: res.status, statusText: res.statusText, data, headers, text, unread, failed }
+    const snapshot = {
+      status: res.status, statusText: res.statusText, headers, reads, text, unread, failed,
+      data: reads ? undefined : copyValue(data),
+    }
+    return { snapshot, data: reads ? data : copyValue(data) }
   }
 
 
-  _replay(snapshot) {
+  // A body of one answer's own.
+  _body(snapshot) {
+    return snapshot.failed ? undefined :
+      snapshot.reads ? parseBody(snapshot.text) : copyValue(snapshot.data)
+  }
+
+
+  // Every read of one answer gives the same body: the one parsed already, or
+  // one made of the entry when first asked for.
+  _replay(snapshot, data) {
     const headers = snapshot.headers || {}
     return {
       status: snapshot.status,
       statusText: snapshot.statusText,
       body: 'not-used',
-      json: async () => snapshot.data,
-      ...(null == snapshot.text && null == snapshot.unread ? {} : {
+      json: async () => data ??= this._body(snapshot),
+      ...(!snapshot.reads ? {} : {
         text: async () => {
           if (null != snapshot.unread) {
             throw snapshot.unread
@@ -189,15 +210,29 @@ class CacheFeature extends BaseFeature {
   }
 
 
-  _evict() {
+  _put(key, entry) {
+    this._drop(key)
     const max = null == this._options.max ? 256 : this._options.max
-    while (this._store.size >= max) {
-      const oldest = this._store.keys().next().value
-      if (null == oldest) {
-        break
-      }
-      this._store.delete(oldest)
+    while (0 < this._store.size &&
+      (max <= this._store.size || this._sizeMax() < this._size + entry.size)) {
+      this._drop(this._store.keys().next().value)
     }
+    this._store.set(key, entry)
+    this._size += entry.size
+  }
+
+
+  _drop(key) {
+    const entry = this._store.get(key)
+    if (null != entry) {
+      this._store.delete(key)
+      this._size -= entry.size
+    }
+  }
+
+
+  _sizeMax() {
+    return this._options.size?.max ?? 33554432
   }
 
 
@@ -234,10 +269,10 @@ function cacheKey() {
 }
 
 
-function headerText(headers) {
+function headerText(headers, percall) {
   const pairs = []
   for (const name of Object.keys(headers || {})) {
-    if (null != headers[name]) {
+    if (null != headers[name] && !percall.includes(name)) {
       pairs.push([name.toLowerCase(), String(headers[name])])
     }
   }
@@ -267,6 +302,22 @@ function cacheLifetime(headers, ttl) {
     }
   }
   return life
+}
+
+
+function parseBody(text) {
+  return '' === text.trim() ? undefined : JSON.parse(text)
+}
+
+
+// Plain objects and lists are copied; any other value is handed on as it came.
+function copyValue(val) {
+  if (Array.isArray(val)) {
+    return val.map((sub) => copyValue(sub))
+  }
+  const proto = null == val || 'object' !== typeof val ? undefined : Object.getPrototypeOf(val)
+  return null === proto || 'Object' === proto?.constructor?.name ?
+    Object.fromEntries(Object.entries(val).map(([key, sub]) => [key, copyValue(sub)])) : val
 }
 
 

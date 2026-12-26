@@ -137,8 +137,11 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
         @client.instance_variable_set(:@_netsim, kept)
       end
       kept["calls"] += 1
-      kept["applied"] << applied
-      { "calls" => kept["calls"], "applied" => kept["applied"].dup }
+      records = kept["applied"]
+      records << applied
+      max = @options["max"].nil? ? 1000 : @options["max"]
+      records.shift while !records.empty? && records.length > max
+      { "calls" => kept["calls"], "applied" => records.dup }
     end
     if ctx.ctrl && ctx.ctrl.explain
       ctx.ctrl.explain["netsim"] = seen

@@ -79,8 +79,15 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
     spent
   end
 
+  # The SDK's own refusals: another attempt would be refused the same way.
+  REFUSED = %w[
+    binary_redirect_refused binary_source_refused binary_source_spent
+    fetch_getonly_block fetch_invalid fetch_mode_block fetch_test_block fetch_tls
+    hmac_body hmac_credential hmac_secret request_aborted
+  ].freeze
+
   def _retryable(res, err)
-    return true unless err.nil?
+    return !(err.respond_to?(:code) && REFUSED.include?(err.code)) unless err.nil?
     return true if res.nil?
     status = res.is_a?(Hash) ? res["status"] : nil
     return false unless status.is_a?(Numeric)
@@ -142,7 +149,10 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
         @client.instance_variable_set(:@_retry, track)
       end
       track["attempts"] += 1
-      track["retries"] << retried
+      retries = track["retries"]
+      retries << retried
+      max = @options["max"].nil? ? 1000 : @options["max"]
+      retries.shift while !retries.empty? && retries.length > max
     end
   end
 end

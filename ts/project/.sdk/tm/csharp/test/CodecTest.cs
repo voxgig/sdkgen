@@ -1267,6 +1267,9 @@ public class CodecTest
             Assert.Equal(0, leaked);
         }
 
+        // Where this SDK carries it, retry is on: it repeats no refusal.
+        var carried = Config().GetValueOrDefault("feature") as Dictionary<string, object?>;
+        var retrying = null != carried && null != carried.GetValueOrDefault("retry");
         ProjectNameSDK? last = null;
         ProjectNameEntityBase Entity(MethodInfo accessor, Dictionary<string, object?> point, string want,
             List<object?>? hosts = null)
@@ -1279,13 +1282,20 @@ public class CodecTest
                 ["authorization"] = "Bearer " + OriginSecret,
                 ["x-want"] = want,
             };
-            if (hosts != null)
+            var feature = new Dictionary<string, object?>();
+            if (retrying)
             {
-                options["feature"] = new Dictionary<string, object?>
+                feature["retry"] = new Dictionary<string, object?>
                 {
-                    ["binary"] = new Dictionary<string, object?> { ["hosts"] = hosts },
+                    ["active"] = true,
+                    ["delay"] = new Dictionary<string, object?> { ["min"] = 1 },
                 };
             }
+            if (hosts != null)
+            {
+                feature["binary"] = new Dictionary<string, object?> { ["hosts"] = hosts };
+            }
+            options["feature"] = feature;
             last = new ProjectNameSDK(TestRunner.AtPath(TestRunner.Signed(options)));
             var ent = (ProjectNameEntityBase)accessor.Invoke(last, new object?[] { null })!;
             ent.Data(Params(point));

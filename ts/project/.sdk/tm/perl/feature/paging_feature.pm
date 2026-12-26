@@ -74,24 +74,22 @@ sub PreRequest {
   }
 
   if (defined $paging->{cursor}) {
-    $spec->{query}{$cursor_param} = $paging->{cursor};
+    _place($ctx, $cursor_param)->{$cursor_param} = $paging->{cursor};
   }
   elsif (defined $paging->{next} && !ref $paging->{next}
     && !_foreign($paging->{next}, $spec->{base})) {
     _follow($spec, $paging->{next});
   }
-  elsif (!defined $spec->{query}{$page_param}) {
+  else {
     # A record written back by PreResult holds the page just fetched as
     # "page" and the one to fetch as "nextPage", so nextPage wins.
-    my $page = defined $paging->{nextPage} ? $paging->{nextPage} : $paging->{page};
-    $spec->{query}{$page_param} = defined $page
-      ? $page
-      : (defined $self->{options}{startPage} ? $self->{options}{startPage} : 1);
+    my $page = $paging->{nextPage} // $paging->{page};
+    $page //= $self->{options}{startPage} // 1
+      unless _by_cursor($ctx->{point}, $cursor_param, $page_param);
+    _fill($ctx, $page_param, $page);
   }
 
-  if (defined $self->{options}{limit} && !defined $spec->{query}{$limit_param}) {
-    $spec->{query}{$limit_param} = $self->{options}{limit};
-  }
+  _fill($ctx, $limit_param, $self->{options}{limit});
   return;
 }
 
@@ -144,6 +142,10 @@ sub PreResult {
   my $headers = $result->{headers} || {};
   my $body = $result->{body};
 
+  # The parts of a page the model finds in the answer. Each is read at its
+  # path alone, and the others under their usual names in the body.
+  my $form = _form($ctx->{point});
+
   my $paging = {
     'page' => $self->_num($self->_header($headers, 'x-page')),
     'totalCount' => $self->_num($self->_header($headers, 'x-total-count')),
@@ -153,6 +155,7 @@ sub PreResult {
     'foreign' => undef,
     'hasMore' => 0,
   };
+  $paging->{totalCount} //= $self->_num(_mark(_at($result, $form->{total})));
 
   # Link: <...>; rel="next"
   my $link = $self->_header($headers, 'link');
@@ -195,37 +198,43 @@ sub PreResult {
     }
   }
 
+  my $mode = $self->{options}{next} // 'auto';
+  my $next = _mark(_at($result, $form->{next}));
+  $paging->{ _is_link($next, $mode) ? 'next' : 'cursor' } = $next if defined $next;
+  $paging->{cursor} = _mark(_at($result, $form->{cursor})) if defined $form->{cursor};
+  my $more = _at($result, $form->{more});
+  if (ProjectNameHelpers::is_true($more) || ProjectNameHelpers::is_false($more)) {
+    $paging->{hasMore} = ProjectNameHelpers::is_true($more) ? 1 : 0;
+    $explicit_more = 1;
+  }
+
   # Body-level signals; snake_case forms are read first so camelCase wins.
   if (Voxgig::Struct::ismap($body)) {
-    my $bnext = ProjectNameHelpers::gp($body, 'next');
+    my $bnext = defined $form->{next} ? undef : ProjectNameHelpers::gp($body, 'next');
     if (defined $bnext) {
-      if (_is_link($bnext, $self->{options}{next} // 'auto')) {
-        $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext;
+      if (_is_link($bnext, $mode)) {
+        $paging->{next} //= $bnext;
       }
-      else {
+      elsif (!defined $form->{cursor}) {
         $paging->{cursor} = $bnext;
       }
     }
-    my $bsnakecursor = ProjectNameHelpers::gp($body, 'next_cursor');
-    $paging->{cursor} = $bsnakecursor if defined $bsnakecursor;
-    my $bcursor = ProjectNameHelpers::gp($body, 'cursor');
-    $paging->{cursor} = $bcursor if defined $bcursor;
-    my $bnextcursor = ProjectNameHelpers::gp($body, 'nextCursor');
-    $paging->{cursor} = $bnextcursor if defined $bnextcursor;
+    unless (defined $form->{cursor}) {
+      for my $name (qw(next_cursor cursor nextCursor)) {
+        $paging->{cursor} = ProjectNameHelpers::gp($body, $name) // $paging->{cursor};
+      }
+    }
     unless (defined $paging->{nextPage}) {
       my $np = ProjectNameHelpers::gp($body, 'nextPage');
       $np = ProjectNameHelpers::gp($body, 'next_page') unless defined $np;
       $paging->{nextPage} = $np if defined $np && !ref($np);
     }
-    my $bsnakemore = $body->{has_more};
-    if (ProjectNameHelpers::is_true($bsnakemore) || ProjectNameHelpers::is_false($bsnakemore)) {
-      $paging->{hasMore} = ProjectNameHelpers::is_true($bsnakemore) ? 1 : 0;
-      $explicit_more = 1;
-    }
-    my $bhasmore = $body->{hasMore};
-    if (ProjectNameHelpers::is_true($bhasmore) || ProjectNameHelpers::is_false($bhasmore)) {
-      $paging->{hasMore} = ProjectNameHelpers::is_true($bhasmore) ? 1 : 0;
-      $explicit_more = 1;
+    for my $name (defined $form->{more} ? () : qw(has_more hasMore)) {
+      my $bmore = $body->{$name};
+      if (ProjectNameHelpers::is_true($bmore) || ProjectNameHelpers::is_false($bmore)) {
+        $paging->{hasMore} = ProjectNameHelpers::is_true($bmore) ? 1 : 0;
+        $explicit_more = 1;
+      }
     }
   }
 
@@ -270,6 +279,69 @@ sub PreResult {
 
   $self->{client}{_paging} = { 'last' => $paging };
   return;
+}
+
+# Where the model says a list on this point puts the parts of a page.
+sub _form {
+  my ($point) = @_;
+  my $form = ProjectNameHelpers::gpath($point, 'transform.page');
+  return Voxgig::Struct::ismap($form) ? $form : {};
+}
+
+# What the answer holds at a path the model writes between backticks.
+sub _at {
+  my ($result, $path) = @_;
+  return undef unless defined $path && !ref $path;
+  $path =~ tr/`//d;
+  return ProjectNameHelpers::gpath(
+    { 'headers' => $result->{headers}, 'body' => $result->{body} }, $path);
+}
+
+# A cursor, a link or a count is text or a number. An empty text is none, as a
+# last page's cursor often is.
+sub _mark {
+  my ($val) = @_;
+  return defined $val && !ref $val && '' ne $val ? $val : undef;
+}
+
+# Where a name travels: in the body where the route's body declares it, else
+# in the query.
+sub _place {
+  my ($ctx, $name) = @_;
+  my $spec = $ctx->{spec};
+  return $spec->{query} unless _in_body($ctx->{point}, $name);
+  $spec->{body} //= {};
+  return Voxgig::Struct::ismap($spec->{body}) ? $spec->{body} : $spec->{query};
+}
+
+sub _fill {
+  my ($ctx, $name, $val) = @_;
+  my $place = _place($ctx, $name);
+  $place->{$name} = $val if defined $val && !defined $place->{$name};
+  return;
+}
+
+sub _in_body {
+  my ($point, $name) = @_;
+  my $fields = ProjectNameHelpers::gp($point, 'fields');
+  return Voxgig::Struct::islist($fields) && (grep { $name eq $_ } @$fields) ? 1 : 0;
+}
+
+sub _declares {
+  my ($point, $name) = @_;
+  my $query = ProjectNameHelpers::gpath($point, 'args.query');
+  for my $arg (Voxgig::Struct::islist($query) ? @$query : ()) {
+    return 1 if grep { $name eq (ProjectNameHelpers::gp($arg, $_) // '') } qw(name orig);
+  }
+  return _in_body($point, $name);
+}
+
+# A route that takes or answers a cursor and declares no page number starts
+# without one, since its server may refuse a parameter it does not declare.
+sub _by_cursor {
+  my ($point, $cursor_param, $page_param) = @_;
+  return !_declares($point, $page_param)
+    && (defined _form($point)->{cursor} || _declares($point, $cursor_param));
 }
 
 my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;

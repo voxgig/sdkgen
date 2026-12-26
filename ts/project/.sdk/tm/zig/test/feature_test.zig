@@ -84,6 +84,26 @@ fn replyStreamNums(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
     return fh.fh_response(200, h.ja(&.{ h.vnum(1), h.vnum(2), h.vnum(3), h.vnum(4), h.vnum(5) }), vnull());
 }
 
+// What a feature that lists its records on the client keeps of them: the
+// records made, those kept, and its max. The default keeps a thousand.
+const MaxCase = struct { records: i64, kept: usize, max: ?i64 };
+
+const max_cases = [_]MaxCase{
+    .{ .records = 3, .kept = 2, .max = 2 },
+    .{ .records = 3, .kept = 0, .max = 0 },
+    .{ .records = 1001, .kept = 1000, .max = null },
+};
+
+fn withMax(max: ?i64, options: Value) Value {
+    if (max) |n| h.setp(options, "max", h.vnum(n));
+    return options;
+}
+
+// What the oldest record the feature still has says under a key.
+fn oldest(records: []const Value, key: []const u8) Value {
+    return if (records.len == 0) vnull() else h.getp(records[0], key);
+}
+
 // small casting helpers keep each test terse.
 fn asNetsim(f: sdk.Feature) *sdk.NetsimFeature {
     return @ptrCast(@alignCast(f.ptr));
@@ -218,6 +238,24 @@ test "feature netsim: a body fault leaves an error answer, an empty one and a re
     try testing.expect(cut.failed);
 }
 
+test "feature netsim: keeps the last max records" {
+    if (!fh.fh_present(&.{"netsim"})) return;
+    for (max_cases) |case| {
+        const f = sdk.NetsimFeature.make();
+        const nf = asNetsim(f);
+        const hh = fh.fh_make(null, &.{.{ .feat = f, .options = withMax(case.max, h.jo(&.{
+            .{ "errorTimes", h.vnum(1) },
+            .{ "failTimes", h.vnum(2) },
+        })) }});
+        var n: i64 = 0;
+        while (n < case.records) : (n += 1) _ = hh.op(.{ .op = "load" });
+        try testing.expect(nf.track.calls == case.records);
+        try testing.expect(nf.track.applied.items.len == case.kept);
+        const want = if (case.kept > 0) h.vnum(503) else vnull();
+        try testing.expect(h.veq(want, oldest(nf.track.applied.items, "failStatus")));
+    }
+}
+
 test "feature netsim: fixed latency then delegate" {
     if (!fh.fh_present(&.{"netsim"})) return;
     const clock = fh.FhClock.new();
@@ -332,6 +370,36 @@ test "feature netsim: inactive does not wrap" {
 // =====================================================================
 // retry
 // =====================================================================
+
+var busy_calls: i64 = 0;
+
+fn replyBusy(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return fh.fh_response(if (n <= busy_calls) 503 else 200, h.omap(), vnull());
+}
+
+test "feature retry: keeps the last max records" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    for (max_cases) |case| {
+        busy_calls = case.records;
+        const clock = fh.FhClock.new();
+        const rec = fh.Recorder.new(replyBusy);
+        const f = sdk.RetryFeature.make();
+        const rf: *sdk.RetryFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = withMax(case.max, h.jo(&.{
+            .{ "retries", h.vnum(case.records) },
+            .{ "minDelay", h.vnum(1) },
+            .{ "factor", h.vnum(1) },
+            .{ "jitter", h.vbool(false) },
+            .{ "sleep", clock.sleep_fn() },
+        })) }});
+        try testing.expect(hh.op(.{ .op = "load" }).ok);
+        const retries = rf.track.retries.array.data.items;
+        try testing.expect(rf.track.attempts == case.records);
+        try testing.expect(retries.len == case.kept);
+        const want = if (case.kept > 0) h.vnum(2) else vnull();
+        try testing.expect(h.veq(want, oldest(retries, "attempt")));
+    }
+}
 
 test "feature retry: retries transient then succeeds" {
     if (!fh.fh_present(&.{ "retry", "netsim" })) return;
@@ -459,6 +527,43 @@ test "feature retry: retries transport error then returns it" {
     const res = hh.op(.{ .op = "load" });
     try testing.expect(!res.ok);
     try testing.expect(srv.n == 3);
+}
+
+// The code replyFailing fails with.
+var failing_code: []const u8 = "";
+
+fn replyFailing(_: i64, ctx: *sdk.Context, _: Value) fh.E!Value {
+    return ctx.fail(failing_code, "no answer");
+}
+
+test "feature retry: a refusal of the SDK's own is not repeated, a failure is" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const cases = [_]struct { code: []const u8, sent: usize, records: usize, ms: i64 }{
+        .{ .code = "fetch_getonly_block", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "fetch_invalid", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "hmac_secret", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "request_aborted", .sent = 1, .records = 0, .ms = 0 },
+        .{ .code = "timeout", .sent = 3, .records = 2, .ms = 3 },
+        .{ .code = "netsim_conn", .sent = 3, .records = 2, .ms = 3 },
+        .{ .code = "custom", .sent = 3, .records = 2, .ms = 3 },
+    };
+    for (cases) |c| {
+        failing_code = c.code;
+        const clock = fh.FhClock.new();
+        const rec = fh.Recorder.new(replyFailing);
+        const f = sdk.RetryFeature.make();
+        const rf: *sdk.RetryFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "retries", h.vnum(2) },
+            .{ "minDelay", h.vnum(1) },
+            .{ "jitter", h.vbool(false) },
+            .{ "sleep", clock.sleep_fn() },
+        }) }});
+        try testing.expectEqualStrings(c.code, fh.fh_err_code(hh.op(.{ .op = "load" }).err));
+        try testing.expectEqual(c.sent, rec.count());
+        try testing.expectEqual(c.records, rf.track.retries.array.data.items.len);
+        try testing.expectEqual(c.ms, clock.t);
+    }
 }
 
 fn replyQuotesSecret(_: i64, ctx: *sdk.Context, _: Value) fh.E!Value {
@@ -729,6 +834,233 @@ fn replyControl(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
     return fh.fh_response(200, h.jo(&.{.{ "ok", h.vbool(true) }}), h.jo(&.{.{ "Cache-Control", h.vstr(cache_control) }}));
 }
 
+var served_text: []const u8 = "";
+
+fn replyText(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return fh.fh_texted(served_text, vnull());
+}
+
+// Changes an answer where a later one would show it: at its top and below it.
+fn change(data: Value) void {
+    const list = h.getp(data, "list");
+    if (list == .array and list.array.data.items.len > 1) {
+        h.setp(list.array.data.items[1], "deep", h.vstr("changed"));
+    }
+    h.setp(data, "id", h.vstr("changed"));
+}
+
+test "feature cache: each answer has a body of its own" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    served_text = "{\"id\":\"w1\",\"list\":[1,{\"deep\":true}],\"whole\":3,\"part\":1.5," ++
+        "\"none\":null,\"empty\":[],\"bare\":{}}";
+    const rec = fh.Recorder.new(replyText);
+    const f = sdk.CacheFeature.make();
+    const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) }});
+    const miss = hh.op(.{ .op = "load", .path = "/w/1" });
+    const hit = hh.op(.{ .op = "load", .path = "/w/1" });
+    for ([_]Value{ miss.data, hit.data }) |data| {
+        try testing.expectEqualStrings(served_text, h.jsonify_compact(data));
+        change(data);
+        const later = hh.op(.{ .op = "load", .path = "/w/1" });
+        try testing.expectEqualStrings(served_text, h.jsonify_compact(later.data));
+    }
+    try testing.expect(rec.count() == 1);
+    try testing.expect(h.veq(hit.ctx.response.?.body, h.vstr(served_text)));
+    // An entry counts the values it holds beside its text.
+    try testing.expect(cf.track.size == served_text.len);
+}
+
+// Read from its text, each number would be an integer.
+fn floatSeed() Value {
+    return h.jo(&.{
+        .{ "id", h.vstr("w1") },
+        .{ "moons", h.vfloat(3.0) },
+        .{ "list", h.ja(&.{ h.vnum(1), h.jo(&.{.{ "deep", h.vbool(true) }}) }) },
+    });
+}
+
+var served_value: Value = .{ .null = {} };
+
+fn replyServed(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return served_value;
+}
+
+test "feature cache: values come back as the transport gave them" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const want = h.jsonify_compact(floatSeed());
+    const texts = [_][]const u8{ "not-used", "{\"id\":\"w1\",\"moons\":3,\"list\":[1,{\"deep\":true}]}" };
+    for (texts) |text| {
+        const seed = floatSeed();
+        served_value = fh.fh_response(200, seed, vnull());
+        h.setp(served_value, "body", h.vstr(text));
+        const rec = fh.Recorder.new(replyServed);
+        const f = sdk.CacheFeature.make();
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) }});
+        for (0..2) |_| {
+            const seen = hh.op(.{ .op = "load", .path = "/w/1" }).data;
+            try testing.expectEqualStrings(want, h.jsonify_compact(seen));
+            try testing.expect(h.getp(seen, "moons") == .float);
+            change(seen);
+            // The transport's own value has none of the change.
+            try testing.expectEqualStrings(want, h.jsonify_compact(seed));
+        }
+        h.setp(seed, "id", h.vstr("theirs"));
+        const later = hh.op(.{ .op = "load", .path = "/w/1" });
+        try testing.expectEqualStrings(want, h.jsonify_compact(later.data));
+        try testing.expect(rec.count() == 1);
+    }
+}
+
+var wraps_in_place = false;
+
+fn replyWrapped(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const res = fh.fh_texted("{\"id\":\"w1\",\"name\":\"theirs\"}", vnull());
+    if (wraps_in_place) {
+        h.setp(h.call_json(h.getp(res, "json")), "name", h.vstr("ours"));
+    } else {
+        h.setp(res, "json", h.json_thunk(h.jo(&.{ .{ "id", h.vstr("w1") }, .{ "name", h.vstr("ours") } })));
+    }
+    return res;
+}
+
+test "feature cache: keeps what a wrapper beneath it changed" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    for ([_]bool{ true, false }) |in_place| {
+        wraps_in_place = in_place;
+        const rec = fh.Recorder.new(replyWrapped);
+        const f = sdk.CacheFeature.make();
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) }});
+        for (0..2) |_| {
+            const seen = hh.op(.{ .op = "load", .path = "/w/1" }).data;
+            try testing.expectEqualStrings("{\"id\":\"w1\",\"name\":\"ours\"}", h.jsonify_compact(seen));
+        }
+        try testing.expect(rec.count() == 1);
+    }
+}
+
+// Counts how often an answer's values are read.
+const CountedRead = struct {
+    data: Value,
+    n: usize = 0,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *CountedRead = @ptrCast(@alignCast(p));
+        self.n += 1;
+        return self.data;
+    }
+};
+
+test "feature cache: hands on unread what it will not store" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const over = "x" ** 99;
+    const cases = [_]struct { res: Value, reads: usize }{
+        .{ .res = fh.fh_texted("\"" ++ over ++ "\"", vnull()), .reads = 0 },
+        .{ .res = fh.fh_texted("\"x\"", h.jo(&.{.{ "cache-control", h.vstr("no-store") }})), .reads = 0 },
+        // How long values are shows only once they are read.
+        .{ .res = fh.fh_response(200, h.vstr(over), vnull()), .reads = 1 },
+    };
+    for (cases) |case| {
+        var counted = CountedRead{ .data = h.call_json(h.getp(case.res, "json")) };
+        h.setp(case.res, "json", h.callable(@ptrCast(&counted), CountedRead.call));
+        served_value = case.res;
+        const rec = fh.Recorder.new(replyServed);
+        const f = sdk.CacheFeature.make();
+        const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+            .{ "ttl", h.vnum(10000) },
+            .{ "size", h.jo(&.{.{ "max", h.vnum(100) }}) },
+        }) }});
+        const get = h.jo(&.{.{ "method", h.vstr("GET") }});
+        const answer = try hh.utility.fetch(hh.rootctx, "http://api.test/w/1", get);
+        try testing.expect(counted.n == case.reads);
+        try testing.expect(h.veq(counted.data, h.call_json(h.getp(answer, "json"))));
+        try testing.expect(cf.track.bypass == 1);
+        try testing.expect(cf.track.size == 0);
+    }
+}
+
+// How long the text of a path's answer is.
+fn textLen(url: []const u8) usize {
+    if (std.mem.endsWith(u8, url, "/large")) return 90;
+    if (std.mem.endsWith(u8, url, "/over")) return 101;
+    return 40;
+}
+
+fn replySized(_: i64, _: *sdk.Context, fetchdef: Value) fh.E!Value {
+    const text = h.A().alloc(u8, textLen(h.get_str(fetchdef, "url") orelse "")) catch unreachable;
+    @memset(text, 'x');
+    text[0] = '"';
+    text[text.len - 1] = '"';
+    return fh.fh_texted(text, vnull());
+}
+
+test "feature cache: bounds the text of the store" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const rec = fh.Recorder.new(replySized);
+    const f = sdk.CacheFeature.make();
+    const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+        .{ "ttl", h.vnum(10000) },
+        .{ "size", h.jo(&.{.{ "max", h.vnum(100) }}) },
+    }) }});
+    const steps = [_]struct { path: []const u8, calls: usize, size: usize }{
+        .{ .path = "/a", .calls = 1, .size = 40 },
+        .{ .path = "/b", .calls = 2, .size = 80 },
+        // The oldest goes, and the two newest stay.
+        .{ .path = "/c", .calls = 3, .size = 80 },
+        .{ .path = "/b", .calls = 3, .size = 80 },
+        .{ .path = "/c", .calls = 3, .size = 80 },
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        .{ .path = "/over", .calls = 4, .size = 80 },
+        .{ .path = "/b", .calls = 4, .size = 80 },
+        .{ .path = "/large", .calls = 5, .size = 90 },
+        .{ .path = "/large", .calls = 5, .size = 90 },
+        .{ .path = "/b", .calls = 6, .size = 40 },
+    };
+    for (steps) |step| {
+        const seen = hh.op(.{ .op = "load", .path = step.path }).data;
+        try testing.expect(seen == .string and seen.string.len + 2 == textLen(step.path));
+        try testing.expect(rec.count() == step.calls);
+        try testing.expect(cf.track.size == step.size);
+    }
+    try testing.expect(cf.track.bypass == 1);
+}
+
+fn replyNumbered(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    if (n == 9) return fh.fh_response(500, vnull(), vnull());
+    return fh.fh_texted(std.fmt.allocPrint(h.A(), "\"{d}\"", .{n}) catch unreachable, vnull());
+}
+
+test "feature cache: an entry gives its text back" {
+    if (!fh.fh_present(&.{"cache"})) return;
+    const clock = fh.FhClock.new();
+    const rec = fh.Recorder.new(replyNumbered);
+    const f = sdk.CacheFeature.make();
+    const cf: *sdk.CacheFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+        .{ "ttl", h.vnum(10000) },
+        .{ "max", h.vnum(2) },
+        .{ "now", clock.now_fn() },
+    }) }});
+    const steps = [_]struct { op: []const u8, path: []const u8, wait: i64, size: usize }{
+        .{ .op = "load", .path = "/a", .wait = 0, .size = 3 },
+        .{ .op = "load", .path = "/a", .wait = 20000, .size = 3 }, // replaces the expired one
+        .{ .op = "load", .path = "/b", .wait = 0, .size = 6 },
+        .{ .op = "load", .path = "/c", .wait = 0, .size = 6 }, // evicts /a
+        .{ .op = "update", .path = "/b", .wait = 0, .size = 3 },
+        .{ .op = "update", .path = "/c", .wait = 0, .size = 0 },
+        .{ .op = "load", .path = "/d", .wait = 0, .size = 3 },
+        .{ .op = "load", .path = "/e", .wait = 20000, .size = 6 },
+        .{ .op = "load", .path = "/d", .wait = 0, .size = 3 }, // expired, and the read then failed
+    };
+    for (steps) |step| {
+        clock.advance(step.wait);
+        _ = hh.op(.{ .op = step.op, .path = step.path });
+        try testing.expect(cf.track.size == step.size);
+    }
+}
+
 test "feature cache: keys on request headers" {
     if (!fh.fh_present(&.{"cache"})) return;
     const rec = fh.Recorder.new(null);
@@ -738,6 +1070,44 @@ test "feature cache: keys on request headers" {
     _ = hh.op(.{ .op = "load", .path = "/w/1", .headers = h.jo(&.{.{ "X-Tenant", h.vstr("tenant-b") }}) });
     try testing.expect(rec.count() == 2);
     _ = hh.op(.{ .op = "load", .path = "/w/1", .headers = h.jo(&.{.{ "x-tenant", h.vstr("tenant-b") }}) });
+    try testing.expect(rec.count() == 2);
+}
+
+test "feature cache: a header written anew for each call stays out of the key" {
+    if (!fh.fh_present(&.{ "cache", "clienttrack", "telemetry" })) return;
+    // Each writer, under names of its own as well, and a header of the caller's.
+    const cases = [_]struct { writer: sdk.Feature, names: Value, own: []const u8 }{
+        .{ .writer = sdk.ClienttrackFeature.make(), .names = h.omap(), .own = "X-Client-Id" },
+        .{ .writer = sdk.ClienttrackFeature.make(), .names = h.jo(&.{.{ "request", h.vstr("X-Call") }}), .own = "X-Request-Id" },
+        .{ .writer = sdk.TelemetryFeature.make(), .names = h.omap(), .own = "X-Mine" },
+        .{ .writer = sdk.TelemetryFeature.make(), .names = h.jo(&.{ .{ "trace", h.vstr("X-A") }, .{ "span", h.vstr("X-B") }, .{ "parent", h.vstr("X-C") } }), .own = "traceparent" },
+    };
+    for (cases) |c| {
+        const rec = fh.Recorder.new(null);
+        const hh = fh.fh_make(rec.fetcher(), &.{
+            .{ .feat = sdk.CacheFeature.make(), .options = h.jo(&.{.{ "ttl", h.vnum(10000) }}) },
+            .{ .feat = c.writer, .options = h.jo(&.{.{ "headers", c.names }}) },
+        });
+        const mine = [_][]const u8{ "", "", "a", "b", "b" };
+        const want = [_]usize{ 1, 1, 2, 3, 3 };
+        for (mine, want) |value, sent| {
+            const headers = h.omap();
+            if (0 < value.len) h.setp(headers, c.own, h.vstr(value));
+            _ = hh.op(.{ .op = "load", .path = "/w/1", .headers = headers });
+            try testing.expectEqual(sent, rec.count());
+        }
+    }
+}
+
+test "feature cache: idempotency keys keep two equal writes apart" {
+    if (!fh.fh_present(&.{ "cache", "idempotency" })) return;
+    const rec = fh.Recorder.new(null);
+    const hh = fh.fh_make(rec.fetcher(), &.{
+        .{ .feat = sdk.CacheFeature.make(), .options = h.jo(&.{.{ "methods", h.ja(&.{ h.vstr("GET"), h.vstr("POST") }) }}) },
+        .{ .feat = sdk.IdempotencyFeature.make(), .options = vnull() },
+    });
+    _ = hh.op(.{ .op = "create", .path = "/w" });
+    _ = hh.op(.{ .op = "create", .path = "/w" });
     try testing.expect(rec.count() == 2);
 }
 
@@ -1000,6 +1370,27 @@ test "feature sensitive names: cost sink gets each such actor and operation" {
 // =====================================================================
 // telemetry
 // =====================================================================
+
+test "feature telemetry: keeps the last max spans" {
+    if (!fh.fh_present(&.{"telemetry"})) return;
+    for (max_cases) |case| {
+        const exp = fh.Collector.new();
+        const f = sdk.TelemetryFeature.make();
+        const tf: *sdk.TelemetryFeature = @ptrCast(@alignCast(f.ptr));
+        const options = withMax(case.max, h.jo(&.{.{ "exporter", exp.fn_val() }}));
+        const hh = fh.fh_make(null, &.{.{ .feat = f, .options = options }});
+        var n: i64 = 1;
+        while (n <= case.records) : (n += 1) {
+            const entity = try std.fmt.allocPrint(h.A(), "w{d}", .{n});
+            _ = hh.op(.{ .entity = entity, .op = "load" });
+        }
+        try testing.expect(@as(i64, @intCast(exp.len())) == case.records);
+        try testing.expect(tf.spans.items.len == case.kept);
+        try testing.expect(tf.active_spans == 0);
+        const want = if (case.kept > 0) h.vstr("w2.load") else vnull();
+        try testing.expect(h.veq(want, oldest(tf.spans.items, "name")));
+    }
+}
 
 test "feature telemetry: opens spans and propagates headers" {
     if (!fh.fh_present(&.{"telemetry"})) return;
@@ -1559,6 +1950,128 @@ test "feature clienttrack: inactive stamps nothing" {
 // =====================================================================
 // paging
 // =====================================================================
+
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const paging_cases =
+    \\[
+    \\  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    \\    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    \\    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+    \\  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    \\    "res": {"cursor": "c1", "meta": {"after": ""}},
+    \\    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+    \\  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    \\    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    \\    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    \\    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+    \\  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    \\    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    \\    "bodies": [{"page": 1}, {"page": 2}]},
+    \\  {"name": "a more flag that wins over a cursor",
+    \\    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    \\    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    \\    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+    \\  {"name": "a total", "page": {"total": "body.meta.count"},
+    \\    "res": {"meta": {"count": 240}},
+    \\    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+    \\  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    \\    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    \\    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+    \\  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    \\    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    \\    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+    \\  {"name": "a route that takes a cursor", "query": ["cursor"],
+    \\    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+    \\  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    \\    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+    \\]
+;
+
+// The case a reply answers for, as a reply is a plain function.
+var paging_case: Value = .{ .null = {} };
+
+fn replyPagingCase(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return fh.fh_response(200, h.getp(paging_case, "res"), h.getp(paging_case, "headers"));
+}
+
+fn jsonValue(text: []const u8) !Value {
+    const parsed = try std.json.parseFromSlice(std.json.Value, h.A(), text, .{});
+    return sdk.vs.fromStdJson(h.A(), parsed.value);
+}
+
+// A point as the generated config writes it.
+fn pagingPoint(c: Value) !Value {
+    const transform = h.jo(&.{.{ "res", h.vstr("`body.items`") }});
+    const page = h.getp(c, "page");
+    if (page == .object) {
+        const parts = h.omap();
+        var it = page.object.iterator();
+        while (it.next()) |kv| {
+            const path = try std.mem.concat(h.A(), u8, &.{ "`", kv.value_ptr.*.string, "`" });
+            h.setp(parts, kv.key_ptr.*, h.vstr(path));
+        }
+        h.setp(transform, "page", parts);
+    }
+    const query = h.olist();
+    const names = h.getp(c, "query");
+    if (names == .array) {
+        for (names.array.data.items) |name| {
+            try query.array.append(h.jo(&.{ .{ "name", name }, .{ "orig", name }, .{ "kind", h.vstr("query") } }));
+        }
+    }
+    const point = h.jo(&.{
+        .{ "kind", h.vstr("http") },
+        .{ "method", h.vstr("GET") },
+        .{ "args", h.jo(&.{.{ "query", query }}) },
+        .{ "transform", transform },
+    });
+    const fields = h.getp(c, "fields");
+    if (fields == .array) {
+        h.setp(point, "method", h.vstr("POST"));
+        h.setp(point, "fields", fields);
+    }
+    return point;
+}
+
+test "feature paging: follows what the config says" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const cases = try jsonValue(paging_cases);
+    for (cases.array.data.items) |c| {
+        paging_case = c;
+        const rec = fh.Recorder.new(replyPagingCase);
+        const f = sdk.PagingFeature.make();
+        const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.getp(c, "options") }});
+        const paging = h.omap();
+        for (h.getp(c, "urls").array.data.items, 0..) |path, n| {
+            const point = try pagingPoint(c);
+            _ = hh.op(.{
+                .op = "list",
+                .method = h.get_str(point, "method").?,
+                .path = "/w",
+                .point = point,
+                .body = h.clone(h.getp(c, "body")),
+                .ctrl = h.jo(&.{.{ "paging", paging }}),
+            });
+            const url = try std.mem.concat(h.A(), u8, &.{ "http://api.test", path.string });
+            try testing.expectEqualStrings(url, fh.rec_url(rec, n));
+            const bodies = h.getp(c, "bodies");
+            if (bodies == .array) {
+                const sent = try jsonValue(h.get_str(fh.rec_fetchdef(rec, n), "body").?);
+                try testing.expect(h.veq(sent, bodies.array.data.items[n]));
+            }
+            if (0 == n) {
+                var it = h.getp(c, "paging").object.iterator();
+                while (it.next()) |kv| {
+                    testing.expect(h.veq(h.getp(paging, kv.key_ptr.*), kv.value_ptr.*)) catch |err| {
+                        std.debug.print("{s}: {s}\n", .{ h.get_str(c, "name").?, kv.key_ptr.* });
+                        return err;
+                    };
+                }
+            }
+        }
+    }
+}
 
 test "feature paging: stamps page limit and reads headers" {
     if (!fh.fh_present(&.{"paging"})) return;

@@ -9,7 +9,8 @@ const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 const { getEventListeners } = require('node:events')
 
 const { ProjectNameSDK, config } = require('..')
-const { hasFeature, makeClient, makeClock, makeResponse } = require('./feature/harness')
+const { hasFeature, makeClient, makeClock, makeResponse, makeTexted } = require('./feature/harness')
+const { atPath } = require('./utility/index')
 
 
 function recordingServer(reply) {
@@ -53,6 +54,56 @@ function releases(answers) {
 }
 
 
+// What the config says of a list's paging, the answer the list gets, the
+// requests it sends and the record it leaves.
+const PAGING_CASES = [
+  { name: 'a cursor at another path', page: { cursor: 'body.meta.after' },
+    res: { cursor: 'c1', meta: { after: 'c2' } },
+    urls: ['/w', '/w?cursor=c2'], paging: { cursor: 'c2', hasMore: true } },
+  { name: 'no cursor at its path', page: { cursor: 'body.meta.after' },
+    res: { cursor: 'c1', meta: { after: '' } },
+    urls: ['/w'], paging: { cursor: null, hasMore: false } },
+  { name: 'a cursor in the body', fields: ['about', 'cursor', 'limit'],
+    options: { limit: 5 }, body: { about: 'x' }, res: { next_cursor: 'c2' },
+    urls: ['/w', '/w'], paging: { cursor: 'c2', hasMore: true },
+    bodies: [{ about: 'x', limit: 5 }, { about: 'x', cursor: 'c2', limit: 5 }] },
+  { name: 'a page number in the body', fields: ['page'], res: { next_page: 2 },
+    urls: ['/w', '/w'], paging: { nextPage: 2, hasMore: true },
+    bodies: [{ page: 1 }, { page: 2 }] },
+  { name: 'a more flag that wins over a cursor',
+    page: { cursor: 'body.page.end', more: 'body.page.more' },
+    res: { has_more: true, page: { end: 'c9', more: false } },
+    urls: ['/w'], paging: { cursor: 'c9', hasMore: false } },
+  { name: 'a total', page: { total: 'body.meta.count' },
+    res: { meta: { count: 240 } },
+    urls: ['/w?page=1'], paging: { totalCount: 240, hasMore: false } },
+  { name: 'a total the header states', page: { total: 'body.meta.count' },
+    headers: { 'x-total-count': '5' }, res: { meta: { count: 240 } },
+    urls: ['/w?page=1'], paging: { totalCount: 5, hasMore: false } },
+  { name: 'a relative next link at another path', page: { next: 'body.links.next' },
+    options: { next: 'url' }, res: { links: { next: '?after=2' } },
+    urls: ['/w?page=1', '/w?after=2'], paging: { next: '/w?after=2', hasMore: true } },
+  { name: 'a route that takes a cursor', query: ['cursor'],
+    res: {}, urls: ['/w'], paging: { hasMore: false } },
+  { name: 'a route that takes a cursor and a page number', query: ['cursor', 'page'],
+    res: {}, urls: ['/w?page=1'], paging: { hasMore: false } }
+]
+
+
+// A point as the generated config writes it.
+function pagingPoint(c) {
+  const page = {}
+  for (const part of Object.keys(c.page || {})) { page[part] = '`' + c.page[part] + '`' }
+  return {
+    kind: 'http',
+    method: c.fields ? 'POST' : 'GET',
+    args: { query: (c.query || []).map((name) => ({ name, orig: name, kind: 'query' })) },
+    fields: c.fields,
+    transform: { res: '`body.items`', page: c.page ? page : undefined },
+  }
+}
+
+
 // A subtest that drives a second feature (netsim as the simulated network)
 // can only run when this SDK was generated with it: the harness skips
 // absent features, which would leave the scenario unsimulated and the
@@ -61,6 +112,15 @@ function skipWithout(name) {
   return hasFeature(name) ? false
     : ('this SDK was generated without the ' + name + ' feature')
 }
+
+
+// What a feature that lists its records on the client keeps of them. The
+// default keeps a thousand.
+const MAX_CASES = [
+  { records: 3, kept: 2, options: { max: 2 } },
+  { records: 3, kept: 0, options: { max: 0 } },
+  { records: 1001, kept: 1000, options: {} },
+]
 
 
 describe('feature', () => {
@@ -131,6 +191,18 @@ describe('feature', () => {
       strictEqual(res.result.status, 429)
       strictEqual(res.result.headers['retry-after'], '3')
     })
+
+    test('keeps the last max records', async () => {
+      for (const { records, kept, options } of MAX_CASES) {
+        const h = makeClient({ features: [{ name: 'netsim', options: { errorTimes: 1, failTimes: 2, ...options } }] })
+        for (let i = 0; i < records; i++) {
+          await h.op({ op: 'load' })
+        }
+        const { calls, applied } = h.client._netsim
+        deepStrictEqual([calls, applied.length], [records, kept])
+        strictEqual(applied[0]?.failStatus, 0 < kept ? 503 : undefined, 'the oldest record went first')
+      }
+    })
   })
 
 
@@ -156,6 +228,24 @@ describe('feature', () => {
       strictEqual((await h.op({ op: 'load' })).result.status, 500)
     })
 
+    test('keeps the last max records', async () => {
+      for (const { records, kept, options } of MAX_CASES) {
+        const clock = makeClock()
+        const rec = recordingServer((n) => makeResponse(n <= records ? 503 : 200, {}))
+        const h = makeClient({
+          features: [{
+            name: 'retry',
+            options: { retries: records, minDelay: 1, factor: 1, jitter: false, sleep: clock.sleep, ...options },
+          }],
+          server: rec.server,
+        })
+        strictEqual((await h.op({ op: 'load' })).ok, true)
+        const { attempts, retries } = h.client._retry
+        deepStrictEqual([attempts, retries.length], [records, kept])
+        strictEqual(retries[0]?.attempt, 0 < kept ? 2 : undefined, 'the oldest record went first')
+      }
+    })
+
     test('does not retry a non-retryable status', async () => {
       const rec = recordingServer((_n) => makeResponse(404))
       const h = makeClient({ features: [{ name: 'retry', options: { retries: 3, minDelay: 0 } }], server: rec.server })
@@ -171,6 +261,40 @@ describe('feature', () => {
       const res = await h.op({ op: 'load' })
       strictEqual(res.ok, false)
       strictEqual(n, 3)
+    })
+
+    test('a refusal of the SDK\'s own is not repeated, a failure is', async () => {
+      const sent = async (code, threw) => {
+        const clock = makeClock()
+        let calls = 0
+        const h = makeClient({
+          features: [{ name: 'retry', options: { retries: 2, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+          server: (ctx) => {
+            calls++
+            const err = ctx.error(code, 'no answer')
+            if (threw) { throw err }
+            return err
+          },
+        })
+        strictEqual((await h.op({ op: 'load' })).error.code, code)
+        return [calls, h.client._retry?.attempts, clock.time]
+      }
+      for (const threw of [true, false]) {
+        for (const code of ['fetch_getonly_block', 'fetch_tls', 'hmac_secret', 'request_aborted']) {
+          deepStrictEqual(await sent(code, threw), [1, undefined, 0], code)
+        }
+        for (const code of ['timeout', 'netsim_conn', undefined]) {
+          deepStrictEqual(await sent(code, threw), [3, 2, 3], code)
+        }
+      }
+    })
+
+    test('a fingerprint that is none is refused once', async () => {
+      const clock = makeClock()
+      const sdk = new ProjectNameSDK(atPath({ base: 'https://127.0.0.1:1', auth: { active: false },
+        tls: { fingerprint: 'none' }, feature: { retry: { active: true, sleep: clock.sleep } } }))
+      const res = await sdk.direct({ path: '/w' })
+      deepStrictEqual([res.err.code, clock.time], ['fetch_tls', 0])
     })
 
     test('honours a server Retry-After', { skip: skipWithout('netsim') }, async () => {
@@ -439,6 +563,141 @@ describe('feature', () => {
       strictEqual(b.ctx.response, sent[1])
       strictEqual(h.client._cache.bypass, 2)
     })
+
+    test('each answer has a body of its own, and an entry holds the text alone', async () => {
+      const text = '{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,"none":null}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      for (const which of ['the miss', 'a hit', 'a later hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, JSON.parse(text), which + ' has a change made to an answer before it')
+        strictEqual(await ctx.response.text(), text)
+        data.list[1].deep = data.id = 'changed'
+      }
+      strictEqual(rec.calls.length, 1)
+      for (const entry of h.feature('cache')._store.values()) {
+        strictEqual(entry.snapshot.data, undefined, 'the entry holds a parsed body beside the text')
+        strictEqual(entry.size, text.length)
+      }
+    })
+
+    test('values come back as the transport gave them', async () => {
+      const when = new Date(0)
+      const make = () => ({ id: 'w1', when, none: undefined, list: [1, { deep: true }] })
+      const seed = make()
+      const rec = recordingServer(() => makeResponse(200, seed))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      for (const which of ['the miss', 'a hit', 'a later hit']) {
+        const { data, ctx } = await h.op({ op: 'load', path: '/w/1' })
+        deepStrictEqual(data, make(), which + ' has a change made to an answer before it')
+        // A wrapper above the cache may change the body in place.
+        strictEqual(await ctx.response.json(), data, which + ' gives another body at each read')
+        data.list[1].deep = data.id = 'changed'
+        deepStrictEqual(seed, make(), 'a change reached the value of the transport')
+      }
+      seed.id = 'theirs'
+      deepStrictEqual((await h.op({ op: 'load', path: '/w/1' })).data, make())
+      strictEqual(rec.calls.length, 1)
+    })
+
+    test('the cache parses an answer once, as a miss and as a hit', async (t) => {
+      const text = '{"id":"w1"}'
+      const rec = recordingServer(() => makeTexted(text))
+      const h = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }], server: rec.server })
+      const parse = t.mock.method(JSON, 'parse')
+      for (const which of ['the miss', 'a hit']) {
+        parse.mock.resetCalls()
+        await h.op({ op: 'load', path: '/w/1' })
+        strictEqual(parse.mock.calls.filter((call) => text === call.arguments[0]).length, 1, which)
+      }
+      strictEqual(rec.calls.length, 1)
+    })
+
+    test('size.max bounds the text of the whole store', async () => {
+      const sizes = { '/a': 40, '/b': 40, '/c': 40, '/large': 90, '/over': 101 }
+      let calls = 0
+      const h = makeClient({
+        features: [{ name: 'cache', options: { ttl: 10000, size: { max: 100 } } }],
+        server: (_ctx, url) => {
+          calls++
+          return makeTexted(JSON.stringify('x'.repeat(sizes[url.slice(url.lastIndexOf('/'))] - 2)))
+        },
+      })
+      const steps = [
+        ['/a', 1, 40], ['/b', 2, 80],
+        // The oldest goes, and the two newest stay.
+        ['/c', 3, 80], ['/b', 3, 80], ['/c', 3, 80],
+        // Longer than the bound by itself: handed on whole, and nothing goes.
+        ['/over', 4, 80], ['/b', 4, 80],
+        ['/large', 5, 90], ['/large', 5, 90], ['/b', 6, 40],
+      ]
+      for (const [path, count, total] of steps) {
+        strictEqual((await h.op({ op: 'load', path })).data.length, sizes[path] - 2)
+        deepStrictEqual([path, calls, h.feature('cache')._size], [path, count, total])
+      }
+      strictEqual(h.client._cache.bypass, 1)
+    })
+
+    test('an entry gives its text back', async () => {
+      const clock = makeClock()
+      const rec = recordingServer((n) => 9 === n ? makeResponse(500) : makeTexted('"' + n + '"'))
+      const h = makeClient({
+        features: [{ name: 'cache', options: { ttl: 10000, max: 2, now: clock.now } }],
+        server: rec.server,
+      })
+      const steps = [
+        ['load', '/a', 0, 3],
+        ['load', '/a', 20000, 3], // replaces the expired one
+        ['load', '/b', 0, 6],
+        ['load', '/c', 0, 6], // evicts /a
+        ['update', '/b', 0, 3],
+        ['update', '/c', 0, 0],
+        ['load', '/d', 0, 3],
+        ['load', '/e', 20000, 6],
+        ['load', '/d', 0, 3], // expired, and the read then failed
+      ]
+      for (const [op, path, wait, total] of steps) {
+        clock.advance(wait)
+        await h.op({ op, path })
+        deepStrictEqual([op, path, h.feature('cache')._size], [op, path, total])
+      }
+    })
+
+    test('a header written anew for each call stays out of the key', {
+      skip: skipWithout('clienttrack') || skipWithout('telemetry'),
+    }, async () => {
+      // A feature, the names it gives its headers, and a header of the caller's.
+      const cases = [
+        ['clienttrack', {}, 'X-Client-Id'],
+        ['clienttrack', { request: 'X-Call' }, 'X-Request-Id'],
+        ['telemetry', {}, 'X-Mine'],
+        ['telemetry', { trace: 'X-A', span: 'X-B', parent: 'X-C' }, 'traceparent'],
+      ]
+      for (const [name, headers, own] of cases) {
+        const rec = recordingServer()
+        const h = makeClient({
+          features: [{ name: 'cache', options: { ttl: 10000 } }, { name, options: { headers } }],
+          server: rec.server,
+        })
+        const sent = []
+        for (const mine of [{}, {}, { [own]: 'a' }, { [own]: 'b' }, { [own]: 'b' }]) {
+          await h.op({ op: 'load', path: '/w/1', headers: mine })
+          sent.push(rec.calls.length)
+        }
+        deepStrictEqual([name, own, ...sent], [name, own, 1, 1, 2, 3, 3])
+      }
+    })
+
+    test('idempotency keys keep two equal writes apart', { skip: skipWithout('idempotency') }, async () => {
+      const rec = recordingServer()
+      const h = makeClient({
+        features: [{ name: 'cache', options: { methods: ['GET', 'POST'] } }, { name: 'idempotency' }],
+        server: rec.server,
+      })
+      await h.op({ op: 'create', path: '/w' })
+      await h.op({ op: 'create', path: '/w' })
+      strictEqual(rec.calls.length, 2)
+    })
   })
 
 
@@ -560,6 +819,19 @@ describe('feature', () => {
       ] })
       await h.op({ op: 'load' })
       strictEqual(h.client._telemetry.spans[0].ok, false)
+    })
+
+    test('keeps the last max spans', async () => {
+      for (const { records, kept, options } of MAX_CASES) {
+        let exported = 0
+        const h = makeClient({ features: [{ name: 'telemetry', options: { exporter: () => exported++, ...options } }] })
+        for (let i = 1; i <= records; i++) {
+          await h.op({ op: 'load', entity: 'w' + i })
+        }
+        const { spans, active } = h.client._telemetry
+        deepStrictEqual([exported, spans.length, active], [records, kept, 0])
+        strictEqual(spans[0]?.name, 0 < kept ? 'w2.load' : undefined, 'the oldest span went first')
+      }
     })
   })
 
@@ -874,6 +1146,25 @@ describe('feature', () => {
       strictEqual(res.result.paging.cursor, 'abc')
       strictEqual(res.result.paging.hasMore, true)
     })
+
+    for (const c of PAGING_CASES) {
+      test(c.name, async () => {
+        const rec = recordingServer((_n) => makeResponse(200, c.res, c.headers))
+        const h = makeClient({ features: [{ name: 'paging', options: c.options }], server: rec.server })
+        const ctrl = { paging: {} }
+        for (let n = 0; n < c.urls.length; n++) {
+          const point = pagingPoint(c)
+          await h.op({ op: 'list', path: '/w', method: point.method, point, body: c.body && { ...c.body }, ctrl })
+          for (const part of 0 === n ? Object.keys(c.paging) : []) {
+            strictEqual(ctrl.paging[part] ?? null, c.paging[part], part)
+          }
+        }
+        deepStrictEqual(rec.calls.map((call) => call.url), c.urls.map((url) => 'http://api.test' + url))
+        if (c.bodies) {
+          deepStrictEqual(rec.calls.map((call) => JSON.parse(call.fetchdef.body)), c.bodies)
+        }
+      })
+    }
   })
 
 

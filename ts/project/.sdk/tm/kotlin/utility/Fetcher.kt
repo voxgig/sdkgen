@@ -101,6 +101,12 @@ internal fun tlsTrust(ctx: Context?): Pair<String, String>? {
   return Pair(if (fingerprint.isEmpty()) "" else pin, ca)
 }
 
+private fun untrusted(cause: Exception): SdkError {
+  val refused = SdkError("fetch_tls", "fetch: tls: " + cause.message, null)
+  refused.initCause(cause)
+  return refused
+}
+
 // Verification is replaced, never dropped: under a pin the certificate
 // presented must be the pinned one, which stands in for the trust store and
 // is still checked for its dates, and the JDK client checks its name as for
@@ -144,9 +150,9 @@ internal fun tlsContext(pin: String, ca: String): SSLContext {
     context.init(null, arrayOf<TrustManager>(trust), null)
     return context
   } catch (e: GeneralSecurityException) {
-    throw RuntimeException("fetch: tls: " + e.message, e)
+    throw untrusted(e)
   } catch (e: IOException) {
-    throw RuntimeException("fetch: tls: " + e.message, e)
+    throw untrusted(e)
   }
 }
 

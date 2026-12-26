@@ -32,8 +32,12 @@ defmodule ProjectName.Feature.Test do
       before: fn key, val, _parent, path ->
         if S.size(path) == 2 and S.ismap(val) and key != nil do
           S.setprop(val, "id", key)
-          id_field = declared_id_field(config, S.getelem(path, 0))
-          if id_field != nil, do: S.setprop(val, id_field, key)
+          declared = declared_id_field(config, S.getelem(path, 0))
+
+          for id_field <- own_id_fields(config, S.getelem(path, 0)),
+              # A seed that says what its route's parameter holds keeps it.
+              id_field == declared or S.getprop(val, id_field) == nil,
+              do: S.setprop(val, id_field, key)
         end
 
         val
@@ -254,8 +258,11 @@ defmodule ProjectName.Feature.Test do
         if S.ismap(ent) do
           S.delprop(ent, "$body")
           S.setprop(ent, "id", eid)
-          id_field = declared_id_field(S.getprop(fctx, "config"), S.getprop(op, "entity"))
-          if id_field != nil and S.getprop(ent, id_field) == nil, do: S.setprop(ent, id_field, eid)
+
+          for id_field <- own_id_fields(S.getprop(fctx, "config"), S.getprop(op, "entity")),
+              S.getprop(ent, id_field) == nil,
+              do: S.setprop(ent, id_field, eid)
+
           if is_binary(eid), do: S.setprop(entmap, eid, ent)
           S.delprop(ent, "$KEY")
           respond(fctx, 200, S.clone(ent))
@@ -444,18 +451,20 @@ defmodule ProjectName.Feature.Test do
     end)
   end
 
+  # The names of a route's path parameters, in order.
+  defp path_params(point) do
+    Enum.flat_map(H.entries(S.getprop(point, "parts")), fn {_, p} ->
+      case Regex.run(~r/^\{([^{}\/]+)\}$/, to_string(p)) do
+        [_, n] -> [n]
+        _ -> []
+      end
+    end)
+  end
+
   # The record a slot point names by its path parameters. A point with none
   # names the entity's one record: the first by key, where more are held.
   defp slot_record(f, fctx, op, entmap) do
-    parts = S.getprop(S.getprop(fctx, "point"), "parts")
-
-    names =
-      Enum.flat_map(H.entries(parts), fn {_, p} ->
-        case Regex.run(~r/^\{([^{}\/]+)\}$/, to_string(p)) do
-          [_, n] -> [n]
-          _ -> []
-        end
-      end)
+    names = path_params(S.getprop(fctx, "point"))
 
     if names == [] do
       case S.keysof(entmap) do
@@ -636,6 +645,43 @@ defmodule ProjectName.Feature.Test do
   end
 
   def declared_id_field(_config, _entname), do: nil
+
+  # The keys besides `id` a record is found by: declared field, then route
+  # parameter.
+  defp own_id_fields(config, entname) do
+    [declared_id_field(config, entname), route_id_field(config, entname)]
+    |> Enum.reject(&(&1 in [nil, "id"]))
+    |> Enum.uniq()
+  end
+
+  # The parameter the entity's own route ends in, else the one query parameter
+  # it requires. A route that ends in a literal gives its last parameter, where
+  # no operation has a better answer.
+  defp route_id_field(config, entname) when is_binary(entname) do
+    routes =
+      for opname <- ["load", "remove", "update", "patch"],
+          points = S.getpath(config, S.jt(["entity", entname, "op", opname, "points"])),
+          S.islist(points) and S.size(points) > 0 do
+        canonical = for {_, p} <- H.entries(points), S.getprop(S.getprop(p, "select"), "$action") == nil, do: p
+        pick_point(if canonical == [], do: points, else: S.jt(canonical))
+      end
+
+    own =
+      Enum.find_value(routes, fn point ->
+        query = S.getprop(S.getprop(point, "args"), "query")
+        reqd = for {_, arg} <- H.entries(query), S.getprop(arg, "reqd") == true, do: S.getprop(arg, "name")
+
+        case {point_terminal?(point) and path_params(point) != [], reqd} do
+          {true, _} -> List.last(path_params(point))
+          {_, [name]} -> name
+          _ -> nil
+        end
+      end)
+
+    own || Enum.find_value(routes, &List.last(path_params(&1))) || "id"
+  end
+
+  defp route_id_field(_config, _entname), do: "id"
 
   # Build a struct select query ($AND of $OR alternatives) from the required
   # params + id, resolving each value through the pipeline param resolver.

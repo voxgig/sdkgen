@@ -182,7 +182,9 @@ let feature_run (name : string) : feature_run =
     { run with fr_options = [("count", Num 1.); ("delay", Sdk_helpers.jo [("min", Num 0.); ("max", Num 0.)])];
                fr_answer = "fail"; fr_count = "retry.attempts" }
   | "streaming" -> { run with fr_count = "streaming.opened" }
-  | "telemetry" -> { run with fr_count = "telemetry.spans" }
+  | "telemetry" ->
+    { run with fr_options = [("max", Num (float_of_int (counted_rounds * width)))];
+               fr_count = "telemetry.spans" }
   | "timeout" -> { run with fr_options = [("ms", Num 1.)]; fr_answer = "slow"; fr_count = "timeout.count" }
   | _ -> run
 

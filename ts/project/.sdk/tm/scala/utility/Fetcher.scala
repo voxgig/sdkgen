@@ -81,6 +81,12 @@ object Fetcher {
     (if (fingerprint.isEmpty) "" else pin, ca)
   }
 
+  private def untrusted(cause: Exception): SdkError = {
+    val refused = new SdkError("fetch_tls", "fetch: tls: " + cause.getMessage, null)
+    refused.initCause(cause)
+    refused
+  }
+
   // Verification is replaced, never dropped: under a pin the certificate
   // presented must be the pinned one, which stands in for the trust store and
   // is still checked for its dates, and the JDK client checks its name as for
@@ -122,8 +128,8 @@ object Fetcher {
       context.init(null, Array[TrustManager](trust), null)
       context
     } catch {
-      case e: GeneralSecurityException => throw new RuntimeException("fetch: tls: " + e.getMessage, e)
-      case e: IOException => throw new RuntimeException("fetch: tls: " + e.getMessage, e)
+      case e: GeneralSecurityException => throw untrusted(e)
+      case e: IOException => throw untrusted(e)
     }
   }
 

@@ -6921,7 +6921,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         }
         const run = spawnSync(make, ['-n', 'test'], { encoding: 'utf8', cwd: Path.join(dir, 'ocaml') })
         strictEqual(run.status, 0, 'ocaml: make -n test failed:\n' + run.stderr)
-        const commands = run.stdout.replace(/\\\n/g, ' ').split('\n').filter((line) => /^ocamlc\s/.test(line))
+        const commands = run.stdout.replace(/\\\r?\n/g, ' ').split(/\r?\n/)
+          .filter((line) => /^ocamlc\s/.test(line))
         const compiled: Record<string, number> = {}
         for (const command of commands) {
           for (const word of command.split(/\s+/).filter((w) => w.endsWith('.ml'))) {
@@ -8192,6 +8193,25 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const found = docs.flatMap((path: string) => out[path].split('\n')
       .filter((line: string) => formed.test(line)).map((line: string) => path + ': ' + line.trim()))
     deepStrictEqual(found, [], 'a document pluralises an entity name')
+  })
+
+
+  test('every target: a document says an where the name of an entity asks for it', async () => {
+    const ops = [['create', 'POST'], ['load', 'GET'], ['update', 'PUT'], ['patch', 'PATCH'], ['remove', 'DELETE']]
+      .map(([name, method]) => {
+        const own = 'create' !== name
+        return `main: kit: entity: aardvark: op: ${name}: { name: "${name}", points: [ {
+          g: { params: [ ${own ? '{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }' : ''} ] }
+          m: "${method}", o: "/aardvark${own ? '/{id}' : ''}"
+          s: [ { lit: "aardvark" }${own ? ', { var: "id" }' : ''} ], q: { exist: [ ${own ? '"id"' : ''} ] }
+          t: { req: "\`reqdata\`", res: "\`body\`" } } ] }\n`
+      })
+    const out = await generate(sdkTargets(), undefined, namedEntity('aardvark') + ops.join(''))
+    ok(/^### Update an Aardvark$/m.test(out['js/README.md']), 'js: no heading names the entity')
+    const found = Object.keys(out).filter((path: string) => path.endsWith('.md'))
+      .flatMap((path: string) => out[path].split('\n')
+        .filter((line: string) => /\ba [`*]*aardvark/i.test(line)).map((line: string) => path + ': ' + line.trim()))
+    deepStrictEqual(found, [])
   })
 
 

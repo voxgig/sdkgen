@@ -8,6 +8,7 @@
 import json
 import re
 import time
+from decimal import Decimal
 
 import pytest
 
@@ -18,8 +19,18 @@ from test.feature_harness import (
     make_client,
     make_clock,
     make_response,
+    make_texted,
     recording_server,
 )
+
+
+# What a feature that lists its records on the client keeps of them. The
+# default keeps a thousand.
+MAX_CASES = pytest.mark.parametrize("records,kept,options", [
+    (3, 2, {"max": 2}),
+    (3, 0, {"max": 0}),
+    (1001, 1000, {}),
+])
 
 
 def test_at_least_the_test_feature_is_present():
@@ -87,6 +98,16 @@ class TestNetsimFeature:
         res = h.op(op="load")
         assert res["result"].status == 429
         assert res["result"].headers["retry-after"] == "3"
+
+    @MAX_CASES
+    def test_keeps_the_last_max_records(self, records, kept, options):
+        h = make_client([{"name": "netsim",
+                          "options": dict(options, errorTimes=1, failTimes=2)}])
+        for _ in range(records):
+            h.op(op="load")
+        track = h.client._netsim
+        assert (track["calls"], len(track["applied"])) == (records, kept)
+        assert [r.get("failStatus") for r in track["applied"][:1]] == [503] * min(kept, 1)
 
     def test_inactive_netsim_does_not_wrap(self):
         h = make_client([{"name": "netsim", "options": {"active": False}}])
@@ -249,6 +270,20 @@ class TestRetryFeature:
         ])
         assert h.op(op="load")["result"].status == 500
 
+    @MAX_CASES
+    def test_keeps_the_last_max_records(self, records, kept, options):
+        clock = make_clock()
+        server, _calls = recording_server(
+            lambda n, _fd: make_response(503 if n <= records else 200, {}))
+        h = make_client([{"name": "retry",
+                          "options": dict(options, retries=records, minDelay=1, factor=1,
+                                          jitter=False, sleep=clock.sleep)}],
+                        server=server)
+        assert h.op(op="load")["ok"] is True
+        track = h.client._retry
+        assert (track["attempts"], len(track["retries"])) == (records, kept)
+        assert [r["attempt"] for r in track["retries"][:1]] == [2] * min(kept, 1)
+
     def test_does_not_retry_a_non_retryable_status(self):
         server, calls = recording_server(lambda _n, _fd: make_response(404))
         h = make_client([{"name": "retry",
@@ -272,6 +307,39 @@ class TestRetryFeature:
         res = h.op(op="load")
         assert res["ok"] is False
         assert state["n"] == 3
+
+    @pytest.mark.parametrize("raised", [True, False])
+    @pytest.mark.parametrize("code, want", [
+        ("fetch_getonly_block", [1, 0, 0]), ("fetch_tls", [1, 0, 0]),
+        ("hmac_secret", [1, 0, 0]), ("request_aborted", [1, 0, 0]),
+        ("timeout", [3, 2, 3]), ("netsim_conn", [3, 2, 3]), (None, [3, 2, 3])])
+    def test_a_refusal_of_the_sdks_own_is_not_repeated_a_failure_is(self, code, want, raised):
+        clock = make_clock()
+        calls = []
+
+        def server(ctx, _url, _fetchdef):
+            calls.append(code)
+            err = RuntimeError("no answer") if code is None else ctx.make_error(code, "no answer")
+            if raised:
+                raise err
+            return None, err
+
+        h = make_client([{"name": "retry",
+                          "options": {"retries": 2, "minDelay": 1,
+                                      "jitter": False, "sleep": clock.sleep}}],
+                        server=server)
+        assert h.op(op="load")["ok"] is False
+        records = getattr(h.client, "_retry", {"retries": []})["retries"]
+        assert [len(calls), len(records), clock.time] == want
+
+    def test_a_fingerprint_that_is_none_is_refused_once(self):
+        from projectname_sdk import ProjectNameSDK
+        clock = make_clock()
+        client = ProjectNameSDK(at_path({
+            "base": "https://127.0.0.1:1", "auth": {"active": False}, "tls": {"fingerprint": "none"},
+            "feature": {"retry": {"active": True, "sleep": clock.sleep}}}))
+        res = client.direct({"path": "/w"})
+        assert (res["err"].code, clock.time) == ("fetch_tls", 0)
 
     def test_retries_a_transport_error_result(self):
         state = {"n": 0}
@@ -474,6 +542,130 @@ class TestCacheFeature:
         assert json_func() == {"v": 1}
         assert json_func() == {"v": 1}
 
+    def test_each_answer_has_a_body_of_its_own(self):
+        text = ('{"id":"w1","list":[1,{"deep":true}],"whole":3,"part":1.5,'
+                '"none":null,"empty":[],"bare":{}}')
+        server, calls = recording_server(lambda _n, _fd: make_texted(text))
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        want = json.loads(text)
+        miss = h.op(op="load", path="/w/1")
+        hit = h.op(op="load", path="/w/1")
+        for seen in (miss["data"], hit["data"]):
+            assert repr(seen) == repr(want)
+            seen["list"][1]["deep"] = "changed"
+            seen["id"] = "changed"
+            later = h.op(op="load", path="/w/1")["data"]
+            assert later == want, "a change to one answer reached a later one"
+        assert len(calls) == 1
+        assert hit["ctx"].response["body"] == text
+        for entry in h.feature("cache").store.values():
+            assert entry["snapshot"]["data"] is None, "the entry holds a parsed body beside the text"
+            assert entry["size"] == len(text)
+
+    # Read from its text, the price would be a float.
+    @pytest.mark.parametrize("text", ["not-used", '{"id":"w1","price":1.5,"list":[1,{"deep":true}]}'])
+    def test_values_come_back_as_the_transport_gave_them(self, text):
+        def made():
+            return {"id": "w1", "price": Decimal("1.5"), "list": [1, {"deep": True}]}
+
+        seed = made()
+        server, calls = recording_server(
+            lambda _n, _fd: dict(make_response(200, seed), body=text))
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            seen = h.op(op="load", path="/w/1")["data"]
+            assert repr(seen) == repr(made())
+            seen["list"][1]["deep"] = "changed"
+            seen["id"] = "changed"
+            assert seed == made(), "a change reached the transport's own value"
+        seed["id"] = "theirs"
+        assert repr(h.op(op="load", path="/w/1")["data"]) == repr(made())
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("how", ["in place", "its own json"])
+    def test_keeps_what_a_wrapper_beneath_it_changed(self, how):
+        def reply(_n, _fd):
+            res = make_texted('{"id":"w1","name":"theirs"}')
+            if how == "in place":
+                res["json"]()["name"] = "ours"
+            else:
+                res["json"] = lambda: {"id": "w1", "name": "ours"}
+            return res
+
+        server, calls = recording_server(reply)
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        for _ in range(2):
+            assert h.op(op="load", path="/w/1")["data"] == {"id": "w1", "name": "ours"}
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("make,reads", [
+        pytest.param(lambda: make_texted('"' + "x" * 99 + '"'), 0, id="a-text-over-the-bound"),
+        pytest.param(lambda: make_texted('"x"', {"cache-control": "no-store"}), 0, id="no-lifetime"),
+        # How long values are shows only once they are read.
+        pytest.param(lambda: make_response(200, "x" * 99), 1, id="values-over-the-bound"),
+    ])
+    def test_hands_on_unread_what_it_will_not_store(self, make, reads):
+        res, seen = make(), []
+        want = res["json"]()
+        res["json"] = lambda: seen.append(want) or want
+        h = make_client([{"name": "cache", "options": {"ttl": 10000, "size": {"max": 100}}}],
+                        server=lambda _ctx, _url, _fd: (res, None))
+        out, err = h.utility.fetcher(h.rootctx, "http://api.test/w/1", {"method": "GET"})
+        assert err is None and len(seen) == reads
+        assert out["json"]() == want
+        assert h.client._cache["bypass"] == 1
+        assert len(h.feature("cache").store) == 0
+
+    def test_bounds_the_text_of_the_store(self):
+        sizes = {"/a": 40, "/b": 40, "/c": 40, "/large": 90, "/over": 101}
+        calls = []
+
+        def server(_ctx, url, _fd):
+            calls.append(url)
+            return make_texted('"' + "x" * (sizes[url.replace("http://api.test", "")] - 2) + '"'), None
+
+        h = make_client([{"name": "cache", "options": {"ttl": 10000, "size": {"max": 100}}}],
+                        server=server)
+        steps = [
+            ("/a", 1, 40), ("/b", 2, 80),
+            # The oldest goes, and the two newest stay.
+            ("/c", 3, 80), ("/b", 3, 80), ("/c", 3, 80),
+            # Longer than the bound by itself: handed on whole, and nothing goes.
+            ("/over", 4, 80), ("/b", 4, 80),
+            ("/large", 5, 90), ("/large", 5, 90), ("/b", 6, 40),
+        ]
+        for n, (path, wanted, total) in enumerate(steps):
+            data = h.op(op="load", path=path)["data"]
+            assert (n, len(data)) == (n, sizes[path] - 2)
+            assert (n, len(calls), h.feature("cache")._size) == (n, wanted, total)
+        assert h.client._cache["bypass"] == 1
+
+    def test_an_entry_gives_its_text_back(self):
+        clock = make_clock()
+        server, _calls = recording_server(
+            lambda n, _fd: make_response(500) if n == 9 else make_texted('"' + str(n) + '"'))
+        h = make_client([{"name": "cache",
+                          "options": {"ttl": 10000, "max": 2, "now": clock.now}}],
+                        server=server)
+        steps = [
+            ("load", "/a", 0, 3),
+            ("load", "/a", 20000, 3),  # replaces the expired one
+            ("load", "/b", 0, 6),
+            ("load", "/c", 0, 6),  # evicts /a
+            ("update", "/b", 0, 3),
+            ("update", "/c", 0, 0),
+            ("load", "/d", 0, 3),
+            ("load", "/e", 20000, 6),
+            ("load", "/d", 0, 3),  # expired, and the read then failed
+        ]
+        for op, path, wait, total in steps:
+            clock.advance(wait)
+            h.op(op=op, path=path)
+            assert (op, path, h.feature("cache")._size) == (op, path, total)
+
     def test_a_body_that_declares_another_type_than_json_passes_by_unread(self):
         sent = []
 
@@ -503,6 +695,34 @@ class TestCacheFeature:
         assert len(calls) == 2
         cache = [f for f in h.client.features if f.name == "cache"][0]
         assert "tenant-" not in "\n".join(cache.store.keys())
+
+    # A feature, the names it gives its headers, and a header of the caller's.
+    @pytest.mark.parametrize("name,headers,own", [
+        ("clienttrack", {}, "X-Client-Id"),
+        ("clienttrack", {"request": "X-Call"}, "X-Request-Id"),
+        ("telemetry", {}, "X-Mine"),
+        ("telemetry", {"trace": "X-A", "span": "X-B", "parent": "X-C"}, "traceparent"),
+    ])
+    def test_a_header_written_anew_for_each_call_stays_out_of_the_key(self, name, headers, own):
+        if not has_feature(name):
+            pytest.skip(name + " not in this SDK")
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}},
+                         {"name": name, "options": {"headers": headers}}], server=server)
+        sent = []
+        for mine in [{}, {}, {own: "a"}, {own: "b"}, {own: "b"}]:
+            h.op(op="load", path="/w/1", headers=mine)
+            sent.append(len(calls))
+        assert sent == [1, 1, 2, 3, 3]
+
+    @pytest.mark.skipif(not has_feature("idempotency"), reason="idempotency not in this SDK")
+    def test_idempotency_keys_keep_two_equal_writes_apart(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"methods": ["GET", "POST"]}},
+                         {"name": "idempotency"}], server=server)
+        h.op(op="create", path="/w")
+        h.op(op="create", path="/w")
+        assert len(calls) == 2
 
     def test_a_write_drops_its_collection(self):
         server, calls = recording_server()
@@ -791,6 +1011,17 @@ class TestTelemetryFeature:
         span = h.client._telemetry["spans"][0]
         assert re.fullmatch(r"[0-9a-f]{32}", span["traceId"]) and span["traceId"].strip("0")
         assert re.fullmatch(r"[0-9a-f]{16}", span["spanId"]) and span["spanId"].strip("0")
+
+    @MAX_CASES
+    def test_keeps_the_last_max_spans(self, records, kept, options):
+        exported = []
+        h = make_client([{"name": "telemetry",
+                          "options": dict(options, exporter=exported.append)}])
+        for n in range(1, records + 1):
+            h.op(op="load", entity="w" + str(n))
+        track = h.client._telemetry
+        assert (len(exported), len(track["spans"]), track["active"]) == (records, kept, 0)
+        assert [s["name"] for s in track["spans"][:1]] == ["w2.load"] * min(kept, 1)
 
     def test_inactive_telemetry_records_nothing(self):
         h = make_client([{"name": "telemetry", "options": {"active": False}}])
@@ -1151,8 +1382,75 @@ class TestClienttrackFeature:
 
 
 # --- paging ---------------------------------------------------------------------
+
+# What the config says of a list's paging, the answer the list gets, the
+# requests it sends and the record it leaves.
+PAGING_CASES = json.loads("""[
+  {"name": "a cursor at another path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": "c2"}},
+    "urls": ["/w", "/w?cursor=c2"], "paging": {"cursor": "c2", "hasMore": true}},
+  {"name": "no cursor at its path", "page": {"cursor": "body.meta.after"},
+    "res": {"cursor": "c1", "meta": {"after": ""}},
+    "urls": ["/w"], "paging": {"cursor": null, "hasMore": false}},
+  {"name": "a cursor in the body", "fields": ["about", "cursor", "limit"],
+    "options": {"limit": 5}, "body": {"about": "x"}, "res": {"next_cursor": "c2"},
+    "urls": ["/w", "/w"], "paging": {"cursor": "c2", "hasMore": true},
+    "bodies": [{"about": "x", "limit": 5}, {"about": "x", "cursor": "c2", "limit": 5}]},
+  {"name": "a page number in the body", "fields": ["page"], "res": {"next_page": 2},
+    "urls": ["/w", "/w"], "paging": {"nextPage": 2, "hasMore": true},
+    "bodies": [{"page": 1}, {"page": 2}]},
+  {"name": "a more flag that wins over a cursor",
+    "page": {"cursor": "body.page.end", "more": "body.page.more"},
+    "res": {"has_more": true, "page": {"end": "c9", "more": false}},
+    "urls": ["/w"], "paging": {"cursor": "c9", "hasMore": false}},
+  {"name": "a total", "page": {"total": "body.meta.count"},
+    "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 240, "hasMore": false}},
+  {"name": "a total the header states", "page": {"total": "body.meta.count"},
+    "headers": {"x-total-count": "5"}, "res": {"meta": {"count": 240}},
+    "urls": ["/w?page=1"], "paging": {"totalCount": 5, "hasMore": false}},
+  {"name": "a relative next link at another path", "page": {"next": "body.links.next"},
+    "options": {"next": "url"}, "res": {"links": {"next": "?after=2"}},
+    "urls": ["/w?page=1", "/w?after=2"], "paging": {"next": "/w?after=2", "hasMore": true}},
+  {"name": "a route that takes a cursor", "query": ["cursor"],
+    "res": {}, "urls": ["/w"], "paging": {"hasMore": false}},
+  {"name": "a route that takes a cursor and a page number", "query": ["cursor", "page"],
+    "res": {}, "urls": ["/w?page=1"], "paging": {"hasMore": false}}
+]""")
+
+
+# A point as the generated config writes it.
+def paging_point(case):
+    query = [{"name": name, "orig": name, "kind": "query"} for name in case.get("query", [])]
+    transform = {"res": "`body.items`"}
+    if "page" in case:
+        transform["page"] = {part: "`" + path + "`" for part, path in case["page"].items()}
+    point = {"kind": "http", "method": "GET", "args": {"query": query}, "transform": transform}
+    if "fields" in case:
+        point.update(method="POST", fields=case["fields"])
+    return point
+
+
 @pytest.mark.skipif(not has_feature("paging"), reason="paging not in this SDK")
 class TestPagingFeature:
+
+    @pytest.mark.parametrize("case", PAGING_CASES, ids=[case["name"] for case in PAGING_CASES])
+    def test_follows_what_the_config_says(self, case):
+        server, calls = recording_server(lambda _n, _fd: make_response(
+            200, case["res"], case.get("headers")))
+        h = make_client([{"name": "paging", "options": case.get("options")}],
+                        server=server)
+        pg = {}
+        for n, url in enumerate(case["urls"]):
+            point = paging_point(case)
+            body = dict(case["body"]) if "body" in case else None
+            h.op(op="list", method=point["method"], path="/w", point=point, body=body,
+                 ctrl={"paging": pg})
+            assert calls[n]["url"] == "http://api.test" + url
+            if "bodies" in case:
+                assert json.loads(calls[n]["fetchdef"]["body"]) == case["bodies"][n]
+            if 0 == n:
+                assert {part: pg[part] for part in case["paging"]} == case["paging"]
 
     def test_stamps_page_limit_and_reads_header_signals(self):
         server, calls = recording_server(lambda _n, _fd: make_response(

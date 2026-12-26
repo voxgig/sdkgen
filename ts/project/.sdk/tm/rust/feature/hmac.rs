@@ -288,15 +288,8 @@ fn body_bytes(ctx: &Rc<Context>, fetchdef: &Value) -> Result<Vec<u8>, &'static s
     {
         return Err("multipart");
     }
-    match body {
-        Value::Noval | Value::Null => Ok(Vec::new()),
-        Value::Str(s) => Ok(s.into_bytes()),
-        other => Ok(crate::utility::media::body_bytes(&other)
-            .unwrap_or_else(|| {
-                let compact = crate::utility::voxgigstruct::JsonFlags { indent: 0, offset: 0 };
-                crate::utility::voxgigstruct::jsonify(&other, Some(&compact)).into_bytes()
-            })),
-    }
+    // A body the transport cannot read as bytes it sends as nothing.
+    Ok(crate::utility::media::body_bytes(&body).unwrap_or_default())
 }
 
 fn key_bytes(secret: &Value, decode: &str) -> Option<Vec<u8>> {

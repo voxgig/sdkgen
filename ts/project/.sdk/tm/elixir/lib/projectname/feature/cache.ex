@@ -7,6 +7,7 @@ defmodule ProjectName.Feature.Cache do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
+  alias ProjectName.Json
 
   def new do
     f = F.base("cache")
@@ -18,7 +19,11 @@ defmodule ProjectName.Feature.Cache do
     active = F.init_common(f, ctx, options)
 
     if active do
-      S.setprop(f, "store", S.jm([]))
+      # The entries, oldest first, are one plain term: the struct heap keeps
+      # each node that a long-lived one drops.
+      S.setprop(f, "store", S.jm(["entries", []]))
+      # The total of the entries' sizes.
+      S.setprop(f, "size", 0)
       S.setprop(f, "secret", :crypto.strong_rand_bytes(32))
 
       utility = S.getprop(ctx, "utility")
@@ -31,7 +36,6 @@ defmodule ProjectName.Feature.Cache do
 
   defp through(f, ctx, url, fetchdef, inner) do
     opts = F.opts(f)
-    store = S.getprop(f, "store")
 
     method =
       if S.ismap(fetchdef) and S.getprop(fetchdef, "method") != nil do
@@ -44,7 +48,7 @@ defmodule ProjectName.Feature.Cache do
 
     cond do
       method in methods ->
-        lookup(f, opts, store, method, ctx, url, fetchdef, inner)
+        lookup(f, opts, method, ctx, url, fetchdef, inner)
 
       method in ["GET", "HEAD"] ->
         inner.(ctx, url, fetchdef)
@@ -58,58 +62,115 @@ defmodule ProjectName.Feature.Cache do
     end
   end
 
-  defp lookup(f, opts, store, method, ctx, url, fetchdef, inner) do
+  defp lookup(f, opts, method, ctx, url, fetchdef, inner) do
     headers = if S.ismap(fetchdef), do: S.getprop(fetchdef, "headers"), else: nil
-    key = method <> " " <> url <> " " <> digest(S.getprop(f, "secret"), headers)
+    key = method <> " " <> url <> " " <> digest(S.getprop(f, "secret"), ctx, headers)
     now = F.now(f)
-    hit = S.getprop(store, key)
 
-    if hit != nil and S.getprop(hit, "expiry") > now do
-      track(f, "hit")
-      {replay(S.getprop(hit, "snapshot")), nil}
-    else
-      {res, err} = inner.(ctx, url, fetchdef)
+    case F.locked(f, fn -> live(f, key, now) end) do
+      nil ->
+        {res, err} = inner.(ctx, url, fetchdef)
 
-      cond do
-        # A body that declares another type than JSON passes by, unread.
-        err == nil and cacheable(res) and not json?(res) ->
+        ttl =
+          if err == nil and storable?(res, opts),
+            do: lifetime(S.getprop(res, "headers"), option(opts, "ttl", 5000)),
+            else: 0
+
+        if ttl > 0 do
+          {snap, data} = keep(snapshot(res), res)
+          size = size_of(snap)
+
+          # keep/1, as a value handed on as it came may hold a node.
+          entry = %{expiry: now + ttl, scope: scope(url), size: size,
+                    snapshot: :erlang.term_to_binary(S.keep(snap))}
+
+          F.locked(f, fn ->
+            if size > size_max(opts) do
+              track(f, "bypass")
+            else
+              put(f, opts, key, entry)
+              track(f, "miss")
+            end
+          end)
+
+          {replay(snap, data), nil}
+        else
           track(f, "bypass")
           {res, err}
+        end
 
-        err == nil and cacheable(res) ->
-          snap = snapshot(res)
-          ttl = lifetime(S.getprop(snap, "headers"), case S.getprop(opts, "ttl") do nil -> 5000; v -> v end)
-
-          if ttl <= 0 do
-            track(f, "bypass")
-            {replay(snap), nil}
-          else
-            F.locked(f, fn ->
-              S.delprop(store, key)
-              evict(f)
-              S.setprop(store, key, S.jm(["expiry", now + ttl, "scope", scope(url), "snapshot", snap]))
-            end)
-
-            track(f, "miss")
-            {replay(snap), nil}
-          end
-
-        true ->
-          track(f, "bypass")
-          {res, err}
-      end
+      entry ->
+        snap = :erlang.binary_to_term(entry.snapshot)
+        {replay(snap, body(snap)), nil}
     end
   end
+
+  # The entry that answers a read, counted as a hit. An expired one goes.
+  defp live(f, key, now) do
+    case List.keyfind(elem(store(f), 0), key, 0) do
+      nil ->
+        nil
+
+      {_, %{expiry: expiry} = entry} when expiry > now ->
+        track(f, "hit")
+        entry
+
+      _ ->
+        store(f, drop(store(f), key))
+        nil
+    end
+  end
+
+  defp store(f), do: {S.getprop(S.getprop(f, "store"), "entries"), S.getprop(f, "size")}
+
+  defp store(f, {entries, size}) do
+    S.setprop(S.getprop(f, "store"), "entries", entries)
+    S.setprop(f, "size", size)
+  end
+
+  # Runs under the lock. The oldest entries go first.
+  defp put(f, opts, key, entry) do
+    {entries, size} =
+      evict(drop(store(f), key), option(opts, "max", 256), size_max(opts) - entry.size)
+
+    store(f, {entries ++ [{key, entry}], size + entry.size})
+  end
+
+  defp evict({[{_, oldest} | rest] = entries, size}, max, room)
+       when size > room or length(entries) >= max,
+       do: evict({rest, size - oldest.size}, max, room)
+
+  defp evict(store, _max, _room), do: store
+
+  defp drop({entries, size}, key) do
+    case List.keytake(entries, key, 0) do
+      {{_, entry}, rest} -> {rest, size - entry.size}
+      nil -> {entries, size}
+    end
+  end
+
+  defp option(opts, name, default) do
+    case S.getprop(opts, name) do
+      nil -> default
+      v -> v
+    end
+  end
+
+  defp size_max(opts), do: option(S.getprop(opts, "size"), "max", 33_554_432)
 
   defp header_text(nil), do: nil
   defp header_text(v) when is_binary(v), do: v
   defp header_text(v) when is_float(v) and v == trunc(v), do: Integer.to_string(trunc(v))
   defp header_text(v), do: to_string(v)
 
-  defp digest(secret, headers) do
+  # A header that a feature writes anew for each call is no part of the request.
+  defp digest(secret, ctx, headers) do
+    percall = F.percall(ctx)
+
     pairs =
       if S.ismap(headers) do
         H.entries(headers)
+        |> Enum.reject(fn {k, _v} -> k in percall end)
         |> Enum.flat_map(fn {k, v} ->
           case header_text(v) do
             nil -> []
@@ -126,17 +187,16 @@ defmodule ProjectName.Feature.Cache do
   end
 
   defp invalidate(f, url) do
-    store = S.getprop(f, "store")
     path = scope(url)
     collection = parent(path)
 
     F.locked(f, fn ->
-      H.entries(store)
-      |> Enum.filter(fn {_k, e} ->
-        entry = S.getprop(e, "scope")
-        under?(entry, path) or entry == collection
-      end)
-      |> Enum.each(fn {k, _e} -> S.delprop(store, k) end)
+      {entries, size} = store(f)
+
+      {gone, kept} =
+        Enum.split_with(entries, fn {_, e} -> under?(e.scope, path) or e.scope == collection end)
+
+      if gone != [], do: store(f, {kept, Enum.reduce(gone, size, fn {_, e}, n -> n - e.size end)})
     end)
   end
 
@@ -204,18 +264,17 @@ defmodule ProjectName.Feature.Cache do
   end
 
   # A body the transport could not read as JSON passes through, for the operation to report.
-  defp cacheable(res) do
-    if not S.ismap(res) or S.getprop(res, "unreadable") == true do
-      false
-    else
-      status = S.getprop(res, "status")
+  # A body that declares another type than JSON, or is too long, passes by unread.
+  defp storable?(res, opts) do
+    status = if S.ismap(res), do: S.getprop(res, "status"), else: nil
 
-      if not (is_number(status) and not is_boolean(status)) do
-        false
-      else
-        status >= 200 and status < 300
-      end
-    end
+    is_number(status) and status >= 200 and status < 300 and S.getprop(res, "unreadable") != true and
+      json?(res) and byte_size(text(res) || "") <= size_max(opts)
+  end
+
+  defp text(res) do
+    body = S.getprop(res, "body")
+    if is_binary(body), do: body, else: nil
   end
 
   defp json?(res) do
@@ -234,19 +293,6 @@ defmodule ProjectName.Feature.Cache do
   end
 
   defp snapshot(res) do
-    jf = S.getprop(res, "json")
-
-    data =
-      if S.isfunc(jf) do
-        try do
-          jf.()
-        rescue
-          _ -> nil
-        end
-      else
-        nil
-      end
-
     headers = S.jm([])
     raw = S.getprop(res, "headers")
 
@@ -256,49 +302,90 @@ defmodule ProjectName.Feature.Cache do
       end)
     end
 
-    body = S.getprop(res, "body")
+    %{
+      status: S.getprop(res, "status"),
+      status_text: S.getprop(res, "statusText"),
+      headers: values(headers),
+      text: text(res)
+    }
+  end
 
-    S.jm([
-      "status", S.getprop(res, "status"),
-      "statusText", S.getprop(res, "statusText"),
-      "data", data,
-      "headers", headers,
-      "text", if(is_binary(body), do: body, else: nil)
-    ])
+  defp call_json(res) do
+    jf = S.getprop(res, "json")
+
+    if S.isfunc(jf) do
+      try do
+        jf.()
+      rescue
+        _ -> nil
+      end
+    else
+      nil
+    end
+  end
+
+  # The snapshot with its body, and the body of this answer. It keeps the text
+  # where reading it gives what the answer's json gave, else a copy of those
+  # values.
+  defp keep(snap, res) do
+    given = values(call_json(res))
+    texted = snap.text != nil and read(snap.text) === given
+    {if(texted, do: snap, else: Map.put(snap, :values, given)), Json.build(given)}
+  end
+
+  # A body of one answer's own.
+  defp body(%{values: given}), do: Json.build(given)
+  defp body(%{text: text}), do: Json.build(read(text))
+
+  # The text as the transport reads it: a blank one gives no value.
+  defp read(text) do
+    if String.trim(text) == "", do: nil, else: Json.read(text)
+  rescue
+    _ -> :unread
+  end
+
+  # A value in the terms Json.read gives, each leaf as it is. Of struct's calls
+  # only jsonify shows the order of a map's keys.
+  defp values(v), do: values(v, Json.read(compact(v)))
+
+  defp values(v, {:map, pairs}),
+    do: {:map, Enum.map(pairs, fn {k, x} -> {k, values(S.getprop(v, k), x)} end)}
+
+  defp values(v, {:list, items}), do: {:list, elements(v, items, length(items))}
+  defp values(v, _), do: v
+
+  # Each read copies the whole list it reads from, so a long one is halved first.
+  defp elements(v, items, n) when n > 32 do
+    half = div(n, 2)
+    {first, rest} = Enum.split(items, half)
+    elements(S.slice(v, 0, half), first, half) ++ elements(S.slice(v, half, n), rest, n - half)
+  end
+
+  defp elements(v, items, _n),
+    do: items |> Enum.with_index() |> Enum.map(fn {x, i} -> values(S.getelem(v, i), x) end)
+
+  # What jsonify cannot write, as a string of raw bytes, stays the leaf it is.
+  defp compact(v) do
+    S.jsonify(v, S.jm(["indent", 0]))
+  rescue
+    _ -> "null"
+  end
+
+  defp size_of(snap) do
+    kept = if Map.has_key?(snap, :values), do: byte_size(compact(body(snap))), else: 0
+    byte_size(snap.text || "") + kept
   end
 
   # The text the transport read, or chunks when it read none: a replay offers
   # no text the original did not.
-  defp replay(snap) do
-    data = S.getprop(snap, "data")
-    headers = S.getprop(snap, "headers")
-    headers = if headers == nil, do: S.jm([]), else: S.clone(headers)
-
+  defp replay(snap, data) do
     S.jm([
-      "status", S.getprop(snap, "status"),
-      "statusText", S.getprop(snap, "statusText"),
-      "body", S.getprop(snap, "text") || ["not-used"],
+      "status", snap.status,
+      "statusText", snap.status_text,
+      "body", snap.text || ["not-used"],
       "json", fn -> data end,
-      "headers", headers
+      "headers", Json.build(snap.headers)
     ])
-  end
-
-  defp evict(f) do
-    store = S.getprop(f, "store")
-    mx = case S.getprop(F.opts(f), "max") do nil -> 256; v -> v end
-    do_evict(store, mx)
-  end
-
-  defp do_evict(store, mx) do
-    if S.size(store) >= mx do
-      # keysof is SORTED order; evicting the first key removes the "oldest".
-      case S.keysof(store) do
-        [] -> nil
-        [oldest | _] ->
-          S.delprop(store, oldest)
-          do_evict(store, mx)
-      end
-    end
   end
 
   defp track(f, kind) do

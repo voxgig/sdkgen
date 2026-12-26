@@ -598,17 +598,13 @@ public static partial class SdkUtility
 
         object? jsonBody = null;
         var unreadable = false;
-        if (!string.IsNullOrWhiteSpace(bodyText))
+        try
         {
-            try
-            {
-                var el = JsonSerializer.Deserialize<JsonElement>(bodyText);
-                jsonBody = JsonToNative(el);
-            }
-            catch (JsonException)
-            {
-                unreadable = true;
-            }
+            jsonBody = ReadJson(bodyText);
+        }
+        catch (JsonException)
+        {
+            unreadable = true;
         }
 
         var statusText = resp.ReasonPhrase ?? "";
@@ -622,6 +618,13 @@ public static partial class SdkUtility
             ["body"] = bodyText,
             ["unreadable"] = unreadable,
         };
+    }
+
+    // ReadJson reads the text of a body: a blank one gives none.
+    public static object? ReadJson(string text)
+    {
+        return string.IsNullOrWhiteSpace(text)
+            ? null : JsonToNative(JsonSerializer.Deserialize<JsonElement>(text));
     }
 
     // JsonToNative converts a JsonElement tree into the loose object model

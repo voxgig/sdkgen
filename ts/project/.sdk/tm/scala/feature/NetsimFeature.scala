@@ -125,6 +125,10 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
     val rec = new LinkedHashMap[String, Object]()
     lock.synchronized {
       this.applied.add(appliedRec)
+      val max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000))
+      while (this.applied.size() > max) {
+        this.applied.remove(0)
+      }
       if (explain) {
         rec.put("calls", java.lang.Integer.valueOf(this.calls))
         rec.put("applied", new ArrayList[JMap[String, Object]](this.applied))

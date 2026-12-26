@@ -170,6 +170,10 @@ public class NetsimFeature extends BaseFeature {
     Map<String, Object> rec = new LinkedHashMap<>();
     synchronized (this.lock) {
       this.applied.add(appliedRec);
+      int max = Math.max(0, FeatureOptions.foptInt(this.options, "max", 1000));
+      while (this.applied.size() > max) {
+        this.applied.remove(0);
+      }
       if (explain) {
         rec.put("calls", this.calls);
         rec.put("applied", new ArrayList<>(this.applied));

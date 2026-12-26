@@ -82,6 +82,14 @@ def make_response(status, data=None, headers=None):
     }
 
 
+# make_response as the SDK's own transport answers: the text it read, and the
+# values it parsed from it.
+def make_texted(text, headers=None):
+    res = make_response(200, json.loads(text), headers)
+    res.update(body=text, unreadable=False)
+    return res
+
+
 def default_server():
     def server(_ctx, _url, fetchdef):
         method = str(fetchdef.get("method") or "GET").upper()
@@ -286,7 +294,7 @@ class Harness:
     # entity _run_op: hook, short-circuit, make*, hook, ...).
     # `sources` are binary field values as the lift leaves them; `fetchdef`
     # is what a fetch definition carries beyond the request (transfer, reopen).
-    def op(self, op="load", entity="widget", method=None, path=None,
+    def op(self, op="load", entity="widget", method=None, path=None, point=None,
            query=None, headers=None, body=None, ctrl=None,
            reqmatch=None, reqdata=None, sources=None, fetchdef=None):
         opname = op
@@ -300,6 +308,7 @@ class Harness:
         if self.cleancfg is not None:
             ctx.cleancfg = self.cleancfg
         ctx.sources = sources
+        ctx.point = point or {}
 
         self.feature_hook(ctx, "PostConstructEntity")
 

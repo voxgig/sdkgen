@@ -1275,6 +1275,15 @@ pub fn fh_response(status: i64, data: Value, headers: Value) -> Value {
     ])
 }
 
+/// fh_texted: fh_response as the SDK's own transport answers, with the text
+/// it read and the values it parsed from it.
+pub fn fh_texted(text: &str, headers: Value) -> Value {
+    let out = fh_response(200, json_parse(text).unwrap_or(Value::Noval), headers);
+    setp(&out, "body", Value::str(text));
+    setp(&out, "unreadable", Value::Bool(false));
+    out
+}
+
 /// A mock transport recording every call, replying via an optional reply
 /// closure (default: 200 with a call counter). Returns (fetcher, calls).
 pub type FhReply = Rc<dyn Fn(i64, &Value) -> Result<Value, ProjectNameError>>;
@@ -1377,6 +1386,7 @@ pub struct FhOpSpec {
     pub op: String,
     pub method: String,
     pub path: String,
+    pub point: Value,
     pub query: Value,
     pub headers: Value,
     pub body: Value,
@@ -1396,6 +1406,7 @@ impl Default for FhOpSpec {
             op: String::new(),
             method: String::new(),
             path: String::new(),
+            point: Value::Noval,
             query: Value::Noval,
             headers: Value::Noval,
             body: Value::Noval,
@@ -1547,6 +1558,7 @@ impl FhHarness {
             ("name", Value::str(opname.clone())),
             ("input", Value::str(fh_op_input(&opname))),
         ])));
+        *ctx.point.borrow_mut() = o.point;
         *ctx.reqmatch.borrow_mut() = match o.reqmatch {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),

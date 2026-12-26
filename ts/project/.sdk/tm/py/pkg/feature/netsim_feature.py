@@ -154,8 +154,12 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
                 track = {"calls": 0, "applied": []}
                 client._netsim = track
             track["calls"] += 1
-            track["applied"].append(applied)
-            seen = {"calls": track["calls"], "applied": list(track["applied"])}
+            records = track["applied"]
+            records.append(applied)
+            mx = 1000 if self.options.get("max") is None else self.options.get("max")
+            while records and mx < len(records):
+                records.pop(0)
+            seen = {"calls": track["calls"], "applied": list(records)}
         if isinstance(explain, dict):
             explain["netsim"] = seen
 

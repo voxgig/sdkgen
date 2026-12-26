@@ -53,6 +53,63 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         return is_string($field) && '' !== $field && 'id' !== $field ? $field : null;
     }
 
+    // The keys besides `id` a record is found by: declared field, then route
+    // parameter.
+    private static function ownIdFields(?array $config, mixed $entityName): array
+    {
+        $fields = [self::declaredIdField($config, $entityName), self::routeIdField($config, $entityName)];
+        return array_values(array_unique(array_filter($fields, fn($f) => null !== $f && 'id' !== $f)));
+    }
+
+    // The names of a route's path parameters, in order.
+    private static function pathParams(mixed $point): array
+    {
+        $names = [];
+        foreach (is_array($point) && is_array($point['parts'] ?? null) ? $point['parts'] : [] as $part) {
+            if (1 === preg_match('/^\{([^{}\/]+)\}$/', (string)$part, $m)) {
+                $names[] = $m[1];
+            }
+        }
+        return $names;
+    }
+
+    // The parameter the entity's own route ends in, else the one query
+    // parameter it requires. A route that ends in a literal gives its last
+    // parameter, where no operation has a better answer.
+    private static function routeIdField(?array $config, mixed $entityName): string
+    {
+        $parts = fn($pt): array => is_array($pt['parts'] ?? null) ? array_values($pt['parts']) : [];
+        $terminal = fn($pt): bool => str_starts_with((string)($parts($pt)[count($parts($pt)) - 1] ?? ''), '{');
+        $fallback = null;
+        foreach (['load', 'remove', 'update', 'patch'] as $opname) {
+            $points = \Voxgig\Struct\Struct::getpath($config,
+                ['entity', (string)$entityName, 'op', $opname, 'points']);
+            $points = is_array($points) ? array_values($points) : [];
+            $canonical = array_values(array_filter($points, fn($pt) => null === ($pt['select']['$action'] ?? null)));
+            $best = null;
+            foreach (0 < count($canonical) ? $canonical : $points as $pt) {
+                if (null === $best || ($terminal($pt) !== $terminal($best) ? $terminal($pt) :
+                    count($parts($pt)) < count($parts($best)))) {
+                    $best = $pt;
+                }
+            }
+            if (null === $best) {
+                continue;
+            }
+            $names = self::pathParams($best);
+            if ($terminal($best) && 0 < count($names)) {
+                return $names[count($names) - 1];
+            }
+            $query = is_array($best['args']['query'] ?? null) ? $best['args']['query'] : [];
+            $reqd = array_values(array_filter($query, fn($arg) => true === ($arg['reqd'] ?? null)));
+            if (1 === count($reqd)) {
+                return (string)$reqd[0]['name'];
+            }
+            $fallback ??= $names[count($names) - 1] ?? null;
+        }
+        return $fallback ?? 'id';
+    }
+
     public function __construct()
     {
         parent::__construct();
@@ -83,9 +140,12 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $entity_data = \Voxgig\Struct\Struct::walk($entity_data, function ($key, $val, $parent, $path) use ($config) {
             if (count($path) === 2 && is_array($val) && $key !== null) {
                 $val['id'] = $key;
-                $idField = self::declaredIdField($config, $path[0]);
-                if (null !== $idField) {
-                    $val[$idField] = $key;
+                $declared = self::declaredIdField($config, $path[0]);
+                foreach (self::ownIdFields($config, $path[0]) as $idField) {
+                    // A seed that says what its route's parameter holds keeps it.
+                    if ($idField === $declared || null === ($val[$idField] ?? null)) {
+                        $val[$idField] = $key;
+                    }
                 }
             }
             return $val;
@@ -305,9 +365,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
 
                 $ent = self::record($fctx->reqdata);
                 $ent['id'] = $id;
-                $idField = self::declaredIdField($fctx->config, $entname);
-                if (null !== $idField && null === ($ent[$idField] ?? null)) {
-                    $ent[$idField] = $id;
+                foreach (self::ownIdFields($fctx->config, $entname) as $idField) {
+                    $ent[$idField] ??= $id;
                 }
                 $entmap[$id] = $ent;
                 $entity->data[$entname] = $entmap;
@@ -554,10 +613,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         callable $queryMatch, mixed $alias): ?array
     {
         $args = [];
-        foreach (is_array($ctx->point['parts'] ?? null) ? $ctx->point['parts'] : [] as $part) {
-            if (1 === preg_match('/^\{([^{}\/]+)\}$/', (string)$part, $m)) {
-                $args[$m[1]] = ProjectNameParam::value($ctx, $ctx->point, $m[1]);
-            }
+        foreach (self::pathParams($ctx->point) as $name) {
+            $args[$name] = ProjectNameParam::value($ctx, $ctx->point, $name);
         }
         if (0 === count($args)) {
             $keys = array_map('strval', array_keys($entmap));

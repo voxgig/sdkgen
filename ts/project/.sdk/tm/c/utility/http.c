@@ -51,17 +51,22 @@ static char* bare_url(const char* url) {
   return out;
 }
 
-static PNError* transport_error(Context* ctx, const char* url, const char* what,
-                                const char* why) {
+static PNError* coded_error(Context* ctx, const char* code, const char* url, const char* what,
+                            const char* why) {
   char* bare = bare_url(url);
   size_t n = strlen(what) + (NULL == why ? 0 : strlen(why) + 2) + strlen(bare) + 16;
   char* msg = (char*)malloc(n);
   snprintf(msg, n, "%s%s%s (URL was: \"%s\")", what, NULL == why ? "" : ": ",
     NULL == why ? "" : why, bare);
-  PNError* e = context_make_error(ctx, "fetch_transport", msg);
+  PNError* e = context_make_error(ctx, code, msg);
   free(bare);
   free(msg);
   return e;
+}
+
+static PNError* transport_error(Context* ctx, const char* url, const char* what,
+                                const char* why) {
+  return coded_error(ctx, "fetch_transport", url, what, why);
 }
 
 PNError* request_timeout_error(Context* ctx, int64_t ms) {
@@ -1509,7 +1514,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     char why[256];
     snprintf(why, sizeof(why), "%s is not a SHA-256 fingerprint of 64 hex digits",
       option_path("tls.fingerprint"));
-    *err = transport_error(ctx, url, "the server cannot be verified", fromopt
+    *err = coded_error(ctx, "fetch_tls", url, "the server cannot be verified", fromopt
       ? why : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
     return NULL;
   }
