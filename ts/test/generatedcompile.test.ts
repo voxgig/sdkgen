@@ -1283,6 +1283,243 @@ exit(fail.empty? ? 0 : 1)
   })
 
 
+  // Each SDK of a program has the `secrets` feature: its client asks its own chain for its key and
+  // sends that to its own API's server, and nothing else is printed. The rest of a program checks
+  // what else a name decides: an old name still answers, and one of the program's own stays the
+  // program's.
+  const TWO_KEYS = [
+    'https://api.alpha.example/x Bearer KEY-OF-ALPHA',
+    'https://api.beta.example/x Bearer KEY-OF-BETA',
+  ]
+
+  type TwoSdks = {
+    tool: () => string | null
+    file: string
+    source: string
+    says?: string[]
+    beside?: Record<string, string>
+    run: (tool: string, file: string, roots: string[]) => Run
+  }
+
+  const TWO_SDKS: Record<string, TwoSdks> = {
+
+    cpp: {
+      tool: () => null == toolchain('make') ? null : cleanCxx(),
+      file: 'two.cpp',
+      source: `#include "alpha/core/sdk.hpp"
+#include "beta/core/sdk.hpp"
+#include <iostream>
+
+#define ASK(ask, SDK, own, key) \\
+  static void ask() { \\
+    using namespace sdk::own; \\
+    vs::Injector fetch = [](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value { \\
+      std::cout << as_str(vs::getelem(args, Value(int64_t(0)))) << " " \\
+        << as_str(getp(getp(vs::getelem(args, Value(int64_t(1))), "headers"), "authorization")) << std::endl; \\
+      return vmap({{"status", Value(int64_t(200))}, {"headers", vmap()}, {"body", Value("{}")}}); \\
+    }; \\
+    Value chain = vlist({vmap({{"kind", Value("memory")}, {"values", vmap({{"TOKEN", Value(key)}})}})}); \\
+    auto client = std::make_shared<SDK>(vmap({{"system", vmap({{"fetch", Value(fetch)}})}, \\
+      {"feature", vmap({{"secrets", vmap({{"active", Value(true)}, {"providers", chain}})}})}})); \\
+    client->direct(vmap({{"path", Value("/x")}})); \\
+  }
+
+ASK(ask_alpha, AlphaSDK, alpha_sdk, "KEY-OF-ALPHA")
+ASK(ask_beta, BetaSDK, beta_sdk, "KEY-OF-BETA")
+
+int main() {
+  ask_alpha();
+  ask_beta();
+}
+`,
+      run: (cxx, file, roots) => {
+        const make = toolchain('make')!
+        for (const root of roots) {
+          const built = run(make, ['-j2', 'CXX=' + cxx, 'lib'], root, undefined, 10 * 60 * 1000)
+          if (!built.ok) return built
+        }
+        const libs = run(make, ['-s', '--no-print-directory', 'CXX=' + cxx, 'ldlibs'], roots[0]).out.trim()
+        const out = file.replace(/cpp$/, 'out')
+        const linked = run(cxx, ['-std=c++17', '-I' + Path.dirname(file), file,
+          ...roots.map((root) => Path.join(root, 'libsdk.a')), ...libs.split(/\s+/), '-pthread', '-o', out],
+        roots[0], undefined, 10 * 60 * 1000)
+        return linked.ok ? run(out, [], roots[0]) : linked
+      },
+    },
+
+    js: {
+      tool: () => process.execPath,
+      file: 'two.cjs',
+      source: `const { AlphaSDK } = require('./alpha')
+const { BetaSDK } = require('./beta')
+const fetch = async (url, init) => {
+  console.log(url + ' ' + init.headers.authorization)
+  return { status: 200, headers: new Headers(), text: async () => '{}', json: async () => ({}) }
+}
+;(async () => {
+  for (const [sdk, key] of [[AlphaSDK, 'KEY-OF-ALPHA'], [BetaSDK, 'KEY-OF-BETA']]) {
+    const providers = [{ kind: 'memory', values: { TOKEN: key } }]
+    await new sdk({ system: { fetch }, feature: { secrets: { active: true, providers } } }).direct({ path: '/x' })
+  }
+})()
+`,
+      run: (node, file, roots) => {
+        roots.forEach(linkDeps)
+        return run(node, [file], roots[0])
+      },
+    },
+
+    lua: {
+      tool: () => {
+        const lua = toolchain('lua5.4') || toolchain('lua')
+        return null != lua && probeOk(lua, ['-e', 'require "dkjson"']) ? lua : null
+      },
+      file: 'two.lua',
+      beside: { 'config.lua': 'return "the config module of the program"\n' },
+      source: `local here = arg[0]:match("^(.*)[/\\\\]")
+package.path = here .. "/?.lua;" .. here .. "/alpha/?.lua;" .. here .. "/beta/?.lua;" .. package.path
+local function fetch(url, init)
+  print(url .. " " .. init.headers["authorization"])
+  return { status = 200, headers = {}, json = function() return {} end }, nil
+end
+for _, one in ipairs({ { "alpha_sdk", "KEY-OF-ALPHA" }, { "beta_sdk", "KEY-OF-BETA" } }) do
+  local providers = { { kind = "memory", values = { TOKEN = one[2] } } }
+  require(one[1]).new({ system = { fetch = fetch }, feature = { secrets = { active = true, providers = providers } } })
+    :direct({ path = "/x" })
+end
+print((require("config")))
+print(require("utility.struct.struct") == require("alpha_sdk.utility.struct.struct"))
+print(require("core.context") == require("alpha_sdk.core.context"))
+`,
+      says: ['the config module of the program', 'true', 'true'],
+      run: (lua, file, roots) => run(lua, [file], roots[0]),
+    },
+
+    perl: {
+      tool: () => toolchain('perl'),
+      file: 'two.pl',
+      source: `use strict;
+use warnings;
+use FindBin;
+require "$FindBin::Bin/alpha/lib/AlphaSDK.pm";
+require "$FindBin::Bin/beta/lib/BetaSDK.pm";
+my $fetch = sub {
+  my ($url, $init) = @_;
+  print "$url $init->{headers}{authorization}\\n";
+  return ({ 'status' => 200, 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' }, undef);
+};
+for my $one (['AlphaSDK', 'KEY-OF-ALPHA'], ['BetaSDK', 'KEY-OF-BETA']) {
+  my $providers = [{ 'kind' => 'memory', 'values' => { 'TOKEN' => $one->[1] } }];
+  $one->[0]->new({ 'system' => { 'fetch' => $fetch },
+    'feature' => { 'secrets' => { 'active' => 1, 'providers' => $providers } } })->direct({ 'path' => '/x' });
+}
+`,
+      run: (perl, file, roots) => run(perl, [file], roots[0]),
+    },
+
+    php: {
+      tool: () => toolchain('php'),
+      file: 'two.php',
+      source: `<?php
+class Moon { public string $says = "the program's own Moon"; }
+require __DIR__ . '/alpha/alpha_sdk.php';
+require __DIR__ . '/beta/beta_sdk.php';
+$fetch = function (string $url, array $init): array {
+  echo $url, ' ', $init['headers']['authorization'], "\\n";
+  return [['status' => 200, 'headers' => [], 'json' => fn() => []], null];
+};
+foreach (['AlphaSDK' => 'KEY-OF-ALPHA', 'BetaSDK' => 'KEY-OF-BETA'] as $sdk => $key) {
+  $providers = [['kind' => 'memory', 'values' => ['TOKEN' => $key]]];
+  (new $sdk(['system' => ['fetch' => $fetch], 'feature' => ['secrets' => ['active' => true, 'providers' => $providers]]]))
+    ->direct(['path' => '/x']);
+}
+require __DIR__ . '/alpha/types/AlphaTypes.php';
+require __DIR__ . '/beta/types/BetaTypes.php';
+echo (new Moon())->says, "\\n";
+echo get_class(AlphaSDK::test()->Planet()), ' ', get_class(BetaSDK::test()->Planet()), "\\n";
+echo (new ReflectionClass('PlanetEntity'))->getName(), ' ', (new ReflectionClass('Planet'))->getName(), "\\n";
+echo \\Voxgig\\Struct\\Struct::getpath(['a' => 'the struct library'], 'a'), "\\n";
+`,
+      says: [
+        "the program's own Moon",
+        'AlphaSDK\\PlanetEntity BetaSDK\\PlanetEntity',
+        'AlphaSDK\\PlanetEntity AlphaSDK\\Planet',
+        'the struct library',
+      ],
+      run: (php, file, roots) => run(php, [file], roots[0]),
+    },
+
+    py: {
+      tool: () => toolchain('python3') || toolchain('python'),
+      file: 'two.py',
+      source: `import os
+import sys
+
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(here, "alpha"), os.path.join(here, "beta")]
+
+from alpha_sdk import AlphaSDK
+from beta_sdk import BetaSDK
+
+
+def fetch(url, init):
+    print(url + " " + init["headers"]["authorization"])
+    return {"status": 200, "headers": {}, "json": lambda: {}}, None
+
+
+for sdk, key in ((AlphaSDK, "KEY-OF-ALPHA"), (BetaSDK, "KEY-OF-BETA")):
+    providers = [{"kind": "memory", "values": {"TOKEN": key}}]
+    sdk({"system": {"fetch": fetch}, "feature": {"secrets": {"active": True, "providers": providers}}}).direct({"path": "/x"})
+`,
+      run: (py, file, roots) => run(py, ['-B', file], roots[0]),
+    },
+
+    rb: {
+      tool: () => toolchain('ruby'),
+      file: 'two.rb',
+      source: `module VoxgigSekreto
+  def self.says = "the program's own VoxgigSekreto"
+end
+require_relative "alpha/Alpha_sdk"
+require_relative "beta/Beta_sdk"
+fetch = lambda do |url, init|
+  puts "#{url} #{init["headers"]["authorization"]}"
+  [{ "status" => 200, "headers" => {}, "json" => -> { {} } }, nil]
+end
+{ AlphaSDK => "KEY-OF-ALPHA", BetaSDK => "KEY-OF-BETA" }.each do |sdk, key|
+  providers = [{ "kind" => "memory", "values" => { "TOKEN" => key } }]
+  sdk.new({ "system" => { "fetch" => fetch }, "feature" => { "secrets" => { "active" => true, "providers" => providers } } })
+    .direct({ "path" => "/x" })
+end
+puts VoxgigSekreto.says, VoxgigSekreto.constants.length
+`,
+      says: ["the program's own VoxgigSekreto", '0'],
+      run: (rb, file, roots) => run(rb, ['-W1', file], roots[0]),
+    },
+  }
+
+  for (const [target, two] of Object.entries(TWO_SDKS)) {
+    test(target + ': two generated SDKs in one program each send their own key', async (t) => {
+      const dir = Path.join(tmp, target + '-two-keys')
+      const names = ['alpha', 'beta']
+      const roots = names.map((name) => Path.join(dir, name))
+      for (const [i, name] of names.entries()) {
+        await generateTo(target, roots[i], `
+main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }
+main: kit: info: servers: [{ url: 'https://api.${name}.example' }]
+main: kit: feature: secrets: { active: true plugin: vault: active: true }`, ['test', 'log', 'secrets'], { name })
+      }
+      const tool = two.tool()
+      if (null == tool) return t.skip('needs ' + target + "'s toolchain")
+      materialise({ [two.file]: two.source, ...two.beside }, dir)
+      const ran = two.run(tool, Path.join(dir, two.file), roots)
+      if (ran.timedOut) return t.skip(target + ': ' + ran.out)
+      ok(ran.ok, target + ': a program with two generated SDKs fails:\n' + tail(ran.out))
+      deepStrictEqual(ran.out.trim().split(/\r?\n/), [...TWO_KEYS, ...(two.says ?? [])], tail(ran.out))
+    })
+  }
+
+
   // A body cut short was rethrown raw, so a live report could only call it a
   // generic failure; a 17 MB one read whole pins that no cap applies.
   for (const target of ['ts', 'js']) {
@@ -2791,9 +3028,9 @@ describe('auth off', () => {
     const suite = Path.join(sdkroot, 'test', 'feature', 'secrets',
       'secrets_feature_test.lua')
     ok(Fs.existsSync(suite), 'lua: the gated secrets suite was not generated')
-    ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekretonet.c')),
+    ok(Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native', 'sekretonet.c')),
       'lua: the transport helper source was not generated')
-    ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk')),
+    ok(Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native.mk')),
       'lua: the native build fragment was not generated for an active group')
 
     // Parse-check every lua file of the feature first. It cannot catch a
@@ -2801,7 +3038,7 @@ describe('auth off', () => {
     // moment the chain loads it, which is one kind that one test drives.
     const luac = toolchain('luac5.4')
     if (null != luac) {
-      const files = listFiles(Path.join(sdkroot, 'feature'), '.lua')
+      const files = listFiles(Path.join(luaModules(sdkroot), 'feature'), '.lua')
       ok(0 < files.length, 'lua: no feature source was generated')
       for (const file of files) {
         const syn = run(luac, ['-p', file], sdkroot)
@@ -2812,7 +3049,7 @@ describe('auth off', () => {
 
     const unbuilt = luaNativeUnbuilt(sdkroot)
     if (null != unbuilt) return t.skip(unbuilt)
-    ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekreto-net')),
+    ok(Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native', 'sekreto-net')),
       'lua: make build did not produce feature/secrets/native/sekreto-net')
 
     const probe = run(busted,
@@ -3972,7 +4209,7 @@ echo get_class($client->ContactsField(null)), ' ',
 `)
     const loaded = run(php, ['fold.php'], sdkroot)
     ok(loaded.ok, 'the generated php SDK does not load:\n' + tail(loaded.out))
-    ok(loaded.out.includes('ContactsFieldEntity Contactsfield2Entity'),
+    ok(loaded.out.includes('DemoSDK\\ContactsFieldEntity DemoSDK\\Contactsfield2Entity'),
       'the pair is not both reachable:\n' + loaded.out)
   })
 
@@ -18069,7 +18306,7 @@ const PROBE_LANES: ProbeLane[] = [
       write(probe.name + '_probe.lua', probe.source.lua)
       // The secrets feature sends through a compiled helper the generated
       // Makefile builds, so an SDK carrying the feature is built first.
-      const native = Path.join(sdkroot, 'feature', 'secrets', 'native')
+      const native = Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native')
       const make = toolchain('make')
       if (null != make && Fs.existsSync(native + '.mk') &&
         !Fs.existsSync(Path.join(native, 'sekreto-net'))) {
@@ -18240,12 +18477,18 @@ function mediaLua(): string | null {
 }
 
 
+// The folder of the SDK's own modules, which bears the SDK's name.
+function luaModules(sdkroot: string): string {
+  return Path.join(sdkroot, Fs.readdirSync(sdkroot).find((name) => name.endsWith('_sdk'))!)
+}
+
+
 // The native build: the generated Makefile compiles the sekreto helper where
 // a plugin group is active, and a provider that reaches the network runs it.
 // A machine with no C compiler or OpenSSL headers is an environment gap and
 // skips; a compiler that is here and fails is a defect.
 function luaNativeUnbuilt(sdkroot: string): string | null {
-  if (!Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk'))) return null
+  if (!Fs.existsSync(Path.join(luaModules(sdkroot), 'feature', 'secrets', 'native.mk'))) return null
   const make = toolchain('make')
   if (null == make) return 'lua: no make here to build the sekreto helper'
   const built = run(make, ['build'], sdkroot)
@@ -23912,6 +24155,169 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
       strictEqual(caller.leaked, false)
     })
   }
+})
+
+
+// The program an installed lua package is loaded by: every module it lists,
+// each from the tree it was installed into, then one operation.
+const LUA_INSTALLED = `local tree = arg[1]
+package.path = tree .. "/?.lua;" .. package.path
+local bad = {}
+for i = 2, #arg do
+  local from = package.searchpath(arg[i], package.path)
+  local ok, err = pcall(require, arg[i])
+  if not ok then bad[#bad + 1] = arg[i] .. ": " .. tostring(err)
+  elseif from:sub(1, #tree) ~= tree then bad[#bad + 1] = arg[i] .. " came from " .. from end
+end
+print("installed: " .. (#arg - 1) .. " module(s), " .. #bad .. " not loaded")
+print(table.concat(bad, "\\n"))
+local client = require("demo_sdk").test({ entity = { planet = { p1 = { id = "p1", name = "Mars" } } } })
+local planet, err = client:Planet():load({ id = "p1" })
+print("loaded: " .. (err and tostring(err) or planet:data_get().name))
+`
+
+
+const PERL_INSTALLED = `use strict; use warnings;
+use DemoSDK;
+my $tree = shift;
+my $client = DemoSDK->test({ entity => { planet => { p1 => { id => 'p1', name => 'Mars' } } } });
+my $planet = $client->Planet->load({ id => 'p1' });
+my @from = grep { m{/DemoSDK[/.]} } values %INC;
+print 'installed: ', scalar(@from), ' module(s), ', scalar(grep { !m{^\\Q$tree\\E/} } @from), " from elsewhere\\n";
+print 'loaded: ', $planet->data_get->{name}, "\\n";
+`
+
+
+// LuaRocks installs the modules a rockspec lists and MakeMaker the files
+// Makefile.PL names, so a file neither names is missing from the package alone.
+describe('an installed package holds every module of its SDK', () => {
+
+  const MODEL = CODEC_MODEL + '\n' + SESSION_MODEL
+  const FILLER = 'BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET'
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-installed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const modules = (root: string, ext: string, tests: string) => listFiles(root, ext)
+    .map((path) => Path.relative(root, path).split(Path.sep).join('/'))
+    .filter((path) => !path.startsWith(tests)).sort()
+
+
+  test('lua: a rock installs every module, and the SDK loads from it', async (t) => {
+    const lua = mediaLua()
+    const luarocks = toolchain('luarocks')
+    const make = toolchain('make')
+    if (null == lua || null == luarocks || null == make) {
+      return t.skip('needs lua5.4 with the dkjson rock, luarocks and make')
+    }
+
+    const sdkroot = Path.join(tmp, 'lua')
+    const files = await generateTo('lua', sdkroot, MODEL, EVERY_FEATURE)
+    const built = run(make, ['build'], sdkroot)
+    ok(built.ok && /no compile step/.test(built.out), 'lua: make build failed:\n' + tail(built.out))
+
+    const tree = Path.join(tmp, 'rocks')
+    const made = run(luarocks, ['--tree', tree, 'make', '--deps-mode', 'none',
+      Object.keys(files).find((file) => file.endsWith('.rockspec'))!], sdkroot)
+    ok(made.ok, 'lua: luarocks make failed:\n' + tail(made.out))
+
+    const share = Path.join(tree, 'share', 'lua', '5.4')
+    // A file outside this folder only forwards a name, and stays with the checkout.
+    const held = modules(sdkroot, '.lua', 'test/').filter((path) => path.startsWith('demo_'))
+    deepStrictEqual(modules(share, '.lua', 'test/'), held)
+
+    const apart = Path.join(tmp, 'lua-apart')
+    Fs.mkdirSync(apart)
+    Fs.writeFileSync(Path.join(apart, 'probe.lua'), LUA_INSTALLED)
+    const ran = run(lua, ['probe.lua', share,
+      ...held.map((path) => path.replace(/\.lua$/, '').split('/').join('.'))], apart)
+    ok(ran.ok && ran.out.includes('installed: ' + held.length + ' module(s), 0 not loaded') &&
+      /^loaded: Mars$/m.test(ran.out), 'lua: the installed SDK did not load:\n' + tail(ran.out))
+
+    await t.test('and the suite of a checkout tests the checkout', (st) => {
+      const bin = toolchain('busted')
+      if (null == bin) return st.skip('needs busted')
+      Fs.writeFileSync(Path.join(share, 'demo_sdk', 'features.lua'), 'error("the installed copy was loaded")\n')
+      const env = { ...process.env, LUA_PATH: [share + '/?.lua', share + '/?/init.lua',
+        process.env.LUA_PATH || ';'].join(';') }
+      const suite = () => run(bin, ['test/construction_test.lua'], sdkroot, env)
+
+      const ours = suite()
+      ok(ours.ok && /[1-9]\d* success(es)? \/ 0 failures \/ 0 errors/.test(ours.out), 'lua: the suite did not pass:\n' + tail(ours.out))
+      Fs.rmSync(Path.join(sdkroot, '.busted'))
+      const theirs = suite()
+      ok(!theirs.ok && theirs.out.includes('the installed copy was loaded'),
+        'lua: the copy was not found without .busted, so the check above proves nothing:\n' + tail(theirs.out))
+    })
+  })
+
+
+  test('lua: publish uploads the rockspec the SDK holds', async (t) => {
+    const make = toolchain('make')
+    if (null == make || 'win32' === process.platform) return t.skip('needs make and a Unix shell')
+
+    const sdkroot = Path.join(tmp, 'lua-publish')
+    const files = await generateTo('lua', sdkroot)
+    const bin = Path.join(tmp, 'lua-publish-bin')
+    Fs.mkdirSync(bin)
+    Fs.writeFileSync(Path.join(bin, 'luarocks'), '#!/bin/sh\necho "luarocks $*"\n', { mode: 0o755 })
+    Fs.writeFileSync(Path.join(sdkroot, 'demo.rockspec'), 'package = "left by an earlier release"\n')
+    const publish = (key: string) => run(make, ['-o', 'test', 'publish', 'TAG='], sdkroot, {
+      ...process.env, PATH: bin + Path.delimiter + process.env.PATH, LUAROCKS_API_KEY: key, GITHUB_TOKEN: '',
+    })
+
+    const sent = publish('a-key')
+    const rockspec = Object.keys(files).find((file) => file.endsWith('.rockspec'))
+    ok(sent.ok && sent.out.includes('luarocks upload --skip-pack ' + rockspec + ' --temp-key=a-key\n'),
+      'lua: publish did not upload ' + rockspec + ':\n' + tail(sent.out))
+    const rehearsed = publish(FILLER)
+    ok(rehearsed.ok && /nothing pushed/.test(rehearsed.out) && !/luarocks upload/.test(rehearsed.out),
+      'lua: a rehearsal reached LuaRocks:\n' + tail(rehearsed.out))
+  })
+
+
+  test('perl: Makefile.PL installs every module, and the SDK loads from there', async (t) => {
+    const perl = toolchain('perl')
+    const make = toolchain('make')
+    if (null == perl || null == make || !probeOk(perl, ['-MExtUtils::MakeMaker', '-e', '1'])) {
+      return t.skip('needs perl with ExtUtils::MakeMaker, and make')
+    }
+
+    const sdkroot = Path.join(tmp, 'perl')
+    await generateTo('perl', sdkroot, MODEL, EVERY_FEATURE)
+    const held = modules(sdkroot, '.pm', 't/').filter((path) => 'lib/DemoSDK.pm' !== path)
+    ok(50 < held.length, 'perl: the SDK holds ' + held.length + ' modules')
+
+    // Makefile.PL writes a Makefile over the SDK's own.
+    const work = Path.join(tmp, 'perl-build')
+    const tree = Path.join(tmp, 'perl-tree')
+    Fs.cpSync(sdkroot, work, { recursive: true })
+    for (const [bin, ...args] of [[perl, 'Makefile.PL', 'INSTALL_BASE=' + tree], [make], [make, 'install']]) {
+      const step = run(bin, args, work)
+      ok(step.ok, 'perl: ' + [Path.basename(bin), ...args].join(' ') + ' failed:\n' + tail(step.out))
+    }
+    const lib = Path.join(tree, 'lib', 'perl5')
+    deepStrictEqual(modules(lib, '.pm', 't/'), ['DemoSDK.pm', ...held.map((path) => 'DemoSDK/' + path)].sort())
+
+    const apart = Path.join(tmp, 'perl-apart')
+    Fs.mkdirSync(apart)
+    Fs.writeFileSync(Path.join(apart, 'probe.pl'), PERL_INSTALLED)
+    const ran = run(perl, ['-I' + lib, 'probe.pl', tree], apart)
+    ok(ran.ok && /^installed: [1-9]\d+ module\(s\), 0 from elsewhere$/m.test(ran.out) &&
+      /^loaded: Mars$/m.test(ran.out), 'perl: the installed SDK did not load:\n' + tail(ran.out))
+
+    if ('win32' === process.platform) return
+    const rehearsed = run(make, ['-o', 'test', 'publish'], sdkroot, { ...process.env, GITHUB_TOKEN: FILLER })
+    ok(rehearsed.ok && /^dist builds and loads$/m.test(rehearsed.out) && /nothing pushed/.test(rehearsed.out),
+      'perl: publish did not rehearse:\n' + tail(rehearsed.out))
+  })
 })
 
 

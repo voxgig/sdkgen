@@ -1258,6 +1258,24 @@ emitted broken source reached the fleet unchallenged.
   (`elixirTypeNames`, which the op fragments' comments read too).
   `test/elixir-types.test.ts` re-derives the Erlang table from
   `erl_internal` and compiles every name where a toolchain exists.
+- **A program may hold two generated SDKs, so what a program holds once
+  carries the SDK's name (#911).** A lua module, a php class, a ruby constant
+  and a cpp symbol are each one per program, and two SDKs that shared one sent
+  a key to the other API's server (lua, cpp) or stopped the program (php).
+  Generation puts the name in as it copies a template, so a template keeps the
+  short one: `ownModules` (lua), `phpNamespace` with `ownLibraries` (php),
+  `ownLibraries` (rb) and `ownNames` (cpp, an inline namespace), each in its
+  target's `utility_<t>.ts`. A COMPONENT writes the name itself, with
+  `luaPackage`, `phpNamespace` or `ownNamespace`, or, in cpp, by giving its
+  `Content` `{ replace: ownNames(model) }`, but never where the text holds JSON
+  data. A cpp file closes a shared namespace with its `// namespace` comment,
+  which the rule reads. The tests `<t>: two SDKs declare no name both`
+  (`generate.test.ts`) compare what two SDKs with every feature declare, and
+  the lanes `<t>: two generated SDKs in one program each send their own key`
+  run a pair. ocaml, elixir, swift and clojure still share names, and perl the
+  packages of its struct library: another library, station's port among them,
+  looks some of those up in the SDK, so a rename there is a change it must
+  follow.
 - **`ts/test/fixture/**` has its OWN compile lane.** `check-scaffold` covers
   `ts/project/.sdk/src/cmp/**` and nothing else, so the fixture PACKAGE's
   components — which are what an external author's components look like — had
@@ -1557,6 +1575,17 @@ emitted broken source reached the fleet unchallenged.
   prints `timeout: N abandoned attempt(s), 0 write(s) seen by the caller` and
   `cost: N timed out request(s) charged N attempt(s) to their operation, 0 to
   _.direct`, which its lane requires.
+- **A package installs every module its SDK holds, and only a lane that installs
+  it can tell.** LuaRocks takes the modules a rockspec lists and MakeMaker the
+  files `Makefile.PL` names, so a module neither names is missing from an
+  installed SDK alone, where no suite of a checkout looks: both packages once
+  installed a tenth of their files (#909). The rockspec lists what
+  `copiedFiles` (`helpers/copied.ts`) says the template `Copy` writes, and what
+  `generatedModules` in `Package_lua.ts` says the components do; a new generated
+  lua file goes there, and `test/generate.test.ts` compares the list with the
+  files. `Makefile.PL` looks for its files when it runs. The lanes under "an
+  installed package holds every module of its SDK" install each package and load
+  the SDK from there. The other targets' packages name whole folders.
 - **An elixir call runs in a struct scope, and what the scope made is freed
   when it ends.** The elixir struct port keeps a node as a row in an ETS
   table that nothing collects, so each entity operation, `direct`,
@@ -1619,6 +1648,8 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       ancestors.ts     `relations.ancestors` as its readers mean it: the
                        links by path parameter or every link, from either
                        form of a link
+      copied.ts        the files a `Copy` of a template tree writes, for a
+                       package that lists them
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate

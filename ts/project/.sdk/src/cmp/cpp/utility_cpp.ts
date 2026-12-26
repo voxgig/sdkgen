@@ -48,6 +48,39 @@ function cppEntityTest(entity: any, kind: 'entity' | 'direct'): { file: string, 
 }
 
 
+const LIBRARIES = 'sekreto|plugin|hmaccrypto|minivaultfile'
+const NAMESPACES = '(sdk|structlib|' + LIBRARIES + ')'
+const GUARDS = '(SDK|SEKRETO|VOXGIG_PLUGIN|VOXGIG_STRUCT)_\\w*HPP'
+
+
+// The namespace of this SDK's own names, within each namespace every SDK declares.
+function ownNamespace(model: any): string {
+  return cppVarName(model.name) + '_sdk'
+}
+
+
+// The SDKs of one program would otherwise declare the same names, and the linker would keep one
+// of each. The inner namespace is inline, so `sdk::Value` still names the SDK's.
+function ownNames(model: any): Record<string, any> {
+  const own = ownNamespace(model)
+  const guard = cppVarName(model.name).toUpperCase() + '_'
+  return {
+    ['/namespace ' + NAMESPACES + ' \\{/']:
+      (groups: any) => groups['$&'] + '\ninline namespace ' + own + ' {',
+    ['/\\} *// namespace ' + NAMESPACES + '\\b/']:
+      (groups: any) => '}  // namespace ' + own + '\n' + groups['$&'],
+    ['/\\b(' + LIBRARIES + ')::/']:
+      (groups: any) => groups['$&'] + own + '::',
+    '/\\bvoxgig::structlib\\b/':
+      (groups: any) => groups['$&'] + '::' + own,
+    ['/#ifndef (?<guard>' + GUARDS + ')\\n#define ' + GUARDS + '\\n/']:
+      (groups: any) => '#ifndef ' + guard + groups.guard + '\n#define ' + guard + groups.guard + '\n',
+    ['/#endif *// (?<guard>' + GUARDS + ')/']:
+      (groups: any) => '#endif  // ' + guard + groups.guard,
+  }
+}
+
+
 const MODEL_META = ['index$', 'key$', 'val$']
 
 const CONFIG_DEFAULT: Record<string, any> = {
@@ -187,6 +220,8 @@ export {
   cppEscape,
   cppOptionValue,
   cppVarName,
+  ownNames,
+  ownNamespace,
   quickClient,
   testExample,
 }

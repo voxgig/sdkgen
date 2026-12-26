@@ -73,7 +73,7 @@ const LANG: Language = {
   },
 
   commands: {
-    install: 'luarocks make',
+    install: 'luarocks make --only-deps',
     viaMake: true,
   },
 }

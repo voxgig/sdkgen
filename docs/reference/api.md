@@ -689,6 +689,15 @@ that names the switch when the model has one but switches it off.
 - `away`: whether the target is generated into a repository of its own, and
   `url`, that repository's address when the model names one.
 
+### `copiedFiles(ctx$, from, exclude?) → string[]`
+
+The files that a `Copy` of the folder `from` writes, in sorted order, each by
+its path inside that folder. Pass the `exclude` list the `Copy` gets. A name
+that ends in `-jostraca-off` is left out, as are the build and editor leftovers
+that no copy carries. The `lua` target's `Main` calls it to list the copied
+modules in the rockspec, and a target of your own can use it for any manifest
+that names each file.
+
 ### Body codec helpers
 
 What a component reads about bodies that are not JSON. The model reference
@@ -1072,7 +1081,8 @@ case: `option(ctx, OPTION.base)` or `option(ctx, OPTION["auth.prefix"])`,
 `feature_option`, `feature_options`, `option_at`, `config_option` and
 `secrets_active`, with the derived entries in `DERIVED`:
 `option(ctx, DERIVED.testmode)` says whether the client is in test mode. A
-template takes them with `require("utility.option")`. An entry's `path` is
+template takes them with `require("utility.option")`, which generation writes
+as the SDK's own `require("<name>_sdk.utility.option")`. An entry's `path` is
 where a caller sets the option, and `feature_path(name, key)` gives the same
 for a feature's option, which a message that names the option prints.
 

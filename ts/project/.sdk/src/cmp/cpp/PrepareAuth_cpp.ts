@@ -12,6 +12,9 @@ import {
 } from '@voxgig/apidef'
 
 
+import { ownNames } from './utility_cpp'
+
+
 const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
@@ -24,12 +27,14 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const basic = (authFact.basic && 'header' === authFact.in) ||
     placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
+  const own = { replace: ownNames(model) }
+
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
-      Content(HEADER)
+      Content(own, HEADER)
     })
     File({ name: 'prepare_auth.cpp' }, () => {
-      Content(render({ suppressed: authFact.suppressed, wheres, basic }))
+      Content(own, render({ suppressed: authFact.suppressed, wheres, basic }))
     })
   })
 })

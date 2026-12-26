@@ -11,6 +11,9 @@
 #ifndef SDK_CORE_TYPES_HPP
 #define SDK_CORE_TYPES_HPP
 
+// A library that binds to an SDK reads this name to learn that one is in scope.
+#define SDK_CORE_TYPES_HPP
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>

@@ -34,6 +34,7 @@ import { Gitignore } from './Gitignore_rb'
 import { MainEntity } from './MainEntity_rb'
 import { EntityTypes } from './EntityTypes_rb'
 import { CodecIndex } from './CodecIndex_rb'
+import { ownLibraries } from './utility_rb'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -62,6 +63,7 @@ const Main = cmp(async function Main(props: any) {
       ...codecExcludes(model)],
     replace: {
       ...props.ctx$.stdrep,
+      ...ownLibraries(model),
     }
   })
 

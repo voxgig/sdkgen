@@ -179,10 +179,19 @@ function testExample(model: any, ent: any, op: string | null):
 }
 
 
+// Ruby reopens a module of the same name, so a second SDK's copy of a library needs a name of its own.
+function ownLibraries(model: any): Record<string, any> {
+  return {
+    '/\\bVoxgig(?=(Plugin|Sekreto)\\b)/': () => model.const.Name,
+  }
+}
+
+
 export {
   clean,
   formatRubyHash,
   formatRubyValue,
+  ownLibraries,
   projectPath,
   quickClient,
   rbListArgs,

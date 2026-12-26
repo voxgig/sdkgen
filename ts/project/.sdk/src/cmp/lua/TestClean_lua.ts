@@ -9,6 +9,8 @@ import {
   KIT,
 } from '@voxgig/apidef'
 
+import { luaPackage } from './utility_lua'
+
 
 // The canary sweep, the lua port of TestClean_ts.ts: see that component.
 const TestClean = cmp(function TestClean(props: any) {
@@ -51,10 +53,10 @@ function render(model: any, auth: {
 -- With clean off the canary MUST show.
 
 local json = require("dkjson")
-local vs = require("utility.struct.struct")
+local vs = require("${luaPackage(model)}.utility.struct.struct")
 local sdk = require("${model.name}_sdk")
 local runner = require("test.runner")
-local BaseFeature = require("feature.base_feature")
+local BaseFeature = require("${luaPackage(model)}.feature.base_feature")
 
 
 -- Generated: the credential's wire placement is fixed when the SDK is built.
@@ -134,7 +136,7 @@ local RECORDS = {}
 do
   local filling = runner.credential(CANARY.credential, CANARY.secret)
   local ids = {}
-  for id, entry in pairs(require("schema").OPTION) do
+  for id, entry in pairs(require("${luaPackage(model)}.schema").OPTION) do
     if type(entry) == "table" and entry.active == true and entry.secret == true
       and runner.walk(filling, runner.setting_path(id)) == nil then
       ids[#ids + 1] = id
@@ -639,7 +641,7 @@ local function usable_op()
   local plain = construct(spread(runner.credential(CANARY.credential), {
     utility = { fetcher = function() return response(200, { id = "i1" }) end },
   }))
-  local config = require("config_shared")()
+  local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
 
   local accessors = {}
@@ -713,7 +715,7 @@ end
 
 local function binary_op()
   local plain = construct(runner.credential(CANARY.credential))
-  local config = require("config_shared")()
+  local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
 
   local accessors = {}
@@ -819,7 +821,7 @@ end
 -- read.
 local function binary_slots()
   local plain = construct(runner.credential(CANARY.credential))
-  local config = require("config_shared")()
+  local config = require("${luaPackage(model)}.config_shared")()
   local entities = type(config.entity) == "table" and config.entity or {}
 
   local accessors = {}

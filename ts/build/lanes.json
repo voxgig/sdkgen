@@ -271,7 +271,8 @@
       "the sets suites run, three sets whose credential the project requires": 120,
       "the sets suites run, three sets, two of them named by a server": 119,
       "the slug and rate flows pass": 68,
-      "the test, telemetry and metrics features do what their reference says": 100
+      "the test, telemetry and metrics features do what their reference says": 100,
+      "two generated SDKs in one program each send their own key": 150
     }
   },
   "csharp": {

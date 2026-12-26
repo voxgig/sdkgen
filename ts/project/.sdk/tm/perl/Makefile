@@ -43,9 +43,10 @@ publish: test
 	@set -e; \
 	token="$${GITHUB_TOKEN:-$$GH_TOKEN}"; \
 	rm -rf .release && mkdir -p .release; \
-	cp -r lib core utility feature entity t Makefile.PL config.pm features.pm .release/ 2>/dev/null || true; \
+	cp -r lib core utility feature entity t Makefile.PL *.pm .release/; \
 	{ [ -f README.md ] && cp README.md .release/ || true; }; \
-	(cd .release && $(PERL) Makefile.PL >/dev/null && echo "dist metadata OK"); \
+	(cd .release && $(PERL) Makefile.PL >/dev/null && make >/dev/null && \
+	  $(PERL) -Mblib -MProjectNameSDK -e1 && echo "dist builds and loads"); \
 	rm -rf .release; \
 	if [ "$$token" = "$(BORU_DRY_RUN_FILLER)" ]; then \
 	  echo "[dry-run] boru filler token detected: would tag $(TAG); nothing pushed."; \

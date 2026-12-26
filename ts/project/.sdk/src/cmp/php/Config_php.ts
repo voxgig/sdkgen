@@ -30,6 +30,7 @@ import {
 
 import {
   formatPhpArray,
+  phpNamespace,
 } from './utility_php'
 
 import { LANG } from './Language_php'
@@ -37,9 +38,9 @@ import { LANG } from './Language_php'
 
 // A sekreto provider is a function of its plugins namespace; a plugin of the
 // SDK's own is a `Class::method`, named for the project as its templates are.
-function phpPluginCall(sym: string, Name: string): string {
-  return sym.includes('::') ? '\\' + sym.replace(/^ProjectName/, Name) + '()' :
-    '\\Voxgig\\Sekreto\\Plugins\\' + sym + '()'
+function phpPluginCall(sym: string, model: any): string {
+  return sym.includes('::') ? '\\' + sym.replace(/^ProjectName/, model.const.Name) + '()' :
+    '\\' + phpNamespace(model) + '\\Sekreto\\Plugins\\' + sym + '()'
 }
 
 
@@ -133,7 +134,7 @@ const Config = cmp(async function Config(props: any) {
     (one: string) => `                require_once __DIR__ . '/${one}';\n`).join('') +
 `                return [
 ` + pluginDefs[fname].syms.map(
-    (sym: string) => `                    ${phpPluginCall(sym, model.const.Name)},\n`).join('') +
+    (sym: string) => `                    ${phpPluginCall(sym, model)},\n`).join('') +
 `                ];
 `).join('') + `        }
 

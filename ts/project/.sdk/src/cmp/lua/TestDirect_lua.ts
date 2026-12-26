@@ -30,7 +30,7 @@ import {
   stringLiteral,
 } from '@voxgig/sdkgen'
 
-import { formatLuaValue } from './utility_lua'
+import { formatLuaValue, luaPackage } from './utility_lua'
 
 import { LANG } from './Language_lua'
 
@@ -194,9 +194,9 @@ const TestDirect = cmp(function TestDirect(props: any) {
     Content(`-- ${entity.Name} direct test
 
 local json = require("dkjson")
-local vs = require("utility.struct.struct")
+local vs = require("${luaPackage(model)}.utility.struct.struct")
 local sdk = require("${model.name}_sdk")
-local helpers = require("core.helpers")
+local helpers = require("${luaPackage(model)}.core.helpers")
 local runner = require("test.runner")
 
 ${liveStrictNote(liveStrict(model, target.name), '--')}

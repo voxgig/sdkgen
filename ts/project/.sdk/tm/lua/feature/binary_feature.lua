@@ -51,7 +51,7 @@ local function feature_plugins(name)
   local ok, accessor = pcall(require, "config_plugins")
   if not ok then
     if type(accessor) == "string"
-      and accessor:find("module 'config_plugins' not found", 1, true) ~= nil
+      and accessor:find("^module '[^']*config_plugins' not found") ~= nil
     then
       return {}
     end

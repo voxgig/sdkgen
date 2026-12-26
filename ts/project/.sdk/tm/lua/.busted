@@ -1,0 +1,4 @@
+-- Test this folder, never a copy of the SDK that LuaRocks has installed.
+return {
+  _all = { lpath = "./?.lua;./?/init.lua" },
+}

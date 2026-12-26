@@ -34,7 +34,7 @@ import {
   liveEntity, liveIdentity, liveRepeatsId, liveLoadComparesId, liveUnrouted,
 } from '@voxgig/sdkgen'
 
-import { formatPhpValue } from './utility_php'
+import { formatPhpValue, phpNamespace } from './utility_php'
 
 import { LANG, phpEntityAccessor } from './Language_php'
 
@@ -197,7 +197,7 @@ require_once __DIR__ . '/../${model.const.Name.toLowerCase()}_sdk.php';
 require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\\Framework\\TestCase;
-use Voxgig\\Struct\\Struct as Vs;
+use ${phpNamespace(model)}\\Struct\\Struct as Vs;
 ${hasList && dobasic ? failHookClass(model, entity) : ''}
 class ${entity.Name}EntityTest extends TestCase
 {

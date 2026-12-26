@@ -6137,6 +6137,89 @@ chain resolves nothing, and with auth off, as a client without the feature
 does. Several targets removed it.
 [The features reference](../reference/features.md#secrets) describes both.
 
+## Upgrade to 5.6.0
+
+5.6.0 names more of an SDK after the SDK itself, in `lua`, `php`, `rb` and
+`cpp`, and gives the rockspec of a `lua` SDK another filename. Code that names
+one of the parts that moved, or a script that names the old file, needs the new
+name. Every other project follows [the safe path](#the-safe-path).
+
+### Use two generated SDKs in one program
+
+Two SDKs that sdkgen generated shared names, so in some languages one program
+could not hold both. `lua` and `cpp` gave no sign of it: the second client
+sent its API key to the first SDK's server. In `php` the program stopped with a
+fatal error. The parts that two SDKs shared now carry the name of their own SDK:
+
+| Target | What moved | What the earlier name does |
+| --- | --- | --- |
+| `lua` | Every module but the main one is in a `<name>_sdk/` folder: `core.context` is now `<name>_sdk.core.context`. | It answers once the main module is loaded, unless your program has a module of that name. |
+| `php` | The entity classes, the typed models and the libraries the SDK carries are in the namespace `<Name>SDK`: `PlanetEntity` is now `<Name>SDK\PlanetEntity`. | It answers, unless your program has a class of that name. The names in `Voxgig\Sekreto` and `Voxgig\Plugin` are gone. |
+| `rb` | The two libraries of the `secrets` feature are `<Name>Sekreto` and `<Name>Plugin`, as the struct library has been `<Name>Struct`. | `VoxgigSekreto` and `VoxgigPlugin` are gone. |
+| `cpp` | The names in `sdk`, and in the namespaces of the libraries, are in an inline namespace, `<name>_sdk`. | `sdk::Value` still names the same type. |
+
+In `perl`, a second SDK no longer replaces the struct library that the first one
+loaded, which printed about two hundred warnings.
+
+The client class, its accessors and its options keep their names, so most
+programs need no change. These do:
+
+- A custom provider of the `secrets` feature that raises the library's own
+  error names it anew: `<Name>Sekreto::SekretoError` in `rb`, and
+  `\<Name>SDK\Sekreto\SekretoError` in `php`.
+- A `cpp` program that declares an SDK class itself, rather than including
+  `core/sdk.hpp`, includes the header.
+
+A project that keeps source of its own under `.sdk` checks two more things:
+
+- A `cpp` file that opens `namespace sdk {` closes it with a line that reads
+  `}  // namespace sdk`, as the templates do. Generation adds the inner
+  namespace at both, so a file without the comment no longer compiles. The same
+  holds for `sekreto`, `plugin` and `structlib`.
+- A component writes the new names itself. `luaPackage(model)`,
+  `phpNamespace(model)` and `ownNamespace(model)` give them, each in its
+  target's `utility_<target>.ts`. A template needs no change, because generation
+  rewrites the shared names it finds there. An entity fragment of your own in
+  `php` writes a global class with a leading backslash, as in `\DateTime`, since
+  the fragment is in a namespace now.
+
+A project that last generated its `lua` SDK with a generator older than 4.73.0
+has no record of its own output, so the modules stay at their earlier places as
+well. Delete the `lua/` folder there before you generate.
+
+### Install a `lua` or `perl` SDK as a package
+
+An SDK installed as a rock, or with `perl Makefile.PL` and `make install`, did
+not load. LuaRocks refused the rockspec, for its filename and for two of its
+fields, and the rockspec listed few of the modules that the SDK holds. On the
+Perl side, `make install` installed the files of `lib/` and no others. Now each
+package installs every module, and the SDK loads from where the package put it.
+
+| Target | Before | Now |
+| --- | --- | --- |
+| `lua` | `<name>.rockspec` | `<package>-<version>-1.rockspec`, the only name that LuaRocks reads |
+| `perl` | the main module alone is installed | the other modules are installed too, in a `<Name>SDK/` folder beside the main one |
+
+The name of the rockspec now changes with each release of your SDK, and `npm run
+generate` deletes the file of the release before. A project that last generated
+with a generator older than 4.73.0 has no record of its own output, so delete
+`<name>.rockspec` there by hand: where the folder holds two of them, `luarocks
+make` stops and asks for one.
+
+The `lua` folder also holds a new file, `.busted`, which makes `busted` test the
+checkout where LuaRocks has the SDK installed too. It replaces a `.busted` file
+of your own in that folder.
+
+A rock carries no compiled file. The providers of the `secrets` feature that run
+a helper written in C work from the source folder, once `make build` has built
+the helper there, as the README of such an SDK now says.
+
+### Build a `lua` SDK that has a `binary` plugin
+
+In a `lua` SDK with a plugin of the `binary` feature and without the `secrets`
+feature, `make build` and `make test` stopped for a source file that the SDK
+does not hold. Both run again.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
